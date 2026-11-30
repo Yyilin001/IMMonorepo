@@ -735,7 +735,7 @@ struct V2GatewayRuntimeConfigurationTests {
         #expect(configuration.gatewayNodeID == "gateway-a")
         #expect(configuration.gatewayReplicaCount == 1)
         #expect(configuration.userShardRoute.bucket == "users-primary")
-        #expect(configuration.userShardRoute.observedRouterEpoch == 7)
+        #expect(configuration.userShardRoute.observedRouterEpoch == 1)
         #expect(configuration.userShardStorage == [try .init(bucket: "users-primary", databaseURL: "postgres://v2:password@db/im_v2")])
         #expect(configuration.directRoomShardID == "rooms-primary")
         #expect(configuration.directRoomShardRouter.shardIDs == ["rooms-primary"])
@@ -844,17 +844,12 @@ struct V2GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("runtime requires an explicit versioned user-shard route")
-    func rejectsMissingOrNegativeUserShardRoute() {
+    @Test("runtime requires a user store ID")
+    func rejectsMissingUserStoreID() {
         var missingBucket = runtimeValues
         missingBucket.removeValue(forKey: "IM_V2_USER_SHARD_BUCKET")
         #expect(throws: V2GatewayRuntimeConfigurationError.missing("IM_V2_USER_SHARD_BUCKET")) {
             _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(missingBucket))
-        }
-        var negativeEpoch = runtimeValues
-        negativeEpoch["IM_V2_USER_SHARD_ROUTER_EPOCH"] = "-1"
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_USER_SHARD_ROUTER_EPOCH")) {
-            _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(negativeEpoch))
         }
     }
 
@@ -1154,7 +1149,6 @@ struct V2GatewayRuntimeConfigurationTests {
             "IM_V2_GATEWAY_REPLICA_COUNT": "1",
             "IMV2_ROOM_ACTOR_CONFIGURATION_FILE": "/run/im-v2-room-actor/configuration.json",
             "IM_V2_USER_SHARD_BUCKET": "users-primary",
-            "IM_V2_USER_SHARD_ROUTER_EPOCH": "7",
             "IM_V2_DIRECT_ROOM_SHARD_ID": "rooms-primary",
             "IM_V2_GROUP_ROOM_SHARD_ID": "rooms-primary",
             "IM_V2_STRANGER_MESSAGE_MAX_PER_WINDOW": "3",

@@ -22,14 +22,11 @@ class LocalPolicyConfigurationTests(unittest.TestCase):
         cls.command = [sys.executable, str(SCRIPTS / "prepare_v2_room_actor_configuration.py"),
                        "--output-dir", str(cls.generated), "--host", "gateway=gateway:7337",
                        "--caller", "account=account:7338", "--caller", "operator=operator:7339",
-                       "--placement-voter", "placement-a=placement-a:7336",
-                       "--placement-voter", "placement-b=placement-b:7336",
-                       "--placement-voter", "placement-c=placement-c:7336",
-                       "--shards", "rooms-primary,rooms-01", "--user-buckets", "users-primary,users-01",
+                       "--shards", "rooms-primary", "--user-buckets", "users-primary",
                        "--mount-root", "/run/im-v2-room-actor", "--policy-partitions", "16"]
         subprocess.run(cls.command, check=True, capture_output=True)
         cls.documents = {name: json.loads((cls.generated / name / "configuration.json").read_text())
-                         for name in ("gateway", "account", "operator", "placement-a", "placement-b", "placement-c")}
+                         for name in ("gateway", "account", "operator")}
 
     @classmethod
     def tearDownClass(cls):
@@ -44,39 +41,12 @@ class LocalPolicyConfigurationTests(unittest.TestCase):
                 (directory / "configuration.json").write_text(json.dumps(document))
             validate(root)
 
-    def test_expansion_reuses_explicit_deployment_identity(self):
-        cluster_id = self.documents["gateway"]["placementControl"]["clusterID"]
-        with tempfile.TemporaryDirectory() as temporary:
-            target = Path(temporary) / "expanded"
-            command = list(self.command)
-            command[command.index("--output-dir") + 1] = str(target)
-            command += ["--host", "gateway-2=gateway-2:7337", "--placement-cluster-id", cluster_id]
-            subprocess.run(command, check=True, capture_output=True)
-            for path in target.glob("*/configuration.json"):
-                self.assertEqual(json.loads(path.read_text())["placementControl"]["clusterID"], cluster_id)
-            self.assertEqual(json.loads((target / "topology.json").read_text())["placementClusterID"], cluster_id)
-
-    def test_missing_placement_identity_is_rejected(self):
-        documents = copy.deepcopy(self.documents)
-        documents["gateway"]["placementControl"].pop("clusterID")
-        with self.assertRaises(ValueError):
-            self.validate_documents(documents)
-
-    def test_different_placement_identity_is_rejected(self):
-        documents = copy.deepcopy(self.documents)
-        documents["account"]["placementControl"]["clusterID"] = "00000000-0000-0000-0000-000000000001"
-        with self.assertRaises(ValueError):
-            self.validate_documents(documents)
-
     def test_generated_readers_and_writers_share_gateway_owners(self):
         validate(self.generated)
         for name, document in self.documents.items():
             self.assertEqual(document["serviceID"], name)
             self.assertTrue((self.generated / name / "signing.key").is_file())
-            if name in ("gateway", "account", "operator"):
-                self.assertEqual(document["policyPlacement"], self.documents["gateway"]["policyPlacement"])
-            else:
-                self.assertNotIn("policyPlacement", document)
+            self.assertEqual(document["policyPlacement"], self.documents["gateway"]["policyPlacement"])
 
     def test_seeded_topology_keeps_fresh_private_keys(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -130,19 +100,9 @@ class LocalPolicyConfigurationTests(unittest.TestCase):
                  for path in self.generated.rglob("*") if path.is_file()}
         self.assertEqual(before, after)
 
-    def test_missing_or_cohosted_control_is_rejected(self):
+    def test_legacy_control_is_rejected(self):
         documents = copy.deepcopy(self.documents)
-        documents["gateway"].pop("placementControl")
-        with self.assertRaises(ValueError):
-            self.validate_documents(documents)
-        documents = copy.deepcopy(self.documents)
-        documents["placement-a"]["hostID"] = documents["gateway"]["hostID"]
-        with self.assertRaises(ValueError):
-            self.validate_documents(documents)
-
-    def test_reader_with_different_quorum_is_rejected(self):
-        documents = copy.deepcopy(self.documents)
-        documents["account"]["placementControl"]["voters"][0]["hostID"] = "different-voter"
+        documents["account"]["placementControl"] = {}
         with self.assertRaises(ValueError):
             self.validate_documents(documents)
 

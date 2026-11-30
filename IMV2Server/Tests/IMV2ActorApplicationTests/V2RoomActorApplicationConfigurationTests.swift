@@ -19,8 +19,8 @@ struct V2RoomActorApplicationConfigurationTests {
         }
     }
 
-    @Test func roleMismatchFailsBeforeOpeningSecrets() throws {
-        let document = V2RoomActorApplicationConfiguration.Document(placementControl: .init(clusterID: UUID(), port: 7338, threadPoolSize: 1, localVoterID: nil, storagePaths: [:], voters: []), name: "gateway", address: "localhost",
+    @Test func retiredPlacementConfigurationFailsBeforeOpeningSecrets() throws {
+        let document = V2RoomActorApplicationConfiguration.Document(placementControl: .init(), name: "gateway", address: "localhost",
             port: 7337, threadPoolSize: 1, serviceID: "gateway", hostID: nil,
             signingKeyPath: "/does-not-exist", certificatePath: "/does-not-exist",
             privateKeyPath: "/does-not-exist", trustRootPath: "/does-not-exist", trustAdmissionAuthorityServiceID: nil, services: [], peers: [], realtimePeers: [])
@@ -41,10 +41,6 @@ struct V2RoomActorApplicationConfigurationTests {
             #expect((configuration.hostIdentity != nil) == isHost)
             #expect(configuration.signer.serviceID.rawValue == name)
             #expect(configuration.discovery.peers.count == 1)
-            #expect(configuration.placementControl?.roles.count == 3)
-            #expect(configuration.placementControl?.identity == nil)
-            #expect(configuration.placementControl?.storagePaths.isEmpty == true)
-            #expect(configuration.hostIdentity?.incarnationID == (isHost ? configuration.placementControl?.processIncarnation : nil))
             #expect(configuration.realtimePeers.count == (isHost ? 1 : 2))
             #expect(configuration.realtimePeers.contains { $0.nodeID == name && $0.serviceID == name })
             #expect(configuration.runtime.batchWait.rawValue == 25)
@@ -116,9 +112,9 @@ struct V2RoomActorApplicationConfigurationTests {
         #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(wrongEndpoint) }
     }
 
-    @Test("Control configuration is mandatory and cannot reuse room endpoints or change voter bindings",
+    @Test("Fixed deployment rejects Placement and additional Room Hosts",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_ROOM_ACTOR_TEST_DEPLOYMENT_DIRECTORY"] != nil))
-    func fixedControlBoundaries() throws {
+    func fixedCoreBoundaries() throws {
         let root = try #require(ProcessInfo.processInfo.environment["IMV2_ROOM_ACTOR_TEST_DEPLOYMENT_DIRECTORY"])
         let bytes = try Data(contentsOf: URL(fileURLWithPath: root + "/gateway/configuration.json"))
         let original = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
@@ -127,19 +123,14 @@ struct V2RoomActorApplicationConfigurationTests {
                 from: JSONSerialization.data(withJSONObject: value))
             return try .init(document: doc, hostsRooms: true, configuredShardIDs: ["rooms-primary"])
         }
-        var missing = original; missing.removeValue(forKey: "placementControl")
-        #expect(throws: DecodingError.self) { try load(missing) }
-        let originalControl = try #require(original["placementControl"] as? [String: Any])
-        var control = originalControl, changed = original
-        control["port"] = original["port"]; changed["placementControl"] = control
-        #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(changed) }
-        control = originalControl
-        var voters = try #require(control["voters"] as? [[String: Any]])
-        voters[1]["hostID"] = voters[0]["hostID"]; control["voters"] = voters; changed["placementControl"] = control
-        #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(changed) }
-        control = originalControl; control["storagePaths"] = ["rooms-primary": "/tmp/unexpected-voter.pb"]
-        changed["placementControl"] = control
-        #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(changed) }
+        #expect(try load(original).discovery.peers.count == 1)
+        var withPlacement = original
+        withPlacement["placementControl"] = ["voters": []]
+        #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(withPlacement) }
+        var withMultiplePeers = original
+        let peers = try #require(original["peers"] as? [[String: Any]])
+        withMultiplePeers["peers"] = peers + peers
+        #expect(throws: V2RoomActorApplicationConfigurationError.invalidConfiguration) { try load(withMultiplePeers) }
     }
 
     @Test("Fixed deployment rejects runtime membership configuration",
@@ -147,7 +138,7 @@ struct V2RoomActorApplicationConfigurationTests {
     func rejectsDynamicMembership() throws {
         let root = try #require(ProcessInfo.processInfo.environment["IMV2_ROOM_ACTOR_TEST_DEPLOYMENT_DIRECTORY"])
         let bytes = try Data(contentsOf: URL(fileURLWithPath: root + "/gateway/configuration.json"))
-        var object = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let object = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         for field in ["serviceMembershipShard", "trustAdmissionAuthorityServiceID", "trustAdmissionDirectory"] {
             var legacy = object
             legacy[field] = "deprecated"

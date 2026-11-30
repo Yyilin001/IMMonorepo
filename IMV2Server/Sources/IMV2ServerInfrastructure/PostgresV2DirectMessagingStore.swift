@@ -81,10 +81,6 @@ public struct PostgresV2DirectMessagingStore: Sendable {
                 return .unavailable
             }
             try await sql.raw("INSERT INTO im_v2.rooms (room_id, room_kind, room_shard_id, room_sequence, membership_revision, capacity_profile_id, created_at) VALUES (\(bind: createdRoomID), 'direct', \(bind: roomShardID), 0, 1, \(bind: capacityProfile.id), \(bind: now))").run()
-            try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: createdRoomID), \(bind: roomShardID), 0, \(bind: now), \(bind: now))
-                """).run()
             // 打开房间时会立即向操作者投影目标的资料。将该生产端事实与关系一同
             // 持久化，后续发送便无须扫描已压缩和未压缩的同步历史重新发现它。
             // 投影与标记共用此事务，因此两者不会单独存活。

@@ -642,7 +642,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let page = try V2GroupCreationAppendRequest(intent: original, offset: 0, memberUserIDs: members)
             let invalidDates = [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude,
                 -.greatestFiniteMagnitude, 1e14, -1e14, -1e12].map { Date(timeIntervalSince1970: $0) }
-            let routesBefore = try await count("im_v2.room_owner_routes", on: sql)
+            let routesBefore = try await count("im_v2.rooms", on: sql)
             for invalid in invalidDates {
                 await #expect(throws: V2GroupMessagingStoreError.corruptPersistenceState) {
                     try await store.begin(original, now: invalid)
@@ -687,7 +687,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(try await self.count("im_v2.group_creation_operations", on: sql) == 1)
             #expect(try await self.count("im_v2.group_creation_owner_receipts", on: sql) == 1)
-            #expect(try await self.count("im_v2.room_owner_routes", on: sql) == routesBefore + 1)
+            #expect(try await self.count("im_v2.rooms", on: sql) == routesBefore + 1)
             #expect(try await self.count("im_v2.rooms", on: sql) == 2)
             #expect(try await self.count("im_v2.room_memberships", on: sql) == 5)
         }

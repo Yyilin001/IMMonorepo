@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Disposable native HTTPS/account/gateway smoke. Never reads .env or changes trust stores."""
 import argparse, base64, collections, hashlib, http.client, http.server, json, os, re, secrets, signal, socket, ssl
-import shutil, shlex, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import shlex, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 import yaml
 from v2_native_background_upload_gate import NativeBackgroundUploadGate
 from v2_native_background_download_gate import NativeBackgroundDownloadGate
 from v2_native_push_wake_gate import NativePushWakeGate
-from v2_native_placement_processes import voter_arguments, start_controls
 
 REPO = Path(__file__).resolve().parents[2]
 PG = Path('/opt/homebrew/opt/postgresql@16/bin')
@@ -22,9 +21,10 @@ def run(args, **kwargs):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--direct-chat', action='store_true', help='Verify direct message send and recipient history pull on the selected topology.')
+    parser.add_argument('--core-restart', action='store_true',
+                        help='After direct chat, restart the owned Core and verify ACK replay and history.')
     parser.add_argument('--cross-room-limit', type=int, choices=range(1, 5), default=None,
                         help='Override the static ordinary private-message batch limit on this isolated Gateway.')
-    parser.add_argument('--fixed-shards',action='store_true',help='Use the initial two room and two user databases on one PostgreSQL primary.')
     parser.add_argument('--check',action='store_true',help='Check dependencies without starting processes or creating configuration.')
     parser.add_argument('--hold-seconds',type=int,default=0,help='Keep only this isolated stack alive for an additional test window (max 900s).')
     parser.add_argument('--author-presentations',action='store_true',help='Enable negotiated author presentation streams only in this isolated gateway.')
@@ -39,6 +39,8 @@ def main():
     parser.add_argument('--receiver-simulator',help='Explicitly owned, booted receiver simulator for --two-install-ui.')
     parser.add_argument('--sender-simulator',help='Explicitly owned, booted sender simulator for --two-install-ui.')
     args=parser.parse_args()
+    if args.core_restart and not args.direct_chat:
+        parser.error('--core-restart requires --direct-chat')
     if any(os.environ.get(name) == 'true' for name in ('IMAPP_LOCAL_TWO_INSTALL_BACKGROUND_UPLOAD_ONLY', 'IMAPP_LOCAL_TWO_INSTALL_BACKGROUND_DOWNLOAD_ONLY')):
         if not args.two_install_ui:
             parser.error('native background upload requires --two-install-ui')
@@ -60,7 +62,7 @@ def main():
             with socket.socket() as listener:
                 listener.bind(('127.0.0.1',endpoint))
     required=[PG/name for name in ['initdb','pg_ctl','createdb','psql']]
-    required += [REPO/'IMV2Server/.build/debug'/name for name in ['IMV2AccountServerApp','IMV2ServerApp','IMV2LocalGatewayProbe','IMV2PlacementControlApp']]
+    required += [REPO/'IMV2Server/.build/debug'/name for name in ['IMV2AccountServerApp','IMV2ServerApp','IMV2LocalGatewayProbe']]
     if args.multi_device_ui: required.append(REPO/'IMV2Server/.build/debug/IMV2OperatorServerApp')
     missing=[str(path) for path in required if not path.is_file() or not os.access(path,os.X_OK)]
     if missing: parser.error('missing executable: '+', '.join(missing))
@@ -71,9 +73,7 @@ def main():
     signal.signal(signal.SIGTERM,interrupted)
     os.umask(0o077)
     root=Path(tempfile.mkdtemp(prefix='imv2-native-e2e-'))
-    processes=[]; placement_processes=[]; logs=[]; pg_started=False; edge=None; gateway_process=None; push_gate=None; push_cleanup_error=None
-    target_started=False
-    room_port_overrides={}
+    processes=[]; logs=[]; pg_started=False; edge=None; gateway_process=None; push_gate=None; push_cleanup_error=None
     http_responses=collections.Counter(); http_lock=threading.Lock()
     app_refresh_mode=os.environ.get('IMAPP_LOCAL_TWO_INSTALL_CREDENTIAL_REFRESH_ONLY') == 'true'
     background_download_mode=os.environ.get('IMAPP_LOCAL_TWO_INSTALL_BACKGROUND_DOWNLOAD_ONLY') == 'true'
@@ -84,7 +84,7 @@ def main():
     push_fixture_token=secrets.token_hex(32) if args.push_wake_ui else None
     refresh_diagnostics=dict(armed=False,injected=0,refreshResponses=0,coldRestore=False,coldFreshDeviceReads=0)
     refresh_digest=[None]  # Process-private comparison only; never exported.
-    ports={key:port() for key in ['pg','account','edge','gateway','actor_gateway','actor_account','metrics','placement_a','placement_b','placement_c']}
+    ports={key:port() for key in ['pg','account','edge','gateway','actor_gateway','actor_account','metrics']}
     if ui_requested: ports.update(edge=8443,gateway=7443)
     if args.multi_device_ui: ports['operator']=port()
     if len(set(ports.values())) != len(ports): raise RuntimeError('port collision; rerun')
@@ -95,21 +95,11 @@ def main():
         run([PG/'createdb','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','imv2_e2e'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IMV2/sql/schema.sql'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IMV2/sql/realtime-change-journal.sql'])
-        room_ids = ['rooms-primary','rooms-01'] if args.fixed_shards else ['rooms-primary']
-        user_ids = ['users-primary','users-01'] if args.fixed_shards else ['users-primary']
-        def db_name(shard):
-            return 'imv2_'+shard.replace('-','_') if args.fixed_shards else 'imv2_e2e'
-        def psql(db, *options):
-            run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d',db,'-v','ON_ERROR_STOP=1',*options])
-        if args.fixed_shards:
-            shutil.copyfile(REPO/'IMV2/sql/schema.sql',root/'01-schema.sql')
-            shutil.copyfile(REPO/'IMV2/sql/realtime-change-journal.sql',root/'02-realtime-change-journal.sql')
-            bootstrap=(REPO/'IMV2/sql/local-fixed-shards.sql').read_text().replace(r'\connect im_v2',r'\connect imv2_e2e')
-            (root/'fixed.sql').write_text(bootstrap)
-            psql('imv2_e2e','-f',root/'fixed.sql')
-        for shard in room_ids:
-            psql(db_name(shard),'-c',f"INSERT INTO im_v2.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ('{shard}','standard','{uuid.uuid4()}',1,CURRENT_TIMESTAMP+INTERVAL '1 hour',1000)")
-        run(['python3',REPO/'IMV2/scripts/prepare_v2_room_actor_configuration.py','--output-dir',root/'actors','--host',f'gateway=localhost:{ports["actor_gateway"]}','--caller',f'account=localhost:{ports["actor_account"]}','--shards',','.join(room_ids),'--user-buckets',','.join(user_ids)] + voter_arguments([ports['placement_a'], ports['placement_b'], ports['placement_c']]))
+        run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1',
+             '-c',f"INSERT INTO im_v2.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ('rooms-primary','standard','{uuid.uuid4()}',1,CURRENT_TIMESTAMP+INTERVAL '1 hour',1000)"])
+        run([sys.executable,REPO/'IMV2/scripts/prepare_v2_room_actor_configuration.py','--output-dir',root/'actors',
+             '--host',f'gateway=localhost:{ports["actor_gateway"]}','--caller',f'account=localhost:{ports["actor_account"]}',
+             '--shards','rooms-primary','--user-buckets','users-primary'])
         ca=root/'actors/ca/cert.pem'; cert=root/'actors/gateway/tls.pem'; key=root/'actors/gateway/tls.key'
         composition=yaml.safe_load((REPO/'IMV2/docker-compose.local-account.yml').read_text())['services']
         secret_names=re.findall(r"printf '([A-Z0-9_]+)=%s",(REPO/'IMV2/scripts/run_v2_local_account_stack.sh').read_text())
@@ -124,9 +114,9 @@ def main():
                 values[k]=re.sub(r'\$\{([A-Z0-9_]+)(?::[-?]([^}]*))?\}',expand,str(v))
             database=f'postgres://imv2_e2e@127.0.0.1:{ports["pg"]}/imv2_e2e'
             values.update(IM_V2_DATABASE_URL=database,
-                IM_V2_DIRECT_ROOM_SHARD_ID=','.join(room_ids), IM_V2_GROUP_ROOM_SHARD_ID=','.join(room_ids),
-                IM_V2_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id':s,'database_url':f'postgres://imv2_e2e@127.0.0.1:{room_port_overrides.get(s,ports["pg"])}/{db_name(s)}','schema':'im_v2'} for s in room_ids]),
-                IM_V2_USER_SHARD_STORES_JSON=json.dumps([{'bucket':s,'database_url':database.rsplit('/',1)[0]+'/'+db_name(s),'schema':'im_v2'} for s in user_ids]),
+                IM_V2_DIRECT_ROOM_SHARD_ID='rooms-primary', IM_V2_GROUP_ROOM_SHARD_ID='rooms-primary',
+                IM_V2_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id':'rooms-primary','database_url':database,'schema':'im_v2'}]),
+                IM_V2_USER_SHARD_STORES_JSON=json.dumps([{'bucket':'users-primary','database_url':database,'schema':'im_v2'}]),
                 IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(root/'actors'/service/'configuration.json'),
                 IM_V2_LOCAL_MEDIA_ROOT_DIRECTORY=str(root/'media'),IM_V2_LOCAL_MEDIA_PUBLIC_BASE_URL=f'https://localhost:{ports["edge"]}',
                 IM_V2_ACCOUNT_LISTEN_PORT=str(ports['account']),IM_V2_TLS_HOST='127.0.0.1',IM_V2_TLS_PORT=str(ports['gateway']),
@@ -140,8 +130,6 @@ def main():
         def spawn(name,binary,env):
             log=(root/(name+'.log')).open('wb');logs.append(log)
             process=subprocess.Popen([str(binary)],env=env,stdout=log,stderr=subprocess.STDOUT);processes.append(process);return process
-        start_controls(binary=REPO/'IMV2Server/.build/debug/IMV2PlacementControlApp', actors=root/'actors',
-            shards=room_ids, log_directory=root, spawn=spawn, owned=placement_processes)
         account_process=spawn('account',REPO/'IMV2Server/.build/debug/IMV2AccountServerApp',account_env)
         gateway_process=spawn('gateway',REPO/'IMV2Server/.build/debug/IMV2ServerApp',environment('gateway'))
         def wait_listener(number):
@@ -293,9 +281,9 @@ def main():
         config={'httpsBaseURL':f'https://localhost:{ports["edge"]}','gatewayHost':'localhost','gatewayPort':ports['gateway'],'caPath':str(ca)}
         (root/'test-endpoints.json').write_text(json.dumps(config))
         print('PASS independent PG + HTTPS registration + credential issue + native TLS gateway authentication',flush=True)
-        if args.fixed_shards or args.direct_chat:
+        if args.direct_chat:
             peer_device=str(uuid.uuid4()).upper(); peer_operation=str(uuid.uuid4()).upper(); peer_suffix=uuid.uuid4().hex[:20]
-            peer_account=post('/v2/account-auth/password/register',{'accountHandle':'e2e_'+peer_suffix,'publicHandle':'e2e'+peer_suffix,'displayName':'Shard receiver','password':'isolated-e2e-password','deviceID':peer_device})
+            peer_account=post('/v2/account-auth/password/register',{'accountHandle':'e2e_'+peer_suffix,'publicHandle':'e2e'+peer_suffix,'displayName':'Direct message receiver','password':'isolated-e2e-password','deviceID':peer_device})
             peer_cancel=dict(cancellation,deviceID={'rawValue':peer_device},operationID=peer_operation,
                 proof='imv2-cancel-registration-v1.'+base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip('='))
             peer=post('/v2/device-credentials',{'accountAssertion':peer_account['accountAssertion'],'deviceID':peer_device,'operationID':peer_operation,'cancellation':peer_cancel})
@@ -312,47 +300,27 @@ def main():
                 IM_V2_GATEWAY_PROBE_EXPECTED_ROOM_ID=room,IM_V2_GATEWAY_PROBE_EXPECTED_MESSAGE_ID=message)
             run([binary],env=receiver,timeout=45)
             print('PASS direct room creation, send and recipient pull',flush=True)
-        if args.fixed_shards:
-            def room_route():
-                return run([PG/'psql','-XAt','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e',
-                    '-d','imv2_e2e','-c',f"SELECT room_shard_id FROM im_v2.direct_room_owner_routes WHERE room_id='{uuid.UUID(room)}'"]).stdout.decode().strip()
-            shard=room_route()
-            if shard not in room_ids: raise RuntimeError('missing direct room owner')
-            for process in (gateway_process,account_process):
-                process.terminate()
-                process.wait(timeout=75)
-                processes.remove(process)
-            target_port=port()
-            run([PG/'initdb','-D',root/'target','--auth=trust','--username=imv2_e2e','--no-locale'])
-            run([PG/'pg_ctl','-D',root/'target','-l',root/'target.log','-o',
-                 f'-h 127.0.0.1 -p {target_port} -k {root} -c max_connections=512','-w','start'])
-            target_started=True
-            database_name=db_name(shard)
-            run([PG/'createdb','-h','127.0.0.1','-p',target_port,'-U','imv2_e2e',database_name])
-            psql('postgres','-c',f'ALTER DATABASE {database_name} SET default_transaction_read_only=on')
-            services=root/'pg_service.conf'
-            services.write_text(''.join(f'[{name}]\nhost=127.0.0.1\nport={pgport}\ndbname={db}\nuser=imv2_e2e\n'
-                for name,pgport,db in [('control',ports['pg'],'imv2_e2e'),('source',ports['pg'],database_name),('target',target_port,database_name)]))
-            run([sys.executable,REPO/'IMV2/scripts/copy_v2_offline_shard.py','--control','control','--source','source',
-                 '--target','target','--shard',shard],env=dict(os.environ,PGSERVICEFILE=str(services),PATH=str(PG)+os.pathsep+os.environ['PATH']))
-            psql('postgres','-c',f'ALTER DATABASE {database_name} ALLOW_CONNECTIONS false')
-            room_port_overrides[shard]=target_port
-            account_process=spawn('account-migrated',REPO/'IMV2Server/.build/debug/IMV2AccountServerApp',environment('account'))
-            gateway_process=spawn('gateway-migrated',REPO/'IMV2Server/.build/debug/IMV2ServerApp',environment('gateway'))
-            wait_listener(ports['account']);wait_listener(ports['gateway'])
-            if room_route()!=shard: raise RuntimeError('room shard changed during relocation')
-            replay = run([binary], env=original_send, timeout=45).stdout.decode().split()
-            if replay != [room, message]: raise RuntimeError('pre-migration operation returned a different receipt')
-            run([binary],env=receiver,timeout=45)
-            new_ids={message}
-            for writer,target,reader in [(peer_probe,issued['userID'],probe),(probe,peer['userID'],peer_probe)]:
-                sent_room,sent_message=run([binary],env=dict(writer,IM_V2_GATEWAY_PROBE_MODE='sendDirectMessage',
-                    IM_V2_GATEWAY_PROBE_TARGET_USER_ID=target),timeout=45).stdout.decode().strip().split()
-                if sent_room!=room or sent_message in new_ids: raise RuntimeError('unexpected post-migration receipt')
-                new_ids.add(sent_message)
-                run([binary],env=dict(reader,IM_V2_GATEWAY_PROBE_MODE='receiveDirectMessage',
-                    IM_V2_GATEWAY_PROBE_EXPECTED_ROOM_ID=room,IM_V2_GATEWAY_PROBE_EXPECTED_MESSAGE_ID=sent_message),timeout=45)
-            print(f'PASS relocated {shard} to a second PostgreSQL instance, source inaccessible, original ACK replay, history and both message directions verified',flush=True)
+        if args.core_restart:
+            def core_epoch():
+                return int(run([PG/'psql', '-XAt', '-h', '127.0.0.1', '-p', ports['pg'],
+                    '-U', 'imv2_e2e', '-d', 'imv2_e2e', '-c',
+                    'SELECT epoch FROM im_v2.room_core_writer WHERE singleton AND incarnation IS NOT NULL'],
+                    timeout=10).stdout)
+            old_epoch = core_epoch()
+            gateway_process.terminate()
+            if gateway_process.wait(timeout=75) != 0:
+                raise RuntimeError('owned Core did not drain before restart')
+            processes.remove(gateway_process)
+            gateway_process = spawn('gateway-restarted', REPO/'IMV2Server/.build/debug/IMV2ServerApp',
+                                    environment('gateway'))
+            wait_listener(ports['gateway'])
+            if core_epoch() != old_epoch + 1:
+                raise RuntimeError('new Core did not advance the database writer epoch')
+            replay = run([binary], env=original_send, timeout=45).stdout.decode().strip().split()
+            if replay != [room, message]:
+                raise RuntimeError('Core restart changed the durable send receipt')
+            run([binary], env=receiver, timeout=45)
+            print('PASS Core restart, writer epoch advance, ACK replay and recipient history', flush=True)
         if args.push_wake_ui:
             sys.path.insert(0,str(REPO/'scripts'))
             from v2_app_room_recovery_snapshot import snapshot as read_push_room
@@ -506,9 +474,9 @@ def main():
         if pg_started:
             try:
                 all_facts=[]
-                for shard in room_ids:
-                    facts=run([PG/'psql','-X','-h','127.0.0.1','-p',room_port_overrides.get(shard,ports['pg']),
-                        '-U','imv2_e2e','-d',db_name(shard),'-tAc',
+                for shard in ('rooms-primary',):
+                    facts=run([PG/'psql','-X','-h','127.0.0.1','-p',ports['pg'],
+                        '-U','imv2_e2e','-d','imv2_e2e','-tAc',
                     "SELECT COALESCE(json_agg(json_build_object('messageID',m.message_id,'roomID',m.room_id,"
                     "'contentRevision',m.content_revision,'withdrawn',m.withdrawn_at IS NOT NULL,"
                     "'roomHead',r.room_sequence,'eventTypes',(SELECT json_agg(e.event_type ORDER BY e.room_sequence) "
@@ -518,17 +486,13 @@ def main():
                 (root/'message-facts.json').write_text(json.dumps(all_facts)+'\n')
             except Exception as error:
                 (root/'message-facts-error.log').write_text(type(error).__name__+'\n')
-        # Preserve control quorum until all owned business processes settle.
-        business_processes = [process for process in processes if process not in placement_processes]
-        for group in (list(reversed(business_processes)), list(reversed(placement_processes))):
-            for process in group:
-                if process.poll() is None: process.terminate()
-            deadline = time.monotonic() + 75
-            for process in group:
-                try: process.wait(timeout=max(.1, deadline-time.monotonic()))
-                except subprocess.TimeoutExpired: process.kill();process.wait()
+        for process in reversed(processes):
+            if process.poll() is None: process.terminate()
+        deadline = time.monotonic() + 75
+        for process in reversed(processes):
+            try: process.wait(timeout=max(.1, deadline-time.monotonic()))
+            except subprocess.TimeoutExpired: process.kill();process.wait()
         for log in logs: log.close()
-        if target_started: run([PG/'pg_ctl','-D',root/'target','-m','fast','-w','stop'])
         if pg_started: run([PG/'pg_ctl','-D',root/'pg','-m','fast','-w','stop'])
         print('owned stack stopped; diagnostics retained at '+str(root),flush=True)
         if push_cleanup_error is not None: raise push_cleanup_error

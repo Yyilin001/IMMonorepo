@@ -186,7 +186,7 @@ public struct V2ReadReceiptPreferencePropagationWorker: Sendable {
             SELECT pair.room_id,
                    CASE WHEN pair.lower_user_id = \(bind: lease.actorUserID)
                         THEN pair.higher_user_id ELSE pair.lower_user_id END AS peer_user_id
-            FROM im_v2.direct_room_owner_routes AS pair
+            FROM im_v2.direct_room_pairs AS pair
             WHERE (pair.lower_user_id = \(bind: lease.actorUserID)
                 OR pair.higher_user_id = \(bind: lease.actorUserID))
               AND (\(bind: lease.enumerationCheckpoint) IS NULL

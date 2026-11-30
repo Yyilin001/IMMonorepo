@@ -10,7 +10,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from prepare_v2_virtual_actor_capacity_fixture import guard, private_write, quoted, sql_insert, stable_uuid
+from v2_benchmark_fixture_sql import guard, private_write, quoted, sql_insert, stable_uuid
 
 
 def main():
@@ -49,24 +49,19 @@ def main():
     common = sql_insert('public_user_profiles', 'user_id, public_handle, display_name, revision, created_at, updated_at', [
         f"({quoted(u)}, 'va_capacity_{i}', 'VA Capacity {i}', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)" for i, u in enumerate(users)])
     common += sql_insert('user_direct_send_policy_versions', 'user_id,revision,updated_at', [f"({quoted(u)},1,CURRENT_TIMESTAMP)" for u in users])
-    common += f"INSERT INTO im_v2.user_shard_router_configuration (configuration_key,router_epoch,default_write_bucket,updated_at) VALUES (TRUE,1,{quoted(bucket)},CURRENT_TIMESTAMP);\n"
     write('common.sql', header + common + 'COMMIT;\n')
     auth = sql_insert('auth_devices', 'user_id,device_id,created_at,session_expires_at,last_active_at,display_name,platform', [
         f"({quoted(u)},{quoted(d)},CURRENT_TIMESTAMP,{quoted(expiry)}::timestamptz,CURRENT_TIMESTAMP,'Capacity device','Load generator')" for u, d in zip(users, devices)])
     auth += sql_insert('device_access_tokens', 'token_hmac,user_id,device_id,issued_at,expires_at', [
         f"({quoted(hmac.new(key,t.encode(),hashlib.sha256).hexdigest())},{quoted(u)},{quoted(d)},CURRENT_TIMESTAMP,{quoted(expiry)}::timestamptz)" for u,d,t in zip(users,devices,tokens)])
     write('auth-control.sql', header + auth + 'COMMIT;\n')
-    route_rows, pair_routes, pairs, memberships = [], [], [], []
+    pairs, memberships = [], []
     for i, room in enumerate(rooms):
         low, high = sorted((users[i], users[(i+1)%args.users]))
-        route_rows.append(f"({quoted(room)},{quoted(shard)},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
-        pair_routes.append(f"({quoted(low)},{quoted(high)},{quoted(room)},{quoted(shard)},0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
         # Mutual send permission avoids stranger-message policy becoming the workload.
         pairs.append(f"({quoted(low)},{quoted(high)},{quoted(room)},CURRENT_TIMESTAMP,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE)")
         memberships.extend(f"({quoted(room)},{quoted(u)},'member',1)" for u in (low,high))
-    control = sql_insert('room_owner_routes','room_id,room_shard_id,route_epoch,created_at,updated_at',route_rows)
-    control += sql_insert('direct_room_owner_routes','lower_user_id,higher_user_id,room_id,room_shard_id,route_epoch,created_at,updated_at',pair_routes)
-    write('control.sql',header + control + 'COMMIT;\n')
+    write('control.sql', header + 'COMMIT;\n')
     owner = f"INSERT INTO im_v2.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ({quoted(shard)},{quoted(profile)},{quoted(lease)},1,{quoted(expiry)}::timestamptz,{limit});\n"
     owner += sql_insert('rooms','room_id,room_kind,room_shard_id,room_sequence,membership_revision,capacity_profile_id,capacity_class',[
         f"({quoted(r)},'direct',{quoted(shard)},0,1,{quoted(profile)},'standard')" for r in rooms])

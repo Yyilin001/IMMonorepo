@@ -432,7 +432,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let aliasLease = UUID()
             try await sql.raw("INSERT INTO im_v2.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) SELECT 'room-wave-b',capacity_profile_id,\(bind: aliasLease),generation,valid_until,command_window_limit FROM im_v2.shard_admission_pools WHERE room_shard_id='room-b'").run()
             try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-wave-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='room-wave-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-wave-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET shard_lease_id=\(bind: aliasLease) WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             @Sendable func command(_ room: RoomID, _ text: String) throws -> V2MessageSendOperationCommand {
                 try .init(command: .init(roomID: room, senderUserID: senderID, clientMessageID: .init(uuid: UUID()),

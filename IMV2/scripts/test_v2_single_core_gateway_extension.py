@@ -7,6 +7,20 @@ from pathlib import Path
 
 
 class GatewayExtensionTests(unittest.TestCase):
+    def test_retired_topology_options_are_rejected_before_writing_keys(self):
+        script = Path(__file__).with_name("prepare_v2_room_actor_configuration.py")
+        with tempfile.TemporaryDirectory() as path:
+            output = Path(path) / "deployment"
+            command = [sys.executable, script, "--output-dir", output,
+                       "--host", "core=localhost:7337", "--shards", "rooms"]
+            for extra in (["--host", "second-core=localhost:7338"],
+                          ["--placement-voter", "voter=localhost:7338"],
+                          ["--user-buckets", "users,users-second"]):
+                with self.subTest(extra=extra):
+                    result = subprocess.run([*command, *extra], capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+
     def test_extension_preserves_identity_and_refuses_authority_changes(self):
         script = Path(__file__).with_name("prepare_v2_room_actor_configuration.py")
         with tempfile.TemporaryDirectory() as path:

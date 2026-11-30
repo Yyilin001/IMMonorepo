@@ -17,13 +17,10 @@ public enum V2RoomActorApplicationConfigurationError: Error, Equatable, Sendable
 /// 发现结果不得扩展已配置的服务、Host 或数据库分片集合。
 public struct V2RoomActorApplicationConfiguration: Sendable {
     private var configurationPath: String?
-    package var startupGate: V2RoomHostStartupGate? = nil
-    public let placementControl: V2PlacementControlConfiguration?
-    public var isSingleCore: Bool { placementControl == nil }
-    public var isSingleCoreIngress: Bool { isSingleCore && hostIdentity == nil }
+    public var isSingleCoreIngress: Bool { hostIdentity == nil }
 
     public var fixedRealtimeOwnerNodeID: String? {
-        guard isSingleCore, let core = discovery.peers.first else { return nil }
+        guard let core = discovery.peers.first else { return nil }
         return realtimePeers.first {
             $0.serviceID == core.serviceID.rawValue && $0.address == core.address && $0.port == core.port
         }?.nodeID
@@ -60,23 +57,6 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
                       hostsRooms: hostsRooms, configuredShardIDs: configuredShardIDs,
                       batchWaitMilliseconds: batchWaitMilliseconds)
         configurationPath = path
-        let gateDirectory = environment.value(for: "IMV2_ROOM_ACTOR_STARTUP_GATE_DIRECTORY")
-        let gateToken = environment.value(for: "IMV2_ROOM_ACTOR_STARTUP_GATE_TOKEN")
-        let gateSupervisor = environment.value(for: "IMV2_ROOM_ACTOR_STARTUP_SUPERVISOR_ID")
-        if gateDirectory != nil || gateToken != nil || gateSupervisor != nil {
-            guard let directory = gateDirectory, directory.hasPrefix("/"), !directory.contains("\0"),
-                  let tokenText = gateToken, let token = UUID(uuidString: tokenText),
-                  let supervisorText = gateSupervisor, let host = hostIdentity, !isSingleCore else {
-                throw V2RoomActorApplicationConfigurationError.invalidConfiguration
-            }
-            let supervisor = try V2ActorServiceID(supervisorText)
-            guard try trust.configuredService(supervisor).permissions ==
-                Set([.placementRead, .placementWrite, .placementExclude]) else {
-                throw V2RoomActorApplicationConfigurationError.invalidConfiguration
-            }
-            startupGate = try .init(directory: URL(fileURLWithPath: directory, isDirectory: true),
-                host: host, serviceID: signer.serviceID, supervisorID: supervisor, launchToken: token)
-        }
     }
 
     /// Only the explicitly provisioned ingress roster is reloadable. Room authority,
@@ -121,21 +101,14 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
         return bytes
     }
 
-    /// Managed launches publish their actual incarnation before any SQL pool,
-    /// registration, discovery or business listener starts. Manual native
-    /// deployments have no gate and cannot use managed exclusion by inference.
-    public func awaitSupervisedStartup(deadline: ContinuousClock.Instant = .now + .seconds(120)) async throws {
-        try await startupGate?.wait(deadline: deadline)
-    }
-
     init(document: Document, hostsRooms: Bool?, configuredShardIDs: Set<String>,
          batchWaitMilliseconds: Int64 = 2) throws {
         guard !document.name.isEmpty, document.name.utf8.count <= 128,
               Self.isDNSName(document.address),
               (1...65_535).contains(document.port), (1...64).contains(document.threadPoolSize),
-              (document.singleCore == true) == (document.placementControl == nil),
-              !configuredShardIDs.isEmpty, configuredShardIDs.count <= 256,
-              (1...256).contains(document.services.count), (1...256).contains(document.peers.count),
+              document.singleCore == true, document.placementControl == nil,
+              configuredShardIDs.count == 1,
+              (1...256).contains(document.services.count), document.peers.count == 1,
               (hostsRooms == nil || hostsRooms == (document.hostID != nil)), (1...25).contains(batchWaitMilliseconds) else {
             throw V2RoomActorApplicationConfigurationError.invalidConfiguration
         }
@@ -265,16 +238,9 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
         }
         self.trust = try .init(services: trusted)
         self.tls = tls
-        if let control = document.placementControl {
-            self.placementControl = try .init(document: control, name: document.name,
-                address: document.address, roomPort: document.port, tls: tls, signer: self.signer, trust: self.trust,
-                processIncarnation: processIncarnation, shards: configuredShardIDs, roomPeers: peers, serviceAccess: access)
-        } else {
-            guard peers.count == 1, let placement = document.policyPlacement,
-                  placement.owners.allSatisfy({ $0.hostID == peers[0].hostID.uuidValue }) else {
-                throw V2RoomActorApplicationConfigurationError.invalidConfiguration
-            }
-            self.placementControl = nil
+        guard let placement = document.policyPlacement,
+              placement.owners.allSatisfy({ $0.hostID == peers[0].hostID.uuidValue }) else {
+            throw V2RoomActorApplicationConfigurationError.invalidConfiguration
         }
         self.discovery = try .init(peers: peers)
         self.allowedShards = allowed
@@ -293,19 +259,10 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
             }
             realtimePeers.append(.init(nodeID: peer.nodeID, serviceID: peer.serviceID, address: peer.address, port: peer.port))
         }
-        // A dedicated exclusion caller starts only its control transport. It
-        // must not acquire realtime publishing/receiving roles just to parse
-        // the shared deployment configuration.
+        // Admin can call policy without opening a realtime endpoint.
         let callerPermissions = try self.trust.configuredService(signingID).permissions
-        let exclusionOnly = identity == nil && self.placementControl != nil && self.placementControl?.identity == nil &&
-            document.policyPlacement == nil &&
-            (callerPermissions == Set([.placementRead, .placementWrite, .placementExclude]) ||
-             callerPermissions == Set([.placementRead, .placementWrite, .placementMembership]) ||
-             callerPermissions == Set([.placementRead, .placementWrite, .roomCoordination]))
-        // The admin process calls the Policy Owner and never installs a realtime endpoint.
-        let policyCallerOnly = identity == nil && self.placementControl?.identity == nil &&
-            document.policyPlacement != nil && callerPermissions == Set([.policyMutation, .placementRead])
-        guard exclusionOnly || policyCallerOnly || realtimePeers.contains(where: { $0.serviceID == document.serviceID && $0.address == document.address && $0.port == document.port }) else {
+        let policyCallerOnly = identity == nil && callerPermissions == Set([.policyMutation])
+        guard policyCallerOnly || realtimePeers.contains(where: { $0.serviceID == document.serviceID && $0.address == document.address && $0.port == document.port }) else {
             throw V2RoomActorApplicationConfigurationError.invalidConfiguration
         }
         self.realtimePeers = realtimePeers.sorted { $0.nodeID < $1.nodeID }
@@ -344,7 +301,8 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
     }
 
     struct Document: Decodable, Sendable {
-        let placementControl: V2PlacementControlConfiguration.Document?
+        struct RetiredPlacementControl: Decodable, Sendable {}
+        let placementControl: RetiredPlacementControl?
         let name: String
         let address: String
         let port: Int
@@ -386,14 +344,5 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
             let shardIDs: [String]
             let maximumRooms: Int
         }
-    }
-}
-
-extension V2RoomActorApplicationConfiguration {
-    /// A caller's write authority is independent from the shards it hosts.
-    package var transferShardIDs: Set<String> {
-        guard let service = try? trust.configuredService(signer.serviceID),
-              service.permissions.isSuperset(of: [.placementRead, .placementWrite, .roomCoordination]) else { return [] }
-        return placementControl?.writers[signer.serviceID] ?? []
     }
 }

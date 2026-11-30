@@ -149,8 +149,8 @@ enum IMV2AdminServerApp {
                 try await V2SchemaReadiness.verify(database: ownerDatabase)
                 roomDatabases[storage.shardID] = ownerDatabase
             }
-            try await V2FixedShardSources.verify(control: database, rooms: configuration.roomShardStorage,
-                users: nil) { shardDatabasesByURL[$0] }
+            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
+                rooms: configuration.roomShardStorage)
             // 独立管理身份只调用受权 Policy Owner，保持原有禁用事务边界。
             stage = "admin_policy_caller"
             let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration,

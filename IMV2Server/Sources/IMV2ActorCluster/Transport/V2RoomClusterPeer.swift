@@ -12,50 +12,6 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
     // Bound inline codec work by the already prepared model cost and received
     // reply bytes. This only selects execution; wire admission limits are unchanged.
     private static let maximumInlineMessageCodecBytes = 16_384
-    package func writePlacement(_ request: V2PlacementRaftWire, on host: V2ActorHostIdentity,
-        deadline: ContinuousClock.Instant) async throws -> V2PlacementRaftWire {
-        guard request.isBounded else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
-        let response = try await exchange(.placementWrite(request), on: host,
-            principal: .service, deadline: deadline, roomToken: nil)
-        if case .failure(let failure) = response { throw failure }
-        guard case .placementWrite(let reply) = response, reply.isBounded, reply.shardID == request.shardID else {
-            throw V2RoomCallFailure.outcomeUnknown
-        }
-        return reply
-    }
-    package func readPlacement(_ request: V2PlacementRaftWire, on host: V2ActorHostIdentity,
-        deadline: ContinuousClock.Instant) async throws -> V2PlacementRaftWire {
-        guard request.isBounded else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
-        let response = try await exchange(.placementRead(request), on: host,
-            principal: .service, deadline: deadline, roomToken: nil)
-        if case .failure(let failure) = response { throw failure }
-        guard case .placementRead(let reply) = response, reply.isBounded, reply.shardID == request.shardID else {
-            throw V2RoomCallFailure.outcomeUnknown
-        }
-        return reply
-    }
-    package func exchangeRaft(_ request: V2PlacementRaftWire, on host: V2ActorHostIdentity,
-        deadline: ContinuousClock.Instant) async throws -> V2PlacementRaftWire {
-        guard request.isBounded else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
-        let response = try await exchange(.placementRaft(request), on: host,
-            principal: .service, deadline: deadline, roomToken: nil)
-        if case .failure(let failure) = response { throw failure }
-        guard case .placementRaft(let reply) = response, reply.isBounded, reply.shardID == request.shardID else {
-            throw V2RoomCallFailure.outcomeUnknown
-        }
-        return reply
-    }
-    package func drainPlacement(_ request: V2ActorPlacementDrainWire, on host: V2ActorHostIdentity,
-        deadline: ContinuousClock.Instant) async throws -> V2ActorPlacementDrainReceipt {
-        guard request.isBounded else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
-        let response = try await exchange(.drainPlacement(request), on: host,
-            principal: .service, deadline: deadline, roomToken: nil)
-        if case .failure(let failure) = response { throw failure }
-        guard case .placementDrained(let receipt) = response,
-              try receipt.matches(request, host: host) else { throw V2RoomCallFailure.outcomeUnknown }
-        return receipt.receipt
-    }
-
     package func forwardPair(_ pair: V2ActorForwardPairWire, token: V2RoomActivationToken,
         deadline: ContinuousClock.Instant) async throws -> V2ActorForwardMessageResultWire {
         let response = try await exchange(.forwardPair(token: token, pair: pair), on: token.host,
@@ -1886,10 +1842,7 @@ private extension V2ActorRPCRequest {
     var transportTraffic: IMTrafficClass {
         get throws {
             switch self {
-            case .placementRaft(let wire):
-                if case .snapshot = try V2PlacementRaftWireCodec.decodeRequest(wire) { return .bulk }
-                return .control
-            case .placementWrite, .placementRead, .drainPlacement, .activate, .lookup: return .control
+            case .activate, .lookup: return .control
             case .recoveryBatch: return .bulk
             default: return .rpc
             }

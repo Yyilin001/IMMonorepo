@@ -94,11 +94,11 @@ assert_scalar() {
 # remote-device security metadata. Counts include views and application-only
 # triggers; retired ledgers must remain absent rather than be recreated.
 assert_scalar 'im_v2 relation count' \
-  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im_v2'" '178'
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im_v2'" '173'
 assert_scalar 'unused Room Core writer authority' \
   "SELECT count(*) FROM im_v2.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
 assert_scalar 'im_v2 index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im_v2'" '384'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im_v2'" '377'
 assert_scalar 'im_v2 application trigger count' \
   "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im_v2' AND NOT trigger.tgisinternal" '66'
 assert_scalar 'im_v2 function count' \
@@ -107,8 +107,8 @@ assert_scalar 'im_v2 function count' \
 # A same-named trigger function is not enough: replacing its body must fail
 # readiness, as must a nullable ready-variant constraint or a weakened replay key.
 for drift in \
-  "DROP TABLE im_v2.deployment_shard_sources;" \
-  "ALTER TABLE im_v2.user_shard_router_configuration DROP COLUMN fixed_buckets CASCADE;" \
+  "CREATE TABLE im_v2.deployment_shard_sources (obsolete boolean);" \
+  "ALTER TABLE im_v2.rooms DISABLE TRIGGER rooms_recovery_fence;" \
   "ALTER TABLE im_v2.group_join_requests DISABLE TRIGGER group_join_review_authority;" \
   'CREATE OR REPLACE FUNCTION im_v2.advance_group_join_review_authority() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;' \
   "DROP TABLE im_v2.author_presentation_control_changes;" \

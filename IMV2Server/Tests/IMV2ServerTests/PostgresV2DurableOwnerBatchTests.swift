@@ -24,7 +24,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let otherLease = UUID()
                 try await sql.raw("INSERT INTO im_v2.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) SELECT 'room-local-b',capacity_profile_id,\(bind: otherLease),generation,valid_until,command_window_limit FROM im_v2.shard_admission_pools WHERE room_shard_id='room-a'").run()
                 try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-local-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-                try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='room-local-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
+                try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-local-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
                 try await sql.raw("UPDATE im_v2.room_admission SET shard_lease_id=\(bind: otherLease) WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             }
             let observer = DurableOwnerBatchObserver(), metrics = V2SendOperationBatchMetrics()
@@ -550,7 +550,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         let received = try await [firstACK.value, secondACK.value]
                         if scenario != "byteLimit" {
                             let callers = publishingTasks.withLock { $0 }
-                            #expect(callers == [1, 1] || callers == [2, 2])
+                            #expect(callers.sorted() == [1, 2])
                             #expect(cancelledPublications.withLock { $0 } == (scenario == "cancelAfterCommit" ? 2 : 0))
                         }
                         await scheduler.shutdown()

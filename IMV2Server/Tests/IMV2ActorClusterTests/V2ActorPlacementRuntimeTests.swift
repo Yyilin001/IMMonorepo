@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import IMV2Core
@@ -83,7 +84,6 @@ struct V2ActorPlacementRuntimeTests {
         let registered = await log.load()
         #expect(registered.slots == initial.slots && registered.revision == 2)
         #expect(registered.registration(for: host.hostID) == .init(host: host, retired: false))
-        #expect(try V2ActorPlacementProtobuf.decode(V2ActorPlacementProtobuf.encode(registered)) == registered)
         try await runtime.retireAfterDrain(.init(host: host), shards: ["room-a"])
         let retired = await log.load()
         #expect(retired.slots == initial.slots && retired.revision == 3)

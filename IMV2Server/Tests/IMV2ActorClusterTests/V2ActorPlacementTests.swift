@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import IMV2Core

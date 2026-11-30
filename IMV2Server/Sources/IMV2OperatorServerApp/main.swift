@@ -156,8 +156,10 @@ enum IMV2OperatorServerApp {
                 forwardReplayStores[storage.shardID] = PostgresV2ForwardWorkReplayStore(database: ownerDatabase)
                 roomDatabases[storage.shardID] = ownerDatabase
             }
-            try await V2FixedShardSources.verify(control: database, rooms: configuration.roomShardStorage,
-                users: configuration.userShardStorage) { shardDatabasesByURL[$0] }
+            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
+                rooms: configuration.roomShardStorage, users: configuration.userShardStorage)
+            guard let localUserStore = configuration.userShardStorage.first else { throw V2UserShardRouterError.invalidRoute }
+            let localUserRoute = try V2UserShardRoute(bucket: localUserStore.bucket, observedRouterEpoch: 1)
             // Queue replay remains local; policy changes use the authenticated
             // caller only when owner authorization is configured.
             stage = "operator_policy_caller"
@@ -192,7 +194,7 @@ enum IMV2OperatorServerApp {
                     deviceAvailability: V2PostgresDeviceAvailabilityChecker(
                         database: database
                     ),
-                    routeFence: V2PostgresUserShardRouter(database: database),
+                    routeFence: V2PostgresUserShardRouter(database: database, route: localUserRoute),
                     coLocatedControlBuckets: coLocatedControlBuckets,
                     capabilityProfile: configuration.capabilityProfile
                 )

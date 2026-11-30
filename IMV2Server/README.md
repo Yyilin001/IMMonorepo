@@ -10,7 +10,7 @@
 
 服务端使用 Swift 6.4.2，macOS 环境要求 macOS 26.2 或更高版本，并固定使用 Vapor 5.0.0-beta.3。Linux 编译和 CI 使用同一份 Swift 6.4.2 Jammy 镜像，部署使用同版本的 Jammy slim 运行镜像。数据库所有权、关闭顺序、依赖边界与验证要求见 [Vapor 5 迁移合同](../IMV2/docs/00-foundation/vapor5-migration.md)。
 
-1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。尚未发布的项目只安装当前结构，历史升级脚本和混合版本部署路径已移除。
+1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。新部署使用 `im-v2-current-85` 空库结构。房间归属从房间记录读取，用户写入目标通过部署配置指定。
 2. 通过部署密钥存储提供 PEM 证书链和私钥文件。
 3. 提供至少 32 字节的随机访问令牌 HMAC 密钥，使用 Base64 编码。网关仅持久化高熵不透明访问令牌的 HMAC 摘要。
 4. 部署独立可信的账户/设备凭据签发服务，为其提供独立的随机 32 字节 ChaChaPoly 重放信封密钥。它在验证账户认证因素后调用 `V2PostgresDeviceCredentialService`；网关进程不得持有签发方的信封密钥。网关不接受客户端载荷提供的用户 ID。只有注入生产 `V2AccountAssertionVerifier`、TLS/限流策略、入口授权与客户端限流密钥，以及密钥供应机制后，才能在账户服务监听器上挂载 `V2VaporDeviceCredentialRoutes`；不得注册到实时网关监听器。
@@ -27,11 +27,13 @@
 
 ## 单活 Room Core 部署
 
+服务运行时只支持一个固定的 Room Core。接入 Gateway 可以独立部署并扩容。旧的多 Room Host 配置、Placement/Host Supervisor 可执行产品和房间分区转移命令已退役。历史集群诊断需使用对应的旧源码版本。
+
 用一个 `IMV2ServerApp` 进程同时运行 TCP Gateway 和 Room Core。Room、用户和控制存储共用一个 PostgreSQL database 的 `im_v2` schema。所有进程使用相同的 Room、用户存储 ID，业务侧只配置一个 Room 存储和一个用户存储。按上文安装当前 schema，再安装实时 journal。
 
 ```sh
 bash IMV2/scripts/install_v2_realtime_journal.sh -- "$IM_V2_DATABASE_URL"
-python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
+python3 IMV2/scripts/prepare_v2_room_actor_configuration.py \
   --identity-seed "$IMV2_DEPLOYMENT_UUID" \
   --output-dir /run/imv2-actors --mount-root /run/im-v2-room-actor \
   --host gateway=gateway.internal:7337 \
@@ -40,7 +42,7 @@ python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
   --shards rooms-primary --user-buckets users-primary
 ```
 
-首次部署时为 `IMV2_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_V2_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库写入 epoch 1 的 `im_v2.user_shard_router_configuration`，并按部署容量预置 `rooms-primary` 的准入租约。Room、用户和控制存储使用安装到主库中的同一个 journal 源。数据库总连接预算要给 Core 权限会话留一条连接。
+首次部署时为 `IMV2_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_V2_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库按部署容量预置 `rooms-primary` 的准入租约。Room、用户和控制存储使用安装到主库中的同一个 journal 源。数据库总连接预算要给 Core 权限会话留一条连接。
 
 生成的 `singleCore` 文档固定一个 Core，并包含各调用方的 mTLS 身份。调用方在固定地址验证 Core 的当前进程身份。收件游标和同步数据保存在主库。
 
@@ -49,7 +51,7 @@ python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
 Core 与接入层分开部署时，可以只运行一台面向客户端的 Gateway。首次生成配置的示例如下。
 
 ```sh
-python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
+python3 IMV2/scripts/prepare_v2_room_actor_configuration.py \
   --output-dir /run/imv2-actors --mount-root /run/im-v2-room-actor \
   --host room-core=room-core.internal:7337 \
   --gateway gateway-0=gateway-0.internal:7337 \
@@ -57,7 +59,7 @@ python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
   --shards rooms-primary --user-buckets users-primary
 ```
 
-把客户端 TLS 流量全部送到 `gateway-0`，Core 的客户端监听只绑定回环地址。两个进程分别使用自己的节点身份和凭据目录。按目标连接数设置 Gateway 的 `IM_V2_MAX_CONNECTIONS`，并将 `IM_V2_RATE_LIMIT_MAX_TRACKED_IDENTITIES` 至少设为该上限的两倍。例如 5 万在线的测试可设为 60,000 和 120,000，环境变量中填写不带逗号的十进制整数。为监听器、内部 RPC 和数据库连接预留文件描述符。单台接入节点重启时，其全部客户端都要重连并恢复订阅。
+先启动 Core 并等它就绪，再启动接入 Gateway。把客户端 TLS 流量全部送到 `gateway-0`，Core 的客户端监听只绑定回环地址。两个进程分别使用自己的节点身份和凭据目录。按目标连接数设置 Gateway 的 `IM_V2_MAX_CONNECTIONS`，并将 `IM_V2_RATE_LIMIT_MAX_TRACKED_IDENTITIES` 至少设为该上限的两倍。例如 5 万在线的测试可设为 60,000 和 120,000，环境变量中填写不带逗号的十进制整数。为监听器、内部 RPC 和数据库连接预留文件描述符。单台接入节点重启时，其全部客户端都要重连并恢复订阅。
 
 ### 增加接入 Gateway
 
@@ -66,7 +68,7 @@ python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
 以下示例给上一节的单台独立接入部署新增 `gateway-2`。先让现有节点能通过内部 DNS 解析它的地址。在保管完整私有部署目录的主机上运行配置工具，列出原有 Core、所有调用方、所有已登记的 Gateway，再追加新节点。沿用首次部署的存储 ID、策略分区数、房间容量和进程内凭据挂载路径。
 
 ```sh
-python3 IMV2/scripts/prepare_v2_room_actor_configuration.py --single-core \
+python3 IMV2/scripts/prepare_v2_room_actor_configuration.py \
   --extend-from /run/imv2-actors --output-dir /run/imv2-actors-next \
   --mount-root /run/im-v2-room-actor \
   --host room-core=room-core.internal:7337 \
@@ -185,7 +187,7 @@ Room Host 启动时读取 `IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT`，取值为 1 �
 - 普通编辑和作者撤回追加有序房间事件，使用不可变受理事实与当前操作授权；房间读取同时执行受理时和事件时的可见性约束。缺少受理事实时，在变更状态前拒绝新操作。已完成操作重放仍保持幂等。房间续读可以扫描不可见事件；新编辑携带完整替换状态，使客户端可以跨越已授权的版本缺口。见[变更授权](../docs/reviews/message-mutation-delivery-authority-contract.md)、[读取合同](../docs/reviews/message-mutation-read-contract.md)和[替换合同](../docs/reviews/message-edit-replacement-contract.md)。
 - 成员增加/移除由 Owner 授权，并使用版本围栏。源事务共同记录持久操作结果、房间事件及必要的个人状态发件箱效果；响应丢失后可以重放原操作 ID，不产生第二次成员变更。
 - 每个副本的 `IM_V2_GATEWAY_NODE_ID` 必须唯一。它限定重放设备撤销事件和关闭本地实时连接所用的持久游标范围。
-- `IM_V2_USER_SHARD_BUCKET`、`IM_V2_USER_SHARD_ROUTER_EPOCH` 和 `IM_V2_USER_SHARD_STORES_JSON` 配置当前静态逻辑桶路由。个人状态投影写入配置的当前存储，控制面效果跨数据库保留持久幂等性。见[静态用户分片部署范围](../IMV2/docs/10-operations/user-shard-migration-runbook.md)。在线复制、切换与回滚不属于当前运行时。
+- `IM_V2_USER_SHARD_BUCKET` 与 `IM_V2_USER_SHARD_STORES_JSON` 指定同一个单库用户存储。见[单库用户存储配置](../IMV2/docs/10-operations/user-shard-migration-runbook.md)。
 - `IM_V2_DIRECT_ROOM_SHARD_ID` 选择新建双人房间使用的准入池，接受单个池 ID 或有界的逗号分隔列表。无序用户对的哈希选择稳定池，避免双方分别打开时拆成两个会话。配置的每个池必须持有所选容量配置的有效租约。私聊用户对及其房间配置不可变，因此切换 `IM_V2_CAPACITY_PROFILE_ID` 时，需要新测试用户对或重新初始化环境；其他配置下的已有用户对在打开时返回可重试 `UNAVAILABLE`，而非之后消息写入失败。`IM_V2_STRANGER_MESSAGE_MAX_PER_WINDOW` 和 `IM_V2_STRANGER_MESSAGE_WINDOW_SECONDS` 在持久消息事务中执行，普通基线为每 24 小时 3 条消息。
 - `IM_V2_GROUP_ROOM_SHARD_ID` 选择原子创建群房间及初始成员时使用的准入池。
 - 内容审核有逐消息持久发件箱和租约围栏工作器。`IM_V2_CONTENT_REVIEW_MODE=disabled` 停止创建新任务及启动工作器，不删除已有任务；禁用期间受理的消息不会回填。启用时设置 `enabled` 并配置 `IM_V2_CONTENT_REVIEW_SAFETY_ACTOR_USER_ID`。该身份是审计主体，不是客户端身份，也不要求为房间成员。`...VIOLATION_TERMS` 和 `...ESCALATION_TERMS` 仅为确定性基线；生产 AI/OCR/图片/视频适配器实现相同 `V2ContentReviewing` 边界。后续发现违规时，使用现有有序墓碑事件隐藏内容、撤销消息媒体引用，客户端删除可搜索及携带内容的本地字段。

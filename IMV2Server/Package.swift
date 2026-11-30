@@ -17,8 +17,6 @@ let package = Package(
         .library(name: "IMV2ServerGateway", targets: ["IMV2ServerGateway"]),
         .library(name: "IMV2ServerHTTP", targets: ["IMV2ServerHTTP"]),
         .executable(name: "IMV2ResourceImageWorker", targets: ["IMV2ResourceImageWorker"]),
-        .executable(name: "IMV2PlacementControlApp", targets: ["IMV2PlacementControlApp"]),
-        .executable(name: "IMV2RoomHostSupervisorApp", targets: ["IMV2RoomHostSupervisorApp"]),
         .executable(name: "IMV2ServerApp", targets: ["IMV2ServerApp"]),
         .executable(name: "IMV2AccountServerApp", targets: ["IMV2AccountServerApp"]),
         .executable(name: "IMV2OperatorServerApp", targets: ["IMV2OperatorServerApp"]),
@@ -26,7 +24,6 @@ let package = Package(
         .executable(name: "IMV2LocalGatewayProbe", targets: ["IMV2LocalGatewayProbe"]),
         .executable(name: "IMV2GatewayLoadGenerator", targets: ["IMV2GatewayLoadGenerator"]),
         .executable(name: "VirtualActorCompatibilityProbe", targets: ["VirtualActorCompatibilityProbe"]),
-        .executable(name: "VirtualActorBusinessProbe", targets: ["VirtualActorBusinessProbe"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.35.0"),
@@ -68,15 +65,6 @@ let package = Package(
             .product(name: "NIOPosix", package: "swift-nio"),
             .product(name: "NIOEmbedded", package: "swift-nio")]),
         .executableTarget(name: "IMV2ResourceImageWorker"),
-        .executableTarget(name: "IMV2PlacementControlApp",
-            dependencies: ["IMV2ActorApplication", "IMV2Server", "IMV2ServerContracts", "IMV2ServerApplication",
-                           .product(name: "Logging", package: "swift-log")]),
-        .executableTarget(name: "IMV2RoomHostSupervisorApp",
-            dependencies: ["IMV2ActorApplication", "IMV2ActorCluster", "IMV2ActorContracts", "IMV2Server", "IMV2ServerContracts", "IMV2ServerApplication",
-                .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
-                .product(name: "AsyncHTTPClient", package: "async-http-client"),
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "NIOPosix", package: "swift-nio")]),
         .target(
             name: "IMV2ActorContracts",
             dependencies: ["IMV2Core", .product(name: "SwiftProtobuf", package: "swift-protobuf")]
@@ -105,9 +93,15 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
             ]
         ),
+        .target(
+            name: "IMV2RoomPlacementTestSupport",
+            dependencies: ["IMV2ActorCluster", "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2Core",
+                           .product(name: "Crypto", package: "swift-crypto")],
+            path: "Tests/Support/RoomPlacement"
+        ),
         .testTarget(
             name: "IMV2ActorClusterTests",
-            dependencies: ["IMV2ActorCluster", "IMV2ActorContracts", "IMV2Core", "IMV2ServerGateway",
+            dependencies: ["IMV2RoomPlacementTestSupport", "IMV2ActorCluster", "IMV2ActorContracts", "IMV2Core", "IMV2ServerGateway",
                            .product(name: "Crypto", package: "swift-crypto"),
                            .product(name: "NIOEmbedded", package: "swift-nio")]
         ),
@@ -179,17 +173,6 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
             ]
-        ),
-        .executableTarget(
-            name: "VirtualActorBusinessProbe",
-            dependencies: ["IMV2ServerInfrastructure", "IMV2ActorApplication", "IMV2ActorRuntime", "IMV2ServerApplication", "IMV2Server", "IMV2ServerContracts", "IMV2ActorCluster", "IMV2ActorContracts", "IMV2Core",
-                .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
-                .product(name: "FluentKit", package: "fluent-kit"),
-                .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "Crypto", package: "swift-crypto"),
-                .product(name: "NIOSSL", package: "swift-nio-ssl"),
-                .product(name: "SQLKit", package: "sql-kit")]
         ),
         .target(
             name: "IMV2ActorApplication",
@@ -377,7 +360,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IMV2ServerTests",
-            dependencies: ["IMV2ServerInfrastructure",
+            dependencies: ["IMV2RoomPlacementTestSupport", "IMV2ServerInfrastructure",
                 "IMV2ActorCluster", "IMV2ActorApplication",
                 "IMV2ActorContracts",
                 "IMV2ServerContracts",

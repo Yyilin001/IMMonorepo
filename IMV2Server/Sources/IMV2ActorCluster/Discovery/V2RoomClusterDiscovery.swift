@@ -156,10 +156,7 @@ public actor V2RoomClusterDiscovery {
     private let client: V2RoomClusterClient
     private let trust: V2ActorTrustStore
     private let configuration: V2RoomDiscoveryConfiguration
-    private var peers: [V2RoomDiscoveryPeer]
-    private var peerRevision: UInt64 = 0
-    private var updatingPeers = false
-    private var authorizationSuspended = false
+    private let peers: [V2RoomDiscoveryPeer]
     private var active: [V2ActorHostID: V2RoomClusterHostDescriptor] = [:]
     private var activeBeaconIDs: [V2ActorHostID: IMActorSystem.ActorID] = [:]
     private var lastVerifiedAt: [V2ActorHostID: ContinuousClock.Instant] = [:]
@@ -199,81 +196,8 @@ public actor V2RoomClusterDiscovery {
         }
     }
 
-    /// Only a certified control-state consumer may call this entry point.
-    /// Endpoint, shard scopes and capacity must come from that authorized state;
-    /// authenticated advertisements alone cannot enlarge them.
-    package func installAuthorizedPeers(_ proposed: [V2RoomDiscoveryPeer], revision: UInt64) async throws {
-        guard accepting, !updatingPeers else { throw V2ActorAuthenticationError.overloaded }
-        guard revision > 0, proposed.count <= 64,
-              Set(proposed.map(\.hostID)).count == proposed.count else {
-            throw V2ActorAuthenticationError.invalidConfiguration
-        }
-        let normalized = proposed.sorted { $0.hostID.rawValue < $1.hostID.rawValue }
-        guard revision >= peerRevision else { throw V2ActorPlacementError.staleRevision }
-        if revision == peerRevision {
-            guard normalized == peers.sorted(by: { $0.hostID.rawValue < $1.hostID.rawValue }) else {
-                throw V2ActorPlacementError.invalidTransition
-            }
-            if !authorizationSuspended { return }
-        }
-        for peer in normalized {
-            guard try trust.configuredHostServiceID(for: peer.hostID) == peer.serviceID else {
-                throw V2ActorAuthenticationError.forbidden
-            }
-        }
-        let byID = Dictionary(uniqueKeysWithValues: normalized.map { ($0.hostID, $0) })
-        // Retained identities cannot silently move endpoints or gain scope.
-        guard peers.allSatisfy({ byID[$0.hostID] == nil || byID[$0.hostID] == $0 }) else {
-            throw V2ActorPlacementError.invalidTransition
-        }
-        updatingPeers = true
-        defer { updatingPeers = false }
-        // Join the old poll, including any awaited directory publication. This
-        // prevents an old successful probe from resurrecting a removed route.
-        while polling {
-            try Task.checkCancellation()
-            guard accepting else { throw V2ActorAuthenticationError.overloaded }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try Task.checkCancellation()
-        guard accepting else { throw V2ActorAuthenticationError.overloaded }
-        for peer in peers where byID[peer.hostID] == nil {
-            if let descriptor = active[peer.hostID] {
-                // Close new admission but allow existing grants to settle.
-                // Removal is not proof of process death: never down its Node.
-                _ = await client.suspendUnreachableHost(descriptor.identity)
-            }
-            active.removeValue(forKey: peer.hostID)
-            activeBeaconIDs.removeValue(forKey: peer.hostID)
-            lastVerifiedAt.removeValue(forKey: peer.hostID)
-            failedNodesSuspended.removeValue(forKey: peer.hostID)
-            nextJoinAllowed.removeValue(forKey: peer.hostID)
-        }
-        peers = normalized
-        peerRevision = revision
-        authorizationSuspended = false
-        guard accepting else { return }
-        for peer in peers where nextJoinAllowed[peer.hostID] == nil {
-            system.connect(host: peer.address, port: peer.port)
-            nextJoinAllowed[peer.hostID] = .now + .seconds(5)
-        }
-    }
-
-    package func suspendAuthorization() async {
-        authorizationSuspended = true
-        while polling {
-            do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
-        }
-        for peer in peers {
-            await markUnhealthy(peer)
-            if let descriptor = active[peer.hostID] {
-                _ = await client.suspendUnreachableHost(descriptor.identity)
-            }
-        }
-    }
-
     public func pollOnce() async {
-        guard accepting, !polling, !updatingPeers, !authorizationSuspended else { return }
+        guard accepting, !polling else { return }
         polling = true
         defer {
             polling = false
@@ -478,11 +402,11 @@ public actor V2RoomClusterDiscovery {
 
     public func quiesce(deadline: ContinuousClock.Instant) async -> Bool {
         stop()
-        while (worker != nil || polling || updatingPeers || !probes.isEmpty) && ContinuousClock.now < deadline {
+        while (worker != nil || polling || !probes.isEmpty) && ContinuousClock.now < deadline {
             do { try await Task.sleep(for: .milliseconds(5)) }
             catch { break }
         }
-        return worker == nil && !polling && !updatingPeers && probes.isEmpty
+        return worker == nil && !polling && probes.isEmpty
     }
 
     private func workerFinished() { worker = nil }

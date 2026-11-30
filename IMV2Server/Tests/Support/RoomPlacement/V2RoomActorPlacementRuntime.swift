@@ -1,3 +1,4 @@
+import IMV2ActorCluster
 import Foundation
 import Crypto
 import IMV2Core
@@ -376,21 +377,6 @@ package final class V2RoomActorPlacementRuntime: V2RoomActorPlacementRouting, Se
         }
     }
 
-    /// Operational reads go through the quorum, never the routing cache. Each
-    /// shard is linearizable independently; this is not a cross-shard snapshot.
-    package func committedInspections(deadline: ContinuousClock.Instant = .now + .seconds(30)) async throws -> [String: V2ActorPlacementInspection] {
-        var result: [String: V2ActorPlacementInspection] = [:]
-        for shard in logs.keys.sorted() {
-            try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw V2ActorPlacementError.unavailable }
-            guard let log = logs[shard] as? any V2ActorPlacementInspectableLog else {
-                throw V2PlacementRaftError.invalidConfiguration
-            }
-            result[shard] = try await log.inspect(deadline: min(deadline, .now + .seconds(5)))
-        }
-        return result
-    }
-
     package func grant(roomID: RoomID, owner: V2RoomDataOwner) throws -> V2RoomActorPlacementGrant {
         let snapshot = try directory(owner.shardID).snapshot()
         let slot = snapshot.slots[snapshot.partition(for: roomID)]
@@ -437,55 +423,5 @@ package final class V2RoomActorPlacementRuntime: V2RoomActorPlacementRouting, Se
             V2ActorPlacementSlot(owner: .init(host: .init(hostID: hosts[partition % hosts.count], incarnationID: unregistered), epoch: 1), transfer: nil, retired: true)
         }
         return try .init(clusterID: clusterID, revision: 1, slots: slots)
-    }
-}
-
-extension V2RoomActorPlacementRuntime {
-    package func drainageService<Request: Sendable, Response: Sendable>(
-        host: V2RoomActivationHost<Request, Response>) -> any V2ActorPlacementDraining {
-        V2NativePlacementDrainService { request, deadline in
-            guard request.isBounded else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
-            let snapshot = try V2ActorPlacementProtobuf.decode(request.committedSnapshot)
-            let receipt = try await self.drainPlacement(snapshot, shard: request.shardID,
-                partition: request.partition, host: host, deadline: deadline)
-            return .init(shardID: request.shardID, receipt: receipt)
-        }
-    }
-}
-
-private struct V2NativePlacementDrainService: V2ActorPlacementDraining {
-    let drain: @Sendable (V2ActorPlacementDrainWire, ContinuousClock.Instant) async throws -> V2ActorPlacementDrainedWire
-    func drainPlacement(_ request: V2ActorPlacementDrainWire,
-                        deadline: ContinuousClock.Instant) async throws -> V2ActorPlacementDrainedWire {
-        try await drain(request, deadline)
-    }
-}
-
-extension V2RoomActorPlacementRuntime {
-    package func transfer(shard: String, partition: Int, expected: V2ActorPlacementOwner,
-                          successor: V2ActorHostIdentity, transferID: UUID, originRevision: UInt64,
-                          client: V2RoomClusterClient, deadline: ContinuousClock.Instant,
-                          authorizeSuccessor: @escaping @Sendable (V2ActorHostIdentity) async throws -> Void)
-        async throws {
-        guard let log = logs[shard] else { throw V2ActorPlacementError.invalidConfiguration }
-        let coordinator = V2ActorPlacementCoordinator(log: log, directory: try directory(shard),
-            authorizeSuccessor: { identity in
-                try Task.checkCancellation()
-                guard ContinuousClock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-                let current = try await log.load()
-                guard current.registration(for: identity.hostID) == .init(host: identity, retired: false) else {
-                    throw V2ActorPlacementError.staleOwner
-                }
-                try await authorizeSuccessor(identity)
-            }, drain: { snapshot, partition in
-                try Task.checkCancellation()
-                guard ContinuousClock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-                let request = V2ActorPlacementDrainWire(shardID: shard, partition: partition,
-                    committedSnapshot: try V2ActorPlacementProtobuf.encode(snapshot))
-                return try await client.drainPlacement(request, on: snapshot.slots[partition].owner.host,
-                    deadline: deadline)
-            })
-        _ = try await coordinator.transfer(partition: partition, expected: expected,
-            successor: successor, transferID: transferID, originRevision: originRevision)
     }
 }

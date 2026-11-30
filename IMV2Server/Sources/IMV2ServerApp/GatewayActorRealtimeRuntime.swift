@@ -50,7 +50,9 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             throw V2ActorContractError.invalidConfiguration("missing Gateway service qualification")
         }
         let ownsPublication = !actor.isSingleCoreIngress
-        let fixedOwnerNodeID = actor.fixedRealtimeOwnerNodeID
+        guard let fixedOwnerNodeID = actor.fixedRealtimeOwnerNodeID else {
+            throw V2RoomActorApplicationError.invalidRole
+        }
         let registry = prepared.frontdoor.connectionRegistry
         let identity = V2GatewayRealtimeIdentity(nodeID: configuration.gatewayNodeID,
             serviceID: actor.signer.serviceID.rawValue, incarnationID: actors.callerIncarnation)
@@ -207,19 +209,10 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                 guard let database = prepared.topology.maintenanceDatabase as? V2EventLoopBalancedDatabase else {
                     throw V2RealtimeDirectoryError.invalidInput
                 }
-                let availableHosts: (@Sendable () async -> Set<String>)?
-                let roster: Set<String>
-                if fixedOwnerNodeID == nil {
-                    availableHosts = { await shardHandle.reachableNodeIDs() }
-                    roster = Set(actors.realtimeDiscoveryPeers.map(\.nodeID))
-                } else {
-                    availableHosts = nil
-                    roster = [identity.nodeID]
-                }
                 let leases = try PostgresV2RealtimePartitionLeaseStore(database: database.usingLoanClass(.renewal))
                 control = try GatewayRealtimePartitionControl(identity: identity,
-                    roster: roster, store: GatewayObservedRealtimeLeaseStore(underlying: leases, metrics: metrics),
-                    qualification: serviceQualification, availableHosts: availableHosts,
+                    roster: [identity.nodeID], store: GatewayObservedRealtimeLeaseStore(underlying: leases, metrics: metrics),
+                    qualification: serviceQualification,
                     rotatePartitions: { await service.partitionsNeedingRollover() },
                     install: { try await installer.install($0) })
             } catch {
@@ -312,10 +305,8 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             var rosterBytes: Data?
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
-                if fixedOwnerNodeID != nil {
-                    do { rosterBytes = try await actor.reloadGatewayRoster(on: shardHandle, previous: rosterBytes) }
-                    catch { shutdownLogger.error("Gateway roster reload failed", metadata: ["error": "\(type(of: error))"]) }
-                }
+                do { rosterBytes = try await actor.reloadGatewayRoster(on: shardHandle, previous: rosterBytes) }
+                catch { shutdownLogger.error("Gateway roster reload failed", metadata: ["error": "\(type(of: error))"]) }
                 await registry.refreshAllObservedPresence()
             }
         }

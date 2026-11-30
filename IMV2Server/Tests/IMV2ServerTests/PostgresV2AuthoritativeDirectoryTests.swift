@@ -17,15 +17,11 @@ struct PostgresV2AuthoritativeDirectoryTests {
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).rooms
                       (room_id,room_kind,room_shard_id,capacity_profile_id,membership_revision,owner_epoch)
-                    VALUES (\(bind: room),'group','a','standard',1,1)
+                    VALUES (\(bind: room),'group',\(bind: index == 1 ? "b" : "a"),'standard',1,1)
                     """).run()
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision)
                     VALUES (\(bind: room),\(bind: user),1)
-                    """).run()
-                try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at)
-                    VALUES (\(bind: room),\(bind: index == 1 ? "b" : "a"),1,now(),now())
                     """).run()
             }
             let recorder = RecoveryQueryRecorder(database: database, sql: sql)
@@ -47,15 +43,9 @@ struct PostgresV2AuthoritativeDirectoryTests {
             #expect(empty.slice.entries.isEmpty && empty.slice.scannedThrough == nil && !empty.slice.hasMore)
             #expect(empty.generation == first.generation)
             #expect(recorder.snapshot().queries.count == 4)
-            // A stale physical room epoch cannot be returned as authorized.
-            try await sql.raw("UPDATE \(unsafeRaw: schema).room_owner_routes SET route_epoch=2 WHERE room_id=\(bind: rooms[0])").run()
-            await #expect(throws: V2RoomRecoveryReadError.topologyChanged) {
-                try await source.snapshot(actorUserID: .init(uuid: user), after: nil, limit: 1, storeIndex: 0)
-            }
-            try await sql.raw("DELETE FROM \(unsafeRaw: schema).room_owner_routes WHERE room_id=\(bind: rooms[0])").run()
-            await #expect(throws: V2RoomShardRouteError.roomNotFound) {
-                try await source.snapshot(actorUserID: .init(uuid: user), after: nil, limit: 1, storeIndex: 0)
-            }
+            try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET owner_epoch=2 WHERE room_id=\(bind: rooms[0])").run()
+            let changed = try await source.snapshot(actorUserID: .init(uuid: user), after: nil, limit: 1, storeIndex: 0)
+            #expect(changed.generation != first.generation)
             try await sql.raw("DELETE FROM \(unsafeRaw: schema).room_recovery_topology").run()
             await #expect(throws: V2RoomRecoveryReadError.corruptPersistence) {
                 try await source.snapshot(actorUserID: .init(uuid: UUID()), after: nil, limit: 1, storeIndex: 0)
@@ -74,7 +64,7 @@ struct PostgresV2AuthoritativeDirectoryTests {
             let codec = try V2UserRoomDirectoryCursorCodec(key: Data(repeating: 7, count: 32))
             let before = try await source.snapshot(actorUserID: user, after: nil, limit: 1, storeIndex: 0)
             let cursor = try codec.encode(userID: user, topologyGeneration: before.generation, storeIndex: 0, after: nil)
-            try await sql.raw("INSERT INTO \(unsafeRaw: schema).room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: room),'a',3,now(),now())").run()
+            try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,owner_epoch,capacity_profile_id,created_at) VALUES (\(bind: room),'a',3,'standard',now())").run()
             let service = V2UserRoomDirectoryService(snapshotSource: source, cursorCodec: codec)
             await #expect(throws: V2RoomRecoveryReadError.topologyChanged) {
                 try await service.list(actorUserID: user, cursor: cursor, pageSize: 1)

@@ -1,5 +1,7 @@
 # 原生房间 Actor 的 Host 监督
 
+> 历史记录。多 Room Host 的业务运行入口和房间分区转移已退役。当前部署使用固定单活 Room Core，可接入多台独立 Gateway。部署和异常恢复见 [单活 Room Core 部署](../../../IMV2Server/README.md#单活-room-core-部署)。
+
 本手册适用于使用三个 Placement 投票节点、固定 Room Host 名单的部署。默认单活 Core 的接入节点可以在线追加，操作见[增加接入 Gateway](../../../IMV2Server/README.md#增加接入-gateway)。
 
 增删固定名单中的 Room Host 需安排停机维护窗口。持久 Placement 记录在重启时继续生效，直接从配置删除 Host 会留下指向旧 Host 的分区。先完成归属调整并核对策略分区，再开放业务入口。以往多 Host 的测量见[在线扩容记录](../09-capacity/horizontal-user-growth.md)。
@@ -99,7 +101,7 @@ Host 先发布包含本次实际 incarnation 的启动握手，监督端持久�
 
 控制运行时退出回归应设置 `SWIFTNIO_STRICT=1` 并运行 `V2PlacementControlRuntimeTests.nativeProductionLifecycle`。普通模式会把向已关闭 EventLoop 调度任务仅记录为错误，可能仍报告测试通过。RPC 定时器注册和取消现在与系统关闭同步，关闭后由 EventLoop 清理剩余定时器；该路径已通过严格模式连续三次复测。
 
-`IMV2/scripts/test_v2_native_host_crash.py` 使用随机独立资源验证真实 Docker 排除、数据库收尾、监督进程重启及未知发送结果重放。它要求隔离的 `colima-imv2-native-*` context、固定源码快照及 Linux 构建摘要。源码或产物不匹配时不会启动验证，结束后只清理本轮容器、网络和私有配置。
+已退役的 `IMV2/scripts/test_v2_native_host_crash.py` 曾使用随机独立资源验证真实 Docker 排除、数据库收尾、监督进程重启及未知发送结果重放。它要求隔离的 `colima-imv2-native-*` context、固定源码快照及 Linux 构建摘要。源码或产物不匹配时不会启动验证，结束后只清理本轮容器、网络和私有配置。
 
 当前验收结果以 [原生 Actor 实现契约](../../../docs/reviews/room-virtual-actor-contract.md) 为准。编译、启动意图检查和实际崩溃接管是不同证据，不能互相替代。
 

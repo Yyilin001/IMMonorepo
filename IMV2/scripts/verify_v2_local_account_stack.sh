@@ -27,7 +27,7 @@ remote_batch_fixture="${V2_LOCAL_REMOTE_BATCH_FIXTURE_PATH:-}"
 remote_batch_release="${V2_LOCAL_REMOTE_BATCH_RELEASE_PATH:-}"
 phase="preflight"
 compose_arguments=(--file "${compose_file}")
-if [[ -z "${V2_LOCAL_COMPOSE_FILE:-}" && "${V2_LOCAL_ACTOR_CLUSTER:-0}" != 1 ]]; then
+if [[ -z "${V2_LOCAL_COMPOSE_FILE:-}" ]]; then
   compose_arguments+=(--file "${v2_dir}/docker-compose.local-account-core.yml")
 fi
 

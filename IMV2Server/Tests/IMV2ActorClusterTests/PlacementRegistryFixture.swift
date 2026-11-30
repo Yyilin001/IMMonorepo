@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 // Test fixture only. Production room lifetime belongs to V2RoomActivationHost.
 import Foundation
 import Crypto

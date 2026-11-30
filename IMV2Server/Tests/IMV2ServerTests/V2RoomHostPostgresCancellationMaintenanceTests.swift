@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -649,11 +650,6 @@ private func cancelMaintenanceSeedImportSource(sql: any SQLDatabase, room: UUID,
     try await sql.raw("""
         INSERT INTO im_v2.rooms (room_id, room_shard_id, capacity_profile_id, capacity_class)
         VALUES (\(bind: room), 'room-b', 'standard', 'standard')
-        """).run()
-    try await sql.raw("""
-        INSERT INTO im_v2.room_owner_routes
-            (room_id, room_shard_id, route_epoch, created_at, updated_at)
-        VALUES (\(bind: room), 'room-b', 0, \(bind: now), \(bind: now))
         """).run()
     try await sql.raw("""
         INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at)

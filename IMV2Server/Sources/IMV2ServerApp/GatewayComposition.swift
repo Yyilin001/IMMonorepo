@@ -100,31 +100,22 @@ struct GatewayComposition {
                     safetyActorUserID: configuration.contentReviewSafetyActorUserID)
             }
             let nodeID = configuration.gatewayNodeID
-            let roster: Set<String> = actorConfiguration.isSingleCore
-                ? [nodeID] : Set(actorConfiguration.realtimePeers.map(\.nodeID)).union([nodeID])
-            let serviceQualification = try V2ActorServiceQualification(localNodeID: nodeID, roster: roster)
-            if actorConfiguration.isSingleCore {
-                guard let core = actorConfiguration.fixedRealtimeOwnerNodeID,
-                      (core == nodeID) == (actorConfiguration.hostIdentity != nil),
-                      actorConfiguration.realtimePeers.contains(where: {
-                          $0.nodeID == nodeID && $0.serviceID == actorConfiguration.signer.serviceID.rawValue
-                      }),
-                      configuration.roomShardStorage.count == 1,
-                      prepared.topology.physicalDatabaseURLs == [configuration.databaseURL],
-                      configuration.roomShardStorage.allSatisfy({ $0.schema == "im_v2" }),
-                      configuration.userShardStorage.count == 1,
-                      configuration.userShardStorage.allSatisfy({ $0.schema == "im_v2" }) else {
-                    throw V2RoomActorApplicationError.invalidRole
+            let serviceQualification = try V2ActorServiceQualification(localNodeID: nodeID, roster: [nodeID])
+            guard let core = actorConfiguration.fixedRealtimeOwnerNodeID,
+                  (core == nodeID) == (actorConfiguration.hostIdentity != nil),
+                  actorConfiguration.realtimePeers.contains(where: {
+                      $0.nodeID == nodeID && $0.serviceID == actorConfiguration.signer.serviceID.rawValue
+                  }) else {
+                throw V2RoomActorApplicationError.invalidRole
+            }
+            if let identity = actorConfiguration.hostIdentity {
+                guard configuration.databaseAllocatedConnectionLimit < configuration.databasePolicy.maximumTotalConnections else {
+                    throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")
                 }
-                if let identity = actorConfiguration.hostIdentity {
-                    guard configuration.databaseAllocatedConnectionLimit < configuration.databasePolicy.maximumTotalConnections else {
-                        throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")
-                    }
-                    roomCoreAuthority = try await GatewaySingleRoomCoreAuthority.acquire(
-                        url: configuration.databaseURL, identity: identity,
-                        eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
-                        policy: configuration.databasePolicy, qualification: serviceQualification, logger: logger)
-                }
+                roomCoreAuthority = try await GatewaySingleRoomCoreAuthority.acquire(
+                    url: configuration.databaseURL, identity: identity,
+                    eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
+                    policy: configuration.databasePolicy, qualification: serviceQualification, logger: logger)
             }
             let actors = try await V2RoomActorApplication.start(
                 configuration: prepared.roomOwners.actorConfiguration,

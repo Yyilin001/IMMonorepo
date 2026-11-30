@@ -127,11 +127,6 @@ public actor V2RoomClusterClientNode {
         return await discovery.snapshot().completedPolls > 0
     }
 
-    package func installRoomPeers(_ peers: [V2RoomDiscoveryPeer], revision: UInt64) async throws {
-        guard let discovery else { throw V2ActorAuthenticationError.invalidConfiguration }
-        try await discovery.installAuthorizedPeers(peers, revision: revision)
-    }
-    package func suspendRoomDiscovery() async { await discovery?.suspendAuthorization() }
 
     /// 不配合取消的原生或远程 RPC 仍在运行时返回 false。
     /// 此节点继续持有 IMActorSystem，供之后重试停止操作。

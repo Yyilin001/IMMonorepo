@@ -21,7 +21,6 @@ actor GatewayRealtimePartitionControl {
     private var owned: [LeaseKey: V2RealtimePartitionLease] = [:]
     private var watchdog: Task<Void, Never>?
     private let store: any V2RealtimePartitionLeaseStore
-    private let availableHosts: (@Sendable () async -> Set<String>)?
     private let rotatePartitions: @Sendable () async -> Set<Int>
     private let install: @Sendable ([Installed]) async throws -> Void
     private var installed: [Int: Installed] = [:]
@@ -39,7 +38,6 @@ actor GatewayRealtimePartitionControl {
 
     init(identity: V2GatewayRealtimeIdentity, roster: Set<String>,
          store: any V2RealtimePartitionLeaseStore, qualification: V2ActorServiceQualification,
-         availableHosts: (@Sendable () async -> Set<String>)?,
          rotatePartitions: @escaping @Sendable () async -> Set<Int> = { [] },
          install: @escaping @Sendable ([Installed]) async throws -> Void) throws {
         guard qualification.matches(localNodeID: identity.nodeID, roster: roster),
@@ -49,7 +47,7 @@ actor GatewayRealtimePartitionControl {
         }
         self.identity = identity; self.store = store; self.qualification = qualification
         self.observedGeneration = qualification.snapshot()?.generation
-        self.availableHosts = availableHosts; self.rotatePartitions = rotatePartitions; self.install = install
+        self.rotatePartitions = rotatePartitions; self.install = install
     }
 
     func pressureSnapshot() -> (installed: Int, failedTicks: UInt64) {
@@ -176,22 +174,7 @@ actor GatewayRealtimePartitionControl {
         // Cleanup is allowed without service permission; claim/renew are not.
         try await releaseRetired()
         guard let proof = qualification.snapshot(), !closed else { return }
-        let desired: Set<Int>
-        if let availableHosts {
-            let reachable = await availableHosts().intersection(qualification.membership.nodes).union([identity.nodeID])
-            try await require(proof)
-            let candidates = reachable.sorted()
-            desired = Set((0..<256).filter { partition in
-                candidates.max { left, right in
-                    let lhs = Self.score(partition: partition, host: left)
-                    let rhs = Self.score(partition: partition, host: right)
-                    return lhs == rhs ? left < right : lhs < rhs
-                } == identity.nodeID
-            })
-        } else {
-            // The exclusive Core is the only eligible publisher.
-            desired = Set(0..<256)
-        }
+        let desired = Set(0..<256)
         let rotating = await rotatePartitions()
         try await require(proof)
         let beforeFiltering = installed.count
@@ -275,13 +258,5 @@ actor GatewayRealtimePartitionControl {
         try await releaseRetired()
         // An unknown claim without its epoch remains fenced by natural TTL;
         // shutdown never calls claim to manufacture ownership for cleanup.
-    }
-
-    private static func score(partition: Int, host: String) -> UInt64 {
-        // Explicit FNV-1a input; stable across restarts and Swift versions.
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let bytes = [UInt8(1), UInt8(partition >> 8), UInt8(partition & 255)] + Array(host.utf8)
-        for byte in bytes { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
-        return hash
     }
 }

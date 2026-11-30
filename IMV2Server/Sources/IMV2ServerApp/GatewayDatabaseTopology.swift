@@ -11,11 +11,11 @@ import Logging
 /// 网关使用的数据库句柄和物理拓扑。构建完成后，所有连接池与 Schema 均已验证。
 /// 连接池本身由调用方持有的 `V2DatabaseResources` 负责关闭。
 struct GatewayDatabaseTopology {
-    let physicalDatabaseURLs: [String]
+    private let databaseURL: String
+    var physicalDatabaseURLs: [String] { [databaseURL] }
     let workloadRoles: [V2PostgresWorkloadPoolBudget.Role]
-    private let databasesByRole: [V2PostgresWorkloadPoolBudget.Role: [String: any Database]]
-    private let initializationDatabasesByURL: [String: V2EventLoopBalancedDatabase]
-    let initializationControlDatabase: any Database
+    private let databasesByRole: [V2PostgresWorkloadPoolBudget.Role: V2EventLoopBalancedDatabase]
+    let initializationControlDatabase: V2EventLoopBalancedDatabase
     let database: any Database
     let syncControlDatabase: any Database
     let deliveryDatabase: any Database
@@ -31,27 +31,20 @@ struct GatewayDatabaseTopology {
     let maintenanceUserShardStorage: V2StaticUserShardStorageRegistry
 
     func databaseForRole(for role: V2PostgresWorkloadPoolBudget.Role, url: String) -> (any Database)? {
-        if role == .messageWrite { return databasesByRole[.messageWrite]?[url] }
-        return databasesByRole[role]?[url] ?? databasesByRole[.foreground]?[url]
+        guard url == databaseURL else { return nil }
+        if role == .messageWrite { return databasesByRole[role] }
+        return databasesByRole[role] ?? databasesByRole[.foreground]
     }
 
-    func initializationDatabase(for url: String) -> (any Database)? { initializationDatabasesByURL[url] }
+    func initializationDatabase(for url: String) -> (any Database)? {
+        url == databaseURL ? initializationControlDatabase : nil
+    }
 
     /// Counts each actual composed pool once; facades share the same gates.
     /// Physical addresses and schemas never enter the exported snapshot.
     private var physicalLoanDatabases: [V2EventLoopBalancedDatabase] {
-        var seen = Set<ObjectIdentifier>()
-        let rolePools = V2PostgresWorkloadPoolBudget.Role.allCases.flatMap { role -> [V2EventLoopBalancedDatabase] in
-            (databasesByRole[role] ?? [:]).values.compactMap { database -> V2EventLoopBalancedDatabase? in
-                guard let balanced = database as? V2EventLoopBalancedDatabase,
-                      seen.insert(ObjectIdentifier(balanced)).inserted else { return nil }
-                return balanced
-            }
-        }
-        let workloads = rolePools + initializationDatabasesByURL.values.filter { seen.insert(ObjectIdentifier($0)).inserted }
-        if let control = directSendControlPool.database as? V2EventLoopBalancedDatabase,
-           seen.insert(ObjectIdentifier(control)).inserted { return workloads + [control] }
-        return workloads
+        V2PostgresWorkloadPoolBudget.Role.allCases.compactMap { databasesByRole[$0] }
+            + [initializationControlDatabase, directSendControlPool.database]
     }
 
     func loanMetricsSnapshot() -> V2PhysicalDatabaseLoanMetricsSnapshot {
@@ -87,9 +80,9 @@ struct GatewayDatabaseTopology {
         var pools: [(V2DatabasePoolMetricClass, [V2EventLoopBalancedDatabase])] =
             V2PostgresWorkloadPoolBudget.Role.allCases.map { role in
                 (GatewayPoolMetricsTopology.metricClass(for: role),
-                 (databasesByRole[role] ?? [:]).values.compactMap { $0 as? V2EventLoopBalancedDatabase })
+                 databasesByRole[role].map { [$0] } ?? [])
             }
-        pools.append((.initialization, Array(initializationDatabasesByURL.values)))
+        pools.append((.initialization, [initializationControlDatabase]))
         pools.append((.directSendControl, [directSendControlPool.database]))
         return pools.compactMap { kind, databases in
             guard !databases.isEmpty else { return nil }
@@ -136,14 +129,8 @@ struct GatewayDatabaseTopology {
               !configuration.databaseWorkloadPoolIsolationEnabled || actorConfiguration.isSingleCoreIngress || workloads.messageWrite != nil else {
             throw V2RoomWriteStoreError.corruptPersistenceState
         }
-        let physicalDatabaseURLs = Array(Set(
-            [configuration.databaseURL]
-                + configuration.userShardStorage.map(\.databaseURL)
-                + configuration.roomShardStorage.map(\.databaseURL)
-        )).sorted()
-        var databasesByRole: [
-            V2PostgresWorkloadPoolBudget.Role: [String: any Database]
-        ] = [:]
+        let url = configuration.databaseURL
+        var databasesByRole: [V2PostgresWorkloadPoolBudget.Role: V2EventLoopBalancedDatabase] = [:]
         let databaseRoles: [V2PostgresWorkloadPoolBudget.Role] =
             configuration.databaseWorkloadPoolIsolationEnabled
                 ? V2PostgresWorkloadPoolBudget.Role.allCases.filter {
@@ -151,88 +138,81 @@ struct GatewayDatabaseTopology {
                         && !(actorConfiguration.isSingleCoreIngress && ($0 == .messageWrite || $0 == .projection))
                 }
                 : [.foreground]
-        for (urlIndex, url) in physicalDatabaseURLs.enumerated() {
-            for role in databaseRoles {
-                let roleResources = workloads.resources(for: role)
-                let roleEventLoops = Array(roleResources.eventLoopGroup.makeIterator()).prefix(configuration.databasePoolEventLoopCount(for: role))
-                guard roleEventLoops.count == configuration.databasePoolEventLoopCount(for: role) ||
-                    !configuration.databaseWorkloadPoolIsolationEnabled else {
-                    throw V2RoomWriteStoreError.corruptPersistenceState
-                }
-                let identifier: DatabaseID = role == .foreground && url == configuration.databaseURL
-                    ? .psql
-                    : DatabaseID(string: "gateway-\(role.rawValue)-pool-\(urlIndex)")
-                let capacity = configuration.databaseWorkloadPoolIsolationEnabled
-                    ? configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
-                    : configuration.databasePolicy.maximumConnectionsPerEventLoop
-                let loanPolicy = try V2PhysicalDatabaseLoanPolicy(
-                    maximumConnections: capacity,
-                    reservedRenewalConnections: role == .foreground ? min(2, max(0, capacity - 1)) :
-                        (role == .maintenance ? min(1, max(0, capacity - 1)) : 0),
-                    maximumQueued: configuration.foregroundWriteDatabaseWorkMaximumQueued,
-                    maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds),
-                    lendsIdleRenewalConnections: role == .foreground)
-                roleResources.databases.use(
-                    try postgresDatabaseConfiguration(
-                        url: url,
-                        policy: configuration.databasePolicy,
-                        applicationName: applicationName,
-                        maximumConnectionsPerEventLoop: capacity,
-                        sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil,
-                        unixSocketPath: role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil,
-                        prepareRoomQueries: (role == .messageWrite || role == .foreground)
-                            && ProcessInfo.processInfo.environment["IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED"] != "false",
-                        prepareSyncQueries: role == .sync ||
-                            (role == .foreground && !configuration.databaseWorkloadPoolIsolationEnabled)
-                    ),
-                    as: identifier
-                )
-                let eventLoopPool = try V2EventLoopDatabasePool(
-                    databases: roleResources.databases, logger: logger,
-                    identifier: identifier,
-                    eventLoops: Array(roleEventLoops), loanPolicy: loanPolicy,
-                    sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil
-                )
-                // 逐一验证每个 EventLoop 所属连接池的会话 GUC。
-                // 若只使用一个长期存活的 `app.db(identifier)` 句柄，所有 Store
-                // 都会绑定到同一个连接池，配置的逐 EventLoop 连接数便无法生效。
-                for eventLoopDatabase in eventLoopPool.eventLoopDatabases {
-                    if role == .foreground || role == .messageWrite {
-                        try await V2PostgresSessionReadiness.verify(database: eventLoopDatabase, timeouts: .default, applicationName: applicationName)
-                    } else {
-                        try await V2PostgresSessionReadiness.verify(database: eventLoopDatabase, policy: configuration.databasePolicy, applicationName: applicationName)
-                    }
-                }
-                databasesByRole[role, default: [:]][url] = eventLoopPool.database
+        for role in databaseRoles {
+            let roleResources = workloads.resources(for: role)
+            let roleEventLoops = Array(roleResources.eventLoopGroup.makeIterator()).prefix(configuration.databasePoolEventLoopCount(for: role))
+            guard roleEventLoops.count == configuration.databasePoolEventLoopCount(for: role) ||
+                !configuration.databaseWorkloadPoolIsolationEnabled else {
+                throw V2RoomWriteStoreError.corruptPersistenceState
             }
+            let identifier: DatabaseID = role == .foreground
+                ? .psql
+                : DatabaseID(string: "gateway-\(role.rawValue)-pool-0")
+            let capacity = configuration.databaseWorkloadPoolIsolationEnabled
+                ? configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
+                : configuration.databasePolicy.maximumConnectionsPerEventLoop
+            let loanPolicy = try V2PhysicalDatabaseLoanPolicy(
+                maximumConnections: capacity,
+                reservedRenewalConnections: role == .foreground ? min(2, max(0, capacity - 1)) :
+                    (role == .maintenance ? min(1, max(0, capacity - 1)) : 0),
+                maximumQueued: configuration.foregroundWriteDatabaseWorkMaximumQueued,
+                maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds),
+                lendsIdleRenewalConnections: role == .foreground)
+            roleResources.databases.use(
+                try postgresDatabaseConfiguration(
+                    url: url,
+                    policy: configuration.databasePolicy,
+                    applicationName: applicationName,
+                    maximumConnectionsPerEventLoop: capacity,
+                    sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil,
+                    unixSocketPath: role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil,
+                    prepareRoomQueries: (role == .messageWrite || role == .foreground)
+                        && ProcessInfo.processInfo.environment["IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED"] != "false",
+                    prepareSyncQueries: role == .sync ||
+                        (role == .foreground && !configuration.databaseWorkloadPoolIsolationEnabled)
+                ),
+                as: identifier
+            )
+            let eventLoopPool = try V2EventLoopDatabasePool(
+                databases: roleResources.databases, logger: logger,
+                identifier: identifier,
+                eventLoops: Array(roleEventLoops), loanPolicy: loanPolicy,
+                sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil
+            )
+            // 逐一验证每个 EventLoop 所属连接池的会话 GUC。
+            // 若只使用一个长期存活的 `app.db(identifier)` 句柄，所有 Store
+            // 都会绑定到同一个连接池，配置的逐 EventLoop 连接数便无法生效。
+            for eventLoopDatabase in eventLoopPool.eventLoopDatabases {
+                if role == .foreground || role == .messageWrite {
+                    try await V2PostgresSessionReadiness.verify(database: eventLoopDatabase, timeouts: .default, applicationName: applicationName)
+                } else {
+                    try await V2PostgresSessionReadiness.verify(database: eventLoopDatabase, policy: configuration.databasePolicy, applicationName: applicationName)
+                }
+            }
+            databasesByRole[role] = eventLoopPool.database
         }
-        var initializationDatabases: [String: V2EventLoopBalancedDatabase] = [:]
         let initializationResources = workloads.initialization
         let initializationLoops = Array(initializationResources.eventLoopGroup.makeIterator())
-        for (index, url) in physicalDatabaseURLs.enumerated() {
-            let identifier = DatabaseID(string: "gateway-initialization-pool-\(index)")
-            initializationResources.databases.use(try postgresDatabaseConfiguration(url: url,
-                policy: configuration.databasePolicy, applicationName: applicationName,
-                maximumConnectionsPerEventLoop: configuration.initializationConnectionsPerEventLoop), as: identifier)
-            let pool = try V2EventLoopDatabasePool(databases: initializationResources.databases, logger: logger,
-                identifier: identifier, eventLoops: initializationLoops,
-                loanPolicy: .init(maximumConnections: configuration.initializationConnectionsPerEventLoop,
-                    reservedRenewalConnections: 0, maximumQueued: configuration.interactiveReadDatabaseWorkMaximumQueued,
-                    maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds)))
-            for database in pool.eventLoopDatabases {
-                try await V2PostgresSessionReadiness.verify(database: database, policy: configuration.databasePolicy,
-                    applicationName: applicationName)
-            }
-            initializationDatabases[url] = pool.database
+        let initializationID = DatabaseID(string: "gateway-initialization-pool-0")
+        initializationResources.databases.use(try postgresDatabaseConfiguration(url: url,
+            policy: configuration.databasePolicy, applicationName: applicationName,
+            maximumConnectionsPerEventLoop: configuration.initializationConnectionsPerEventLoop), as: initializationID)
+        let initializationPool = try V2EventLoopDatabasePool(databases: initializationResources.databases, logger: logger,
+            identifier: initializationID, eventLoops: initializationLoops,
+            loanPolicy: .init(maximumConnections: configuration.initializationConnectionsPerEventLoop,
+                reservedRenewalConnections: 0, maximumQueued: configuration.interactiveReadDatabaseWorkMaximumQueued,
+                maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds)))
+        for database in initializationPool.eventLoopDatabases {
+            try await V2PostgresSessionReadiness.verify(database: database, policy: configuration.databasePolicy,
+                applicationName: applicationName)
         }
-        guard let initializationControlDatabase = initializationDatabases[configuration.databaseURL] else {
-            throw V2RoomWriteStoreError.corruptPersistenceState
-        }
+        let initializationControlDatabase = initializationPool.database
         func databaseForRole(
             for role: V2PostgresWorkloadPoolBudget.Role,
             url: String
         ) -> (any Database)? {
-            databasesByRole[role]?[url] ?? databasesByRole[.foreground]?[url]
+            guard url == configuration.databaseURL else { return nil }
+            return databasesByRole[role] ?? databasesByRole[.foreground]
         }
         guard let database = databaseForRole(for: .foreground, url: configuration.databaseURL),
               let syncControlDatabase = databaseForRole(for: .sync, url: configuration.databaseURL),
@@ -255,7 +235,7 @@ struct GatewayDatabaseTopology {
         for routeDatabase in userStateRoutePool.eventLoopDatabases {
             try await V2PostgresSessionReadiness.verify(database: routeDatabase, policy: configuration.databasePolicy, applicationName: applicationName)
         }
-        let userStateRouter = V2PostgresUserShardRouter(database: userStateRoutePool.database)
+        let userStateRouter = V2PostgresUserShardRouter(database: userStateRoutePool.database, route: configuration.userShardRoute)
 
         let directSendControlID = DatabaseID(string: "gateway-direct-send-control")
         resources.databases.use(try postgresDatabaseConfiguration(url: configuration.databaseURL,
@@ -285,38 +265,10 @@ struct GatewayDatabaseTopology {
         }
         let roomIdentityControlDatabase: any Database = identityPool.database
 
-        try await V2FixedShardSources.verify(control: database, rooms: configuration.roomShardStorage,
-            users: configuration.userShardStorage) { databaseForRole(for: .foreground, url: $0) }
-        // Schema 就绪性属于拓扑状态，不属于工作类别状态。
-        // 各类别连接池验证会话 GUC 后，通过前台连接池逐一验证配置的 Schema。
         try await V2SchemaReadiness.verify(database: database)
         try await V2RealtimeJournalSchemaReadiness.verify(database: database)
-        for storage in configuration.userShardStorage {
-            guard let shardDatabase = databaseForRole(for: .foreground, url: storage.databaseURL)
-            else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            try await V2SchemaReadiness.verify(
-                database: shardDatabase, schema: storage.schema
-            )
-        }
-        // 房间分片必须先验证同一套规范 Schema，进程才能将持久房间命令路由至此。
-        // 这是启动时的拓扑栅栏，不延迟到首次请求时检查。
-        var verifiedRoomLocations: Set<String> = []
-        for storage in configuration.roomShardStorage {
-            let key = storage.databaseURL + "\u{0}" + storage.schema
-            guard verifiedRoomLocations.insert(key).inserted else { continue }
-            guard let shardDatabase = databaseForRole(for: .foreground, url: storage.databaseURL)
-            else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            try await V2SchemaReadiness.verify(
-                database: shardDatabase, schema: storage.schema
-            )
-            try await V2RealtimeJournalSchemaReadiness.verify(
-                database: shardDatabase, schema: storage.schema)
-            try await V2CapacityProfileReadiness.verify(
-                database: shardDatabase,
-                schema: storage.schema,
-                profile: configuration.capacityProfile
-            )
-        }
+        try await V2CapacityProfileReadiness.verify(database: database, schema: "im_v2",
+            profile: configuration.capacityProfile)
         func shardLocations(
             for role: V2PostgresWorkloadPoolBudget.Role
         ) throws -> [V2UserShardStorageLocation] {
@@ -351,10 +303,9 @@ struct GatewayDatabaseTopology {
             locations: maintenanceShardLocations
         )
         return .init(
-            physicalDatabaseURLs: physicalDatabaseURLs,
+            databaseURL: url,
             workloadRoles: databaseRoles,
             databasesByRole: databasesByRole,
-            initializationDatabasesByURL: initializationDatabases,
             initializationControlDatabase: initializationControlDatabase,
             database: database,
             syncControlDatabase: syncControlDatabase,

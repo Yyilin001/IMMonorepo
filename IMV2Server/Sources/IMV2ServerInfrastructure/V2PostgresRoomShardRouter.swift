@@ -6,38 +6,18 @@ import IMV2Core
 import IMV2ActorContracts
 import SQLKit
 
-/// 使用 PostgreSQL 控制面目录解析并登记房间归属。
-///
-/// 只查询显式 `room_owner_routes`；新建房间在创建事务中登记目录，
-/// 避免部署新分片配置后重新哈希已有房间。新私聊登记用户对及房间两份一致的目录记录。
-/// 现有房间查询不打开控制面事务包裹归属存储操作；用户对创建才使用短事务与建议锁。
+/// Reads room ownership from the room itself.
 public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
     private let database: any Database
-    private let now: @Sendable () -> Date
+    public init(database: any Database) { self.database = database }
 
-    /// 注入控制面数据库与目录新增记录使用的时钟。
-    ///
-    /// - Parameters:
-    ///   - database: 支持 SQL 的 Fluent 数据库，不应替换为非 SQL 后端。
-    ///   - now: 写入新目录记录时读取的绝对时间，默认系统当前时间。
-    public init(database: any Database, now: @escaping @Sendable () -> Date = Date.init) {
-        self.database = database
-        self.now = now
-    }
-
-    /// 读取显式房间路由；缺失时拒绝访问。
-    ///
-    /// - Parameter roomID: UUID 形式的房间标识。
-    /// - Returns: 显式分片与代次。
-    /// - Throws: 无法取得 SQL 适配器或解析 UUID 时抛出 `corruptPersistenceState`；
-    ///   目录未命中时抛出 `roomNotFound`，路由校验和数据库错误原样传播。
     public func route(for roomID: RoomID) async throws -> V2RoomShardRoute {
         guard let sql = database as? any SQLDatabase,
               let roomUUID = UUID(uuidString: roomID.rawValue)
         else { throw V2RoomShardRouteError.corruptPersistenceState }
         if let row = try await sql.raw("""
-            SELECT room_shard_id, route_epoch
-            FROM im_v2.room_owner_routes
+            SELECT room_shard_id, owner_epoch AS route_epoch
+            FROM im_v2.rooms
             WHERE room_id = \(bind: roomUUID)
             """).first(decoding: RouteRow.self) {
             return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
@@ -67,8 +47,8 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
         }
         let requestedJSON = try roomRouteUUIDJSON(requestedRoomIDs.map(\.uuid))
         let explicitRows = try await sql.raw("""
-            SELECT route.room_id, route.room_shard_id, route.route_epoch
-            FROM im_v2.room_owner_routes AS route
+            SELECT route.room_id, route.room_shard_id, route.owner_epoch AS route_epoch
+            FROM im_v2.rooms AS route
             INNER JOIN jsonb_array_elements_text(\(bind: requestedJSON)::jsonb) AS requested(room_id)
               ON route.room_id = requested.room_id::uuid
             """).all(decoding: RoutedRoomRow.self)
@@ -85,19 +65,7 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
         return routes
     }
 
-    /// 持有规范化用户对的控制面建议锁，选择归属、执行回调并登记目录。
-    ///
-    /// 已有用户对记录优先于提议分片。回调成功后，仅在返回房间标识且能转换为 UUID 时登记；
-    /// 未提供或无法转换时直接返回业务结果。两张目录表中已有记录须与选定归属精确一致。
-    ///
-    /// - Parameters:
-    ///   - actorUserID: 发起用户的 UUID 标识。
-    ///   - targetUserID: 目标用户的 UUID 标识。
-    ///   - proposedShardID: 无既有用户对路由时使用的分片，初始代次为零。
-    ///   - operation: 在目录事务仍打开时执行的有界业务回调，应能安全重放已提交的创建。
-    /// - Returns: 目录事务成功后的业务结果。
-    /// - Throws: 无效持久化状态、无效路由、归属冲突、回调错误或数据库错误。
-    ///   目录登记失败不会撤销回调自行提交的归属存储事务。
+    /// Serializes direct-room creation and reuses the route from the existing pair.
     public func withDirectPairRoute<Result: Sendable>(
         actorUserID: UserID,
         targetUserID: UserID,
@@ -127,23 +95,17 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
                 guard ContinuousClock.now < stop else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
                 let route: V2RoomShardRoute
                 if let existing = try await sql.raw("""
-                    SELECT room_shard_id, route_epoch
-                    FROM im_v2.direct_room_owner_routes
-                    WHERE lower_user_id = \(bind: pair.lower)
-                      AND higher_user_id = \(bind: pair.higher)
+                    SELECT room.room_shard_id, room.owner_epoch AS route_epoch
+                    FROM im_v2.direct_room_pairs AS pair
+                    JOIN im_v2.rooms AS room USING (room_id)
+                    WHERE pair.lower_user_id = \(bind: pair.lower)
+                      AND pair.higher_user_id = \(bind: pair.higher)
                     """).first(decoding: RouteRow.self) {
                     route = try .init(shardID: existing.roomShardID, epoch: existing.routeEpoch)
                 } else {
                     route = try .init(shardID: proposedShardID, epoch: 0)
                 }
-                let completion = try await operation(route)
-                guard let roomID = completion.roomID,
-                      let roomUUID = UUID(uuidString: roomID.rawValue)
-                else { return .init(value: completion.result) }
-                try await record(
-                    roomID: roomUUID, pair: pair, route: route, sql: sql, now: now()
-                )
-                return .init(value: completion.result)
+                return .init(value: try await operation(route).result)
             }
             if let completion { return completion.value }
             // Contended turns return their connection before sleeping; a
@@ -152,52 +114,9 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
         }
     }
 
-    /// 在现有控制面事务内校验或插入房间与用户对的归属记录。
-    ///
-    /// 已有记录使用行锁并要求房间、分片、代次一致，不覆写冲突值；仅需插入时检查时钟
-    /// 能否编码为有限 PostgreSQL 时间戳。任一失败由外层事务回滚本次目录变更。
-    private func record(
-        roomID: UUID, pair: CanonicalDirectPair, route: V2RoomShardRoute,
-        sql: any SQLDatabase, now: Date
-    ) async throws {
-        if let existing = try await sql.raw("""
-            SELECT room_shard_id, route_epoch
-            FROM im_v2.room_owner_routes WHERE room_id = \(bind: roomID) FOR UPDATE
-            """).first(decoding: RouteRow.self) {
-            guard existing.roomShardID == route.shardID, existing.routeEpoch == route.epoch else {
-                throw V2RoomShardRouteError.routeConflict
-            }
-        } else {
-            guard v2PostgresTimestampCanEncode(now) else { throw V2RoomShardRouteError.corruptPersistenceState }
-            try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: roomID), \(bind: route.shardID), \(bind: route.epoch), \(bind: now), \(bind: now))
-                """).run()
-        }
-        if let existing = try await sql.raw("""
-            SELECT room_id, room_shard_id, route_epoch
-            FROM im_v2.direct_room_owner_routes
-            WHERE lower_user_id = \(bind: pair.lower) AND higher_user_id = \(bind: pair.higher)
-            FOR UPDATE
-            """).first(decoding: DirectRouteRow.self) {
-            guard existing.roomID == roomID,
-                  existing.roomShardID == route.shardID,
-                  existing.routeEpoch == route.epoch
-            else { throw V2RoomShardRouteError.routeConflict }
-        } else {
-            guard v2PostgresTimestampCanEncode(now) else { throw V2RoomShardRouteError.corruptPersistenceState }
-            try await sql.raw("""
-                INSERT INTO im_v2.direct_room_owner_routes
-                    (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: pair.lower), \(bind: pair.higher), \(bind: roomID),
-                        \(bind: route.shardID), \(bind: route.epoch), \(bind: now), \(bind: now))
-                """).run()
-        }
-    }
 }
 
-/// 显式目录中的分片和代次行。
+/// 房间的分片和代次行。
 private struct RouteRow: Decodable {
     let roomShardID: String
     let routeEpoch: Int64
@@ -209,18 +128,6 @@ private struct RouteRow: Decodable {
 
 /// 集合查询得到的带房间标识的显式路由行。
 private struct RoutedRoomRow: Decodable {
-    let roomID: UUID
-    let roomShardID: String
-    let routeEpoch: Int64
-    enum CodingKeys: String, CodingKey {
-        case roomID = "room_id"
-        case roomShardID = "room_shard_id"
-        case routeEpoch = "route_epoch"
-    }
-}
-
-/// 用户对目录中用于一致性校验的房间及路由行。
-private struct DirectRouteRow: Decodable {
     let roomID: UUID
     let roomShardID: String
     let routeEpoch: Int64

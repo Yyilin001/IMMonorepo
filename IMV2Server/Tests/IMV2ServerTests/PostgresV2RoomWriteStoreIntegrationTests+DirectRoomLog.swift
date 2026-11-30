@@ -584,12 +584,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let updated = try await directory.updateDisplayName(for: sourceUserID, displayName: "新名称")
             #expect(updated.displayName == "新名称")
 
-            let router = V2PostgresUserShardRouter(database: resources.database(.psql))
-            try await configureDefaultUserShardRoute(
-                .init(bucket: "users-primary", observedRouterEpoch: 1),
-                now: now,
-                on: sql
-            )
+            let router = try V2PostgresUserShardRouter(database: resources.database(.psql),
+                route: .init(bucket: "users-primary", observedRouterEpoch: 1))
             let registry = try V2StaticUserShardStorageRegistry(locations: [
                 try .init(bucket: "users-primary", database: resources.database(.psql), schema: "im_v2"),
             ])

@@ -369,12 +369,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let rooms = [UUID(), UUID()]
             for (room, peer) in zip(rooms, [memberTwoUUID, memberThreeUUID]) {
+                try await controlSQL.raw("INSERT INTO im_v2.rooms(room_id,room_kind,room_shard_id,capacity_profile_id) VALUES (\(bind: room),'direct','room-a','standard')").run()
                 try await controlSQL.raw("""
-                    INSERT INTO im_v2.direct_room_owner_routes
-                        (lower_user_id, higher_user_id, room_id, room_shard_id, created_at, updated_at)
+                    INSERT INTO im_v2.direct_room_pairs
+                        (lower_user_id, higher_user_id, room_id, created_at)
                     VALUES (LEAST(\(bind: senderUUID)::text, \(bind: peer)::text)::uuid,
                             GREATEST(\(bind: senderUUID)::text, \(bind: peer)::text)::uuid,
-                            \(bind: room), 'room-a', \(bind: now), \(bind: now))
+                            \(bind: room), \(bind: now))
                     """).run()
             }
             let preferences = V2PostgresAccountPreferencePersistence(database: controlDB, projectionDelivery: SuccessfulProjectionDelivery())
@@ -1702,124 +1703,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
         }
     }
-
-    @Test("Direct route clocks recover owner commits without publishing uncommitted cache entries", arguments: [false, true])
-    func directRouteClockBounds(roomRouteExists: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { control, owner, sql, ownerSQL, _ in
-            let base = Date(timeIntervalSince1970: 1_750_000_000)
-            let clock = TestSequenceClock([base])
-            let directory = V2PostgresRoomShardRouter(database: control, now: { clock.now() })
-            let cached = V2CachedRoomShardRouter(source: directory, capacity: 16, bucketCount: 2)
-            let ownerStore = PostgresV2DirectMessagingStore(database: owner, identityReader: PostgresV2DirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery())
-            let profile = try forwardImportTestProfile()
-            let executor = try V2RoomBootstrapDomainExecutor(shardID: "room-b", direct: ownerStore,
-                group: PostgresV2GroupMessagingStore(database: owner), capacityProfile: profile, now: { base })
-            let port = V2ActorCreationBootstrapPort(execute: { command, _ in try await executor.execute(command) },
-                stage: { intent, page, _ in try await executor.stage(intent: intent, page: page) })
-            let service = PostgresV2DirectRoomOperationStore(database: control, routes: cached,
-                selector: try .init(shardIDs: ["room-b"]), bootstrap: port)
-            let operation = DirectRoomOperationID(uuid: UUID())
-            let customer = UserID(uuid: memberTwoUUID)
-            let command = try V2DirectRoomOperationCommand(actorUserID: senderID, operationID: operation, targetUserID: customer,
-                firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(base))
-            @Sendable func open() async throws -> V2DirectRoomOperationResult {
-                try await service.submit(command, now: base, deadline: ContinuousClock.now.advanced(by: .seconds(10)))
-            }
-            if roomRouteExists {
-                let prepared = try await V2DirectRoomOperationTestFixture(store: ownerStore, capacityProfile: profile,
-                    roomShardID: "room-b", now: { base }).openedIdentity(actorUserID: senderID, operationID: operation,
-                    targetUserID: customer, firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(base))
-                try await sql.raw("INSERT INTO im_v2.room_owner_routes(room_id, room_shard_id, route_epoch, created_at, updated_at) VALUES (\(bind: prepared.roomID.uuidValue!), 'room-b', 0, \(bind: base), \(bind: base)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at").run()
-            }
-            func ownerRoom() async throws -> RoomID {
-                let row = try #require(try await ownerSQL.raw("SELECT room_id AS value FROM im_v2.direct_room_pairs WHERE lower_user_id=\(bind: senderUUID) AND higher_user_id=\(bind: memberTwoUUID)").first(decoding: DirectFixtureRoomRow.self))
-                return .init(uuid: row.value)
-            }
-            func directorySnapshot() async throws -> String {
-                let row = try await sql.raw("""
-                    SELECT jsonb_build_object(
-                        'rooms', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im_v2.room_owner_routes r),
-                        'pairs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im_v2.direct_room_owner_routes r)
-                    )::text AS value
-                    """).first(decoding: StringValueRow.self)
-                guard let row else { throw V2RoomShardRouteError.corruptPersistenceState }
-                return row.value
-            }
-            func ownerSnapshot() async throws -> String {
-                let row = try await ownerSQL.raw("""
-                    SELECT jsonb_build_object(
-                        'rooms', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im_v2.rooms r),
-                        'pairs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im_v2.direct_room_pairs r),
-                        'operations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_user_id, operation_id) FROM im_v2.direct_room_owner_receipts r),
-                        'members', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id, user_id) FROM im_v2.room_memberships r),
-                        'admission', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im_v2.room_admission r),
-                        'sync', (SELECT jsonb_agg(to_jsonb(r) ORDER BY user_id, user_sync_sequence) FROM im_v2.user_sync_log r)
-                    )::text AS value
-                    """).first(decoding: StringValueRow.self)
-                guard let row else { throw V2RoomShardRouteError.corruptPersistenceState }
-                return row.value
-            }
-            let before = try await directorySnapshot()
-            var ownerCommitted: String?
-            let badDates = [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e14, -1e14, -1e12].map { Date(timeIntervalSince1970: $0) }
-            for bad in badDates {
-                clock.set([bad])
-                await #expect(throws: V2RoomShardRouteError.corruptPersistenceState) { _ = try await open() }
-                #expect(try await directorySnapshot() == before)
-                #expect(try await count("im_v2.direct_room_pairs", on: ownerSQL) == 1)
-                #expect(try await count("im_v2.direct_room_owner_receipts", on: ownerSQL) == 1)
-                let current = try await ownerSnapshot()
-                if let ownerCommitted { #expect(current == ownerCommitted) } else { ownerCommitted = current }
-                if !roomRouteExists {
-                    await #expect(throws: V2RoomShardRouteError.roomNotFound) { _ = try await cached.route(for: try await ownerRoom()) }
-                    await #expect(throws: V2RoomShardRouteError.roomNotFound) { _ = try await cached.routes(for: [try await ownerRoom()]) }
-                }
-            }
-            clock.set([base.addingTimeInterval(2)])
-            try await sql.raw("CREATE FUNCTION im_v2.fail_direct_route_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test route record failure'; END $$").run()
-            try await sql.raw("CREATE TRIGGER fail_direct_route_record BEFORE INSERT ON im_v2.direct_room_owner_routes FOR EACH ROW EXECUTE FUNCTION im_v2.fail_direct_route_record()").run()
-            await #expect(throws: (any Error).self) { _ = try await open() }
-            #expect(try await directorySnapshot() == before)
-            #expect(try await ownerSnapshot() == ownerCommitted)
-            if !roomRouteExists {
-                await #expect(throws: V2RoomShardRouteError.roomNotFound) { _ = try await cached.route(for: try await ownerRoom()) }
-            }
-            try await sql.raw("DROP TRIGGER fail_direct_route_record ON im_v2.direct_room_owner_routes").run()
-            try await sql.raw("DROP FUNCTION im_v2.fail_direct_route_record()").run()
-            let results = try await withThrowingTaskGroup(of: V2DirectRoomOperationResult.self) { group in
-                for _ in 0..<8 { group.addTask { try await open() } }
-                var results: [V2DirectRoomOperationResult] = []
-                for try await value in group { results.append(value) }
-                return results
-            }
-            let result = try #require(results.first)
-            guard case .receipt(let proof) = result, case .opened(let createdRoom, _) = proof.outcome else { throw V2DirectMessagingStoreError.corruptPersistenceState }
-            let createdID = createdRoom.uuidValue!
-            #expect(proof.validates(command: command) && results.count == 8)
-            #expect(try await ownerRoom() == createdRoom)
-            for value in results { #expect(value == result) }
-            #expect(try await count("im_v2.room_owner_routes WHERE room_id = '\(createdID.uuidString)'::uuid", on: sql) == 1)
-            #expect(try await count("im_v2.direct_room_owner_routes", on: sql) == 1)
-            #expect(try await ownerSnapshot() == ownerCommitted)
-            let committed = try await directorySnapshot()
-            let expectedRoute = try V2RoomShardRoute(shardID: "room-b", epoch: 0)
-            for bad in badDates {
-                clock.set([bad])
-                #expect(try await open() == result)
-                #expect(try await directory.route(for: createdRoom) == expectedRoute)
-                #expect(try await cached.routes(for: [createdRoom, createdRoom]) == [createdRoom: expectedRoute])
-                #expect(try await directorySnapshot() == committed)
-                #expect(try await ownerSnapshot() == ownerCommitted)
-            }
-            // A different target has a distinct identity and must never inherit
-            // the original pair's completion or publish speculative room routing.
-            let other = try V2DirectRoomOperationCommand(actorUserID: senderID, operationID: .init(uuid: UUID()),
-                targetUserID: .init(uuid: UUID()), firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(base))
-            _ = try await service.submit(other, now: base, deadline: ContinuousClock.now.advanced(by: .seconds(10)))
-            #expect(try await directorySnapshot() == committed)
-        }
-    }
-
 
 }
 

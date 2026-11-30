@@ -13,13 +13,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
     private enum Reply: Sendable {
         case settled(MessageResult)
         case finishRoom(MessageResult, @Sendable () async -> Void)
-        case publishGroup([Publication])
-    }
-    private struct Publication: Sendable {
-        let id: UUID
-        let trace: V2SendPathTrace?
-        let outcome: V2ScheduledSendOutcome
-        let continuation: CheckedContinuation<Reply, any Error>
+        case finishCommittedRoom(V2ScheduledSendOutcome)
     }
     private struct Pending: Sendable {
         let id: UUID
@@ -36,6 +30,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
         let pending: Pending
         let idleSince: ContinuousClock.Instant?
         let readySince: ContinuousClock.Instant?
+        let claimedAt: ContinuousClock.Instant
     }
     private enum Read: Sendable { case turn(Selection), wait, closed }
     private enum WorkerPhase { case acquiring, idle, executing }
@@ -65,8 +60,16 @@ package final class V2PhysicalSendDispatcher: Sendable {
             borrow: borrow, execute: execute))
         state.withLock { $0.owner = self }
     }
-    private func update<R: Sendable>(_ body: (State) throws -> R) rethrows -> R {
+    private func update<R: Sendable>(trace: V2SendPathTrace? = nil, _ body: (State) throws -> R) rethrows -> R {
+        let lockRequestedAt = trace.map { _ in ContinuousClock.now }
+        var lockAcquiredAt: ContinuousClock.Instant?
+        defer {
+            if let lockRequestedAt, let lockAcquiredAt {
+                trace?.record("owner_dispatcher_enqueue_lock_wait", from: lockRequestedAt, to: lockAcquiredAt)
+            }
+        }
         let (result, effects) = try state.withLock { value in
+            if lockRequestedAt != nil { lockAcquiredAt = .now }
             let result = try body(value)
             let effects = value.effects
             // Transfer the buffer to the caller. Keeping its capacity here
@@ -86,7 +89,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
         return try await withTaskCancellationHandler {
             let reply: Reply = try await withCheckedThrowingContinuation { continuation in
                 do {
-                    try update { try $0.enqueue(prepared, replay: replay, id: id, deadline: deadline,
+                    try update(trace: trace) { try $0.enqueue(prepared, replay: replay, id: id, deadline: deadline,
                         trace: trace, continuation: continuation) }
                 } catch { continuation.resume(throwing: error) }
             }
@@ -99,31 +102,14 @@ package final class V2PhysicalSendDispatcher: Sendable {
                 trace?.record("post_commit_finalization", from: started)
                 update { $0.roomCompleted(id) }
                 return try result.get()
-            case .publishGroup(let group):
-                return try publish(group).get()
+            case .finishCommittedRoom(let outcome):
+                let started = ContinuousClock.now
+                outcome.finalize()
+                trace?.record("post_commit_finalization", from: started)
+                update { $0.roomCompleted(id) }
+                return try outcome.result.get()
             }
         } onCancel: { self.update { $0.cancelQueued(id: id, roomID: prepared.activationToken.roomID) } }
-    }
-    // A confirmed group owns only synchronous memory updates and notifications.
-    // Its first waiting room publishes for the whole group, including after
-    // caller cancellation. The database lane can already execute more work.
-    private func publish(_ group: [Publication]) -> MessageResult {
-        for member in group {
-            if let trace = member.trace {
-                let start = ContinuousClock.now
-                member.outcome.finalize()
-                trace.record("post_commit_finalization", from: start)
-            } else {
-                member.outcome.finalize()
-            }
-        }
-        update { state in
-            for member in group.dropFirst() {
-                state.effects.append { member.continuation.resume(returning: .settled(member.outcome.result)) }
-            }
-            for member in group { state.roomCompleted(member.id) }
-        }
-        return group[0].outcome.result
     }
     private static func checked(_ result: MessageResult, items: Int) -> MessageResult {
         if case .success(let values) = result, values.count != items { return .failure(V2RoomCallFailure.outcomeUnknown) }
@@ -186,17 +172,17 @@ package final class V2PhysicalSendDispatcher: Sendable {
                         timelines[0].record(.ownerCrossRoomHeadToCommit, from: selection.pending.enqueuedAt, to: committed)
                         timelines[0].record(.ownerCrossRoomExecute, from: selectedAt, to: committed)
                     }
-                    let publications = zip(group, outcomes).map { selection, outcome in
-                        let pending = selection.pending
-                        return Publication(id: pending.id, trace: pending.trace,
-                            outcome: .init(result: Self.checked(outcome.result, items: pending.items), finalize: outcome.finalize),
-                            continuation: pending.continuation)
-                    }
                     update { state in
-                        for index in group.indices {
-                            state.finishedWrite(workerID: workerID, id: group[index].pending.id, timeline: timelines[index])
+                        for (index, selection) in group.enumerated() {
+                            let pending = selection.pending
+                            let outcome = outcomes[index]
+                            let reply = V2ScheduledSendOutcome(
+                                result: Self.checked(outcome.result, items: pending.items),
+                                finalize: outcome.finalize)
+                            state.finishedWrite(workerID: workerID, id: pending.id, timeline: timelines[index])
+                            // The room remains occupied until its own committed state is published.
+                            state.effects.append { pending.continuation.resume(returning: .finishCommittedRoom(reply)) }
                         }
-                        state.effects.append { publications[0].continuation.resume(returning: .publishGroup(publications)) }
                     }
                 } else {
                     // Only ineligible work or a proven rollback can return here.
@@ -231,6 +217,8 @@ package final class V2PhysicalSendDispatcher: Sendable {
         timeline.mark("driver_entered", at: selectedAt)
         timeline.record(.ownerReadyWait, from: pending.enqueuedAt, to: selectedAt)
         timeline.attach(trace: pending.trace, enqueuedAt: pending.enqueuedAt)
+        pending.trace?.record("owner_dispatcher_queue_to_claim", from: pending.enqueuedAt, to: selection.claimedAt)
+        pending.trace?.record("owner_dispatcher_claim_to_worker", from: selection.claimedAt, to: selectedAt)
         return timeline
     }
     private func runSingle(_ selection: Selection, timeline: V2OwnerConnectionTimeline, workerID: UUID,
@@ -408,8 +396,14 @@ package final class V2PhysicalSendDispatcher: Sendable {
         func take(_ id: UUID, prune: Bool = true) -> Read {
             guard !closed, let worker = workers[id], !worker.connectionClosed else { return .closed }
             if prune { _ = pruneExpiredQueued(now: .now) }
-            guard let room = nextReadyRoom(), var queue = queues.removeValue(forKey: room),
-                let pending = queue.removeFirst() else { return .wait }
+            guard let room = nextReadyRoom(), let selection = claim(room, worker: worker) else { return .wait }
+            return .turn(selection)
+        }
+
+        private func claim(_ room: RoomID, worker: Worker) -> Selection? {
+            guard var queue = queues.removeValue(forKey: room),
+                  let pending = queue.removeFirst() else { return nil }
+            let claimedAt = ContinuousClock.now
             worker.phase = .executing
             worker.executingTurns += 1
             if worker.busySince == nil { worker.busySince = .now }
@@ -421,9 +415,10 @@ package final class V2PhysicalSendDispatcher: Sendable {
             largestBatch = max(largestBatch, pending.items)
             // Claim timing with the turn so another pipeline lane cannot take
             // this worker's observation before the selected lane resumes.
-            let selection = Selection(pending: pending, idleSince: worker.idleSince, readySince: worker.readySince)
+            let selection = Selection(pending: pending, idleSince: worker.idleSince, readySince: worker.readySince,
+                claimedAt: claimedAt)
             worker.idleSince = nil; worker.readySince = nil
-            return .turn(selection)
+            return selection
         }
         func selectGroup(starting first: Selection, workerID: UUID) -> [Selection]? {
             let limit = configuration.maximumCrossRoomMessages
@@ -433,13 +428,21 @@ package final class V2PhysicalSendDispatcher: Sendable {
             var bytes = first.pending.bytes
             guard items < limit, bytes < byteLimit, first.pending.deadline > cutoff else { return nil }
             var group = [first]
-            while let room = readyRooms.first, let head = queues[room]?.first,
-                  head.items <= limit - items, head.bytes <= byteLimit - bytes,
-                  head.deadline > cutoff, head.prepared.canCombineRoomTurn,
-                  head.prepared.activationToken.owner.shardID == first.pending.prepared.activationToken.owner.shardID {
-                // A selected head costs at most 16 commands + 16 byte credits.
-                // It fits the 32-credit fair quantum, so take claims this head.
-                guard case .turn(let next) = take(workerID, prune: false) else { break }
+            guard let worker = workers[workerID], !closed, !worker.connectionClosed else { return nil }
+            // Bounded lookahead leaves skipped rooms in FIFO order and keeps work under the lock bounded.
+            var candidate = readyRooms.first
+            for _ in 0..<limit {
+                guard let room = candidate, items < limit, bytes < byteLimit else { break }
+                candidate = readyRooms.next(after: room)
+                guard let head = queues[room]?.first,
+                      head.items <= limit - items, head.bytes <= byteLimit - bytes,
+                      head.deadline > cutoff, head.prepared.canCombineRoomTurn,
+                      head.prepared.activationToken.owner.shardID == first.pending.prepared.activationToken.owner.shardID
+                else { continue }
+                guard let next = claim(room, worker: worker) else { break }
+                readyRooms.remove(room)
+                deficits[room] = max(0, min(512, (deficits[room] ?? 0) + 32)
+                    - min(256, head.items + min(256, head.bytes / 4096)))
                 group.append(next)
                 items += next.pending.items
                 bytes += next.pending.bytes
@@ -467,7 +470,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
                 }
                 guard let selected else { break }
                 let reader = selected.reader
-                switch take(selected.id) {
+                switch take(selected.id, prune: false) {
                 case .turn(let pending):
                     selected.worker.readers[selected.lane] = nil
                     effects.append { reader.resume(returning: pending) }

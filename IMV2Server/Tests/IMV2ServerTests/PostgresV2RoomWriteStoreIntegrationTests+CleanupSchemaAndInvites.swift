@@ -249,11 +249,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 """).run()
             // Real writes require the rooms' canonical owner records.
             try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: secondRoom), 'room-a', 0, \(bind: now), \(bind: now))
-                """).run()
-            try await sql.raw("""
                 INSERT INTO im_v2.room_admission
                     (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
                 VALUES (\(bind: secondRoom), 3, 10000, \(bind: leaseUUID), 1)
@@ -1870,18 +1865,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("room routing requires the canonical directory even when the physical room exists")
-    func roomDirectoryIsRequired() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
-            let router = V2PostgresRoomShardRouter(database: database)
-            let route = try await router.route(for: roomID)
-            #expect(route.shardID == "room-a" && route.epoch == 0)
-            try await sql.raw("DELETE FROM im_v2.room_owner_routes WHERE room_id = \(bind: roomUUID)").run()
-            #expect(try await count("im_v2.rooms", on: sql) > 0)
-            await #expect(throws: V2RoomShardRouteError.roomNotFound) { _ = try await router.route(for: roomID) }
-            await #expect(throws: V2RoomShardRouteError.roomNotFound) { _ = try await router.routes(for: [roomID]) }
-        }
-    }
 }
 
 private actor V2IntegrationAsyncBarrier {

@@ -885,7 +885,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let peer = RoomID(uuid: UUID()), peerUUID = try #require(peer.uuidValue)
             try await sql.raw("INSERT INTO im_v2.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: peerUUID),'room-a','standard','large')").run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes (room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: peerUUID),'room-a',0,\(bind: now),\(bind: now))").run()
             try await sql.raw("INSERT INTO im_v2.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: peerUUID),\(bind: senderUUID),'Coordinator peer',\(bind: now))").run()
             try await sql.raw("INSERT INTO im_v2.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: peerUUID),3,10,\(bind: leaseUUID),1)").run()
             for member in [senderUUID, memberTwoUUID, memberThreeUUID] {
@@ -902,7 +901,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         FROM im_v2.shard_admission_pools WHERE room_shard_id='room-a' AND capacity_profile_id='standard'
                         """).run()
                     try await sql.raw("INSERT INTO im_v2.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: extraRoom.uuidValue!),\(bind: shard),'standard','large')").run()
-                    try await sql.raw("INSERT INTO im_v2.room_owner_routes (room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: extraRoom.uuidValue!),\(bind: shard),0,\(bind: now),\(bind: now))").run()
                     try await sql.raw("INSERT INTO im_v2.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: extraRoom.uuidValue!),\(bind: senderUUID),'Distinct quota peer',\(bind: now))").run()
                     try await sql.raw("INSERT INTO im_v2.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: extraRoom.uuidValue!),3,10,\(bind: extraLease),1)").run()
                     for member in [senderUUID, memberTwoUUID, memberThreeUUID] {

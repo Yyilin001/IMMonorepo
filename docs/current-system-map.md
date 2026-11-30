@@ -60,7 +60,7 @@ flowchart LR
 ```
 
 客户端先将命令写入本地 outbox；普通消息经 TLS/TCP 到达 RoomRef 和房间 Host，在 PostgreSQL 确认原子提交后返回接受结果。发送方未收到 ACK 时，生产 Gateway 按房间分片直接恢复结果；首次提交期限内查询，期限结束后显式关闭。普通内存权限发送依靠房间顺序与在途退役边界；不逐条执行旧 activation SQL 写围栏。成功与明确拒绝、显式关闭共用 `message_send_completions` 的身份唯一键；终态永久保留，避免旧请求在重发后迟到提交。完整边界见[当前发送与恢复合同](reviews/message-send-contract.md)。
-Gateway 可托管房间或仅调用远端 Host；Account 的房间能力使用 caller-only 节点。寻址、租约、完整 token fence 和回收边界见[房间 Virtual Actor 合同](reviews/room-virtual-actor-contract.md)。
+部署固定一个 Room Core。它可与 Gateway 同进程运行，也可由多台独立 Gateway 通过认证后的内部传输调用。Account 以仅调用方身份访问同一个 Core。Core 的 PostgreSQL 写入代次、Gateway 扩容和异常接管见[单活 Room Core 部署](../IMV2Server/README.md#单活-room-core-部署)。
 私聊和群聊公共内容统一保存在房间日志，普通接受消息可由 message_row 承载，读取时与 room_events 合并。
 个人事件流保存成员变化、已读、偏好和单侧提示；公共消息不再按成员写入个人同步副本。
 账号级通知只提示变化，丢失或覆盖失效时从目录、状态和持久游标恢复；不能把通知写出当作正文落库。

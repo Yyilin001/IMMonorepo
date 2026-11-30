@@ -145,7 +145,7 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
                    room.membership_revision
             FROM candidates AS candidate
             LEFT JOIN LATERAL (
-                SELECT room_kind, owner_epoch, membership_revision
+                SELECT room_kind, owner_epoch, membership_revision, room_shard_id
                 FROM \(unsafeRaw: schema).rooms WHERE room_id = candidate.room_id LIMIT 1
             ) AS room ON TRUE
             ORDER BY candidate.room_id
@@ -231,17 +231,13 @@ extension PostgresV2RoomRecoveryStore {
             )
             SELECT topology.generation, candidate.room_id, candidate.joined_revision,
                    room.room_kind, room.owner_epoch, room.membership_revision,
-                   route.room_shard_id, route.route_epoch
+                   room.room_shard_id, room.owner_epoch AS route_epoch
             FROM topology
             LEFT JOIN candidates AS candidate ON TRUE
             LEFT JOIN LATERAL (
-                SELECT room_kind, owner_epoch, membership_revision
+                SELECT room_kind, owner_epoch, membership_revision, room_shard_id
                 FROM \(unsafeRaw: schema).rooms WHERE room_id = candidate.room_id LIMIT 1
             ) AS room ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT room_shard_id, route_epoch FROM \(unsafeRaw: controlSchema).room_owner_routes
-                WHERE room_id = candidate.room_id LIMIT 1
-            ) AS route ON TRUE
             ORDER BY candidate.room_id
             """).all(decoding: DirectorySnapshotRow.self)
         guard let generation = rows.first?.generation else { throw V2RoomRecoveryReadError.corruptPersistence }

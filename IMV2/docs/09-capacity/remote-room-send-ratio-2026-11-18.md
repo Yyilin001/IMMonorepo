@@ -81,4 +81,4 @@ ACK/s 为四组活跃客户端在墙钟窗口收到的持久化确认。P99 从�
 
 基线服务端 SHA-256 为 `7bf9b0d328e093b17a125bb8856c62aef0ab9d1fdda6f4ae4017134fc9021a03`，发压器为 `c1b40818bba77de22ab8b4cbd6c6b50c4d3cad9c00b75f0762e5cdff8e066c45`。8 个有序客户端组摘要合并后为 `962cdc8924e530bc2782ebb04386272a73e4c09ec5fbfdca4879a08856675fc9`。使用同机回环 TCP 的本次对照与此前单一接入 Gateway、Debug 发压器的单 Host 测量口径不同。
 
-分组工具接受账号清单、控制库的房间分片映射、Placement 检查输出和两个 Host 的拓扑配置，输出 8 份权限受限的客户端清单及各组接入点。[分组工具](../../scripts/prepare_v2_remote_send_cohorts.py) · [逐档指标和错误明细](remote-room-send-ratio-2026-11-18.csv)
+分组工具接受账号清单、控制库的房间分片映射、Placement 检查输出和两个 Host 的拓扑配置，输出 8 份权限受限的客户端清单及各组接入点。旧版分组工具已退役，[逐档指标和错误明细](remote-room-send-ratio-2026-11-18.csv)

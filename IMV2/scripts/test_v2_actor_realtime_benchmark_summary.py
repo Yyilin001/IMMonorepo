@@ -190,13 +190,13 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
         args = SimpleNamespace(kind='candidate', baseline_checkout=None, baseline_binary=None,
             baseline_account_binary=None, candidate_binary=Path('gateway'),
             candidate_account_binary=Path('account'), loader_binary=Path('loader'))
-        self.assertEqual(benchmark.required_benchmark_binaries(args), [Path('gateway'), Path('account'), Path('loader'), Path('IMV2PlacementControlApp')])
+        self.assertEqual(benchmark.required_benchmark_binaries(args), [Path('gateway'), Path('account'), Path('loader')])
         for kind in ('baseline', 'both'):
             args.kind = kind
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 benchmark.required_benchmark_binaries(args)
         args.baseline_checkout, args.baseline_binary, args.baseline_account_binary = Path('frozen'), Path('old-gateway'), Path('old-account')
-        self.assertEqual(len(benchmark.required_benchmark_binaries(args)), 6)
+        self.assertEqual(len(benchmark.required_benchmark_binaries(args)), 5)
 
     def test_two_message_loops_preserve_node_pool_budgets(self):
         with tempfile.TemporaryDirectory() as directory:

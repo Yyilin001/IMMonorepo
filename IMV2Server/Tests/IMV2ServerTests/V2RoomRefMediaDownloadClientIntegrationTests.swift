@@ -29,11 +29,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at)
                 VALUES (\(bind: memberTwoUUID), \(bind: device.uuidValue!), \(bind: now), \(bind: now))
                 """).run()
-            try await controlSQL.raw("""
-                INSERT INTO im_v2.room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: room.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now))
-                """).run()
             let visibility = MediaVisibilityProbe(snapshot: .init(roomID: room,
                 messageID: message, mediaID: media, membershipRevision: 1,
                 contentRevision: 1, mediaUpdatedAt: now, uploadSessionID: UUID()))
@@ -50,7 +45,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 }
                 if scenario == "route-changed" {
                     try await controlSQL.raw("""
-                        UPDATE im_v2.room_owner_routes SET route_epoch = 1,
+                        UPDATE im_v2.rooms SET owner_epoch = 1,
                             updated_at = clock_timestamp() WHERE room_id = \(bind: room.uuidValue!)
                         """).run()
                 }

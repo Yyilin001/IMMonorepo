@@ -114,8 +114,7 @@ public struct PostgresV2GroupCreationOperationStore: Sendable {
             return try await database.transaction { tx in
                 let sql = try sqlDatabase(tx); try await lock(intent, sql: sql)
                 guard let row = try await read(intent, sql: sql), try matches(row, intent: intent), row.phase == "finalizing" || row.phase == "committed" else { throw V2GroupMessagingStoreError.corruptPersistenceState }
-                try await sql.raw("INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: row.roomID),\(bind: row.shard),0,\(bind: now),\(bind: now)) ON CONFLICT (room_id) DO NOTHING").run()
-                guard let route = try await sql.raw("SELECT room_shard_id AS shard,route_epoch AS epoch FROM im_v2.room_owner_routes WHERE room_id = \(bind: row.roomID)").first(decoding: Route.self), route.shard == row.shard, route.epoch == 0 else { throw V2GroupRoomCreationIntentStoreError.routeConflict }
+                guard let route = try await sql.raw("SELECT room_shard_id AS shard,owner_epoch AS epoch FROM im_v2.rooms WHERE room_id = \(bind: row.roomID)").first(decoding: Route.self), route.shard == row.shard, route.epoch == 0 else { throw V2GroupRoomCreationIntentStoreError.routeConflict }
                 if row.phase == "committed" { return try await result(row, intent: intent, sql: sql) }
                 try await sql.raw("UPDATE im_v2.group_creation_operations SET phase = 'committed',receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
                 try await deleteTerminalPages(intent, sql: sql)

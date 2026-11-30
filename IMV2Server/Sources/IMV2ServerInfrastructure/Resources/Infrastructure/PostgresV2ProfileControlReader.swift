@@ -83,8 +83,8 @@ struct PostgresV2ProfileControlReader: Sendable {
                    profile.state, profile.revision, profile.visibility_revision,
                    CASE WHEN avatar.owner_user_id=profile.user_id AND avatar.state='available'
                         THEN avatar.media_id ELSE NULL END AS avatar_media_id,
-                   direct.room_id AS direct_room_id, direct.route_epoch AS direct_route_epoch,
-                   direct.room_shard_id AS direct_shard_id,
+                   direct.room_id AS direct_room_id, direct_room.owner_epoch AS direct_route_epoch,
+                   direct_room.room_shard_id AS direct_shard_id,
                    (input.target_user_id=input.actor_user_id OR relationship.state IN ('pending','accepted')) IS TRUE AS relationship_allowed,
                    relationship.updated_at AS relationship_updated_at,
                    alias.owner_user_id AS alias_owner_user_id, alias.remark_name AS alias_remark_name, alias.revision AS alias_revision
@@ -97,10 +97,11 @@ struct PostgresV2ProfileControlReader: Sendable {
                   WHERE (block.blocker_user_id=input.actor_user_id AND block.blocked_user_id=input.target_user_id)
                      OR (block.blocker_user_id=input.target_user_id AND block.blocked_user_id=input.actor_user_id))
             LEFT JOIN im_v2.media_objects avatar ON avatar.media_id=profile.avatar_media_id
-            LEFT JOIN im_v2.direct_room_owner_routes direct
+            LEFT JOIN im_v2.direct_room_pairs direct
               ON identity.session_expires_at IS NOT NULL
              AND direct.lower_user_id=LEAST(input.actor_user_id,input.target_user_id)
              AND direct.higher_user_id=GREATEST(input.actor_user_id,input.target_user_id)
+            LEFT JOIN im_v2.rooms direct_room ON direct_room.room_id=direct.room_id
             LEFT JOIN im_v2.user_relationships relationship
               ON identity.session_expires_at IS NOT NULL
              AND relationship.lower_user_id=LEAST(input.actor_user_id,input.target_user_id)

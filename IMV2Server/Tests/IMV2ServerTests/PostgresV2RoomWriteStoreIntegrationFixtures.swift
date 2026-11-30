@@ -112,10 +112,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 (\(bind: roomID), \(bind: shardID), 'standard', \(bind: capacityClass.rawValue))
             """).run()
         try await sql.raw("""
-            INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at)
-            VALUES (\(bind: roomID), \(bind: shardID), 0, \(bind: seededAt), \(bind: seededAt))
-            """).run()
-        try await sql.raw("""
             INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at)
             VALUES (\(bind: roomID), \(bind: senderUUID), '集成测试群', \(bind: Date(timeIntervalSince1970: 1_750_000_000)))
             """).run()
@@ -185,32 +181,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 "SET idle_in_transaction_session_timeout = 0"].contains(statement) { continue }
             try await sql.raw("\(unsafeRaw: statement)").run()
         }
-        try await configureDefaultUserShardRoute(
-            .init(bucket: "test-users", observedRouterEpoch: 9),
-            now: Date(timeIntervalSince1970: 0),
-            on: sql,
-            schema: schema
-        )
-    }
-
-    internal func configureDefaultUserShardRoute(
-        _ route: V2UserShardRoute,
-        now: Date,
-        on sql: any SQLDatabase,
-        schema: String = "im_v2"
-    ) async throws {
-        try await sql.raw("""
-            INSERT INTO \(unsafeRaw: schema).user_shard_router_configuration
-                (configuration_key, router_epoch, default_write_bucket,
-                 updated_at)
-            VALUES
-                (TRUE, \(bind: route.observedRouterEpoch), \(bind: route.bucket),
-                 \(bind: now))
-            ON CONFLICT (configuration_key) DO UPDATE
-            SET router_epoch = EXCLUDED.router_epoch,
-                default_write_bucket = EXCLUDED.default_write_bucket,
-                updated_at = EXCLUDED.updated_at
-            """).run()
     }
 
     internal func drainV3Projection(database: any Database) async throws {

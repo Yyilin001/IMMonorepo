@@ -1252,13 +1252,6 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
                 }
             }
             if path == "receipt" {
-                try await sql.raw("""
-                    INSERT INTO im_v2.direct_room_owner_routes
-                        (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                    SELECT pair.lower_user_id, pair.higher_user_id, pair.room_id, room.room_shard_id,
-                           room.owner_epoch, \(bind: base), \(bind: base)
-                    FROM im_v2.direct_room_pairs AS pair JOIN im_v2.rooms AS room USING (room_id)
-                    """).run()
                 try await sql.raw("CREATE TABLE im_v2.test_retry_receipt_failure(operation_id uuid PRIMARY KEY)").run()
                 if fails {
                     try await sql.raw("INSERT INTO im_v2.test_retry_receipt_failure VALUES (\(bind: primary))").run()

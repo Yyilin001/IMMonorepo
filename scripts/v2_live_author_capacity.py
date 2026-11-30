@@ -87,8 +87,6 @@ class AuthorCapacityFixture:
                 VALUES('rooms-primary','standard',gen_random_uuid(),1,now()+interval '1 hour',1000) ON CONFLICT DO NOTHING;
             INSERT INTO im_v2.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision)
                 VALUES('{room}','rooms-primary','standard','large',1);
-            INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at)
-                VALUES('{room}','rooms-primary',0,now(),now());
             INSERT INTO im_v2.group_rooms(room_id,owner_user_id,title,created_at)
                 VALUES('{room}','{author}','Author capacity acceptance',now());
             INSERT INTO im_v2.room_memberships(room_id,user_id,joined_revision,role)

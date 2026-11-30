@@ -75,7 +75,6 @@ def prepare_xctestrun(args, destination, *, exact_test=EXACT_TEST, environment_o
 def preflight(args, manifest, *, ack_cut=True):
     if (args.kind != 'candidate' or not args.allow_small_canary or manifest['users'] > 500
             or args.allow_scaled_diagnostic or args.shared_postgres
-            or args.actor_partition_canary is not None or args.realtime_host_restart_canary is not None
             or args.planned_reconnect_inflight_canary or args.https_port != 8443):
         raise ValueError('app_outbox_requires_owned_candidate_small_canary_https8443_no_other_fault')
     for name in ('app_xctestrun', 'app_derived_data', 'app_trusted_ca', 'app_tls_certificate', 'app_tls_key'):

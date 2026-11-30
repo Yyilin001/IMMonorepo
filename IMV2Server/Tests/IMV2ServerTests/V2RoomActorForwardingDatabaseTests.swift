@@ -36,11 +36,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 VALUES (\(bind: targetUUID), 'room-a', 'standard', 'standard')
                 """).run()
             try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: targetUUID), 'room-a', 0, \(bind: seededAt), \(bind: seededAt))
-                """).run()
-            try await sql.raw("""
                 INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at)
                 VALUES (\(bind: targetUUID), \(bind: senderUUID), 'Target', \(bind: seededAt))
                 """).run()

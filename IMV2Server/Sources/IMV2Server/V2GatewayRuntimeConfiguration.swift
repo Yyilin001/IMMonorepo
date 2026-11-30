@@ -863,7 +863,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         gatewayNodeID = try Self.gatewayNodeID(environment: environment)
         userShardRoute = try .init(
             bucket: v2RequiredEnvironmentValue("IM_V2_USER_SHARD_BUCKET", environment: environment),
-            observedRouterEpoch: try Self.nonNegative("IM_V2_USER_SHARD_ROUTER_EPOCH", environment: environment)
+            observedRouterEpoch: 1
         )
         directRoomShardID = try v2RequiredEnvironmentValue("IM_V2_DIRECT_ROOM_SHARD_ID", environment: environment)
         do {

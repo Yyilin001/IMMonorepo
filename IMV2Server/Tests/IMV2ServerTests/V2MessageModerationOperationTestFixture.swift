@@ -20,7 +20,7 @@ func freezeMessageModerationFixture(database: any Database, roomID: RoomID, acto
         throw V2MessageModerationValidationError.invalidIntent
     }
     if let ownerRoute { try await v2RequireRoomOwner(roomID: roomID.uuidValue!, route: ownerRoute, sql: sql) }
-    let route = try #require(try await sql.raw("SELECT room_shard_id AS shard, route_epoch AS epoch FROM im_v2.room_owner_routes WHERE room_id=\(bind: roomID.uuidValue!)").first(decoding: MessageModerationFixtureRoute.self))
+    let route = try #require(try await sql.raw("SELECT room_shard_id AS shard, owner_epoch AS epoch FROM im_v2.rooms WHERE room_id=\(bind: roomID.uuidValue!)").first(decoding: MessageModerationFixtureRoute.self))
     return try await withRoomActivation(database: database, roomID: roomID,
         shardID: ownerRoute?.shardID ?? route.shard, epoch: ownerRoute.map { Int64($0.epoch) } ?? route.epoch) { token in
         let store = PostgresV2MessageModerationOperationStore(database: database, clock: { now })
@@ -41,7 +41,7 @@ func submitMessageModerationFixture(database: any Database, command: V2MessageMo
     ownerRoute: V2RoomShardRoute? = nil) async throws -> V2MessageModerationRecoveryResult {
     guard let sql = database as? any SQLDatabase else { throw V2MessageModerationValidationError.invalidIntent }
     if let ownerRoute { try await v2RequireRoomOwner(roomID: command.intent.roomID.uuidValue!, route: ownerRoute, sql: sql) }
-    let route = try #require(try await sql.raw("SELECT room_shard_id AS shard, route_epoch AS epoch FROM im_v2.room_owner_routes WHERE room_id=\(bind: command.intent.roomID.uuidValue!)").first(decoding: MessageModerationFixtureRoute.self))
+    let route = try #require(try await sql.raw("SELECT room_shard_id AS shard, owner_epoch AS epoch FROM im_v2.rooms WHERE room_id=\(bind: command.intent.roomID.uuidValue!)").first(decoding: MessageModerationFixtureRoute.self))
     return try await withRoomActivation(database: database, roomID: command.intent.roomID,
         shardID: ownerRoute?.shardID ?? route.shard, epoch: ownerRoute.map { Int64($0.epoch) } ?? route.epoch) { token in
         try await PostgresV2MessageModerationOperationStore(database: database, clock: { now })

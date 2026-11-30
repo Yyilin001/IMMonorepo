@@ -1917,20 +1917,6 @@ CREATE TRIGGER group_join_review_authority
     AFTER INSERT OR UPDATE OR DELETE ON im_v2.group_join_requests
     FOR EACH ROW EXECUTE FUNCTION im_v2.advance_group_join_review_authority();
 
--- Physical room-store routing is control-plane metadata. The canonical room,
--- membership and message rows live only in the selected owner store; these
--- records contain no endpoint and are never sent to clients.
-CREATE TABLE im_v2.room_owner_routes (
-    room_id uuid NOT NULL,
-    room_shard_id text NOT NULL,
-    route_epoch bigint DEFAULT 0 NOT NULL,
-    created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT room_owner_routes_pkey PRIMARY KEY (room_id),
-    CONSTRAINT room_owner_routes_room_shard_id_check CHECK ((length(btrim(room_shard_id)) > 0)),
-    CONSTRAINT room_owner_routes_route_epoch_check CHECK ((route_epoch >= 0))
-);
-
 -- A control-plane fence for multi-page membership scans. Public message
 -- writes never touch this row. The UUID also prevents cursor reuse after reset.
 CREATE TABLE im_v2.room_recovery_topology (
@@ -1946,13 +1932,13 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN
         IF NEW.room_id = OLD.room_id
            AND NEW.room_shard_id = OLD.room_shard_id
-           AND NEW.route_epoch = OLD.route_epoch THEN
+           AND NEW.owner_epoch = OLD.owner_epoch THEN
             RETURN NULL;
         END IF;
     ELSIF TG_OP = 'INSERT' THEN
         -- New rooms at epoch zero are discovered through personal membership
         -- events. Importing an existing owner at a later epoch invalidates scans.
-        IF NEW.route_epoch = 0 THEN RETURN NULL; END IF;
+        IF NEW.owner_epoch = 0 THEN RETURN NULL; END IF;
     END IF;
     UPDATE im_v2.room_recovery_topology SET generation = gen_random_uuid()
         WHERE singleton = true;
@@ -1963,27 +1949,12 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER room_owner_routes_recovery_fence
-    AFTER INSERT OR UPDATE OR DELETE ON im_v2.room_owner_routes
+CREATE TRIGGER rooms_recovery_fence
+    AFTER INSERT OR UPDATE OF room_id, room_shard_id, owner_epoch OR DELETE ON im_v2.rooms
     FOR EACH ROW EXECUTE FUNCTION im_v2.invalidate_room_recovery_topology();
-CREATE TRIGGER room_owner_routes_recovery_truncate_fence
-    AFTER TRUNCATE ON im_v2.room_owner_routes
+CREATE TRIGGER rooms_recovery_truncate_fence
+    AFTER TRUNCATE ON im_v2.rooms
     FOR EACH STATEMENT EXECUTE FUNCTION im_v2.invalidate_room_recovery_topology();
-
-CREATE TABLE im_v2.direct_room_owner_routes (
-    lower_user_id uuid NOT NULL,
-    higher_user_id uuid NOT NULL,
-    room_id uuid NOT NULL,
-    room_shard_id text NOT NULL,
-    route_epoch bigint DEFAULT 0 NOT NULL,
-    created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT direct_room_owner_routes_pkey PRIMARY KEY (lower_user_id, higher_user_id),
-    CONSTRAINT direct_room_owner_routes_room_id_key UNIQUE (room_id),
-    CONSTRAINT direct_room_owner_routes_order_check CHECK ((lower_user_id::text < higher_user_id::text)),
-    CONSTRAINT direct_room_owner_routes_room_shard_id_check CHECK ((length(btrim(room_shard_id)) > 0)),
-    CONSTRAINT direct_room_owner_routes_route_epoch_check CHECK ((route_epoch >= 0))
-);
 
 -- A group has no existing room route while it is being created. This
 -- control-plane intent fixes its owner and generated identifiers before any
@@ -2059,14 +2030,14 @@ CREATE TABLE im_v2.control_housekeeping_cursor (
 INSERT INTO im_v2.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im_v2.schema_contract (
-    schema_id text DEFAULT 'im-v2-current-84'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-84'::text))
+    schema_id text DEFAULT 'im-v2-current-85'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-85'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-84');
+INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-85');
 
 CREATE TABLE im_v2.shard_admission_pools (
     room_shard_id text NOT NULL,
@@ -2363,34 +2334,6 @@ CREATE TABLE im_v2.user_room_preferences (
     archived_at timestamp with time zone,
     mute_until timestamp with time zone,
     updated_at timestamp with time zone NOT NULL
-);
-
-CREATE TABLE im_v2.user_shard_route_overrides (
-    user_id uuid NOT NULL,
-    write_bucket text NOT NULL,
-    router_epoch bigint NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT user_shard_route_overrides_router_epoch_check CHECK ((router_epoch >= 0)),
-    CONSTRAINT user_shard_route_overrides_write_bucket_check CHECK ((length(btrim(write_bucket)) > 0))
-);
-
--- Fresh fixed-shard deployments bind each logical shard to an independently
--- restorable database. Addresses may change; the durable journal UUID must not.
-CREATE TABLE im_v2.deployment_shard_sources (
-    logical_id text PRIMARY KEY,
-    source_id uuid NOT NULL UNIQUE
-);
-
-CREATE TABLE im_v2.user_shard_router_configuration (
-    configuration_key boolean DEFAULT true NOT NULL,
-    router_epoch bigint NOT NULL,
-    default_write_bucket text NOT NULL,
-    fixed_buckets text[] DEFAULT ARRAY[]::text[] NOT NULL,
-    CONSTRAINT user_shard_router_configuration_fixed_count CHECK (cardinality(fixed_buckets) <= 256),
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT user_shard_router_configuration_configuration_key_check CHECK (configuration_key),
-    CONSTRAINT user_shard_router_configuration_default_write_bucket_check CHECK ((length(btrim(default_write_bucket)) > 0)),
-    CONSTRAINT user_shard_router_configuration_router_epoch_check CHECK ((router_epoch >= 0))
 );
 
 CREATE TABLE im_v2.user_stranger_message_preferences (
@@ -2864,12 +2807,6 @@ ALTER TABLE ONLY im_v2.user_relationships
 
 ALTER TABLE ONLY im_v2.user_room_preferences
     ADD CONSTRAINT user_room_preferences_pkey PRIMARY KEY (user_id, room_id);
-
-ALTER TABLE ONLY im_v2.user_shard_route_overrides
-    ADD CONSTRAINT user_shard_route_overrides_pkey PRIMARY KEY (user_id);
-
-ALTER TABLE ONLY im_v2.user_shard_router_configuration
-    ADD CONSTRAINT user_shard_router_configuration_pkey PRIMARY KEY (configuration_key);
 
 ALTER TABLE ONLY im_v2.user_stranger_message_preferences
     ADD CONSTRAINT user_stranger_message_preferences_pkey PRIMARY KEY (user_id);

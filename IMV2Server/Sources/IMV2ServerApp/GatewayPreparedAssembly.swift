@@ -31,7 +31,6 @@ struct GatewayPreparedAssembly {
         app: Application,
         logger: Logger
     ) async throws -> Self {
-        try await actorConfiguration.awaitSupervisedStartup()
         let topology = try await GatewayDatabaseTopology.build(
             configuration: configuration, resources: resources, logger: logger,
             actorConfiguration: actorConfiguration

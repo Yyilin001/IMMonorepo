@@ -18,7 +18,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let secondID = try #require(second.uuidValue)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("INSERT INTO im_v2.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class,room_sequence) VALUES (\(bind: secondID),'room-a','standard','standard',1)").run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes (room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: secondID),'room-a',0,\(bind: now),\(bind: now))").run()
             try await sql.raw("INSERT INTO im_v2.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: secondID),\(bind: senderUUID),'Receipt peer',\(bind: now))").run()
             try await sql.raw("INSERT INTO im_v2.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: secondID),1,10,\(bind: leaseUUID),1)").run()
             try await sql.raw("INSERT INTO im_v2.room_memberships (room_id,user_id,joined_revision) VALUES (\(bind: secondID),\(bind: senderUUID),0)").run()

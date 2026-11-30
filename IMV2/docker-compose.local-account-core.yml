@@ -9,12 +9,6 @@ services:
       - ./sql/00-pg-stat-statements.sql:/docker-entrypoint-initdb.d/00-pg-stat-statements.sql:ro
       - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./sql/realtime-change-journal.sql:/docker-entrypoint-initdb.d/02-realtime-change-journal.sql:ro
-  placement-a:
-    profiles: [cluster]
-  placement-b:
-    profiles: [cluster]
-  placement-c:
-    profiles: [cluster]
   account:
     environment:
       <<: *core-stores

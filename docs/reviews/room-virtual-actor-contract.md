@@ -131,6 +131,6 @@ Supervisor 串行持有一个长期 `V2RoomHostControlSession`，用于检查、
 | 控制日志按载荷压缩 | 未满条数时可按载荷压缩；未完成的回复阻止压缩，恢复后保留原成功证明 |
 | 全部 Host 已退役且待迁移后继失效 | 不授予虚假归属；取消失效引用后，新代次注册并接管，针对性检查通过 |
 
-真实崩溃与代次替换入口为 `IMV2/scripts/test_v2_native_host_crash.py`，要求随机独立 `colima-imv2-native-*` context、固定源快照及三个成功构建的 Linux Release 产品摘要。[2026-11-01 结果](../verification/native-host-crash-20261101.json)中的崩溃接管、Supervisor 重启续作、代次替换、旧记录回收和短暂断网不授予归属均通过。三个 Placement 投票进程、两个 Host、Supervisor、PostgreSQL 与探针运行在同一隔离 Linux 虚拟机；故障由实际进程强杀、数据库暂停和 Docker 网络断开触发。该证据不替代生产多机分区、主机失效、持续负载或真实 App/Gateway 全链路验收。演练容器、网络和私有配置已清理；此前保留的虚拟机与构建缓存已在后续 G06/G10 验证完成后删除，最终清理记录见[Linux 读取证据](../verification/local-media-linux-20261101.json)。
+历史多 Host 崩溃演练曾使用 `IMV2/scripts/test_v2_native_host_crash.py`，该脚本随多 Host 入口退役。原演练要求随机独立 `colima-imv2-native-*` context、固定源快照及三个成功构建的 Linux Release 产品摘要。[2026-11-01 结果](../verification/native-host-crash-20261101.json)中的崩溃接管、Supervisor 重启续作、代次替换、旧记录回收和短暂断网不授予归属均通过。三个 Placement 投票进程、两个 Host、Supervisor、PostgreSQL 与探针运行在同一隔离 Linux 虚拟机；故障由实际进程强杀、数据库暂停和 Docker 网络断开触发。该证据不替代生产多机分区、主机失效、持续负载或真实 App/Gateway 全链路验收。演练容器、网络和私有配置已清理；此前保留的虚拟机与构建缓存已在后续 G06/G10 验证完成后删除，最终清理记录见[Linux 读取证据](../verification/local-media-linux-20261101.json)。
 
 之前通过的数据库边界证据为 `/private/tmp/imv2-native-database-edges-20261012/edge-result/result.json`；完整 Linux 正常停机及应用栈证据为 `/private/tmp/imv2-native-linux-app-20261012/runs/run-bed1a6c43f4b4ac199a0e7e3e6ffecab/result.json`。它们分别证明自己的场景；当前崩溃证据单独取得，不由旧正常退出结果推导。

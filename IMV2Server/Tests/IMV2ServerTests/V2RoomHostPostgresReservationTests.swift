@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -466,11 +467,6 @@ private func withPairDatabase(_ operation: (any Database, any SQLDatabase, PairS
         try await sql.raw("""
             INSERT INTO im_v2.rooms (room_id, room_shard_id, capacity_profile_id, capacity_class)
             VALUES (\(bind: pairRoomBUUID), 'room-a', 'standard', 'standard')
-            """).run()
-        try await sql.raw("""
-            INSERT INTO im_v2.room_owner_routes
-                (room_id, room_shard_id, route_epoch, created_at, updated_at)
-            VALUES (\(bind: pairRoomBUUID), 'room-a', 0, \(bind: at), \(bind: at))
             """).run()
         try await sql.raw("""
             INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at)

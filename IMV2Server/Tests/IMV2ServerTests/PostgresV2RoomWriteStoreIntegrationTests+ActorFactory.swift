@@ -202,11 +202,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) {
             control, ownerDatabase, controlSQL, ownerSQL, room in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            try await controlSQL.raw("""
-                INSERT INTO im_v2.room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: room.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now))
-                """).run()
             let route = try await V2PostgresRoomShardRouter(database: control).route(for: room)
             let selectedOwner = try V2RoomDataOwner(shardID: route.shardID, epoch: route.epoch)
             #expect(selectedOwner.shardID == "room-b")

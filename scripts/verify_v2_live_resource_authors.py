@@ -37,7 +37,6 @@ from v2_live_author_capacity import AuthorCapacityFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'IMV2/scripts'))
-from v2_native_placement_processes import voter_arguments, start_controls
 
 
 def oss_validation_parent(value):
@@ -267,6 +266,8 @@ def main():
     parser.add_argument('--author-client-processes', type=int, default=1, help='independent ClientKit processes sharing the same capacity room (1..32)')
     parser.add_argument('--author-gateway-processes', type=int, default=1,
                         help='independent Gateway/Actor processes in one capacity cluster (1..4)')
+    parser.add_argument('--separate-room-core', action='store_true',
+                        help='run a dedicated Core beside the two or three ingress Gateways in the capacity test')
     parser.add_argument('--author-renewal-seconds', type=int, default=0,
                         help='hold every capacity presentation across grant renewal (35..120 seconds, 0 disables)')
     parser.add_argument('--author-avatar-replacement', action='store_true',
@@ -284,6 +285,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.author_client_processes <= min(32, args.author_capacity or 1):
         parser.error('--author-client-processes requires capacity mode and cannot exceed participants or 32')
+    if args.separate_room_core and not (args.author_capacity and 2 <= args.author_gateway_processes <= 3):
+        parser.error('--separate-room-core requires a capacity test with two or three Gateway processes')
     if not 1 <= args.author_gateway_processes <= min(4, args.author_client_processes) or (args.author_gateway_processes > 1 and not args.author_capacity):
         parser.error('--author-gateway-processes requires capacity mode and cannot exceed client processes or 4')
     if args.author_renewal_seconds != 0 and (not args.author_capacity or not 35 <= args.author_renewal_seconds <= 120):
@@ -339,7 +342,7 @@ def main():
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('IMV2_', 'IM_V2_'))}
     with (output / 'build.log').open('w') as log:
-        products = ['IMV2PlacementControlApp', 'IMV2AccountServerApp', 'IMV2ServerApp', 'IMV2ResourceImageWorker']
+        products = ['IMV2AccountServerApp', 'IMV2ServerApp', 'IMV2ResourceImageWorker']
         if args.extended_acceptance:
             products.append('IMV2OperatorServerApp')
         for product in products:
@@ -359,6 +362,12 @@ def main():
         gateway_names = ['gateway'] + [f'gateway-{index}' for index in range(1, args.author_gateway_processes)]
         gateway_ports = [gateway_port] + [free_port() for _ in gateway_names[1:]]
         metrics_ports = [metrics_port] + [free_port() for _ in gateway_names[1:]]
+        core_name = 'room-core' if args.separate_room_core else gateway_names[0]
+        node_endpoints = list(zip(gateway_names, gateway_ports, metrics_ports))
+        if args.separate_room_core:
+            core_metrics_port = free_port()
+            node_endpoints.insert(0, (core_name, free_port(), core_metrics_port))
+            metrics_ports = [core_metrics_port, *metrics_ports]
         operator_port = free_port() if args.extended_acceptance else None
         database_args = ['-h', '127.0.0.1', '-p', str(database_port), '-U', 'postgres']
         started_postgres, proxy, proxy_thread = False, None, None
@@ -397,15 +406,11 @@ def main():
                 run(['psql', '-X', *database_args, '-d', 'im_live_resources', '-v', 'ON_ERROR_STOP=1',
                      '-f', str(ROOT / 'IMV2/sql/realtime-change-journal.sql')])
                 run([sys.executable, str(ROOT / 'IMV2/scripts/prepare_v2_room_actor_configuration.py'),
-                     '--output-dir', str(private / 'actors')]
-                     + [argument for name in gateway_names for argument in ('--host', f'{name}=localhost:{free_port()}')]
+                     '--output-dir', str(private / 'actors'), '--single-core',
+                     '--host', f'{core_name}=localhost:{free_port()}']
+                     + [argument for name in gateway_names if name != core_name for argument in ('--gateway', f'{name}=localhost:{free_port()}')]
                      + ['--caller', f'account=localhost:{free_port()}', '--shards', 'rooms-primary']
-                     + (['--caller', f'operator=localhost:{free_port()}'] if args.extended_acceptance else [])
-                     + voter_arguments([free_port() for _ in range(3)]))
-                placement_processes = []
-                start_controls(binary=binary / 'IMV2PlacementControlApp', actors=private / 'actors',
-                    shards=['rooms-primary'], log_directory=output, owned=placement_processes,
-                    spawn=lambda name, executable, config: launch(name, config, executable))
+                     + (['--caller', f'operator=localhost:{free_port()}'] if args.extended_acceptance else []))
                 certificate = private / 'actors/gateway/tls.pem'
                 key = private / 'actors/gateway/tls.key'
                 run(['openssl', 'x509', '-in', str(private / 'actors/gateway/ca.pem'),
@@ -543,8 +548,6 @@ def main():
                                 VALUES('rooms-primary','standard',gen_random_uuid(),1,now()+interval '1 hour',1000) ON CONFLICT DO NOTHING;
                               INSERT INTO im_v2.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision)
                                 VALUES('{room_id}','rooms-primary','standard','large',1);
-                              INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at)
-                                VALUES('{room_id}','rooms-primary',0,now(),now());
                               INSERT INTO im_v2.group_rooms(room_id,owner_user_id,title,created_at)
                                 VALUES('{room_id}','{author}','Resource acceptance',now());
                               INSERT INTO im_v2.room_memberships(room_id,user_id,joined_revision,role)
@@ -654,8 +657,7 @@ def main():
                         config_key = 'IM_V2_OSS_' + suffix
                         if os.environ.get(config_key): shared[config_key] = os.environ[config_key]
                     (output / 'oss-fixture.json').write_text(json.dumps(dict(bucket=bucket, region=region, prefix=prefix)) + '\n')
-                gateways = []
-                for index, name in enumerate(gateway_names):
+                for name, tls_port, node_metrics_port in node_endpoints:
                     gateway = compose_defaults('gateway'); gateway.update(shared)
                     if args.oss:
                         for config_key in list(gateway):
@@ -663,15 +665,13 @@ def main():
                     node = private / 'actors' / name
                     gateway.update(IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(node / 'configuration.json'),
                         IM_V2_AUTHOR_PRESENTATIONS_ENABLED='true', IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='true',
-                        IM_V2_TLS_HOST='127.0.0.1', IM_V2_TLS_PORT=str(gateway_ports[index]),
+                        IM_V2_TLS_HOST='127.0.0.1', IM_V2_TLS_PORT=str(tls_port),
                         IM_V2_TLS_CERTIFICATE_CHAIN_PATH=str(node / 'tls.pem'), IM_V2_TLS_PRIVATE_KEY_PATH=str(node / 'tls.key'),
-                        IM_V2_METRICS_HOST='127.0.0.1', IM_V2_METRICS_PORT=str(metrics_ports[index]), IM_V2_GATEWAY_NODE_ID=name)
-                    process_name = 'IMV2ServerApp' if index == 0 else 'IMV2ServerApp-' + str(index)
-                    gateways.append(launch(process_name, gateway, binary / 'IMV2ServerApp'))
-                # Launch every voter before waiting: a node may need its peers
-                # to qualify before completing application startup.
-                for process, port in zip(gateways, gateway_ports):
-                    wait_listener(process, port)
+                        IM_V2_METRICS_HOST='127.0.0.1', IM_V2_METRICS_PORT=str(node_metrics_port), IM_V2_GATEWAY_NODE_ID=name)
+                    process_name = 'IMV2ServerApp' if name == gateway_names[0] else 'IMV2ServerApp-' + name
+                    process = launch(process_name, gateway, binary / 'IMV2ServerApp')
+                    # The Core creates the policy deployment row before ingress validates it.
+                    wait_listener(process, tls_port)
                 account = compose_defaults('account'); account.update(shared)
                 if args.oss:
                     for config_key in list(account):

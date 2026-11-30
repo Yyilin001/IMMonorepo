@@ -10,14 +10,13 @@ services:
       POSTGRES_USER: im_v2
       POSTGRES_PASSWORD: ${IM_V2_LOCAL_POSTGRES_PASSWORD:?run IMV2/scripts/run_v2_local_account_stack.sh first}
     volumes:
-      - v2-local-account-postgres:/var/lib/postgresql/data
+      - v2-local-single-core-postgres:/var/lib/postgresql/data
       # Mount the canonical initialization files explicitly. Mounting the
       # whole directory makes a fresh cluster depend on the lexical ordering
       # of any stale deployment-side SQL artifacts.
       - ./sql/00-pg-stat-statements.sql:/docker-entrypoint-initdb.d/00-pg-stat-statements.sql:ro
       - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./sql/realtime-change-journal.sql:/docker-entrypoint-initdb.d/02-realtime-change-journal.sql:ro
-      - ./sql/local-fixed-shards.sql:/docker-entrypoint-initdb.d/03-local-fixed-shards.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U im_v2 -d im_v2"]
       interval: 1s
@@ -25,40 +24,6 @@ services:
       retries: 30
     mem_limit: 1g
     pids_limit: 128
-
-  placement-a: &placement-control
-    image: imv2localaccount-v2server
-    command: ["/workspace/IMV2Server/.build/release/IMV2PlacementControlApp"]
-    stop_grace_period: 45s
-    environment:
-      IMV2_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-v2-room-actor/configuration.json
-      IMV2_PLACEMENT_SHARD_IDS: rooms-primary,rooms-01
-    # Only the voting directory is writable; private identities stay read-only.
-    volumes:
-      - ./local-room-actors/placement-a:/run/im-v2-room-actor:ro
-      - ./local-room-actors/placement-a/placement:/run/im-v2-room-actor/placement
-    healthcheck:
-      # Transport readiness only. Actor startup additionally waits for a fresh
-      # majority-confirmed placement before opening room admission.
-      # Placement binds its advertised container address, not loopback.
-      test: ["CMD-SHELL", "bash -c ': > /dev/tcp/$$HOSTNAME/7336'"]
-      interval: 1s
-      timeout: 3s
-      retries: 45
-    mem_limit: 512m
-    pids_limit: 128
-
-  placement-b:
-    <<: *placement-control
-    volumes:
-      - ./local-room-actors/placement-b:/run/im-v2-room-actor:ro
-      - ./local-room-actors/placement-b/placement:/run/im-v2-room-actor/placement
-
-  placement-c:
-    <<: *placement-control
-    volumes:
-      - ./local-room-actors/placement-c:/run/im-v2-room-actor:ro
-      - ./local-room-actors/placement-c/placement:/run/im-v2-room-actor/placement
 
   account:
     image: imv2localaccount-v2server
@@ -70,10 +35,10 @@ services:
     environment:
       IMV2_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-v2-room-actor/configuration.json
       IM_V2_DATABASE_URL: postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2
-      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_primary","schema":"im_v2"},{"shard_id":"rooms-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_01","schema":"im_v2"}]'
-      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_primary","schema":"im_v2"},{"bucket":"users-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_01","schema":"im_v2"}]'
-      IM_V2_DIRECT_ROOM_SHARD_ID: rooms-primary,rooms-01
-      IM_V2_GROUP_ROOM_SHARD_ID: rooms-primary,rooms-01
+      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
+      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
+      IM_V2_DIRECT_ROOM_SHARD_ID: rooms-primary
+      IM_V2_GROUP_ROOM_SHARD_ID: rooms-primary
       IM_V2_DATABASE_EVENT_LOOP_THREADS: 2
       IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 4
       IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS: 128
@@ -114,12 +79,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      placement-a:
-        condition: service_healthy
-      placement-b:
-        condition: service_healthy
-      placement-c:
-        condition: service_healthy
     healthcheck:
       # The account listener must be accepting connections before Nginx is
       # considered usable; a merely running process can still be initializing
@@ -133,7 +92,7 @@ services:
     ports:
       - "127.0.0.1:8443:8443"
     volumes:
-      - ./local-room-actors/account:/run/im-v2-room-actor:ro
+      - ./local-room-actors/single-core/account:/run/im-v2-room-actor:ro
       - v2-local-media-objects:/var/lib/im-v2-local-media
     mem_limit: 2g
     pids_limit: 256
@@ -159,8 +118,8 @@ services:
       IM_V2_LOCAL_MEDIA_PUBLIC_BASE_URL: https://localhost:8443
       IM_V2_LOCAL_MEDIA_MAXIMUM_BYTES: 52428800
       IM_V2_DATABASE_URL: postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2
-      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_primary","schema":"im_v2"},{"shard_id":"rooms-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_01","schema":"im_v2"}]'
-      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_primary","schema":"im_v2"},{"bucket":"users-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_01","schema":"im_v2"}]'
+      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
+      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
       # Message writes use 4 dedicated EventLoops with 2 connections each.
       # Other workload connection budgets stay unchanged.
       IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 9
@@ -246,9 +205,8 @@ services:
       IM_V2_GATEWAY_NODE_ID: gateway
       IM_V2_GATEWAY_REPLICA_COUNT: "1"
       IM_V2_USER_SHARD_BUCKET: users-primary
-      IM_V2_USER_SHARD_ROUTER_EPOCH: 1
-      IM_V2_DIRECT_ROOM_SHARD_ID: rooms-primary,rooms-01
-      IM_V2_GROUP_ROOM_SHARD_ID: rooms-primary,rooms-01
+      IM_V2_DIRECT_ROOM_SHARD_ID: rooms-primary
+      IM_V2_GROUP_ROOM_SHARD_ID: rooms-primary
       IM_V2_STRANGER_MESSAGE_MAX_PER_WINDOW: 3
       IM_V2_STRANGER_MESSAGE_WINDOW_SECONDS: 86400
       IM_V2_CONTENT_REVIEW_MODE: disabled
@@ -258,12 +216,6 @@ services:
       IM_V2_RATE_LIMIT_RETRY_AFTER_SECONDS: 3
     depends_on:
       postgres:
-        condition: service_healthy
-      placement-a:
-        condition: service_healthy
-      placement-b:
-        condition: service_healthy
-      placement-c:
         condition: service_healthy
       nginx:
         condition: service_started
@@ -278,7 +230,7 @@ services:
     ports:
       - "127.0.0.1:7443:7443"
     volumes:
-      - ./local-room-actors/gateway:/run/im-v2-room-actor:ro
+      - ./local-room-actors/single-core/gateway:/run/im-v2-room-actor:ro
       - ./local-ca/tls:/run/im-edge-tls:ro
       - v2-local-media-objects:/var/lib/im-v2-local-media
     restart: on-failure:5
@@ -299,8 +251,8 @@ services:
     environment:
       IMV2_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-v2-room-actor/configuration.json
       IM_V2_DATABASE_URL: postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2
-      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_primary","schema":"im_v2"},{"shard_id":"rooms-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_rooms_01","schema":"im_v2"}]'
-      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_primary","schema":"im_v2"},{"bucket":"users-01","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/imv2_users_01","schema":"im_v2"}]'
+      IM_V2_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
+      IM_V2_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im_v2:${IM_V2_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im_v2","schema":"im_v2"}]'
       IM_V2_DATABASE_EVENT_LOOP_THREADS: 2
       IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 4
       IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS: 128
@@ -316,15 +268,9 @@ services:
       IM_V2_OPERATOR_ACCOUNT_DISABLE_PRINCIPAL: local-account-safety
       IM_V2_CAPABILITY_PROFILE: base
     volumes:
-      - ./local-room-actors/operator:/run/im-v2-room-actor:ro
+      - ./local-room-actors/single-core/operator:/run/im-v2-room-actor:ro
     depends_on:
       postgres:
-        condition: service_healthy
-      placement-a:
-        condition: service_healthy
-      placement-b:
-        condition: service_healthy
-      placement-c:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "bash -c ': > /dev/tcp/127.0.0.1/9445'"]
@@ -349,5 +295,5 @@ services:
     pids_limit: 64
 
 volumes:
-  v2-local-account-postgres:
+  v2-local-single-core-postgres:
   v2-local-media-objects:

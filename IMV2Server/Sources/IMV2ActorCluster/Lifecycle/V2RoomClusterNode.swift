@@ -85,15 +85,12 @@ public actor V2RoomClusterNode {
     private var endpoint: V2RoomHostEndpoint?
     private var discoveryBeacon: V2RoomDiscoveryBeacon?
     private var discoveryPublisherState: V2RoomDiscoveryPublisherState?
-    private var discoveries: [V2RoomClusterDiscovery] = []
-    private var discoveryClientIDs: Set<ObjectIdentifier> = []
     private var acceptingDiscoveries = true
     private var clients: [V2RoomClusterClient] = []
     private var localGeneration: UUID?
     private let policyMutations: (any V2PolicyMutationServing)?
     private let policyOwnership: (any V2PolicyOwnershipServing)?
     private let forwardPairs: (any V2RoomForwardPairServing)?
-    private let placementDrain: (any V2ActorPlacementDraining)?
 
     public init(configuration: V2RoomClusterNodeConfiguration, identity: V2ActorHostIdentity,
                 host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>,
@@ -102,8 +99,7 @@ public actor V2RoomClusterNode {
                 runtimeConfiguration: V2RoomRuntimeConfiguration,
                 policyOwnership: (any V2PolicyOwnershipServing)? = nil,
                 policyMutations: (any V2PolicyMutationServing)? = nil,
-                forwardPairs: (any V2RoomForwardPairServing)? = nil,
-                placementDrain: (any V2ActorPlacementDraining)? = nil) {
+                forwardPairs: (any V2RoomForwardPairServing)? = nil) {
         self.configuration = configuration
         self.identity = identity
         self.host = host
@@ -114,7 +110,6 @@ public actor V2RoomClusterNode {
         self.policyOwnership = policyOwnership
         self.policyMutations = policyMutations
         self.forwardPairs = forwardPairs
-        self.placementDrain = placementDrain
     }
 
     public func start() async throws -> V2RoomClusterHostDescriptor {
@@ -143,7 +138,7 @@ public actor V2RoomClusterNode {
             maximumInboundRequests: runtimeConfiguration.maximumActivationWaitersPerHost,
             localGeneration: generation,
             actorSystem: system, policyOwnership: policyOwnership, policyMutations: policyMutations,
-            forwardPairs: forwardPairs, placementDrain: placementDrain
+            forwardPairs: forwardPairs
         )
         self.inbound = inbound
         self.localGeneration = generation
@@ -180,34 +175,6 @@ public actor V2RoomClusterNode {
                                                           generation: generation, inbound: inbound))
         clients.append(client)
         return client
-    }
-
-    /// 为配置的物理宿主启动有界且经签名的观察器。
-    /// 调用方传入此节点创建的客户端，并将逻辑 RoomDirectory
-    /// 与发现状态分开保留。
-    package func installRoomPeers(_ peers: [V2RoomDiscoveryPeer], revision: UInt64) async throws {
-        guard acceptingDiscoveries, !discoveries.isEmpty else { throw V2ActorAuthenticationError.invalidConfiguration }
-        for discovery in discoveries { try await discovery.installAuthorizedPeers(peers, revision: revision) }
-    }
-    package func suspendRoomDiscovery() async {
-        for discovery in discoveries { await discovery.suspendAuthorization() }
-    }
-
-    public func startDiscovery(client: V2RoomClusterClient,
-                               configuration: V2RoomDiscoveryConfiguration) async throws -> V2RoomClusterDiscovery {
-        let clientID = ObjectIdentifier(client)
-        guard let system, discoveryBeacon != nil, acceptingDiscoveries,
-              clients.contains(where: { $0 === client }),
-              !discoveryClientIDs.contains(clientID), discoveries.count < 64 else {
-            throw V2RoomCallFailure.notAccepted(.notReady)
-        }
-        let discovery = V2RoomClusterDiscovery(system: system, client: client,
-                                                trust: trust, configuration: configuration)
-        discoveries.append(discovery)
-        discoveryClientIDs.insert(clientID)
-        await discovery.start()
-        if !acceptingDiscoveries { await discovery.stop() }
-        return discovery
     }
 
     /// Owns one callback endpoint on the existing mTLS cluster, including caller-only nodes.
@@ -249,7 +216,6 @@ public actor V2RoomClusterNode {
 
     public func drain(deadline: ContinuousClock.Instant) async -> V2RoomActivationDrainResult {
         acceptingDiscoveries = false
-        for discovery in discoveries { await discovery.stop() }
         await discoveryPublisherState?.beginDrain()
         await host.beginDrain()
         for client in clients { await client.stop() }
@@ -272,11 +238,6 @@ public actor V2RoomClusterNode {
         }
         let result = await drain(deadline: deadline)
         guard result.completed else { return result }
-        for discovery in discoveries {
-            guard await discovery.quiesce(deadline: deadline) else {
-                throw V2RoomCallFailure.notAccepted(.deadlineExceeded)
-            }
-        }
         guard await inbound?.quiesce(deadline: deadline) ?? true else {
             throw V2RoomCallFailure.notAccepted(.deadlineExceeded)
         }
@@ -288,8 +249,6 @@ public actor V2RoomClusterNode {
         realtime = nil
         realtimeShards = nil
         clients.removeAll()
-        discoveries.removeAll()
-        discoveryClientIDs.removeAll()
         await inbound?.stop()
         inbound = nil
         localGeneration = nil

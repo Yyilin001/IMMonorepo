@@ -27,7 +27,7 @@ struct GatewayRealtimePartitionControlTests {
         let control = try GatewayRealtimePartitionControl(identity: identity, roster: ["core"],
             store: PartitionControllerControlledStore(),
             qualification: V2ActorServiceQualification(localNodeID: "core", roster: ["core"]),
-            availableHosts: nil, install: { values in counts.withLock { $0.append(values.count) } })
+            install: { values in counts.withLock { $0.append(values.count) } })
         try await control.start()
         let deadline = ContinuousClock.now + .seconds(9)
         while counts.withLock({ $0.count < 2 }), ContinuousClock.now < deadline {
@@ -46,7 +46,7 @@ struct GatewayRealtimePartitionControlTests {
         let store = PartitionControllerControlledStore()
         let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
         let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster,
-            store: store, qualification: qualification, availableHosts: { ["a", "b"] },
+            store: store, qualification: qualification,
             install: { values in installations.withLock { $0 = values } })
         try await controller.start()
         #expect(qualification.snapshot() == nil)
@@ -64,7 +64,7 @@ struct GatewayRealtimePartitionControlTests {
         let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
         let store = PartitionControllerControlledStore()
         let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster,
-            store: store, qualification: qualification, availableHosts: { roster }, install: { _ in })
+            store: store, qualification: qualification, install: { _ in })
         try await controller.start()
         #expect(await store.counts().claims == 0)
         qualification.update(witnesses: ["b": .now + .seconds(30)], membershipRevision: 1)
@@ -86,7 +86,7 @@ struct GatewayRealtimePartitionControlTests {
         let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
         let store = PartitionControllerControlledStore()
         let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
-            qualification: qualification, availableHosts: { ["a"] }, install: { _ in })
+            qualification: qualification, install: { _ in })
         try await controller.start()
         #expect(await store.counts().claims == 0)
         #expect(await store.counts().renewals == 0)
@@ -105,7 +105,7 @@ struct GatewayRealtimePartitionControlTests {
         let store = PartitionControllerControlledStore(renewGate: gate, recoveryClaimGate: recoveryGate)
         let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
         let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
-            qualification: qualification, availableHosts: { roster },
+            qualification: qualification,
             install: { values in installations.withLock { $0 = values } })
         do {
             try await controller.start()
@@ -148,7 +148,7 @@ struct GatewayRealtimePartitionControlTests {
         let store = PartitionControllerControlledStore(claimGate: gate)
         let nonemptyInstalls = Mutex(0)
         let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
-            qualification: qualification, availableHosts: { roster }, install: { values in
+            qualification: qualification, install: { values in
                 if !values.isEmpty { nonemptyInstalls.withLock { $0 += 1 } }
             })
         let start = Task { try await controller.start() }
@@ -242,7 +242,7 @@ struct GatewayRealtimePartitionControlTests {
             outage = failing
             let installation = PartitionOutageInstallation(service: serving, handle: hs)
             let value = try GatewayRealtimePartitionControl(identity: hostID, roster: roster, store: failing,
-                qualification: qualification, availableHosts: { await hs.reachableNodeIDs() },
+                qualification: qualification,
                 install: { values in try await installation.apply(values) })
             controller = value
             await hs.setQualificationObserver { await value.qualificationDidChange() }
@@ -374,7 +374,7 @@ struct GatewayRealtimePartitionControlTests {
             let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
             let value = try GatewayRealtimePartitionControl(identity: identity, roster: [identity.nodeID], store: forwarding,
                 qualification: try .init(localNodeID: identity.nodeID, roster: [identity.nodeID]),
-                availableHosts: { [identity.nodeID] }, install: { values in installations.withLock { $0 = values } })
+                install: { values in installations.withLock { $0 = values } })
             controller = value
             await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await value.start() }
             #expect(installations.withLock { $0.isEmpty })

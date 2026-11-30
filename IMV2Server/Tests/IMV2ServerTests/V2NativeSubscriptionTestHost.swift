@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Foundation
 import Synchronization
 import IMV2Core

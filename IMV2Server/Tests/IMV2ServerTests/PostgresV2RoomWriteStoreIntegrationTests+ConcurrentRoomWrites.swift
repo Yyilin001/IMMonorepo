@@ -303,7 +303,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(mapped.count == 2)
                 let device = DeviceID(uuid: UUID())
                 try await sourceSQL.raw("INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: memberTwoUUID), \(bind: device.uuidValue!), \(bind: now), \(bind: now))").run()
-                try await sourceSQL.raw("INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at) VALUES (\(bind: targetRoom.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at").run()
                 let copiedMessage = try #require(try await targetSQL.raw("SELECT message_id AS value FROM im_v2.messages").first(decoding: ForwardInboxUUIDAssertion.self))
                 let downloads = V2MediaEdgeHTTPHandler(resolver: V2RoomRefMediaDownloadClient(
                     local: .init(media: .init(store: PostgresV2MediaStore(database: sourceDB)), providerSessions: try .init(store: PostgresV2MediaDownloadSessionStore(database: sourceDB), provider: sourceProvider)),
@@ -341,7 +340,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             guard case .accepted(let message) = try await sender.send(.init(roomID: room, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "download", media: [.init(mediaID: media)])) else { throw V2ForwardInboxError.corruptPersistenceState }
             try await controlSQL.raw("INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: memberTwoUUID), \(bind: device.uuidValue!), \(bind: now), \(bind: now))").run()
             #expect(try await count("im_v2.auth_devices", on: ownerSQL) == 0)
-            try await controlSQL.raw("INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at) VALUES (\(bind: room.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at").run()
             #expect(try await count("im_v2.user_projection_versions", on: ownerSQL) == 0)
             #expect(try await count("im_v2.user_projection_versions", on: controlSQL) == 0)
             if scenario == "withdrawn" {
@@ -639,11 +637,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             let profile = try forwardImportTestProfile(), limits = try V2MessageCommandLimits(maxUTF8Bytes: 64)
             let actor = UserID(uuid: memberTwoUUID)
-            try await sourceSQL.raw("""
-                INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: roomUUID), 'room-a', 0, \(bind: now), \(bind: now)),
-                       (\(bind: targetRoom.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at
-                """).run()
             try await withFixturePolicyOwners(database: sourceDB, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             let policies = V2RoomPolicyAuthorizationService(roomDatabase: sourceDB,
                 policyOwners: owners, endpoint: "routed-forward-source", maximumRooms: 1)
@@ -1342,7 +1335,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 INSERT INTO im_v2.rooms (room_id, room_shard_id, capacity_profile_id)
                 VALUES (\(bind: otherRoom), 'room-a', 'standard')
                 """).run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at) VALUES (\(bind: otherRoom), 'room-a', 0, \(bind: now), \(bind: now))").run()
             try await sql.raw("INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at) VALUES (\(bind: otherRoom), \(bind: senderUUID), 'other', \(bind: now))").run()
             try await sql.raw("""
                 INSERT INTO im_v2.room_memberships (room_id, user_id, joined_revision)

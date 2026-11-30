@@ -1,6 +1,6 @@
 # Actor 实时路由本地压测
 
-当前 Gateway 使用房间 Actor 独立排序、内存权限判断和房间独立事务。实例归属由三个原生多数派控制节点确认；正常转移等待实际排空，崩溃接管由 Supervisor 排除旧进程并收尾数据库会话。房间不使用 SQL 实例租约或逐房间续租。部署与故障验收见 [Room Host 监督部署](room-host-supervision.md)。
+固定 Room Core 负责房间排序、权限判断和持久化。Gateway 承担长连接与实时下发。当前工具使用单 Core 和独立接入节点，部署及恢复见[单活 Room Core 部署](../../../IMV2Server/README.md#单活-room-core-部署)。
 
 ## 构建与夹具
 
@@ -12,7 +12,6 @@
 cd IMV2Server
 swift build -c release --product IMV2ServerApp
 swift build -c release --product IMV2AccountServerApp
-swift build -c release --product IMV2PlacementControlApp
 swift build -c release --product IMV2GatewayLoadGenerator
 cd ..
 
@@ -27,7 +26,6 @@ python3 IMV2/scripts/run_v2_actor_realtime_benchmark.py \
   --output-dir /tmp/imv2-direct-ring-current \
   --candidate-binary /path/to/release/IMV2ServerApp \
   --candidate-account-binary /path/to/release/IMV2AccountServerApp \
-  --candidate-placement-binary /path/to/release/IMV2PlacementControlApp \
   --loader-binary /path/to/release/IMV2GatewayLoadGenerator
 ```
 
@@ -35,7 +33,7 @@ python3 IMV2/scripts/run_v2_actor_realtime_benchmark.py \
 
 若要运行 10,000 在线诊断，生成夹具时添加 `--users 10000`，运行时指定对应 `--scenario`、`--allow-scaled-diagnostic` 和 `--measurement-phase`。包含发送预热的场景必须明确指定测量阶段；连接订阅预热不等于房间发送状态与权限已经预热。
 
-正式默认场景为 `high-active-50000-uuid-ab-5000.json`。缩放诊断保留完整质量检查，但不等于正式容量验收。历史版本对照可使用 `--kind both` 和三个 `--baseline-*` 参数；旧 wire45 适配只属于测量工具，生产端严格使用当前协议。
+正式默认场景为 `high-active-50000-uuid-ab-5000.json`。缩放诊断保留完整质量检查，但不等于正式容量验收。当前压测使用当前版本的服务端和负载器。
 
 ## 纯在线诊断
 
@@ -183,7 +181,7 @@ Host 同一资格 generation 的正常刷新不再遍历房间。已有更早的
 
 消息提交后丢失 ACK 时，客户端按同一消息身份查询或重试，通过成功记录确认结果。数据库存在消息不等于客户端已经确认成功；恢复与实时投递需要分别检查。
 
-本工具保留小规模通知丢弃、Actor 通道分区和 App 验收入口，其范围以 `--help` 和对应验证脚本为准。旧的直接 SIGKILL 后依靠自然 TTL 重启入口已经移除。原生 Host 崩溃接管由 `test_v2_native_host_crash.py` 验证，它覆盖 Supervisor、旧容器排除、数据库会话收尾和未知发送结果恢复。
+本工具保留小规模通知丢弃和 App 验收入口，其范围以 `--help` 和对应验证脚本为准。旧的直接 SIGKILL 后依靠自然 TTL 重启入口已经移除。旧多 Host 崩溃验收记录对应历史源码版本。当前 Core 异常接管流程见[单活 Room Core 部署](../../../IMV2Server/README.md#单活-room-core-部署)。
 
 ## 按实际阶段定位热点
 

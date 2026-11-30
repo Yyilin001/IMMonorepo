@@ -81,10 +81,19 @@ enum GatewayRuntime {
         let environment = ProcessRuntimeEnvironment()
         do {
             let configuration = try V2GatewayRuntimeConfiguration(environment: environment)
+            guard configuration.roomShardStorage.count == 1,
+                  let roomStore = configuration.roomShardStorage.first,
+                  roomStore.databaseURL == configuration.databaseURL, roomStore.schema == "im_v2",
+                  configuration.userShardStorage.count == 1,
+                  let userStore = configuration.userShardStorage.first,
+                  userStore.databaseURL == configuration.databaseURL, userStore.schema == "im_v2",
+                  configuration.userShardRoute.bucket == userStore.bucket else {
+                throw V2RoomActorApplicationError.invalidRole
+            }
             // The same process identity tags SQL sessions and Room activation.
             let actorConfiguration = try V2RoomActorApplicationConfiguration(
                 environment: environment, hostsRooms: nil,
-                configuredShardIDs: Set(configuration.roomShardStorage.map(\.shardID)),
+                configuredShardIDs: [roomStore.shardID],
                 batchWaitMilliseconds: Int64(max(configuration.roomTurnBatchMaximumDelayMilliseconds,
                     configuration.readReceiptBatchMaximumDelayMilliseconds)))
             return (configuration, actorConfiguration, try V2ResourceRuntimeConfiguration(environment: environment))

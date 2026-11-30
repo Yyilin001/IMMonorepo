@@ -176,8 +176,10 @@ enum IMV2AccountServerApp {
                 try await V2CapacityProfileReadiness.verify(database: pool.database, profile: configuration.capacityProfile)
                 accountStorageDatabases[url] = pool.database
             }
-            try await V2FixedShardSources.verify(control: database, rooms: configuration.roomShardStorage,
-                users: configuration.userShardStorage) { accountStorageDatabases[$0] }
+            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
+                rooms: configuration.roomShardStorage, users: configuration.userShardStorage)
+            guard let localUserStore = configuration.userShardStorage.first else { throw V2UserShardRouterError.invalidRoute }
+            let localUserRoute = try V2UserShardRoute(bucket: localUserStore.bucket, observedRouterEpoch: 1)
             var roomDatabases: [String: any Database] = [:]
             for storage in configuration.roomShardStorage {
                 guard let owner = accountStorageDatabases[storage.databaseURL] else { throw V2RoomWriteStoreError.corruptPersistenceState }
@@ -203,7 +205,7 @@ enum IMV2AccountServerApp {
             for member in socialCoordinationPool.eventLoopDatabases + directPairRoutePool.eventLoopDatabases {
                 try await V2PostgresSessionReadiness.verify(database:member,policy:configuration.databasePolicy)
             }
-            let socialRouteFence=V2PostgresUserShardRouter(database:socialCoordinationPool.database)
+            let socialRouteFence=V2PostgresUserShardRouter(database: socialCoordinationPool.database, route: localUserRoute)
             let socialProjectionDelivery=V2PostgresUserShardProjectionDelivery(registry:socialUserRegistry,routeFence:socialRouteFence,batchRouteFence:socialRouteFence,
                 coLocatedControlBuckets:Set(configuration.userShardStorage.filter{$0.databaseURL==configuration.databaseURL && $0.schema=="im_v2"}.map(\.bucket)))
             var fixedGroupBootstraps:[String:V2RoomBootstrapDomainExecutor]=[:]

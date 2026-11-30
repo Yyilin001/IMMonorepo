@@ -245,11 +245,11 @@ struct V2ResourceProfilePresentationTests {
                 try await sql.raw("INSERT INTO im_v2.room_memberships(room_id,user_id,joined_revision) VALUES(\(bind: room.uuidValue!),\(bind: user.uuidValue!),0)").run()
             }
             try await sql.raw("""
-                INSERT INTO im_v2.direct_room_owner_routes
-                    (lower_user_id,higher_user_id,room_id,room_shard_id,created_at,updated_at)
+                INSERT INTO im_v2.direct_room_pairs
+                    (lower_user_id,higher_user_id,room_id,created_at)
                 VALUES(LEAST(\(bind: actor.uuidValue!),\(bind: peer.uuidValue!)),
                        GREATEST(\(bind: actor.uuidValue!),\(bind: peer.uuidValue!)),
-                       \(bind: room.uuidValue!),'profile-test',clock_timestamp(),clock_timestamp())
+                       \(bind: room.uuidValue!),clock_timestamp())
                 """).run()
             try await withRoomActivationLifetime(database: database, roomID: room,
                                                  shardID: "profile-test") { token, lifetime in

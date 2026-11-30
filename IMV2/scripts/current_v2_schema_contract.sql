@@ -5,10 +5,11 @@ WITH schema_visibility AS MATERIALIZED (
  SELECT pg_catalog.set_config('search_path', '', true) AS active_path
 )
 SELECT (
-EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='im_v2'
-        AND table_name='user_shard_router_configuration' AND column_name='fixed_buckets'
-        AND udt_name='_text' AND is_nullable='NO')
-AND to_regclass('im_v2.deployment_shard_sources') IS NOT NULL
+NOT EXISTS (
+    SELECT 1 FROM unnest(ARRAY['room_owner_routes', 'direct_room_owner_routes',
+        'user_shard_router_configuration', 'user_shard_route_overrides', 'deployment_shard_sources']) AS retired(name)
+    WHERE to_regclass('im_v2.' || retired.name) IS NOT NULL
+)
 AND to_regclass('im_v2.mention_push_wake_intents') IS NULL
 AND NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('im_v2.push_wake_outbox')
                 AND confrelid=to_regclass('im_v2.room_events') AND contype='f')
@@ -316,12 +317,12 @@ AND to_regclass('im_v2.device_room_progress') IS NOT NULL
    'SELECT EXISTS (SELECT 1 FROM im_v2.room_recovery_topology WHERE singleton = true) AS present',
    false, true, '')))[1]::text)::boolean, false) END)
  AND (SELECT count(*) = 2 FROM pg_trigger
-      WHERE tgrelid = to_regclass('im_v2.room_owner_routes')
+      WHERE tgrelid = to_regclass('im_v2.rooms')
         AND NOT tgisinternal AND tgenabled IN ('O', 'A')
         AND tgfoid = to_regprocedure('im_v2.invalidate_room_recovery_topology()')
         AND (tgname, tgtype::integer) IN (
-            ('room_owner_routes_recovery_fence', 29),
-            ('room_owner_routes_recovery_truncate_fence', 32))))
+            ('rooms_recovery_fence', 29),
+            ('rooms_recovery_truncate_fence', 32))))
  AND ((SELECT count(*) = 9 AND bool_and(is_nullable = CASE WHEN column_name IN ('user_id','session_created_at','session_expires_at','cancelled_at') THEN 'YES' ELSE 'NO' END)
  FROM information_schema.columns WHERE table_schema = 'im_v2' AND table_name = 'device_registration_cancellations'
  AND (column_name, udt_name) IN (('request_digest','text'),('device_id','uuid'),('operation_id','uuid'),('issue_before','timestamptz'),('created_at','timestamptz'),('cancelled_at','timestamptz'),('user_id','uuid'),('session_created_at','timestamptz'),('session_expires_at','timestamptz')))
@@ -780,7 +781,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        AND table_name = 'schema_contract'
        AND column_name = 'schema_id'
        AND is_nullable = 'NO'
-       AND column_default = '''im-v2-current-84''::text'
+       AND column_default = '''im-v2-current-85''::text'
    )
    AND EXISTS (
      SELECT 1
@@ -790,7 +791,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
      WHERE namespace.nspname = 'im_v2'
        AND relation.relname = 'schema_contract'
        AND constraint_record.contype = 'c'
-       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-84%'
+       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-85%'
    )
    AND EXISTS (
      SELECT 1 FROM information_schema.columns

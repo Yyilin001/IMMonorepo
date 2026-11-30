@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import Testing
@@ -12,7 +13,6 @@ struct V2ActorPlacementHostRegistrationTests {
             slots: [.init(owner: .init(host: owner, epoch: 1), transfer: nil)])
         var machine = V2ActorPlacementStateMachine(snapshot: initial)
         let added = V2ActorHostID(uuid: UUID()), command = V2ActorPlacementCommand.admitHost(added)
-        #expect(try V2ActorPlacementProtobuf.decodeCommand(V2ActorPlacementProtobuf.encode(command)) == command)
         try machine.apply(command, revision: 2)
         #expect(machine.snapshot.slots == initial.slots)
         #expect(machine.snapshot.registration(for: added) == .reserved(added))
@@ -107,49 +107,4 @@ struct V2ActorPlacementHostRegistrationTests {
         #expect(machine.snapshot.registration(for: replacement.hostID)?.host == replacement)
     }
 
-    @Test("Moving the last partition does not retire a live process or erase its durable receipts")
-    func lastPartition() throws {
-        let a = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-        let b = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-        let successor = V2ActorHostIdentity(hostID: a.hostID, incarnationID: UUID())
-        let initial = try V2ActorPlacementSnapshot(clusterID: UUID(), revision: 1,
-            slots: [.init(owner: .init(host: a, epoch: 1), transfer: nil),
-                    .init(owner: .init(host: b, epoch: 1), transfer: nil)])
-        let transfer = UUID(), owner = initial.slots[0].owner
-        var machine = V2ActorPlacementStateMachine(snapshot: initial)
-        var entries = [try V2PlacementRaftEntry(term: 1, payload: V2PlacementRaftApplication.encode(.bootstrap(initial)))]
-        let commands: [V2ActorPlacementCommand] = [
-            .beginTransfer(partition: 0, expected: owner, transfer: .init(id: transfer, successor: b)),
-            .completeTransfer(partition: 0, expected: owner, transferID: transfer),
-            .retireHost(a), .registerHost(previous: a, successor: successor)
-        ]
-        let ids = commands.map { _ in UUID() }
-        var moved: V2ActorPlacementSnapshot?
-        for (offset, command) in commands.enumerated() {
-            entries.append(try .init(term: 1, payload: V2PlacementRaftApplication.encode(
-                .command(command, expected: machine.snapshot, requestID: ids[offset]))))
-            try machine.apply(command, revision: UInt64(offset + 2))
-            if offset == 1 {
-                moved = machine.snapshot
-                #expect(machine.snapshot.slots.allSatisfy { $0.owner.host == b })
-                #expect(machine.snapshot.registration(for: a.hostID) == .init(host: a, retired: false))
-                #expect(throws: V2ActorPlacementError.staleOwner) {
-                    try machine.apply(.registerHost(previous: a, successor: successor), revision: 4)
-                }
-            }
-        }
-        #expect(machine.snapshot.slots == moved?.slots)
-        #expect(machine.snapshot.registration(for: a.hostID) == .init(host: successor, retired: false))
-        let voter = a.hostID, roster: Set<V2ActorHostID> = [voter, b.hostID, .init(uuid: UUID())]
-        let state = V2PlacementRaftPersistentState(groupID: initial.clusterID, voterID: voter, voters: roster,
-            term: 1, log: entries, commitIndex: 5)
-        var application = V2PlacementRaftApplication(groupID: initial.clusterID)
-        try application.apply(state)
-        var core = try V2PlacementRaftCore(id: voter, groupID: initial.clusterID, voters: roster, persisted: state)
-        try core.compact(application.checkpoint(), through: 5)
-        var reopened = V2PlacementRaftApplication(groupID: initial.clusterID)
-        try reopened.apply(V2PlacementRaftProtobuf.decodeFile(V2PlacementRaftProtobuf.encodeFile(core.state)))
-        #expect(reopened.snapshot == machine.snapshot)
-        #expect(try reopened.receipt(for: commands[1], requestID: ids[1]) == moved)
-    }
 }

@@ -13,8 +13,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL \
     set -eu
     root=/workspace/IMV2Server/.build/release
     for product in IMV2AccountServerApp IMV2ServerApp IMV2OperatorServerApp \
-        IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2PlacementControlApp \
-        IMV2RoomHostSupervisorApp; do
+        IMV2LocalGatewayProbe IMV2ResourceImageWorker; do
       test -f "$root/$product" && test -r "$root/$product" && test -x "$root/$product" || {
         echo "Runtime product unavailable or not executable: $product" >&2
         exit 1

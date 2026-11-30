@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Crypto
 import IMActorSystem
 import Foundation

@@ -50,7 +50,7 @@ public actor V2DeploymentRoomShardRouter: V2RoomShardRouting {
         guard (1...250_000).contains(maximumEntries), let sql = database as? any SQLDatabase else { throw V2RoomShardRouteError.corruptPersistenceState }
         let rows = try await V2DatabaseLoanObservationContext.$source.withValue(.routeLookup) {
             try await sql.raw("""
-                SELECT room_id, room_shard_id, route_epoch FROM im_v2.room_owner_routes
+                SELECT room_id, room_shard_id, owner_epoch AS route_epoch FROM im_v2.rooms
                 ORDER BY room_id LIMIT \(bind: maximumEntries + 1)
                 """).all(decoding: DeploymentRouteRow.self)
         }
@@ -67,8 +67,8 @@ public actor V2DeploymentRoomShardRouter: V2RoomShardRouting {
             return try await V2RoomSQLDeadline.$current.withValue(workDeadline) {
                 try await V2DatabaseLoanObservationContext.$source.withValue(.routeLookup) {
                     let rows = try await sql.raw("""
-                        SELECT route.room_id, route.room_shard_id, route.route_epoch
-                        FROM im_v2.room_owner_routes route
+                        SELECT route.room_id, route.room_shard_id, route.owner_epoch AS route_epoch
+                        FROM im_v2.rooms route
                         JOIN jsonb_array_elements_text(\(bind: json)::jsonb) requested(room_id)
                           ON route.room_id = requested.room_id::uuid
                         """).all(decoding: DeploymentRouteRow.self)

@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Crypto
 import IMActorSystem
 import FluentKit
@@ -122,7 +123,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let stopped = await host.stop(deadline: .now + .seconds(30))
                 let sourceStopped = await sourceHost.stop(deadline: .now + .seconds(30))
                 guard let proof = stopped.proof, let sourceProof = sourceStopped.proof else {
-                    throw V2PlacementRaftError.incompleteShutdown
+                    throw V2RoomCallFailure.notAccepted(.unavailable)
                 }
                 try await placement.retireAfterDrain(proof, shards: ["room-a"])
                 try await sourcePlacement.retireAfterDrain(sourceProof, shards: ["room-a"])

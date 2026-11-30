@@ -209,10 +209,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let room = try await direct.openedIdentity(actorUserID: senderID,
                     operationID: .init(uuid: UUID()), targetUserID: recipient, firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(now))
                 for id in [room.roomID, groupRoom] {
-                    try await sql.raw("""
-                        INSERT INTO im_v2.room_owner_routes(room_id, room_shard_id, route_epoch, created_at, updated_at)
-                        VALUES (\(bind: id.uuidValue!), 'room-b', 0, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at
-                """).run()
                 }
                 try await withFixturePolicyOwners(database: control, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
                 try await withRoomActivation(database: owner, roomID: groupRoom, shardID: "room-b", epoch: 0) { groupToken in

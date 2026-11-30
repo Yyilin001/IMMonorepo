@@ -29,11 +29,8 @@ import threading
 import time
 import uuid
 import urllib.request
-from v2_native_placement_processes import voter_arguments, start_controls
-import v2_benchmark_dynamic_membership as dynamic_membership
 import v2_benchmark_ingress as ingress
 from v2_benchmark_remote_process import endpoint, hostname, remote_command, gateway_metrics, management_endpoint, validate_deployment
-from v2_native_placement_inspection import decode_placement_inspection, room_placement, require_live_owner, same_owner
 from v2_benchmark_diagnostic_scope import loader_failure_guard_percent
 
 
@@ -256,7 +253,7 @@ def gateway_env(args, kind, database, index, actors, manifest):
         IM_V2_ACCESS_TOKEN_HMAC_KEY_BASE64=(args.fixture/'access-token-hmac-key.base64').read_text().strip(),
         IM_V2_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64=base64.b64encode(bytes([7])*32).decode(),
         IM_V2_GATEWAY_NODE_ID=f'gateway-{index}', IM_V2_USER_SHARD_BUCKET=manifest['userBucket'],
-        IM_V2_USER_SHARD_ROUTER_EPOCH='1', IM_V2_DIRECT_ROOM_SHARD_ID=manifest['shardID'],
+        IM_V2_DIRECT_ROOM_SHARD_ID=manifest['shardID'],
         IM_V2_GROUP_ROOM_SHARD_ID=manifest['shardID'], IM_V2_CAPACITY_PROFILE_ID=manifest['capacityProfileID'],
         IM_V2_MAX_COMMANDS_PER_WINDOW=str(manifest['commandWindowLimit']), IM_V2_CONTENT_REVIEW_MODE='disabled',
         IM_V2_METRICS_HOST='127.0.0.1', IM_V2_METRICS_PORT=str(args.metrics_port+index),
@@ -358,30 +355,18 @@ def account_env(args, kind, database, actors, manifest):
 
 def prepare(args, manifest):
     actors = args.output_dir/f'actors{NODES}'
-    single_core = getattr(args, 'single_core', False)
-    room_hosts = 1 if single_core else NODES
     command = ['python3',str(ROOT/'IMV2/scripts/prepare_v2_room_actor_configuration.py'),
                '--output-dir',str(actors),'--shards',manifest['shardID'],'--user-buckets',manifest['userBucket'],
                '--maximum-rooms-per-host',str(getattr(args, 'maximum_rooms_per_host', None)
-                   or max(10000, (manifest['rooms'] * 5 + room_hosts * 4 - 1) // (room_hosts * 4))),
+                   or max(10000, (manifest['rooms'] * 5 + 3) // 4)),
                '--caller',f'account={hostname(args, "account")}:{args.actor_port+NODES}']
-    if getattr(args, 'dynamic_membership', False):
-        command += dynamic_membership.configuration_arguments(args, manifest['shardID'])
     if getattr(args, 'actor_identity_seed', None):
         command += ['--identity-seed', args.actor_identity_seed]
-    if getattr(args, 'actor_partition_canary', None) is not None:
-        command += ['--caller', f'partition-inspector=localhost:{args.actor_port+NODES+4}']
     # Exercise the redesigned candidate through the real local benchmark
     # entrypoint. Baseline files below retain their original authorization.
     command += ['--policy-partitions', '16']
-    placement_port = args.placement_port if args.placement_port is not None else args.actor_port + 64
-    if single_core:
-        command += ['--single-core']
-    else:
-        command += [value for index, name in enumerate(('placement-a', 'placement-b', 'placement-c'))
-                    for value in ('--placement-voter', f'{name}={hostname(args, name)}:{placement_port+index}')]
     for index in range(NODES):
-        role = '--gateway' if single_core and index > 0 else '--host'
+        role = '--host' if index == 0 else '--gateway'
         command += [role, f'gateway-{index}={hostname(args, f"gateway-{index}")}:{args.actor_port+index}']
     run_command(command, args.output_dir/'prepare.log')
     ingress.prepare(args, actors)
@@ -399,15 +384,8 @@ def prepare(args, manifest):
     lines = (args.fixture/'credentials.jsonl').read_text().splitlines(True)
     if len(lines) != manifest['users']:
         raise ValueError('fixture credential cardinality mismatch')
-    if getattr(args, 'continuous_user_growth', False):
-        from v2_benchmark_continuous_growth import partition_continuous_cohorts
-        parts = partition_continuous_cohorts(lines, PARTS)
-    elif getattr(args, 'live_user_growth', False):
-        from v2_benchmark_user_growth import partition_cohorts
-        parts = partition_cohorts(lines, PARTS)
-    else:
-        for index, line in enumerate(lines):
-            parts[index%PARTS].append(line)
+    for index, line in enumerate(lines):
+        parts[index % PARTS].append(line)
     for index, part in enumerate(parts):
         path = args.output_dir/f'part-{index}.jsonl'
         with path.open('x') as stream:
@@ -429,17 +407,11 @@ def verify_candidate_authorization_mode(args, kind, query):
     return dict(mode=mode, memoryDeploymentChecked=True, **observed)
 
 
-def candidate_placement_binary(args):
-    return getattr(args, 'candidate_placement_binary', None) or args.candidate_binary.parent / 'IMV2PlacementControlApp'
-
-
 def required_benchmark_binaries(args):
     if args.kind != 'candidate' and any(value is None for value in
         (args.baseline_checkout, args.baseline_binary, args.baseline_account_binary)):
         raise ValueError('baseline/both requires baseline checkout, gateway binary and account binary')
     binaries = [args.candidate_binary, args.candidate_account_binary, args.loader_binary]
-    if args.kind != 'baseline' and not getattr(args, 'single_core', False):
-        binaries.append(candidate_placement_binary(args))
     if args.kind != 'candidate':
         binaries += [args.baseline_binary, args.baseline_account_binary]
     return binaries
@@ -514,7 +486,7 @@ def room_notification_loss_constraints(args, manifest):
         return
     if (args.kind != 'candidate' or not args.allow_small_canary or manifest['users'] > 500
             or args.shared_postgres or args.allow_scaled_diagnostic
-            or args.actor_partition_canary is not None or args.planned_reconnect_inflight_canary
+            or args.planned_reconnect_inflight_canary
             or app_canary_enabled(args) or args.preclose_recovery_witness):
         raise ValueError('notification loss requires an owned candidate-only small fixture and no other fault')
 
@@ -1190,19 +1162,6 @@ def wait_for_database_client_drain(args, database):
     return False
 
 
-def realtime_topic_partition(room_id):
-    # Identical version1 encoding to ActorContracts; typed UUID IDs are uppercase.
-    logical_id = str(uuid.UUID(room_id)).upper()
-    body = bytearray([1])
-    for value in ('roomEvents', logical_id):
-        encoded = value.encode('utf-8')
-        body.extend(len(encoded).to_bytes(4, 'big')); body.extend(encoded)
-    value = 14695981039346656037
-    for byte in body:
-        value = ((value ^ byte) * 1099511628211) & ((1 << 64) - 1)
-    return value % 256
-
-
 def trim_owned_app_journal(args, database):
     """Retention fault on the run-owned journal; clients must prove recovery independently."""
     if not re.fullmatch(r'imv2_va_actor_(candidate|baseline)_[0-9a-f]{12}', database):
@@ -1258,682 +1217,6 @@ def fault_read_query(args, database, sql):
     return result.stdout.strip()
 
 
-def partition_lease_snapshot(args, database, partitions):
-    if not partitions or len(partitions) > 256 or any(type(value) is not int or not 0 <= value < 256 for value in partitions):
-        raise ValueError('invalid canary partition keys')
-    keys = ','.join(str(value) for value in sorted(set(partitions)))
-    # One read-only snapshot. No SQL, account credentials or payload is emitted.
-    sql = f"""SELECT json_build_object('databaseNow',extract(epoch FROM clock_timestamp()),
-        'leases',coalesce((SELECT json_agg(json_build_object(
-          'partitionID',partition_id,'hostID',host_id,'serviceID',service_id,
-          'incarnation',process_incarnation::text,'epoch',lease_epoch,'token',lease_token::text,
-          'expiresAt',extract(epoch FROM expires_at)) ORDER BY partition_id)
-          FROM im_v2.realtime_partition_leases WHERE partition_id IN ({keys})), '[]'::json))"""
-    value = json.loads(fault_read_query(args, database, sql))
-    if {row['partitionID'] for row in value['leases']} != set(partitions):
-        raise RuntimeError('canary_partition_rows_missing')
-    return value
-
-
-
-
-
-
-def partition_canary_constraints(args, manifest, phases):
-    if args.actor_partition_canary is None:
-        return
-    if (args.kind != 'candidate' or not args.allow_small_canary or manifest['users'] > 500
-            or args.planned_reconnect_inflight_canary
-            or args.allow_scaled_diagnostic or args.shared_postgres):
-        raise ValueError('partition canary requires candidate-only owned PG, explicit <=500 fixture, no other fault mode')
-    if (not phases or phases[0].get('name') != 'actor-partition-recovery'
-            or phases[0].get('durationSeconds') != 120
-            or any(phases[0].get(key, 0) != 0 for key in ('messagesPerSecond', 'roomLogReadsPerSecond', 'syncPullsPerSecond'))
-            or any(phase.get('reconnectPercentPerMinute', 0) != 0 for phase in phases)):
-        raise ValueError('partition canary requires quiet 120s recovery and no client reconnects')
-    if platform.system() != 'Darwin':
-        raise ValueError('native partition interpose fixture requires Darwin')
-
-
-class ActorProxyControl:
-    """One owned subprocess; bounded control messages contain no TLS bytes."""
-    def __init__(self, args, directory):
-        self.directory = directory
-        self.process = None
-        self.last_snapshot = None
-        self.cleanup_result = None
-        self.stream = (directory/'actor-proxy.log').open('x')
-        self.stderr = (directory/'actor-proxy-stderr.log').open('x')
-        self.dylib = directory/'actor-connect.dylib'
-        try:
-            compiled = subprocess.run(['clang', '-std=c11', '-dynamiclib', '-arch', platform.machine(),
-                str(ROOT/'IMV2/scripts/fixtures/v2_actor_connect_interpose.c'), '-o', str(self.dylib)],
-                stdout=self.stderr, stderr=self.stderr, timeout=30)
-            if compiled.returncode:
-                raise RuntimeError('fixture_unavailable:interpose_compile')
-            original_ports = list(range(args.actor_port, args.actor_port+NODES))
-            proxy_ports = set(range(args.actor_proxy_port, args.actor_proxy_port+42))
-            forbidden = set(original_ports + [args.actor_port+NODES, args.pg_port, args.account_port, args.nats_port])
-            for base in (args.gateway_port, args.metrics_port, args.https_port):
-                forbidden.update(range(base, base+NODES))
-            if proxy_ports & forbidden:
-                raise RuntimeError('fixture_unavailable:port_overlap')
-            self.process = subprocess.Popen(['python3', str(ROOT/'IMV2/scripts/v2_actor_network_partition_proxy.py'),
-                '--actor-ports', ','.join(map(str, original_ports)), '--proxy-port-base', str(args.actor_proxy_port),
-                '--caller-actor-ports', str(args.actor_port+NODES)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=self.stderr, text=True, bufsize=1)
-            self.ready = self.read()
-            if (self.ready.get('event') != 'ready' or not self.ready.get('fixtureAvailable')
-                    or len(self.ready.get('nodePortMaps', [])) != NODES
-                    or len(self.ready.get('callerPortMaps', [])) != 1):
-                raise RuntimeError('fixture_unavailable:proxy_start')
-        except BaseException:
-            try: self.close()
-            except Exception: pass
-            raise
-
-    def read(self, timeout=5):
-        import select
-        if not select.select([self.process.stdout], [], [], timeout)[0]:
-            raise RuntimeError('fixture_unavailable:proxy_control_timeout')
-        line = self.process.stdout.readline(65537)
-        if not line or len(line) > 65536:
-            raise RuntimeError('fixture_unavailable:proxy_control_closed')
-        value = json.loads(line)
-        self.last_snapshot = value
-        self.stream.write(json.dumps(value)+'\n'); self.stream.flush()
-        if not value.get('fixtureAvailable', False):
-            raise RuntimeError('fixture_unavailable:proxy_bounds')
-        return value
-
-    def command(self, action, node=None):
-        value = dict(action=action)
-        if node is not None: value['node'] = node
-        self.process.stdin.write(json.dumps(value)+'\n'); self.process.stdin.flush()
-        result = self.read()
-        if result.get('event') != action:
-            raise RuntimeError('fixture_unavailable:proxy_control_mismatch')
-        return result
-
-    def environment(self, node=None):
-        mapping = self.ready['callerPortMaps'][0] if node is None else self.ready['nodePortMaps'][node]
-        return dict(DYLD_INSERT_LIBRARIES=str(self.dylib), V2_ACTOR_PORT_MAP=mapping)
-
-    def close(self, deadline=None):
-        if self.cleanup_result is not None: return self.cleanup_result
-        deadline = time.monotonic()+10 if deadline is None else deadline
-        def remaining(): return max(.1, min(5, deadline-time.monotonic()))
-        failure = None
-        if self.process is not None:
-            try:
-                if self.process.poll() is None:
-                    self.process.stdin.write('{"action":"close"}\n'); self.process.stdin.flush()
-                if (self.last_snapshot or {}).get('event') != 'closed':
-                    self.read(timeout=remaining())
-                self.process.wait(timeout=remaining())
-            except Exception:
-                snapshot = self.last_snapshot or {}
-                failure = ('proxy_closure_unconfirmed' if snapshot.get('event') == 'closed'
-                           and not snapshot.get('fixtureAvailable', False) else 'proxy_close_control_failed')
-                if self.process.poll() is None:
-                    try: self.process.terminate()
-                    except ProcessLookupError: pass
-                try: self.process.wait(timeout=remaining())
-                except subprocess.TimeoutExpired:
-                    if failure is None: failure = 'proxy_process_timeout'
-                    try: self.process.kill()
-                    except ProcessLookupError: pass
-                    self.process.wait()
-            snapshot = self.last_snapshot or {}
-            if (snapshot.get('event') != 'closed' or snapshot.get('closed') is not True
-                    or not snapshot.get('fixtureAvailable', False)
-                    or snapshot.get('unconfirmedClosureCount', 0) != 0
-                    or snapshot.get('activeFlows') != 0):
-                failure = failure or 'proxy_closed_witness_invalid'
-            if self.process.returncode != 0: failure = failure or 'proxy_process_failed'
-            process_settled = self.process.returncode is not None
-            for pipe in (self.process.stdin, self.process.stdout):
-                if pipe:
-                    try: pipe.close()
-                    except OSError: failure = failure or 'proxy_pipe_close_failed'
-        else:
-            failure = 'proxy_not_started'; process_settled = True
-        self.stream.close(); self.stderr.close()
-        self.cleanup_result = dict(passed=failure is None, failureCode=failure,
-            ownedProcessSettled=process_settled,
-            unconfirmedClosureCount=(self.last_snapshot or {}).get('unconfirmedClosureCount'),
-            confirmedClosureErrorCount=(self.last_snapshot or {}).get('confirmedClosureErrorCount', 0),
-            closeFailures=(self.last_snapshot or {}).get('closeFailures', {}))
-        return self.cleanup_result
-
-
-def apply_partition_fixture_cleanup(result, cleanup):
-    # Product observations remain independently reviewable. Fixture validity is
-    # an additional acceptance gate, never a throughput or SQL failure label.
-    result.setdefault('productQualityPassed', result.get('qualityPassed') is True)
-    result['fixtureCleanupPending'] = False
-    result['fixtureCleanupPassed'] = cleanup.get('passed') is True
-    result['fixtureQualified'] = (result['fixtureCleanupPassed'] and not result.get('fixtureUnavailable', False)
-                                  and not result.get('progressEvidenceFailed', False))
-    result['fixtureCleanup'] = cleanup
-    result['qualityPassed'] = result['productQualityPassed'] and result['fixtureQualified']
-    return result
-
-
-def checkpoint_connection_proof(parts, counts, *, require_ready, minimum_room_head=1):
-    """Actual per-channel witnesses; never infer coverage from aggregate frames."""
-    if len(parts) != PARTS: return False
-    physical = set()
-    for part, count in zip(parts, counts):
-        slots = part.get('slots', [])
-        if (part.get('requestedConnections') != count or len(slots) != count
-                or {slot.get('connectionIndex') for slot in slots} != set(range(count))): return False
-        for slot in slots:
-            coverage = slot.get('coverage') or {}
-            identity = slot.get('physicalConnectionID')
-            if (slot.get('state') != 'active' or not identity or identity in physical
-                    or coverage.get('physicalConnectionID') != identity or coverage.get('wireVersion') != CANDIDATE_WIRE_VERSION): return False
-            try: uuid.UUID(identity)
-            except (ValueError, TypeError, AttributeError): return False
-            physical.add(identity)
-            if not require_ready: continue
-            scopes = coverage.get('requestedScopes', [])
-            if len(scopes) != 2 or {scope.get('scope') for scope in scopes} != {'account', 'room'}: return False
-            foreground = [room for room in slot.get('rooms', []) if room.get('activeForeground') is True]
-            room_scope = next(scope for scope in scopes if scope['scope'] == 'room')
-            if len(foreground) != 1 or foreground[0].get('roomID') != room_scope.get('scopeID'): return False
-            for scope in scopes:
-                if (scope.get('state') != 'ready' or scope.get('passed') is not True
-                        or type(scope.get('scopeGeneration')) is not int or scope['scopeGeneration'] <= 0
-                        or type(scope.get('revision')) is not int or scope['revision'] <= 0
-                        or type(scope.get('highWatermark')) is not int
-                        or scope['highWatermark'] < (minimum_room_head if scope['scope'] == 'room' else 0)
-                        or type(scope.get('appliedCursor')) is not int
-                        or scope['appliedCursor'] < scope['highWatermark']): return False
-    return True
-
-
-def checkpoint_physical_continuity(before, after):
-    if len(before) != len(after): return False
-    for old, new in zip(before, after):
-        previous = {slot['connectionIndex']: slot['physicalConnectionID'] for slot in old['slots']}
-        current = {slot['connectionIndex']: slot['physicalConnectionID'] for slot in new['slots']}
-        if previous != current: return False
-    return True
-
-
-def room_placement_checkpoint(args, database, parts):
-    rooms = sorted({str(uuid.UUID(scope['scopeID']))
-                    for part in parts for slot in part['slots']
-                    for scope in slot['coverage']['requestedScopes'] if scope['scope'] == 'room'})
-    if not rooms or len(rooms) > 500:
-        raise RuntimeError('partition_room_placement_checkpoint_budget_invalid')
-    literals = ','.join("'"+room+"'::uuid" for room in rooms)
-    sql = f"""SELECT json_build_object('requestedRooms',{len(rooms)},
-        'rooms',coalesce(json_agg(json_build_object('roomID',room_id,
-        'ownerShardID',room_shard_id,'ownerEpoch',route_epoch)), '[]'::json))
-        FROM im_v2.room_owner_routes WHERE room_id IN ({literals})"""
-    value = json.loads(fault_read_query(args, database, sql))
-    rows = value.get('rooms', [])
-    if len(rows) != len(rooms) or {str(uuid.UUID(row['roomID'])) for row in rows} != set(rooms):
-        raise RuntimeError('partition_room_placement_checkpoint_incomplete')
-    shards = sorted({row['ownerShardID'] for row in rows})
-    environment = os.environ.copy()
-    environment.update(IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(
-        args.output_dir/'actors6'/'partition-inspector'/'configuration.json'),
-        IMV2_PLACEMENT_SHARD_IDS=','.join(shards))
-    query = subprocess.run([str(candidate_placement_binary(args)), '--inspect'],
-        cwd=ROOT, env=environment, capture_output=True, text=True, check=True, timeout=45)
-    snapshots = decode_placement_inspection(query.stdout)
-    observations = []
-    for row in rows:
-        native = room_placement(snapshots, row['roomID'], row['ownerShardID'])
-        require_live_owner(native, native['hostID'])
-        observations.append(dict(row, **native))
-    return dict(requestedRooms=len(rooms), rooms=observations,
-                proofScope='native-quorum-placement-and-data-owner')
-
-
-def checkpoint_restored_owner_rooms(before, after, old_placement, new_placement, isolated_host):
-    normalize = lambda value: str(uuid.UUID(value))
-    host = normalize(isolated_host)
-    old = {normalize(row['roomID']): row for row in old_placement['rooms']}
-    new = {normalize(row['roomID']): row for row in new_placement['rooms']}
-    affected = {room for room, row in old.items() if normalize(row['hostID']) == host}
-    if not affected or len(before) != len(after): return False
-    for room in affected:
-        previous, current = old[room], new.get(room)
-        if (current is None or not same_owner(previous, current)
-                or current['ownerShardID'] != previous['ownerShardID']
-                or current['ownerEpoch'] != previous['ownerEpoch']
-                or current['revision'] < previous['revision']
-                or current['retired'] or current['hostRetired'] or current['transfer'] is not None):
-            return False
-    witnessed = set()
-    for old_part, new_part in zip(before, after):
-        previous = {slot['connectionIndex']: slot for slot in old_part['slots']}
-        current_indices = [slot['connectionIndex'] for slot in new_part['slots']]
-        if (len(previous) != len(old_part['slots'])
-                or len(set(current_indices)) != len(current_indices)
-                or set(current_indices) != set(previous)): return False
-        for slot in new_part['slots']:
-            prior = previous[slot['connectionIndex']]
-            old_room = next(scope for scope in prior['coverage']['requestedScopes'] if scope['scope'] == 'room')
-            room = normalize(old_room['scopeID'])
-            if room not in affected: continue
-            new_room = next(scope for scope in slot['coverage']['requestedScopes'] if scope['scope'] == 'room')
-            if (normalize(new_room['scopeID']) != room
-                    or not (new_room['scopeGeneration'] > old_room['scopeGeneration']
-                            or new_room['revision'] > old_room['revision'])): return False
-            witnessed.add(room)
-    return witnessed == affected
-
-
-def checkpoint_heartbeat_continuity(before, after, target):
-    for index, (old, new) in enumerate(zip(before, after)):
-        previous = {slot['connectionIndex']: slot for slot in old['slots']}
-        for slot in new['slots']:
-            prior = previous.get(slot['connectionIndex'])
-            if prior is None or prior['physicalConnectionID'] != slot['physicalConnectionID']: return False
-            if index % NODES == target:
-                if slot['coverage'].get('heartbeatAcknowledged', 0) <= prior['coverage'].get('heartbeatAcknowledged', 0): return False
-                if slot['coverage'].get('heartbeatMissed', 0) != prior['coverage'].get('heartbeatMissed', 0): return False
-    return True
-
-
-PARTITION_WITNESS_MAX_ROWS = 32768
-PARTITION_WITNESS_MAX_READ = 256
-
-
-def install_partition_lease_witness(args, database, directory):
-    # Canary-only instrumentation in the marked owned disposable database.
-    # No trigger, grant, history table or mutation is installed in capacity mode.
-    partitions = sorted({realtime_topic_partition(json.loads(line)['targetRoomIDs'][0])
-                         for line in (args.fixture/'credentials.jsonl').read_text().splitlines()})
-    if not partitions or len(partitions) > 256:
-        raise RuntimeError('partition_witness_selection_invalid')
-    keys = ','.join(map(str, partitions))
-    fixture_id = str(uuid.UUID(json.loads((args.fixture/'manifest.json').read_text())['fixtureID']))
-    sql = f"""BEGIN;
-    DO $guard$ BEGIN
-      IF (SELECT count(*) FROM public.imv2_disposable_fixture_guard) <> 1
-         OR NOT EXISTS (SELECT 1 FROM public.imv2_disposable_fixture_guard WHERE fixture_id='{fixture_id}'::uuid)
-      THEN RAISE EXCEPTION 'invalid disposable witness fixture'; END IF;
-    END $guard$;
-    CREATE SCHEMA imv2_actor_fault_witness;
-    REVOKE ALL ON SCHEMA imv2_actor_fault_witness FROM PUBLIC;
-    CREATE TABLE imv2_actor_fault_witness.partition_history (
-      witness_sequence bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE {PARTITION_WITNESS_MAX_ROWS} NO CYCLE) PRIMARY KEY,
-      partition_id integer NOT NULL,
-      statement_at timestamptz NOT NULL, observed_at timestamptz NOT NULL,
-      old_epoch bigint NOT NULL, new_epoch bigint NOT NULL,
-      old_token uuid, new_token uuid,
-      old_host text, new_host text, old_service text, new_service text,
-      old_incarnation uuid, new_incarnation uuid,
-      old_expiry timestamptz NOT NULL, new_expiry timestamptz NOT NULL,
-      fence_database_at timestamptz NOT NULL
-    );
-    REVOKE ALL ON TABLE imv2_actor_fault_witness.partition_history FROM PUBLIC;
-    CREATE FUNCTION imv2_actor_fault_witness.capture_partition_update() RETURNS trigger
-      LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $capture$
-    BEGIN
-      INSERT INTO imv2_actor_fault_witness.partition_history
-        (partition_id,statement_at,observed_at,old_epoch,new_epoch,old_token,new_token,
-         old_host,new_host,old_service,new_service,old_incarnation,new_incarnation,
-         old_expiry,new_expiry,fence_database_at)
-      VALUES (NEW.partition_id,statement_timestamp(),clock_timestamp(),OLD.lease_epoch,NEW.lease_epoch,
-         OLD.lease_token,NEW.lease_token,OLD.host_id,NEW.host_id,OLD.service_id,NEW.service_id,
-         OLD.process_incarnation,NEW.process_incarnation,OLD.expires_at,NEW.expires_at,NEW.updated_at);
-      RETURN NEW;
-    END $capture$;
-    REVOKE ALL ON FUNCTION imv2_actor_fault_witness.capture_partition_update() FROM PUBLIC;
-    CREATE TRIGGER imv2_canary_partition_history AFTER UPDATE ON im_v2.realtime_partition_leases
-      FOR EACH ROW WHEN (NEW.partition_id IN ({keys}))
-      EXECUTE FUNCTION imv2_actor_fault_witness.capture_partition_update();
-    COMMIT;
-    """
-    path = directory/'partition-witness-install.sql'
-    with path.open('x') as stream:
-        os.fchmod(stream.fileno(), 0o600); stream.write(sql)
-    environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user,
-                       PGCONNECT_TIMEOUT='2', PGOPTIONS='-c statement_timeout=1500 -c lock_timeout=1500')
-    completed = subprocess.run([str(args.pg_bin_directory/'psql'), '-X', '-v', 'ON_ERROR_STOP=1',
-                               '-d', database, '-f', str(path)], env=environment,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-    if completed.returncode: raise RuntimeError('fixture_unavailable:partition_witness_install')
-    private_json(directory/'partition-witness-contract.json', dict(selectedPartitions=partitions,
-        maximumRows=PARTITION_WITNESS_MAX_ROWS, maximumRowsPerRead=PARTITION_WITNESS_MAX_READ,
-        triggerSameTransaction=True, securityDefinerOwner=args.pg_user,
-        searchPath='pg_catalog', publicPrivilegesRevoked=True,
-        scope='owned disposable canary only; bounded history of committed control updates, not an additional lease authority'))
-
-
-def partition_lease_witness_snapshot(args, database, partition):
-    if type(partition) is not int or not 0 <= partition < 256:
-        raise RuntimeError('partition_witness_key_invalid')
-    sql = f"""SELECT json_build_object('observedAt',clock_timestamp(), 'rows',coalesce((
-      SELECT json_agg(json_build_object('sequence',witness_sequence,'partitionID',partition_id,
-        'statementAt',extract(epoch FROM statement_at),'observedAt',extract(epoch FROM observed_at),
-        'oldEpoch',old_epoch,'newEpoch',new_epoch,'oldToken',old_token::text,'newToken',new_token::text,
-        'oldHost',old_host,'newHost',new_host,'oldService',old_service,'newService',new_service,
-        'oldIncarnation',old_incarnation::text,'newIncarnation',new_incarnation::text,
-        'oldExpiry',extract(epoch FROM old_expiry),'newExpiry',extract(epoch FROM new_expiry),
-        'fenceDatabaseAt',extract(epoch FROM fence_database_at)) ORDER BY witness_sequence)
-      FROM (SELECT * FROM imv2_actor_fault_witness.partition_history
-        WHERE partition_id={partition} ORDER BY witness_sequence LIMIT {PARTITION_WITNESS_MAX_READ+1}) history
-      ),'[]'::json))"""
-    snapshot = json.loads(fault_read_query(args, database, sql))
-    if len(snapshot.get('rows', [])) > PARTITION_WITNESS_MAX_READ:
-        raise RuntimeError('fixture_unavailable:partition_witness_read_bound')
-    return snapshot
-
-
-def partition_takeover_witness_proof(initial, rows):
-    def original(row, prefix):
-        return (row.get(prefix+'Epoch') == initial['epoch']
-                and row.get(prefix+'Token') == initial['token']
-                and row.get(prefix+'Host') == initial['hostID']
-                and row.get(prefix+'Service') == initial['serviceID']
-                and row.get(prefix+'Incarnation') == initial['incarnation'])
-    previous = 0
-    releases = []
-    for row in rows:
-        sequence = row.get('sequence')
-        if (type(sequence) is not int or sequence <= previous
-                or row.get('partitionID') != initial['partitionID']):
-            raise RuntimeError('partition_witness_order_invalid')
-        previous = sequence
-        if not original(row, 'old'): continue
-        if original(row, 'new') and row['newExpiry'] < row['oldExpiry']:
-            if abs(row['newExpiry']-min(row['oldExpiry'],row['fenceDatabaseAt'])) > .00001:
-                raise RuntimeError('partition_witness_release_clock_invalid')
-            releases.append(row)
-        if row['newEpoch'] == initial['epoch']+1:
-            # NEW.updated_at is the fresh locked DB clock actually used by the
-            # production store. Trigger observation time alone is insufficient.
-            if (row['oldExpiry'] > row['fenceDatabaseAt'] or row['newExpiry'] <= row['fenceDatabaseAt']
-                    or row['newToken'] is None or row['newToken'] == initial['token']
-                    or row['newHost'] not in {f'gateway-{index}' for index in range(NODES)}
-                    or row['newHost'] == initial['hostID']
-                    or row['newIncarnation'] is None or row['newIncarnation'] == initial['incarnation']):
-                raise RuntimeError('partition_takeover_witness_invalid')
-            release = next((item for item in reversed(releases)
-                            if abs(item['newExpiry']-row['oldExpiry']) <= .00001), None)
-            if releases and release is None:
-                raise RuntimeError('partition_takeover_release_chain_invalid')
-            return dict(passed=True, boundary='strict_release' if release else 'natural_expiry',
-                originalEpoch=initial['epoch'], claimedEpoch=row['newEpoch'],
-                releaseSequence=release['sequence'] if release else None, claimSequence=sequence,
-                claimedOldExpiry=row['oldExpiry'], claimFenceDatabaseAt=row['fenceDatabaseAt'],
-                statementAt=row['statementAt'], observedAt=row['observedAt'])
-    raise RuntimeError('partition_takeover_witness_missing')
-
-
-def partition_observed_history_proof(initial, rows, current, *, phase):
-    """Validate every committed transition through the exact sampled tuple.
-
-    Release/claim gaps are observations, never final active-coverage success.
-    Surviving process incarnation may legitimately reacquire after healing.
-    """
-    fields = (('epoch','Epoch'),('token','Token'),('hostID','Host'),
-              ('serviceID','Service'),('incarnation','Incarnation'))
-    def tuple_at(row, prefix):
-        return {key:row[prefix+column] for key,column in fields} | dict(expiresAt=row[prefix+'Expiry'])
-    def same(left, right):
-        return all(left[key]==right[key] for key,_ in fields)
-    def exact(left, right):
-        return same(left,right) and abs(left['expiresAt']-right['expiresAt']) <= .00001
-    tracked = None
-    seen_tokens = {initial['token']}
-    transitions = []
-    release = None
-    previous = 0
-    for row in rows:
-        sequence = row.get('sequence')
-        if (type(sequence) is not int or sequence <= previous
-                or row.get('partitionID') != initial['partitionID']):
-            raise RuntimeError('partition_witness_order_invalid')
-        previous = sequence
-        old, new = tuple_at(row,'old'), tuple_at(row,'new')
-        if tracked is None:
-            if not same(old,initial): continue
-            tracked = old # Earlier same-token renewals can precede the sample.
-        if not exact(old,tracked): raise RuntimeError('partition_witness_tuple_chain_invalid')
-        clock = row['fenceDatabaseAt']
-        if new['epoch'] == old['epoch']:
-            if not same(old,new): raise RuntimeError('partition_same_epoch_identity_changed')
-            if new['expiresAt'] < old['expiresAt']:
-                if abs(new['expiresAt']-min(old['expiresAt'],clock)) > .00001:
-                    raise RuntimeError('partition_witness_release_clock_invalid')
-                release = row
-            elif new['expiresAt'] > old['expiresAt']:
-                if old['expiresAt'] <= clock:
-                    raise RuntimeError('partition_witness_expired_renewal')
-                release = None
-        elif new['epoch'] == old['epoch']+1:
-            if (old['expiresAt'] > clock or new['expiresAt'] <= clock
-                    or new['token'] is None or new['token'] in seen_tokens
-                    or new['hostID'] not in {f'gateway-{index}' for index in range(NODES)}
-                    or new['serviceID'] is None or new['incarnation'] is None):
-                raise RuntimeError('partition_takeover_witness_invalid')
-            if phase == 'isolated' and (new['hostID']==initial['hostID']
-                    or new['incarnation']==initial['incarnation']):
-                raise RuntimeError('partition_takeover_reused_isolated_host')
-            if release is not None and abs(release['newExpiry']-old['expiresAt']) > .00001:
-                raise RuntimeError('partition_takeover_release_chain_invalid')
-            transitions.append(dict(oldEpoch=old['epoch'],newEpoch=new['epoch'],claimSequence=sequence,
-                boundary='strict_release' if release else 'natural_expiry',
-                releaseSequence=release['sequence'] if release else None,
-                claimedOldExpiry=old['expiresAt'],claimFenceDatabaseAt=clock))
-            seen_tokens.add(new['token']); release = None
-        else: raise RuntimeError('partition_witness_epoch_chain_invalid')
-        tracked = new
-        if exact(tracked,current):
-            if not transitions: raise RuntimeError('partition_takeover_witness_missing')
-            return dict(passed=True, phase=phase, originalEpoch=initial['epoch'],
-                        observedEpoch=current['epoch'],transitions=transitions)
-    raise RuntimeError('partition_observed_tuple_witness_missing')
-
-
-def checkpoint_response_matches_request(value, nonce, stamp):
-    # Foundation UUID.encode emits uppercase; Python uuid emits lowercase. This
-    # is a UUID correlation key, never an opaque string identifier.
-    try:
-        if not isinstance(nonce, str) or not isinstance(value.get('nonce'), str):
-            raise ValueError('missing checkpoint nonce')
-        expected = uuid.UUID(nonce)
-        actual = uuid.UUID(value['nonce'])
-    except (ValueError, TypeError, AttributeError) as error:
-        raise RuntimeError('partition_checkpoint_nonce_invalid') from None
-    if actual != expected: return False # A valid response to an older request.
-    requested = value.get('requestedAtUnixMilliseconds')
-    started = value.get('samplingStartedAtUnixMilliseconds')
-    completed = value.get('samplingCompletedAtUnixMilliseconds')
-    if (any(type(item) is not int for item in (stamp, requested, started, completed))
-            or stamp <= 0 or requested != stamp or started < stamp or completed < started):
-        raise RuntimeError('partition_checkpoint_clock_or_nonce_invalid')
-    return True
-
-
-class ActorPartitionCanary:
-    def __init__(self, args, database, directory, counts, proxy, foreground, *, room_host=None):
-        self.args, self.database, self.directory, self.counts, self.proxy = args, database, directory, counts, proxy
-        self.target = args.actor_partition_canary
-        self.room_host = room_host
-        self.room_before = None
-        self.room_scopes_restored = False
-        self.foreground = foreground
-        self.state = 'arming'
-        self.request = None
-        self.initial = self.last_old = None
-        self.samples = []
-        self.before = self.isolated = self.after = None
-        self.isolated_baseline = None
-        self.pid = None
-        self.first_higher = None
-        self.takeover_proof = None
-        self.qualified_zero = False
-        self.heartbeat_alive = False
-        self.heal_at = None
-        self.recovered = False
-        self.deadline = None
-        self.proxy_samples = []
-
-    def metrics(self):
-        values = []
-        for index in range(NODES):
-            with urllib.request.urlopen(f'http://127.0.0.1:{self.args.metrics_port+index}/metrics', timeout=1) as response:
-                text = response.read(4*1024*1024).decode()
-            item = dict(node=index)
-            for key in ('reachable_nodes', 'installed_partitions', 'service_qualified'):
-                found = re.search(r'^im_v2_actor_realtime_'+key+r' ([0-9]+(?:\.[0-9]+)?)$', text, re.M)
-                if not found: raise RuntimeError('partition_qualification_metrics_missing')
-                item[key] = float(found[1])
-            values.append(item)
-        return values
-
-    def checkpoint(self, label):
-        if self.request is None:
-            nonce = str(uuid.uuid4())
-            stamp = int(time.time()*1000)
-            self.request = (nonce, stamp, time.monotonic()+10)
-            for index in range(PARTS):
-                private_json_snapshot(self.directory/f'checkpoint-request-{index}.json',
-                                      dict(nonce=nonce, requestedAtUnixMilliseconds=stamp))
-            return None
-        nonce, stamp, deadline = self.request
-        parts = []
-        for index in range(PARTS):
-            path = self.directory/f'checkpoint-response-{index}.json'
-            if not path.exists(): break
-            value = json.loads(path.read_text())
-            if not checkpoint_response_matches_request(value, nonce, stamp): break
-            parts.append(value)
-        if len(parts) != PARTS:
-            if time.monotonic() >= deadline: raise TimeoutError('partition_checkpoint_timeout')
-            return None
-        self.request = None
-        private_json_snapshot(self.directory/f'partition-checkpoint-{label}.json', parts)
-        return parts
-
-    def persist(self):
-        private_json_snapshot(self.directory/'actor-partition-canary.json', dict(formatVersion=1,
-            state=self.state, passed=self.recovered, targetGateway=self.target, targetPID=self.pid,
-            roomScopeRecoveryProven=self.room_scopes_restored,
-            majorityRosterCount=NODES, nonVotingCallers=1, productionControllerUsed=True,
-            alteredLeaseTTL=False, alteredPoolBudget=False, clientReconnectsRequested=False,
-            preFaultReadyNonzeroProven=self.before is not None, targetQualificationWithdrawn=self.qualified_zero,
-            targetHeartbeatsContinued=self.heartbeat_alive, initial=self.initial, lastOld=self.last_old,
-            firstHigher=self.first_higher, takeoverProof=self.takeover_proof, samples=self.samples, proxySamples=self.proxy_samples,
-            scope='silent Actor TLS stream loss; same Gateway process, natural authoritative lease boundary; final independent client cursor proof'))
-
-    def step(self, release_at, gateways):
-        if self.deadline is None:
-            if time.time() < release_at: return
-            self.deadline = time.monotonic() + max(0, release_at+120-time.time())
-        if self.recovered: return
-        if time.monotonic() >= self.deadline:
-            self.persist(); raise TimeoutError('partition_canary_recovery_window_exhausted')
-        process = gateways[self.target]
-        if process.poll() is not None or (self.pid is not None and process.pid != self.pid):
-            raise RuntimeError('partition_target_process_not_continuously_alive')
-        if self.state == 'arming':
-            parts = self.checkpoint('before')
-            if parts is None: return
-            if not checkpoint_connection_proof(parts, self.counts, require_ready=True):
-                return # Never arm from missing/recovering/H=0; unchanged absolute window.
-            metrics = self.metrics()
-            if not all(item['service_qualified'] == 1 for item in metrics): return
-            snap = partition_lease_snapshot(self.args, self.database, self.foreground)
-            eligible = [row for row in snap['leases'] if row['hostID'] == f'gateway-{self.target}'
-                        and row['expiresAt']-snap['databaseNow'] >= 10 and row['epoch'] > 0]
-            if not eligible: return
-            proxy = self.proxy.command('snapshot')
-            # Every possible association (including the nonvoting caller) must
-            # traverse a mapped listener before this fixture can claim coverage.
-            logs = [self.directory/f'gateway-{i}.log' for i in range(NODES)] + [self.directory/'account.log']
-            if any('v2_actor_fixture_interpose_loaded' not in path.read_text() for path in logs):
-                raise RuntimeError('fixture_unavailable:interpose_not_loaded')
-            if any('v2_actor_fixture_connect_mapped' not in path.read_text() for path in logs):
-                raise RuntimeError('fixture_unavailable:interpose_not_mapped')
-            for source in range(NODES+1):
-                if not any(link['sourceNode'] == source and link['opened'] > 0 for link in proxy['links']):
-                    raise RuntimeError('fixture_unavailable:association_coverage')
-            if self.deadline-time.monotonic() < 80: raise TimeoutError('partition_arm_window_exhausted')
-            self.room_before = room_placement_checkpoint(self.args, self.database, parts)
-            if not self.room_host or not any(row['hostID'] and uuid.UUID(row['hostID']) == uuid.UUID(self.room_host)
-                                             for row in self.room_before['rooms']):
-                return # Do not inject a Room recovery fault without actual affected rooms.
-            private_json_snapshot(self.directory/'room-placement-checkpoint-before.json', self.room_before)
-            self.pid = process.pid; self.before = parts; self.initial = self.last_old = eligible[0]
-            self.proxy_samples.append(self.proxy.command('isolate', self.target))
-            self.state = 'isolated'; self.persist(); return
-        snap = partition_lease_snapshot(self.args, self.database, [self.initial['partitionID']])
-        if len(self.samples) >= 80: raise RuntimeError('partition_observation_bound_exhausted')
-        row = snap['leases'][0]
-        if self.samples and row['epoch'] < self.samples[-1]['leases'][0]['epoch']:
-            raise RuntimeError('partition_observed_epoch_regressed')
-        self.samples.append(snap)
-        if row['epoch'] == self.initial['epoch']:
-            if any(row[field] != self.initial[field] for field in ('token', 'incarnation', 'hostID', 'serviceID')):
-                raise RuntimeError('partition_same_epoch_identity_changed')
-            self.last_old = row # A previously submitted renewal may actually settle.
-        elif row['epoch'] > self.initial['epoch']:
-            witness = partition_lease_witness_snapshot(self.args, self.database, self.initial['partitionID'])
-            self.takeover_proof = partition_observed_history_proof(self.initial, witness['rows'], row, phase=self.state)
-            private_json_snapshot(self.directory/'partition-lease-history-current.json', witness)
-            private_json_snapshot(self.directory/'partition-takeover-proof-current.json', self.takeover_proof)
-            if self.first_higher is None: self.first_higher = snap
-        else: raise RuntimeError('partition_epoch_regressed')
-        lease_active = row['epoch'] > self.initial['epoch'] and row['expiresAt'] > snap['databaseNow']
-        metrics = self.metrics()
-        if self.state == 'isolated':
-            self.qualified_zero |= metrics[self.target]['service_qualified'] == 0 and metrics[self.target]['installed_partitions'] == 0
-            parts = self.checkpoint('isolated')
-            if parts is not None:
-                if not checkpoint_connection_proof(parts, self.counts, require_ready=False):
-                    raise RuntimeError('partition_client_channel_lost')
-                self.isolated = parts
-                # Anchor heartbeat deltas only AFTER qualification is lost and
-                # blackholing has begun; pre-isolation ACKs cannot count.
-                if self.qualified_zero and self.isolated_baseline is None:
-                    self.isolated_baseline = parts
-                    private_json(self.directory/'partition-checkpoint-isolated-baseline.json', parts)
-                elif self.isolated_baseline is not None:
-                    self.heartbeat_alive = checkpoint_heartbeat_continuity(self.isolated_baseline, parts, self.target)
-                if not checkpoint_physical_continuity(self.before, parts):
-                    raise RuntimeError('partition_physical_channel_changed')
-            if (lease_active and self.first_higher and self.qualified_zero and self.heartbeat_alive
-                    and metrics[self.target]['service_qualified'] == 0
-                    and metrics[self.target]['installed_partitions'] == 0):
-                proxy = self.proxy.command('snapshot'); self.proxy_samples.append(proxy)
-                if not any(link['discardedBytes'] > 0 and (link['sourceNode'] == self.target or link['targetNode'] == self.target) for link in proxy['links']):
-                    raise RuntimeError('fixture_unavailable:no_blackholed_actor_bytes')
-                if not all(item['service_qualified'] == 1 for item in metrics if item['node'] != self.target):
-                    raise RuntimeError('partition_majority_not_qualified')
-                if time.monotonic() >= self.deadline:
-                    raise TimeoutError('partition_canary_recovery_window_exhausted')
-                self.proxy_samples.append(self.proxy.command('heal', self.target))
-                self.request = None; self.heal_at = int(time.time()*1000)
-                self.state = 'healing'
-        elif self.state == 'healing':
-            parts = self.checkpoint('after')
-            if parts is not None and checkpoint_connection_proof(parts, self.counts, require_ready=True):
-                room_after = room_placement_checkpoint(self.args, self.database, parts)
-                private_json_snapshot(self.directory/'room-placement-checkpoint-after.json', room_after)
-                self.room_scopes_restored = checkpoint_restored_owner_rooms(self.before, parts,
-                    self.room_before, room_after, self.room_host)
-                if not checkpoint_physical_continuity(self.before, parts):
-                    raise RuntimeError('partition_repair_changed_physical_channel')
-                if (lease_active and self.room_scopes_restored
-                        and all(item['service_qualified'] == 1 for item in metrics)
-                        and sum(item['installed_partitions'] for item in metrics) == 256):
-                    if time.monotonic() >= self.deadline:
-                        raise TimeoutError('partition_canary_recovery_window_exhausted')
-                    self.after = parts; self.recovered = True; self.state = 'recovered'
-        self.persist()
-
-
 def benchmark_message_send_window(args, kind):
     if getattr(args, 'planned_reconnect_inflight_canary', False):
         return 1
@@ -1944,20 +1227,6 @@ def benchmark_targets_per_connection(*, prefill):
     # Both rounds consume the same frozen two-target credentials. Loader's
     # cardinality guard must remain authoritative even in the prewrite round.
     return 2
-
-
-def partition_prefill_head_proof(args, database):
-    rooms = sorted({str(uuid.UUID(json.loads(line)['targetRoomIDs'][0]))
-                    for line in (args.fixture/'credentials.jsonl').read_text().splitlines()})
-    if not rooms or len(rooms) > 500: raise RuntimeError('partition_prefill_room_budget_invalid')
-    literals = ','.join("'"+room+"'::uuid" for room in rooms)
-    sql = f"""WITH expected(room_id) AS (VALUES {','.join('('+literal+')' for literal in literals.split(','))})
-        SELECT json_build_object('observedAt',clock_timestamp(),'expected',{len(rooms)},
-        'found',count(r.room_id),'nonzero',count(*) FILTER(WHERE r.room_sequence>0))
-        FROM expected LEFT JOIN im_v2.rooms r USING(room_id)"""
-    result = json.loads(fault_read_query(args, database, sql))
-    result['passed'] = result['found'] == result['nonzero'] == result['expected']
-    return result
 
 
 def planned_reconnect_fact_proof(args, database, expected_acknowledged, *, initial_facts_empty):
@@ -2041,8 +1310,6 @@ def run_revision(args, kind, actors, counts, manifest):
     database = 'imv2_va_actor_' + kind + '_' + uuid.uuid4().hex[:12]
     private_json(directory/'database.json',dict(name=database,fixtureID=manifest['fixtureID'],disposable=True))
     seed(args,kind,database,directory,manifest)
-    if args.actor_partition_canary is not None:
-        install_partition_lease_witness(args, database, directory)
     initial_facts_empty = False
     if args.planned_reconnect_inflight_canary:
         initial = json.loads(fault_read_query(args, database,
@@ -2054,14 +1321,9 @@ def run_revision(args, kind, actors, counts, manifest):
         if not initial_facts_empty:
             raise RuntimeError('planned_reconnect_fixture_not_empty')
     processes, streams, loaders, gateways = [], [], [], []
-    placement_processes = []
     failure_context = None
     result = None
-    fixture_cleanup = None
     failure_stage = 'startup'
-    partition_canary = None
-    expansion = None
-    actor_proxy = None
     service_stop_deadline = None
     loader_report_drain = LoaderFailureReportDrain(getattr(args, 'loader_report_drain_seconds', 120))
     app_expected_killed = set()
@@ -2136,30 +1398,9 @@ def run_revision(args, kind, actors, counts, manifest):
                 stream.flush()
     scheduling_thread = threading.Thread(target=monitor_recovery_scheduling, daemon=True) if getattr(args, 'recovery_scheduling_metrics', False) else None
     try:
-        if args.live_scale_out_at is not None:
-            failure_stage = 'expansion_prepare'
-            expansion = dynamic_membership.LiveExpansion(args, actors, directory, manifest, candidate_placement_binary(args))
-        if args.actor_partition_canary is not None:
-            failure_stage = 'partition_fixture'
-        if kind == 'candidate' and not getattr(args, 'single_core', False):
-            failure_stage = 'placement_startup'
-            start_controls(binary=candidate_placement_binary(args), actors=actors,
-                shards=[manifest['shardID']], log_directory=directory, owned=placement_processes,
-                spawn=lambda name, binary, environment: start([str(binary)], name, environment),
-                provision=(lambda name, binary, environment: run_command(
-                    remote_command(args.server_deployment, name, [str(binary), '--provision'], environment, directory),
-                    directory/(name+'-provision.log'))) if args.server_deployment else None)
-            if getattr(args, 'dynamic_membership', False):
-                failure_stage = 'membership_bootstrap'
-                dynamic_membership.bootstrap(args, actors, directory, candidate_placement_binary(args))
-            failure_stage = 'startup'
         if kind=='baseline':
             start([str(args.nats_binary),'-a','127.0.0.1','-p',str(args.nats_port)],'nats')
-        if args.actor_partition_canary is not None:
-            actor_proxy = ActorProxyControl(args, directory)
-            processes.append(actor_proxy.process)
         account_values=account_env(args,kind,database,actors,manifest)
-        if actor_proxy: account_values.update(actor_proxy.environment())
         account_binary=args.baseline_account_binary if kind=='baseline' else args.candidate_account_binary
         start([str(account_binary)],'account',account_values)
         for i in range(NODES):
@@ -2174,9 +1415,6 @@ def run_revision(args, kind, actors, counts, manifest):
                    '--configuration',str(edge_config),'--metrics',str(directory/f'edge-metrics-{i}.jsonl')],f'edge-{i}')
         binary = args.baseline_binary if kind=='baseline' else args.candidate_binary
         gateway_environments = [gateway_env(args,kind,database,i,actors,manifest) for i in range(NODES)]
-        if actor_proxy:
-            for index, environment in enumerate(gateway_environments):
-                environment.update(actor_proxy.environment(index))
         for i in range(NODES):
             gateways.append(start([str(binary)], f'gateway-{i}', gateway_environments[i]))
             if i == 0 and NODES > 1 and getattr(args, 'single_core', False):
@@ -2189,25 +1427,12 @@ def run_revision(args, kind, actors, counts, manifest):
                         break
                     except (OSError, RuntimeError):
                         time.sleep(0.25)
-        if actor_proxy:
-            foreground = {realtime_topic_partition(json.loads(line)['targetRoomIDs'][0])
-                          for line in (args.fixture/'credentials.jsonl').read_text().splitlines()}
-            partition_canary = ActorPartitionCanary(args, database, directory, counts, actor_proxy, foreground,
-                room_host=json.loads((actors/f'gateway-{args.actor_partition_canary}'/'candidate.json').read_text())['hostID'])
         def restart_gateway(index):
             replacement = start([str(binary)], f'gateway-{index}-restarted', gateway_environments[index])
             service_processes.append(replacement)
             return replacement
         ingress.start(args, directory, NODES, start)
         service_processes=list(processes)
-        def start_expanded_gateway(expanded, index):
-            environment = gateway_env(args,kind,database,index,expanded,manifest)
-            for key, value in environment.items():
-                if isinstance(value, str):
-                    environment[key] = value.replace(str(expanded/'public-ingress'), str(actors/'public-ingress'))
-            process = start([str(binary)], f'gateway-{index}', environment)
-            gateways.append(process)
-            service_processes.append(process)
         thread.start()
         if scheduling_thread is not None: scheduling_thread.start()
         deadline=time.monotonic()+120
@@ -2222,7 +1447,7 @@ def run_revision(args, kind, actors, counts, manifest):
                 except OSError:
                     pass
             if ready==len(ports):
-                if not partition_canary and not args.online_only and not args.server_deployment: break
+                if not args.online_only and not args.server_deployment: break
                 if args.online_only or args.server_deployment:
                     eligible = 0
                     for index in range(NODES):
@@ -2237,14 +1462,6 @@ def run_revision(args, kind, actors, counts, manifest):
                     if time.monotonic() > deadline: raise TimeoutError('online service qualification readiness')
                     time.sleep(1)
                     continue
-                # Prefill must exercise qualified Actor services, rather than
-                # consuming client guard budgets while only TCP listeners exist.
-                try: qualification_metrics = partition_canary.metrics()
-                except (OSError, RuntimeError, ValueError): qualification_metrics = []
-                if (len(qualification_metrics) == NODES
-                        and all(row['service_qualified'] == 1 for row in qualification_metrics)
-                        and sum(row['installed_partitions'] for row in qualification_metrics) == 256
-                        and time.monotonic() <= deadline): break
             if time.monotonic()>deadline: raise TimeoutError('Gateway listener/qualification readiness')
             time.sleep(1)
         authorization_mode = verify_candidate_authorization_mode(args, kind,
@@ -2283,37 +1500,26 @@ def run_revision(args, kind, actors, counts, manifest):
             private_json_snapshot(directory/app_canary_selection(args)[2], result)
             return result
         barrier_path=directory/'scenario-start-barrier.json'
-        growth = None
-        if args.continuous_user_growth:
-            from v2_benchmark_continuous_growth import ContinuousUserGrowth
-            growth = ContinuousUserGrowth(args, directory, counts, expansion, manifest, candidate_placement_binary(args))
-        elif args.live_user_growth:
-            from v2_benchmark_user_growth import LiveUserGrowth
-            growth = LiveUserGrowth(args, directory, counts)
-        initial_indices = growth.initial_indices if growth else tuple(range(PARTS))
+        initial_indices = tuple(range(PARTS))
         print(f'{kind}: {NODES} Gateways ready; starting {sum(counts[i] for i in initial_indices)} initial connections',flush=True)
         failure_stage = 'workload'
-        def loader_command(i, count, *, prefill=False):
+        def loader_command(i, count):
             client_gateway = i % NODES
             command=[str(args.loader_binary),'--benchmark-wire-version',str(45 if kind=='baseline' else CANDIDATE_WIRE_VERSION),'--host',endpoint(args, f'gateway-{client_gateway}'),'--port',str(args.gateway_port+client_gateway),
                      '--account-base-url',f'https://{hostname(args, "account" if args.server_deployment else f"gateway-{client_gateway}")}:{args.https_port+client_gateway}',
                      '--server-name',hostname(args, f'gateway-{client_gateway}'),'--ca-path',str(actors/'ca/cert.pem'),
-                     '--credentials',str(args.output_dir/f'part-{i}.jsonl'),'--report',str(directory/f'prefill-report-{i}.json' if prefill else directory/f'report-{i}.json'),
+                     '--credentials',str(args.output_dir/f'part-{i}.jsonl'),'--report',str(directory/f'report-{i}.json'),
                      '--revision',kind,'--connections',str(count),'--ramp-per-second',str(args.loader_ramp_per_second),'--ramp-batch-size',str(args.loader_ramp_batch_size),
                      '--workload-ramp-per-second',str(args.loader_workload_ramp_per_second),
                      '--hold-seconds','60','--event-loops','1','--messages-per-second','0',
                      '--recovery-burst-workers',str(min(128,count)), '--max-inflight-messages-per-connection',str(benchmark_message_send_window(args, kind)),
-                     '--message-bytes','128','--targets-per-connection',str(benchmark_targets_per_connection(prefill=prefill)),'--sync-reads','1','--room-log-reads','1',
+                     '--message-bytes','128','--targets-per-connection',str(benchmark_targets_per_connection(prefill=False)),'--sync-reads','1','--room-log-reads','1',
                      '--room-log-initial-cursor','tail','--room-log-read-trigger','availability_hint',
                      '--peer-topology','ring','--max-rss-mb','1800','--max-failure-percent',
-                     loader_failure_guard_percent(args.diagnostic_observe_through_failures, prefill=prefill),
-                     '--scenario',str(prefill_scenario if prefill else args.scenario),'--scenario-rate-scale',str(1/len(initial_indices) if growth else 1/PARTS),
-                     '--scenario-ready-path',str(directory/f'prefill-part-{i}-ready.json' if prefill else directory/f'part-{i}-ready.json'),
-                     '--scenario-start-barrier-path',str(prefill_barrier if prefill else barrier_path)]
-            if growth and i in growth.late_indices:
-                scenario_path, growth_barrier = growth.paths_for(i) if args.continuous_user_growth else (growth.scenario_path, growth.barrier_path)
-                command[command.index('--scenario')+1] = str(scenario_path)
-                command[command.index('--scenario-start-barrier-path')+1] = str(growth_barrier)
+                     loader_failure_guard_percent(args.diagnostic_observe_through_failures),
+                     '--scenario',str(args.scenario),'--scenario-rate-scale',str(1/PARTS),
+                     '--scenario-ready-path',str(directory/f'part-{i}-ready.json'),
+                     '--scenario-start-barrier-path',str(barrier_path)]
             if ingress.enabled(args):
                 command[command.index('--host')+1] = endpoint(args, 'ingress')
                 command[command.index('--port')+1] = str(args.gateway_port+32)
@@ -2327,7 +1533,7 @@ def run_revision(args, kind, actors, counts, manifest):
                                       '--max-failure-percent': '0'}.items():
                     command[command.index(option) + 1] = value
                 command += ['--online-only', '1']
-            if not partition_canary and not args.server_deployment:
+            if not args.server_deployment:
                 at = command.index('--hold-seconds')
                 command[at:at] = ['--local-port-base', str(
                     args.loader_local_port_base + (i // NODES) * LOADER_LOCAL_PORT_SPAN)]
@@ -2337,51 +1543,11 @@ def run_revision(args, kind, actors, counts, manifest):
                 command += ['--planned-reconnect-inflight-canary', '1']
             if args.room_notification_loss_canary:
                 command += ['--room-notification-loss-canary', '1']
-            if (partition_canary or args.preclose_recovery_witness) and not prefill:
+            if args.preclose_recovery_witness:
                 command += ['--checkpoint-request-path', str(directory/f'checkpoint-request-{i}.json'),
                             '--checkpoint-response-path', str(directory/f'checkpoint-response-{i}.json')]
             return command
 
-        if partition_canary:
-            # Actual TCP prewrites precede the new physical channels, whose first
-            # Ready can therefore carry H>0. No facts are seeded by SQL.
-            failure_stage = 'partition_prefill'
-            prefill_scenario = ROOT/'IMV2/load-scenarios/actor-realtime-partition-prefill-canary.json'
-            prefill_barrier = directory/'prefill-start-barrier.json'
-            prefill_loaders = []
-            for index, count in enumerate(counts):
-                command = loader_command(index, count, prefill=True)
-                private_json(directory/f'prefill-command-{index}.json', command)
-                prefill_loaders.append(start(command, f'prefill-load-{index}'))
-            prefill_deadline = time.monotonic()+args.timeout_seconds
-            armed = False
-            while any(process.poll() is None for process in prefill_loaders):
-                if any(process.poll() is not None for process in service_processes):
-                    raise RuntimeError('partition_prefill_service_exited')
-                if any(process.poll() not in (None, 0) for process in prefill_loaders):
-                    raise RuntimeError('partition_prefill_loader_failed')
-                if time.monotonic() >= prefill_deadline: raise TimeoutError('partition_prefill_timeout')
-                paths = [directory/f'prefill-part-{index}-ready.json' for index in range(PARTS)]
-                if not armed and all(path.exists() for path in paths):
-                    parts = [json.loads(path.read_text()) for path in paths]
-                    if any(part['activeConnections'] != count or part['requestedConnections'] != count
-                           for part, count in zip(parts, counts)):
-                        raise RuntimeError('partition_prefill_warmup_incomplete')
-                    temporary = directory/'prefill-start-barrier.tmp'
-                    private_json(temporary, dict(releaseAtUnixMilliseconds=int(time.time()*1000)+3000))
-                    temporary.replace(prefill_barrier); armed = True
-                time.sleep(2)
-            prefill_reports = [json.loads((directory/f'prefill-report-{index}.json').read_text()) for index in range(PARTS)]
-            prefill = summarize(prefill_reports, [process.returncode for process in prefill_loaders],
-                                manifest['users'], False, 'partition-prefill')
-            private_json(directory/'partition-prefill-result.json', prefill)
-            if not prefill['qualityPassed']: raise RuntimeError('partition_prefill_quality_failed')
-            heads = partition_prefill_head_proof(args, database)
-            private_json(directory/'partition-prefill-head-proof.json', heads)
-            if not heads['passed']: raise RuntimeError('partition_prefill_missing_nonzero_heads')
-            # Do not reuse explicit TCP tuples from the prefill channels. Main
-            # canary uses ephemeral ports, still the same connection population.
-            failure_stage = 'workload'
         for i in initial_indices:
             command = loader_command(i, counts[i])
             private_json(directory/f'command-{i}.json', command)
@@ -2410,15 +1576,6 @@ def run_revision(args, kind, actors, counts, manifest):
                 temporary.rename(barrier_path)
                 barrier_released=True
                 print(f'{kind}: all {sum(counts[i] for i in initial_indices)} initial connections warm; common scenario barrier released',flush=True)
-            if barrier_released and expansion:
-                if args.continuous_user_growth:
-                    growth.step(release/1000, loader_command, start, loaders, start_expanded_gateway)
-                else:
-                    expansion.step(release/1000, start_expanded_gateway)
-                    if growth:
-                        growth.step(release/1000, expansion, loader_command, start, loaders)
-            if barrier_released and partition_canary:
-                partition_canary.step(release/1000, gateways)
             if args.preclose_recovery_witness and barrier_released and not preclose_terminal:
                 try:
                     if preclose_request is None and time.time() >= release/1000 + args.preclose_measurement_end_offset:
@@ -2432,11 +1589,6 @@ def run_revision(args, kind, actors, counts, manifest):
             time.sleep(2)
         if args.preclose_recovery_witness:
             finish_preclose_witness(directory, 'loader_exited_or_response_missing_before_capture')
-        if partition_canary and not partition_canary.recovered:
-            partition_canary.persist()
-            raise RuntimeError('partition_canary_did_not_complete')
-        if expansion and not expansion.done:
-            raise RuntimeError('live_expansion_did_not_complete_before_workload_ended')
         failure_stage = 'report_aggregation'
         loader_report_drain.observe([p.poll() for p in loaders], time.monotonic())
         reports=[json.loads((directory/f'report-{i}.json').read_text()) for i in range(PARTS) if (directory/f'report-{i}.json').exists()]
@@ -2446,11 +1598,6 @@ def run_revision(args, kind, actors, counts, manifest):
                report.get('algorithmSourceSHA256') != expected_algorithm for report in reports):
             raise RuntimeError('Loader report wire adapter/common algorithm identity mismatch; no capacity comparison')
         result=summarize(reports,[p.returncode for p in loaders],manifest['users'], args.planned_reconnect_inflight_canary, args.measurement_phase, online_only=args.online_only)
-        if growth:
-            result['userGrowth'] = growth.finish(result,reports,merge_latency_histograms)
-            result['qualityPassed'] = result['qualityPassed'] and result['userGrowth']['passed']
-        if expansion:
-            result['liveExpansion'] = json.loads((directory/'live-expansion.json').read_text())
         if args.planned_reconnect_inflight_canary:
             failure_stage = 'planned_reconnect_fact_drain'
             # Reports are complete; stop all real writers before the one fact
@@ -2459,7 +1606,7 @@ def run_revision(args, kind, actors, counts, manifest):
             if thread.is_alive(): thread.join(timeout=10)
             if scheduling_thread is not None and scheduling_thread.is_alive(): scheduling_thread.join(timeout=10)
             service_stop_deadline = time.monotonic() + 90
-            business_processes = [process for process in service_processes if process not in placement_processes]
+            business_processes = service_processes
             for process in business_processes:
                 if process.poll() is None: process.send_signal(signal.SIGTERM)
             for process in business_processes:
@@ -2488,20 +1635,11 @@ def run_revision(args, kind, actors, counts, manifest):
             result['roomNotificationLossCanary'] = proof
             private_json(directory/'room-notification-loss-canary.json', proof)
             result['qualityPassed'] = result['qualityPassed'] and proof['passed']
-        if partition_canary:
-            result['actorPartitionCanary'] = dict(passed=partition_canary.recovered,
-                sameProcess=True, naturalLeaseBoundary=True, preFaultNonzeroReady=True,
-                heartbeatsContinued=True, majorityTakeover=True, productionControllerUsed=True)
-            result['qualityPassed'] = result['qualityPassed'] and partition_canary.recovered
-            # A provisional report cannot advertise acceptance before the real
-            # fixture shutdown witness has settled in finally.
-            result['productQualityPassed'] = result['qualityPassed']
-            result.update(fixtureCleanupPending=True, fixtureQualified=False, qualityPassed=False)
         private_json(directory/'result.json',result)
         if loader_report_drain.started is not None:
             failure_stage = 'workload'
             raise RuntimeError('loader failed; bounded peer report collection completed')
-        if not actor_proxy: print(json.dumps(dict(kind=kind,**result)),flush=True)
+        print(json.dumps(dict(kind=kind,**result)),flush=True)
         return result
     except BaseException as error:
         failure_context = dict(failureStage=failure_stage,
@@ -2518,34 +1656,20 @@ def run_revision(args, kind, actors, counts, manifest):
         stop_monitor.set()
         if thread.is_alive(): thread.join(timeout=10)
         if scheduling_thread is not None and scheduling_thread.is_alive(): scheduling_thread.join(timeout=10)
-        if partition_canary:
-            try: partition_canary.persist()
-            except Exception:
-                # Progress diagnostics must never prevent actual owned cleanup
-                # or replace an already-raised product/fixture failure.
-                if result is not None:
-                    result.update(progressEvidenceFailed=True, qualityPassed=False)
-                if failure_context is not None:
-                    failure_context['progressEvidenceCode'] = 'progress_write_failed'
-                print('partition_progress_evidence_write_failed', flush=True)
         app_forced_kills = 0
         service_forced_kills = 0
-        cleanup_services = [proc for proc in processes
-                            if proc is not (actor_proxy.process if actor_proxy else None)]
+        cleanup_services = processes
         service_cleanup_requested = {proc.pid for proc in cleanup_services if proc.poll() is None}
         app_cleanup_requested = {proc.pid for proc in processes if proc.poll() is None} if app_canary_enabled(args) else set()
         deadline=service_stop_deadline if service_stop_deadline is not None else time.monotonic()+90
-        business_processes = [proc for proc in cleanup_services if proc not in placement_processes]
-        for group in (business_processes, placement_processes):
-            # Never dismantle quorum while a business Host still needs to retire.
-            for proc in group:
-                if proc.poll() is None: proc.send_signal(signal.SIGTERM)
-            for proc in group:
-                try: proc.wait(timeout=max(0.1,deadline-time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    proc.kill();proc.wait()
-                    service_forced_kills += 1
-                    if app_canary_enabled(args): app_forced_kills += 1
+        for proc in cleanup_services:
+            if proc.poll() is None: proc.send_signal(signal.SIGTERM)
+        for proc in cleanup_services:
+            try: proc.wait(timeout=max(0.1,deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                proc.kill();proc.wait()
+                service_forced_kills += 1
+                if app_canary_enabled(args): app_forced_kills += 1
         # Aggregate lifecycle evidence only: no argv, environment, credentials
         # or database URLs. Loader drain is a separate quality witness.
         private_json_snapshot(directory/'service-cleanup.json', dict(
@@ -2569,26 +1693,6 @@ def run_revision(args, kind, actors, counts, manifest):
             result.update(ownedPostgresCleanupPending=True, qualityPassed=False)
             private_json_snapshot(directory/'result.json', result)
             private_json_snapshot(directory/app_canary_selection(args)[2], result)
-        # Keep the task-owned forwarding infrastructure until the actual owned
-        # services finish their shutdown; it is never a production dependency.
-        if actor_proxy:
-            try:
-                fixture_cleanup = actor_proxy.close(deadline=deadline)
-            except Exception:
-                # Unexpected diagnostic failures still invalidate the fixture;
-                # they do not replace the original product failure or stage.
-                fixture_cleanup = dict(passed=False, failureCode='proxy_cleanup_failed', ownedProcessSettled=False)
-            if result is not None:
-                apply_partition_fixture_cleanup(result, fixture_cleanup)
-            try:
-                private_json(directory/'fixture-cleanup.json', fixture_cleanup)
-                if result is not None:
-                    private_json_snapshot(directory/'result.json', result)
-                    print(json.dumps(dict(kind=kind, **result)), flush=True)
-            except Exception:
-                if result is not None:
-                    result['fixtureQualified'] = False; result['qualityPassed'] = False
-                print('actor_proxy_cleanup_evidence_write_failed', flush=True)
         for stream in streams:stream.close()
         # run_revision unwinds before main stops its owned PostgreSQL. Preserve
         # failed-run evidence only after loader reports and service SQL drains
@@ -2614,7 +1718,6 @@ def run_revision(args, kind, actors, counts, manifest):
                     diagnostics['aggregateCode'] = 'aggregate_failed'
                     failed_result = dict(reportCount=len(reports), exitCodes=[p.poll() for p in loaders])
                 failed_result.update(failure_context, qualityPassed=False, failedRun=True)
-                if fixture_cleanup is not None: apply_partition_fixture_cleanup(failed_result, fixture_cleanup)
                 try:
                     if not wait_for_database_client_drain(args, database):
                         diagnostics['databaseDrainCode'] = 'database_clients_not_drained'
@@ -2639,15 +1742,6 @@ def run_revision(args, kind, actors, counts, manifest):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--live-user-growth', action='store_true')
-    parser.add_argument('--continuous-user-growth', action='store_true')
-    parser.add_argument('--growth-measurement-seconds', type=int, default=120)
-    parser.add_argument('--live-scale-out-at', type=float, help='Seconds after scenario start to add a second gateway')
-    parser.add_argument('--live-scale-out-partitions', type=int, default=4)
-    parser.add_argument('--live-scale-out-rebalance', action='store_true',
-                        help='Migrate all surplus room partitions and verify the complete balanced assignment.')
-    parser.add_argument('--dynamic-membership', action='store_true',
-                        help='Commit the initial gateway roster before starting business processes')
     parser.add_argument('--single-core', action='store_true', help='single local Room Core, without Placement services')
     parser.add_argument('--nodes', type=int, choices=(1, 2, 4, 6, 8), default=6)
     parser.add_argument('--loader-partitions', type=int, default=12)
@@ -2660,16 +1754,10 @@ def main():
                         help='explicit Docker simulation resources; ordinary runs launch local processes')
     parser.add_argument('--fixture',required=True,type=Path)
     parser.add_argument('--output-dir',required=True,type=Path,help='must not exist; never overwrite evidence')
-    parser.add_argument('--baseline-checkout',type=Path, help='required for baseline/both; candidate-only defaults to current checkout')
-    parser.add_argument('--baseline-binary',type=Path)
     parser.add_argument('--candidate-binary',required=True,type=Path)
-    parser.add_argument('--candidate-placement-binary',type=Path,help='defaults to IMV2PlacementControlApp alongside the candidate Gateway')
-    parser.add_argument('--placement-port',type=int,help='first of three control ports; default actor port + 64')
-    parser.add_argument('--baseline-account-binary',type=Path)
     parser.add_argument('--candidate-account-binary',required=True,type=Path)
     parser.add_argument('--loader-binary',required=True,type=Path,help='one Release binary used for both revisions')
-    parser.add_argument('--nats-binary',type=Path,default=Path('/opt/homebrew/bin/nats-server'))
-    parser.add_argument('--kind',choices=('baseline','candidate','both'),default='both')
+    parser.add_argument('--kind', choices=('candidate',), default='candidate')
     parser.add_argument('--pg-shared-buffers-mib', type=int,
                         help='explicit owned PostgreSQL shared buffer size in MiB; omit to keep initdb default')
     parser.add_argument('--pg-track-wal-io-timing', action='store_true',
@@ -2736,9 +1824,6 @@ def main():
     diagnostic_mode.add_argument('--allow-small-canary',action='store_true',help='small population is expressly excluded from capacity acceptance')
     diagnostic_mode.add_argument('--allow-scaled-diagnostic',action='store_true',help='scaled iteration workload; quality checks remain enabled, never formal capacity acceptance')
     parser.add_argument('--drop-disposable-databases',action='store_true')
-    parser.add_argument('--actor-partition-canary', type=int, choices=range(NODES),
-                        help='candidate <=500: silent native Actor-only isolation with live PG/client channels')
-    parser.add_argument('--actor-proxy-port', type=int, default=19337)
     parser.add_argument('--room-notification-loss-canary', action='store_true',
                         help='owned candidate <=500: discard actual room body/H notifications; require heartbeat-driven cursor convergence')
     app_mode = parser.add_mutually_exclusive_group()
@@ -2753,9 +1838,10 @@ def main():
     parser.add_argument('--app-tls-certificate', type=Path)
     parser.add_argument('--app-tls-key', type=Path)
     parser.add_argument('--planned-reconnect-inflight-canary', action='store_true', help='explicit lost-ACK injection; requires small canary <=500 users; never capacity mode')
+    parser.set_defaults(baseline_checkout=None, baseline_binary=None, baseline_account_binary=None, nats_binary=None)
     args=parser.parse_args()
-    if args.live_scale_out_rebalance and args.live_scale_out_at is None:
-        parser.error('full partition redistribution requires live scale-out')
+    if args.kind == 'candidate' and args.server_deployment is None:
+        args.single_core = True
     if not 1 <= args.loader_ramp_per_second <= 1000 or not 1 <= args.loader_ramp_batch_size <= 1000:
         parser.error('invalid per-partition connection admission settings')
     if args.maximum_rooms_per_host is not None and not 128 <= args.maximum_rooms_per_host <= 65536:
@@ -2765,14 +1851,14 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     if args.single_core and (args.kind != 'candidate' or args.server_deployment is not None
-            or args.actor_partition_canary is not None or app_canary_enabled(args)):
+            or app_canary_enabled(args)):
         parser.error('single-core requires a local candidate without placement fault or App mode')
     diagnostic_topology = args.allow_scaled_diagnostic or (args.single_core and args.allow_small_canary)
     if args.nodes != 6 and (args.kind != 'candidate' or not diagnostic_topology
-            or args.actor_partition_canary is not None or app_canary_enabled(args)):
+            or app_canary_enabled(args)):
         parser.error('variable topology requires candidate scaled simulation without fault/App modes')
     if args.server_deployment is not None:
-        if args.kind != 'candidate' or not args.allow_scaled_diagnostic or not args.shared_postgres or args.process_launcher_config or args.actor_partition_canary is not None or app_canary_enabled(args):
+        if args.kind != 'candidate' or not args.allow_scaled_diagnostic or not args.shared_postgres or args.process_launcher_config or app_canary_enabled(args):
             parser.error('server deployment requires candidate scaled diagnostic and explicit shared test PG, without local fault/App modes')
         args.server_deployment = args.server_deployment.resolve(strict=True)
         try:
@@ -2780,8 +1866,6 @@ def main():
         except (KeyError, ValueError) as error:
             parser.error('invalid server deployment: ' + str(error))
         args.pg_bin_directory = Path(shutil.which('psql')).parent
-    if args.dynamic_membership or args.live_scale_out_at is not None or args.live_user_growth or args.continuous_user_growth:
-        parser.error('online membership changes are retired; benchmark a fixed topology')
     if args.visibility_run_id is not None:
         if args.kind != 'candidate' or args.server_deployment is None or args.online_only:
             parser.error('visibility measurement requires remote candidate scenario with room reads')
@@ -2823,7 +1907,7 @@ def main():
     scenario_phases = [] if app_canary_enabled(args) else json.loads(args.scenario.read_text())['phases']
     if args.online_only:
         if (args.kind != 'candidate' or not args.allow_scaled_diagnostic or app_canary_enabled(args)
-                or args.actor_partition_canary is not None or args.preclose_recovery_witness
+                or args.preclose_recovery_witness
                 or args.planned_reconnect_inflight_canary or args.room_notification_loss_canary):
             parser.error('online-only requires candidate scaled diagnostic without fault injection')
         rates = ('messagesPerSecond', 'roomLogReadsPerSecond', 'syncPullsPerSecond',
@@ -2845,13 +1929,9 @@ def main():
     if app_canary_enabled(args):
         try: preflight_app_canary(args,manifest)
         except (ValueError, OSError) as error: parser.error(str(error))
-    try:
-        partition_canary_constraints(args, manifest, scenario_phases)
-    except ValueError as error:
-        parser.error(str(error))
     if args.preclose_recovery_witness:
         if (args.kind != 'candidate' or not (args.allow_small_canary or args.allow_scaled_diagnostic)
-                or app_canary_enabled(args) or args.actor_partition_canary is not None
+                or app_canary_enabled(args)
                 or args.planned_reconnect_inflight_canary):
             parser.error('preclose witness requires candidate-only scaled/small diagnostic without other fault modes')
         args.preclose_measurement_end_offset = 0
@@ -2910,8 +1990,6 @@ def main():
                   ownedPostgresWALSyncMethod=args.pg_wal_sync_method,
                   baselineBinarySHA256=sha(args.baseline_binary) if args.kind != 'candidate' else None,candidateBinarySHA256=sha(args.candidate_binary),
                   singleCore=args.single_core, runnerSHA256=sha(Path(__file__)),
-                  candidatePlacementBinarySHA256=sha(candidate_placement_binary(args))
-                  if args.kind != 'baseline' and not args.single_core else None,
                   loaderBinarySHA256=sha(args.loader_binary),loaderContract=loader_contract,
                   loaderRampPerSecond=args.loader_ramp_per_second,loaderRampBatchSize=args.loader_ramp_batch_size,
                   loaderWorkloadRampPerSecond=args.loader_workload_ramp_per_second,
@@ -2933,10 +2011,10 @@ def main():
                   candidateActorBinaryInvocations=args.candidate_actor_binary_invocations,
                   messageTransport='tcp',messageRecoveryTransport='tcp_query',
                   accountHTTPConnectionsPerHostSoftLimit=256,scenarioStartBarrier=not app_canary_enabled(args),
-                  explicitLocalSourcePorts=not app_canary_enabled(args) and args.actor_partition_canary is None and args.server_deployment is None,
+                  explicitLocalSourcePorts=not app_canary_enabled(args) and args.server_deployment is None,
                   localSourcePortRange=[args.loader_local_port_base,
                       args.loader_local_port_base + LOADER_LOCAL_PORT_COUNT - 1]
-                      if not app_canary_enabled(args) and args.actor_partition_canary is None and args.server_deployment is None else None,
+                      if not app_canary_enabled(args) and args.server_deployment is None else None,
                   candidateWorkingDiffSHA256=hashlib.sha256(subprocess.check_output(['git','-C',str(ROOT),'diff','--binary','HEAD'])).hexdigest(),
                   receiverVisibilityRunID=str(args.visibility_run_id) if args.visibility_run_id else None,
                   candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for p in sorted((ROOT/'IMV2Server/Sources').rglob('*')) if p.is_file()},
@@ -2944,10 +2022,7 @@ def main():
                   candidateAccountBinarySHA256=sha(args.candidate_account_binary),
                   edgeSourceSHA256=sha(ROOT/'IMV2/scripts/v2_benchmark_https_edge.py'),canary=args.allow_small_canary,
                   scaledDiagnostic=args.allow_scaled_diagnostic,
-                  dynamicMembership=args.dynamic_membership,
-                  liveScaleOutAt=args.live_scale_out_at,
                   plannedReconnectInflightCanary=args.planned_reconnect_inflight_canary,
-                  actorPartitionCanary=args.actor_partition_canary,
                   appOutboxCanary=args.app_outbox_canary,
                   appMultiDeviceCanary=args.app_multi_device_canary,
                   appRoomProgressCanary=args.app_room_progress_canary,
@@ -2957,9 +2032,6 @@ def main():
                   appTrustedCASHA256=sha(args.app_trusted_ca) if app_canary_enabled(args) else None,
                   appTLSCertificateSHA256=sha(args.app_tls_certificate) if app_canary_enabled(args) else None,
                   appDeviceID=args.app_device_id if app_canary_enabled(args) else None,
-                  actorProxySourceSHA256=sha(ROOT/'IMV2/scripts/v2_actor_network_partition_proxy.py') if args.actor_partition_canary is not None else None,
-                  actorInterposeSourceSHA256=sha(ROOT/'IMV2/scripts/fixtures/v2_actor_connect_interpose.c') if args.actor_partition_canary is not None else None,
-                  actorPartitionPrefillScenarioSHA256=sha(ROOT/'IMV2/load-scenarios/actor-realtime-partition-prefill-canary.json') if args.actor_partition_canary is not None else None,
                   baselineRevision=subprocess.check_output(['git','-C',str(args.baseline_checkout),'rev-parse','HEAD'],text=True).strip() if args.kind != 'candidate' else None,
                   configurationDefaultsSHA256=sha((args.baseline_checkout or ROOT)/'IMV2Server/.env.example'),
                   candidateRevision=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip())

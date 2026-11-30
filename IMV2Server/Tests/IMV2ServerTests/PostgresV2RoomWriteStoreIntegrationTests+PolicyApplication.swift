@@ -68,8 +68,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let hostApp = try await V2RoomActorApplication.start(configuration: hostConfiguration,
                     ownerRouter: router, roomDatabases: ["room-a": database],
                     factory: .init(owners: ["room-a": resources], safetyActorUserID: senderID),
-                    // This fixture has one voting room host and a nonvoting caller.
-                    qualification: .init(localNodeID: "gateway", roster: ["gateway"]), policyServices: hosted)
+                    qualification: .init(localNodeID: "gateway", roster: ["gateway"]),
+                    policyServices: hosted, singleCoreEpoch: 1)
                 host = hostApp
                 let callerApp = try await V2RoomActorApplication.start(configuration: callerConfiguration,
                     ownerRouter: router, roomDatabases: ["room-a": database])

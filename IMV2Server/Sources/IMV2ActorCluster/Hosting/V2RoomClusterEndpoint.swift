@@ -110,7 +110,6 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
     private let policyMutations: (any V2PolicyMutationServing)?
     private let policyOwnership: (any V2PolicyOwnershipServing)?
     private let forwardPairs: (any V2RoomForwardPairServing)?
-    private let placementDrain: (any V2ActorPlacementDraining)?
     private let maximumInboundRequests: Int
     private let localGeneration: UUID
     private let actorSystem: IMActorSystem
@@ -143,8 +142,7 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
                 actorSystem: IMActorSystem,
                 policyOwnership: (any V2PolicyOwnershipServing)? = nil,
                 policyMutations: (any V2PolicyMutationServing)? = nil,
-                forwardPairs: (any V2RoomForwardPairServing)? = nil,
-                placementDrain: (any V2ActorPlacementDraining)? = nil) throws {
+                forwardPairs: (any V2RoomForwardPairServing)? = nil) throws {
         guard !allowedShards.isEmpty, !serviceShardAccess.isEmpty,
               maximumInboundRequests > 0,
               serviceShardAccess.values.allSatisfy({ !$0.isEmpty && $0.isSubset(of: allowedShards) })
@@ -159,7 +157,6 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
         self.policyOwnership = policyOwnership
         self.policyMutations = policyMutations
         self.forwardPairs = forwardPairs
-        self.placementDrain = placementDrain
         self.maximumInboundRequests = maximumInboundRequests
         self.batchAdmission = Mutex(.init())
         self.localGeneration = localGeneration
@@ -449,14 +446,6 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
     private func dispatch(_ request: V2ActorRPCRequest,
                           deadline: ContinuousClock.Instant) async throws -> V2ActorRPCResponse {
         switch request {
-        case .placementWrite, .placementRead, .placementRaft:
-            throw V2ActorAuthenticationError.forbidden
-        case .drainPlacement(let request):
-            guard request.isBounded, let placementDrain else { throw V2RoomCallFailure.notAccepted(.unavailable) }
-            var result = try await placementDrain.drainPlacement(request, deadline: deadline)
-            guard try result.matches(request, host: identity) else { throw V2RoomCallFailure.outcomeUnknown }
-            result.certificate = try V2PlacementDrainCertificate.signPartition(result.receipt, shard: request.shardID, signer: signer)
-            return .placementDrained(result)
         case .forwardPair(let token, let pair):
             guard let forwardPairs else { throw V2RoomCallFailure.notAccepted(.unavailable) }
             guard await host.isReady(token: token) else { throw V2RoomCallFailure.notAccepted(.staleActivation) }
@@ -539,7 +528,7 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
 
     private nonisolated func requestToken(_ request: V2ActorRPCRequest) -> V2RoomActivationToken? {
         switch request {
-        case .placementWrite, .placementRead, .placementRaft, .drainPlacement, .activate, .recoveryBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests: nil
+        case .activate, .recoveryBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests: nil
         case .lookup(let token), .invoke(let token, _), .reserve(let token, _): token
         case .forwardPair(let token, _): token
         case .markDispatched(let grant), .abortReservation(let grant), .finishReservation(let grant, _): grant.token
@@ -548,8 +537,6 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
 
     private nonisolated func requestShard(_ request: V2ActorRPCRequest) -> String {
         switch request {
-        case .placementWrite(let request), .placementRead(let request), .placementRaft(let request): request.shardID
-        case .drainPlacement(let request): request.shardID
         case .policySnapshots(let request): request.endpoint
         case .updatePolicySnapshot(let request): request.endpoint
         case .releasePolicyInterests(let request): request.endpoint
@@ -566,7 +553,7 @@ public actor V2RoomClusterInboundService: V2ActorHostInboundServing {
 
     private nonisolated func isHostOnly(_ request: V2ActorRPCRequest) -> Bool {
         switch request {
-        case .placementWrite, .placementRead, .placementRaft, .drainPlacement, .activate, .lookup, .recoveryBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests, .forwardPair: true
+        case .activate, .lookup, .recoveryBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests, .forwardPair: true
         default: false
         }
     }

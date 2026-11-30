@@ -14,8 +14,7 @@ COPY imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
 RUN set -eu; \
     for product in IMV2AccountServerApp IMV2ServerApp IMV2OperatorServerApp \
-        IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2PlacementControlApp \
-        IMV2RoomHostSupervisorApp IMV2AdminServerApp; do \
+        IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2AdminServerApp; do \
         test -x "/workspace/IMV2Server/.build/release/${product}"; \
         ldd "/workspace/IMV2Server/.build/release/${product}" > /tmp/im-native-libraries; \
         if grep -q 'not found' /tmp/im-native-libraries; then cat /tmp/im-native-libraries; exit 1; fi; \

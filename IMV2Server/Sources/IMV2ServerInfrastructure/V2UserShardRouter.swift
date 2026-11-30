@@ -3,7 +3,6 @@ import IMV2ServerContracts
 import Foundation
 import FluentKit
 import IMV2Core
-import SQLKit
 
 /// 用户写入归属的逻辑桶、观察到的路由代次。
 ///
@@ -81,84 +80,19 @@ public enum V2UserShardRouterError: Error, Equatable, Sendable {
     case resultCountMismatch
 }
 
-/// 使用默认配置与用户覆盖记录解析逻辑归属的 PostgreSQL 路由器。
-///
-/// 每批重新读取控制面，仅返回逻辑桶与代次，不将物理地址写入投递记录。
-/// 普通解析只提供查询快照；需要跨归属操作保护时应使用事务回调接口。
+/// Supplies the single configured route while preserving transaction ownership for callers.
 public struct V2PostgresUserShardRouter: V2UserShardRouter {
     private let database: any Database
+    private let route: V2UserShardRoute
 
-    /// 保存支持 SQL 的控制面数据库，不立即查询配置。
-    ///
-    /// - Parameter database: 路由配置与覆盖记录所在数据库。
-    public init(database: any Database) { self.database = database }
-
-    /// 首次部署插入默认路由配置，已存在配置时保持原值。
-    ///
-    /// - Parameters:
-    ///   - defaultRoute: 新部署的默认写入桶与代次。
-    ///   - now: 配置更新时间，调用时验证可编码性，即使配置已经存在也会验证。
-    /// - Throws: 日期无效、SQL 能力缺失或数据库错误。
-    ///
-    /// 使用冲突忽略插入，不通过进程环境变化覆盖已持久化的受控路由决策。
-    public func bootstrap(defaultRoute: V2UserShardRoute, fixedBuckets: [String] = [], now: Date = Date()) async throws {
-        guard v2PostgresTimestampCanEncode(now) else {
-            throw V2RoomWriteStoreError.corruptPersistenceState
-        }
-        guard let sql = database as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-        let buckets = fixedBuckets.sorted()
-        guard buckets.isEmpty || (buckets.count <= 256 && Set(buckets).count == buckets.count &&
-              buckets.contains(defaultRoute.bucket)) else { throw V2UserShardRouterError.invalidRoute }
-        let encoded = String(decoding: try JSONEncoder().encode(buckets), as: UTF8.self)
-        try await sql.raw("""
-            INSERT INTO im_v2.user_shard_router_configuration
-                (configuration_key, router_epoch, default_write_bucket, fixed_buckets, updated_at)
-            VALUES (TRUE, \(bind: defaultRoute.observedRouterEpoch), \(bind: defaultRoute.bucket),
-                    ARRAY(SELECT jsonb_array_elements_text(\(bind: encoded)::jsonb)), \(bind: now))
-            ON CONFLICT (configuration_key) DO NOTHING
-            """).run()
-        guard let match = try await sql.raw("""
-            SELECT fixed_buckets = ARRAY(SELECT jsonb_array_elements_text(\(bind: encoded)::jsonb)) AS matches
-            FROM im_v2.user_shard_router_configuration WHERE configuration_key
-            """).first(), try match.decode(column: "matches", as: Bool.self) else {
-            throw V2UserShardRouterError.invalidRoute
-        }
+    public init(database: any Database, route: V2UserShardRoute) {
+        self.database = database
+        self.route = route
     }
 
-    /// 查询整批用户的当前路由，保留输入顺序和重复项。
-    ///
-    /// - Parameter users: 用户列表，空列表不访问数据库。
-    /// - Returns: 每个输入位置对应的路由；可空覆盖字段回退到默认配置字段。
-    /// - Throws: 结果行数不匹配、路由校验、JSON 编码或数据库错误。
     public func routes(for users: [UserID]) async throws -> [V2UserShardRoute] {
-        guard !users.isEmpty else { return [] }
-        guard let sql = database as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-        return try await routes(for: users, sql: sql)
-    }
-
-    /// 使用序号保持 JSON 输入顺序，以字段级 COALESCE 合并覆盖和默认配置，并检查结果数量。
-    private func routes(
-        for users: [UserID],
-        sql: any SQLDatabase
-    ) async throws -> [V2UserShardRoute] {
-        let requestedJSON = try String(data: JSONEncoder().encode(users.map(\.rawValue)), encoding: .utf8)
-        guard let requestedJSON else { throw V2RoomWriteStoreError.corruptPersistenceState }
-        let rows = try await sql.raw("""
-            SELECT requested.ordinal, COALESCE(override.write_bucket,
-                   config.fixed_buckets[1 + get_byte(uuid_send(requested.user_id::uuid), 15)
-                     % NULLIF(cardinality(config.fixed_buckets), 0)], config.default_write_bucket) AS write_bucket,
-                   COALESCE(override.router_epoch, config.router_epoch) AS router_epoch
-            FROM jsonb_array_elements_text(\(bind: requestedJSON)::jsonb) WITH ORDINALITY AS requested(user_id, ordinal)
-            CROSS JOIN im_v2.user_shard_router_configuration AS config
-            LEFT JOIN im_v2.user_shard_route_overrides AS override
-              ON override.user_id = requested.user_id::uuid
-            WHERE config.configuration_key = TRUE
-            ORDER BY requested.ordinal
-            """).all(decoding: V2PostgresUserShardRouteRow.self)
-        guard rows.count == users.count else { throw V2UserShardRouterError.resultCountMismatch }
-        return try rows.map {
-            try .init(bucket: $0.writeBucket, observedRouterEpoch: $0.routerEpoch)
-        }
+        guard users.allSatisfy({ $0.uuidValue != nil }) else { throw V2UserShardRouterError.invalidRoute }
+        return Array(repeating: route, count: users.count)
     }
 }
 
@@ -208,27 +142,11 @@ extension V2PostgresUserShardRouter: V2UserShardRouteBatchFencing {
         else { throw V2UserShardRouterError.invalidRoute }
 
         let readAndApply: @Sendable (any Database) async throws -> Result = { transaction in
-            if userIDs.isEmpty { return try await operation([], transaction) }
-            guard let sql = transaction as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            let routes = try await routes(for: userIDs, sql: sql)
-            return try await operation(routes, transaction)
+            try await operation(Array(repeating: route, count: userIDs.count), transaction)
         }
         if let deadline {
             return try await v2WithRoomActivationTransaction(database: database, deadline: deadline, readAndApply)
         }
         return try await database.transaction(readAndApply)
-    }
-}
-
-private struct V2PostgresUserShardRouteRow: Decodable {
-    let ordinal: Int64
-    let writeBucket: String
-    let routerEpoch: Int64
-    enum CodingKeys: String, CodingKey {
-        case ordinal
-        case writeBucket = "write_bucket"
-        case routerEpoch = "router_epoch"
     }
 }

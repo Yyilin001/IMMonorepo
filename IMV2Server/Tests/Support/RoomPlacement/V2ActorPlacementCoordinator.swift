@@ -1,3 +1,4 @@
+import IMV2ActorCluster
 import Foundation
 import IMV2ActorContracts
 
@@ -46,6 +47,12 @@ package struct V2ActorPlacementDrainReceipt: Equatable, Sendable {
     package let owner: V2ActorPlacementOwner
     package let transferID: UUID
     package var certificate: V2ActorSignedPacket? = nil
+    package init(clusterID: UUID, partition: Int, owner: V2ActorPlacementOwner, transferID: UUID) {
+        self.clusterID = clusterID
+        self.partition = partition
+        self.owner = owner
+        self.transferID = transferID
+    }
 }
 
 /// Planned transfer publishes ownership only after physical drain. Startup and

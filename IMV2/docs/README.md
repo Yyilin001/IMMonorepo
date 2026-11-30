@@ -17,7 +17,7 @@ V2 是一条没有历史兼容层的 从零构建的运行路径。本文档只�
 | 处理已暂停的持久任务 | [运维重放手册](10-operations/durable-work-operator-replay.md) |
 | 执行已批准的单账号禁用 | [账户禁用手册](10-operations/account-disable-runbook.md) |
 | 查看指标、告警与尚缺运行证据 | [可观测性说明](10-operations/observability.md) |
-| 配置静态用户分片 | [用户分片部署范围](10-operations/user-shard-migration-runbook.md) |
+| 配置单库用户存储 | [单库用户存储配置](10-operations/user-shard-migration-runbook.md) |
 | 个人快照构建与恢复 | [个人快照运维](10-operations/personal-snapshot-runbook.md) |
 | 当前会话同步与恢复 | [客户端排序与房间恢复](../../docs/reviews/client-owned-conversation-sync-plan.md) |
 | 公共消息房间日志恢复决策 | [ADR-017](00-foundation/ADR-017-direct-room-event-log.md) |

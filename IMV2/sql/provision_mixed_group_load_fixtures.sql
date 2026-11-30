@@ -169,11 +169,6 @@ CROSS JOIN LATERAL (
     SELECT user_id FROM imv2_mixed_group_member_pool WHERE ordinal = 1
 ) AS owner;
 
-INSERT INTO im_v2.room_owner_routes
-    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-SELECT room_id, room_shard_id, 0, now(), now()
-FROM imv2_mixed_group_fixture_specs;
-
 INSERT INTO im_v2.room_memberships
     (room_id, user_id, role, joined_revision)
 SELECT fixture.room_id, member.user_id,

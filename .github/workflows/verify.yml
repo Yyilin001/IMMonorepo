@@ -140,73 +140,14 @@ jobs:
       # The full suite includes URLProtocol request copying and Apple backup metadata.
       - run: bash ./scripts/run_v2_clientkit_native_tests.sh --disable-automatic-resolution --no-parallel
 
-  room-actor-process-recovery:
-    if: github.event_name != 'workflow_dispatch' || inputs.ios_ui_test_filter == ''
-    name: Linux room actor process recovery
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install probe orchestration dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ripgrep openssl python3
-      - name: Build the Linux recovery probe products
-        run: |
-          export IMV2_VA_LINUX_CACHE_DIR="$RUNNER_TEMP/actor-cache"
-          export IMV2_VA_LINUX_SCRATCH_DIR="$RUNNER_TEMP/actor-swiftpm"
-          export IMV2_VA_LINUX_COMPOSE_PROJECT="imv2-va-recovery-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          bash ./IMV2/scripts/run_v2_virtual_actor_linux.sh build \
-            VirtualActorBusinessProbe IMV2PlacementControlApp IMV2RoomHostSupervisorApp
-      - name: Exercise Host crash recovery and network loss
-        run: |
-          release="$RUNNER_TEMP/actor-swiftpm/IMV2Server-release/out/Products/Release-linux-x86_64"
-          build_result="$RUNNER_TEMP/actor-recovery-build.json"
-          PYTHONPATH=IMV2/scripts python3 - "$release" "$build_result" <<'PY'
-          import hashlib
-          import json
-          from pathlib import Path
-          import sys
-          from test_v2_native_host_crash import IMAGE, PRODUCTS, source_digest
-
-          release, result = map(Path, sys.argv[1:])
-          products = {}
-          for name in PRODUCTS:
-              with (release / name).open("rb") as binary:
-                  products[name] = hashlib.file_digest(binary, "sha256").hexdigest()
-          result.write_text(json.dumps(dict(passed=True, image=IMAGE,
-                                          sourceDigest=source_digest(Path.cwd()), products=products)))
-          PY
-
-          context="colima-imv2-native-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          evidence="$RUNNER_TEMP/actor-process-evidence"
-          sudo docker context create "$context" --docker host=unix:///var/run/docker.sock
-          cleanup() {
-            sudo docker context rm "$context"
-            if [[ -d "$evidence" ]]; then
-              sudo chown -R "$(id -u):$(id -g)" "$evidence"
-            fi
-          }
-          trap cleanup EXIT
-          # The probe reads journals written by service containers as root.
-          sudo python3 ./IMV2/scripts/test_v2_native_host_crash.py \
-            --docker-context "$context" --source-dir "$GITHUB_WORKSPACE" \
-            --release-dir "$release" --build-result "$build_result" \
-            --artifact-dir "$evidence"
-      - name: Upload process recovery evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: room-actor-process-recovery
-          path: |
-            ${{ runner.temp }}/actor-process-evidence/result.json
-            ${{ runner.temp }}/actor-process-evidence/evidence/
-          if-no-files-found: warn
-
   operational-config:
     if: github.event_name != 'workflow_dispatch' || inputs.ios_ui_test_filter == ''
     name: Prometheus and local Compose configuration
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate single Core configuration with two Gateways
+        run: python3 -m unittest discover -s IMV2/scripts -p test_v2_single_core_gateway_extension.py
       - name: Validate Prometheus rules and scrape configuration
         run: bash ./scripts/check_v2_prometheus_rules.sh
       - name: Validate local Compose environment isolation

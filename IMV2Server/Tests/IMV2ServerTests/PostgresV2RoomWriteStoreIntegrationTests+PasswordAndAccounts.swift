@@ -1893,17 +1893,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let coordinationID = DatabaseID(string: "direct-sync-coordination")
             resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: coordinationID)
             let coordination = resources.database(coordinationID)
-            let router = V2PostgresUserShardRouter(database: coordination)
+            let route = try V2UserShardRoute(bucket: "users-target", observedRouterEpoch: 1)
+            let router = V2PostgresUserShardRouter(database: coordination, route: route)
             let eventFenceID = DatabaseID(string: "personal-event-fence")
             resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: eventFenceID)
             let eventProjector = try V2RoutedUserStateEventProjector(
-                routeFence: V2PostgresUserShardRouter(database: resources.database(eventFenceID)), registry: registry)
+                routeFence: V2PostgresUserShardRouter(database: resources.database(eventFenceID), route: route), registry: registry)
             let eventOutbox = try PostgresV2UserStateEventOutbox(database: resources.database(.psql))
-            try await configureDefaultUserShardRoute(
-                .init(bucket: "users-target", observedRouterEpoch: 1),
-                now: now,
-                on: sql
-            )
             let shadow = V2PostgresUserShardProjectionDelivery(
                 registry: registry,
                 routeFence: router,

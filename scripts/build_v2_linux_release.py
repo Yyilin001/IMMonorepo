@@ -28,7 +28,6 @@ SDK = SDK_CONFIG["sdk"]
 TRIPLE = SDK_CONFIG["triple"]
 PRODUCTS = (
     "IMV2AccountServerApp", "IMV2ServerApp", "IMV2OperatorServerApp",
-    "IMV2PlacementControlApp", "IMV2RoomHostSupervisorApp",
     "IMV2ResourceImageWorker", "IMV2LocalGatewayProbe", "IMV2AdminServerApp",
 )
 

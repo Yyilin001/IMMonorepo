@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import IMV2Core
@@ -313,24 +314,6 @@ struct V2ActorPlacementCoordinatorTests {
         let committed = try await coordinator.transfer(partition: 0, expected: initial.slots[0].owner,
             successor: newHost, transferID: id)
         #expect(committed.revision == 3)
-    }
-
-    @Test("Placement persistence uses fixed-field PB and validates nested values")
-    func protobuf() throws {
-        let initial = try snapshot(host: host())
-        #expect(try V2ActorPlacementProtobuf.decode(V2ActorPlacementProtobuf.encode(initial)) == initial)
-        let commands: [V2ActorPlacementCommand] = [
-            .beginTransfer(partition: 0, expected: initial.slots[0].owner, transfer: .init(id: UUID(), successor: successor)),
-            .completeTransfer(partition: 0, expected: initial.slots[0].owner, transferID: UUID()),
-            .cancelTransfer(partition: 0, expected: initial.slots[0].owner, transferID: UUID()),
-            .retireHost(initial.slots[0].owner.host),
-            .registerHost(previous: initial.slots[0].owner.host,
-                successor: .init(hostID: initial.slots[0].owner.host.hostID, incarnationID: UUID()))]
-        for command in commands {
-            #expect(try V2ActorPlacementProtobuf.decodeCommand(V2ActorPlacementProtobuf.encode(command)) == command)
-        }
-        #expect(throws: (any Error).self) { try V2ActorPlacementProtobuf.decode(Data()) }
-        #expect(throws: (any Error).self) { try V2ActorPlacementProtobuf.decodeCommand(Data()) }
     }
 
     @Test("A reference cannot claim another partition even when both have the same host")

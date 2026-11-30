@@ -27,14 +27,10 @@ struct GatewayProjectionAssembly {
         let maintenanceDatabase = topology.maintenanceDatabase
         let deliveryUserShardStorage = topology.deliveryUserShardStorage
         let maintenanceUserShardStorage = topology.maintenanceUserShardStorage
-        let userShardRouter = V2PostgresUserShardRouter(database: database)
-        try await userShardRouter.bootstrap(defaultRoute: configuration.userShardRoute,
-            fixedBuckets: configuration.userShardStorage.count > 1 ? configuration.userShardStorage.map(\.bucket) : [])
-        let deploymentUserRouter = try await V2StaticUserShardRouter.load(database: database)
-        let deliveryUserShardRouter = V2PostgresUserShardRouter(database: deliveryDatabase)
-        let maintenanceUserShardRouter = V2PostgresUserShardRouter(
-            database: maintenanceDatabase
-        )
+        let userShardRouter = V2PostgresUserShardRouter(database: database, route: configuration.userShardRoute)
+        let deploymentUserRouter = V2StaticUserShardRouter(defaultRoute: configuration.userShardRoute)
+        let deliveryUserShardRouter = V2PostgresUserShardRouter(database: deliveryDatabase, route: configuration.userShardRoute)
+        let maintenanceUserShardRouter = V2PostgresUserShardRouter(database: maintenanceDatabase, route: configuration.userShardRoute)
         // 控制投影属于提交后的跨存储投递工作。
         // 若从前台连接池获取路由栅栏，首条消息突发时可能发生连接池自我饥饿：
         // 每次追加都等待路由栅栏，而前台连接又被同一批请求占满。

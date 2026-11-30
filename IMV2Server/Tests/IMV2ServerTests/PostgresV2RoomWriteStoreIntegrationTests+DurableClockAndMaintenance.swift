@@ -1349,13 +1349,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             if path != "profile" {
                 let recipient = path == "receipt-actor" ? senderUUID : memberTwoUUID
-                try await sql.raw("""
-                    INSERT INTO im_v2.direct_room_owner_routes
-                        (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                    SELECT pair.lower_user_id, pair.higher_user_id, pair.room_id, room.room_shard_id,
-                           room.owner_epoch, \(bind: now), \(bind: now)
-                    FROM im_v2.direct_room_pairs AS pair JOIN im_v2.rooms AS room USING (room_id)
-                    """).run()
                 struct Fence: V2UserShardRouteFencing {
                     let database: any Database
                     func withCurrentRoute<Result: Sendable>(for userID: UserID,
@@ -1476,13 +1469,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             guard case .accepted = try await messages.send(.init(roomID: room.roomID, actorUserID: senderID,
                 clientMessageID: .init(uuid: UUID()), text: "propagation clock")) else { throw CancellationError() }
             if path == "receipt" {
-                try await sql.raw("""
-                    INSERT INTO im_v2.direct_room_owner_routes
-                        (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                    SELECT pair.lower_user_id, pair.higher_user_id, pair.room_id, room.room_shard_id,
-                           room.owner_epoch, \(bind: now), \(bind: now)
-                    FROM im_v2.direct_room_pairs AS pair JOIN im_v2.rooms AS room USING (room_id)
-                    """).run()
             }
             struct Fence: V2UserShardRouteFencing {
                 let database: any Database
@@ -1681,13 +1667,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let direct = try V2DirectRoomOperationTestFixture(store: PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: database), projectionDelivery: SuccessfulProjectionDelivery()), capacityProfile: forwardImportTestProfile(), roomShardID: "room-a", now: { base })
             _ = try await direct.openedReceipt(actorUserID: senderID, operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID), firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(base))
-            try await sql.raw("""
-                INSERT INTO im_v2.direct_room_owner_routes
-                    (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                SELECT pair.lower_user_id, pair.higher_user_id, pair.room_id, room.room_shard_id,
-                       room.owner_epoch, \(bind: base), \(bind: base)
-                FROM im_v2.direct_room_pairs AS pair JOIN im_v2.rooms AS room USING (room_id)
-                """).run()
             try await sql.raw("CREATE TABLE im_v2.test_receipt_finalize_failure(enabled boolean NOT NULL)").run()
             try await sql.raw("INSERT INTO im_v2.test_receipt_finalize_failure VALUES (false)").run()
             try await sql.raw("""
@@ -1818,10 +1797,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             if !coLocated { try await installSchema(on: targetSQL, schema: liveSchema) }
             do {
                 let now = Date(timeIntervalSince1970: 1_750_000_000)
-                try await configureDefaultUserShardRoute(.init(bucket: "users-source", observedRouterEpoch: 1), now: now, on: controlSQL)
                 let registry = try V2StaticUserShardStorageRegistry(locations: [
                     .init(bucket: "users-source", database: coLocated ? control : target, schema: liveSchema)])
-                let router = V2PostgresUserShardRouter(database: control)
+                let router = try V2PostgresUserShardRouter(database: control, route: .init(bucket: "users-source", observedRouterEpoch: 1))
                 let shadow = V2PostgresUserShardProjectionDelivery(registry: registry, routeFence: router,
                     batchRouteFence: path == "batch" ? router : nil,
                     coLocatedControlBuckets: coLocated ? ["users-source"] : [])

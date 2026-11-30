@@ -38,59 +38,6 @@ struct V2RealtimeShardAuthenticationTests {
         #expect(V2RealtimeTopicKey(kind: .userSync, id: "Opaque-User") != .init(kind: .userSync, id: "opaque-user"))
     }
 
-    @Test func standbyRefreshesCommittedMembershipBeforeJoining() async throws {
-        let f = try Fixture()
-        let port = Int.random(in: 30_000...44_999)
-        var settings = IMActorSystemSettings(name: "standby-refresh", host: "127.0.0.1", port: port)
-        settings.threadPoolSize = 1;
-        let system = try await V2ActorRPCManifest.makeSystem("standby-refresh", settings: settings)
-        let existing = V2RealtimeShardDiscoveryPeer(nodeID: f.token.host.nodeID,
-            serviceID: f.token.host.serviceID, address: "127.0.0.1", port: port + 1)
-        let local = V2RealtimeShardDiscoveryPeer(nodeID: f.gateway.nodeID,
-            serviceID: f.gateway.serviceID, address: "127.0.0.1", port: port)
-        let record = try V2ActorServiceMembershipRecord(revision: 1, current: [existing.nodeID], peers: [existing])
-        let qualification = try V2ActorServiceQualification(localNodeID: f.gateway.nodeID,
-            membership: record.membership, allowNonMember: true)
-        let transport = try buildRealtimeShardTransport(system: system, identity: f.gateway,
-            address: local.address, port: local.port, signer: f.caller, trust: f.trust,
-            serving: f.serving, serviceOwnerAccess: [f.caller.serviceID: ["rooms"]],
-            discoveryPeers: [existing], limits: .init(), serviceQualification: qualification)
-        do {
-            try await transport.start()
-            try await transport.installCommittedMembership(record)
-            try await transport.installCommittedMembership(record)
-            #expect(qualification.snapshot() == nil)
-            #expect(await transport.metricsSnapshot().cachedPartitions == 0)
-            let moved = V2RealtimeShardDiscoveryPeer(nodeID: local.nodeID, serviceID: local.serviceID,
-                address: local.address, port: local.port + 2)
-            await #expect(throws: V2ActorAuthenticationError.self) {
-                try await transport.installCommittedMembership(.init(revision: 2, current: [existing.nodeID],
-                    next: [existing.nodeID, local.nodeID], peers: [existing, moved]))
-            }
-            #expect(qualification.membership.revision == 1)
-            // Allow the initial nonmember refresh to enter its one-second sleep.
-            // Joining must initiate evidence collection without a business miss.
-            try await Task.sleep(for: .milliseconds(100))
-            let before = await transport.metricsSnapshot().discoveryPasses
-            try await transport.installCommittedMembership(.init(revision: 2, current: [existing.nodeID],
-                next: [existing.nodeID, local.nodeID], peers: [existing, local]))
-            let discoveryDeadline = ContinuousClock.now + .milliseconds(500)
-            while await transport.metricsSnapshot().discoveryPasses == before,
-                  ContinuousClock.now < discoveryDeadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            #expect(await transport.metricsSnapshot().discoveryPasses > before)
-            #expect(qualification.membership.revision == 2)
-            #expect(qualification.snapshot() == nil) // The absent old voter still cannot authorize service.
-            #expect(await transport.stop(deadline: .now + .seconds(5)))
-            try await system.shutdown()
-        } catch {
-            _ = await transport.stop(deadline: .now + .seconds(5))
-            try? await system.shutdown()
-            throw error
-        }
-    }
-
     @Test func partitionEncodingIsStableAndOwnerIndependent() throws {
         #expect(V2RealtimeTopicKey(kind: .roomEvents, id: "room-1").partitionID() == 255)
         #expect(V2RealtimeTopicKey(kind: .userSync, id: "user-1").partitionID() == 27)
@@ -354,53 +301,6 @@ struct V2RealtimeShardAuthenticationTests {
             #expect(await f.serving.calls == callsBefore + 10_000)
             #expect(qualification.membership.revision == revision)
             #expect(qualification.snapshot() != nil)
-            await transport.suspendMembershipConfirmation()
-            #expect(qualification.snapshot() == nil)
-            #expect(qualification.update(witnesses: [f.token.host.nodeID: .now + .seconds(10)], membershipRevision: revision) == nil)
-            #expect(await transport.metricsSnapshot().cachedPartitions == 0)
-            try await transport.installCommittedMembership(.init(revision: revision,
-                current: Array(roster.keys), peers: peers))
-            #expect(try await transport.resolve(partitionID: f.token.partitionID).token == f.token)
-            let survivor = revision == 7 ? f.token.host.nodeID : f.gateway.nodeID
-            let joint = try V2ActorServiceQualification.Membership(revision: revision + 1,
-                current: Set(roster.keys), next: [survivor])
-            let jointDigest = try v2RealtimeMembershipDigest(roster: roster, membership: joint)
-            try await transport.installMembership(joint, peers: peers)
-            #expect(qualification.snapshot() == nil)
-            #expect(await transport.metricsSnapshot().cachedPartitions == 0)
-            try await transport.installMembership(joint, peers: peers) // Exact retry.
-            try await publisher.installMembership(roster: roster, digest: jointDigest, revision: revision + 1)
-            await #expect(throws: V2ActorAuthenticationError.self) {
-                try await publisher.install([.init(token: f.token, remainingLeaseMilliseconds: 30_000)], membershipRevision: revision)
-            }
-            try await publisher.install([.init(token: f.token, remainingLeaseMilliseconds: 30_000)], membershipRevision: revision + 1)
-            #expect(try await transport.resolve(partitionID: f.token.partitionID).token == f.token)
-            #expect(qualification.snapshot() != nil)
-            // Commit removal of the peer. Its cached route and witness must
-            // disappear without declaring the still-running process dead.
-            let final = try V2ActorServiceQualification.Membership(revision: revision + 2, current: [survivor])
-            let finalPeers = peers.filter { $0.nodeID == survivor }
-            try await transport.installMembership(final, peers: finalPeers)
-            try await transport.installMembership(final, peers: finalPeers)
-            #expect(await transport.metricsSnapshot().cachedPartitions == 0)
-            if survivor == f.gateway.nodeID {
-                #expect(await transport.reachableNodeIDs() == [f.gateway.nodeID])
-            } else {
-                #expect(qualification.snapshot() == nil)
-                #expect(await transport.reachableNodeIDs().isEmpty)
-                await #expect(throws: V2ActorAuthenticationError.forbidden) {
-                    try await transport.installPartitions([.init(token: f.token, remainingLeaseMilliseconds: 30_000)])
-                }
-                try await transport.installPartitions([])
-            }
-            let caughtUp = try V2ActorServiceMembershipRecord(revision: revision + 4,
-                current: [survivor], peers: finalPeers)
-            try await transport.installCommittedMembership(caughtUp)
-            #expect(qualification.membership.revision == revision + 4)
-            try await transport.installCommittedMembership(caughtUp)
-            await #expect(throws: V2ActorServiceQualification.ConfigurationError.self) {
-                try await transport.installMembership(joint, peers: peers)
-            }
             // Periodic discovery runs independently; the exact hit/miss counts
             // establish that these calls did not enter cold discovery.
             #expect(await transport.stop(deadline: .now + .seconds(2)))

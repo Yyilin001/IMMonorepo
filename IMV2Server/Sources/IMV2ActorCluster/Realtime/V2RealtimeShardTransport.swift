@@ -77,8 +77,8 @@ actor V2RealtimeShardPublisher {
     let endpointReference: Data
     let trust: V2ActorTrustStore
     private var roster: [String: String]
-    private var rosterDigest: Data
-    private var membershipRevision: UInt64
+    private let rosterDigest: Data
+    private let membershipRevision: UInt64
     private var leases: [Int: (V2RealtimeShardToken, ContinuousClock.Instant)] = [:]
     private var accepting = true
     init(identity: V2GatewayRealtimeIdentity, signer: V2ActorSigningIdentity, endpointID: IMActorSystem.ActorID, endpointReference: Data, trust: V2ActorTrustStore, roster: [String: String], rosterDigest: Data, membershipRevision: UInt64) {
@@ -89,11 +89,6 @@ actor V2RealtimeShardPublisher {
         for peer in additions { roster[peer.nodeID] = peer.serviceID }
     }
 
-    func installMembership(roster: [String: String], digest: Data, revision: UInt64) throws {
-        guard accepting, revision > membershipRevision else { throw V2ActorAuthenticationError.invalidConfiguration }
-        self.roster = roster; rosterDigest = digest; membershipRevision = revision
-        leases.removeAll()
-    }
     func install(_ values: [V2RealtimeShardLeaseAdvertisement], membershipRevision: UInt64) throws {
         guard accepting, membershipRevision == self.membershipRevision, values.count <= 256, Set(values.map { $0.token.partitionID }).count == values.count,
               values.allSatisfy({ $0.token.host == identity && (0..<256).contains($0.token.partitionID) && $0.token.epoch > 0 && (1...300_000).contains($0.remainingLeaseMilliseconds) }) else {
@@ -186,14 +181,13 @@ private actor ShardReferenceWatcher {
 public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     public nonisolated let serviceQualification: V2ActorServiceQualification
     private let signer: V2ActorSigningIdentity
-    private var rosterDigest: Data
-    private var membershipRevision: UInt64
+    private let rosterDigest: Data
+    private let membershipRevision: UInt64
     private var qualificationObserver: (@Sendable () async -> Void)?
     public let identity: V2GatewayRealtimeIdentity
     private let system: IMActorSystem
     private let trust: V2ActorTrustStore
     private var peers: [V2RealtimeShardDiscoveryPeer]
-    private let localPeer: V2RealtimeShardDiscoveryPeer
     private let resolutionTimeout: Duration
     private let sender: V2RealtimeShardSender
     private let endpoint: V2RealtimeShardEndpoint
@@ -203,9 +197,6 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     private struct Cached: Sendable { let descriptor: V2RealtimeShardDescriptor; let expires: ContinuousClock.Instant }
     private var cache: [Int: Cached] = [:]
     private var stopped = false
-    private var changingMembership = false
-    private var membershipReadSuspended = false
-    private var membershipChange: Task<Void, any Error>?
     private nonisolated let directoryLookups = Mutex((background: UInt64(0), foreground: UInt64(0)))
     private var cacheHits: UInt64 = 0, cacheMisses: UInt64 = 0, invalidations: UInt64 = 0, discoveryPasses: UInt64 = 0
     private var watcher: ShardReferenceWatcher?
@@ -245,14 +236,13 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     private var resolutionWaiters: [UUID: ResolutionWaiter] = [:]
     private let fixedOwnerNodeID: String?
     init(system: IMActorSystem, identity: V2GatewayRealtimeIdentity, trust: V2ActorTrustStore, signer: V2ActorSigningIdentity, rosterDigest: Data, membershipRevision: UInt64, qualification: V2ActorServiceQualification,
-         localPeer: V2RealtimeShardDiscoveryPeer, peers: [V2RealtimeShardDiscoveryPeer], sender: V2RealtimeShardSender,
+         peers: [V2RealtimeShardDiscoveryPeer], sender: V2RealtimeShardSender,
          endpoint: V2RealtimeShardEndpoint, inbound: V2RealtimeShardInbound,
          publisher: V2RealtimeShardPublisher, beacon: V2RealtimeShardDiscoveryBeacon, resolutionTimeout: Duration,
          fixedOwnerNodeID: String?) {
         self.fixedOwnerNodeID = fixedOwnerNodeID
         self.serviceQualification = qualification; self.signer = signer; self.rosterDigest = rosterDigest; self.membershipRevision = membershipRevision
         self.system = system; self.identity = identity; self.trust = trust; self.peers = peers; self.resolutionTimeout = resolutionTimeout
-        self.localPeer = localPeer
         self.sender = sender; self.endpoint = endpoint; self.inbound = inbound
         self.publisher = publisher; self.beacon = beacon
     }
@@ -262,7 +252,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         await notify()
     }
     private func publishQualification() async {
-        guard fixedOwnerNodeID == nil, !stopped, !changingMembership, !membershipReadSuspended else { return }
+        guard fixedOwnerNodeID == nil, !stopped else { return }
         serviceQualification.update(witnesses: reachable, membershipRevision: membershipRevision)
         await qualificationObserver?()
     }
@@ -282,16 +272,14 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     }
     private func workerFinished() { worker = nil }
     public func installPartitions(_ values: [V2RealtimeShardLeaseAdvertisement]) async throws {
-        guard !stopped, !changingMembership else { throw V2ActorAuthenticationError.overloaded }
-        guard values.isEmpty || (!membershipReadSuspended &&
-              (fixedOwnerNodeID.map { $0 == identity.nodeID } ?? serviceQualification.membership.nodes.contains(identity.nodeID))) else {
+        guard !stopped else { throw V2ActorAuthenticationError.overloaded }
+        guard values.isEmpty || (fixedOwnerNodeID.map { $0 == identity.nodeID }
+              ?? serviceQualification.membership.nodes.contains(identity.nodeID)) else {
             throw V2ActorAuthenticationError.forbidden
         }
         try await publisher.install(values, membershipRevision: membershipRevision)
     }
-    /// Called only with control-plane-authorized membership. Peer reachability
-    /// cannot author a change. Cancellation of a caller does not abandon the
-    /// transition's owned discovery work halfway through.
+    /// Appends explicitly provisioned ingress peers without changing Core authority.
     package func extendFixedGateways(peers proposed: [V2RealtimeShardDiscoveryPeer],
                                      gateways: [V2ActorTrustedService]) async throws {
         guard fixedOwnerNodeID != nil, !stopped, proposed.count <= 64,
@@ -312,75 +300,6 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         for peer in additions { system.connect(host: peer.address, port: peer.port) }
     }
 
-    package func installMembership(_ membership: V2ActorServiceQualification.Membership,
-                                   peers proposedPeers: [V2RealtimeShardDiscoveryPeer]) async throws {
-        guard fixedOwnerNodeID == nil else { throw V2ActorAuthenticationError.invalidConfiguration }
-        let changed = membership.revision != membershipRevision
-        try await installMembership(membership, peers: proposedPeers, committed: false)
-        if changed { ensurePollStarted(foreground: false) }
-    }
-    package func installCommittedMembership(_ record: V2ActorServiceMembershipRecord) async throws {
-        guard fixedOwnerNodeID == nil else { throw V2ActorAuthenticationError.invalidConfiguration }
-        let needsFreshEvidence = membershipReadSuspended || record.revision != membershipRevision
-        try await installMembership(record.membership, peers: record.peers, committed: true)
-        membershipReadSuspended = false
-        serviceQualification.confirmMembership()
-        // A certified transition needs fresh authenticated witnesses. Start the
-        // existing coalesced poll now instead of waiting for its periodic tick.
-        // An unchanged healthy read does not create additional discovery work.
-        if needsFreshEvidence { ensurePollStarted(foreground: false) }
-    }
-    package func suspendMembershipConfirmation() async {
-        guard !stopped else { return }
-        membershipReadSuspended = true
-        serviceQualification.suspendMembershipConfirmation()
-        cache.removeAll(); reachable.removeAll()
-        try? await publisher.install([], membershipRevision: membershipRevision)
-        await qualificationObserver?()
-        poll?.cancel()
-        if let poll { await poll.value }
-    }
-    private func installMembership(_ membership: V2ActorServiceQualification.Membership,
-                                   peers proposedPeers: [V2RealtimeShardDiscoveryPeer], committed: Bool) async throws {
-        guard !stopped, membershipChange == nil else { throw V2ActorAuthenticationError.overloaded }
-        let roster = Dictionary(proposedPeers.map { ($0.nodeID, $0.serviceID) }, uniquingKeysWith: { first, _ in first })
-        let local = localPeer
-        try trust.validateRealtimeRoster(proposedPeers, local: identity, address: local.address, port: local.port,
-            requiresLocalMember: membership.nodes.contains(identity.nodeID))
-        let digest = try v2RealtimeMembershipDigest(roster: roster, membership: membership)
-        if membership.revision == membershipRevision {
-            guard digest == rosterDigest, Set(proposedPeers) == Set(peers) else {
-                throw V2ActorAuthenticationError.invalidConfiguration
-            }
-            return
-        }
-        if committed { try serviceQualification.installCommittedMembership(membership) }
-        else { try serviceQualification.installMembership(membership) }
-        changingMembership = true
-        cache.removeAll(); reachable.removeAll()
-        for id in Array(resolutionWaiters.keys) { finishResolution(id, error: V2ActorAuthenticationError.sessionExpired) }
-        let task = Task { try await self.changeMembership(membership, peers: proposedPeers, roster: roster, digest: digest) }
-        membershipChange = task
-        try await task.value
-    }
-    private func changeMembership(_ membership: V2ActorServiceQualification.Membership,
-                                  peers proposedPeers: [V2RealtimeShardDiscoveryPeer],
-                                  roster: [String: String], digest: Data) async throws {
-        defer { membershipChange = nil; changingMembership = false }
-        await qualificationObserver?()
-        poll?.cancel()
-        if let poll { await poll.value }
-        guard !stopped else { throw V2ActorAuthenticationError.overloaded }
-        try await publisher.installMembership(roster: roster, digest: digest, revision: membership.revision)
-        guard !stopped else { throw V2ActorAuthenticationError.overloaded }
-        peers = proposedPeers; rosterDigest = digest; membershipRevision = membership.revision; peerCursor = 0
-        // Route withdrawal never downs a physical node or grants ownership.
-        // Old sessions remain owned until their actual calls settle.
-        for (nodeID, id) in watchedReferences where !membership.nodes.contains(nodeID) {
-            if let oldIdentity = watchedIdentities[nodeID] { _ = enqueueRetirement(identity: oldIdentity, id: id) }
-        }
-        for peer in peers { system.connect(host: peer.address, port: peer.port) }
-    }
     public func reachableNodeIDs() -> Set<String> {
         guard !stopped else { return [] }
         let members = fixedOwnerNodeID == nil ? serviceQualification.membership.nodes : Set(peers.map(\.nodeID))
@@ -464,7 +383,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         await publishQualification()
     }
     private func ensurePollStarted(foreground: Bool) {
-        guard !stopped, !changingMembership, !membershipReadSuspended, poll == nil,
+        guard !stopped, poll == nil,
               fixedOwnerNodeID != nil || serviceQualification.membership.nodes.contains(identity.nodeID) else { return }
         pollGeneration += 1
         let generation = pollGeneration
@@ -564,7 +483,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         cache = cache.filter { (try? V2ActorProtobuf.decode(IMActorSystem.ActorID.self, from: $0.value.descriptor.endpointReference)) != id }
     }
     private func installDiscovered(_ result: DiscoveryResult) async {
-        guard !stopped, !changingMembership, !membershipReadSuspended, result.generation >= appliedPollGeneration else { return }
+        guard !stopped, result.generation >= appliedPollGeneration else { return }
         appliedPollGeneration = result.generation
         for (nodeID, id) in result.references {
             guard let discoveredIdentity = result.identities[nodeID],
@@ -582,15 +501,15 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
             // handshake openings settle. Drop old sessions before reopening.
             if softSuspendedReferences.contains(id) || retiringReferences[id]?.replaced == false {
                 guard await sender.beginRetirement(discoveredIdentity, reference: descriptor.endpointReference) else { continue }
-                guard !stopped, !changingMembership, !membershipReadSuspended, result.generation == appliedPollGeneration, retiredReferences[nodeID] != id,
+                guard !stopped, result.generation == appliedPollGeneration, retiredReferences[nodeID] != id,
                       retiringReferences[id]?.replaced != true else { continue }
                 retiringReferences.removeValue(forKey: id)
                 softSuspendedReferences.remove(id)
-                guard !stopped, !changingMembership, !membershipReadSuspended, retiredReferences[nodeID] != id else { continue }
+                guard !stopped, retiredReferences[nodeID] != id else { continue }
             }
-            guard !stopped, !changingMembership, !membershipReadSuspended, result.generation == appliedPollGeneration else { return }
+            guard !stopped, result.generation == appliedPollGeneration else { return }
             do { try await sender.installAuthenticatedReference(descriptor, observation: result.generation) } catch { continue }
-            guard !stopped, !changingMembership, !membershipReadSuspended, retiredReferences[nodeID] != id, result.generation == appliedPollGeneration else { continue }
+            guard !stopped, retiredReferences[nodeID] != id, result.generation == appliedPollGeneration else { continue }
             let sameReference = watchedReferences[nodeID] == id
             // Install the signed identity and its health evidence atomically BEFORE
             // the watch await. The periodic reaper may run during that await; a
@@ -603,16 +522,16 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
             watchedIdentities[nodeID] = discoveredIdentity
             watchedDescriptors[nodeID] = descriptor
             await qualificationObserver?()
-            guard !stopped, !changingMembership, !membershipReadSuspended else { return }
+            guard !stopped else { return }
             await watcher.observe(nodeID: nodeID, endpoint: endpoint)
-            guard !stopped, !changingMembership, !membershipReadSuspended, appliedPollGeneration == result.generation else { return }
+            guard !stopped, appliedPollGeneration == result.generation else { return }
         }
         let now = ContinuousClock.now
         // Keep the last authenticated deadline for watched roster entries. An
         // absent timestamp is not proof of expiry, and the map is roster-bounded.
         cache = cache.filter { $0.value.expires > now }
         for value in result.values where value.expires > now {
-            guard !stopped, !changingMembership, !membershipReadSuspended else { return }
+            guard !stopped else { return }
             if rejectedTokens[value.descriptor.token.partitionID] == value.descriptor.token { continue }
             guard let id = result.references[value.descriptor.token.host.nodeID],
                   retiredReferences[value.descriptor.token.host.nodeID] != id,
@@ -713,10 +632,10 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         await publisher.stop()
         let inboundDone = await inbound.stop(deadline: deadline)
         let senderDone = await sender.stop(deadline: deadline)
-        while (worker != nil || poll != nil || membershipChange != nil) && ContinuousClock.now < deadline {
+        while (worker != nil || poll != nil) && ContinuousClock.now < deadline {
             do { try await Task.sleep(for: .milliseconds(5)) } catch { break }
         }
-        guard inboundDone, senderDone, worker == nil, poll == nil, membershipChange == nil else { return false }
+        guard inboundDone, senderDone, worker == nil, poll == nil else { return false }
         qualificationObserver = nil
         if let watcher { await watcher.clear() }
         watcher = nil; cache.removeAll(); retiringReferences.removeAll(); softSuspendedReferences.removeAll(); return true
@@ -764,7 +683,7 @@ func buildRealtimeShardTransport(system: IMActorSystem, identity: V2GatewayRealt
     let publisher = V2RealtimeShardPublisher(identity: identity, signer: signer, endpointID: endpoint.id, endpointReference: endpointReference, trust: trust, roster: roster, rosterDigest: digest, membershipRevision: membershipRevision)
     let beacon = V2RealtimeShardDiscoveryBeacon(actorSystem: system, publisher: publisher)
     return V2RealtimeShardTransportHandle(system: system, identity: identity, trust: trust, signer: signer, rosterDigest: digest, membershipRevision: membershipRevision, qualification: qualification,
-        localPeer: .init(nodeID: identity.nodeID, serviceID: identity.serviceID, address: address, port: port), peers: discoveryPeers,
+        peers: discoveryPeers,
         sender: try V2RealtimeShardSender(system: system, signer: signer, trust: trust, limits: limits, incarnation: identity.incarnationID,
             initialReference: .init(identity: identity, endpointReference: endpointReference, address: address, port: port)),
         endpoint: endpoint, inbound: inbound, publisher: publisher, beacon: beacon, resolutionTimeout: limits.callTimeout,

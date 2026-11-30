@@ -1,3 +1,4 @@
+import IMV2RoomPlacementTestSupport
 import Crypto
 import Foundation
 import IMV2ActorContracts
@@ -19,7 +20,6 @@ struct V2ActorServiceMembershipRecordTests {
         let final = try V2ActorServiceMembershipRecord(revision: 3, current: ["b"], peers: [b], roomPeers: [rb])
         try final.validateSuccessor(of: joint)
         let command = V2ActorPlacementCommand.installServiceMembership(joint)
-        #expect(try V2ActorPlacementProtobuf.decodeCommand(V2ActorPlacementProtobuf.encode(command)) == command)
         #expect(throws: (any Error).self) {
             try V2ActorServiceMembershipRecord(revision: 3, current: ["b"], peers: [b], roomPeers: [ra,rb])
         }
@@ -60,27 +60,6 @@ struct V2ActorServiceMembershipRecordTests {
         }
     }
 
-    @Test func uncommittedMemberRecordIsInvisible() throws {
-        let host = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-        let initial = try V2ActorPlacementSnapshot(clusterID: UUID(), revision: 1,
-            slots: [.init(owner: .init(host: host, epoch: 1), transfer: nil)])
-        let membership = try V2ActorServiceMembershipRecord(revision: 1, current: ["a"],
-            peers: [.init(nodeID: "a", serviceID: "a", address: "a.test", port: 7337)])
-        let roster: Set<V2ActorHostID> = [host.hostID, .init(uuid: UUID()), .init(uuid: UUID())]
-        var state = V2PlacementRaftPersistentState(groupID: initial.clusterID, voterID: host.hostID,
-            voters: roster, term: 1, log: [
-                try .init(term: 1, payload: V2PlacementRaftApplication.encode(.bootstrap(initial))),
-                try .init(term: 1, payload: V2PlacementRaftApplication.encode(.command(
-                    .installServiceMembership(membership), expected: initial, requestID: UUID())))], commitIndex: 1)
-        var application = V2PlacementRaftApplication(groupID: initial.clusterID)
-        try application.apply(state)
-        #expect(application.snapshot?.serviceMembership == nil)
-        state.commitIndex = 2
-        try application.apply(state)
-        #expect(application.snapshot?.serviceMembership == membership)
-        #expect(application.snapshot?.slots == initial.slots)
-    }
-
     @Test func rejectsSkippingJointAndChangingRetainedEndpoints() throws {
         let a = V2RealtimeShardDiscoveryPeer(nodeID: "a", serviceID: "a", address: "a.test", port: 7337)
         let b = V2RealtimeShardDiscoveryPeer(nodeID: "b", serviceID: "b", address: "b.test", port: 7337)
@@ -98,7 +77,6 @@ struct V2ActorServiceMembershipRecordTests {
         try final.validateSuccessor(of: joint)
         #expect(throws: V2ActorPlacementError.staleRevision) { try joint.validateSuccessor(of: final) }
         let command = V2ActorPlacementCommand.installServiceMembership(joint)
-        #expect(try V2ActorPlacementProtobuf.decodeCommand(V2ActorPlacementProtobuf.encode(command)) == command)
         #expect(throws: (any Error).self) {
             try V2ActorServiceMembershipRecord(revision: 1, current: ["a", "a"], peers: [a])
         }

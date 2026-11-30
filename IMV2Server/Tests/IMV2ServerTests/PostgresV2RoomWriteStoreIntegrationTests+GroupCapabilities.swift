@@ -36,7 +36,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
             try await ownerSQL.raw("DELETE FROM im_v2.public_user_profiles").run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: room.uuidValue!), 'room-b', 1, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at").run()
             let router = V2PostgresRoomShardRouter(database: control)
             let operation = UUID()
             @Sendable func run(_ route: any V2RoomShardRouting, on database: any Database, operationID: UUID, colocated: Bool = false, local: Bool = false) async throws -> String {
@@ -76,7 +75,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await ownerSQL.raw("SELECT COUNT(*) AS value FROM im_v2.\(unsafeRaw: table)").first(decoding: CountRow.self)?.value == 0)
             #expect(try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im_v2.rooms x WHERE room_id=\(bind: room.uuidValue!)").first(decoding: StringValueRow.self)?.value == before)
             #expect(try await ownerSQL.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value == sequenceBefore)
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
             let cached = V2CachedRoomShardRouter(source: router)
             _ = try await cached.route(for: room)
             let outcomes = try await withThrowingTaskGroup(of: String.self) { tasks in
@@ -87,7 +86,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(outcomes.count == 10 && outcomes.allSatisfy { $0 == "receipt" })
             try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
             for op in [operation, UUID()] {
                 await #expect(throws: (any Error).self) { _ = try await run(cached, on: owner, operationID: op, colocated: true) }
             }
@@ -96,9 +95,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             await #expect(throws: (any Error).self) { _ = try await run(router, on: owner, operationID: operation) }
             try await ownerSQL.raw("UPDATE im_v2.rooms SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: (any Error).self) { _ = try await run(router, on: control, operationID: operation) }
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: V2RoomShardStorageRegistryError.unknownShardID) { _ = try await run(router, on: owner, operationID: operation) }
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
             // This is an already committed operation. It must still wait for
             // the room fence, and observe epoch changes while acquiring it.
             let barrier = InviteImportTestBarrier()
@@ -121,7 +120,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 }
                 #expect(waiting)
                 guard waiting else { throw TestConfigurationError.schemaAlreadyExists }
-                try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=2 WHERE room_id=\(bind: room.uuidValue!)").run()
+                try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=2 WHERE room_id=\(bind: room.uuidValue!)").run()
                 await barrier.release(); try await holder.value
                 await #expect(throws: (any Error).self) { _ = try await replay.value }
             } catch {
@@ -149,7 +148,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
             try await ownerSQL.raw("DELETE FROM im_v2.public_user_profiles").run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: room.uuidValue!), 'room-b', 1, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at").run()
             let router = V2PostgresRoomShardRouter(database: control)
             let operation = UUID()
             let identities = V2PostgresMembershipIdentitySnapshotValidator(database: control)
@@ -185,7 +183,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await ownerSQL.raw("SELECT COUNT(*) AS value FROM im_v2.\(unsafeRaw: table)").first(decoding: CountRow.self)?.value == 0)
             #expect(try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im_v2.messages x WHERE message_id=\(bind: message.messageID.uuidValue!)").first(decoding: StringValueRow.self)?.value == before)
             #expect(try await ownerSQL.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value == sequenceBefore)
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
             let cached = V2CachedRoomShardRouter(source: router)
             _ = try await cached.route(for: room)
             let outcomes = try await withThrowingTaskGroup(of: String.self) { tasks in
@@ -196,7 +194,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(outcomes.count==10 && outcomes.allSatisfy { $0=="committed" })
             try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
             for op in [operation, UUID()] {
                 await #expect(throws: V2RoomOwnerFenceError.ownerChanged) { _ = try await run(cached, on: owner, operationID: op) }
             }
@@ -205,9 +203,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             await #expect(throws: V2RoomOwnerFenceError.ownerChanged) { _ = try await run(router, on: owner, operationID: operation) }
             try await ownerSQL.raw("UPDATE im_v2.rooms SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: V2RoomOwnerFenceError.ownerChanged) { _ = try await run(router, on: control, operationID: operation) }
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: V2RoomShardStorageRegistryError.unknownShardID) { _ = try await run(router, on: owner, operationID: operation) }
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='room-b' WHERE room_id=\(bind: room.uuidValue!)").run()
             // This is an already committed operation. It must still wait for
             // the room fence, and observe epoch changes while acquiring it.
             let barrier = InviteImportTestBarrier()
@@ -230,7 +228,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 }
                 #expect(waiting)
                 guard waiting else { throw TestConfigurationError.schemaAlreadyExists }
-                try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=2 WHERE room_id=\(bind: room.uuidValue!)").run()
+                try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=2 WHERE room_id=\(bind: room.uuidValue!)").run()
                 await barrier.release(); try await holder.value
                 await #expect(throws: V2RoomOwnerFenceError.ownerChanged) { _ = try await replay.value }
             } catch {
@@ -251,7 +249,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await ownerSQL.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE user_id=\(bind: senderUUID)").run()
             try await ownerSQL.raw("DELETE FROM im_v2.public_user_profiles").run()
-            try await sql.raw("INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at) VALUES (\(bind: room.uuidValue!), 'room-b', 1, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id=EXCLUDED.room_shard_id,route_epoch=EXCLUDED.route_epoch").run()
             let router = V2PostgresRoomShardRouter(database: control)
             let identities = V2PostgresMembershipIdentitySnapshotValidator(database: control)
             let profile = try V2CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 10, retryAfterSeconds: 3))
@@ -281,7 +278,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.membership_operation_receipts", on: ownerSQL) == 0)
             #expect(try await count("im_v2.room_memberships WHERE left_revision IS NULL", on: ownerSQL) == 3)
             #expect(try await count("im_v2.room_events", on: ownerSQL) == 0)
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
             let cachedRouter = V2CachedRoomShardRouter(source: router)
             _ = try await cachedRouter.route(for: room)
             let cached = client(cachedRouter, database: owner)
@@ -292,7 +289,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(try await routed.submitMembershipOperation(command) == .receipt(first))
             }
             try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET route_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: (any Error).self) { _ = try await cached.submitMembershipOperation(command) }
             #expect(try await count("im_v2.membership_operation_receipts", on: ownerSQL) == 1)
             try await sql.raw("UPDATE im_v2.public_user_profiles SET state='suspended' WHERE user_id=\(bind: senderUUID)").run()
@@ -306,7 +303,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(added.validates(command: addCommand))
             let wrong = client(router, database: control)
             await #expect(throws: (any Error).self) { _ = try await wrong.submitMembershipOperation(command) }
-            try await sql.raw("UPDATE im_v2.room_owner_routes SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: V2RoomShardStorageRegistryError.unknownShardID) { _ = try await routed.submitMembershipOperation(command) }
             #expect(try await count("im_v2.membership_operation_receipts", on: ownerSQL) == 2)
             #expect(try await count("im_v2.public_user_profiles", on: ownerSQL) == 0)
@@ -939,10 +936,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 VALUES
                     (\(bind: secondRoom), 'room-a', 'standard',
                      \(bind: V2GroupCapacityClass.large.rawValue))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes(room_id,room_shard_id,route_epoch,created_at,updated_at)
-                VALUES (\(bind: secondRoom),'room-a',0,\(bind: createdAt),\(bind: createdAt))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im_v2.group_rooms

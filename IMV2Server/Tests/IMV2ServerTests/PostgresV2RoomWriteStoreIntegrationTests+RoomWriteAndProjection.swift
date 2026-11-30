@@ -1139,13 +1139,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             guard case .receipt(let receiptPreferences) = disabledReceipts,
                   case .applied = receiptPreferences.outcome else { throw CancellationError() }
             #expect(try await accountPreferences.submit(frozenPreferences, now: now) == disabledReceipts)
-            try await sql.raw("""
-                INSERT INTO im_v2.direct_room_owner_routes
-                    (lower_user_id, higher_user_id, room_id, room_shard_id, route_epoch, created_at, updated_at)
-                SELECT pair.lower_user_id, pair.higher_user_id, pair.room_id, room.room_shard_id,
-                       room.owner_epoch, \(bind: now), \(bind: now)
-                FROM im_v2.direct_room_pairs AS pair JOIN im_v2.rooms AS room USING (room_id)
-                """).run()
             struct ReceiptFence: V2UserShardRouteFencing {
                 let database: any Database
                 func withCurrentRoute<Result: Sendable>(for userID: UserID,
@@ -1241,9 +1234,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await receiptPropagation.runOnce(limit: 1) == .init(claimedOperationCount: 1, projectedRoomCount: 1, completedOperationCount: 1))
             #expect(try await deliverReceiptCandidates() == 4)
             #expect(try await count("im_v2.user_sync_log WHERE projection_kind = 'direct_read_receipt'", on: sql) == 8)
-            try await V2PostgresUserShardRouter(database: resources.database(.psql)).bootstrap(
-                defaultRoute: try .init(bucket: "test-users", observedRouterEpoch: 9)
-            )
             try await withRoomActivation(database: resources.database(.psql), roomID: room.roomID, shardID: "rooms-primary") { firstToken in
             try await withRoomActivation(database: resources.database(.psql), roomID: otherRoom.roomID, shardID: "rooms-primary") { otherToken in
             let activationScope = try V2RoomActivationWriteScope(tokens: [firstToken, otherToken])
@@ -1439,7 +1429,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
             // Public message acceptance and room-log reads do not depend on
             // the user projection router after the direct room is established.
-            try await sql.raw("DELETE FROM im_v2.user_shard_router_configuration").run()
             let withoutUserRoute = try await messages.send(.init(
                 roomID: room.roomID, actorUserID: senderID,
                 clientMessageID: .init("00000000-0000-0000-0000-000000000091"),
@@ -1455,9 +1444,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(roomPage.events.map(\.roomSequence) == [acceptedWithoutRoute.roomSequence])
             #expect(roomPage.events.first?.projectionKind == "message")
             #expect(try await count("im_v2.user_sync_log WHERE projection_kind = 'message'", on: sql) == 0)
-            try await configureDefaultUserShardRoute(
-                .init(bucket: "test-users", observedRouterEpoch: 9),
-                now: now.addingTimeInterval(3), on: sql)
 
             // A corrupt direct audience must fail closed. The authoritative
             // pair still names two users, but the revision-fenced membership

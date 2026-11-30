@@ -17,21 +17,21 @@ struct PostgresV2RoomRecoveryTopologyTests {
             let initial = try await source.generation()
             let room = UUID()
             try await sql.raw("""
-                INSERT INTO \(unsafeRaw: schema).room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: room), 'a', 0, now(), now())
+                INSERT INTO \(unsafeRaw: schema).rooms
+                    (room_id, room_shard_id, owner_epoch, capacity_profile_id, created_at)
+                VALUES (\(bind: room), 'a', 0, 'standard', now())
                 """).run()
             #expect(try await source.generation() == initial)
             try await sql.raw("""
-                UPDATE \(unsafeRaw: schema).room_owner_routes SET updated_at = now() WHERE room_id = \(bind: room)
+                UPDATE \(unsafeRaw: schema).rooms SET last_event_at = now() WHERE room_id = \(bind: room)
                 """).run()
             #expect(try await source.generation() == initial)
             await #expect(throws: TopologyTestRollback.self) {
                 try await database.transaction { transaction in
                     let txSQL = try #require(transaction as? any SQLDatabase)
                     try await txSQL.raw("""
-                        UPDATE \(unsafeRaw: schema).room_owner_routes
-                        SET room_shard_id = 'b', route_epoch = 1 WHERE room_id = \(bind: room)
+                        UPDATE \(unsafeRaw: schema).rooms
+                        SET room_shard_id = 'b', owner_epoch = 1 WHERE room_id = \(bind: room)
                         """).run()
                     let changed = try await makeSource(transaction, schema).generation()
                     #expect(changed != initial)
@@ -40,12 +40,12 @@ struct PostgresV2RoomRecoveryTopologyTests {
             }
             #expect(try await source.generation() == initial)
             try await sql.raw("""
-                UPDATE \(unsafeRaw: schema).room_owner_routes
-                SET room_shard_id = 'b', route_epoch = 1 WHERE room_id = \(bind: room)
+                UPDATE \(unsafeRaw: schema).rooms
+                SET room_shard_id = 'b', owner_epoch = 1 WHERE room_id = \(bind: room)
                 """).run()
             let changed = try await source.generation()
             #expect(changed != initial)
-            try await sql.raw("DELETE FROM \(unsafeRaw: schema).room_owner_routes WHERE room_id = \(bind: room)").run()
+            try await sql.raw("DELETE FROM \(unsafeRaw: schema).rooms WHERE room_id = \(bind: room)").run()
             #expect(try await source.generation() != changed)
         }
     }
@@ -58,13 +58,13 @@ struct PostgresV2RoomRecoveryTopologyTests {
             let configured = try makeSource(database, schema, identity: "different-store")
             #expect(try await configured.generation() != initial)
             try await sql.raw("""
-                INSERT INTO \(unsafeRaw: schema).room_owner_routes
-                    (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: UUID()), 'b', 4, now(), now())
+                INSERT INTO \(unsafeRaw: schema).rooms
+                    (room_id, room_shard_id, owner_epoch, capacity_profile_id, created_at)
+                VALUES (\(bind: UUID()), 'b', 4, 'standard', now())
                 """).run()
             let imported = try await source.generation()
             #expect(imported != initial)
-            try await sql.raw("TRUNCATE \(unsafeRaw: schema).room_owner_routes").run()
+            try await sql.raw("TRUNCATE \(unsafeRaw: schema).rooms CASCADE").run()
             #expect(try await source.generation() != imported)
         }
     }
@@ -79,9 +79,9 @@ struct PostgresV2RoomRecoveryTopologyTests {
             }
             await #expect(throws: (any Error).self) {
                 try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_owner_routes
-                        (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                    VALUES (\(bind: UUID()), 'b', 1, now(), now())
+                    INSERT INTO \(unsafeRaw: schema).rooms
+                        (room_id, room_shard_id, owner_epoch, capacity_profile_id, created_at)
+                    VALUES (\(bind: UUID()), 'b', 1, 'standard', now())
                     """).run()
             }
         }
@@ -92,8 +92,8 @@ struct PostgresV2RoomRecoveryTopologyTests {
         try await withUserEventDatabase { database, sql, schema in
             try await V2SchemaReadiness.verify(database: database, schema: schema)
             try await sql.raw("""
-                ALTER TABLE \(unsafeRaw: schema).room_owner_routes
-                DISABLE TRIGGER room_owner_routes_recovery_fence
+                ALTER TABLE \(unsafeRaw: schema).rooms
+                DISABLE TRIGGER rooms_recovery_fence
                 """).run()
             await #expect(throws: V2SchemaReadinessError.unavailableTable(schema + ".room_recovery_topology[fence]")) {
                 try await V2SchemaReadiness.verify(database: database, schema: schema)

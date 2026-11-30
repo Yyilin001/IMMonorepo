@@ -600,10 +600,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // seedRoom already installs the local room-a route. Add only the
             // remote room-b route to this test's control directory.
-            try await primarySQL.raw("""
-                INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: roomB), 'room-b', 0, \(bind: now), \(bind: now))
-                """).run()
             let profile = try V2CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 10, maxCommandsPerWindow: 10,
                   retryAfterSeconds: 3
@@ -692,10 +688,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
             // Seed a nonzero owner epoch in the current schema.
-            try await sql.raw("""
-                INSERT INTO im_v2.room_owner_routes (room_id, room_shard_id, route_epoch, created_at, updated_at)
-                VALUES (\(bind: roomUUID), 'room-a', 7, \(bind: now), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET room_shard_id = EXCLUDED.room_shard_id, route_epoch = EXCLUDED.route_epoch, updated_at = EXCLUDED.updated_at
-                """).run()
             try await sql.raw("UPDATE im_v2.rooms SET owner_epoch = 7 WHERE room_id = \(bind: roomUUID)").run()
             try await V2SchemaReadiness.verify(database: database)
             try await assertSQLSchemaGate(true, on: sql)

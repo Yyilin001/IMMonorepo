@@ -38,8 +38,6 @@ RUN set -eu; \
     && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2OperatorServerApp \
     && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2LocalGatewayProbe \
     && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2ResourceImageWorker \
-    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2PlacementControlApp \
-    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2RoomHostSupervisorApp \
     && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMV2Server --product IMV2AdminServerApp \
     && bin_path="$(swift build --disable-automatic-resolution -c release --package-path IMV2Server --show-bin-path)" \
     && mkdir -p /runtime/IMV2Server/.build/release \
@@ -48,16 +46,13 @@ RUN set -eu; \
           "${bin_path}/IMV2OperatorServerApp" \
           "${bin_path}/IMV2LocalGatewayProbe" \
           "${bin_path}/IMV2ResourceImageWorker" \
-          "${bin_path}/IMV2PlacementControlApp" \
-          "${bin_path}/IMV2RoomHostSupervisorApp" \
           "${bin_path}/IMV2AdminServerApp" \
           /runtime/IMV2Server/.build/release/ \
     && for bundle in "${bin_path}"/*.resources "${bin_path}"/*.bundle; do \
            if [ -d "${bundle}" ]; then cp -RL "${bundle}" /runtime/IMV2Server/.build/release/; fi; \
        done \
     && for product in IMV2AccountServerApp IMV2ServerApp IMV2OperatorServerApp \
-           IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2PlacementControlApp \
-           IMV2RoomHostSupervisorApp IMV2AdminServerApp; do \
+           IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2AdminServerApp; do \
            chmod 0755 "/runtime/IMV2Server/.build/release/${product}"; \
        done \
     && rm -rf /workspace/IMV2Server/.build /root/.cache/org.swift.swiftpm
@@ -82,8 +77,7 @@ COPY --from=build /runtime/IMV2Server/.build/release ./IMV2Server/.build/release
 # Check them here without copying up the executable bytes into another layer.
 RUN set -eu; \
     for product in IMV2AccountServerApp IMV2ServerApp IMV2OperatorServerApp \
-        IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2PlacementControlApp \
-        IMV2RoomHostSupervisorApp IMV2AdminServerApp; do \
+        IMV2LocalGatewayProbe IMV2ResourceImageWorker IMV2AdminServerApp; do \
         test -x "/workspace/IMV2Server/.build/release/${product}"; \
     done
 

@@ -10,15 +10,15 @@ struct V2ActorTrustAdmissionTests {
         let fixture = try Fixture()
         let key = Curve25519.Signing.PrivateKey(), id = try V2ActorServiceID("scoped-newcomer")
         let service = try V2ActorTrustedService(serviceID: id, publicKey: key.publicKey.rawRepresentation,
-            permissions: [.placementRead], sourceIDs: ["room-a", "room-b"])
+            permissions: [.policyMutation], sourceIDs: ["room-a", "room-b"])
         #expect(fixture.trust.authorizedSources(for: id, configured: nil).isEmpty)
         try fixture.trust.admitAuthorizedServices(fixture.packet([service]))
-        #expect(fixture.trust.authorizedSources(for: id, configured: nil, requiring: [.placementRead]) == ["room-a", "room-b"])
-        #expect(fixture.trust.authorizedSources(for: id, configured: nil, requiring: [.placementWrite]).isEmpty)
+        #expect(fixture.trust.authorizedSources(for: id, configured: nil, requiring: [.policyMutation]) == ["room-a", "room-b"])
+        #expect(fixture.trust.authorizedSources(for: id, configured: nil, requiring: [.roomCoordination]).isEmpty)
         #expect(fixture.trust.authorizedSources(for: id, configured: ["room-a"]) == ["room-a"])
         #expect(fixture.trust.authorizedSources(for: id, configured: []).isEmpty)
         let changed = try V2ActorTrustedService(serviceID: id, publicKey: key.publicKey.rawRepresentation,
-            permissions: [.placementRead], sourceIDs: ["room-c"])
+            permissions: [.policyMutation], sourceIDs: ["room-c"])
         #expect(throws: V2ActorAuthenticationError.forbidden) {
             try fixture.trust.admitAuthorizedServices(fixture.packet([changed]))
         }
@@ -111,7 +111,7 @@ struct V2ActorTrustAdmissionTests {
         let fixture = try Fixture(), old = fixture.existing.trusted
         let replacement = try Identity("existing", permissions: [.userRoomCalls])
         let escalated = try V2ActorTrustedService(serviceID: old.serviceID,
-            publicKey: old.publicKey.rawRepresentation, permissions: [.placementVote])
+            publicKey: old.publicKey.rawRepresentation, permissions: [.roomMaintenance])
         for change in [replacement.trusted, escalated] {
             #expect(throws: V2ActorAuthenticationError.forbidden) {
                 try fixture.trust.admitAuthorizedServices(fixture.packet([change]))
