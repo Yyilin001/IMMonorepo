@@ -32,7 +32,11 @@ package final class V2PhysicalSendDispatcher: Sendable {
         let readySince: ContinuousClock.Instant?
         let claimedAt: ContinuousClock.Instant
     }
-    private enum Read: Sendable { case turn(Selection), wait, closed }
+    private enum Work: Sendable {
+        case single(Selection)
+        case group([Selection], V2ScheduledGroupExecution)
+    }
+    private enum Read: Sendable { case work(Work), wait, closed }
     private enum WorkerPhase { case acquiring, idle, executing }
     private final class Worker {
         let root = V2SendDispatchRoot()
@@ -40,12 +44,11 @@ package final class V2PhysicalSendDispatcher: Sendable {
         var connectionClosed = false
         var idleSince: ContinuousClock.Instant?
         var readySince: ContinuousClock.Instant?
-        var readers: [UUID: CheckedContinuation<Selection?, Never>] = [:]
+        var readers: [UUID: CheckedContinuation<Work?, Never>] = [:]
         var executingTurns = 0
         var busySince: ContinuousClock.Instant?
     }
     private let state: Mutex<State>
-    private let executeGroup: V2ScheduledGroupExecution?
     private let preparationStore: PostgresV2MessageSendOperationStore
     init(store: PostgresV2MessageSendOperationStore,
         configuration: V2SendOperationSchedulingConfiguration,
@@ -53,11 +56,10 @@ package final class V2PhysicalSendDispatcher: Sendable {
         borrow: @escaping V2ScheduledSendConnection,
         executeGroup: V2ScheduledGroupExecution? = nil,
         execute: @escaping V2ScheduledSendExecution) {
-        self.executeGroup = configuration.maximumCrossRoomMessages > 1 ? executeGroup : nil
         preparationStore = store
         state = Mutex(State(configuration: configuration,
             maximumRetainedBytes: maximumRetainedBytes, capacity: capacity,
-            borrow: borrow, execute: execute))
+            borrow: borrow, executeGroup: executeGroup, execute: execute))
         state.withLock { $0.owner = self }
     }
     private func update<R: Sendable>(trace: V2SendPathTrace? = nil, _ body: (State) throws -> R) rethrows -> R {
@@ -126,17 +128,17 @@ package final class V2PhysicalSendDispatcher: Sendable {
             $0.active.count, $0.occupiedRooms.count, $0.closed, $0.drainWaiters.count) }
     }
     private func flushIfCurrent(_ generation: UUID) { update { $0.flushIfCurrent(generation) } }
-    private func nextTurn(workerID: UUID, laneID: UUID) async -> Selection? {
+    private func nextWork(workerID: UUID, laneID: UUID) async -> Work? {
         // Accumulated work stays on the connection task's running stack. A
         // continuation is needed only when there is no executable room.
         switch update({ $0.take(workerID) }) {
-        case .turn(let pending): return pending
+        case .work(let work): return work
         case .closed: return nil
         case .wait:
             return await withCheckedContinuation { continuation in
                 update { value in
                     switch value.take(workerID) {
-                    case .turn(let pending): value.effects.append { continuation.resume(returning: pending) }
+                    case .work(let work): value.effects.append { continuation.resume(returning: work) }
                     case .closed: value.effects.append { continuation.resume(returning: nil) }
                     case .wait: value.workers[workerID]!.readers[laneID] = continuation
                     }
@@ -146,10 +148,10 @@ package final class V2PhysicalSendDispatcher: Sendable {
     }
     private func runLane(workerID: UUID, laneID: UUID, executor: V2OwnerConnectionExecutor,
         execute: @escaping V2ScheduledSendExecution) async -> Bool {
-        while let selection = await nextTurn(workerID: workerID, laneID: laneID) {
+        while let work = await nextWork(workerID: workerID, laneID: laneID) {
             var reusable: Bool
-            if let executeGroup, selection.pending.prepared.canCombineRoomTurn,
-               let group = update({ $0.selectGroup(starting: selection, workerID: workerID) }) {
+            switch work {
+            case .group(let group, let executeGroup):
                 let selectedAt = ContinuousClock.now
                 let timelines = group.map { timeline(for: $0) }
                 let outcomes: [V2ScheduledSendOutcome]?
@@ -169,7 +171,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
                     precondition(outcomes.count == group.count)
                     if let first = outcomes.first, case .success = first.result {
                         let committed = ContinuousClock.now
-                        timelines[0].record(.ownerCrossRoomHeadToCommit, from: selection.pending.enqueuedAt, to: committed)
+                        timelines[0].record(.ownerCrossRoomHeadToCommit, from: group[0].pending.enqueuedAt, to: committed)
                         timelines[0].record(.ownerCrossRoomExecute, from: selectedAt, to: committed)
                     }
                     update { state in
@@ -191,7 +193,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
                         reusable = await runSingle(item, timeline: timeline, workerID: workerID, executor: executor, execute: execute) && reusable
                     }
                 }
-            } else {
+            case .single(let selection):
                 reusable = await runSingle(selection, timeline: timeline(for: selection), workerID: workerID, executor: executor, execute: execute)
             }
             if !reusable {
@@ -318,6 +320,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
         let maximumRetainedBytes: Int
         let capacity: Int
         let borrow: V2ScheduledSendConnection
+        let executeGroup: V2ScheduledGroupExecution?
         let execute: V2ScheduledSendExecution
         var workers: [UUID: Worker] = [:]
         var workersStarted = false
@@ -348,11 +351,13 @@ package final class V2PhysicalSendDispatcher: Sendable {
         var drainWaiters: [CheckedContinuation<Void, Never>] = []
         init(configuration: V2SendOperationSchedulingConfiguration,
             maximumRetainedBytes: Int, capacity: Int,
-            borrow: @escaping V2ScheduledSendConnection, execute: @escaping V2ScheduledSendExecution) {
+            borrow: @escaping V2ScheduledSendConnection, executeGroup: V2ScheduledGroupExecution?,
+            execute: @escaping V2ScheduledSendExecution) {
             self.configuration = configuration
             self.maximumRetainedBytes = maximumRetainedBytes
             self.capacity = max(1, min(configuration.maximumPendingRequests, capacity))
             self.borrow = borrow; self.execute = execute
+            self.executeGroup = configuration.maximumCrossRoomMessages > 1 ? executeGroup : nil
         }
         func enqueue(_ prepared: V2PreparedMessageSendBatch, replay: Result<[V2RoomMessagingResult]?, any Error>, id: UUID,
             deadline: ContinuousClock.Instant, trace: V2SendPathTrace?,
@@ -397,7 +402,13 @@ package final class V2PhysicalSendDispatcher: Sendable {
             guard !closed, let worker = workers[id], !worker.connectionClosed else { return .closed }
             if prune { _ = pruneExpiredQueued(now: .now) }
             guard let room = nextReadyRoom(), let selection = claim(room, worker: worker) else { return .wait }
-            return .turn(selection)
+            // Claim the ready batch before waking the connection lane. Other
+            // lanes cannot take its eligible rooms between these claims.
+            if let executeGroup, selection.pending.prepared.canCombineRoomTurn,
+               let group = selectGroup(starting: selection, worker: worker) {
+                return .work(.group(group, executeGroup))
+            }
+            return .work(.single(selection))
         }
 
         private func claim(_ room: RoomID, worker: Worker) -> Selection? {
@@ -420,7 +431,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
             worker.idleSince = nil; worker.readySince = nil
             return selection
         }
-        func selectGroup(starting first: Selection, workerID: UUID) -> [Selection]? {
+        private func selectGroup(starting first: Selection, worker: Worker) -> [Selection]? {
             let limit = configuration.maximumCrossRoomMessages
             let byteLimit = V2SendOperationSchedulingConfiguration.maximumCrossRoomBytes
             let cutoff = ContinuousClock.now + .milliseconds(5)
@@ -428,7 +439,6 @@ package final class V2PhysicalSendDispatcher: Sendable {
             var bytes = first.pending.bytes
             guard items < limit, bytes < byteLimit, first.pending.deadline > cutoff else { return nil }
             var group = [first]
-            guard let worker = workers[workerID], !closed, !worker.connectionClosed else { return nil }
             // Bounded lookahead leaves skipped rooms in FIFO order and keeps work under the lock bounded.
             var candidate = readyRooms.first
             for _ in 0..<limit {
@@ -461,7 +471,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
             // an executing connection. Otherwise dictionary iteration can pin
             // a room behind another SQL while a physical connection sits idle.
             dispatch: while !readyRooms.isEmpty {
-                var selected: (id: UUID, worker: Worker, lane: UUID, reader: CheckedContinuation<Selection?, Never>)?
+                var selected: (id: UUID, worker: Worker, lane: UUID, reader: CheckedContinuation<Work?, Never>)?
                 for (id, worker) in workers {
                     guard let (lane, reader) = worker.readers.first else { continue }
                     if selected == nil || worker.executingTurns < selected!.worker.executingTurns {
@@ -471,9 +481,9 @@ package final class V2PhysicalSendDispatcher: Sendable {
                 guard let selected else { break }
                 let reader = selected.reader
                 switch take(selected.id, prune: false) {
-                case .turn(let pending):
+                case .work(let work):
                     selected.worker.readers[selected.lane] = nil
-                    effects.append { reader.resume(returning: pending) }
+                    effects.append { reader.resume(returning: work) }
                 case .closed:
                     selected.worker.readers[selected.lane] = nil
                     effects.append { reader.resume(returning: nil) }

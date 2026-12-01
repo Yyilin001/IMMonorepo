@@ -708,13 +708,12 @@ public actor V2GatewayByteStream {
                 guard !transportClosed else { throw V2ConnectionStateError.unexpectedCommand }
                 if let concurrentMessageSendRespond,
                    frame.command == .messageSendOperation || frame.command == .messageSendOperationRecover {
-                    guard registeredIdentity != nil,
-                          await session.authenticatedIdentity() == registeredIdentity else {
+                    guard let identity = registeredIdentity else {
                         throw V2GatewaySessionError.unsupportedCommand
                     }
-                    let send = try await session.validateMessageSendDispatch(frame)
-                    frame.sendTrace?.mark("gateway_send_validated")
-                    guard messageSendTasks[frame.requestID] == nil else {
+                    try await session.validateMessageSendDispatchHeader(frame, identity: identity)
+                    guard !transportClosed, registeredIdentity == identity,
+                          messageSendTasks[frame.requestID] == nil else {
                         throw V2GatewaySessionError.unsupportedCommand
                     }
                     let bytes = frame.flags.contains(.compressed)
@@ -734,15 +733,11 @@ public actor V2GatewayByteStream {
                         busy.protocolVersion = UInt32(frame.version)
                         busy.error.code = "SERVER_BUSY"
                         busy.error.retryable = true
-                        busy.error.retryAfterSeconds = 1
+                        busy.error.retryAfterSeconds = frame.command == .messageSendOperation ? 2 : 1
                         try await respond(V2ServerProtobufFrameCodec.encodeBuffered(busy, frameVersion: frame.version))
                         continue
                     }
-                    guard !transportClosed, registeredIdentity != nil,
-                          await session.authenticatedIdentity() == registeredIdentity else {
-                        messageSendBudget.release(bytes)
-                        throw V2GatewaySessionError.unsupportedCommand
-                    }
+                    // Own the credit and decoding task together through ACK or shutdown.
                     messageSendReservedBytes += bytes
                     messageSendExecutingRequests += 1
                     let sendTrace = frame.sendTrace ?? (V2SendPathTrace.enabled && frame.command == .messageSendOperation
@@ -753,6 +748,9 @@ public actor V2GatewayByteStream {
                         defer { sendTrace?.finish() }
                         var hasExecutionSlot = true
                         do {
+                            try Task.checkCancellation()
+                            let send = try await session.validateMessageSendDispatch(frame, identity: identity)
+                            sendTrace?.mark("gateway_send_validated")
                             let startedAt = ContinuousClock.now
                             let response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
                             sendTrace?.record("gateway_to_result_ready", from: startedAt)

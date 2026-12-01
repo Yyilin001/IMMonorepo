@@ -39,7 +39,8 @@ struct V2GatewaySessionTests {
         request.protocolVersion = UInt32(protocolVersion)
         if recovery { request.messageSendOperationRecover = .init() } else { request.messageSendOperation = .init() }
         let frame = try V2ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion)
-        let send = try await session.validateMessageSendDispatch(V2GatewayInboundFrame(frame))
+        let identity = try #require(await session.authenticatedIdentity())
+        let send = try await session.validateMessageSendDispatch(V2GatewayInboundFrame(frame), identity: identity)
         let expected: V2GatewaySessionError
         switch end {
         case .close: await session.close(); expected = .unsupportedCommand

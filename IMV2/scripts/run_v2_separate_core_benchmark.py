@@ -207,7 +207,8 @@ class Run:
         self.database = "imv2_va_perf_" + label.replace("-", "_")
         self.population = population
         self.rates = rates
-        self.core_write_connections = options.core_write_connections
+        self.auto_cpu_sizing = options.auto_cpu_sizing
+        self.core_write_connections = options.core_write_connections or 8
         self.core_cross_room_limit = options.core_cross_room_limit
         self.core_policy_connections = options.core_policy_connections
         self.cpu_overrides = {
@@ -355,6 +356,9 @@ class Run:
             node_args = copy(self.args)
             if node == "room-core":
                 node_args.candidate_message_write_connections = self.core_write_connections
+                if self.core_write_connections == 1:
+                    node_args.candidate_event_loop_threads = 1
+                    node_args.candidate_message_write_pipeline_depth = 1
             else:
                 node_args.candidate_sync_connections = self.sync_connections
             app = gateway_env(node_args, "candidate", self.database, i, actors, self.manifest)
@@ -373,6 +377,19 @@ class Run:
             if node == "room-core":
                 app["IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = str(self.core_cross_room_limit)
                 app["IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP"] = str(self.core_policy_connections)
+            if self.auto_cpu_sizing:
+                for key in (
+                    "IM_V2_TCP_EVENT_LOOP_THREADS",
+                    "IM_V2_DATABASE_EVENT_LOOP_THREADS",
+                    "IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS",
+                    "IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP",
+                    "IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS",
+                ):
+                    app.pop(key, None)
+                # Leave capacity for three write connections per loop under the pool ceiling.
+                app["IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP"] = str(
+                    11 + int(app["IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP"])
+                )
             self.envfile(node, app, dburl)
 
         template = read(REPO / "IMV2/load-scenarios/single-room-core-baseline-3000.json")
@@ -464,7 +481,12 @@ class Run:
                 "clientsPerPartition": self.counts,
                 "warmupRatePerLoader": int(os.environ.get("IMV2_PERF_WARM_RAMP", "80")),
                 "syncConnectionsPerGateway": self.sync_connections,
-                "writeConnections": self.core_write_connections,
+                "autoCPUSizing": self.auto_cpu_sizing,
+                "writeConnections": None if self.auto_cpu_sizing else self.core_write_connections,
+                "writeEventLoopThreads": None if self.auto_cpu_sizing else (
+                    1 if self.core_write_connections == 1 else self.args.candidate_event_loop_threads
+                ),
+                "writePipelineDepth": 1 if self.core_write_connections == 1 else 2,
                 "coreCrossRoomMessageLimit": self.core_cross_room_limit,
                 "corePolicyConnectionsPerEventLoop": self.core_policy_connections,
                 "dockerHostCPUs": json.loads(
@@ -959,9 +981,12 @@ if __name__ == "__main__":
     parser.add_argument("--subnet-octet", type=int, choices=range(1, 255), metavar="1..254", default=92)
     parser.add_argument("--trace-sends", action="store_true", help="Collect correlated sampled send spans and PostgreSQL I/O timings")
     parser.add_argument("--rates", nargs="+", type=int, default=[1000])
-    parser.add_argument("--core-write-connections", type=int, default=8,
-                        help="Total physical message-write connections across the four Core database event loops")
-    parser.add_argument("--core-cross-room-limit", type=int, choices=range(1, 17), default=1, metavar="1..16",
+    write_sizing = parser.add_mutually_exclusive_group()
+    write_sizing.add_argument("--auto-cpu-sizing", action="store_true",
+                              help="Use the server's CPU-based event loop, writer and ingress defaults")
+    write_sizing.add_argument("--core-write-connections", type=int,
+                        help="1 for a single writer without pipelining, or a multiple of four across four Core database event loops")
+    parser.add_argument("--core-cross-room-limit", type=int, choices=range(1, 33), default=1, metavar="1..32",
                         help="Maximum ready messages per same-shard commit without waiting to fill the batch")
     parser.add_argument("--core-policy-connections", type=int, default=4, metavar="N",
                         help="Core policy-control connections per non-message event loop")
@@ -969,8 +994,10 @@ if __name__ == "__main__":
         parser.add_argument(f"--{name}-cpus", type=int, metavar="N", help="Override this service's CPU quota")
     os.umask(0o077)
     options = parser.parse_args()
-    if not 4 <= options.core_write_connections <= 244 or options.core_write_connections % 4:
-        parser.error("--core-write-connections must be a multiple of four between 4 and 244")
+    if options.core_write_connections not in (None, 1) and (
+        not 4 <= options.core_write_connections <= 244 or options.core_write_connections % 4
+    ):
+        parser.error("--core-write-connections must be 1 or a multiple of four between 4 and 244")
     if options.core_policy_connections < 1:
         parser.error("--core-policy-connections must be positive")
     if any(value is not None and value < 1 for value in (

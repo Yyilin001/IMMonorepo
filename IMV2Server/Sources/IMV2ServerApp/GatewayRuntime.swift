@@ -28,6 +28,14 @@ enum GatewayRuntime {
     static func run(logger: Logger) async throws {
         V2ProcessTerminationSignal.install()
         let (configuration, actorConfiguration, resourceConfiguration) = try loadConfigurations()
+        logger.notice("IM V2 process concurrency initialized", metadata: [
+            "allocated_cpus": "\(configuration.allocatedCPUCount)",
+            "tcp_event_loops": "\(configuration.tcpEventLoopThreads)",
+            "control_database_event_loops": "\(configuration.databaseNonMessagePoolEventLoopThreads)",
+            "message_database_event_loops": "\(actorConfiguration.isSingleCoreIngress ? 0 : configuration.databasePolicy.eventLoopThreads)",
+            "message_write_connections": "\(actorConfiguration.isSingleCoreIngress ? 0 : configuration.databasePolicy.eventLoopThreads * configuration.databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop)",
+            "message_send_in_flight_limit": "\(configuration.messageSendMaximumInFlightProcess)",
+        ])
         logger.notice("IM V2 startup stage started", metadata: ["stage": "infrastructure"])
         let infrastructure = try await startInfrastructure(configuration: configuration, ownsMessageWrites: !actorConfiguration.isSingleCoreIngress, logger: logger)
         logger.notice("IM V2 startup stage completed", metadata: ["stage": "infrastructure"])

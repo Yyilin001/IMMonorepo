@@ -94,12 +94,22 @@ struct V2GatewayByteStreamTests {
         #expect(active.maximumInFlightRequests == (reason == .processCount ? 1 : 1_024))
         var second = send
         second.requestID = 5
-        _ = try await stream.receiveFrames(encoded(second, version: version),
-                                           concurrentMessageSendRespond: write, respond: write)
+        let secondBytes: Data
+        if reason == .processCount {
+            // A saturated authenticated connection needs only the framed send
+            // header. Decoding this envelope would reject its command mismatch.
+            second.heartbeat = .init()
+            let payload = try V2ServerProtobufFrameCodec.encode(second, frameVersion: version).payload
+            secondBytes = try V2FrameCodec.encode(.init(version: version, flags: [],
+                command: .messageSendOperation, requestID: 5, payload: payload), limits: limits)
+        } else {
+            secondBytes = try encoded(second, version: version)
+        }
+        _ = try await stream.receiveFrames(secondBytes, concurrentMessageSendRespond: write, respond: write)
         let rejected = try #require(await recorder.all().first)
         let busy = try V2ServerProtobufFrameCodec.decode(rejected)
         #expect(busy.requestID == 5 && busy.error.code == "SERVER_BUSY")
-        #expect(busy.error.retryable && busy.error.retryAfterSeconds == 1)
+        #expect(busy.error.retryable && busy.error.retryAfterSeconds == 2)
         let rejectedMetrics = budget.metricsSnapshot()
         for classification in V2GatewayMessageSendRejectionReason.allCases {
             #expect(rejectedMetrics.rejections[classification] == (classification == reason ? 1 : 0))

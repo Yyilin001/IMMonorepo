@@ -124,12 +124,13 @@ struct V2RoomSubscriptionHostTests {
                     try await Task.sleep(for: .milliseconds(1))
                 }
                 host.signal(room: sources[1].room); host.signal(room: sources[2].room)
-                await gate.releaseOne()
+                await gate.release(sources[0].room)
                 while await gate.rooms.count < 3 {
-                    try #require(ContinuousClock.now < deadline)
+                    try #require(ContinuousClock.now < deadline, "independent repair reads did not start together")
                     try await Task.sleep(for: .milliseconds(1))
                 }
                 let readyRoom = await gate.rooms[1]
+                await gate.release(readyRoom)
                 while !bodies.withLock({ $0.contains(readyRoom) }) {
                     try #require(ContinuousClock.now < deadline, "ready room waited behind an independent held database read")
                     try await Task.sleep(for: .milliseconds(1))
@@ -224,16 +225,18 @@ struct V2RoomSubscriptionHostTests {
 
 private actor HostReadOrder {
     private(set) var rooms: [RoomID] = []
-    private var held: CheckedContinuation<Void, Never>?
+    private var held: [RoomID: CheckedContinuation<Void, Never>] = [:]
     private var closed = false
     func enter(_ room: RoomID) async {
         rooms.append(room)
-        if !closed && (rooms.count == 1 || rooms.count == 3) {
-            await withCheckedContinuation { held = $0 }
-        }
+        if !closed { await withCheckedContinuation { held[room] = $0 } }
     }
-    func releaseOne() { held?.resume(); held = nil }
-    func finish() { closed = true; releaseOne() }
+    func release(_ room: RoomID) { held.removeValue(forKey: room)?.resume() }
+    func finish() {
+        closed = true
+        for continuation in held.values { continuation.resume() }
+        held.removeAll()
+    }
 }
 
 private actor HostCheckSource: V2RoomSubscriptionSource {

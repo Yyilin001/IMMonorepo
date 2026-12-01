@@ -389,7 +389,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
 
     @Test("cross-room commit shares one transaction, fences stale rooms and recovers lost ACKs",
-          arguments: ["commit", "sixteen", "stale", "concurrentOwner", "staleCursor", "retiredPermit", "constraint", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent", "unknown", "scheduler", "cancelAfterCommit", "byteLimit"])
+          arguments: ["commit", "sixteen", "thirtyTwo", "stale", "concurrentOwner", "staleCursor", "retiredPermit", "constraint", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent", "unknown", "scheduler", "cancelAfterCommit", "byteLimit"])
     func crossRoomPlainCommit(scenario: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard, messageSessionDefaults: true) { _, database, _, sql, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -434,8 +434,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     let commands = try rooms.map { try ownerBatchCommand(room: $0, operationID: firstID, text: text, now: now) }
                     let batches = try commands.indices.map { i -> [V2MessageSendOperationCommand] in
                         var batch = [commands[i]]
-                        if scenario == "sixteen" {
-                            for ordinal in 1..<8 {
+                        if scenario == "sixteen" || scenario == "thirtyTwo" {
+                            let messagesPerRoom = scenario == "sixteen" ? 8 : 16
+                            for ordinal in 1..<messagesPerRoom {
                                 batch.append(try ownerBatchCommand(room: rooms[i], text: "next \(ordinal)", now: now))
                             }
                         } else if i == 0 && scenario == "commit" {
@@ -604,13 +605,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         #expect(try await count("im_v2.message_send_completions", on: sql) == before + 2)
                         return
                     }
-                    if ["commit", "sixteen", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent"].contains(scenario) {
+                    if ["commit", "sixteen", "thirtyTwo", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent"].contains(scenario) {
                         let implicitAfter = metrics.sendOperationBatchMetricsSnapshot().stages[.ownerSingleStatement]?.count ?? 0
                         #expect(implicitAfter == implicitBefore + 1)
                     }
                     let reachedAppend = scenario != "retiredPermit"
                     #expect(observed.withLock { $0 } == (reachedAppend ? [2] : []))
-                    if ["commit", "sixteen", "splitSequence"].contains(scenario) {
+                    if ["commit", "sixteen", "thirtyTwo", "splitSequence"].contains(scenario) {
                         if scenario == "splitSequence" {
                             #expect(try await count("im_v2.room_events WHERE event_type='message.accepted'", on: sql) == eventsBefore + 1)
                         }

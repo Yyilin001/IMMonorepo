@@ -518,9 +518,10 @@ public struct V2GatewayDomainCommandHandler:
             }
             await telemetry.record(.messageSendInternalFailure(command: command,
                 disposition: deferred.disposition, reason: messageFailureReason(deferred.reason)))
+            let isCapacityRejection = deferred.reason == .overloaded || deferred.reason == .roomCapacityExhausted
             let hint = try V2MessageOperationRetryHint(identity: deferred.identity,
                 fingerprint: deferred.fingerprint, reason: .admissionUnavailable,
-                retryAfterMilliseconds: nil)
+                retryAfterMilliseconds: command == .submit && isCapacityRejection ? 2_000 : nil)
             var response = IMV2Envelope()
             response.messageSendOperationResult = V2MessageSendOperationWireCodec.encode(result: .deferred(hint))
             return response

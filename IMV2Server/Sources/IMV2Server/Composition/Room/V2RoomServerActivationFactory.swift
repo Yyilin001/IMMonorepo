@@ -888,19 +888,24 @@ package actor V2RoomSubscriptionHost {
         }
     }
     nonisolated func signal(room: RoomID) {
-        pending.withLock { value in
-            guard !value.closed, value.registeredRooms.contains(room) else { return }
-            value.rooms.insert(room)
-        }
-        wakes.continuation.yield(())
+        schedule(room: room, delivery: false)
     }
+
     nonisolated func signal(gateway: V2RoomSubscriptionDeliveryPump.Key) {
-        pending.withLock { value in
-            guard !value.closed, value.registeredRooms.contains(gateway.roomID) else { return }
-            value.deliveryRooms.insert(gateway.roomID)
-        }
-        wakes.continuation.yield(())
+        schedule(room: gateway.roomID, delivery: true)
     }
+
+    private nonisolated func schedule(room: RoomID, delivery: Bool) {
+        let needsWake = pending.withLock { value in
+            guard !value.closed, value.registeredRooms.contains(room) else { return false }
+            let wasEmpty = value.rooms.isEmpty && value.deliveryRooms.isEmpty
+            if delivery { value.deliveryRooms.insert(room) }
+            else { value.rooms.insert(room) }
+            return wasEmpty
+        }
+        if needsWake { wakes.continuation.yield(()) }
+    }
+
     private func consume() async {
         guard !closed else { return }
         // Transfer only pending work. Holding Pending across awaits would share
@@ -911,46 +916,64 @@ package actor V2RoomSubscriptionHost {
             return work
         }
         for room in work.deliveryRooms { if let entry = entries[room] { await entry.owner.signalDelivery() } }
-        for room in work.rooms {
-            guard !closed, let entry = entries[room] else { continue }
-            let feed = factsFeed.withLock { $0 }
-            do {
-                let batch = feed?.take(activation: entry.token)
-                let deadline = ContinuousClock.now + .seconds(10)
-                let report = try await V2RoomSQLDeadline.withDeadline(deadline) {
-                    if let batch {
-                        let fast = try await entry.owner.consumeCommittedMessages(batch, token: entry.token, deadline: deadline)
-                        if !fast.hasMore { return fast }
+        guard !work.rooms.isEmpty else { return }
+        if work.rooms.count == 1, let room = work.rooms.first {
+            await consume(room: room)
+            return
+        }
+        // The host owns the snapshot and joins a fixed number of drain tasks.
+        // Each room appears once, and an independent room can progress during
+        // another room's SQL repair or retry delay.
+        let rooms = Array(work.rooms)
+        let nextRoomIndex = Mutex(0)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<min(4, rooms.count) {
+                group.addTask {
+                    while !Task.isCancelled {
+                        let index = nextRoomIndex.withLock { next in
+                            defer { next += 1 }
+                            return next
+                        }
+                        guard index < rooms.count else { return }
+                        await self.consume(room: rooms[index])
                     }
-                    return try await entry.owner.drain(token: entry.token, deadline: deadline)
                 }
-                // Release only the Owner's actually consumed prefix. A commit
-                // that arrived during the await remains in the bounded feed.
-                feed?.acknowledge(activation: entry.token, consumedThrough: report.consumedThrough)
-                // An Owner can make a prefix deliverable while this Host still
-                // has an arbitrarily large set of other rooms to read.
-                if !closed, entries[room]?.token == entry.token,
-                   pending.withLock({ $0.deliveryRooms.remove(room) != nil }) {
-                    await entry.owner.signalDelivery()
-                }
-                if report.hasMore { signal(room: room) }
-            } catch V2RoomSubscriptionOwnerError.busy {
-                // Bounded single-owner delay, with no unowned retry tasks.
-                try? await Task.sleep(for: .milliseconds(25))
-                if !closed { signal(room: room) }
-            } catch is V2RoomSubscriptionSourceError {
-                // Sequence/persistence loss closes the Owner; only a new
-                // trusted activation may restore this stream.
-            } catch is V2RoomSubscriptionRelayError {
-            } catch is V2RoomActorStateError {
-            } catch V2RoomSubscriptionOwnerError.closed {
-            } catch {
-                // Admission/timeouts/transient DB failures do not transfer or
-                // erase the committed-read responsibility. Retry one coalesced
-                // room with the same cursor under a fresh bounded deadline.
-                try? await Task.sleep(for: .milliseconds(25))
-                if !closed { signal(room: room) }
             }
+        }
+    }
+
+    private func consume(room: RoomID) async {
+        guard !closed, !Task.isCancelled, let entry = entries[room] else { return }
+        let feed = factsFeed.withLock { $0 }
+        do {
+            let batch = feed?.take(activation: entry.token)
+            let deadline = ContinuousClock.now + .seconds(10)
+            let report = try await V2RoomSQLDeadline.withDeadline(deadline) {
+                if let batch {
+                    let fast = try await entry.owner.consumeCommittedMessages(batch, token: entry.token, deadline: deadline)
+                    if !fast.hasMore { return fast }
+                }
+                return try await entry.owner.drain(token: entry.token, deadline: deadline)
+            }
+            // A commit that arrived during the await remains in the bounded feed.
+            feed?.acknowledge(activation: entry.token, consumedThrough: report.consumedThrough)
+            guard !closed, entries[room]?.token == entry.token else { return }
+            if pending.withLock({ $0.deliveryRooms.remove(room) != nil }) {
+                await entry.owner.signalDelivery()
+            }
+            if report.hasMore { signal(room: room) }
+        } catch is V2RoomSubscriptionSourceError {
+            // Sequence/persistence loss closes the Owner; only a new
+            // trusted activation may restore this stream.
+        } catch is V2RoomSubscriptionRelayError {
+        } catch is V2RoomActorStateError {
+        } catch V2RoomSubscriptionOwnerError.closed {
+        } catch {
+            // Retry one coalesced room with its existing cursor. Other rooms
+            // can use the remaining drain slots while this room backs off.
+            do { try await Task.sleep(for: .milliseconds(25)) }
+            catch { return }
+            if !closed, entries[room]?.token == entry.token { signal(room: room) }
         }
     }
 

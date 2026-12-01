@@ -56,7 +56,9 @@ struct V2GatewayDomainCommandHandlerTests {
                         continue
                     }
                     #expect(hint.validates(identity: try operation.identity, fingerprint: try operation.fingerprint))
-                    #expect(hint.reason == .admissionUnavailable && hint.retryAfterMilliseconds == nil)
+                    let overloaded = reason == "overloaded" || reason == "room_capacity_exhausted"
+                    #expect(hint.reason == .admissionUnavailable)
+                    #expect(hint.retryAfterMilliseconds == (!recovering && overloaded ? 2_000 : nil))
                 } else {
                     #expect(response.error.code == "UNAVAILABLE" && response.error.retryable)
                     #expect(response.error.retryAfterSeconds == 0)

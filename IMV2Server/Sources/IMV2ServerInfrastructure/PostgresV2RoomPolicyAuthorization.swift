@@ -109,8 +109,9 @@ actor PostgresV2RoomPolicyAuthorization {
     private let recipient: UUID?
     private let currentLoader: CurrentLoader
     private let maximumInFlight: Int
-    private var currentLoads: [UUID: Task<V2CurrentRoomPolicySnapshot, any Error>] = [:]
-    private var executions: [UUID: Task<Void, Never>] = [:]
+    private var currentLoads = 0
+    private var loadDrainWaiters: [CheckedContinuation<Void, Never>] = []
+    private var executions: [UUID: @Sendable () async -> Void] = [:]
     private var preparations = 0
     private var promotions = 0
     private var closed = false
@@ -153,6 +154,7 @@ actor PostgresV2RoomPolicyAuthorization {
             throw V2PolicyAuthorizationLifecycleError.identityConflict
         }
         var originals: [ClientMessageID: V2SendMessageCommand] = [:]
+        originals.reserveCapacity(commands.count)
         for command in commands {
             if let prior = originals[command.clientMessageID], prior != command {
                 throw V2PolicyAuthorizationLifecycleError.identityConflict
@@ -200,7 +202,7 @@ actor PostgresV2RoomPolicyAuthorization {
             await self.executionFinished(id)
             return try result.get()
         }
-        executions[id] = Task.detached { _ = await task.result }
+        executions[id] = { _ = await task.result }
         return try await task.value
     }
 
@@ -208,7 +210,7 @@ actor PostgresV2RoomPolicyAuthorization {
     /// preparation witnesses do not pin the cache; promotion rejects a sealed
     /// runtime and must restart preparation on its replacement.
     func sealIfIdle() -> Bool {
-        guard preparations == 0, promotions == 0, currentLoads.isEmpty,
+        guard preparations == 0, promotions == 0, currentLoads == 0,
               executions.isEmpty else { return false }
         closed = true
         return true
@@ -216,48 +218,41 @@ actor PostgresV2RoomPolicyAuthorization {
 
     func shutdown() async {
         closed = true
-        let loading = Array(currentLoads.values), work = Array(executions.values)
-        for task in loading { _ = await task.result }
-        for task in work { await task.value }
+        let work = Array(executions.values)
+        if currentLoads > 0 {
+            await withCheckedContinuation { loadDrainWaiters.append($0) }
+        }
+        for wait in work { await wait() }
     }
 
     func pressure() -> (closed: Bool, loading: Bool, executions: Int, accepting: Bool) {
-        (closed, !currentLoads.isEmpty, executions.count, !closed)
+        (closed, currentLoads > 0, executions.count, !closed)
     }
 
     private func preparationSnapshot(callerDeadline: ContinuousClock.Instant) async throws -> V2CurrentRoomPolicySnapshot {
         guard !closed else { throw V2PolicyAuthorizationLifecycleError.closed }
         let deadline = min(callerDeadline, V2RoomSQLDeadline.boundedTransactionDeadline())
         guard deadline > .now else { throw V2RoomPolicyExecutionFailure.expired }
-        let id = UUID()
-        let currentLoader = currentLoader
-        let trace = V2SendPathTrace.current
-        trace?.mark("policy_task_registered")
-        let task = Task.detached {
-            trace?.mark("policy_task_enter")
-            let result: Result<V2CurrentRoomPolicySnapshot, any Error>
-            do { result = .success(try await V2SendPathTrace.$current.withValue(trace) {
-                try await V2RoomSQLDeadline.withDeadline(deadline) {
-                    try await currentLoader()
-                }
-            }) }
-            catch { result = .failure(error) }
-            trace?.mark("policy_loader_return")
-            await self.currentLoadFinished(id)
-            trace?.mark("policy_cleanup_return")
-            return try result.get()
+        // Read-only preparation stays in the caller's task. Shutdown still
+        // joins each admitted load before releasing the owner's resources.
+        currentLoads += 1
+        defer {
+            currentLoads -= 1
+            if currentLoads == 0, !loadDrainWaiters.isEmpty {
+                for waiter in loadDrainWaiters { waiter.resume() }
+                loadDrainWaiters.removeAll()
+            }
         }
-        currentLoads[id] = task
-        let snapshot = try await task.value
-        trace?.mark("policy_waiter_resumed")
+        let snapshot = try await V2RoomSQLDeadline.withDeadline(deadline) {
+            try await currentLoader()
+        }
+        V2SendPathTrace.current?.mark("policy_loader_return")
         guard !closed else { throw V2PolicyAuthorizationLifecycleError.closed }
         guard snapshot.senderID == sender, snapshot.recipientID == recipient else {
             throw V2PolicyAuthorizationLifecycleError.identityConflict
         }
         return snapshot
     }
-
-    private func currentLoadFinished(_ id: UUID) { currentLoads[id] = nil }
 
     private func executionFinished(_ id: UUID) { executions[id] = nil }
 }

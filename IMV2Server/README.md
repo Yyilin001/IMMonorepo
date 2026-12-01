@@ -165,11 +165,17 @@ bash IMV2/scripts/verify_v2_local_account_stack.sh
 
 ## 普通私聊跨房间合批
 
-Room Host 启动时读取 `IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT`，取值为 1 到 16，默认 1。空闲写连接从同一分片的就绪队列领取完整的房间轮次，单批消息数受该参数限制。只有一个就绪房间时立即执行。跨房间事务只包含已授权且无需变更策略的普通私聊，沿用请求的截止时间和 64 KiB 保留字节预算。
+Room Host 启动时读取 `IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT`，取值为 1 到 32，默认 1。空闲写连接从同一分片的就绪队列领取完整的房间轮次，单批消息数受该参数限制。只有一个就绪房间时立即执行。跨房间事务只包含已授权且无需变更策略的普通私聊，沿用请求的截止时间和 64 KiB 保留字节预算。
 
 每个房间的序号、消息、永久完成记录和投递 outbox 在同一 PostgreSQL 事务中提交。确认提交后分别返回各自的 ACK。停机把上限改回 1 即可回退，无需改动分片映射或数据库 schema。`im_v2_send_operation_store_cross_room_commits_total` 按同一事务中的房间数计数。
 
 容量测试可给发送进程设置 `--message-audit-max-rows N`。结束时压测器将房间、发送者、操作 ID、返回的消息 ID 与序号写到 `<report>.messages.csv`。N 限制每个进程的记录数，超过预算时审计失败。将每个发送进程的文件传给 `--ledger`，将每个权威房间 database 的 libpq service 名传给 `--room-service`，逐条核对 ACK 和永久完成记录，同时统计结果未知但已提交的操作。[对账脚本](../IMV2/scripts/verify_v2_load_message_audit.py)
+
+## 按 CPU 配额初始化并发预算
+
+网关进程启动时用 SwiftNIO 读取可用逻辑 CPU 数。Linux 容器采用 cgroup CPU 配额或 cpuset。未设置 `IM_V2_TCP_EVENT_LOOP_THREADS` 时，TLS EventLoop 默认留出一个 CPU，至少使用一个 EventLoop。未设置 `IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS` 时，进程发送在途额度按 CPU 数计算，每核 192 个，最低 256 个，最高按 64 核计算。
+
+省略 `IM_V2_DATABASE_EVENT_LOOP_THREADS` 时，独立池模式给非消息工作留一个 EventLoop，给消息写入分配可用 CPU 数减二个 EventLoop，范围为 1 到 8。Core 每个写入 EventLoop 默认分配 1 到 3 条连接，且受 `IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP` 的剩余预算限制。自动模式下，显式覆盖非消息 EventLoop 时，按该值重新核对前台、同步、投影的并发额度和进程总连接上限。独立接入 Gateway 只创建控制数据库池。六核 Core 在池容量充足时启动 4 个写入 EventLoop 和 12 条写连接。实际分配见启动日志 `IM V2 process concurrency initialized`。
 
 ## 运维说明
 

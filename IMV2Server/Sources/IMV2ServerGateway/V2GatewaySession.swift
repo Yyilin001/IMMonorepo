@@ -467,21 +467,27 @@ public actor V2GatewaySession {
         }
     }
 
-    /// Validate a send before the connection owner reserves a concurrent slot.
-    /// Over-capacity requests still have to satisfy authentication and wire shape.
-    func validateMessageSendDispatch(_ frame: V2GatewayInboundFrame) throws -> ValidatedMessageSend {
-        guard terminalGate.isActive(),
-              case .authenticated(let version, _) = state.phase,
-              frame.version == version,
+    /// Check session and frame metadata before reserving a slot or decoding the body.
+    func validateMessageSendDispatchHeader(
+        _ frame: V2GatewayInboundFrame, identity: V2AuthenticatedConnection
+    ) throws {
+        guard let connection = currentAuthenticatedConnection(),
+              connection.identity == identity,
+              frame.version == connection.version,
               negotiatedMessageSendOperations,
               frame.requestID != 0,
-              frame.payloadCount <= maximumMessageSendPayloadBytes,
-              authenticatedSessionExpiresAt.map({ $0 > now() }) ?? true else {
+              frame.payloadCount <= maximumMessageSendPayloadBytes else {
             throw V2GatewaySessionError.unsupportedCommand
         }
+    }
+
+    func validateMessageSendDispatch(
+        _ frame: V2GatewayInboundFrame, identity: V2AuthenticatedConnection
+    ) throws -> ValidatedMessageSend {
+        try validateMessageSendDispatchHeader(frame, identity: identity)
         let envelope = try decode(frame)
         guard envelope.requestID == frame.requestID,
-              envelope.protocolVersion == UInt32(version) else {
+              envelope.protocolVersion == UInt32(frame.version) else {
             throw V2GatewaySessionError.unsupportedCommand
         }
         switch (frame.command, envelope.body) {

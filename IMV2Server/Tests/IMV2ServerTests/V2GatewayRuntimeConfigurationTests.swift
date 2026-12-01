@@ -12,7 +12,7 @@ struct V2GatewayRuntimeConfigurationTests {
     func tcpEventLoopBudget() throws {
         var values = runtimeValues
         let defaults = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
-        #expect(defaults.tcpEventLoopThreads == System.coreCount)
+        #expect(defaults.tcpEventLoopThreads == min(256, max(1, System.coreCount - 1)))
         values["IM_V2_TCP_EVENT_LOOP_THREADS"] = "2"
         let configured = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
         #expect(configured.tcpEventLoopThreads == 2)
@@ -29,8 +29,9 @@ struct V2GatewayRuntimeConfigurationTests {
     @Test("process message request capacity is independent of payload and per-connection limits")
     func messageSendProcessCountBudget() throws {
         var values = runtimeValues
-        let defaults = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
-        #expect(defaults.messageSendMaximumInFlightProcess == 1_024)
+        let defaults = try V2GatewayRuntimeConfiguration(
+            environment: V2DictionaryRuntimeEnvironment(values), allocatedCPUCount: 3)
+        #expect(defaults.messageSendMaximumInFlightProcess == 576)
         values["IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS"] = "2"
         let configured = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
         #expect(configured.messageSendMaximumInFlightProcess == 2)
@@ -42,6 +43,28 @@ struct V2GatewayRuntimeConfigurationTests {
                 _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
             }
         }
+    }
+
+    @Test("automatic CPU budgets reserve a control loop and honor the per-loop connection ceiling",
+          arguments: [1, 3, 6, 24])
+    func automaticCPUSizing(cpus: Int) throws {
+        var values = runtimeValues
+        values["IM_V2_DATABASE_EVENT_LOOP_THREADS"] = nil
+        values["IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP"] = nil
+        values["IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"] = "2"
+        values["IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP"] = "11"
+        values["IM_V2_USER_PROJECTION_CONCURRENCY"] = "1"
+        values["IM_V2_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT"] = "0"
+        values["IM_V2_INTERACTIVE_READ_DATABASE_WORK_LIMIT"] = "2"
+        values["IM_V2_SYNC_DATABASE_WORK_LIMIT"] = "1"
+        let config = try V2GatewayRuntimeConfiguration(
+            environment: V2DictionaryRuntimeEnvironment(values), allocatedCPUCount: cpus)
+        try config.requirePersistentMessageWritePool()
+        #expect(config.allocatedCPUCount == cpus)
+        #expect(config.tcpEventLoopThreads == max(1, cpus - 1))
+        #expect(config.databasePolicy.eventLoopThreads == min(8, max(1, cpus - 2)))
+        #expect(config.databaseNonMessagePoolEventLoopThreads == 1)
+        #expect(config.databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop == (cpus < 4 ? 1 : 2))
     }
 
     @Test("persistent message workers reject a shared pool and require an explicit write budget")
@@ -1024,13 +1047,13 @@ struct V2GatewayRuntimeConfigurationTests {
         let defaults = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(runtimeValues))
         #expect(defaults.messageWritePipelineDepth == 2)
         #expect(defaults.durableSendSchedulingConfiguration().maximumCrossRoomMessages == 1)
-        for limit in 1...16 {
+        for limit in 1...32 {
             var values = runtimeValues
             values["IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = String(limit)
             let config = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
             #expect(config.durableSendSchedulingConfiguration().maximumCrossRoomMessages == limit)
         }
-        for raw in ["0", "17", "invalid"] {
+        for raw in ["0", "33", "invalid"] {
             var values = runtimeValues
             values["IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = raw
             #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT")) {
