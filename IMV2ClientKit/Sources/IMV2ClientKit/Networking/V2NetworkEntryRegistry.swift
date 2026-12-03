@@ -42,6 +42,7 @@ public enum V2NetworkEntryRegistry {
         "V2MediaTransfer.swift": [.accountHTTP, .objectBytes],
         "V2ReadReceiptOperationClient.swift": [.accountHTTP],
         "V2ResourceImportClient.swift": [.accountHTTP],
+        "V2HTTPFavoriteSnapshotClient.swift": [.accountHTTP],
         "V2SessionHTTPAuthorization.swift": [.accountHTTP, .authentication],
         "V2BackgroundTransferCoordinator.swift": [.objectBytes],
         "V2BackgroundDownloadRequest.swift": [.objectBytes],
@@ -61,7 +62,7 @@ public enum V2NetworkEntryRegistry {
              .profileUpdate, .contactAlias, .groupNickname, .groupInvite, .groupJoinRequest,
              .groupJoinDecision, .mediaUpload, .groupAvatar, .memberMute, .moderatedMemberRemoval, .membership, .pinnedMessage, .groupAnnouncement, .groupPermission, .groupRole, .groupOwnership, .groupDissolution, .groupRoom, .relationship, .userBlock, .strangerMessagePreference, .userAddPreference, .readReceiptPreference, .liveActivityPreference, .directRoom, .moderation: [.accountHTTP]
         case .sendMessage: [.tcp]
-        case .readReceipt, .conversationPreference, .messageFavorite: [.tcp, .accountHTTP]
+        case .readReceipt, .conversationPreference: [.tcp, .accountHTTP]
         }
     }
 }

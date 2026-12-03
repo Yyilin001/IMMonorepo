@@ -72,10 +72,6 @@ public struct V2RoomRefAdministrationClient: Sendable,
         guard case .personalPreference(let receipt)=try await self.command(.conversationState(.init(actorUserID:actorUserID,command:command)),actor:actorUserID),
               receipt.identity == (try command.identity(actorUserID:actorUserID)),receipt.fingerprint == (try command.fingerprint(actorUserID:actorUserID)) else { throw V2RoomCallFailure.outcomeUnknown };return receipt
     }
-    public func setMessageFavorite(actorUserID:UserID,command:V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt {
-        guard case .personalPreference(let receipt)=try await self.command(.messageFavorite(.init(actorUserID:actorUserID,command:command)),actor:actorUserID),
-              receipt.identity == (try command.identity(actorUserID:actorUserID)),receipt.fingerprint == (try command.fingerprint(actorUserID:actorUserID)) else { throw V2RoomCallFailure.outcomeUnknown };return receipt
-    }
     public func recoverPersonalPreference(actorUserID:UserID,request:V2PersonalPreferenceRecoveryRequest) async throws -> V2PersonalPreferenceRecoveryResult {
         guard actorUserID==request.identity.accountID else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
         guard case .personalPreferenceRecovery(let result)=try await command(.personalPreferenceRecovery(.init(request:request)),actor:actorUserID) else { throw V2RoomCallFailure.outcomeUnknown }

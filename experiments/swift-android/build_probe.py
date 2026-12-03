@@ -63,6 +63,8 @@ def main():
     generated = ROOT / "IMV2ClientKit/Sources/IMV2ClientKit/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift"
     (BUILD / "Protocol").mkdir(exist_ok=True)
     shutil.copy2(generated, BUILD / "Protocol/im_v2.pb.swift")
+    version = ROOT / "IMV2ClientKit/Sources/IMV2ClientKit/Generated/IMV2ProtocolVersion.swift"
+    shutil.copy2(version, BUILD / "Protocol/IMV2ProtocolVersion.swift")
     # Compile capability checks independently: expected failures must not prevent
     # testing the portable delegate fallback or be mistaken for successful APIs.
     capabilities = json.loads((BUILD / "capabilities.json").read_text()) if args.reuse_capabilities else {}

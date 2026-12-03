@@ -53,18 +53,26 @@ private class MobileHost(private val context: Context) : ImHost {
         allowsGroupReadReceipts, allowsOnlinePresence, allowsTypingIndicators, blockedUsers)
     override suspend fun favorites(next: Boolean): ImFavorites = mutations.withLock { sdk {
         val page = client.favorites(next).favorites ?: throw FlutterError("authenticationRequired")
-        ImFavorites(page.messages.map {
-            ImFavoriteMessage(it.id, it.roomID, it.roomTitle, it.senderID, it.text, it.createdAt, it.attachmentNames)
-        }, page.hasMore)
+        ImFavorites(page.messages.map { it.wire() }, page.hasMore)
     } }
+    override suspend fun favoriteDetail(favoriteId: String): ImFavoriteMessage? = mutations.withLock { sdk {
+        client.favoriteDetail(favoriteId)?.wire()
+    } }
+    private fun SharedFavoriteMessage.wire() = ImFavoriteMessage(
+        id, sourceName, senderName, text, savedAtMS, messageTimeMS, state, replyPreview,
+        attachments.map { ImFavoriteAttachment(it.id, it.name, it.contentType, it.byteCount) },
+        entities.map { ImEntity(it.kind, it.offset.toLong(), it.length.toLong(), it.url) })
     override suspend fun moderateMessage(roomId: String, messageId: String) {
         mutations.withLock { sdk { client.moderateMessage(roomId, messageId) } }
     }
     override suspend fun pinMessage(roomId: String, messageId: String, roomSequence: Long, isPinned: Boolean) {
         mutations.withLock { sdk { client.pinMessage(roomId, messageId, roomSequence, isPinned) } }
     }
-    override suspend fun setFavorite(roomId: String, messageId: String, favorited: Boolean) {
-        mutations.withLock { sdk { client.setFavorite(roomId, messageId, favorited) } }
+    override suspend fun createFavorite(roomId: String, messageId: String, revision: Long) {
+        mutations.withLock { sdk { client.createFavorite(roomId, messageId, revision) } }
+    }
+    override suspend fun deleteFavorite(favoriteId: String) {
+        mutations.withLock { sdk { client.deleteFavorite(favoriteId) } }
     }
     override suspend fun privacy(): ImPrivacy? = mutations.withLock { sdk { client.privacy().privacy?.wire() } }
     override suspend fun setPrivacy(kind: String, flag1: Boolean?, flag2: Boolean?): ImPrivacy? = mutations.withLock {
@@ -317,18 +325,28 @@ private class MobileHost(private val context: Context) : ImHost {
         mutations.withLock { sdk {
             val selected = client.openResource(roomId, messageId, mediaId).resource?.selected
             if (selected?.id != mediaId) throw FlutterError("invalidInput")
+            exportSelected(destination, selected.bytes, mediaId)
+        } }
+    }
+    override suspend fun exportFavoriteAttachment(favoriteId: String, mediaId: String, destination: String) {
+        mutations.withLock { sdk {
+            val selected = client.openFavoriteResource(favoriteId, mediaId).resource?.takeIf { it.favoriteID == favoriteId }?.selected
+            if (selected?.id != mediaId) throw FlutterError("invalidInput")
+            exportSelected(destination, selected.bytes, mediaId, favoriteId)
+        } }
+    }
+    private suspend fun exportSelected(destination: String, length: Long, mediaId: String, favoriteId: String? = null) {
             withContext(Dispatchers.IO) {
                 val path = java.io.File(destination).toPath()
                 val output = java.nio.file.Files.newOutputStream(path, java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
                 try {
-                    output.use { client.exportResource(it) }
-                    if (java.nio.file.Files.size(path) != selected.bytes) throw FlutterError("operationFailed")
+                    output.use { client.exportResource(it, mediaID = mediaId, favoriteID = favoriteId) }
+                    if (java.nio.file.Files.size(path) != length) throw FlutterError("operationFailed")
                 } catch (error: Exception) {
                     java.nio.file.Files.deleteIfExists(path)
                     throw error
                 }
             }
-        } }
     }
     override suspend fun downloadAttachment(roomId: String, messageId: String, mediaId: String) {
         mutations.withLock { sdk {

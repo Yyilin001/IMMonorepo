@@ -34,11 +34,16 @@ internal object SharedDocumentIO {
             checkNotNull(context.contentResolver.openInputStream(uri)).use { client.importAttachment(room, name, type, it) }
         }
     }
-    suspend fun export(context: android.content.Context, client: SharedClient, room: String, message: String, media: String, uri: Uri): SharedSnapshot = withContext(Dispatchers.IO) {
+    suspend fun export(context: android.content.Context, client: SharedClient, room: String, message: String, media: String, uri: Uri): SharedSnapshot =
+        export(context, client, uri) { client.openResource(room, message, media) }
+    suspend fun export(context: android.content.Context, client: SharedClient, uri: Uri, select: suspend () -> SharedSnapshot): SharedSnapshot = withContext(Dispatchers.IO) {
         var complete = false
         try {
-            client.openResource(room, message, media)
-            val result = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { client.exportResource(it) }
+            val selected = checkNotNull(select().resource)
+            val media = checkNotNull(selected.selected)
+            val result = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                client.exportResource(it, mediaID = media.id, favoriteID = selected.favoriteID)
+            }
             complete = true; result
         } finally {
             if (!complete) runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }

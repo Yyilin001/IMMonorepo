@@ -1,5 +1,5 @@
 {
-  "originHash" : "881d27aacbcbb585bb34c6416bd6ee73e9f62321e6971307f496acc9cd135ada",
+  "originHash" : "2de3df0fc735c21fa3d0b97ee77fcf6f4de85975bd17ff9fc9744016a3887294",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -11,29 +11,12 @@
       }
     },
     {
-      "identity" : "messagingui",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Yyilin001/MessagingUI.git",
-      "state" : {
-        "revision" : "7c0f422e393e0d17584450b3b27e4cac376e0fde"
-      }
-    },
-    {
       "identity" : "swift-asn1",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-asn1.git",
       "state" : {
         "revision" : "a9a5efd40eaf558a2bcd48d64b1d1646be686008",
         "version" : "1.7.1"
-      }
-    },
-    {
-      "identity" : "swift-collections",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-collections",
-      "state" : {
-        "revision" : "35a1edcb8ebd2bfe251d587f0b69e62af28f508c",
-        "version" : "1.7.3"
       }
     },
     {
@@ -52,24 +35,6 @@
       "state" : {
         "revision" : "f6506eaa86ed2e01cb0ae14a75035b7fdbf0918f",
         "version" : "1.38.0"
-      }
-    },
-    {
-      "identity" : "swift-rubber-banding",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/FluidGroup/swift-rubber-banding",
-      "state" : {
-        "revision" : "f2dbd09829c6267db0a769e7c37fe332dab0b675",
-        "version" : "1.0.0"
-      }
-    },
-    {
-      "identity" : "swift-with-prerender",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/FluidGroup/swift-with-prerender",
-      "state" : {
-        "revision" : "3ebae495b1c441edcf0850ec057f97be221dca0f",
-        "version" : "1.1.0"
       }
     }
   ],

@@ -311,8 +311,6 @@ public enum V2ProtobufFrameCodec {
         case .liveActivityPreferences?: return .liveActivityPreferences
         case .setConversationState?: return .setConversationState
         case .conversationStateSet?: return .conversationStateSet
-        case .setMessageFavorite?: return .setMessageFavorite
-        case .messageFavoriteChanged?: return .messageFavoriteChanged
         case .pinnedMessageChanged?: return .pinnedMessageChanged
         case .groupAnnouncementChanged?: return .groupAnnouncementChanged
         case .groupRolePermissionsChanged?: return .groupRolePermissionsChanged

@@ -1233,20 +1233,20 @@ class _SdkChatState extends ConsumerState<_SdkChat> {
                                   : null,
                               onFavorite:
                                   !item.withdrawn &&
-                                      item.pendingStatus == null
+                                      item.pendingStatus == null && item.revision != null
                                   ? () async {
                                       try {
-                                        await sdk.client!.setFavorite(
+                                        await sdk.client!.createFavorite(
                                           room.id,
                                           item.id,
-                                          favorited: true,
+                                          item.revision!,
                                         );
                                         if (context.mounted) {
                                           ScaffoldMessenger.of(
                                             context,
                                           ).showSnackBar(
                                             const SnackBar(
-                                              content: Text('已加入收藏'),
+                                              content: Text('已存入本机收藏，等待同步'),
                                             ),
                                           );
                                         }

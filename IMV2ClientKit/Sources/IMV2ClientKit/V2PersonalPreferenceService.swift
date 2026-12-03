@@ -35,7 +35,7 @@ public actor V2PersonalPreferenceService {
     }
     public func execute(_ claim: V2OperationWorkClaim) async throws {
         guard claim.work.identity.accountID == accountID,
-              [.conversationPreference, .messageFavorite].contains(claim.work.identity.kind) else { throw V2OperationWorkError.accountMismatch }
+              claim.work.identity.kind == .conversationPreference else { throw V2OperationWorkError.accountMismatch }
         let command = try await store.personalPreferenceCommand(workID: claim.work.id)
         guard claim.work.identity == (try command.identity(accountID: accountID)),
               claim.work.fingerprint == (try command.fingerprint(accountID: accountID)) else { throw V2OperationWorkError.identityConflict }
@@ -45,7 +45,6 @@ public actor V2PersonalPreferenceService {
             case .submit:
                 switch command {
                 case .conversation(let value): receipt = try await transport.setConversationState(command: value)
-                case .favorite(let value): receipt = try await transport.setMessageFavorite(command: value)
                 }
             case .reconcile:
                 let inWindow = (claim.work.admissionDeadline ?? .distantPast) > Date()

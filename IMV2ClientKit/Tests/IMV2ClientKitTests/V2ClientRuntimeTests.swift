@@ -193,6 +193,23 @@ struct V2ClientRuntimeTests {
         await runtime.stop()
     }
 
+    @Test func retryableRateLimitKeepsTheAuthenticatedSessionAndHeartbeatAlive() async throws {
+        let session = try authenticatedSession()
+        let connection = RuntimeConnection(result: .success(session))
+        let probe = ThrottledSyncProbe()
+        let activity = V2DefaultClientRuntimeActivity(syncEngine: probe, availabilitySource: SleepingAvailabilityHints(),
+            heartbeatSender: probe, heartbeatInterval: .milliseconds(50))
+        let runtime = V2ClientRuntime(connection: connection, activity: activity)
+        _ = try await runtime.start()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await probe.pulls < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await probe.pulls == 2)
+        #expect(await probe.heartbeatsDuringBackoff > 0)
+        #expect(await runtime.currentState() == .running(session))
+        #expect(await connection.disconnectCount() == 0)
+        await runtime.stop()
+    }
+
     @Test("availability-driven synchronization completes before projection maintenance")
     func availabilitySyncPrecedesMaintenance() async throws {
         let sync = AvailabilitySyncDriver()
@@ -618,4 +635,20 @@ private actor SlowInitialRuntimeActivity: V2ClientRuntimeActivity {
     }
     func releaseSync() { syncReleased = true; syncWaiter?.resume(); syncWaiter = nil }
     func completedSynchronizations() -> Int { syncCompletionCount }
+}
+
+private actor ThrottledSyncProbe: V2SyncDriving, V2HeartbeatSender {
+    private(set) var pulls = 0
+    private(set) var heartbeatsDuringBackoff = 0
+    func synchronizeUntilCaughtUp() throws -> V2SyncCycleResult {
+        pulls += 1
+        if pulls == 1 {
+            throw V2RealtimeTransportError.server(code: "RATE_LIMITED", retryable: true, retryAfterSeconds: 1, currentRevision: nil)
+        }
+        return .synchronized(appliedThrough: 0, hasMore: false)
+    }
+    func completePendingReset() {}
+    func sendHeartbeat(clientTime: Date) {
+        if pulls == 1 { heartbeatsDuringBackoff += 1 }
+    }
 }

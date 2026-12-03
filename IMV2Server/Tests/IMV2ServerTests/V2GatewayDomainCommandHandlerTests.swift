@@ -361,11 +361,11 @@ struct V2GatewayDomainCommandHandlerTests {
     }
 
     @Test("Domain timestamp responses reject unencodable dates and recover on retry",
-          arguments: [false, true], ["receipt", "live-get", "presence", "conversation", "conversation-mute", "favorite"])
+          arguments: [false, true], ["receipt", "live-get", "presence", "conversation", "conversation-mute"])
     func remainingResponseTimestampBoundaries(replay: Bool, path: String) async throws {
         let fixture = try GatewayDomainFixture()
         let profile = try V2CapacityProfile(id: "standard", limits: fixture.profile)
-        let target = UUID().uuidString, operation = UUID().uuidString, message = UUID().uuidString
+        let target = UUID().uuidString, operation = UUID().uuidString
         let valid = Date(timeIntervalSince1970: 1_750_000_000.125)
         var request = IMV2Envelope()
         switch path {
@@ -373,12 +373,6 @@ struct V2GatewayDomainCommandHandlerTests {
             request.setConversationState.roomID = fixture.roomID.rawValue
             request.setConversationState.firstSubmissionDeadlineMs=UInt64(Int64.max)
             request.setConversationState.operationID = operation
-        case "favorite":
-            request.setMessageFavorite.roomID = fixture.roomID.rawValue
-            request.setMessageFavorite.firstSubmissionDeadlineMs=UInt64(Int64.max)
-            request.setMessageFavorite.operationID = operation
-            request.setMessageFavorite.messageID = message
-            request.setMessageFavorite.isFavorited = true
         case "receipt":
             request.recordReadReceipt.operationID = operation; request.recordReadReceipt.roomID = fixture.roomID.rawValue; request.recordReadReceipt.readThroughRoomSequence = 3
         case "live-get": request.getLiveActivityPreferences = .init()
@@ -400,7 +394,6 @@ struct V2GatewayDomainCommandHandlerTests {
                 switch path {
                 case "conversation": milliseconds = response.personalPreferenceReceipt.conversationState.updatedAtMs
                 case "conversation-mute": milliseconds = response.personalPreferenceReceipt.conversationState.muteUntilMs
-                case "favorite": milliseconds = response.personalPreferenceReceipt.messageFavorite.updatedAtMs
                 case "receipt": milliseconds = response.readReceiptRecorded.recordedAtMs
                 case "live-get": milliseconds = response.liveActivityPreferences.updatedAtMs
                 default: milliseconds = response.presenceSubscribed.expiresAtMs
@@ -1304,7 +1297,6 @@ private struct GatewayPersonalTimestampFailure: V2ConversationCapabilitiesStore 
     let error: V2ConversationCapabilitiesStoreError
     func recover(actorUserID:UserID,request:V2PersonalPreferenceRecoveryRequest,now:Date) async throws -> V2PersonalPreferenceRecoveryResult { throw error }
     func setConversationState(actorUserID: UserID, command: V2ConversationStateCommand, now: Date) async throws -> V2PersonalPreferenceReceipt { throw error }
-    func setMessageFavorite(actorUserID: UserID, command: V2MessageFavoriteCommand, now: Date) async throws -> V2PersonalPreferenceReceipt { throw error }
 }
 
 /// 会话摘要假存储：记录调用者与游标，按构造时给定的单行摘要回答。
@@ -1515,11 +1507,6 @@ private actor GatewayResponseClockStore: V2ReadReceiptStore, V2LiveActivityStore
         calls += 1
         let value=V2ConversationState(roomID:command.roomID,isPinned:command.isPinned,isArchived:command.isArchived,muteUntil:muteExpiryOnly ? date:nil,updatedAt:muteExpiryOnly ? now:date,revision:.init(rawValue:1)!)
         return try .init(identity:command.identity(actorUserID:actorUserID),fingerprint:command.fingerprint(actorUserID:actorUserID),outcome:.committed(.conversationState(value)),resolvedAtMilliseconds:1)
-    }
-    func setMessageFavorite(actorUserID:UserID,command:V2MessageFavoriteCommand,now:Date) throws -> V2PersonalPreferenceReceipt {
-        calls += 1
-        let value=V2MessageFavorite(roomID:command.roomID,messageID:command.messageID,isFavorited:command.isFavorited,updatedAt:date,revision:.init(rawValue:1)!)
-        return try .init(identity:command.identity(actorUserID:actorUserID),fingerprint:command.fingerprint(actorUserID:actorUserID),outcome:.committed(.messageFavorite(value)),resolvedAtMilliseconds:1)
     }
     func recover(actorUserID:UserID,request:V2PersonalPreferenceRecoveryRequest,now:Date) -> V2PersonalPreferenceRecoveryResult { .unresolved }
     func setPinnedMessage(actorUserID: UserID, command: V2PinnedMessageCommand, capacityProfile: V2CapacityProfile, eventID: EventID, now: Date) throws -> V2GroupCapabilitiesOutcome<V2PinnedMessage> {

@@ -41,19 +41,25 @@ enum ImSendStatus {
   unknown,
 }
 
+typedef ImFavoriteAttachment = ({
+  String id,
+  String name,
+  String contentType,
+  int byteCount,
+});
 typedef ImFavoriteMessage = ({
   String id,
-  String roomId,
-  String roomTitle,
-  String senderId,
+  String sourceName,
+  String senderName,
   String text,
-  int? createdAt,
-  List<String> attachmentNames,
+  int savedAtMS,
+  int messageTimeMS,
+  String state,
+  List<ImFavoriteAttachment> attachments,
+  List<ImEntity> entities,
+  String? replyPreview,
 });
-typedef ImFavorites = ({
-  List<ImFavoriteMessage> messages,
-  bool hasMore,
-});
+typedef ImFavorites = ({List<ImFavoriteMessage> messages, bool hasMore});
 typedef ImReaders = ({
   String roomId,
   String messageId,
@@ -1002,32 +1008,50 @@ final class ImClient {
   Future<ImFavorites> favorites({bool next = false}) => _ordered(() async {
     final page = await _host.favorites(next);
     return (
-      messages: page.messages
-          .map(
-            (message) => (
-              id: message.id,
-              roomId: message.roomId,
-              roomTitle: message.roomTitle,
-              senderId: message.senderId,
-              text: message.text,
-              createdAt: message.createdAt,
-              attachmentNames: List<String>.unmodifiable(
-                message.attachmentNames,
-              ),
-            ),
-          )
-          .toList(growable: false),
+      messages: page.messages.map(_favoriteMessage).toList(growable: false),
       hasMore: page.hasMore,
     );
   });
 
-  Future<void> setFavorite(
-    String roomId,
-    String messageId, {
-    required bool favorited,
-  }) => _ordered(
-    () => _host.setFavorite(roomId, messageId, favorited),
+  static ImFavoriteMessage _favoriteMessage(wire.ImFavoriteMessage message) => (
+    replyPreview: message.replyPreview,
+    id: message.id,
+    sourceName: message.sourceName,
+    senderName: message.senderName,
+    text: message.text,
+    savedAtMS: message.savedAtMS,
+    messageTimeMS: message.messageTimeMS,
+    state: message.state,
+    attachments: message.attachments
+        .map(
+          (a) => (
+            id: a.id,
+            name: a.name,
+            contentType: a.contentType,
+            byteCount: a.byteCount,
+          ),
+        )
+        .toList(growable: false),
+    entities: message.entities
+        .map(
+          (e) => (kind: e.kind, offset: e.offset, length: e.length, url: e.url),
+        )
+        .toList(growable: false),
   );
+  Future<ImFavoriteMessage?> favoriteDetail(String id) => _ordered(() async {
+    final message = await _host.favoriteDetail(id);
+    return message == null ? null : _favoriteMessage(message);
+  });
+
+  Future<void> createFavorite(String roomId, String messageId, int revision) =>
+      _ordered(() => _host.createFavorite(roomId, messageId, revision));
+  Future<void> exportFavoriteAttachment(
+    String id,
+    String mediaId,
+    String destination,
+  ) => _ordered(() => _host.exportFavoriteAttachment(id, mediaId, destination));
+  Future<void> deleteFavorite(String id) =>
+      _ordered(() => _host.deleteFavorite(id));
 
   Future<void> moderateMessage(String roomId, String messageId) =>
       _ordered(() => _host.moderateMessage(roomId, messageId));

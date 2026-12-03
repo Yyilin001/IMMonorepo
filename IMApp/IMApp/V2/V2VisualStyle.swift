@@ -8,6 +8,7 @@ enum V2VisualStyle {
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
     // A dark neutral fill keeps white button labels readable in either appearance.
     static let outgoing = Color(white: 0.24)
+    static let unreadBadge = Color(red: 0.79, green: 0.13, blue: 0.18)
     static let incoming = Color(uiColor: .secondarySystemBackground)
     static let separator = Color.primary.opacity(0.08)
     static let avatarTint = Color.secondary

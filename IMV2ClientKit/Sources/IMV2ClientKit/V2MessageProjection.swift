@@ -212,7 +212,6 @@ public struct V2ClientConversationTimelinePage: Equatable, Sendable {
     /// 本页涉及的置顶消息标识。
     public let pinnedMessageIDs: Set<MessageID>
     /// 本页涉及的收藏消息标识。
-    public let favoritedMessageIDs: Set<MessageID>
     /// 私聊已读回执投影。
     public let directReadReceipt: V2DirectReadReceiptProjection?
     /// 更早页面的游标。
@@ -224,14 +223,12 @@ public struct V2ClientConversationTimelinePage: Equatable, Sendable {
     ///   - messages: 消息投影。
     ///   - activities: 时间线活动条目。
     ///   - pinnedMessageIDs: 置顶消息标识。
-    ///   - favoritedMessageIDs: 收藏消息标识。
     ///   - directReadReceipt: 私聊已读回执投影。
     ///   - olderCursor: 更早页面游标。
     public init(
         messages: [V2ClientMessageProjection],
         activities: [V2ClientTimelineActivityProjection],
         pinnedMessageIDs: Set<MessageID>,
-        favoritedMessageIDs: Set<MessageID>,
         directReadReceipt: V2DirectReadReceiptProjection?,
         olderCursor: V2ClientTimelineCursor?,
         localSendIntentIDs: [MessageID: UUID] = [:]
@@ -240,7 +237,6 @@ public struct V2ClientConversationTimelinePage: Equatable, Sendable {
         self.localSendIntentIDs = localSendIntentIDs
         self.activities = activities
         self.pinnedMessageIDs = pinnedMessageIDs
-        self.favoritedMessageIDs = favoritedMessageIDs
         self.directReadReceipt = directReadReceipt
         self.olderCursor = olderCursor
     }

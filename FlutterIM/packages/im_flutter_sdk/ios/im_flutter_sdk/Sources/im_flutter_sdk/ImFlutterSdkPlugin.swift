@@ -313,11 +313,18 @@ private actor MobileHost: ImHost {
     func favorites(next: Bool) async throws -> ImFavorites {
         try await ordered {
             let page = try await self.client.favorites(next: next)
-            return ImFavorites(messages: page.messages.map {
-                ImFavoriteMessage(id: $0.id, roomId: $0.roomID, roomTitle: $0.roomTitle, senderId: $0.senderID,
-                                  text: $0.text, createdAt: $0.createdAt, attachmentNames: $0.attachmentNames)
-            }, hasMore: page.hasMore)
+            return ImFavorites(messages: page.messages.map(Self.favorite), hasMore: page.hasMore)
         }
+    }
+    func favoriteDetail(favoriteId: String) async throws -> ImFavoriteMessage? {
+        try await ordered { try await self.client.favoriteDetail(favoriteID: favoriteId).map(Self.favorite) }
+    }
+    private static func favorite(_ message: V2MobileClient.FavoriteMessage) -> ImFavoriteMessage {
+        ImFavoriteMessage(id: message.id, sourceName: message.sourceName, senderName: message.senderName,
+            text: message.text, savedAtMS: message.savedAtMS, messageTimeMS: message.messageTimeMS,
+            state: message.state, replyPreview: message.replyPreview,
+            attachments: message.attachments.map { .init(id: $0.id, name: $0.name, contentType: $0.contentType, byteCount: $0.byteCount) },
+            entities: message.entities.map { .init(kind: $0.kind, offset: Int64($0.offset), length: Int64($0.length), url: $0.url) })
     }
     func moderateMessage(roomId: String, messageId: String) async throws {
         try await ordered { try await self.client.moderateMessage(roomID: roomId, messageID: messageId) }
@@ -326,8 +333,11 @@ private actor MobileHost: ImHost {
         guard let sequence = UInt64(exactly: roomSequence) else { throw PigeonError(code: "invalidInput", message: nil, details: nil) }
         try await ordered { try await self.client.pinMessage(roomID: roomId, messageID: messageId, roomSequence: sequence, isPinned: isPinned) }
     }
-    func setFavorite(roomId: String, messageId: String, favorited: Bool) async throws {
-        try await ordered { try await self.client.setFavorite(roomID: roomId, messageID: messageId, favorited: favorited) }
+    func createFavorite(roomId: String, messageId: String, revision: Int64) async throws {
+        try await ordered { try await self.client.createFavorite(roomID: roomId, messageID: messageId, revision: revision) }
+    }
+    func deleteFavorite(favoriteId: String) async throws {
+        try await ordered { try await self.client.deleteFavorite(favoriteID: favoriteId) }
     }
     func messageReaders(roomId: String, messageId: String, next: Bool) async throws -> ImReaders {
         try await ordered {
@@ -357,6 +367,9 @@ private actor MobileHost: ImHost {
             let preview = try await self.client.previewAttachment(roomID: roomId, messageID: messageId, mediaID: mediaId)
             return AttachmentPreview(bytes: FlutterStandardTypedData(bytes: preview.data), remainingMilliseconds: preview.remainingMilliseconds)
         }
+    }
+    func exportFavoriteAttachment(favoriteId: String, mediaId: String, destination: String) async throws {
+        try await ordered { try await self.client.exportFavoriteAttachment(favoriteID: favoriteId, mediaID: mediaId, destination: URL(fileURLWithPath: destination)) }
     }
     func exportAttachment(roomId: String, messageId: String, mediaId: String, destination: String) async throws {
         try await ordered { try await self.client.exportAttachment(roomID: roomId, messageID: messageId, mediaID: mediaId, destination: URL(fileURLWithPath: destination)) }

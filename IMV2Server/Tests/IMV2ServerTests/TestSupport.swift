@@ -89,7 +89,6 @@ private struct V2UnsupportedGatewayTestDependency: Error,
     func subscribe(roomID _: RoomID, actorUserID _: UserID) async throws -> V2GroupEventSubscription { throw self }
     func list(_: V2RoomMembershipDirectoryRequest) async throws -> V2RoomMembershipDirectoryPage { throw self }
     func setConversationState(actorUserID _: UserID, command _: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt { throw self }
-    func setMessageFavorite(actorUserID _: UserID, command _: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt { throw self }
     func readRolePolicyBaseline(roomID _: RoomID, actorUserID _: UserID) async throws -> V2GroupRolePolicyBaseline { throw self }
 }
 

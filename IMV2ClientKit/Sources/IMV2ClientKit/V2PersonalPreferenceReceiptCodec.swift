@@ -12,10 +12,7 @@ enum V2PersonalPreferenceReceiptCodec {
         let identity: V2OperationIdentity
         switch wire.kind {
         case .conversationState:
-            guard wire.messageID.isEmpty else { throw V2RealtimeTransportError.unexpectedResponse }
             identity = try .init(accountID: account, scope: .room(room), operation: .conversationPreference(.init(wire.operationID)))
-        case .messageFavorite:
-            identity = try .init(accountID: account, scope: .message(room, .init(wire.messageID)), operation: .messageFavorite(.init(wire.operationID)))
         default: throw V2RealtimeTransportError.unexpectedResponse
         }
         let outcome: V2PersonalPreferenceTerminalOutcome
@@ -26,10 +23,6 @@ enum V2PersonalPreferenceReceiptCodec {
             outcome = .committed(.conversationState(try .init(roomID: .init(value.roomID), isPinned: value.isPinned,
                 isArchived: value.isArchived, muteUntil: value.muteUntilMs == 0 ? nil : Date(timeIntervalSince1970: Double(value.muteUntilMs) / 1000),
                 updatedAt: Date(timeIntervalSince1970: Double(value.updatedAtMs) / 1000), revision: revision)))
-        case .messageFavorite(let value):
-            guard value.updatedAtMs >= 0, let revision = V2PersonalPreferenceRevision(rawValue: value.revision) else { throw V2RealtimeTransportError.unexpectedResponse }
-            outcome = .committed(.messageFavorite(try .init(roomID: .init(value.roomID), messageID: .init(value.messageID),
-                isFavorited: value.isFavorited, updatedAt: Date(timeIntervalSince1970: Double(value.updatedAtMs) / 1000), revision: revision)))
         case .rejected(let rejection):
             switch rejection.reason {
             case .revisionConflict:

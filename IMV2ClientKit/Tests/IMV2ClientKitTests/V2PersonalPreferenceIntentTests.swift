@@ -20,14 +20,14 @@ struct V2PersonalPreferenceIntentTests {
     @Test func queuedIntentFreezesAfterPredecessorReceiptAndOtherKeysProceed() async throws {
         let (store, user) = try fixture(), now = Date()
         let room = try RoomID("room-a")
-        _ = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: room, isPinned: true, isArchived: false, muteUntil: nil), now: now)
+        let firstID = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: room, isPinned: true, isArchived: false, muteUntil: nil), now: now)
         #expect(try await store.preparePersonalPreferences(accountID: user, now: now) == 1)
         let second = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: room, isPinned: false, isArchived: true, muteUntil: nil), now: now)
-        _ = try await store.enqueuePersonalPreference(accountID: user, target: .favorite(roomID: room, messageID: .init("message-a"), isFavorited: true), now: now)
+        _ = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: .init("room-b"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         #expect(try await store.preparePersonalPreferences(accountID: user, now: now) == 1)
         let due = try await store.dueOperationWork(now: now)
         #expect(due.count == 2)
-        let first = try #require(due.first { $0.identity.kind == .conversationPreference })
+        let first = try #require(due.first { $0.intentID == firstID })
         let command = try await store.personalPreferenceCommand(workID: first.id)
         #expect(command.expectedRevision == .initial)
         let flight = try await claim(first, store: store, now: now)
@@ -46,9 +46,9 @@ struct V2PersonalPreferenceIntentTests {
     @Test func unfrozenTargetCoalescesWithoutRenewingOriginalDeadline() async throws {
         let (store, user) = try fixture(), now = Date(), room = try RoomID("coalesced-room")
         let first = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: room, messageID: .init("message"), isFavorited: true), now: now)
+            target: .conversation(roomID: room, isPinned: true, isArchived: false, muteUntil: nil), now: now)
         let second = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: room, messageID: .init("message"), isFavorited: false), now: now.addingTimeInterval(60))
+            target: .conversation(roomID: room, isPinned: false, isArchived: false, muteUntil: nil), now: now.addingTimeInterval(60))
         #expect(second == first)
         let deadline = try await store.databasePool.read { db in
             try Double.fetchOne(db, sql: "SELECT deadline FROM v2_personal_preference_intents WHERE intent_id=?", arguments: [first.uuidString])
@@ -56,8 +56,8 @@ struct V2PersonalPreferenceIntentTests {
         #expect(deadline == now.addingTimeInterval(7 * 86400 - 5).timeIntervalSince1970)
         #expect(try await store.preparePersonalPreferences(accountID: user, now: now.addingTimeInterval(61)) == 1)
         let work = try #require(try await store.dueOperationWork(now: now.addingTimeInterval(61)).first)
-        guard case .favorite(let command) = try await store.personalPreferenceCommand(workID: work.id) else { Issue.record("wrong command"); return }
-        #expect(!command.isFavorited)
+        guard case .conversation(let command) = try await store.personalPreferenceCommand(workID: work.id) else { Issue.record("wrong command"); return }
+        #expect(!command.isPinned)
         #expect(command.operationID.rawValue == first.uuidString)
         try await store.close()
     }
@@ -74,7 +74,7 @@ struct V2PersonalPreferenceIntentTests {
     @Test func unknownCannotBeDiscardedAndExplicitContinuationPreservesCooldown() async throws {
         let (store, user) = try fixture(), now = Date()
         let id = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true), now: now)
+            target: .conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         #expect(try await store.preparePersonalPreferences(accountID: user, now: now) == 1)
         let work = try #require(try await store.dueOperationWork(now: now).first)
         let flight = try await claim(work, store: store, now: now)
@@ -96,31 +96,31 @@ struct V2PersonalPreferenceIntentTests {
     @Test func unsubmittedDiscardDoesNotDeleteOtherIntent() async throws {
         let (store, user) = try fixture(), now = Date()
         let first = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: .init("room"), messageID: .init("first"), isFavorited: true), now: now)
+            target: .conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         let other = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: .init("room"), messageID: .init("other"), isFavorited: true), now: now)
+            target: .conversation(roomID: .init("other"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         try await store.discardPersonalPreference(id: first, accountID: user)
         #expect(try await store.preparePersonalPreferences(accountID: user, now: now) == 1)
         #expect(try await store.dueOperationWork(now: now).map(\.intentID) == [other])
         try await store.close()
     }
     @Test func removingCommittedHistoryPreservesConfirmedValueAheadOfProjection() async throws {
-        let (store, user) = try fixture(), now = Date(), room = try RoomID("room"), message = try MessageID("message")
-        let target: V2PersonalPreferenceTarget = .favorite(roomID: room, messageID: message, isFavorited: true)
-        let fallback: V2PersonalPreferenceTarget = .favorite(roomID: room, messageID: message, isFavorited: false)
+        let (store, user) = try fixture(), now = Date(), room = try RoomID("room")
+        let target: V2PersonalPreferenceTarget = .conversation(roomID: room, isPinned: true, isArchived: false, muteUntil: nil)
+        let fallback: V2PersonalPreferenceTarget = .conversation(roomID: room, isPinned: false, isArchived: false, muteUntil: nil)
         let id = try await store.enqueuePersonalPreference(accountID: user, target: target, now: now)
         _ = try await store.preparePersonalPreferences(accountID: user, now: now)
         let work = try #require(try await store.dueOperationWork(now: now).first)
         _ = try await claim(work, store: store, now: now)
         let command = try await store.personalPreferenceCommand(workID: work.id)
         let receipt = try V2PersonalPreferenceReceipt(identity: work.identity, fingerprint: work.fingerprint,
-            outcome: .committed(.messageFavorite(.init(roomID: room, messageID: message, isFavorited: true, updatedAt: now, revision: .init(rawValue: 1)!))), resolvedAtMilliseconds: 1)
+            outcome: .committed(.conversationState(.init(roomID: room, isPinned: true, isArchived: false, muteUntil: nil, updatedAt: now, revision: .init(rawValue: 1)!))), resolvedAtMilliseconds: 1)
         try await store.completePersonalPreference(command: command, receipt: receipt, accountID: user, now: now)
         try await store.discardPersonalPreference(id: id, accountID: user)
         #expect(try await store.operationWork(id: work.id) == nil)
         #expect(try await store.personalPreferenceTarget(accountID: user, fallback: fallback) == target)
         try await store.databasePool.write { db in
-            try db.execute(sql: "INSERT INTO v2_message_favorites(message_id,room_id,is_favorited,updated_at,revision) VALUES(?,?,0,?,2)", arguments: [message.rawValue, room.rawValue, now.timeIntervalSince1970])
+            try db.execute(sql: "INSERT INTO v2_conversation_states(room_id,is_pinned,is_archived,mute_until,updated_at,revision) VALUES(?,0,0,0,?,2)", arguments: [room.rawValue, now.timeIntervalSince1970])
         }
         // A newer device's confirmed projection also wins over a stale page.
         #expect(try await store.personalPreferenceTarget(accountID: user, fallback: target) == fallback)
@@ -128,7 +128,7 @@ struct V2PersonalPreferenceIntentTests {
     }
     @Test func sharedCapacityIncludesUnfrozenIntentsAndExpiryIsLocalOnly() async throws {
         let (store, user) = try fixture(), now = Date()
-        _ = try await store.enqueuePersonalPreference(accountID: user, target: .favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true), now: now)
+        _ = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         await #expect(throws: V2OperationWorkError.capacityExceeded) {
             try await store.databasePool.read { db in
                 try GRDBV2LocalSyncStore.requireOperationCapacity(adding: 1, limits: .init(maximumActiveCount: 1), db: db)
@@ -142,7 +142,7 @@ struct V2PersonalPreferenceIntentTests {
     @Test func admittedDraftCanFreezeAtFullAccountByteQuota() async throws {
         let (store, user) = try fixture(), now = Date()
         let id = try await store.enqueuePersonalPreference(accountID: user,
-            target: .favorite(roomID: .init("quota-room"), messageID: .init("quota-message"), isFavorited: true), now: now)
+            target: .conversation(roomID: .init("quota-room"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         let reservation = try await store.databasePool.read { db in
             try Int64.fetchOne(db, sql: "SELECT payload_bytes FROM v2_personal_preference_intents WHERE intent_id=?", arguments: [id.uuidString])!
         }
@@ -172,7 +172,7 @@ struct V2PersonalPreferenceIntentTests {
         let (store, user) = try fixture(), now = Date()
         let remote = LostAcknowledgementPreferenceServer(accountID: user)
         let service = V2PersonalPreferenceService(accountID: user, store: store, transport: remote, recovery: remote)
-        _ = try await service.enqueue(.favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true))
+        _ = try await service.enqueue(.conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil))
         _ = try await store.preparePersonalPreferences(accountID: user, now: now)
         let work = try #require(try await store.dueOperationWork(now: now).first)
         try await service.execute(claim(work, store: store, now: now))
@@ -187,13 +187,13 @@ struct V2PersonalPreferenceIntentTests {
     }
     @Test func invalidReceiptNeverSettlesUnknownCommand() async throws {
         let (store, user) = try fixture(), now = Date()
-        _ = try await store.enqueuePersonalPreference(accountID: user, target: .favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true), now: now)
+        _ = try await store.enqueuePersonalPreference(accountID: user, target: .conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil), now: now)
         _ = try await store.preparePersonalPreferences(accountID: user, now: now)
         let work = try #require(try await store.dueOperationWork(now: now).first)
         _ = try await claim(work, store: store, now: now)
         let command = try await store.personalPreferenceCommand(workID: work.id)
         let receipt = try V2PersonalPreferenceReceipt(identity: work.identity, fingerprint: work.fingerprint,
-            outcome: .committed(.messageFavorite(.init(roomID: .init("room"), messageID: .init("message"), isFavorited: false,
+            outcome: .committed(.conversationState(.init(roomID: .init("room"), isPinned: false, isArchived: false, muteUntil: nil,
                 updatedAt: now, revision: .init(rawValue: 1)!))), resolvedAtMilliseconds: 1)
         await #expect(throws: V2OperationWorkError.identityConflict) { try await store.completePersonalPreference(command: command, receipt: receipt, accountID: user) }
         #expect(try await store.operationWork(id: work.id)?.scheduling == .claimed)
@@ -224,11 +224,10 @@ private actor LostAcknowledgementPreferenceServer: V2ClientConversationCapabilit
     var receipt: V2PersonalPreferenceReceipt?
     var submissions = 0, queries = 0
     init(accountID: UserID) { self.accountID = accountID }
-    func setConversationState(command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt { throw V2OperationWorkError.invalidTransition }
-    func setMessageFavorite(command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt {
+    func setConversationState(command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt {
         submissions += 1
         receipt = try .init(identity: command.identity(actorUserID: accountID), fingerprint: command.fingerprint(actorUserID: accountID),
-            outcome: .committed(.messageFavorite(.init(roomID: command.roomID, messageID: command.messageID, isFavorited: command.isFavorited,
+            outcome: .committed(.conversationState(.init(roomID: command.roomID, isPinned: command.isPinned, isArchived: command.isArchived, muteUntil: command.muteUntil,
                 updatedAt: Date(), revision: .init(rawValue: command.expectedRevision.rawValue + 1)!))), resolvedAtMilliseconds: 1)
         throw URLError(.networkConnectionLost)
     }

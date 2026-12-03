@@ -26,7 +26,7 @@ public struct V2CommandPolicy: Equatable, Sendable {
         let merge: V2OperationMergeRule
         switch kind {
         case .readReceipt: window = nil; merge = .maximumWatermark
-        case .conversationPreference, .messageFavorite: window = 7 * 86_400_000; merge = .unfrozenTarget
+        case .conversationPreference: window = 7 * 86_400_000; merge = .unfrozenTarget
         case .sendMessage, .forwardMessage, .profileUpdate, .contactAlias, .groupNickname, .mediaUpload:
             window = 86_400_000; merge = .never
         case .reaction: window = 86_400_000; merge = .unfrozenTarget

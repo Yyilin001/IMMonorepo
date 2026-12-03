@@ -249,6 +249,7 @@ enum IMV2AccountServerApp {
             let accountPreferenceOperations = PostgresV2AccountPreferenceOperationStore(database: database,
                 projectionDelivery: socialProjectionDelivery, policyOwners: policies)
             V2VaporSocialOperationRoutes(authenticator: authenticator, store: socialOperations).register(on: authenticatedAccountRoutes)
+            V2VaporFavoriteRoutes(authenticator: authenticator, store: PostgresV2AccountFavoriteStore(database: database)).register(on: authenticatedAccountRoutes)
             V2VaporAccountPreferenceOperationRoutes(authenticator: authenticator, store: accountPreferenceOperations).register(on: authenticatedAccountRoutes)
             let forwardPlans=V2ForwardPlanService(store:.init(database:database),
                 port:.init(router:roomRouter,rooms:.init(directory:actor.directory)))

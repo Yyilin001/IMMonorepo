@@ -1018,74 +1018,11 @@ struct V2SyncEngineTests {
     }
 
 
-    @Test("favorite collection uses a stable bounded keyset cursor")
-    func favoriteCollectionPagination() async throws {
-        let store = try GRDBV2LocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let roomID = "00000000-0000-0000-0000-000000000180"
-        let messageIDs = [
-            "00000000-0000-0000-0000-000000000181",
-            "00000000-0000-0000-0000-000000000182",
-            "00000000-0000-0000-0000-000000000183",
-        ]
-        var records: [V2ClientSyncRecord] = []
-        for (index, messageID) in messageIDs.enumerated() {
-            records.append(try .init(
-                sequence: UInt64(index + 1),
-                sourceEventID: .init("00000000-0000-0000-0000-00000000018\(index + 4)"),
-                projectionKind: "message",
-                payload: messagePayload(
-                    roomID: roomID,
-                    roomSequence: UInt64(index + 1),
-                    messageID: messageID,
-                    text: "favorite-\(index + 1)",
-                    createdAtMilliseconds: 1_750_000_000_000 + Int64(index)
-                )
-            ))
-        }
-        let roomEvents = try records.map {
-            try V2ClientGroupEvent(sourceEventID: $0.sourceEventID, roomSequence: $0.sequence,
-                projectionKind: $0.projectionKind, payload: $0.payload)
-        }
-        _ = try await store.applyGroupEventPage(.init(roomID: .init(roomID), events: roomEvents, nextRoomSequence: 3, hasMore: false))
-        records.removeAll()
-        for (index, messageID) in messageIDs.enumerated() {
-            records.append(try .init(
-                sequence: UInt64(index + 1),
-                sourceEventID: .init("00000000-0000-0000-0000-00000000019\(index + 1)"),
-                projectionKind: "message_favorite",
-                payload: JSONSerialization.data(withJSONObject: [
-                    "revision": 1,
-                    "room_id": roomID,
-                    "message_id": messageID,
-                    "is_favorited": true,
-                    "updated_at_ms": 1_750_000_100_000 + index,
-                ])
-            ))
-        }
-        _ = try await store.apply(.init(
-            generation: 1,
-            records: records,
-            nextSyncToken: .init("favorite-page-token"),
-            receipt: .init("favorite-page-receipt"),
-            hasMore: false,
-            capabilityProfile: "base"
-        ))
-
-        let first = try await store.favoritedMessages(limit: 2)
-        #expect(first.messages.map(\.messageID.rawValue) == [messageIDs[2], messageIDs[1]])
-        let cursor = try #require(first.nextCursor)
-        let second = try await store.favoritedMessages(before: cursor, limit: 2)
-        #expect(second.messages.map(\.messageID.rawValue) == [messageIDs[0]])
-        #expect(second.nextCursor == nil)
-    }
-
-    @Test("conversation preferences and favorites support room-scoped batch reads")
+    @Test("conversation preferences support room-scoped batch reads")
     func conversationPreferenceBatchReads() async throws {
         let store = try GRDBV2LocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let firstRoomID = try RoomID("00000000-0000-0000-0000-000000000201")
         let secondRoomID = try RoomID("00000000-0000-0000-0000-000000000202")
-        let firstMessageID = try MessageID("00000000-0000-0000-0000-000000000203")
-        let secondMessageID = try MessageID("00000000-0000-0000-0000-000000000204")
         let records = try [
             V2ClientSyncRecord(
                 sequence: 1,
@@ -1113,30 +1050,6 @@ struct V2SyncEngineTests {
                     "updated_at_ms": 1_750_000_000_001,
                 ])
             ),
-            V2ClientSyncRecord(
-                sequence: 3,
-                sourceEventID: .init("00000000-0000-0000-0000-000000000207"),
-                projectionKind: "message_favorite",
-                payload: JSONSerialization.data(withJSONObject: [
-                    "revision": 1,
-                    "room_id": firstRoomID.rawValue,
-                    "message_id": firstMessageID.rawValue,
-                    "is_favorited": true,
-                    "updated_at_ms": 1_750_000_000_002,
-                ])
-            ),
-            V2ClientSyncRecord(
-                sequence: 4,
-                sourceEventID: .init("00000000-0000-0000-0000-000000000208"),
-                projectionKind: "message_favorite",
-                payload: JSONSerialization.data(withJSONObject: [
-                    "revision": 1,
-                    "room_id": secondRoomID.rawValue,
-                    "message_id": secondMessageID.rawValue,
-                    "is_favorited": true,
-                    "updated_at_ms": 1_750_000_000_003,
-                ])
-            ),
         ]
 
         _ = try await store.apply(.init(
@@ -1154,8 +1067,6 @@ struct V2SyncEngineTests {
         #expect(states[firstRoomID]?.muteUntil == Date(timeIntervalSince1970: 1_750_000_100))
         #expect(states[secondRoomID]?.isArchived == true)
         #expect(states[secondRoomID]?.muteUntil == nil)
-        #expect(try await store.favoritedMessageIDs(in: firstRoomID) == Set([firstMessageID]))
-        #expect(try await store.favoritedMessageIDs(in: secondRoomID) == Set([secondMessageID]))
     }
 
     @Test("private activity is projected separately from messages and disables only the direct composer")
@@ -2969,6 +2880,25 @@ struct V2SyncEngineTests {
         #expect(try await store.groupEventCursor(roomID: roomID) == 2)
         #expect(try await store.events().isEmpty)
         #expect(try await store.cursor()?.appliedSequence == 6)
+        try await store.close()
+    }
+
+    @Test("a reset rebuilds independent favorites without retaining obsolete rows or looking up a room")
+    func snapshotRebuildsIndependentFavorites() async throws {
+        let store = try GRDBV2LocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
+        let source = V2FavoriteSource(roomID: RoomID(uuid: UUID()), messageID: MessageID(uuid: UUID()), revision: 1)
+        let value = V2FavoriteSnapshot(id: UUID(), source: source, senderName: "Alice", sourceName: "Room", text: "Frozen",
+            entities: [], attachments: [], messageTimeMS: 12, savedAtMS: 101)
+        let payload = try JSONEncoder().encode(V2FavoriteSnapshotChange(id: value.id, snapshot: value))
+        let manifest = try await stagePersonalSnapshot(store, items: [
+            .init(key: .init(projectionKind: "favorite_snapshot", entityKey: value.id.uuidString), sourceEventID: .init(uuid: UUID()),
+                  sequence: 1, payload: payload)
+        ])
+        #expect(try await store.favorite(id: value.id) == nil)
+        try await store.prepareSnapshotActivation(manifest)
+        try await store.activateAcknowledgedSnapshot(manifest)
+        #expect(try await store.favorite(id: value.id)?.snapshot == value)
+        #expect(try await store.favoritePage().items.map(\.snapshot) == [value])
         try await store.close()
     }
 

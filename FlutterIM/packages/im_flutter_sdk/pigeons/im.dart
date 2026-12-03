@@ -411,23 +411,42 @@ class ImCommunity {
   String? failure;
 }
 
+class ImFavoriteAttachment {
+  ImFavoriteAttachment({
+    required this.id,
+    required this.name,
+    required this.contentType,
+    required this.byteCount,
+  });
+  String id;
+  String name;
+  String contentType;
+  int byteCount;
+}
+
 class ImFavoriteMessage {
   ImFavoriteMessage({
     required this.id,
-    required this.roomId,
-    required this.roomTitle,
-    required this.senderId,
+    required this.sourceName,
+    required this.senderName,
     required this.text,
-    this.createdAt,
-    required this.attachmentNames,
+    required this.savedAtMS,
+    required this.messageTimeMS,
+    required this.state,
+    required this.attachments,
+    required this.entities,
+    this.replyPreview,
   });
   String id;
-  String roomId;
-  String roomTitle;
-  String senderId;
+  String sourceName;
+  String senderName;
   String text;
-  int? createdAt;
-  List<String> attachmentNames;
+  int savedAtMS;
+  int messageTimeMS;
+  String state;
+  String? replyPreview;
+  List<ImFavoriteAttachment> attachments;
+  List<ImEntity> entities;
 }
 
 class ImFavorites {
@@ -640,7 +659,17 @@ abstract class ImHost {
   @async
   ImFavorites favorites(bool next);
   @async
-  void setFavorite(String roomId, String messageId, bool favorited);
+  void createFavorite(String roomId, String messageId, int revision);
+  @async
+  void deleteFavorite(String favoriteId);
+  @async
+  ImFavoriteMessage? favoriteDetail(String favoriteId);
+  @async
+  void exportFavoriteAttachment(
+    String favoriteId,
+    String mediaId,
+    String destination,
+  );
   @async
   void moderateMessage(String roomId, String messageId);
   @async

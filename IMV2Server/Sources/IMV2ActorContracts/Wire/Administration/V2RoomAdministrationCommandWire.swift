@@ -4,7 +4,6 @@ import IMV2Core
 /// 虽然都使用文本 ID，稳定身份仍有意保持不同类型。
 public enum V2ActorAdministrationOperationIdentity: Equatable, Sendable {
     case conversationState(ConversationPreferenceOperationID)
-    case messageFavorite(MessageFavoriteOperationID)
     case personalPreferenceRecovery(V2OperationIdentity, V2OperationRecoveryRequest.Action)
     case groupInvitation(V2OperationIdentity)
     case groupCapability(V2OperationIdentity)
@@ -26,12 +25,6 @@ public struct V2ActorConversationStateWire: Codable, Equatable, Sendable {
     public let command: V2ConversationStateCommand
     public var roomID: RoomID { command.roomID }
     public init(actorUserID:UserID,command:V2ConversationStateCommand) { self.actorUserID=actorUserID;self.command=command }
-}
-public struct V2ActorMessageFavoriteWire: Codable, Equatable, Sendable {
-    public let actorUserID: UserID
-    public let command: V2MessageFavoriteCommand
-    public var roomID: RoomID { command.roomID }
-    public init(actorUserID:UserID,command:V2MessageFavoriteCommand) { self.actorUserID=actorUserID;self.command=command }
 }
 public struct V2ActorPersonalPreferenceRecoveryWire: Codable, Equatable, Sendable {
     public let request: V2PersonalPreferenceRecoveryRequest
@@ -121,7 +114,6 @@ public enum V2RoomAdministrationCommand: Codable, Equatable, Sendable {
     case groupNickname(V2ActorGroupNicknameUpdateWire)
     case groupNicknameRecovery(V2GroupNicknameRecoveryRequest)
     case conversationState(V2ActorConversationStateWire)
-    case messageFavorite(V2ActorMessageFavoriteWire)
     case personalPreferenceRecovery(V2ActorPersonalPreferenceRecoveryWire)
     case groupAvatar(V2ActorGroupAvatarWire)
     case groupAvatarRecovery(V2ActorGroupAvatarRecoveryWire)
@@ -147,7 +139,6 @@ public enum V2RoomAdministrationCommand: Codable, Equatable, Sendable {
         case .groupNickname(let value): value.roomID
         case .groupNicknameRecovery(let value): value.roomID
         case .conversationState(let value): value.roomID
-        case .messageFavorite(let value): value.roomID
         case .personalPreferenceRecovery(let value): value.roomID
         case .groupAvatar(let value): value.roomID
         case .groupAvatarRecovery(let value): value.roomID
@@ -176,7 +167,6 @@ public enum V2RoomAdministrationCommand: Codable, Equatable, Sendable {
         case .groupNickname(let value): value.actorUserID
         case .groupNicknameRecovery(let value): value.actorUserID
         case .conversationState(let value): value.actorUserID
-        case .messageFavorite(let value): value.actorUserID
         case .personalPreferenceRecovery(let value): value.actorUserID
         case .groupAvatar(let value): value.actorUserID
         case .groupAvatarRecovery(let value): value.actorUserID
@@ -204,7 +194,6 @@ public enum V2RoomAdministrationCommand: Codable, Equatable, Sendable {
         case .groupNickname(let value): .groupNickname(value.operationID)
         case .groupNicknameRecovery(let value): .groupNicknameRecovery(value.operationID,value.action)
         case .conversationState(let value): .conversationState(value.command.operationID)
-        case .messageFavorite(let value): .messageFavorite(value.command.operationID)
         case .personalPreferenceRecovery(let value): .personalPreferenceRecovery(value.request.identity,value.request.action)
         case .groupAvatar(let value): .groupAvatar(value.command.operationID)
         case .groupAvatarRecovery(let value): .groupAvatarRecovery(value.request.command.operationID, value.request.action)

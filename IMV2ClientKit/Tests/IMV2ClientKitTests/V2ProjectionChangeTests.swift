@@ -157,8 +157,8 @@ struct V2ProjectionChangeTests {
         let message = V2ProjectionTransactionObserver.change(table: "v2_message_projections", kind: .insert).scopes
         #expect(message.contains(.conversationTimeline))
         #expect(!message.contains(.conversationMetadata))
-        let favorite = V2ProjectionTransactionObserver.change(table: "v2_message_favorites", kind: .update).scopes
-        #expect(favorite.contains(.conversationTimeline))
+        let favorite = V2ProjectionTransactionObserver.change(table: "v2_favorite_snapshots", kind: .update).scopes
+        #expect(!favorite.contains(.conversationTimeline))
         #expect(!favorite.contains(.conversationMetadata))
         let announcement = V2ProjectionTransactionObserver.change(table: "v2_group_announcements", kind: .update).scopes
         #expect(announcement.contains(.conversationMetadata))

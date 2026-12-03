@@ -162,10 +162,6 @@ public struct V2FrameCommand: RawRepresentable, Equatable, Hashable, Sendable {
     /// 会话偏好设置结果。
     public static let personalPreferenceReceipt = Self(rawValue: 124)
     public static let conversationStateSet = Self(rawValue: 94)
-    /// 设置消息收藏状态。
-    public static let setMessageFavorite = Self(rawValue: 95)
-    /// 消息收藏变更结果。
-    public static let messageFavoriteChanged = Self(rawValue: 96)
     /// 设置群消息置顶状态。
     /// 群消息置顶变更结果。
     public static let pinnedMessageChanged = Self(rawValue: 98)

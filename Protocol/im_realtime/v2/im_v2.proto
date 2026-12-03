@@ -20,6 +20,7 @@ message Envelope {
   reserved "moderate_message", "message_redacted";
   reserved 20, 24, 26, 28, 105, 106;
   reserved "send_message", "withdraw_message", "change_message_reaction", "edit_message", "forward_messages", "messages_forwarded";
+  reserved 95, 96;
   oneof body {
     DeviceRoomProgressReport device_room_progress_report = 131;
     DeviceRoomProgressRecorded device_room_progress_recorded = 132;
@@ -90,8 +91,6 @@ message Envelope {
     LiveActivityPreferences live_activity_preferences = 92;
     SetConversationState set_conversation_state = 93;
     ConversationStateSet conversation_state_set = 94;
-    SetMessageFavorite set_message_favorite = 95;
-    MessageFavoriteChanged message_favorite_changed = 96;
     PinnedMessageChanged pinned_message_changed = 98;
     GroupAnnouncementChanged group_announcement_changed = 100;
     GroupRolePermissionsChanged group_role_permissions_changed = 102;
@@ -140,23 +139,20 @@ message ConversationStateSet {
   int64 updated_at_ms = 5;
   uint64 revision = 6;
 }
-message SetMessageFavorite { string operation_id = 1; string room_id = 2; string message_id = 3; bool is_favorited = 4; uint64 expected_revision = 5; uint64 first_submission_deadline_ms = 6; }
-message MessageFavoriteChanged { string room_id = 1; string message_id = 2; bool is_favorited = 3; int64 updated_at_ms = 4; uint64 revision = 5; }
 
 // The immutable outcome of the original command, never a later current snapshot.
 message PersonalPreferenceReceipt {
-  enum Kind { KIND_UNSPECIFIED = 0; CONVERSATION_STATE = 1; MESSAGE_FAVORITE = 2; }
+  enum Kind { KIND_UNSPECIFIED = 0; CONVERSATION_STATE = 1; reserved 2; }
   string actor_user_id = 1;
   string operation_id = 2;
   string room_id = 3;
-  string message_id = 4;
+  reserved 4, 10;
   Kind kind = 5;
   uint32 fingerprint_version = 6;
   bytes fingerprint = 7;
   uint64 resolved_at_ms = 8;
   oneof outcome {
     ConversationStateSet conversation_state = 9;
-    MessageFavoriteChanged message_favorite = 10;
     PersonalPreferenceRejection rejected = 11;
     bool closed = 12; // must be true
   }

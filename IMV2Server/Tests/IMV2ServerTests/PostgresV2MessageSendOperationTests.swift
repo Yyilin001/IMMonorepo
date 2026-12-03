@@ -13,9 +13,6 @@ private struct TCPUnusedConversationCapabilities: V2GatewayConversationCapabilit
     func setConversationState(actorUserID: UserID, command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt {
         throw V2RoomRecoveryReadError.invalidRequest
     }
-    func setMessageFavorite(actorUserID: UserID, command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt {
-        throw V2RoomRecoveryReadError.invalidRequest
-    }
 }
 @testable import IMV2Server
 @testable import IMV2ServerInfrastructure

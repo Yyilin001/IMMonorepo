@@ -27,7 +27,6 @@ public enum V2PersonalPreferenceOperationError: Error, Equatable, Sendable {
 }
 public enum V2PersonalPreferenceValue: Equatable, Codable, Sendable {
     case conversationState(V2ConversationState)
-    case messageFavorite(V2MessageFavorite)
 }
 public enum V2PersonalPreferenceRejection: Equatable, Codable, Sendable {
     case revisionConflict(current: V2PersonalPreferenceRevision)
@@ -59,10 +58,6 @@ public struct V2PersonalPreferenceReceipt: Equatable, Codable, Sendable {
                 guard room == state.roomID, state.revision.rawValue > 0 else {
                     throw V2PersonalPreferenceOperationError.invalidReceipt
                 }
-            case (.messageFavorite, .message(let room, let message), .messageFavorite(let favorite)):
-                guard room == favorite.roomID, message == favorite.messageID, favorite.revision.rawValue > 0 else {
-                    throw V2PersonalPreferenceOperationError.invalidReceipt
-                }
             default: throw V2PersonalPreferenceOperationError.invalidReceipt
             }
         }
@@ -87,7 +82,7 @@ public struct V2PersonalPreferenceRecoveryRequest: Equatable, Codable, Sendable 
     public let action: V2OperationRecoveryRequest.Action
     public var roomID: RoomID {
         switch identity.scope {
-        case .room(let room), .message(let room, _): room
+        case .room(let room): room
         default: preconditionFailure("validated personal preference scope")
         }
     }
@@ -115,7 +110,7 @@ public enum V2PersonalPreferenceRecoveryResult: Equatable, Codable, Sendable {
 }
 private func validatePersonalPreferenceIdentity(_ identity: V2OperationIdentity) throws {
     switch (identity.operation, identity.scope) {
-    case (.conversationPreference, .room), (.messageFavorite, .message): return
+    case (.conversationPreference, .room): return
     default: throw V2PersonalPreferenceOperationError.invalidScope
     }
 }

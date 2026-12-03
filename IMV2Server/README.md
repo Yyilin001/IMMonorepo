@@ -12,7 +12,7 @@
 
 服务端构建依赖 `pkg-config` 和 `libpq` 开发头文件。Linux 构建使用 `libpq-dev`，运行镜像使用 `libpq5`。macOS 可使用 Homebrew 的 `libpq`，并通过 `pkg-config --modversion libpq` 确认构建能找到它。
 
-1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。新部署使用 `im-v2-current-95` 空库结构。房间归属从房间记录读取，用户写入目标通过部署配置指定。
+1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。新部署使用 `im-v2-current-96` 空库结构。仍在 schema 95 且需要保留聊天的环境，先让旧用户投影追平并停止服务，再用 psql 执行[收藏切换脚本](../IMV2/sql/upgrade-favorite-snapshots-96.sql)。它删除旧收藏及其回执，并使受影响账号重建同步游标。房间归属从房间记录读取，用户写入目标通过部署配置指定。
 2. 通过部署密钥存储提供 PEM 证书链和私钥文件。
 3. 提供至少 32 字节的随机访问令牌 HMAC 密钥，使用 Base64 编码。网关仅持久化高熵不透明访问令牌的 HMAC 摘要。
 4. 部署独立可信的账户/设备凭据签发服务，为其提供独立的随机 32 字节 ChaChaPoly 重放信封密钥。它在验证账户认证因素后调用 `V2PostgresDeviceCredentialService`；网关进程不得持有签发方的信封密钥。网关不接受客户端载荷提供的用户 ID。只有注入生产 `V2AccountAssertionVerifier`、TLS/限流策略、入口授权与客户端限流密钥，以及密钥供应机制后，才能在账户服务监听器上挂载 `V2VaporDeviceCredentialRoutes`；不得注册到实时网关监听器。

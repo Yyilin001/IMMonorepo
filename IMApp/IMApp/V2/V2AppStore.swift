@@ -1050,7 +1050,7 @@ final class V2AppStore: V2PushDeviceTokenReceiving, V2PushWakeHandling {
                     editor: realtime.messageEditor,
                     readReceiptReporter: realtime.readReceiptReporter,
                     stateChanger: realtime.conversationStateChanger,
-                    favoriter: realtime.messageFavoriter,
+                    favoriteSnapshots: realtime.favoriteSnapshots,
                     moderator: realtime.messageModerationOperations,
                     groupPinner: realtime.groupMessagePinner,
                     forwarder: realtime.messageForwarder
@@ -1128,7 +1128,6 @@ final class V2AppStore: V2PushDeviceTokenReceiving, V2PushWakeHandling {
             let profileDispatcher = V2OperationWorkDispatcher(
                 store: localStore,
                 handlers: [.init(kind: .conversationPreference) { try await realtime.personalPreferences.execute($0) },
-                    .init(kind: .messageFavorite) { try await realtime.personalPreferences.execute($0) },
                     .init(kind: .moderation) { try await realtime.messageModerationOperations.execute($0) },
                     .init(kind:.strangerMessagePreference) { try await realtime.accountPreferences.execute($0) },
                     .init(kind:.userAddPreference) { try await realtime.accountPreferences.execute($0) },
@@ -1274,6 +1273,7 @@ final class V2AppStore: V2PushDeviceTokenReceiving, V2PushWakeHandling {
             await realtime.accountRuntime.startActivity(id: "profilePreparation") {
                 try await profileService.runPreparation()
             }
+            await realtime.accountRuntime.startActivity(id: "favoriteSnapshots") { await realtime.favoriteSnapshots.run() }
             await realtime.accountRuntime.startActivity(id: "personalPreferencePreparation") {
                 try await realtime.personalPreferences.runPreparation()
             }

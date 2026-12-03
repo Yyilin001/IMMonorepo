@@ -124,7 +124,6 @@ extension GRDBV2LocalSyncStore {
                 let observed: Int64
                 switch target {
                 case .conversation(let room, _, _, _): observed = try Int64.fetchOne(db, sql: "SELECT revision FROM v2_conversation_states WHERE room_id=?", arguments: [room.rawValue]) ?? 0
-                case .favorite(_, let message, _): observed = try Int64.fetchOne(db, sql: "SELECT revision FROM v2_message_favorites WHERE message_id=?", arguments: [message.rawValue]) ?? 0
                 }
                 guard let revision = V2PersonalPreferenceRevision(rawValue: UInt64(max(prior, observed))) else { throw V2OperationWorkError.invalidRecord }
                 let command = try target.freeze(id: id, revision: revision, deadline: deadline)
@@ -159,7 +158,6 @@ extension GRDBV2LocalSyncStore {
                 let key: String, revision: V2PersonalPreferenceRevision
                 switch value {
                 case .conversationState(let state): key = V2PersonalPreferenceTarget.conversation(roomID: state.roomID, isPinned: state.isPinned, isArchived: state.isArchived, muteUntil: state.muteUntil).orderingKey; revision = state.revision
-                case .messageFavorite(let state): key = V2PersonalPreferenceTarget.favorite(roomID: state.roomID, messageID: state.messageID, isFavorited: state.isFavorited).orderingKey; revision = state.revision
                 }
                 try db.execute(sql: """
                     INSERT INTO v2_personal_preference_confirmed(ordering_key,revision,payload) VALUES(?,?,?)

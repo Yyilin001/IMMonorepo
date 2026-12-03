@@ -699,15 +699,39 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        AND pg_get_constraintdef(oid) = 'CHECK (((projection_payload IS NOT NULL) OR (projection_kind = ''room_head''::text)))'
    )
    AND to_regclass('im_v2.user_state_event_outbox_delivered_idx') IS NOT NULL
+   AND (NOT EXISTS (
+       SELECT FROM (VALUES
+         ('account_favorite_snapshots','account_id','uuid','NO'), ('account_favorite_snapshots','favorite_id','uuid','NO'),
+         ('account_favorite_snapshots','saved_at_ms','int8','YES'), ('account_favorite_snapshots','payload','jsonb','YES'),
+         ('account_favorite_assets','account_id','uuid','NO'), ('account_favorite_assets','favorite_id','uuid','NO'),
+         ('account_favorite_assets','ordinal','int2','NO'), ('account_favorite_assets','media_id','uuid','NO')
+       ) expected(t,c,typ,nullable)
+       WHERE NOT EXISTS (SELECT FROM information_schema.columns
+         WHERE table_schema='im_v2' AND (table_name,column_name,udt_name,is_nullable)=(t,c,typ,nullable)))
+   AND NOT EXISTS (
+       SELECT FROM (VALUES
+         ('account_favorite_snapshots','PRIMARY KEY (account_id, favorite_id)'),
+         ('account_favorite_assets','PRIMARY KEY (account_id, favorite_id, ordinal)'),
+         ('account_favorite_snapshots','FOREIGN KEY (account_id) REFERENCES ' || 'im_v2' || '.public_user_profiles(user_id) ON DELETE CASCADE'),
+         ('account_favorite_assets','FOREIGN KEY (account_id, favorite_id) REFERENCES ' || 'im_v2' || '.account_favorite_snapshots(account_id, favorite_id) ON DELETE CASCADE'),
+         ('account_favorite_assets','FOREIGN KEY (media_id) REFERENCES ' || 'im_v2' || '.media_objects(media_id)')
+       ) expected(t,ddl)
+       WHERE NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('im_v2' || '.' || t)
+         AND convalidated AND pg_get_constraintdef(oid)=ddl))
+   AND EXISTS (SELECT FROM pg_indexes WHERE schemaname='im_v2' AND tablename='account_favorite_snapshots'
+     AND indexname='account_favorite_snapshots_page' AND indexdef LIKE '%USING btree (account_id, saved_at_ms DESC, favorite_id DESC) WHERE (payload IS NOT NULL)')
+   AND EXISTS (SELECT FROM pg_trigger tg JOIN pg_proc f ON f.oid=tg.tgfoid
+     WHERE tg.tgrelid=to_regclass('im_v2' || '.public_user_profiles') AND tg.tgname='clear_deleted_account_favorites'
+       AND NOT tg.tgisinternal AND tg.tgenabled='O' AND tg.tgtype=17 AND f.proname='delete_account_favorite_snapshots')
+   AND EXISTS (SELECT FROM pg_indexes WHERE schemaname='im_v2' AND tablename='account_favorite_assets'
+     AND indexname='account_favorite_assets_media' AND indexdef LIKE '%USING btree (media_id, account_id)'))
    AND to_regclass('im_v2.personal_preference_operation_receipts') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM (VALUES
        ('personal_preference_operation_receipts','receipt','jsonb','NO'),
        ('personal_preference_operation_receipts','request_fingerprint','bytea','NO'),
        ('personal_preference_operation_receipts','fingerprint_version','int2','NO'),
        ('personal_preference_operation_receipts','identity_key','text','NO'),
-       ('user_room_preferences','revision','int8','NO'),
-       ('user_message_favorites','revision','int8','NO'),
-       ('user_message_favorites','is_favorited','bool','NO')) expected(table_name,column_name,udt_name,is_nullable)
+       ('user_room_preferences','revision','int8','NO')) expected(table_name,column_name,udt_name,is_nullable)
        LEFT JOIN information_schema.columns actual ON actual.table_schema='im_v2'
           AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
               (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
@@ -787,7 +811,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        AND table_name = 'schema_contract'
        AND column_name = 'schema_id'
        AND is_nullable = 'NO'
-       AND column_default = '''im-v2-current-95''::text'
+       AND column_default = '''im-v2-current-96''::text'
    )
    AND EXISTS (
      SELECT 1
@@ -797,7 +821,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
      WHERE namespace.nspname = 'im_v2'
        AND relation.relname = 'schema_contract'
        AND constraint_record.contype = 'c'
-       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-95%'
+       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-96%'
    )
    AND EXISTS (
      SELECT 1 FROM information_schema.columns

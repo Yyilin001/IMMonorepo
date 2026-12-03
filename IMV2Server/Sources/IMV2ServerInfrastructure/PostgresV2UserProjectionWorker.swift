@@ -374,8 +374,17 @@ public struct PostgresV2UserProjectionWorker: Sendable {
                        incoming.recordedAtMilliseconds <= current.recordedAtMilliseconds { return }
                 }
             }
-        case "conversation_state", "message_favorite", "contact_alias":
-            let entity = record.projectionKind == "contact_alias" ? "target_user_id" : (record.projectionKind == "conversation_state" ? "room_id" : "message_id")
+        case "favorite_snapshot":
+            let change = try JSONDecoder().decode(V2FavoriteSnapshotChange.self, from: record.payload)
+            key = try projectionKey(record.projectionKind, change.id.uuidString)
+            if let item = change.snapshot {
+                guard item.id == change.id else { throw V2UserProjectionWorkerError.invalidPayload }
+            } else {
+                try await remove(key: key, at: record.sequence, userID: userID, sql: sql)
+                return
+            }
+        case "conversation_state", "contact_alias":
+            let entity = record.projectionKind == "contact_alias" ? "target_user_id" : "room_id"
             key = try projectionKey(record.projectionKind, string(entity, object))
             let incoming = try personalPreferenceRevision(record.payload)
             if let prior = try await currentObjectIfPresent(key:key,userID:userID,sql:sql) {
@@ -589,7 +598,7 @@ public struct PostgresV2UserProjectionWorker: Sendable {
         switch record.projectionKind {
         case "relationship": return try string("state", object) == "none"
         case "user_block": return try boolean("is_blocked", object) == false
-        case "message_favorite", "conversation_state": return false // Keep the revision even for cleared state.
+        case "conversation_state": return false // Keep the revision even for cleared state.
         default: return false
         }
     }

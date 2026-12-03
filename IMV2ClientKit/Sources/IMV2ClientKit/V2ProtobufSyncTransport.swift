@@ -78,7 +78,6 @@ public protocol V2ClientConversationCapabilitiesTransport: Sendable {
     /// - Parameter command: 已构造的稳定业务命令，重试应保持身份与内容一致。
     /// - Returns: 服务器确认的领域结果。
     /// - Throws: 服务端拒绝、响应校验或传输错误。
-    func setMessageFavorite(command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt
 }
 
 /// 按需读取的群成员身份及角色；资料展示须另行取得当前许可。
@@ -784,22 +783,6 @@ public actor V2ProtobufSyncTransport: V2ClientSyncTransport, V2ClientGroupRolePo
     }
 
     /// 提交冻结的收藏设置，返回成功、拒绝或关闭的不可变原回执。
-    public func setMessageFavorite(command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt {
-        var request = IMV2Envelope(); request.setMessageFavorite = .init()
-        request.setMessageFavorite.operationID = command.operationID.rawValue; request.setMessageFavorite.roomID = command.roomID.rawValue; request.setMessageFavorite.messageID = command.messageID.rawValue; request.setMessageFavorite.isFavorited = command.isFavorited
-        request.setMessageFavorite.expectedRevision = command.expectedRevision.rawValue
-        request.setMessageFavorite.firstSubmissionDeadlineMs = command.firstSubmissionDeadlineMilliseconds
-        let response = try await requestEnvelope(request)
-        guard case .personalPreferenceReceipt(let value)? = response.body else { try throwServerErrorIfPresent(response); throw V2RealtimeTransportError.unexpectedResponse }
-        let receipt = try V2PersonalPreferenceReceiptCodec.decode(value)
-        guard receipt.identity == (try command.identity(actorUserID: receipt.identity.accountID)),
-              receipt.fingerprint == (try command.fingerprint(actorUserID: receipt.identity.accountID)) else { throw V2RealtimeTransportError.unexpectedResponse }
-        if case .committed(.messageFavorite(let favorite)) = receipt.outcome {
-            guard favorite.isFavorited == command.isFavorited, favorite.revision.rawValue > 0,
-                  favorite.revision.rawValue - 1 == command.expectedRevision.rawValue else { throw V2RealtimeTransportError.unexpectedResponse }
-        }
-        return receipt
-    }
 
     public func fetchRolePolicyBaseline(roomID: RoomID) async throws -> V2GroupRolePolicyBaseline {
         guard UUID(uuidString: roomID.rawValue) != nil else { throw V2RealtimeTransportError.unexpectedResponse }

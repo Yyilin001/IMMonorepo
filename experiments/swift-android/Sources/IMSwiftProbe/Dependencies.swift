@@ -23,7 +23,7 @@ func dependenciesProbe(path: String) throws -> ProbeResult {
     try require(command == .messageSendOperation, "IMV2Core contract")
     var hello = IMV2ClientHello()
     hello.deviceID = "phase-one-设备"
-    hello.supportedProtocolVersions = [55]
+    hello.supportedProtocolVersions = [IMV2ProtocolVersion.current]
     hello.supportedCapabilityProfiles = ["base"]
     let wire = try hello.serializedData()
     try require(try IMV2ClientHello(serializedBytes: wire) == hello, "repository protobuf round trip")

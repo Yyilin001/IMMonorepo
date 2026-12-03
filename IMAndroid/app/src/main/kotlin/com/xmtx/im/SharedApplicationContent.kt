@@ -43,6 +43,9 @@ import kotlinx.serialization.Serializable
     @Serializable data object Transfers : SharedRoute
     @Serializable data class Avatar(val roomID: String?) : SharedRoute
     @Serializable data object Join : SharedRoute
+    @Serializable data object Favorites : SharedRoute
+    @Serializable data class Favorite(val id: String) : SharedRoute
+    @Serializable data class FavoriteFile(val id: String, val mediaID: String) : SharedRoute
     @Serializable data object Groups : SharedRoute
     @Serializable data class Group(val roomID: String) : SharedRoute
 }
@@ -138,6 +141,7 @@ import kotlinx.serialization.Serializable
                                 }
                                 1 -> SharedContactsContent(state, model, profile = { id -> stack.add(SharedRoute.Profile(id)) }, join = { stack.add(SharedRoute.Join) }, groups = { model.clearDiscovery(); stack.add(SharedRoute.Groups) }, chat = { room -> model.clearDiscovery(); model.openConversation(room); stack.add(SharedRoute.Chat(room)) })
                                 2 -> {
+                                    Button({ stack.add(SharedRoute.Favorites) }, modifier = Modifier.testTag("shared_favorites")) { Text("收藏") }
                                     Button({ stack.add(SharedRoute.Avatar(null)) }, enabled = !state.busy, modifier = Modifier.testTag("shared_own_avatar")) { Text("编辑头像") }
                                     Text(when (state.snapshot?.allowsStrangerMessages) { true -> "陌生人消息：允许"; false -> "陌生人消息：拒绝"; null -> "账户已登录" }, modifier = Modifier.testTag("shared_preference"))
                                     Button(model::signOut, enabled = !state.busy, modifier = Modifier.testTag("shared_sign_out")) { Text("退出登录") }
@@ -146,6 +150,9 @@ import kotlinx.serialization.Serializable
                             }
                         }
                     }
+                    entry<SharedRoute.Favorites> { SharedFavoritesContent(state, model, open = { stack.add(SharedRoute.Favorite(it)) }, back = { stack.removeLastOrNull() }) }
+                    entry<SharedRoute.Favorite> { route -> SharedFavoriteDetail(state, model, route.id, open = { stack.add(SharedRoute.FavoriteFile(route.id, it)) }, back = { stack.removeLastOrNull() }) }
+                    entry<SharedRoute.FavoriteFile> { route -> SharedFavoriteFile(state, model, route.id, route.mediaID) { stack.removeLastOrNull() } }
                     entry<SharedRoute.Resource> { route -> SharedResourceContent(state, route.roomID, route.messageID, route.mediaID, model, back = { stack.removeLastOrNull() }) }
                     entry<SharedRoute.Transfers> {
                         LaunchedEffect(Unit) {

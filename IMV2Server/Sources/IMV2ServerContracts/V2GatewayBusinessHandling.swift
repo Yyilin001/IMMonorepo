@@ -34,7 +34,6 @@ package protocol V2GatewayRoomMembershipDirectoryHandling: Sendable {
 
 public protocol V2GatewayConversationCapabilitiesHandling: Sendable {
     func setConversationState(actorUserID: UserID, command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt
-    func setMessageFavorite(actorUserID: UserID, command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt
 }
 
 package protocol V2GatewayGroupEventLogHandling: Sendable {

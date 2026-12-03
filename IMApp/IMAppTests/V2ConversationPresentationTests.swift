@@ -83,7 +83,46 @@ struct V2ConversationPresentationTests {
         #expect(navigation.path == expected)
     }
 
-    @Test("favorites, search routing and forward targets use identity keys rather than cached private titles")
+    @Test("收藏列表仅按快照读取，未加载原会话时仍能保留相同来源的两份内容")
+    func favoriteSnapshotsWithoutConversation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "favorite-display-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = try GRDBV2LocalSyncStore(databaseURL: root.appending(path: "store.sqlite"), installationBinding: .init(value: UUID()))
+        let source = V2FavoriteSource(roomID: .init(uuid: UUID()), messageID: .init(uuid: UUID()), revision: 1)
+        let items = (1...2).map { tick in
+            V2FavoriteSnapshot(id: UUID(), source: source, senderName: "原昵称", sourceName: "旧会话名",
+                text: "相同的正文", entities: [], attachments: [], messageTimeMS: 1, savedAtMS: Int64(tick))
+        }
+        let records = try items.enumerated().map { (index, item) in
+            try V2ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()),
+                projectionKind: "favorite_snapshot", payload: JSONEncoder().encode(V2FavoriteSnapshotChange(id: item.id, snapshot: item)))
+        }
+        _ = try await local.apply(.init(generation: 1, records: records, nextSyncToken: .init("favorites"),
+            receipt: .init("favorites"), hasMore: false, capabilityProfile: "base"))
+        let list = V2ConversationListStore(environment: .init(userID: UserID(uuid: UUID()).rawValue,
+            projections: .init(dataSource: V2GRDBConversationDataSource(localStore: local,
+                requestLatestVisible: { _ in Issue.record("收藏不应加载原消息") }))))
+        await list.loadFavorites()
+        #expect(list.favoriteMessages.map(\.snapshot) == Array(items.reversed()))
+
+        // A different device adds a full page while an older detail remains open.
+        let more = try (3...52).map { tick in
+            let value = V2FavoriteSnapshot(id: UUID(), source: source, senderName: "发送者", sourceName: "来源",
+                text: "另一份", entities: [], attachments: [], messageTimeMS: 1, savedAtMS: Int64(tick))
+            return try V2ClientSyncRecord(sequence: UInt64(tick), sourceEventID: .init(uuid: UUID()),
+                projectionKind: "favorite_snapshot", payload: JSONEncoder().encode(V2FavoriteSnapshotChange(id: value.id, snapshot: value)))
+        }
+        _ = try await local.apply(.init(generation: 1, records: more, nextSyncToken: .init("next"),
+            receipt: .init("next"), hasMore: false, capabilityProfile: "base"))
+        await list.loadFavorites()
+        #expect(list.favoriteMessages.count == 50)
+        #expect(!list.favoriteMessages.contains { $0.snapshot.id == items[0].id })
+        #expect(try await list.favorite(id: items[0].id)?.snapshot == items[0])
+        #expect(list.items.isEmpty)
+        try await local.close()
+    }
+
+    @Test("search routing and forward targets use identity keys rather than cached private titles")
     func productionProjectionLabels() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "selector-labels-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -100,9 +139,7 @@ struct V2ConversationPresentationTests {
                     "owner_user_id": actor.rawValue, "membership_revision": 1, "capacity_class": "standard", "created_at_ms": 1_750_000_000_000]),
                 ("message", ["event_type": "message.accepted", "room_id": direct.rawValue, "message_id": message.rawValue,
                     "sender_user_id": peer.rawValue, "room_sequence": 1, "timeline_sequence": 1, "message_revision": 1,
-                    "text": "Favorite message", "server_created_at_ms": 1_750_000_000_000]),
-                ("message_favorite", ["room_id": direct.rawValue, "message_id": message.rawValue,
-                    "is_favorited": true, "updated_at_ms": 1_750_000_000_000, "revision": 1])
+                    "text": "Favorite message", "server_created_at_ms": 1_750_000_000_000])
             ]
             let records = try payloads.enumerated().map { index, entry in
                 try V2ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()),
@@ -113,14 +150,8 @@ struct V2ConversationPresentationTests {
             let roomMessage = try V2ClientGroupEvent(sourceEventID: records[2].sourceEventID, roomSequence: 1,
                 projectionKind: "message", payload: records[2].payload)
             _ = try await local.applyGroupEventPage(.init(roomID: direct, events: [roomMessage], nextRoomSequence: 1, hasMore: false))
-            let favorite = try V2ClientSyncRecord(sequence: 3, sourceEventID: records[3].sourceEventID,
-                projectionKind: "message_favorite", payload: records[3].payload)
-            _ = try await local.apply(.init(generation: 1, records: [favorite], nextSyncToken: .init("selectors"),
-                receipt: .init("selectors"), hasMore: false, capabilityProfile: "base"))
             let source = V2GRDBConversationDataSource(localStore: local, requestLatestVisible: { _ in })
             let key = V2ProfileViewLookupKey(userID: peer, context: .directConversation)
-            let favorites = try await source.favoriteMessages(for: actor.rawValue, before: nil, limit: 50)
-            #expect(favorites.items.count == 1 && favorites.items.first?.label == .profile(key))
             #expect(try await source.searchConversationContext(roomID: direct) == .direct(peerUserID: peer))
             let store = V2ConversationListStore(environment: .init(userID: actor.rawValue, projections: .init(dataSource: source)))
             await store.refresh()

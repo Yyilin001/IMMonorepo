@@ -90,9 +90,6 @@ struct PostgresV2RoomAdministrationAdapter: Sendable {
         case .conversationState(let request):
             do { return .personalPreference(try await personalPreferences.setConversationState(actorUserID:request.actorUserID,command:request.command,now:now())) }
             catch V2ConversationCapabilitiesStoreError.operationPayloadMismatch { return .personalPreferenceFingerprintConflict }
-        case .messageFavorite(let request):
-            do { return .personalPreference(try await personalPreferences.setMessageFavorite(actorUserID:request.actorUserID,command:request.command,now:now())) }
-            catch V2ConversationCapabilitiesStoreError.operationPayloadMismatch { return .personalPreferenceFingerprintConflict }
         case .personalPreferenceRecovery(let request):
             return .personalPreferenceRecovery(try await personalPreferences.recover(actorUserID:request.actorUserID,request:request.request,now:now()))
         case .groupAvatarRecovery(let request):

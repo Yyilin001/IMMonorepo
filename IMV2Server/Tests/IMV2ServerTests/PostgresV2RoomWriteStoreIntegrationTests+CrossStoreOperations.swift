@@ -128,7 +128,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im_v2.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: senderUUID), \(bind: Int64.max - needed + 1)) ON CONFLICT (user_id) DO UPDATE SET next_sequence = EXCLUDED.next_sequence").run()
             func snapshot() async throws -> [String] {
                 var result = [try await crossStoreClockState(on: sql)]
-                for table in ["user_room_preferences", "user_message_favorites", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "direct_room_owner_receipts", "account_preference_receipts", "account_preference_revisions", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
+                for table in ["user_room_preferences", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "direct_room_owner_receipts", "account_preference_receipts", "account_preference_revisions", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
                     guard let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im_v2.\(unsafeRaw: table) r").first(decoding: StringValueRow.self) else { throw CancellationError() }
                     result.append(row.value)
                 }
@@ -177,7 +177,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 do { _ = try await perform(); Issue.record("Expected a sequence-exhaustion domain error") }
                 catch {
                     switch path {
-                    case "conversation", "favorite": #expect(error as? V2ConversationCapabilitiesStoreError == .corruptPersistenceState)
+                    case "conversation": #expect(error as? V2ConversationCapabilitiesStoreError == .corruptPersistenceState)
                     case "receipt-preferences", "direct-receipt": #expect(error as? V2ReadReceiptStoreError == .corruptPersistenceState)
                     case "stranger": #expect(error as? V2AccountPreferenceValidationError == .invalidReceipt)
                     case "relationship", "block-remove": #expect(error as? V2SocialRelationshipStoreError == .corruptPersistenceState)

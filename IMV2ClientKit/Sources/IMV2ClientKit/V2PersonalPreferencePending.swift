@@ -40,17 +40,11 @@ extension GRDBV2LocalSyncStore {
                 let mute: Double = row["mute_until"]
                 projected = .conversation(roomID: room, isPinned: row["is_pinned"], isArchived: row["is_archived"], muteUntil: mute == 0 ? nil : Date(timeIntervalSince1970: mute))
             } else { projectionRevision = 0; projected = fallback }
-        case .favorite(let room, let message, _):
-            if let row = try Row.fetchOne(db, sql: "SELECT * FROM v2_message_favorites WHERE message_id=? AND room_id=?", arguments: [message.rawValue, room.rawValue]) {
-                projectionRevision = row["revision"]
-                projected = .favorite(roomID: room, messageID: message, isFavorited: row["is_favorited"])
-            } else { projectionRevision = 0; projected = fallback }
         }
         if let row = try Row.fetchOne(db, sql: "SELECT payload,revision FROM v2_personal_preference_confirmed WHERE ordering_key=?", arguments: [fallback.orderingKey]),
            row["revision"] as Int64 >= projectionRevision {
             switch try JSONDecoder().decode(V2PersonalPreferenceValue.self, from: row["payload"]) {
             case .conversationState(let value): return .conversation(roomID: value.roomID, isPinned: value.isPinned, isArchived: value.isArchived, muteUntil: value.muteUntil)
-            case .messageFavorite(let value): return .favorite(roomID: value.roomID, messageID: value.messageID, isFavorited: value.isFavorited)
             }
         }
         return projected

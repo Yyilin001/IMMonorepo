@@ -1902,40 +1902,112 @@ class ImCommunity {
   }
 }
 
-class ImFavoriteMessage {
-  ImFavoriteMessage({
+class ImFavoriteAttachment {
+  ImFavoriteAttachment({
     required this.id,
-    required this.roomId,
-    required this.roomTitle,
-    required this.senderId,
-    required this.text,
-    this.createdAt,
-    required this.attachmentNames,
+    required this.name,
+    required this.contentType,
+    required this.byteCount,
   });
 
   String id;
 
-  String roomId;
+  String name;
 
-  String roomTitle;
+  String contentType;
 
-  String senderId;
-
-  String text;
-
-  int? createdAt;
-
-  List<String> attachmentNames;
+  int byteCount;
 
   List<Object?> _toList() {
     return <Object?>[
       id,
-      roomId,
-      roomTitle,
-      senderId,
+      name,
+      contentType,
+      byteCount,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static ImFavoriteAttachment decode(Object result) {
+    result as List<Object?>;
+    return ImFavoriteAttachment(
+      id: result[0]! as String,
+      name: result[1]! as String,
+      contentType: result[2]! as String,
+      byteCount: result[3]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! ImFavoriteAttachment || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(id, other.id) && _deepEquals(name, other.name) && _deepEquals(contentType, other.contentType) && _deepEquals(byteCount, other.byteCount);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'ImFavoriteAttachment(id: $id, name: $name, contentType: $contentType, byteCount: $byteCount)';
+  }
+}
+
+class ImFavoriteMessage {
+  ImFavoriteMessage({
+    required this.id,
+    required this.sourceName,
+    required this.senderName,
+    required this.text,
+    required this.savedAtMS,
+    required this.messageTimeMS,
+    required this.state,
+    this.replyPreview,
+    required this.attachments,
+    required this.entities,
+  });
+
+  String id;
+
+  String sourceName;
+
+  String senderName;
+
+  String text;
+
+  int savedAtMS;
+
+  int messageTimeMS;
+
+  String state;
+
+  String? replyPreview;
+
+  List<ImFavoriteAttachment> attachments;
+
+  List<ImEntity> entities;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      id,
+      sourceName,
+      senderName,
       text,
-      createdAt,
-      attachmentNames,
+      savedAtMS,
+      messageTimeMS,
+      state,
+      replyPreview,
+      attachments,
+      entities,
     ];
   }
 
@@ -1946,12 +2018,15 @@ class ImFavoriteMessage {
     result as List<Object?>;
     return ImFavoriteMessage(
       id: result[0]! as String,
-      roomId: result[1]! as String,
-      roomTitle: result[2]! as String,
-      senderId: result[3]! as String,
-      text: result[4]! as String,
-      createdAt: result[5] as int?,
-      attachmentNames: (result[6]! as List<Object?>).cast<String>(),
+      sourceName: result[1]! as String,
+      senderName: result[2]! as String,
+      text: result[3]! as String,
+      savedAtMS: result[4]! as int,
+      messageTimeMS: result[5]! as int,
+      state: result[6]! as String,
+      replyPreview: result[7] as String?,
+      attachments: (result[8]! as List<Object?>).cast<ImFavoriteAttachment>(),
+      entities: (result[9]! as List<Object?>).cast<ImEntity>(),
     );
   }
 
@@ -1964,7 +2039,7 @@ class ImFavoriteMessage {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(id, other.id) && _deepEquals(roomId, other.roomId) && _deepEquals(roomTitle, other.roomTitle) && _deepEquals(senderId, other.senderId) && _deepEquals(text, other.text) && _deepEquals(createdAt, other.createdAt) && _deepEquals(attachmentNames, other.attachmentNames);
+    return _deepEquals(id, other.id) && _deepEquals(sourceName, other.sourceName) && _deepEquals(senderName, other.senderName) && _deepEquals(text, other.text) && _deepEquals(savedAtMS, other.savedAtMS) && _deepEquals(messageTimeMS, other.messageTimeMS) && _deepEquals(state, other.state) && _deepEquals(replyPreview, other.replyPreview) && _deepEquals(attachments, other.attachments) && _deepEquals(entities, other.entities);
   }
 
   @override
@@ -1973,7 +2048,7 @@ class ImFavoriteMessage {
 
   @override
   String toString() {
-    return 'ImFavoriteMessage(id: $id, roomId: $roomId, roomTitle: $roomTitle, senderId: $senderId, text: $text, createdAt: $createdAt, attachmentNames: $attachmentNames)';
+    return 'ImFavoriteMessage(id: $id, sourceName: $sourceName, senderName: $senderName, text: $text, savedAtMS: $savedAtMS, messageTimeMS: $messageTimeMS, state: $state, replyPreview: $replyPreview, attachments: $attachments, entities: $entities)';
   }
 }
 
@@ -2241,17 +2316,20 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is ImCommunity) {
       buffer.putUint8(155);
       writeValue(buffer, value.encode());
-    }    else if (value is ImFavoriteMessage) {
+    }    else if (value is ImFavoriteAttachment) {
       buffer.putUint8(156);
       writeValue(buffer, value.encode());
-    }    else if (value is ImFavorites) {
+    }    else if (value is ImFavoriteMessage) {
       buffer.putUint8(157);
       writeValue(buffer, value.encode());
-    }    else if (value is ImReaders) {
+    }    else if (value is ImFavorites) {
       buffer.putUint8(158);
       writeValue(buffer, value.encode());
-    }    else if (value is WindowView) {
+    }    else if (value is ImReaders) {
       buffer.putUint8(159);
+      writeValue(buffer, value.encode());
+    }    else if (value is WindowView) {
+      buffer.putUint8(160);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -2316,12 +2394,14 @@ class _PigeonCodec extends StandardMessageCodec {
       case 155:
         return ImCommunity.decode(readValue(buffer)!);
       case 156:
-        return ImFavoriteMessage.decode(readValue(buffer)!);
+        return ImFavoriteAttachment.decode(readValue(buffer)!);
       case 157:
-        return ImFavorites.decode(readValue(buffer)!);
+        return ImFavoriteMessage.decode(readValue(buffer)!);
       case 158:
-        return ImReaders.decode(readValue(buffer)!);
+        return ImFavorites.decode(readValue(buffer)!);
       case 159:
+        return ImReaders.decode(readValue(buffer)!);
+      case 160:
         return WindowView.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -3360,14 +3440,66 @@ class ImHost {
     return pigeonVar_replyValue! as ImFavorites;
   }
 
-  Future<void> setFavorite(String roomId, String messageId, bool favorited) async {
-    final pigeonVar_channelName = 'dev.flutter.pigeon.im_flutter_sdk.ImHost.setFavorite$pigeonVar_messageChannelSuffix';
+  Future<void> createFavorite(String roomId, String messageId, int revision) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.im_flutter_sdk.ImHost.createFavorite$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[roomId, messageId, favorited]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[roomId, messageId, revision]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<void> deleteFavorite(String favoriteId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.im_flutter_sdk.ImHost.deleteFavorite$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[favoriteId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<ImFavoriteMessage?> favoriteDetail(String favoriteId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.im_flutter_sdk.ImHost.favoriteDetail$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[favoriteId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as ImFavoriteMessage?;
+  }
+
+  Future<void> exportFavoriteAttachment(String favoriteId, String mediaId, String destination) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.im_flutter_sdk.ImHost.exportFavoriteAttachment$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[favoriteId, mediaId, destination]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
         pigeonVar_replyList,

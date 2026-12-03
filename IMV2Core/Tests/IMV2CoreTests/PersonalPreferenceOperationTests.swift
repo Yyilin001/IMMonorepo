@@ -31,16 +31,16 @@ struct PersonalPreferenceOperationTests {
         let actor = try UserID("actor")
         let room = try RoomID("room")
         let other = try RoomID("other")
-        let command = try V2MessageFavoriteCommand(
-            operationID: .init("operation"), roomID: room, messageID: .init("message"), isFavorited: true,
+        let command = try V2ConversationStateCommand(
+            operationID: .init("operation"), roomID: room, isPinned: true, isArchived: false, muteUntil: nil,
             expectedRevision: .initial, firstSubmissionDeadlineMilliseconds: 1000)
-        let value = V2MessageFavorite(
-            roomID: other, messageID: command.messageID, isFavorited: true, updatedAt: Date(),
+        let value = V2ConversationState(
+            roomID: other, isPinned: true, isArchived: false, muteUntil: nil, updatedAt: Date(),
             revision: .init(rawValue: 1)!)
         #expect(throws: V2PersonalPreferenceOperationError.invalidReceipt) {
             try V2PersonalPreferenceReceipt(
                 identity: command.identity(actorUserID: actor), fingerprint: command.fingerprint(actorUserID: actor),
-                outcome: .committed(.messageFavorite(value)), resolvedAtMilliseconds: 1)
+                outcome: .committed(.conversationState(value)), resolvedAtMilliseconds: 1)
         }
     }
 }

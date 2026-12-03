@@ -470,7 +470,6 @@ struct V2SignedInRootView: View {
     let signOut: @MainActor @Sendable () async -> Void
     @State private var signOutTask: Task<Void, Never>?
     @State private var presentedSettingsSheet: PresentedSettingsSheet?
-    @State private var conversationAfterSettingsDismissal: V2ConversationRoute?
     @State var rootNavigation = V2RootNavigationStore()
     @State private var signedInProfilePageID = UUID()
 
@@ -629,18 +628,10 @@ struct V2SignedInRootView: View {
             }
             .environment(\.v2ResourceNavigation, rootNavigation)
             .onDisappear { signOutTask?.cancel() }
-            .sheet(item: $presentedSettingsSheet, onDismiss: {
-                guard let route = conversationAfterSettingsDismissal else { return }
-                conversationAfterSettingsDismissal = nil
-                rootNavigation.showConversation(roomID: route.roomID, messageID: route.messageID)
-            }) { sheet in
+            .sheet(item: $presentedSettingsSheet) { sheet in
                 switch sheet {
                 case .favorites:
-                    V2FavoriteMessagesSheet(store: conversationStore) { item in
-                        conversationAfterSettingsDismissal = .init(roomID: item.roomID, messageID: item.id)
-                        presentedSettingsSheet = nil
-                    }
-
+                    V2FavoriteMessagesSheet(store: conversationStore)
                 case .accountSecurity:
                     if let passwordLifecycleClient {
                         NavigationStack { V2AccountSecurityView(client: passwordLifecycleClient, passwordChanged: signOut) }

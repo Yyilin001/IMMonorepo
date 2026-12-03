@@ -120,7 +120,10 @@ struct V2MockPreview: View {
         switch screen {
         case "chat":
             if conversations.state == .loaded {
-                NavigationStack { V2ConversationDetailView(store: conversations.detailStore(for: V2MockPreviewSource.room)) }
+                NavigationStack {
+                    V2ConversationDetailView(store: conversations.detailStore(for: V2MockPreviewSource.room),
+                        initiallyFocusedMessageID: ProcessInfo.processInfo.arguments.contains("-v2-mock-focused-history") ? "history-24" : nil)
+                }
             } else {
                 ProgressView("正在载入示例消息…")
             }
@@ -234,10 +237,31 @@ private actor V2MockPreviewSource: V2GroupMemberDirectoryReading, V2GroupCreatio
     func conversationSummaryPage(for userID: String, isArchived: Bool, before cursor: V2ClientConversationListCursor?, limit: Int) async throws -> V2ConversationListPage {
         let names = ["产品设计讨论", "周末出行计划", "iOS 开发交流", "读书分享"] + (createdGroupTitle.map { [$0] } ?? [])
         let previews = ["新的界面方案已经整理好了，大家看看～", "周六上午十点集合，可以吗？", "这个版本的动画流畅了很多 👍", "推荐大家看看这本书", "暂无消息"]
-        let items = names.indices.map { i in V2ConversationListItem(id: String(format: "00000000-0000-0000-0000-%012d", 101 + i), title: names[i], preview: previews[i], lastActivity: Date().addingTimeInterval(Double(-i * 1800)), isOutgoing: i == 2, kind: .group, isPinned: i == 0, unreadCount: i == 0 ? 3 : 0) }
+        var items = names.indices.map { i in V2ConversationListItem(id: String(format: "00000000-0000-0000-0000-%012d", 101 + i), title: names[i], preview: previews[i], lastActivity: Date().addingTimeInterval(Double(-i * 1800)), isOutgoing: i == 2, kind: .group, isPinned: i == 0, unreadCount: i == 0 ? 3 : 0) }
+        if ProcessInfo.processInfo.arguments.contains("-v2-mock-long-inbox") {
+            items += (1...64).map { i in
+                .init(id: String(format: "00000000-0000-0000-0000-%012d", 1_000 + i),
+                      title: "滚动测试群 \(i)", preview: "", lastActivity: .distantPast,
+                      isOutgoing: false, kind: .group)
+            }
+        }
         return .init(items: isArchived || cursor != nil ? [] : items, nextCursor: nil)
     }
     func timelinePage(in roomID: String, for userID: String, before cursor: V2ConversationTimelineCursor?, limit: Int) async throws -> V2ConversationTimelinePage {
+        if ProcessInfo.processInfo.arguments.contains("-v2-mock-paged-history") {
+            let end = cursor.map { Int($0.timelineSequence) - 1 } ?? 30
+            guard end > 0 else { return .init(items: [], olderCursor: nil) }
+            // Leave time to observe a settled viewport while the older page is in flight.
+            if cursor != nil { try await Task.sleep(for: .seconds(3)) }
+            let start = ProcessInfo.processInfo.arguments.contains("-v2-mock-focused-history") ? 1 : max(1, end - 9)
+            let items = (start...end).map { i in
+                V2ConversationTimelineItem.message(.init(id: "history-\(i)", roomSequence: UInt64(i), revision: 1,
+                    text: "历史消息 \(i) " + String(repeating: "测试不同消息高度。", count: i % 5 + 1),
+                    createdAt: Date(timeIntervalSince1970: Double(i)), isOutgoing: i.isMultiple(of: 2),
+                    isWithdrawn: false), timelineSequence: UInt64(i))
+            }
+            return .init(items: items, olderCursor: start > 1 ? items.first?.cursor : nil)
+        }
         let texts = ["大家早上好！我们今天一起看一下新的界面。", "会话列表和联系人页面都已经完成了。", "收到，我觉得布局挺清楚的 👍", "晚点我再补充一下交互细节。", "好的，下午三点一起讨论～"]
         return .init(items: cursor == nil ? texts.indices.map { i in .message(.init(id: "mock-message-\(i)", roomSequence: UInt64(i + 1), revision: 1, text: texts[i], createdAt: Date().addingTimeInterval(Double(i - 5) * 120), isOutgoing: i == 2 || i == 4, isWithdrawn: false, senderUserID: try! UserID("00000000-0000-0000-0000-000000000201")), timelineSequence: UInt64(i + 1)) } + (sentMessages[roomID] ?? []).enumerated().map { .message($0.element, timelineSequence: UInt64($0.offset + 6)) } : [], olderCursor: nil)
     }

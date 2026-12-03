@@ -24,7 +24,7 @@ extension GRDBV2LocalSyncStore {
                           JOIN v2_operation_work completed ON completed.work_id=newer.work_id
                           WHERE newer.account_id=p.account_id AND newer.local_sequence>p.local_sequence
                             AND completed.execution_state='committed')))
-                    OR (w.operation_kind IN ('conversationPreference','messageFavorite') AND EXISTS(
+                    OR (w.operation_kind = 'conversationPreference' AND EXISTS(
                       SELECT 1 FROM v2_personal_preference_intents p WHERE p.work_id=w.work_id))
                     OR (w.operation_kind IN ('contactAlias','groupNickname') AND EXISTS(
                       SELECT 1 FROM v2_name_operations p WHERE p.work_id=w.work_id

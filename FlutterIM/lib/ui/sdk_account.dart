@@ -878,8 +878,15 @@ class _FavoritesPage extends StatefulWidget {
 
 class _FavoritesPageState extends State<_FavoritesPage> {
   final messages = <ImFavoriteMessage>[];
-  bool loading = true, more = false, hasMore = false;
+  bool loading = false, more = false, hasMore = false;
   String? error;
+  Timer? retryStatus;
+  int pages = 1;
+  @override
+  void dispose() {
+    retryStatus?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -891,6 +898,7 @@ class _FavoritesPageState extends State<_FavoritesPage> {
 
   Future<void> load({bool next = false}) async {
     if (loading || more) return;
+    retryStatus?.cancel();
     setState(() {
       if (next) {
         more = true;
@@ -900,17 +908,36 @@ class _FavoritesPageState extends State<_FavoritesPage> {
       error = null;
     });
     try {
-      final page = await _SdkScope.of(
-        context,
-      )!.client!.favorites(next: next);
+      final client = _SdkScope.of(context)!.client!;
+      final loaded = <ImFavoriteMessage>[];
+      var page = await client.favorites(next: next);
+      loaded.addAll(page.messages);
+      if (!next) {
+        for (var i = 1; i < pages && page.hasMore; i++) {
+          page = await client.favorites(next: true);
+          loaded.addAll(page.messages);
+        }
+      }
       if (!mounted) return;
       setState(() {
-        if (!next) messages.clear();
-        messages.addAll(page.messages);
+        if (next) {
+          pages++;
+        } else {
+          messages.clear();
+        }
+        final ids = messages.map((m) => m.id).toSet();
+        messages.addAll(loaded.where((m) => ids.add(m.id)));
         hasMore = page.hasMore;
         loading = false;
         more = false;
       });
+      if (messages.any((m) => m.state == 'pending')) {
+        retryStatus = Timer(const Duration(seconds: 2), () {
+          if (mounted && ModalRoute.isCurrentOf(context) != false) {
+            unawaited(load());
+          }
+        });
+      }
     } catch (failure) {
       if (!mounted) return;
       setState(() {
@@ -921,21 +948,17 @@ class _FavoritesPageState extends State<_FavoritesPage> {
     }
   }
 
-  Future<void> unfavorite(ImFavoriteMessage message) async {
+  Future<void> deleteFavorite(ImFavoriteMessage message) async {
     try {
-      await _SdkScope.of(
-        context,
-      )!.client!.setFavorite(message.roomId, message.id, favorited: false);
+      await _SdkScope.of(context)!.client!.deleteFavorite(message.id);
       if (!mounted) return;
       setState(() => messages.removeWhere((item) => item.id == message.id));
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已取消收藏')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已删除这份收藏')));
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(_errorText(failure))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_errorText(failure))));
     }
   }
 
@@ -953,10 +976,7 @@ class _FavoritesPageState extends State<_FavoritesPage> {
       if (error != null)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Text(
-            error!,
-            style: const TextStyle(color: Color(0xFFB3261E)),
-          ),
+          child: Text(error!, style: const TextStyle(color: Color(0xFFB3261E))),
         ),
       if (loading)
         const Padding(
@@ -979,33 +999,37 @@ class _FavoritesPageState extends State<_FavoritesPage> {
           key: ValueKey('favorite-${message.id}'),
           leading: const Icon(Icons.star_rounded, color: Color(0xFFD79A2B)),
           title: Text(
-            message.roomTitle,
+            [
+              message.sourceName,
+              _favoriteStateLabel(message.state),
+            ].where((s) => s.isNotEmpty).join(" · "),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           subtitle: Text(
             message.text.isNotEmpty
                 ? message.text
-                : message.attachmentNames.isEmpty
+                : message.attachments.isEmpty
                 ? '[附件]'
-                : message.attachmentNames.join('、'),
+                : message.attachments.map((a) => a.name).join('、'),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
           trailing: IconButton(
-            tooltip: '取消收藏',
-            icon: const Icon(Icons.star_outline_rounded, color: muted),
-            onPressed: () => unfavorite(message),
+            tooltip: '删除这份收藏',
+            icon: const Icon(Icons.delete_outline, color: muted),
+            onPressed: () => deleteFavorite(message),
           ),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => _LocatedMessagePage(
-                client: _SdkScope.of(context)!.client!,
-                roomId: message.roomId,
-                messageId: message.id,
+          onTap: () async {
+            final client = _SdkScope.of(context)!.client!;
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    _FavoriteDetailPage(snapshot: message, client: client),
               ),
-            ),
-          ),
+            );
+            if (mounted) await load();
+          },
         ),
       if (hasMore)
         TextButton(
@@ -1014,6 +1038,181 @@ class _FavoritesPageState extends State<_FavoritesPage> {
         ),
     ],
   );
+}
+
+String _favoriteStateLabel(String state) => switch (state) {
+  'pending' => '待同步',
+  'failed' => '未能收藏，原消息已变化、不可读取或内容过大',
+  _ => '',
+};
+
+class _FavoriteDetailPage extends StatefulWidget {
+  const _FavoriteDetailPage({required this.snapshot, required this.client});
+  final ImFavoriteMessage snapshot;
+  final ImClient client;
+  @override
+  State<_FavoriteDetailPage> createState() => _FavoriteDetailPageState();
+}
+
+class _FavoriteDetailPageState extends State<_FavoriteDetailPage> {
+  late ImFavoriteMessage? current = widget.snapshot;
+  Timer? recheck;
+  String? opening, readError;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(refresh());
+  }
+
+  @override
+  void dispose() {
+    recheck?.cancel();
+    super.dispose();
+  }
+
+  Future<void> refresh() async {
+    recheck?.cancel();
+    try {
+      final value = await widget.client.favoriteDetail(widget.snapshot.id);
+      if (!mounted) return;
+      setState(() {
+        current = value;
+        readError = null;
+      });
+      if (value?.state == 'pending') {
+        recheck = Timer(const Duration(seconds: 2), refresh);
+      }
+    } catch (error) {
+      if (mounted) setState(() => readError = _errorText(error));
+    }
+  }
+
+  Future<void> open(ImFavoriteAttachment attachment) async {
+    if (opening != null) return;
+    setState(() => opening = attachment.id);
+    try {
+      await saveAttachmentCopy(
+        name: attachment.name,
+        write: (path) => widget.client.exportFavoriteAttachment(
+          widget.snapshot.id,
+          attachment.id,
+          path,
+        ),
+        chooseDestination: (path) async {
+          if (!mounted || ModalRoute.isCurrentOf(context) == false) return null;
+          if (attachment.contentType.startsWith('image/')) {
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => Scaffold(
+                  appBar: AppBar(title: Text(attachment.name)),
+                  body: Center(
+                    child: InteractiveViewer(child: Image.file(File(path))),
+                  ),
+                ),
+              ),
+            );
+            return null;
+          }
+          return FlutterFileDialog.saveFile(
+            params: SaveFileDialogParams(sourceFilePath: path),
+          );
+        },
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_errorText(error))));
+      }
+    } finally {
+      if (mounted) setState(() => opening = null);
+    }
+  }
+
+  Future<void> delete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('删除这份收藏？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      await widget.client.deleteFavorite(widget.snapshot.id);
+      if (mounted) Navigator.pop(context);
+    } catch (error) {
+      if (mounted) setState(() => readError = _errorText(error));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = current;
+    if (message == null) {
+      return const _ProfileScaffold(title: '收藏详情', children: [Text('此收藏已移除')]);
+    }
+    String date(int ms) =>
+        DateTime.fromMillisecondsSinceEpoch(ms)
+            .toLocal()
+            .toString()
+            .split('.')
+            .first;
+    return _ProfileScaffold(
+      title: '收藏详情',
+      children: [
+        if (readError != null)
+          TextButton(onPressed: refresh, child: Text('$readError · 重试')),
+        if (message.replyPreview case final String quote) Text('↪ $quote'),
+        Text(
+          message.senderName,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        Text(message.sourceName),
+        Text('消息时间 ${date(message.messageTimeMS)}'),
+        Text('收藏时间 ${date(message.savedAtMS)}'),
+        if (message.state != 'saved') Text(_favoriteStateLabel(message.state)),
+        if (message.text.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: SelectableText.rich(
+              TextSpan(
+                children: _richMessageSpans(
+                  message.text,
+                  message.entities,
+                  DefaultTextStyle.of(context).style,
+                ),
+              ),
+            ),
+          ),
+        for (final attachment in message.attachments)
+          ListTile(
+            leading: const Icon(Icons.attach_file),
+            title: Text(attachment.name),
+            subtitle: Text(
+              '${attachment.contentType} · ${attachment.byteCount} 字节',
+            ),
+            trailing: opening == attachment.id
+                ? const CircularProgressIndicator()
+                : null,
+            enabled: message.state == 'saved' && opening == null,
+            onTap: () => open(attachment),
+          ),
+        TextButton(
+          onPressed: opening == null ? delete : null,
+          child: const Text('删除这份收藏'),
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> _openConnectionSheet(BuildContext context) {

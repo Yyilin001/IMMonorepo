@@ -33,7 +33,7 @@ final class V2ConversationDetailStore {
     private let messageWithdrawer: (any V2MessageWithdrawing)?
     private let messageEditor: (any V2MessageEditing)?
     private let readReceiptReporter: (any V2ConversationReadReporting)?
-    private let messageFavoriter: (any V2MessageFavoriting)?
+    private let favoriteSnapshots: V2FavoriteSnapshotService?
     private let messageForwarder: (any V2MessageForwarding)?
     let forwardTargets: [V2ConversationForwardTarget]
     private let groupAvatarManager: (any V2GroupAvatarManaging)?
@@ -246,7 +246,7 @@ final class V2ConversationDetailStore {
         messageWithdrawer = environment.messages.withdrawer
         messageEditor = environment.messages.editor
         readReceiptReporter = environment.messages.readReceiptReporter
-        messageFavoriter = environment.messages.favoriter
+        favoriteSnapshots = environment.messages.favoriteSnapshots
         messageForwarder = environment.messages.forwarder
         forwardTargets = context.forwardTargets
         groupAvatarManager = environment.groups.avatarManager
@@ -1107,24 +1107,12 @@ final class V2ConversationDetailStore {
     }
 
 
-    func setFavorite(_ message: V2ConversationMessageItem, desired: Bool? = nil) async {
-        guard !message.isWithdrawn, beginMessageAction(for: message) else { return }
-        defer { finishMessageAction(for: message) }
-        guard let messageFavoriter else { messageActionFeedback = "收藏暂不可用。"; return }
+    func createFavorite(_ message: V2ConversationMessageItem) async {
+        guard !message.isWithdrawn, let favoriteSnapshots else { return }
         do {
-            var current = message.isFavorited
-            if desired == nil, let manager = messageFavoriter as? any V2PersonalPreferenceManaging,
-               case .favorite(_, _, let saved) = try await manager.desiredPreferenceTarget(.favorite(roomID: .init(roomID), messageID: .init(message.id), isFavorited: current)) { current = saved }
-            let target = desired ?? !current
-            let outcome = try await messageFavoriter.setFavorite(roomID: roomID, messageID: message.id, isFavorited: target)
-            try Task.checkCancellation()
-            switch outcome {
-            case .accepted: messageActionFeedback = target ? "已收藏，正在同步。" : "已取消收藏，正在同步。"; await refresh()
-            case .queuedForRetry: messageActionFeedback = "收藏操作已安全保存，连接恢复后会重试。"
-            case .rejected(let code): messageActionFeedback = "收藏被拒绝（\(code)）。"
-            }
-        } catch is CancellationError { return }
-        catch { messageActionFeedback = "无法保存收藏操作。" }
+            _ = try await favoriteSnapshots.create(roomID: .init(roomID), messageID: .init(message.id), revision: message.revision)
+            messageActionFeedback = "已存入本机收藏，等待同步。"
+        } catch is CancellationError { } catch { messageActionFeedback = "无法保存收藏。" }
     }
 
     func beginForwardSelection(with message: V2ConversationMessageItem? = nil) {

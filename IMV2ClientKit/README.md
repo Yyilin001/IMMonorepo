@@ -28,7 +28,13 @@
 - `V2CommandOutboxEngine` 与 `V2MembershipCommandOutboxEngine`：分别管理消息和成员变更的持久化发件箱。成员变更保留操作 ID、预期版本、重试计划与终态结果。遇到 `REVISION_CONFLICT` 时保存服务端当前版本，不以过时意图继续重试。
 - `V2LocalStoreBootstrapper`：本地存储的唯一生产入口，将 SQLite 数据库绑定到设备专属 Keychain 标记。标记缺失或不匹配时，将数据库视为导入数据，丢弃后通过认证同步重建；Keychain 暂时不可用时暂停启动，不修改数据库。
 
-尚未发布的本地投影数据库在初始化时一次安装完整的当前结构，历史结构升级和投影回填已移除。重新打开当前数据库会保留排队命令、完成回执、成员围栏和快照导入进度。独立搜索数据库同样只初始化当前结构。
+新建本地投影数据库直接安装当前结构。切换独立收藏时，已有数据库会定向丢弃旧收藏和对应的偏好任务，然后请求一次账号快照重建。原有聊天、其他偏好及待发送消息保留。独立搜索数据库的结构不变。
+
+## 独立收藏快照
+
+账号会话持有一个 `V2FavoriteSnapshotService`。调用 `create(roomID:messageID:revision:)` 时传入界面正显示的版本，每次调用都返回一个新 UUID。本机先保存这份内容及待提交意图。会话启动时运行 `run()`，退出时取消任务。未知提交结果使用同一个 UUID 重试，来源失效时保留失败状态供用户查看和删除。
+
+列表调用 `favoritePage(before:limit:)`，详情调用 `favorite(id:)`，页面可通过 `favoriteChanges()` 观察本账号的变动。已保存条目按自身时间分页，详情和附件从收藏本身读取。共享移动接口的 `favoriteDetail`、`openFavoriteResource` 和流式导出都接受收藏 ID。按 ID 删除一份不会影响其他副本。账号切换、资源保留和多端同步约定见[收藏方案](../docs/proposals/favorite-snapshots.md)。
 
 ## 共享运行时与平台适配（第二阶段）
 

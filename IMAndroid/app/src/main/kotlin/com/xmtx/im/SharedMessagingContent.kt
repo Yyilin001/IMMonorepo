@@ -55,9 +55,11 @@ import com.xmtx.im.sharedsdk.*
     }
 }
 @Composable internal fun SharedMessageActions(state: SharedAppState, room: String, message: SharedMessage, model: SharedAppViewModel, readers: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var editing by remember(message.id) { mutableStateOf(false) }; var withdrawing by remember(message.id) { mutableStateOf(false) }
     var draft by remember(message.id) { mutableStateOf("") }; var original by remember(message.id) { mutableStateOf(message) }
     Row {
+        if (!message.withdrawn) TextButton({ model.createFavorite(room, message) { android.widget.Toast.makeText(context, "已存入本机收藏，等待同步", android.widget.Toast.LENGTH_SHORT).show() } }, enabled = !state.busy, modifier = Modifier.testTag("shared_favorite_${message.id}")) { Text("收藏") }
         if (message.senderID == state.snapshot?.userID && !message.withdrawn) Text(if (message.readByPeer) "已读" else "已发送", modifier = Modifier.testTag("shared_read_state_${message.id}"))
         if (message.canMutate) {
             TextButton({ original = message; draft = message.text; editing = true }, enabled = !state.busy, modifier = Modifier.testTag("shared_edit_${message.id}")) { Text("编辑") }

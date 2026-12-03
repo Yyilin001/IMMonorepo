@@ -1720,67 +1720,132 @@ struct ImCommunity: Hashable, CustomStringConvertible {
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
-struct ImFavoriteMessage: Hashable, CustomStringConvertible {
+struct ImFavoriteAttachment: Hashable, CustomStringConvertible {
   var id: String
-  var roomId: String
-  var roomTitle: String
-  var senderId: String
-  var text: String
-  var createdAt: Int64? = nil
-  var attachmentNames: [String]
+  var name: String
+  var contentType: String
+  var byteCount: Int64
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
-  static func fromList(_ pigeonVar_list: [Any?]) -> ImFavoriteMessage? {
+  static func fromList(_ pigeonVar_list: [Any?]) -> ImFavoriteAttachment? {
     let id = pigeonVar_list[0] as! String
-    let roomId = pigeonVar_list[1] as! String
-    let roomTitle = pigeonVar_list[2] as! String
-    let senderId = pigeonVar_list[3] as! String
-    let text = pigeonVar_list[4] as! String
-    let createdAt: Int64? = nilOrValue(pigeonVar_list[5])
-    let attachmentNames = pigeonVar_list[6] as! [String]
+    let name = pigeonVar_list[1] as! String
+    let contentType = pigeonVar_list[2] as! String
+    let byteCount = pigeonVar_list[3] as! Int64
 
-    return ImFavoriteMessage(
+    return ImFavoriteAttachment(
       id: id,
-      roomId: roomId,
-      roomTitle: roomTitle,
-      senderId: senderId,
-      text: text,
-      createdAt: createdAt,
-      attachmentNames: attachmentNames
+      name: name,
+      contentType: contentType,
+      byteCount: byteCount
     )
   }
   func toList() -> [Any?] {
     return [
       id,
-      roomId,
-      roomTitle,
-      senderId,
+      name,
+      contentType,
+      byteCount,
+    ]
+  }
+  static func == (lhs: ImFavoriteAttachment, rhs: ImFavoriteAttachment) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.name, rhs.name) && MessagesPigeonInternal.deepEquals(lhs.contentType, rhs.contentType) && MessagesPigeonInternal.deepEquals(lhs.byteCount, rhs.byteCount)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("ImFavoriteAttachment")
+    MessagesPigeonInternal.deepHash(value: id, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: name, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: contentType, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: byteCount, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "ImFavoriteAttachment(id: \(String(describing: id)), name: \(String(describing: name)), contentType: \(String(describing: contentType)), byteCount: \(String(describing: byteCount)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct ImFavoriteMessage: Hashable, CustomStringConvertible {
+  var id: String
+  var sourceName: String
+  var senderName: String
+  var text: String
+  var savedAtMS: Int64
+  var messageTimeMS: Int64
+  var state: String
+  var replyPreview: String? = nil
+  var attachments: [ImFavoriteAttachment]
+  var entities: [ImEntity]
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> ImFavoriteMessage? {
+    let id = pigeonVar_list[0] as! String
+    let sourceName = pigeonVar_list[1] as! String
+    let senderName = pigeonVar_list[2] as! String
+    let text = pigeonVar_list[3] as! String
+    let savedAtMS = pigeonVar_list[4] as! Int64
+    let messageTimeMS = pigeonVar_list[5] as! Int64
+    let state = pigeonVar_list[6] as! String
+    let replyPreview: String? = nilOrValue(pigeonVar_list[7])
+    let attachments = pigeonVar_list[8] as! [ImFavoriteAttachment]
+    let entities = pigeonVar_list[9] as! [ImEntity]
+
+    return ImFavoriteMessage(
+      id: id,
+      sourceName: sourceName,
+      senderName: senderName,
+      text: text,
+      savedAtMS: savedAtMS,
+      messageTimeMS: messageTimeMS,
+      state: state,
+      replyPreview: replyPreview,
+      attachments: attachments,
+      entities: entities
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      id,
+      sourceName,
+      senderName,
       text,
-      createdAt,
-      attachmentNames,
+      savedAtMS,
+      messageTimeMS,
+      state,
+      replyPreview,
+      attachments,
+      entities,
     ]
   }
   static func == (lhs: ImFavoriteMessage, rhs: ImFavoriteMessage) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.roomId, rhs.roomId) && MessagesPigeonInternal.deepEquals(lhs.roomTitle, rhs.roomTitle) && MessagesPigeonInternal.deepEquals(lhs.senderId, rhs.senderId) && MessagesPigeonInternal.deepEquals(lhs.text, rhs.text) && MessagesPigeonInternal.deepEquals(lhs.createdAt, rhs.createdAt) && MessagesPigeonInternal.deepEquals(lhs.attachmentNames, rhs.attachmentNames)
+    return MessagesPigeonInternal.deepEquals(lhs.id, rhs.id) && MessagesPigeonInternal.deepEquals(lhs.sourceName, rhs.sourceName) && MessagesPigeonInternal.deepEquals(lhs.senderName, rhs.senderName) && MessagesPigeonInternal.deepEquals(lhs.text, rhs.text) && MessagesPigeonInternal.deepEquals(lhs.savedAtMS, rhs.savedAtMS) && MessagesPigeonInternal.deepEquals(lhs.messageTimeMS, rhs.messageTimeMS) && MessagesPigeonInternal.deepEquals(lhs.state, rhs.state) && MessagesPigeonInternal.deepEquals(lhs.replyPreview, rhs.replyPreview) && MessagesPigeonInternal.deepEquals(lhs.attachments, rhs.attachments) && MessagesPigeonInternal.deepEquals(lhs.entities, rhs.entities)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("ImFavoriteMessage")
     MessagesPigeonInternal.deepHash(value: id, hasher: &hasher)
-    MessagesPigeonInternal.deepHash(value: roomId, hasher: &hasher)
-    MessagesPigeonInternal.deepHash(value: roomTitle, hasher: &hasher)
-    MessagesPigeonInternal.deepHash(value: senderId, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: sourceName, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: senderName, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: text, hasher: &hasher)
-    MessagesPigeonInternal.deepHash(value: createdAt, hasher: &hasher)
-    MessagesPigeonInternal.deepHash(value: attachmentNames, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: savedAtMS, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: messageTimeMS, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: state, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: replyPreview, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: attachments, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: entities, hasher: &hasher)
   }
 
   public var description: String {
-    return "ImFavoriteMessage(id: \(String(describing: id)), roomId: \(String(describing: roomId)), roomTitle: \(String(describing: roomTitle)), senderId: \(String(describing: senderId)), text: \(String(describing: text)), createdAt: \(String(describing: createdAt)), attachmentNames: \(String(describing: attachmentNames)))"
+    return "ImFavoriteMessage(id: \(String(describing: id)), sourceName: \(String(describing: sourceName)), senderName: \(String(describing: senderName)), text: \(String(describing: text)), savedAtMS: \(String(describing: savedAtMS)), messageTimeMS: \(String(describing: messageTimeMS)), state: \(String(describing: state)), replyPreview: \(String(describing: replyPreview)), attachments: \(String(describing: attachments)), entities: \(String(describing: entities)))"
   }
 }
 
@@ -1987,12 +2052,14 @@ private class MessagesPigeonCodecReader: FlutterStandardReader {
     case 155:
       return ImCommunity.fromList(self.readValue() as! [Any?])
     case 156:
-      return ImFavoriteMessage.fromList(self.readValue() as! [Any?])
+      return ImFavoriteAttachment.fromList(self.readValue() as! [Any?])
     case 157:
-      return ImFavorites.fromList(self.readValue() as! [Any?])
+      return ImFavoriteMessage.fromList(self.readValue() as! [Any?])
     case 158:
-      return ImReaders.fromList(self.readValue() as! [Any?])
+      return ImFavorites.fromList(self.readValue() as! [Any?])
     case 159:
+      return ImReaders.fromList(self.readValue() as! [Any?])
+    case 160:
       return WindowView.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -2083,17 +2150,20 @@ private class MessagesPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? ImCommunity {
       super.writeByte(155)
       super.writeValue(value.toList())
-    } else if let value = value as? ImFavoriteMessage {
+    } else if let value = value as? ImFavoriteAttachment {
       super.writeByte(156)
       super.writeValue(value.toList())
-    } else if let value = value as? ImFavorites {
+    } else if let value = value as? ImFavoriteMessage {
       super.writeByte(157)
       super.writeValue(value.toList())
-    } else if let value = value as? ImReaders {
+    } else if let value = value as? ImFavorites {
       super.writeByte(158)
       super.writeValue(value.toList())
-    } else if let value = value as? WindowView {
+    } else if let value = value as? ImReaders {
       super.writeByte(159)
+      super.writeValue(value.toList())
+    } else if let value = value as? WindowView {
+      super.writeByte(160)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -2176,7 +2246,10 @@ protocol ImHost {
   func searchMessages(roomId: String?, query: String, next: Bool, filter: String?, senderUserId: String?) async throws -> SearchPage
   func messageReaders(roomId: String, messageId: String, next: Bool) async throws -> ImReaders
   func favorites(next: Bool) async throws -> ImFavorites
-  func setFavorite(roomId: String, messageId: String, favorited: Bool) async throws
+  func createFavorite(roomId: String, messageId: String, revision: Int64) async throws
+  func deleteFavorite(favoriteId: String) async throws
+  func favoriteDetail(favoriteId: String) async throws -> ImFavoriteMessage?
+  func exportFavoriteAttachment(favoriteId: String, mediaId: String, destination: String) async throws
   func moderateMessage(roomId: String, messageId: String) async throws
   func pinMessage(roomId: String, messageId: String, roomSequence: Int64, isPinned: Bool) async throws
   func clearMessageSearch() async throws
@@ -3232,16 +3305,16 @@ class ImHostSetup {
     } else {
       favoritesChannel.setMessageHandler(nil)
     }
-    let setFavoriteChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.setFavorite\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    let createFavoriteChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.createFavorite\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      setFavoriteChannel.setMessageHandler { message, reply in
+      createFavoriteChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let roomIdArg = args[0] as! String
         let messageIdArg = args[1] as! String
-        let favoritedArg = args[2] as! Bool
+        let revisionArg = args[2] as! Int64
         Task { @MainActor in
           do {
-            try await api.setFavorite(roomId: roomIdArg, messageId: messageIdArg, favorited: favoritedArg)
+            try await api.createFavorite(roomId: roomIdArg, messageId: messageIdArg, revision: revisionArg)
             reply(wrapResult(nil))
           } catch {
             reply(wrapError(error))
@@ -3249,7 +3322,60 @@ class ImHostSetup {
         }
       }
     } else {
-      setFavoriteChannel.setMessageHandler(nil)
+      createFavoriteChannel.setMessageHandler(nil)
+    }
+    let deleteFavoriteChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.deleteFavorite\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      deleteFavoriteChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let favoriteIdArg = args[0] as! String
+        Task { @MainActor in
+          do {
+            try await api.deleteFavorite(favoriteId: favoriteIdArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      deleteFavoriteChannel.setMessageHandler(nil)
+    }
+    let favoriteDetailChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.favoriteDetail\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      favoriteDetailChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let favoriteIdArg = args[0] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.favoriteDetail(favoriteId: favoriteIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      favoriteDetailChannel.setMessageHandler(nil)
+    }
+    let exportFavoriteAttachmentChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.exportFavoriteAttachment\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      exportFavoriteAttachmentChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let favoriteIdArg = args[0] as! String
+        let mediaIdArg = args[1] as! String
+        let destinationArg = args[2] as! String
+        Task { @MainActor in
+          do {
+            try await api.exportFavoriteAttachment(favoriteId: favoriteIdArg, mediaId: mediaIdArg, destination: destinationArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      exportFavoriteAttachmentChannel.setMessageHandler(nil)
     }
     let moderateMessageChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.im_flutter_sdk.ImHost.moderateMessage\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {

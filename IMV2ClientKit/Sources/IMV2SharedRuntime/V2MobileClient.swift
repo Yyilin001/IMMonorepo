@@ -57,14 +57,14 @@ public final class V2MobileClient: Sendable {
         public let length: Int
         public let url: String?
     }
+    public struct FavoriteAttachment: Sendable {
+        public let id: String; public let name: String; public let contentType: String; public let byteCount: Int64
+    }
     public struct FavoriteMessage: Sendable {
-        public let id: String
-        public let roomID: String
-        public let roomTitle: String
-        public let senderID: String
-        public let text: String
-        public let createdAt: Int64?
-        public let attachmentNames: [String]
+        public let id: String; public let sourceName: String; public let senderName: String; public let text: String
+        public let replyPreview: String?
+        public let messageTimeMS: Int64; public let savedAtMS: Int64; public let state: String
+        public let entities: [Entity]; public let attachments: [FavoriteAttachment]
     }
     public struct Favorites: Sendable {
         public let messages: [FavoriteMessage]
@@ -224,10 +224,18 @@ public final class V2MobileClient: Sendable {
     public func favorites(next: Bool) async throws -> Favorites {
         let value = try await run(.init(operation: .favorites, action: next ? "next" : "first"))
         guard let page = value.favorites else { throw Failure(code: "authenticationRequired") }
-        return Favorites(messages: page.messages.map {
-            FavoriteMessage(id: $0.id, roomID: $0.roomID, roomTitle: $0.roomTitle, senderID: $0.senderID,
-                            text: $0.text, createdAt: $0.createdAt, attachmentNames: $0.attachmentNames)
-        }, hasMore: page.hasMore)
+        return Favorites(messages: page.messages.map(Self.favoriteRow), hasMore: page.hasMore)
+    }
+    public func favoriteDetail(favoriteID: String) async throws -> FavoriteMessage? {
+        let result = try await run(.init(operation: .favoriteDetail, favoriteID: favoriteID))
+        return result.favorites?.messages.first.map(Self.favoriteRow)
+    }
+    private static func favoriteRow(_ value: SharedFavoriteMessage) -> FavoriteMessage {
+            FavoriteMessage(id: value.id, sourceName: value.sourceName, senderName: value.senderName, text: value.text,
+                replyPreview: value.replyPreview, messageTimeMS: value.messageTimeMS, savedAtMS: value.savedAtMS, state: value.state,
+                entities: value.entities.map { .init(kind: $0.kind, offset: $0.offset, length: $0.length, url: $0.url) },
+                attachments: value.attachments.map { .init(id: $0.id, name: $0.name, contentType: $0.contentType, byteCount: $0.byteCount) })
+
     }
     public func pushState() async throws -> PushState? {
         guard let value = try await run(.init(operation: .pushState)).push else { return nil }
@@ -262,8 +270,12 @@ public final class V2MobileClient: Sendable {
         _ = try await run(.init(operation: .pinMessage, offset: sequence, messageID: messageID,
                                 flag1: isPinned, roomID: roomID))
     }
-    public func setFavorite(roomID: String, messageID: String, favorited: Bool) async throws {
-        _ = try await run(.init(operation: .setFavorite, messageID: messageID, flag1: favorited, roomID: roomID))
+    public func createFavorite(roomID: String, messageID: String, revision: Int64) async throws {
+        guard let revision = UInt64(exactly: revision) else { throw Failure(code: "invalidInput") }
+        _ = try await run(.init(operation: .createFavorite, messageID: messageID, roomID: roomID, revision: revision))
+    }
+    public func deleteFavorite(favoriteID: String) async throws {
+        _ = try await run(.init(operation: .deleteFavorite, favoriteID: favoriteID))
     }
     public func messageReaders(roomID: String, messageID: String, next: Bool) async throws -> Readers {
         let value = try await run(.init(operation: .messageReaders, messageID: messageID,
@@ -561,12 +573,27 @@ public final class V2MobileClient: Sendable {
     }
     public func exportAttachment(roomID: String, messageID: String, mediaID: String, destination: URL) async throws {
         let selected = try await run(.init(operation: .openResource, messageID: messageID, mediaID: mediaID, roomID: roomID))
+        try await exportSelected(selected, mediaID: mediaID, destination: destination)
+    }
+    public func exportFavoriteAttachment(favoriteID: String, mediaID: String, destination: URL) async throws {
+        let selected = try await run(.init(operation: .openFavoriteResource, favoriteID: favoriteID, mediaID: mediaID))
+        try await exportSelected(selected, mediaID: mediaID, destination: destination)
+    }
+    public func downloadFavoriteAttachment(favoriteID: String, mediaID: String) async throws -> Data {
+        let selected = try await run(.init(operation: .openFavoriteResource, favoriteID: favoriteID, mediaID: mediaID))
+        guard let file = selected.resource?.selected, file.id == mediaID, file.bytes <= 8 * 1024 * 1024 else { throw Failure(code: "invalidInput") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await exportSelected(selected, mediaID: mediaID, destination: url)
+        return try Data(contentsOf: url)
+    }
+    private func exportSelected(_ selected: SharedSnapshot, mediaID: String, destination: URL) async throws {
         guard destination.isFileURL, let attachment = selected.resource?.selected, attachment.id == mediaID else { throw Failure(code: "invalidInput") }
         try Data().write(to: destination, options: .withoutOverwriting)
         do {
             let output = try FileHandle(forWritingTo: destination)
             defer { try? output.close() }
-            let begin = try await run(.init(operation: .beginResourceRead))
+            let begin = try await run(.init(operation: .beginResourceRead, favoriteID: selected.resource?.favoriteID, mediaID: mediaID))
             guard let id = begin.resource?.readID else { throw Failure(code: "operationFailed") }
             var offset: Int64 = 0
             while true {

@@ -216,7 +216,6 @@ public enum LiveActivityPreferenceOperationIDTag: V2IdentifierTag {}
 public enum RelationshipOperationIDTag: V2IdentifierTag {}
 public enum UserBlockOperationIDTag: V2IdentifierTag {}
 public enum ConversationPreferenceOperationIDTag: V2IdentifierTag {}
-public enum MessageFavoriteOperationIDTag: V2IdentifierTag {}
 public enum PinnedMessageOperationIDTag: V2IdentifierTag {}
 public enum GroupAnnouncementOperationIDTag: V2IdentifierTag {}
 public enum GroupPermissionOperationIDTag: V2IdentifierTag {}
@@ -260,7 +259,6 @@ public typealias LiveActivityPreferenceOperationID = V2Identifier<LiveActivityPr
 public typealias RelationshipOperationID = V2Identifier<RelationshipOperationIDTag>
 public typealias UserBlockOperationID = V2Identifier<UserBlockOperationIDTag>
 public typealias ConversationPreferenceOperationID = V2Identifier<ConversationPreferenceOperationIDTag>
-public typealias MessageFavoriteOperationID = V2Identifier<MessageFavoriteOperationIDTag>
 public typealias PinnedMessageOperationID = V2Identifier<PinnedMessageOperationIDTag>
 public typealias GroupAnnouncementOperationID = V2Identifier<GroupAnnouncementOperationIDTag>
 public typealias GroupPermissionOperationID = V2Identifier<GroupPermissionOperationIDTag>

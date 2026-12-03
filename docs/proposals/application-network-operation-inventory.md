@@ -13,9 +13,9 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 ## 生产 protobuf / App 调度
 
-当前生产装配逐项对照：Core 登记 32 个 kind，`V2AppStore` 注册 30 个公共 dispatcher handler；另外 `mediaUpload`、`groupAvatar` 由 `V2ResourceTransferEngine` 与 `V2GroupAvatarIntentEngine` 专属持久引擎负责，Runtime 实际构造并随账号启动/排空。此为源码映射，不是32项均已通过验收的声明。
+公共 operation dispatcher 处理会话偏好等持久操作。`mediaUpload`、`groupAvatar` 由 `V2ResourceTransferEngine` 与 `V2GroupAvatarIntentEngine` 负责，账号收藏使用按收藏 ID 重试的账号接口。
 
-偏好/收藏、资料、名字、已读、发送/编辑/撤回、reaction、转发与禁言/移除成员已接账户公共 operation work dispatcher。App 已不再装配旧命令 lane；social、groupCreation 也已切公共 work。成员关系、群能力、禁言/移除旧 lane、TLS API 与待发表已删除；新链路已接生产调度，成员关系/群能力 App 生产编译通过，阶段统一回归待执行。生产装配存在不等于全部故障条件已验证。
+会话偏好、资料、名字、已读、发送/编辑/撤回、reaction、转发与禁言/移除成员已接账户公共 operation work dispatcher。App 已不再装配旧命令 lane；social、groupCreation 也已切公共 work。成员关系、群能力、禁言/移除旧 lane、TLS API 与待发表已删除；新链路已接生产调度，成员关系/群能力 App 生产编译通过，阶段统一回归待执行。生产装配存在不等于全部故障条件已验证。
 
 私聊创建、消息审核删除、邀请/申请/审批已接新 HTTP 原身份恢复与公共 dispatcher。审核使用 `V2MessageModerationOperationService`，原 SDK redaction outbox、TLS 51/52 写与 SQLite 旧待发表已删除；`message.redacted` 同步事实保留。邀请使用独立 Keychain secret 引用，永久回执不含 bearer；三个 kind 已在 AppStore 注册。当前确认源码接线；已知Server组件失败已有后续分批复验证据，通知及HTTP错误分类的新修改尚待统一回归；具体证据以实施进度为准，不能声明整包通过。
 
@@ -39,7 +39,6 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 | `relationship` | `RelationshipOperationID` | 10分钟 / 不合并 | 账户/个人或专用资源 owner；user/field key；个人 sync/领域 confirmed snapshot |
 | `userBlock` | `UserBlockOperationID` | 2分钟 / 不合并 | 账户/个人或专用资源 owner；user/field key；个人 sync/领域 confirmed snapshot |
 | `conversationPreference` | `ConversationPreferenceOperationID` | 7天 / 未冻结目标 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
-| `messageFavorite` | `MessageFavoriteOperationID` | 7天 / 未冻结目标 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
 | `pinnedMessage` | `PinnedMessageOperationID` | 2分钟 / 不合并 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
 | `groupAnnouncement` | `GroupAnnouncementOperationID` | 2分钟 / 不合并 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
 | `groupPermission` | `GroupPermissionOperationID` | 2分钟 / 不合并 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
@@ -54,7 +53,7 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 | `mediaUpload` | `MediaUploadOperationID` | 24小时 / 不合并 | 账户/个人或专用资源 owner；user/field key；个人 sync/领域 confirmed snapshot |
 | `groupAvatar` | `GroupAvatarOperationID` | 2分钟 / 不合并 | RoomRef/房间 owner；room/entity key；room event/sync 投影 |
 
-群创建、多段转发、邀请/审批、资源 Ready 的阶段状态继续属于原领域。Core 登记并不替换消息/群头像已有关闭 proof。普通消息、reaction、偏好/收藏、资料/名字、私聊、社交/账号偏好、成员/群管理、审核与邀请已各自落地原回执 query/close；forward 与 group creation 使用父子/阶段恢复和未开始关闭。readReceipt 使用原回执或合法单调水位证明，不提供普通 close。资源和群头像沿专属 status/Ready/取消 proof；不能将这些不同合同统称为普通命令恢复。
+群创建、多段转发、邀请/审批、资源 Ready 的阶段状态继续属于原领域。Core 登记并不替换消息/群头像已有关闭 proof。普通消息、reaction、会话偏好、资料/名字、私聊、社交/账号偏好、成员/群管理、审核与邀请已各自落地原回执 query/close；forward 与 group creation 使用父子/阶段恢复和未开始关闭。readReceipt 使用原回执或合法单调水位证明，不提供普通 close。资源和群头像沿专属 status/Ready/取消 proof；不能将这些不同合同统称为普通命令恢复。
 
 ## HTTP 源码注册盘点
 
@@ -160,7 +159,7 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 | 入口组 | 离线/敏感性 | recovery / 终态依据 | 本地模型、失效、验证 |
 | --- | --- | --- | --- |
 | 消息、变更、读回执 | 允许持久意图；成员授权提交时核验 | send/edit/withdraw 原回执与关闭竞争已接 RoomRef；read 原回执优先，当前 watermark 证明另验授权 | room sync；message/room invalidation；现有 acceptance/recovery suites |
-| 会话、收藏 | confirmed 投影与 pending 分开 | 原字段 revision；普通错误非 terminal | personal sync；entity/field invalidation；capabilities suites |
+| 会话偏好 | confirmed 投影与 pending 分开 | 原字段 revision；普通错误非 terminal | personal sync；entity/field invalidation；capabilities suites |
 | social、隐私 | 收紧本地立即停止发布，放宽在线确认 | 原关系状态/配置 revision；权限错误需权威明确拒绝 | personal sync；user-pair invalidation；social suites |
 | 群创建、权限、成员、公告 | 管理资格在线；保留多阶段 payload | 原 room owner/fence 回执；processing 非成功 | room event/sync；membership invalidation；group suites |
 | 资料、备注、昵称、头像 | 草稿不是 confirmed 展示资格；上传 Ready 依赖 | profile/alias/nickname 原回执 query/close；group avatar 专属 proof | revision 不回退；presentation lease 失效；profile/avatar suites |
@@ -176,16 +175,11 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 `ApplicationOperationTests` 检查全部 kind 有策略、指纹排列稳定/语义敏感、非法 identity/decode、未知结果期限不转拒绝。生产登记已对应领域 executor 与路由；字段上限、事务故障、平台生命周期等验收以实际回归结果为准，不用 inventory 的存在替代验收。
 
-## W3 已实现的会话偏好与消息收藏
+## 会话偏好与账号收藏
 
-`V2ConversationStateCommand` 与 `V2MessageFavoriteCommand` 已要求 `expectedRevision`、`firstSubmissionDeadlineMilliseconds`，冻结后的 fingerprint 绑定账号、原操作 ID、房间/消息、目标状态、revision 和期限。无先前状态的 revision 为 0，成功变更从 1 开始。相同操作的重放返回 `V2PersonalPreferenceReceipt` 原始终态；业务拒绝、关闭与已提交回执永久保留，当前同步投影不替代原回执。
+`V2ConversationStateCommand` 在房间内处理置顶、归档和静音。冻结后的指纹绑定账号、房间、原操作 ID、目标状态、预期修订号和首次提交截止时间。服务端核对房间成员资格及修订号后，在同一事务内写入会话设置、原始回执和用户变更 outbox。TLS 返回 `PersonalPreferenceReceipt`，HTTP 恢复使用 `POST /v2/rooms/{roomID}/personal-preferences/operations/recover`。详情见[会话偏好合同](personal-preference-operation-contract.md)。
 
-TLS 两命令自协议 33 引入独立 `PersonalPreferenceReceipt`（envelope field/frame command 124）；`ConversationStateSet` / `MessageFavoriteChanged` 作为同步投影保留 revision。查询与关闭使用 `POST /v2/rooms/{roomID}/personal-preferences/operations/recover`，body 为 `V2PersonalPreferenceRecoveryRequest` 的 Core Codable 编码；认证账号、path room 与 identity scope 必须一致。查询未受理返回 unresolved，关闭未受理写 closed，fingerprint 不匹配明确返回 conflict。端点限制 4 KiB、no-store，并使用生产持久限流独立 scope `personal-preference-recovery`、cost 3。
-
-这两类写入通过既有 RoomRef administration 到房间 owner，事务先锁定操作身份，再校验 activation fence、当前成员/实体、首次期限和 revision。状态与回执及 room-bound `user_state_event_outbox` 同事务提交，现有 owner outbox worker 投递用户分片。该纵向在 `im-v2-current-55` 引入不可变 `personal_preference_operation_receipts`，删除两旧操作台账；收藏取消保留 false 状态及 revision。用户快照投影按 revision 抑制乱序旧值，并保留清空状态的版本，防止重建后把旧意图当成首次变更。
-
-该段仅描述这两个领域；其他已接领域使用各自授权、版本和阶段合同，不能接入绕过 RoomRef 的全局写服务。
-
+[账号收藏](favorite-snapshots.md)由账号 HTTP 服务创建、读取和删除。每次收藏使用新的 UUID，重试复用本次点击生成的 UUID。收藏通过账号用户同步日志发布。
 
 ### W3 备注与本人群昵称已实现范围
 

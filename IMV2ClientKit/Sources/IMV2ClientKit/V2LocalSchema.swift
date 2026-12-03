@@ -276,13 +276,6 @@ extension GRDBV2LocalSyncStore {
                 user_id TEXT NULL
             );
 
-        CREATE TABLE v2_message_favorites (
-            message_id TEXT PRIMARY KEY,
-            room_id TEXT NOT NULL,
-            is_favorited INTEGER NOT NULL CHECK (is_favorited IN (0, 1)),
-            updated_at REAL NOT NULL,
-            revision INTEGER NOT NULL CHECK(revision>0)
-        );
 
         CREATE TABLE v2_message_projections (
             message_id TEXT PRIMARY KEY,
@@ -550,7 +543,6 @@ extension GRDBV2LocalSyncStore {
 
         CREATE INDEX v2_group_pinned_messages_room_idx ON v2_group_pinned_messages (room_id, is_pinned DESC, updated_at DESC);
 
-        CREATE INDEX v2_message_favorites_room_idx ON v2_message_favorites (room_id, is_favorited, updated_at DESC);
 
         CREATE INDEX v2_message_projections_room_order_idx
             ON v2_message_projections (room_id, room_sequence, message_id);

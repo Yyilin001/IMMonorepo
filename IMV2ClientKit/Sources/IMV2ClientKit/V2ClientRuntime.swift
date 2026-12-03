@@ -19,14 +19,11 @@ extension V2ClientRuntimeActivity {
 /// Owns sync, heartbeat, room subscriptions and post-sync projection maintenance.
 /// Business mutations are dispatched by the account runtime's durable work executor.
 public struct V2DefaultClientRuntimeActivity: V2ClientRuntimeActivity, Sendable {
-    private let syncEngine: any V2SyncDriving
     private let availabilityRunner: V2AvailabilityDrivenSyncRunner
     private let heartbeatScheduler: V2HeartbeatScheduler
-    private let afterDurableSynchronization: @Sendable () async throws -> Void
     private let roomSubscriptionLoop: @Sendable (UUID?) async throws -> Void
     private let roomCatchUpLoop: @Sendable () async throws -> Void
     private let policyRecoveryLoops: [@Sendable () async throws -> Void]
-    private let onProjectionSynchronized: @Sendable () async -> Void
 
     public init(
         syncEngine: any V2SyncDriving,
@@ -39,25 +36,19 @@ public struct V2DefaultClientRuntimeActivity: V2ClientRuntimeActivity, Sendable 
         policyRecoveryLoops: [@Sendable () async throws -> Void] = [],
         onProjectionSynchronized: @escaping @Sendable () async -> Void = {}
     ) {
-        self.syncEngine = syncEngine
         self.availabilityRunner = .init(source: availabilitySource, syncEngine: syncEngine,
             afterSynchronization: {
                 try await afterDurableSynchronization()
                 await onProjectionSynchronized()
             })
         self.heartbeatScheduler = .init(sender: heartbeatSender, interval: heartbeatInterval)
-        self.afterDurableSynchronization = afterDurableSynchronization
         self.roomCatchUpLoop = roomCatchUpLoop
         self.policyRecoveryLoops = policyRecoveryLoops
         self.roomSubscriptionLoop = roomSubscriptionLoop
-        self.onProjectionSynchronized = onProjectionSynchronized
     }
 
     public func synchronizeAfterConnection() async throws {
-        _ = try await syncEngine.synchronizeIncludingResets()
-        try Task.checkCancellation()
-        try await afterDurableSynchronization()
-        await onProjectionSynchronized()
+        try await availabilityRunner.synchronize()
     }
     public func runAvailabilityLoop() async throws { try await availabilityRunner.run() }
     public func runHeartbeatLoop() async throws { try await heartbeatScheduler.run() }

@@ -82,16 +82,10 @@ struct V2GatewayMessageCommands: Sendable {
         var response=IMV2Envelope();response.personalPreferenceReceipt=try personalPreferenceWire(await conversationCapabilities.setConversationState(actorUserID:identity.userID,command:command));return response
     }
 
-    func handleMessageFavorite(_ request: IMV2SetMessageFavorite, identity: V2AuthenticatedConnection) async throws -> IMV2Envelope {
-        guard let revision=V2PersonalPreferenceRevision(rawValue:request.expectedRevision) else { return v2GatewayErrorEnvelope(code:"INVALID_ARGUMENT",retryable:false) }
-        let command=try V2MessageFavoriteCommand(operationID:.init(request.operationID),roomID:.init(request.roomID),messageID:.init(request.messageID),isFavorited:request.isFavorited,expectedRevision:revision,firstSubmissionDeadlineMilliseconds:request.firstSubmissionDeadlineMs)
-        var response=IMV2Envelope();response.personalPreferenceReceipt=try personalPreferenceWire(await conversationCapabilities.setMessageFavorite(actorUserID:identity.userID,command:command));return response
-    }
 
     func personalPreferenceWire(_ receipt:V2PersonalPreferenceReceipt) throws -> IMV2PersonalPreferenceReceipt {
         var wire=IMV2PersonalPreferenceReceipt();wire.actorUserID=receipt.identity.accountID.rawValue;wire.operationID=receipt.identity.operation.rawOperationID
         switch receipt.identity.scope { case .room(let room):wire.roomID=room.rawValue;wire.kind = .conversationState
-        case .message(let room,let message):wire.roomID=room.rawValue;wire.messageID=message.rawValue;wire.kind = .messageFavorite
         default:throw V2ConversationCapabilitiesStoreError.corruptPersistenceState }
         wire.fingerprintVersion=UInt32(receipt.fingerprint.version);wire.fingerprint=receipt.fingerprint.digest;wire.resolvedAtMs=receipt.resolvedAtMilliseconds
         switch receipt.outcome {
@@ -104,9 +98,6 @@ struct V2GatewayMessageCommands: Sendable {
         case .committed(.conversationState(let value)):
             var result=IMV2ConversationStateSet();result.roomID=value.roomID.rawValue;result.isPinned=value.isPinned;result.isArchived=value.isArchived
             result.muteUntilMs=try value.muteUntil.map(v2GatewayMilliseconds) ?? 0;result.updatedAtMs=try v2GatewayMilliseconds(value.updatedAt);result.revision=value.revision.rawValue;wire.conversationState=result
-        case .committed(.messageFavorite(let value)):
-            var result=IMV2MessageFavoriteChanged();result.roomID=value.roomID.rawValue;result.messageID=value.messageID.rawValue;result.isFavorited=value.isFavorited
-            result.updatedAtMs=try v2GatewayMilliseconds(value.updatedAt);result.revision=value.revision.rawValue;wire.messageFavorite=result
         }
         return wire
     }

@@ -1072,22 +1072,6 @@ public nonisolated struct IMV2Envelope: Sendable {
     set {body = .conversationStateSet(newValue)}
   }
 
-  public var setMessageFavorite: IMV2SetMessageFavorite {
-    get {
-      if case .setMessageFavorite(let v)? = body {return v}
-      return IMV2SetMessageFavorite()
-    }
-    set {body = .setMessageFavorite(newValue)}
-  }
-
-  public var messageFavoriteChanged: IMV2MessageFavoriteChanged {
-    get {
-      if case .messageFavoriteChanged(let v)? = body {return v}
-      return IMV2MessageFavoriteChanged()
-    }
-    set {body = .messageFavoriteChanged(newValue)}
-  }
-
   public var pinnedMessageChanged: IMV2PinnedMessageChanged {
     get {
       if case .pinnedMessageChanged(let v)? = body {return v}
@@ -1361,8 +1345,6 @@ public nonisolated struct IMV2Envelope: Sendable {
     case liveActivityPreferences(IMV2LiveActivityPreferences)
     case setConversationState(IMV2SetConversationState)
     case conversationStateSet(IMV2ConversationStateSet)
-    case setMessageFavorite(IMV2SetMessageFavorite)
-    case messageFavoriteChanged(IMV2MessageFavoriteChanged)
     case pinnedMessageChanged(IMV2PinnedMessageChanged)
     case groupAnnouncementChanged(IMV2GroupAnnouncementChanged)
     case groupRolePermissionsChanged(IMV2GroupRolePermissionsChanged)
@@ -1444,48 +1426,6 @@ public nonisolated struct IMV2ConversationStateSet: Sendable {
   public init() {}
 }
 
-public nonisolated struct IMV2SetMessageFavorite: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var operationID: String = String()
-
-  public var roomID: String = String()
-
-  public var messageID: String = String()
-
-  public var isFavorited: Bool = false
-
-  public var expectedRevision: UInt64 = 0
-
-  public var firstSubmissionDeadlineMs: UInt64 = 0
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
-public nonisolated struct IMV2MessageFavoriteChanged: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var roomID: String = String()
-
-  public var messageID: String = String()
-
-  public var isFavorited: Bool = false
-
-  public var updatedAtMs: Int64 = 0
-
-  public var revision: UInt64 = 0
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
 /// The immutable outcome of the original command, never a later current snapshot.
 public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -1497,8 +1437,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
   public var operationID: String = String()
 
   public var roomID: String = String()
-
-  public var messageID: String = String()
 
   public var kind: IMV2PersonalPreferenceReceipt.Kind = .unspecified
 
@@ -1516,14 +1454,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
       return IMV2ConversationStateSet()
     }
     set {outcome = .conversationState(newValue)}
-  }
-
-  public var messageFavorite: IMV2MessageFavoriteChanged {
-    get {
-      if case .messageFavorite(let v)? = outcome {return v}
-      return IMV2MessageFavoriteChanged()
-    }
-    set {outcome = .messageFavorite(newValue)}
   }
 
   public var rejected: IMV2PersonalPreferenceRejection {
@@ -1547,7 +1477,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
 
   public nonisolated enum OneOf_Outcome: Equatable, Sendable {
     case conversationState(IMV2ConversationStateSet)
-    case messageFavorite(IMV2MessageFavoriteChanged)
     case rejected(IMV2PersonalPreferenceRejection)
     /// must be true
     case closed(Bool)
@@ -1558,7 +1487,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
     public typealias RawValue = Int
     case unspecified // = 0
     case conversationState // = 1
-    case messageFavorite // = 2
     case UNRECOGNIZED(Int)
 
     public init() {
@@ -1569,7 +1497,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
       switch rawValue {
       case 0: self = .unspecified
       case 1: self = .conversationState
-      case 2: self = .messageFavorite
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -1578,7 +1505,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
       switch self {
       case .unspecified: return 0
       case .conversationState: return 1
-      case .messageFavorite: return 2
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -1587,7 +1513,6 @@ public nonisolated struct IMV2PersonalPreferenceReceipt: Sendable {
     public static let allCases: [IMV2PersonalPreferenceReceipt.Kind] = [
       .unspecified,
       .conversationState,
-      .messageFavorite,
     ]
 
   }
@@ -4378,7 +4303,7 @@ nonisolated extension IMV2UserBlockAction: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension IMV2Envelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}protocol_version\0\u{4}\u{8}client_hello\0\u{3}server_hello\0\u{1}authenticate\0\u{1}authenticated\0\u{1}heartbeat\0\u{3}heartbeat_ack\0\u{4}\u{6}message_accepted\0\u{4}\u{2}membership_changed\0\u{4}\u{2}message_withdrawn\0\u{4}\u{2}message_reaction_changed\0\u{4}\u{2}message_edited\0\u{3}sync_pull\0\u{3}sync_batch\0\u{3}sync_ack\0\u{3}reset_required\0\u{3}snapshot_ack\0\u{1}acknowledged\0\u{3}sync_snapshot\0\u{3}snapshot_manifest\0\u{3}snapshot_page_pull\0\u{3}snapshot_page\0\u{3}sync_available\0\u{3}record_read_receipt\0\u{3}read_receipt_recorded\0\u{4}\u{4}stranger_message_permission_set\0\u{4}\u{2}relationship_changed\0\u{4}\u{2}user_block_changed\0\u{4}\u{4}member_muted\0\u{4}\u{2}member_removed_by_moderator\0\u{4}\u{3}list_room_members\0\u{3}room_members_page\0\u{3}group_event_pull\0\u{3}group_event_page\0\u{3}group_event_subscribe\0\u{3}group_event_subscribed\0\u{3}group_event_unsubscribe\0\u{3}group_event_available\0\u{4}\u{9}user_add_permission_set\0\u{4}\u{2}read_receipt_preferences_set\0\u{3}list_read_receipt_readers\0\u{3}read_receipt_readers_page\0\u{4}\u{2}live_activity_preferences_set\0\u{3}subscribe_presence\0\u{3}presence_subscribed\0\u{3}unsubscribe_presence\0\u{3}subscribe_typing\0\u{3}unsubscribe_typing\0\u{3}set_typing_state\0\u{3}typing_state_changed\0\u{3}presence_changed\0\u{1}error\0\u{3}get_live_activity_preferences\0\u{3}live_activity_preferences\0\u{3}set_conversation_state\0\u{3}conversation_state_set\0\u{3}set_message_favorite\0\u{3}message_favorite_changed\0\u{4}\u{2}pinned_message_changed\0\u{4}\u{2}group_announcement_changed\0\u{4}\u{2}group_role_permissions_changed\0\u{4}\u{2}group_member_role_changed\0\u{4}\u{3}get_group_role_policy_baseline\0\u{3}group_role_policy_baseline\0\u{4}\u{3}user_room_directory_list\0\u{3}user_room_directory_page\0\u{3}room_sync_state_batch\0\u{3}room_sync_state_batch_result\0\u{3}account_room_changes_start\0\u{3}account_room_changes_ready\0\u{4}\u{2}account_room_resync_required\0\u{3}room_latest_visible_batch\0\u{3}room_latest_visible_batch_result\0\u{3}author_presentation_delta\0\u{3}author_presentation_end\0\u{3}author_presentation_ended\0\u{3}personal_preference_receipt\0\u{3}presence_publication_control\0\u{3}presence_publication_controlled\0\u{3}message_send_operation\0\u{3}message_send_operation_recover\0\u{3}message_send_operation_result\0\u{3}realtime_coverage\0\u{3}device_room_progress_report\0\u{3}device_room_progress_recorded\0\u{3}author_presentation_receipt\0\u{3}author_presentation_receipted\0\u{3}author_presentation_interests\0\u{3}author_presentation_interests_received\0\u{3}author_presentation_start\0\u{3}author_presentation_started\0\u{3}group_event_pull_batch\0\u{3}group_event_page_batch\0\u{b}begin_group_room_creation\0\u{b}append_group_room_creation_members\0\u{b}finalize_group_room_creation\0\u{b}cancel_group_room_creation\0\u{b}group_room_created\0\u{b}group_room_creation_prepared\0\u{b}group_room_creation_members_appended\0\u{b}group_room_creation_cancelled\0\u{b}set_stranger_message_permission\0\u{b}change_relationship\0\u{b}change_user_block\0\u{b}set_user_add_permission\0\u{b}set_read_receipt_preferences\0\u{b}set_live_activity_preferences\0\u{b}change_room_membership\0\u{b}mute_member\0\u{b}moderate_member_removal\0\u{b}set_pinned_message\0\u{b}set_group_announcement\0\u{b}set_group_role_permissions\0\u{b}change_group_member_role\0\u{b}open_direct_room\0\u{b}direct_room_opened\0\u{b}moderate_message\0\u{b}message_redacted\0\u{b}send_message\0\u{b}withdraw_message\0\u{b}change_message_reaction\0\u{b}edit_message\0\u{b}forward_messages\0\u{b}messages_forwarded\0\u{c}\u{16}\u{1}\u{c}-\u{1}\u{c}/\u{1}\u{c}1\u{1}\u{c}5\u{1}\u{c}7\u{1}\u{c}:\u{1}\u{c}C\u{1}\u{1}\u{c}D\u{1}\u{1}\u{c}E\u{1}\u{1}\u{c}F\u{1}\u{1}\u{c}G\u{1}\u{1}\u{c}H\u{1}\u{1}\u{c}I\u{1}\u{1}\u{c}J\u{1}\u{1}\u{c}L\u{1}\u{1}\u{c}P\u{1}\u{1}\u{c}a\u{1}\u{1}\u{c}c\u{1}\u{1}\u{c}e\u{1}\u{1}\u{c}g\u{1}\u{1}\u{c}+\u{1}\u{c},\u{1}\u{c}3\u{1}\u{c}4\u{1}\u{c}\u{14}\u{1}\u{c}\u{18}\u{1}\u{c}\u{1a}\u{1}\u{c}\u{1c}\u{1}\u{c}i\u{1}\u{1}\u{c}j\u{1}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}protocol_version\0\u{4}\u{8}client_hello\0\u{3}server_hello\0\u{1}authenticate\0\u{1}authenticated\0\u{1}heartbeat\0\u{3}heartbeat_ack\0\u{4}\u{6}message_accepted\0\u{4}\u{2}membership_changed\0\u{4}\u{2}message_withdrawn\0\u{4}\u{2}message_reaction_changed\0\u{4}\u{2}message_edited\0\u{3}sync_pull\0\u{3}sync_batch\0\u{3}sync_ack\0\u{3}reset_required\0\u{3}snapshot_ack\0\u{1}acknowledged\0\u{3}sync_snapshot\0\u{3}snapshot_manifest\0\u{3}snapshot_page_pull\0\u{3}snapshot_page\0\u{3}sync_available\0\u{3}record_read_receipt\0\u{3}read_receipt_recorded\0\u{4}\u{4}stranger_message_permission_set\0\u{4}\u{2}relationship_changed\0\u{4}\u{2}user_block_changed\0\u{4}\u{4}member_muted\0\u{4}\u{2}member_removed_by_moderator\0\u{4}\u{3}list_room_members\0\u{3}room_members_page\0\u{3}group_event_pull\0\u{3}group_event_page\0\u{3}group_event_subscribe\0\u{3}group_event_subscribed\0\u{3}group_event_unsubscribe\0\u{3}group_event_available\0\u{4}\u{9}user_add_permission_set\0\u{4}\u{2}read_receipt_preferences_set\0\u{3}list_read_receipt_readers\0\u{3}read_receipt_readers_page\0\u{4}\u{2}live_activity_preferences_set\0\u{3}subscribe_presence\0\u{3}presence_subscribed\0\u{3}unsubscribe_presence\0\u{3}subscribe_typing\0\u{3}unsubscribe_typing\0\u{3}set_typing_state\0\u{3}typing_state_changed\0\u{3}presence_changed\0\u{1}error\0\u{3}get_live_activity_preferences\0\u{3}live_activity_preferences\0\u{3}set_conversation_state\0\u{3}conversation_state_set\0\u{4}\u{4}pinned_message_changed\0\u{4}\u{2}group_announcement_changed\0\u{4}\u{2}group_role_permissions_changed\0\u{4}\u{2}group_member_role_changed\0\u{4}\u{3}get_group_role_policy_baseline\0\u{3}group_role_policy_baseline\0\u{4}\u{3}user_room_directory_list\0\u{3}user_room_directory_page\0\u{3}room_sync_state_batch\0\u{3}room_sync_state_batch_result\0\u{3}account_room_changes_start\0\u{3}account_room_changes_ready\0\u{4}\u{2}account_room_resync_required\0\u{3}room_latest_visible_batch\0\u{3}room_latest_visible_batch_result\0\u{3}author_presentation_delta\0\u{3}author_presentation_end\0\u{3}author_presentation_ended\0\u{3}personal_preference_receipt\0\u{3}presence_publication_control\0\u{3}presence_publication_controlled\0\u{3}message_send_operation\0\u{3}message_send_operation_recover\0\u{3}message_send_operation_result\0\u{3}realtime_coverage\0\u{3}device_room_progress_report\0\u{3}device_room_progress_recorded\0\u{3}author_presentation_receipt\0\u{3}author_presentation_receipted\0\u{3}author_presentation_interests\0\u{3}author_presentation_interests_received\0\u{3}author_presentation_start\0\u{3}author_presentation_started\0\u{3}group_event_pull_batch\0\u{3}group_event_page_batch\0\u{b}begin_group_room_creation\0\u{b}append_group_room_creation_members\0\u{b}finalize_group_room_creation\0\u{b}cancel_group_room_creation\0\u{b}group_room_created\0\u{b}group_room_creation_prepared\0\u{b}group_room_creation_members_appended\0\u{b}group_room_creation_cancelled\0\u{b}set_stranger_message_permission\0\u{b}change_relationship\0\u{b}change_user_block\0\u{b}set_user_add_permission\0\u{b}set_read_receipt_preferences\0\u{b}set_live_activity_preferences\0\u{b}change_room_membership\0\u{b}mute_member\0\u{b}moderate_member_removal\0\u{b}set_pinned_message\0\u{b}set_group_announcement\0\u{b}set_group_role_permissions\0\u{b}change_group_member_role\0\u{b}open_direct_room\0\u{b}direct_room_opened\0\u{b}moderate_message\0\u{b}message_redacted\0\u{b}send_message\0\u{b}withdraw_message\0\u{b}change_message_reaction\0\u{b}edit_message\0\u{b}forward_messages\0\u{b}messages_forwarded\0\u{c}\u{16}\u{1}\u{c}-\u{1}\u{c}/\u{1}\u{c}1\u{1}\u{c}5\u{1}\u{c}7\u{1}\u{c}:\u{1}\u{c}C\u{1}\u{1}\u{c}D\u{1}\u{1}\u{c}E\u{1}\u{1}\u{c}F\u{1}\u{1}\u{c}G\u{1}\u{1}\u{c}H\u{1}\u{1}\u{c}I\u{1}\u{1}\u{c}J\u{1}\u{1}\u{c}L\u{1}\u{1}\u{c}P\u{1}\u{1}\u{c}a\u{1}\u{1}\u{c}c\u{1}\u{1}\u{c}e\u{1}\u{1}\u{c}g\u{1}\u{1}\u{c}+\u{1}\u{c},\u{1}\u{c}3\u{1}\u{c}4\u{1}\u{c}\u{14}\u{1}\u{c}\u{18}\u{1}\u{c}\u{1a}\u{1}\u{c}\u{1c}\u{1}\u{c}i\u{1}\u{1}\u{c}j\u{1}\u{1}\u{c}_\u{1}\u{1}\u{c}`\u{1}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5103,32 +5028,6 @@ nonisolated extension IMV2Envelope: SwiftProtobuf.Message, SwiftProtobuf._Messag
           self.body = .conversationStateSet(v)
         }
       }()
-      case 95: try {
-        var v: IMV2SetMessageFavorite?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .setMessageFavorite(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .setMessageFavorite(v)
-        }
-      }()
-      case 96: try {
-        var v: IMV2MessageFavoriteChanged?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .messageFavoriteChanged(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .messageFavoriteChanged(v)
-        }
-      }()
       case 98: try {
         var v: IMV2PinnedMessageChanged?
         var hadOneofValue = false
@@ -5821,14 +5720,6 @@ nonisolated extension IMV2Envelope: SwiftProtobuf.Message, SwiftProtobuf._Messag
       guard case .conversationStateSet(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 94)
     }()
-    case .setMessageFavorite?: try {
-      guard case .setMessageFavorite(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 95)
-    }()
-    case .messageFavoriteChanged?: try {
-      guard case .messageFavoriteChanged(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 96)
-    }()
     case .pinnedMessageChanged?: try {
       guard case .pinnedMessageChanged(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 98)
@@ -6098,114 +5989,9 @@ nonisolated extension IMV2ConversationStateSet: SwiftProtobuf.Message, SwiftProt
   }
 }
 
-nonisolated extension IMV2SetMessageFavorite: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".SetMessageFavorite"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}operation_id\0\u{3}room_id\0\u{3}message_id\0\u{3}is_favorited\0\u{3}expected_revision\0\u{3}first_submission_deadline_ms\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.operationID) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.roomID) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.messageID) }()
-      case 4: try { try decoder.decodeSingularBoolField(value: &self.isFavorited) }()
-      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.expectedRevision) }()
-      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.firstSubmissionDeadlineMs) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.operationID.isEmpty {
-      try visitor.visitSingularStringField(value: self.operationID, fieldNumber: 1)
-    }
-    if !self.roomID.isEmpty {
-      try visitor.visitSingularStringField(value: self.roomID, fieldNumber: 2)
-    }
-    if !self.messageID.isEmpty {
-      try visitor.visitSingularStringField(value: self.messageID, fieldNumber: 3)
-    }
-    if self.isFavorited != false {
-      try visitor.visitSingularBoolField(value: self.isFavorited, fieldNumber: 4)
-    }
-    if self.expectedRevision != 0 {
-      try visitor.visitSingularUInt64Field(value: self.expectedRevision, fieldNumber: 5)
-    }
-    if self.firstSubmissionDeadlineMs != 0 {
-      try visitor.visitSingularUInt64Field(value: self.firstSubmissionDeadlineMs, fieldNumber: 6)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: IMV2SetMessageFavorite, rhs: IMV2SetMessageFavorite) -> Bool {
-    if lhs.operationID != rhs.operationID {return false}
-    if lhs.roomID != rhs.roomID {return false}
-    if lhs.messageID != rhs.messageID {return false}
-    if lhs.isFavorited != rhs.isFavorited {return false}
-    if lhs.expectedRevision != rhs.expectedRevision {return false}
-    if lhs.firstSubmissionDeadlineMs != rhs.firstSubmissionDeadlineMs {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension IMV2MessageFavoriteChanged: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".MessageFavoriteChanged"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}message_id\0\u{3}is_favorited\0\u{3}updated_at_ms\0\u{1}revision\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.roomID) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.messageID) }()
-      case 3: try { try decoder.decodeSingularBoolField(value: &self.isFavorited) }()
-      case 4: try { try decoder.decodeSingularInt64Field(value: &self.updatedAtMs) }()
-      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.revision) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.roomID.isEmpty {
-      try visitor.visitSingularStringField(value: self.roomID, fieldNumber: 1)
-    }
-    if !self.messageID.isEmpty {
-      try visitor.visitSingularStringField(value: self.messageID, fieldNumber: 2)
-    }
-    if self.isFavorited != false {
-      try visitor.visitSingularBoolField(value: self.isFavorited, fieldNumber: 3)
-    }
-    if self.updatedAtMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.updatedAtMs, fieldNumber: 4)
-    }
-    if self.revision != 0 {
-      try visitor.visitSingularUInt64Field(value: self.revision, fieldNumber: 5)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: IMV2MessageFavoriteChanged, rhs: IMV2MessageFavoriteChanged) -> Bool {
-    if lhs.roomID != rhs.roomID {return false}
-    if lhs.messageID != rhs.messageID {return false}
-    if lhs.isFavorited != rhs.isFavorited {return false}
-    if lhs.updatedAtMs != rhs.updatedAtMs {return false}
-    if lhs.revision != rhs.revision {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
 nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PersonalPreferenceReceipt"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}actor_user_id\0\u{3}operation_id\0\u{3}room_id\0\u{3}message_id\0\u{1}kind\0\u{3}fingerprint_version\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{3}conversation_state\0\u{3}message_favorite\0\u{1}rejected\0\u{1}closed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}actor_user_id\0\u{3}operation_id\0\u{3}room_id\0\u{2}\u{2}kind\0\u{3}fingerprint_version\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{3}conversation_state\0\u{2}\u{2}rejected\0\u{1}closed\0\u{c}\u{4}\u{1}\u{c}\u{a}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6216,7 +6002,6 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
       case 1: try { try decoder.decodeSingularStringField(value: &self.actorUserID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.operationID) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.roomID) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.messageID) }()
       case 5: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
       case 6: try { try decoder.decodeSingularUInt32Field(value: &self.fingerprintVersion) }()
       case 7: try { try decoder.decodeSingularBytesField(value: &self.fingerprint) }()
@@ -6232,19 +6017,6 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
         if let v = v {
           if hadOneofValue {try decoder.handleConflictingOneOf()}
           self.outcome = .conversationState(v)
-        }
-      }()
-      case 10: try {
-        var v: IMV2MessageFavoriteChanged?
-        var hadOneofValue = false
-        if let current = self.outcome {
-          hadOneofValue = true
-          if case .messageFavorite(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.outcome = .messageFavorite(v)
         }
       }()
       case 11: try {
@@ -6287,9 +6059,6 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
     if !self.roomID.isEmpty {
       try visitor.visitSingularStringField(value: self.roomID, fieldNumber: 3)
     }
-    if !self.messageID.isEmpty {
-      try visitor.visitSingularStringField(value: self.messageID, fieldNumber: 4)
-    }
     if self.kind != .unspecified {
       try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 5)
     }
@@ -6306,10 +6075,6 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
     case .conversationState?: try {
       guard case .conversationState(let v)? = self.outcome else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
-    }()
-    case .messageFavorite?: try {
-      guard case .messageFavorite(let v)? = self.outcome else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
     }()
     case .rejected?: try {
       guard case .rejected(let v)? = self.outcome else { preconditionFailure() }
@@ -6328,7 +6093,6 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
     if lhs.actorUserID != rhs.actorUserID {return false}
     if lhs.operationID != rhs.operationID {return false}
     if lhs.roomID != rhs.roomID {return false}
-    if lhs.messageID != rhs.messageID {return false}
     if lhs.kind != rhs.kind {return false}
     if lhs.fingerprintVersion != rhs.fingerprintVersion {return false}
     if lhs.fingerprint != rhs.fingerprint {return false}
@@ -6340,7 +6104,7 @@ nonisolated extension IMV2PersonalPreferenceReceipt: SwiftProtobuf.Message, Swif
 }
 
 nonisolated extension IMV2PersonalPreferenceReceipt.Kind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}CONVERSATION_STATE\0\u{1}MESSAGE_FAVORITE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}CONVERSATION_STATE\0")
 }
 
 nonisolated extension IMV2PersonalPreferenceRejection: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

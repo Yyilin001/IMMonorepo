@@ -63,55 +63,6 @@ public struct V2ConversationStateCommand: Equatable, Codable, Sendable {
             firstSubmissionDeadlineMilliseconds: v.decode(UInt64.self, forKey: .firstSubmissionDeadlineMilliseconds))
     }
 }
-public struct V2MessageFavoriteCommand: Equatable, Codable, Sendable {
-    public let operationID: MessageFavoriteOperationID
-    public let roomID: RoomID
-    public let messageID: MessageID
-    public let isFavorited: Bool
-    public let expectedRevision: V2PersonalPreferenceRevision
-    public let firstSubmissionDeadlineMilliseconds: UInt64
-    public init(
-        operationID: MessageFavoriteOperationID, roomID: RoomID, messageID: MessageID, isFavorited: Bool,
-        expectedRevision: V2PersonalPreferenceRevision, firstSubmissionDeadlineMilliseconds: UInt64
-    ) throws {
-        guard firstSubmissionDeadlineMilliseconds > 0, firstSubmissionDeadlineMilliseconds <= UInt64(Int64.max) else {
-            throw V2PersonalPreferenceOperationError.invalidDeadline
-        }
-        self.operationID = operationID
-        self.roomID = roomID
-        self.messageID = messageID
-        self.isFavorited = isFavorited
-        self.expectedRevision = expectedRevision
-        self.firstSubmissionDeadlineMilliseconds = firstSubmissionDeadlineMilliseconds
-    }
-    public func identity(actorUserID: UserID) throws -> V2OperationIdentity {
-        try .init(accountID: actorUserID, scope: .message(roomID, messageID), operation: .messageFavorite(operationID))
-    }
-    public func fingerprint(actorUserID: UserID) throws -> V2OperationFingerprint {
-        try .init(
-            kind: .messageFavorite,
-            fields: [
-                .init("actor", .text(actorUserID.rawValue)), .init("operation", .text(operationID.rawValue)),
-                .init("room", .text(roomID.rawValue)), .init("message", .text(messageID.rawValue)),
-                .init("favorited", .flag(isFavorited)),
-                .init("expectedRevision", .unsigned(expectedRevision.rawValue)),
-                .init("firstSubmissionDeadline", .unsigned(firstSubmissionDeadlineMilliseconds)),
-            ])
-    }
-    private enum CodingKeys: String, CodingKey {
-        case operationID, roomID, messageID, isFavorited, expectedRevision, firstSubmissionDeadlineMilliseconds
-    }
-    public init(from decoder: any Decoder) throws {
-        let v = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(
-            operationID: v.decode(MessageFavoriteOperationID.self, forKey: .operationID),
-            roomID: v.decode(RoomID.self, forKey: .roomID),
-            messageID: v.decode(MessageID.self, forKey: .messageID),
-            isFavorited: v.decode(Bool.self, forKey: .isFavorited),
-            expectedRevision: v.decode(V2PersonalPreferenceRevision.self, forKey: .expectedRevision),
-            firstSubmissionDeadlineMilliseconds: v.decode(UInt64.self, forKey: .firstSubmissionDeadlineMilliseconds))
-    }
-}
 public struct V2ConversationState: Equatable, Codable, Sendable {
     public let roomID: RoomID
     public let isPinned: Bool
@@ -127,22 +78,6 @@ public struct V2ConversationState: Equatable, Codable, Sendable {
         self.isPinned = isPinned
         self.isArchived = isArchived
         self.muteUntil = muteUntil
-        self.updatedAt = updatedAt
-        self.revision = revision
-    }
-}
-public struct V2MessageFavorite: Equatable, Codable, Sendable {
-    public let roomID: RoomID
-    public let messageID: MessageID
-    public let isFavorited: Bool
-    public let updatedAt: Date
-    public let revision: V2PersonalPreferenceRevision
-    public init(
-        roomID: RoomID, messageID: MessageID, isFavorited: Bool, updatedAt: Date, revision: V2PersonalPreferenceRevision
-    ) {
-        self.roomID = roomID
-        self.messageID = messageID
-        self.isFavorited = isFavorited
         self.updatedAt = updatedAt
         self.revision = revision
     }

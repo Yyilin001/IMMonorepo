@@ -1670,37 +1670,95 @@ data class ImCommunity (
 }
 
 /** Generated class from Pigeon that represents data sent in messages. */
-data class ImFavoriteMessage (
+data class ImFavoriteAttachment (
   val id: String,
-  val roomId: String,
-  val roomTitle: String,
-  val senderId: String,
-  val text: String,
-  val createdAt: Long? = null,
-  val attachmentNames: List<String>
+  val name: String,
+  val contentType: String,
+  val byteCount: Long
 )
  {
   companion object {
-    fun fromList(pigeonVar_list: List<Any?>): ImFavoriteMessage {
+    fun fromList(pigeonVar_list: List<Any?>): ImFavoriteAttachment {
       val id = pigeonVar_list[0] as String
-      val roomId = pigeonVar_list[1] as String
-      val roomTitle = pigeonVar_list[2] as String
-      val senderId = pigeonVar_list[3] as String
-      val text = pigeonVar_list[4] as String
-      val createdAt = pigeonVar_list[5] as Long?
-      val attachmentNames = pigeonVar_list[6] as List<String>
-      return ImFavoriteMessage(id, roomId, roomTitle, senderId, text, createdAt, attachmentNames)
+      val name = pigeonVar_list[1] as String
+      val contentType = pigeonVar_list[2] as String
+      val byteCount = pigeonVar_list[3] as Long
+      return ImFavoriteAttachment(id, name, contentType, byteCount)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       id,
-      roomId,
-      roomTitle,
-      senderId,
+      name,
+      contentType,
+      byteCount,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as ImFavoriteAttachment
+    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.name, other.name) && MessagesPigeonUtils.deepEquals(this.contentType, other.contentType) && MessagesPigeonUtils.deepEquals(this.byteCount, other.byteCount)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.id)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.name)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.contentType)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.byteCount)
+    return result
+  }
+  override fun toString(): String {
+    return "ImFavoriteAttachment(id=$id, name=$name, contentType=$contentType, byteCount=$byteCount)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class ImFavoriteMessage (
+  val id: String,
+  val sourceName: String,
+  val senderName: String,
+  val text: String,
+  val savedAtMS: Long,
+  val messageTimeMS: Long,
+  val state: String,
+  val replyPreview: String? = null,
+  val attachments: List<ImFavoriteAttachment>,
+  val entities: List<ImEntity>
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): ImFavoriteMessage {
+      val id = pigeonVar_list[0] as String
+      val sourceName = pigeonVar_list[1] as String
+      val senderName = pigeonVar_list[2] as String
+      val text = pigeonVar_list[3] as String
+      val savedAtMS = pigeonVar_list[4] as Long
+      val messageTimeMS = pigeonVar_list[5] as Long
+      val state = pigeonVar_list[6] as String
+      val replyPreview = pigeonVar_list[7] as String?
+      val attachments = pigeonVar_list[8] as List<ImFavoriteAttachment>
+      val entities = pigeonVar_list[9] as List<ImEntity>
+      return ImFavoriteMessage(id, sourceName, senderName, text, savedAtMS, messageTimeMS, state, replyPreview, attachments, entities)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      id,
+      sourceName,
+      senderName,
       text,
-      createdAt,
-      attachmentNames,
+      savedAtMS,
+      messageTimeMS,
+      state,
+      replyPreview,
+      attachments,
+      entities,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -1711,22 +1769,25 @@ data class ImFavoriteMessage (
       return true
     }
     val other = other as ImFavoriteMessage
-    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.roomId, other.roomId) && MessagesPigeonUtils.deepEquals(this.roomTitle, other.roomTitle) && MessagesPigeonUtils.deepEquals(this.senderId, other.senderId) && MessagesPigeonUtils.deepEquals(this.text, other.text) && MessagesPigeonUtils.deepEquals(this.createdAt, other.createdAt) && MessagesPigeonUtils.deepEquals(this.attachmentNames, other.attachmentNames)
+    return MessagesPigeonUtils.deepEquals(this.id, other.id) && MessagesPigeonUtils.deepEquals(this.sourceName, other.sourceName) && MessagesPigeonUtils.deepEquals(this.senderName, other.senderName) && MessagesPigeonUtils.deepEquals(this.text, other.text) && MessagesPigeonUtils.deepEquals(this.savedAtMS, other.savedAtMS) && MessagesPigeonUtils.deepEquals(this.messageTimeMS, other.messageTimeMS) && MessagesPigeonUtils.deepEquals(this.state, other.state) && MessagesPigeonUtils.deepEquals(this.replyPreview, other.replyPreview) && MessagesPigeonUtils.deepEquals(this.attachments, other.attachments) && MessagesPigeonUtils.deepEquals(this.entities, other.entities)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + MessagesPigeonUtils.deepHash(this.id)
-    result = 31 * result + MessagesPigeonUtils.deepHash(this.roomId)
-    result = 31 * result + MessagesPigeonUtils.deepHash(this.roomTitle)
-    result = 31 * result + MessagesPigeonUtils.deepHash(this.senderId)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.sourceName)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.senderName)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.text)
-    result = 31 * result + MessagesPigeonUtils.deepHash(this.createdAt)
-    result = 31 * result + MessagesPigeonUtils.deepHash(this.attachmentNames)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.savedAtMS)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.messageTimeMS)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.state)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.replyPreview)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.attachments)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.entities)
     return result
   }
   override fun toString(): String {
-    return "ImFavoriteMessage(id=$id, roomId=$roomId, roomTitle=$roomTitle, senderId=$senderId, text=$text, createdAt=$createdAt, attachmentNames=$attachmentNames)"
+    return "ImFavoriteMessage(id=$id, sourceName=$sourceName, senderName=$senderName, text=$text, savedAtMS=$savedAtMS, messageTimeMS=$messageTimeMS, state=$state, replyPreview=$replyPreview, attachments=$attachments, entities=$entities)"
   }
 }
 
@@ -2012,20 +2073,25 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
       }
       156.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
-          ImFavoriteMessage.fromList(it)
+          ImFavoriteAttachment.fromList(it)
         }
       }
       157.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
-          ImFavorites.fromList(it)
+          ImFavoriteMessage.fromList(it)
         }
       }
       158.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
-          ImReaders.fromList(it)
+          ImFavorites.fromList(it)
         }
       }
       159.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
+          ImReaders.fromList(it)
+        }
+      }
+      160.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           WindowView.fromList(it)
         }
@@ -2143,20 +2209,24 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
         stream.write(155)
         writeValue(stream, value.toList())
       }
-      is ImFavoriteMessage -> {
+      is ImFavoriteAttachment -> {
         stream.write(156)
         writeValue(stream, value.toList())
       }
-      is ImFavorites -> {
+      is ImFavoriteMessage -> {
         stream.write(157)
         writeValue(stream, value.toList())
       }
-      is ImReaders -> {
+      is ImFavorites -> {
         stream.write(158)
         writeValue(stream, value.toList())
       }
-      is WindowView -> {
+      is ImReaders -> {
         stream.write(159)
+        writeValue(stream, value.toList())
+      }
+      is WindowView -> {
+        stream.write(160)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -2225,7 +2295,10 @@ interface ImHost {
   suspend fun searchMessages(roomId: String?, query: String, next: Boolean, filter: String?, senderUserId: String?): SearchPage
   suspend fun messageReaders(roomId: String, messageId: String, next: Boolean): ImReaders
   suspend fun favorites(next: Boolean): ImFavorites
-  suspend fun setFavorite(roomId: String, messageId: String, favorited: Boolean)
+  suspend fun createFavorite(roomId: String, messageId: String, revision: Long)
+  suspend fun deleteFavorite(favoriteId: String)
+  suspend fun favoriteDetail(favoriteId: String): ImFavoriteMessage?
+  suspend fun exportFavoriteAttachment(favoriteId: String, mediaId: String, destination: String)
   suspend fun moderateMessage(roomId: String, messageId: String)
   suspend fun pinMessage(roomId: String, messageId: String, roomSequence: Long, isPinned: Boolean)
   suspend fun clearMessageSearch()
@@ -3430,16 +3503,77 @@ interface ImHost {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.im_flutter_sdk.ImHost.setFavorite$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.im_flutter_sdk.ImHost.createFavorite$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
             val roomIdArg = args[0] as String
             val messageIdArg = args[1] as String
-            val favoritedArg = args[2] as Boolean
+            val revisionArg = args[2] as Long
             CoroutineScope(Dispatchers.Main).launch {
               val wrapped: List<Any?> = try {
-                api.setFavorite(roomIdArg, messageIdArg, favoritedArg)
+                api.createFavorite(roomIdArg, messageIdArg, revisionArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                MessagesPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.im_flutter_sdk.ImHost.deleteFavorite$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val favoriteIdArg = args[0] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.deleteFavorite(favoriteIdArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                MessagesPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.im_flutter_sdk.ImHost.favoriteDetail$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val favoriteIdArg = args[0] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.favoriteDetail(favoriteIdArg))
+              } catch (exception: Throwable) {
+                MessagesPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.im_flutter_sdk.ImHost.exportFavoriteAttachment$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val favoriteIdArg = args[0] as String
+            val mediaIdArg = args[1] as String
+            val destinationArg = args[2] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.exportFavoriteAttachment(favoriteIdArg, mediaIdArg, destinationArg)
                 listOf(null)
               } catch (exception: Throwable) {
                 MessagesPigeonUtils.wrapError(exception)

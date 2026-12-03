@@ -334,8 +334,6 @@ public enum V2ServerProtobufFrameCodec {
         case .setConversationState?: return .setConversationState
         case .personalPreferenceReceipt?: return .personalPreferenceReceipt
         case .conversationStateSet?: return .conversationStateSet
-        case .setMessageFavorite?: return .setMessageFavorite
-        case .messageFavoriteChanged?: return .messageFavoriteChanged
         case .pinnedMessageChanged?: return .pinnedMessageChanged
         case .groupAnnouncementChanged?: return .groupAnnouncementChanged
         case .groupRolePermissionsChanged?: return .groupRolePermissionsChanged

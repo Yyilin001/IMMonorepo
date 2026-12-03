@@ -10,7 +10,7 @@ package struct SharedConfiguration: Decodable, Sendable {
     let storageDirectory: String
 }
 package struct SharedRequest: Decodable, Sendable {
-    package enum Operation: String, Decodable { case locateMessage, openListWindow, openTimelineWindow, readWindow, watchWindow, nextWindowPage, resetWindow, closeWindow, conversationState, profiles, clearProfiles, avatar, groupNickname, saveGroupNickname, moderateMemberRemoval, forwardMessage, interactionAction, searchMessages, clearMessaging, messageAction, markVisibleMessages, messageReaders, beginAttachment, appendAttachment, finishAttachment, clearResources, sendAttachment, openResource, downloadResource, previewResource, beginResourceRead, readResource, endResourceRead, transferAction, cancelAttachmentSend, restore, login, register, passwordLifecycle, deviceSessions, revokeDevice, privacy, setPrivacy, favorites, setFavorite, pinMessage, moderateMessage, activity, setTyping, closeActivity, pushState, setPushEnabled, receivePushToken, retryPush, removePushEndpoint, connect, disconnect, synchronize, snapshot, close, signOut, openConversation, conversationsNext, conversationsFirst, messagesOlder, messagesLatest, pendingNext, pendingFirst, sendText, retrySend, resendUnsent, contacts, contactsNext, groupsFirst, groupsNext, lookupIdentity, clearDiscovery, socialAction, openDirect, createGroup, openGroup, groupMembersNext, groupAction, retryDirectoryWork, discardDirectoryDraft, openProfile, saveAlias, invitations, invitationsNext, previewInvite, refreshInvite, inviteAction, muteMember, openAvatarEditor, changeAvatar, avatarAction }
+    package enum Operation: String, Decodable { case locateMessage, openListWindow, openTimelineWindow, readWindow, watchWindow, nextWindowPage, resetWindow, closeWindow, conversationState, profiles, clearProfiles, avatar, groupNickname, saveGroupNickname, moderateMemberRemoval, forwardMessage, interactionAction, searchMessages, clearMessaging, messageAction, markVisibleMessages, messageReaders, beginAttachment, appendAttachment, finishAttachment, clearResources, sendAttachment, openResource, downloadResource, previewResource, beginResourceRead, readResource, endResourceRead, transferAction, cancelAttachmentSend, restore, login, register, passwordLifecycle, deviceSessions, revokeDevice, privacy, setPrivacy, favorites, favoriteDetail, createFavorite, deleteFavorite, openFavoriteResource, pinMessage, moderateMessage, activity, setTyping, closeActivity, pushState, setPushEnabled, receivePushToken, retryPush, removePushEndpoint, connect, disconnect, synchronize, snapshot, close, signOut, openConversation, conversationsNext, conversationsFirst, messagesOlder, messagesLatest, pendingNext, pendingFirst, sendText, retrySend, resendUnsent, contacts, contactsNext, groupsFirst, groupsNext, lookupIdentity, clearDiscovery, socialAction, openDirect, createGroup, openGroup, groupMembersNext, groupAction, retryDirectoryWork, discardDirectoryDraft, openProfile, saveAlias, invitations, invitationsNext, previewInvite, refreshInvite, inviteAction, muteMember, openAvatarEditor, changeAvatar, avatarAction }
     package let operation: Operation
     var windowID: String?
     var limit: Int?
@@ -21,6 +21,7 @@ package struct SharedRequest: Decodable, Sendable {
     var offset: Int64?
     var displayName: String?
     var contentType: String?
+    var favoriteID: String?
     var messageID: String?
     var replyToMessageID: String?
     var targetRoomID: String?
@@ -69,9 +70,22 @@ struct SharedConversation: Encodable, Sendable {
               muteUntil: entry.muteUntil.map { Int64($0.timeIntervalSince1970 * 1000) })
     }
 }
+struct SharedFavoriteAttachment: Encodable, Sendable {
+    let id: String; let name: String; let contentType: String; let byteCount: Int64
+}
 struct SharedFavoriteMessage: Encodable, Sendable {
-    let id: String; let roomID: String; let roomTitle: String; let senderID: String
-    let text: String; let createdAt: Int64?; let attachmentNames: [String]
+    let id: String; let sourceName: String; let senderName: String; let text: String
+    let replyPreview: String?
+    let savedAtMS: Int64; let messageTimeMS: Int64; let state: String
+    let entities: [SharedEntity]; let attachments: [SharedFavoriteAttachment]
+    init(_ item: V2LocalFavorite) {
+        let value = item.snapshot
+        id = value.id.uuidString; sourceName = value.sourceName; senderName = value.senderName; text = value.text
+        replyPreview = value.replyPreview
+        savedAtMS = value.savedAtMS; messageTimeMS = value.messageTimeMS; state = item.state.rawValue
+        entities = value.entities.map { .init(kind: $0.kind.rawValue, offset: $0.offsetUTF16, length: $0.lengthUTF16, url: $0.linkURL?.absoluteString) }
+        attachments = value.attachments.map { .init(id: $0.mediaID.rawValue, name: $0.name, contentType: $0.contentType, byteCount: $0.byteCount) }
+    }
 }
 struct SharedFavorites: Encodable, Sendable { let messages: [SharedFavoriteMessage]; let hasMore: Bool }
 struct SharedEntity: Encodable, Sendable { let kind: String; let offset: Int; let length: Int; let url: String? }
@@ -80,7 +94,6 @@ struct SharedMessage: Encodable, Sendable {
     let withdrawn: Bool; let hasMedia: Bool; let attachments: [SharedAttachment]
     let revision: UInt64; let canMutate: Bool; let readByPeer: Bool
     let replyToID: String?; let replyPreview: String?; let forwardedFromID: String?
-    var isFavorited = false
     let mentionSummary: String?
     let entities: [SharedEntity]
     var roomSequence: UInt64 = 0
@@ -244,8 +257,9 @@ package actor SharedRuntime {
     private var deviceSessionsClient: V2HTTPDeviceSessionClient?
     private var deviceSessions: SharedDeviceSessions?
     private var privacy: SharedPrivacy?
-    private var favorites: SharedFavorites?
-    private var favoriteCursor: V2ClientFavoriteMessageCursor?
+    private var favoriteCursor: V2FavoriteCursor?
+    private var favoriteService: V2FavoriteSnapshotService?
+    private var favoriteWorker: Task<Void, Never>?
     private var accountPreferences: V2AccountPreferenceService?
     private var preferencePreparation: Task<Void, Never>?
     private var messageModeration: V2MessageModerationOperationService?
@@ -366,22 +380,16 @@ package actor SharedRuntime {
             }
             value.blockedUsers = try await store.blocks().filter(\.isBlocked).map(\.targetUserID.rawValue)
             privacy = value
+        case .favoriteDetail:
+            guard let store, let id = UUID(uuidString: request.favoriteID ?? "") else { throw SharedFailure.invalidInput }
+            let row = try await store.favorite(id: id)
+            return favoriteResponse(.init(messages: row.map { [SharedFavoriteMessage($0)] } ?? [], hasMore: false))
         case .favorites:
             guard let store else { throw SharedFailure.authenticationRequired }
             if request.action != "next" { favoriteCursor = nil }
-            let page = try await store.favoritedMessages(before: favoriteCursor, limit: 50)
-            favoriteCursor = page.nextCursor
-            let titles = try await store.conversationTitles(for: Array(Set(page.messages.map(\.roomID))))
-            var rows: [SharedFavoriteMessage] = []
-            for message in page.messages {
-                guard try await store.roomAllowsLocalRead(roomID: message.roomID) else { continue }
-                rows.append(SharedFavoriteMessage(id: message.messageID.rawValue, roomID: message.roomID.rawValue,
-                    roomTitle: titles[message.roomID] ?? "会话", senderID: message.senderUserID.rawValue,
-                    text: message.isWithdrawn ? "消息已撤回" : String(message.text.prefix(160)),
-                    createdAt: Int64(message.createdAt.timeIntervalSince1970 * 1000),
-                    attachmentNames: message.mediaPresentations.map { $0.resourceDescriptor?.displayName.value ?? "附件" }))
-            }
-            favorites = SharedFavorites(messages: rows, hasMore: page.nextCursor != nil)
+            let page = try await store.favoritePage(before: favoriteCursor)
+            favoriteCursor = page.next
+            return favoriteResponse(.init(messages: page.items.map(SharedFavoriteMessage.init), hasMore: page.next != nil))
         case .pushState:
             if let pushReconciler { _ = try await pushSummary(await pushReconciler.state()) }
         case .setPushEnabled:
@@ -430,11 +438,16 @@ package actor SharedRuntime {
             guard let socialGroups, let roomID = request.roomID, let messageID = request.messageID,
                   let sequence = request.offset, let pinned = request.flag1 else { throw SharedFailure.invalidInput }
             try await socialGroups.pinMessage(roomID: roomID, messageID: messageID, roomSequence: UInt64(sequence), isPinned: pinned)
-        case .setFavorite:
-            guard let preferences = personalPreferences, let roomID = request.roomID,
-                  let messageID = request.messageID, let favorited = request.flag1 else { throw SharedFailure.invalidInput }
-            try await preferences.enqueue(.favorite(roomID: try RoomID(roomID), messageID: try MessageID(messageID), isFavorited: favorited))
-            try? await preferences.runPreparation()
+        case .createFavorite:
+            guard let favoriteService, let room = request.roomID, let message = request.messageID, let revision = request.revision else { throw SharedFailure.invalidInput }
+            try await favoriteService.create(roomID: RoomID(room), messageID: MessageID(message), revision: revision)
+        case .deleteFavorite:
+            guard let favoriteService, let id = UUID(uuidString: request.favoriteID ?? "") else { throw SharedFailure.invalidInput }
+            try await favoriteService.delete(id: id)
+        case .openFavoriteResource:
+            guard let media, let id = UUID(uuidString: request.favoriteID ?? ""), let raw = request.mediaID else { throw SharedFailure.invalidInput }
+            try await media.openFavorite(id: id, mediaID: MediaID(raw))
+            return favoriteResponse(resource: await media.snapshot())
         case .setPrivacy:
             guard let service = accountPreferences, let kind = request.action else { throw SharedFailure.invalidInput }
             let patch: V2AccountPreferencePatch
@@ -609,14 +622,18 @@ package actor SharedRuntime {
             case .clearResources: await media.clear()
             case .downloadResource: try await media.download()
             case .previewResource: try await media.imagePreview()
-            case .beginResourceRead: try await media.beginRead()
-            case .readResource: return try await snapshot(resourceChunk: try await media.read(request))
+            case .beginResourceRead: try await media.beginRead(request)
+            case .readResource:
+                let chunk = try await media.read(request)
+                if await media.selectedFavoriteID != nil { return favoriteResponse(resource: await media.snapshot(chunk: chunk)) }
+                return try await snapshot(resourceChunk: chunk)
             case .endResourceRead: await media.endRead()
             case .transferAction: try await media.action(request)
             case .cancelAttachmentSend:
                 guard let id = UUID(uuidString: request.intentID ?? "") else { throw SharedFailure.invalidInput }; try await media.cancelSend(id)
             default: break
             }
+            if await media.selectedFavoriteID != nil { return favoriteResponse(resource: await media.snapshot()) }
         case .sendText:
             guard let business = messageBusiness, let room = selectedRoom, request.roomID == room.rawValue,
                   let text = request.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SharedFailure.invalidInput }
@@ -652,6 +669,7 @@ package actor SharedRuntime {
         for window in windows { await window.close() }
         await conversationBusiness?.close(); conversationBusiness = nil
         dispatcher?.cancel()
+        favoriteWorker?.cancel(); await favoriteWorker?.value; favoriteWorker = nil; favoriteService = nil
         await contactBusiness?.close(); contactBusiness = nil
         await groupBusiness?.close(); groupBusiness = nil
         await receiptBusiness?.close(); receiptBusiness = nil
@@ -666,7 +684,7 @@ package actor SharedRuntime {
         await dispatcher?.value
         dispatcher = nil; sender = nil; roomRecovery = nil; personalPreferences = nil
         accountHTTP = nil; deviceSessionsClient = nil; deviceSessions = nil
-        favorites = nil; favoriteCursor = nil
+        favoriteCursor = nil
         preferencePreparation?.cancel(); preferencePreparation = nil; accountPreferences = nil; privacy = nil
         messageModeration = nil; pushReconciler = nil
         await conversationActivity?.close(); conversationActivity = nil
@@ -720,6 +738,8 @@ package actor SharedRuntime {
         self.sender = sender
         let accountHTTP = V2SessionHTTPAuthorization(session: auth, epoch: await auth.currentEpoch(), transport: http)
         self.accountHTTP = accountHTTP
+        let favorites = V2FavoriteSnapshotService(store: store, client: try V2HTTPFavoriteSnapshotClient(baseURL: base, credentials: accountHTTP, transport: accountHTTP))
+        favoriteService = favorites; favoriteWorker = Task { await favorites.run() }
         deviceSessionsClient = try V2HTTPDeviceSessionClient(endpoint: base.appendingPathComponent("v2/devices"),
             credentials: accountHTTP, transport: accountHTTP)
         let business = try await session.messages(for: store, accountID: identity.userID, sends: sender,
@@ -788,7 +808,6 @@ package actor SharedRuntime {
             ]))
         let worker = V2OperationWorkDispatcher(store: store, handlers: (await business.handlers()) + (await socialGroups.handlers()) + (await messaging.handlers()) + [
             .init(kind: .conversationPreference) { try await personalPreferences.execute($0) },
-            .init(kind: .messageFavorite) { try await personalPreferences.execute($0) },
             .init(kind: .strangerMessagePreference) { try await accountPreferences.execute($0) },
             .init(kind: .userAddPreference) { try await accountPreferences.execute($0) },
             .init(kind: .readReceiptPreference) { try await accountPreferences.execute($0) },
@@ -861,7 +880,6 @@ package actor SharedRuntime {
 
     private func renderChat(timeline: V2ClientConversationTimelinePage, pending: V2PendingResourceSendSnapshot?,
         room: RoomID, isLatest: Bool, focused: MessageID? = nil, pendingPage: Int = 0) async -> SharedChat {
-            let favorites = (try? await store?.favoritedMessageIDs(in: room)) ?? []
             let pinned = (try? await store?.pinnedMessageIDs(roomID: room)) ?? []
             var replyPreviews: [MessageID: String] = [:]
             for id in Set(timeline.messages.filter { !$0.isWithdrawn }.compactMap { $0.replyTo?.messageID }) {
@@ -889,7 +907,6 @@ package actor SharedRuntime {
                     replyToID: reply?.rawValue,
                     replyPreview: reply.flatMap { replyPreviews[$0] },
                     forwardedFromID: message.isWithdrawn ? nil : message.forwardedFrom?.messageID.rawValue,
-                    isFavorited: favorites.contains(message.messageID),
                     mentionSummary: Self.mentionSummary(message.mentions),
                     entities: entities,
                     roomSequence: message.roomSequence,
@@ -936,6 +953,12 @@ package actor SharedRuntime {
         }
     }
 
+    // Reading a favorite must work even when the original room or its local timeline is unavailable.
+    private func favoriteResponse(_ page: SharedFavorites? = nil, resource: SharedResourceView? = nil) -> SharedSnapshot {
+        .init(state: state, userID: userID, allowsStrangerMessages: nil, appliedSequence: 0, acknowledgedSequence: 0,
+              connections: connections, conversations: [], failure: nil, hasMoreConversations: false,
+              isFirstConversationPage: true, chat: nil, directory: nil, resource: resource, messaging: nil, favorites: page)
+    }
     private func snapshot(resourceChunk: String? = nil) async throws -> SharedSnapshot {
         var currentState = state
         if let runtime, state == "connected", await runtime.currentState() == .stopped { currentState = "offline" }
@@ -962,7 +985,7 @@ package actor SharedRuntime {
         return .init(state: currentState, userID: userID, allowsStrangerMessages: preference?.allowsStrangerMessages, appliedSequence: cursor?.appliedSequence ?? 0,
             acknowledgedSequence: cursor?.serverAcknowledgedSequence ?? 0, connections: connections,
             conversations: rows, failure: failure?.rawValue,
-            hasMoreConversations: page?.nextCursor != nil, isFirstConversationPage: conversationCursor == nil, chat: chat, directory: try await socialGroups?.snapshot(), resource: await media?.snapshot(chunk: resourceChunk), messaging: try await messaging?.snapshot(), deviceSessions: deviceSessions, privacy: privacy, favorites: favorites, activity: await conversationActivity?.view(),
+            hasMoreConversations: page?.nextCursor != nil, isFirstConversationPage: conversationCursor == nil, chat: chat, directory: try await socialGroups?.snapshot(), resource: await media?.snapshot(chunk: resourceChunk), messaging: try await messaging?.snapshot(), deviceSessions: deviceSessions, privacy: privacy, activity: await conversationActivity?.view(),
             push: await pushStateSnapshot())
     }
 }

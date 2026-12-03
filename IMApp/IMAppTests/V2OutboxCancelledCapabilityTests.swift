@@ -7,8 +7,8 @@ import Testing
 
 @MainActor
 struct V2OutboxCancelledCapabilityTests {
-    @Test("cancelled conversation state and favorite actions do not enqueue or send", arguments: [false, true])
-    func cancelledCapability(favorite: Bool) async throws {
+    @Test("cancelled conversation state action does not enqueue or send")
+    func cancelledCapability() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "im-app-cancelled-capability-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -17,14 +17,9 @@ struct V2OutboxCancelledCapabilityTests {
             let now = Date(timeIntervalSince1970: 1_000)
             let service = V2PersonalPreferenceService(accountID: try .init("cancelled-user"), store: store, transport: UnexpectedCapabilityTransport(), recovery: UnexpectedRecovery())
             let state = V2OutboxConversationStateChanger(service: service)
-            let favorites = V2OutboxMessageFavoriter(service: service)
             let room = RoomID(uuid: UUID())
-            let message = MessageID(uuid: UUID())
             let task = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
-                if favorite {
-                    return try await favorites.setFavorite(roomID: room.rawValue, messageID: message.rawValue, isFavorited: true)
-                }
                 return try await state.setState(roomID: room.rawValue, isPinned: true, isArchived: true, muteUntil: nil)
             }
             await #expect(throws: CancellationError.self) { try await task.value }
@@ -41,10 +36,6 @@ struct V2OutboxCancelledCapabilityTests {
 private struct UnexpectedCapabilityTransport: V2ClientConversationCapabilitiesTransport {
     func setConversationState(command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt {
         Issue.record("cancelled conversation state must not reach transport")
-        throw CancellationError()
-    }
-    func setMessageFavorite(command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt {
-        Issue.record("cancelled favorite must not reach transport")
         throw CancellationError()
     }
 }

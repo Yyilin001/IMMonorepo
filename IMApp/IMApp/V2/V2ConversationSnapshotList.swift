@@ -5,31 +5,46 @@ import SwiftUI
 /// 使用不可变快照渲染；排序和业务事实继续由数据库 actor 提供。
 struct V2ConversationSnapshotList: View {
     let store: V2ConversationListStore
-    let conversations: [V2ConversationListItem]
-    let pending: [V2DirectRoomPending]
     let query: String
     let navigation: V2RootNavigationStore
     @State private var presentation = V2ConversationSnapshotPresentation()
-
-    private var input: V2ConversationListSnapshot.Input {
-        .init(conversations: conversations,
-              pending: pending.map { .pending($0, status: store.directConversationRequestStatus($0)) }, query: query)
-    }
+    @State private var openSwipe: V2ConversationSwipeSelection?
+    @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
-        let input = self.input
-        let canRestore = store.viewport.restoration == nil || presentation.presentedInput == input
-        List(presentation.snapshot.rows) { row in
-            V2ConversationSnapshotRow(row: row, store: store, navigation: navigation)
-                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        let key = V2ConversationListSnapshot.Key(revision: store.listRevision, archived: store.isShowingArchived, query: query)
+        let snapshot = presentation.snapshot
+        let visibleRows = snapshot.key?.archived == key.archived ? snapshot.rows : []
+        Group {
+            if snapshot.key?.archived == key.archived, !snapshot.hasUnfilteredRows {
+                V2ConversationEmptyState(
+                    title: key.archived ? "没有隐藏的聊天" : "暂无会话",
+                    symbol: key.archived ? "archivebox" : "bubble.left.and.bubble.right",
+                    description: key.archived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visibleRows) { row in
+                            V2ConversationSnapshotRow(row: row, store: store, navigation: navigation, openSwipe: $openSwipe)
+                                .overlay(alignment: .bottom) {
+                                    Divider().padding(.leading, 16 + avatarSize + 14).allowsHitTesting(false)
+                                }
+                                .id(row.id)
+                        }
+                    }
+                }
+                .refreshable { await store.refresh() }
+                .modifier(V2ConversationSwipeContainer())
+                .scrollBounceBehavior(.always, axes: .vertical)
+                .accessibilityIdentifier("v2.conversation.list")
+                .modifier(V2ListViewportContainer(viewport: store.viewport, coordinateSpace: "v2.conversations.viewport",
+                                                  canRestore: snapshot.key == key))
+            }
         }
-        .listStyle(.plain)
-        .accessibilityIdentifier("v2.conversation.list")
-        .refreshable { await store.refresh() }
-        // A row from the previous frame cannot complete this restoration.
-        .modifier(V2ListViewportContainer(viewport: store.viewport, coordinateSpace: "v2.conversations.viewport",
-                                          canRestore: canRestore))
-        .onChange(of: input, initial: true) { _, next in presentation.submit(next) }
+        .onChange(of: key, initial: true) { _, key in
+            presentation.submit(.init(key: key, conversations: store.items, pending: store.directConversationRequests))
+        }
         .task { await presentation.run() }
     }
 }
@@ -39,33 +54,30 @@ private struct V2ConversationSnapshotRow: View {
     let store: V2ConversationListStore
     let navigation: V2RootNavigationStore
 
+    @Binding var openSwipe: V2ConversationSwipeSelection?
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    // Match the plain List's secondary text while preserving the increased-contrast system color.
+    private var secondaryText: Color { contrast == .increased ? .secondary : .primary.opacity(0.5) }
+
     @ViewBuilder var body: some View {
         switch row {
         case .conversation(let item):
             Button {
-                navigation.pushConversation(.init(roomID: item.id))
+                if openSwipe != nil { openSwipe = nil }
+                else { navigation.pushConversation(.init(roomID: item.id)) }
             } label: {
-                V2ConversationSummaryRow(item: item).equatable()
+                V2ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
+                    .padding(.horizontal, 16)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(V2ConversationRowButtonStyle())
             .accessibilityIdentifier("v2.conversation.\(item.kind.accessibilityIdentifierComponent).\(item.id)")
             .contextMenu { conversationMenu(item) }
-            .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                Button(item.isPinned ? "取消置顶" : "置顶", systemImage: item.isPinned ? "pin.slash" : "pin") {
-                    Task { await store.applySwipe(.pin(!item.isPinned), to: item.id) }
-                }.tint(.orange)
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(item.isArchived ? "取消隐藏" : "隐藏", systemImage: "eye.slash") {
-                    Task { await store.applySwipe(.archive(!item.isArchived), to: item.id) }
-                }.tint(.indigo)
-                Button(item.muteUntil.map { $0 > .now } == true ? "恢复提醒" : "免打扰", systemImage: "bell.slash") {
-                    Task { await store.applySwipe(.mute(item.muteUntil.map { $0 > .now } != true), to: item.id) }
-                }.tint(.gray)
-            }
+            .modifier(V2ConversationRowSwipe(item: item, selection: $openSwipe) { action in
+                await store.applySwipe(action, to: item.id)
+            })
             .modifier(V2ListViewportRow(viewport: store.viewport, itemID: item.id, coordinateSpace: "v2.conversations.viewport"))
-            .id(item.id)
         case let .pending(request, status):
             Button {
                 navigation.pushConversation(.localDirect(.init(operationID: request.work.id)))
@@ -74,15 +86,14 @@ private struct V2ConversationSnapshotRow: View {
                     V2AuthorizedAvatarView(key: .init(userID: request.command.targetUserID, context: .relationship), size: 52)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(request.publicIdentity?.displayName ?? "聊天").font(.body.weight(.semibold))
-                        Text(status).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        Text(status).font(.subheadline).foregroundStyle(secondaryText).lineLimit(1)
                     }
                     Spacer()
                     Image(systemName: "clock").foregroundStyle(.orange)
-                }.padding(.vertical, 12).contentShape(Rectangle())
+                }.padding(.vertical, 12).padding(.horizontal, 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("v2.conversation.local.\(request.work.id.uuidString)")
-            .id(request.work.id)
 
         }
     }

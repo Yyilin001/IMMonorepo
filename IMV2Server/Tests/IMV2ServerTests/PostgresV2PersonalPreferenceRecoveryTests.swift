@@ -11,21 +11,10 @@ import Testing
 
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test(
-        "Room-owned preferences retain original receipts, close atomically and fence stale intents",
-        arguments: [false, true])
-    func personalPreferenceRecovery(favorite: Bool) async throws {
+        "Room-owned preferences retain original receipts, close atomically and fence stale intents")
+    func personalPreferenceRecovery() async throws {
         try await withForwardOwnerDatabases(mode: .standard) { database, userDatabase, sql, userSQL, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let send = try V2SendMessageService(
-                store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
-                    store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(),
-                limits: .init(maxUTF8Bytes: 64), now: { now })
-            guard
-                case .accepted(let message) = try await send.send(
-                    .init(
-                        roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()),
-                        text: "favorite receipt fixture"))
-            else { throw CancellationError() }
             try await withRoomActivation(database: database, roomID: roomID) { token in
             let service = PostgresV2ConversationCapabilitiesStore(
                 database: database, activationScope: try .init(tokens: [token]))
@@ -36,15 +25,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 )
             {
                 let expected = try #require(V2PersonalPreferenceRevision(rawValue: revision))
-                if favorite {
-                    let value = try V2MessageFavoriteCommand(
-                        operationID: .init(uuid: operation), roomID: roomID, messageID: message.messageID,
-                        isFavorited: desired, expectedRevision: expected, firstSubmissionDeadlineMilliseconds: deadline)
-                    return (
-                        try value.identity(actorUserID: senderID), try value.fingerprint(actorUserID: senderID),
-                        { try await service.setMessageFavorite(actorUserID: senderID, command: value, now: now) }
-                    )
-                }
                 let value = try V2ConversationStateCommand(
                     operationID: .init(uuid: operation), roomID: roomID, isPinned: desired, isArchived: desired,
                     muteUntil: nil, expectedRevision: expected, firstSubmissionDeadlineMilliseconds: deadline)
@@ -93,7 +73,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     actorUserID: senderID, request: .init(identity: a.0, fingerprint: conflict, action: .query),
                     now: now) == .fingerprintConflict)
             // No later projection can resurrect the canceled desired state: false has revision two.
-            let table = favorite ? "user_message_favorites" : "user_room_preferences"
+            let table = "user_room_preferences"
             let row = try #require(
                 try await sql.raw(
                     "SELECT revision AS value FROM im_v2.\(unsafeRaw:table) WHERE user_id=\(bind:senderUUID)"
@@ -104,7 +84,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             // Deliver later B before A to a distinct user database. The snapshot keeps B's
             // false state and revision, including after a reset rebuild.
             let projector = try PostgresV2UserStateEventProjector(database: userDatabase)
-            let desiredKind: V2UserStateEventKind = favorite ? .messageFavorite : .conversationState
+            let desiredKind: V2UserStateEventKind = .conversationState
             let events = try await frozenUserStateEvents(on: sql, userID: senderUUID, kind: desiredKind)
             #expect(events.count == 2)
             let deliveredRevisions = try events.map {

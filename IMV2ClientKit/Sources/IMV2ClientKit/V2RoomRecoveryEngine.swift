@@ -242,6 +242,14 @@ public actor V2RoomRecoveryEngine {
                 try Task.checkCancellation()
                 try await store.restartRoomRecoveryDirectory(scope: scope)
                 break
+            } catch V2RoomRecoveryPersistenceError.stalePage {
+                // Discard only a superseded request. A non-advancing server
+                // cursor with the same durable scan is still a protocol failure.
+                try Task.checkCancellation()
+                guard try await store.roomRecoveryScan(scope: scope) != scan else {
+                    throw V2RoomRecoveryPersistenceError.stalePage
+                }
+                break
             } catch V2RoomRecoveryPersistenceError.topologyChanged {
                 try Task.checkCancellation()
                 try await store.restartRoomRecoveryDirectory(scope: scope)

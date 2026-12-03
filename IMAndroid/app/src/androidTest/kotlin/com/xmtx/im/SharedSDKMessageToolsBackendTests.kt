@@ -71,10 +71,23 @@ class SharedSDKMessageToolsBackendTests {
             evidence.put("searchAnchorOutsideLatest50",true).put("viewportReadReceipt",true)
             stage("edit")
             send("编辑原文 $run");val original=peerMessage("编辑原文 $run")
+            repeat(2) { peer.createFavorite(room, original.id, original.revision) }
+            suspend fun savedCopies(text: String, count: Int): List<SharedFavoriteMessage> = withTimeout(45_000) {
+                var copies: List<SharedFavoriteMessage>
+                do {
+                    copies = peer.favorites().favorites!!.messages.filter { it.text == text && it.state == "saved" }
+                    if (copies.size != count) delay(100)
+                } while (copies.size != count)
+                copies
+            }
+            val originalCopies = savedCopies(original.text, 2)
+            assertNotEquals(originalCopies.first().id, originalCopies.last().id)
             peer.markVisibleMessages(room,listOf(original.id));compose.waitUntil(45000) { snap().chat!!.messages.first { it.id==original.id }.readByPeer }
             click("shared_edit_${original.id}","shared_messages");compose.onNodeWithTag("shared_edit_text").performTextReplacement("修改完成汉字 $run");click("shared_edit_confirm")
             val edited=peerMessage("修改完成汉字 $run");assertEquals(original.id,edited.id);assertEquals(2L,edited.revision)
             compose.waitUntil(30000) { snap().chat!!.messages.any { it.id==edited.id && it.revision==2L } }
+            peer.createFavorite(room, edited.id, edited.revision)
+            val editedCopy = savedCopies(edited.text, 1).single()
             assertTrue(runCatching { peer.editMessage(room,edited.id,edited.revision,"unauthorized") }.isFailure)
             click("shared_search_room");search("编辑原文");assertTrue(snap().messaging!!.search!!.hits.isEmpty())
             search("修改完成汉字");assertEquals(edited.id,snap().messaging!!.search!!.hits.single().id)
@@ -82,6 +95,12 @@ class SharedSDKMessageToolsBackendTests {
             click("shared_withdraw_${edited.id}","shared_messages");click("shared_withdraw_confirm")
             withTimeout(45000) { while(peer.snapshot().chat!!.messages.none { it.id==edited.id && it.withdrawn && it.text.isEmpty() && it.revision==3L }) delay(100) }
             compose.waitUntil(30000) { snap().chat!!.messages.any { it.id==edited.id && it.withdrawn } }
+            assertEquals(original.text, peer.favoriteDetail(originalCopies.first().id)?.text)
+            assertEquals(edited.text, peer.favoriteDetail(editedCopy.id)?.text)
+            peer.deleteFavorite(originalCopies.first().id)
+            assertNull(peer.favoriteDetail(originalCopies.first().id))
+            assertEquals(original.text, peer.favoriteDetail(originalCopies.last().id)?.text)
+            evidence.put("independentSnapshotCopiesAfterEditWithdrawalDelete", true)
             click("shared_search_room");search("修改完成汉字");assertTrue(snap().messaging!!.search!!.hits.isEmpty());compose.onNodeWithText("返回").performClick()
             evidence.put("editedMessageID",edited.id).put("editAndWithdrawalPeerSync",true).put("searchRemovesOldAndWithdrawnText",true).put("otherSenderMutationRejected",true)
             stage("reopen")

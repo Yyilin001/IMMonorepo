@@ -27,11 +27,11 @@ struct V2PreferenceActivityTests {
         let activity = V2PreferenceActivityStore(manager: f.adapter)
         let observing = Task { await activity.observe() }
         defer { observing.cancel() }
-        let id = try await f.service.enqueue(.favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true))
+        let id = try await f.service.enqueue(.conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil))
         for _ in 0..<100 where activity.entries.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         let entry = try #require(activity.entries.first)
         #expect(entry.id == id && entry.canDiscard && !entry.canResume)
-        #expect(V2PreferenceActivityStore.title(entry) == "收藏消息")
+        #expect(V2PreferenceActivityStore.title(entry).contains("置顶"))
         await activity.discard(id)
         for _ in 0..<100 where !activity.entries.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(activity.entries.isEmpty)
@@ -43,7 +43,7 @@ struct V2PreferenceActivityTests {
 
     @Test func unknownCannotBeRemovedAndContinueKeepsOriginalIdentityAndCooldown() async throws {
         let f = try Fixture()
-        let id = try await f.service.enqueue(.favorite(roomID: .init("room"), messageID: .init("message"), isFavorited: true))
+        let id = try await f.service.enqueue(.conversation(roomID: .init("room"), isPinned: true, isArchived: false, muteUntil: nil))
         #expect(try await f.store.preparePersonalPreferences(accountID: f.user) == 1)
         let original = try #require(try await f.store.dueOperationWork(now: Date()).first)
         guard case .claimed(let claim) = try await f.store.claimOperationWork(id: original.id, ownerID: UUID(), action: .submit, now: Date()) else { Issue.record("missing claim"); return }
@@ -83,6 +83,5 @@ struct V2PreferenceActivityTests {
 
 private struct NoNetwork: V2ClientConversationCapabilitiesTransport, V2PersonalPreferenceRecovering {
     func setConversationState(command: V2ConversationStateCommand) async throws -> V2PersonalPreferenceReceipt { throw URLError(.notConnectedToInternet) }
-    func setMessageFavorite(command: V2MessageFavoriteCommand) async throws -> V2PersonalPreferenceReceipt { throw URLError(.notConnectedToInternet) }
     func recover(_ request: V2PersonalPreferenceRecoveryRequest) async throws -> V2PersonalPreferenceRecoveryResult { throw URLError(.notConnectedToInternet) }
 }

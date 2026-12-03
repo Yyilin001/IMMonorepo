@@ -5,9 +5,9 @@ final class IMAppGlassPresentationUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
-    private func launch(_ screen: String = "messages") -> XCUIApplication {
+    private func launch(_ screen: String = "messages", extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-v2-mock-preview", "-v2-mock-hide-controls", "-v2-mock-screen", screen]
+        app.launchArguments = ["-v2-mock-preview", "-v2-mock-hide-controls", "-v2-mock-screen", screen] + extraArguments
         app.launch()
         return app
     }
@@ -203,6 +203,26 @@ final class IMAppGlassPresentationUITests: XCTestCase {
     }
 
     @MainActor
+    func testInboxHorizontalActionsAndVerticalScroll() {
+        let app = launch(extraArguments: ["-v2-mock-long-inbox"])
+        let first = app.buttons["v2.conversation.group.00000000-0000-0000-0000-000000000101"]
+        let fourth = app.buttons["v2.conversation.group.00000000-0000-0000-0000-000000000104"]
+        XCTAssertTrue(fourth.waitForExistence(timeout: 10))
+        fourth.swipeLeft()
+        XCTAssertTrue(app.buttons["免打扰"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["隐藏"].isHittable)
+        fourth.tap()
+        XCTAssertTrue(app.buttons["隐藏"].waitForNonExistence(timeout: 5))
+        // Start on a swipe-enabled row, not in the margin outside the list.
+        let start = fourth.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        let end = first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        let scrolled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !first.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [scrolled], timeout: 5), .completed)
+        XCTAssertTrue(app.navigationBars["消息"].exists)
+    }
+
+    @MainActor
     func testGroupDirectorySearchAndEmptyState() {
         let app = launch("contacts")
         let entry = app.buttons["v2.contacts.groups"]
@@ -381,6 +401,150 @@ final class IMAppGlassPresentationUITests: XCTestCase {
     }
 
     @MainActor
+    func testShortChatKeepsLastRowAboveKeyboardOnOpenAndClose() {
+        let app = launch("chat")
+        let input = app.textFields["v2.message.draft"]
+        let tail = app.descendants(matching: .any)["v2.message.row.mock-message-4"].firstMatch
+        XCTAssertTrue(tail.waitForExistence(timeout: 10))
+        let gap = input.frame.minY - tail.frame.maxY
+        XCTAssertTrue((0...60).contains(gap), "Short conversation bottom gap \(gap)")
+        input.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.frame.minY - tail.frame.maxY, gap, accuracy: 5)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 8, dy: (app.navigationBars.firstMatch.frame.maxY + input.frame.minY) / 2)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.frame.minY - tail.frame.maxY, gap, accuracy: 5)
+    }
+
+    @MainActor
+    func testKeyboardResizeKeepsBottomGapAndHistoryPosition() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("chat", extraArguments: ["-v2-mock-incoming-controls"])
+        let input = app.textFields["v2.message.draft"]
+        let list = app.scrollViews["v2.message.list"]
+        let keyboard = app.keyboards.firstMatch
+        let receive = app.buttons["mock.receive-messages"]
+        XCTAssertTrue(receive.waitForExistence(timeout: 10))
+        receive.tap()
+        let last = app.staticTexts["实时接收测试消息 17"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        let gap = input.frame.minY - last.frame.maxY
+        XCTAssertTrue((0...100).contains(gap), "Initial gap \(gap)")
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let openGap = input.frame.minY - last.frame.maxY
+        XCTAssertEqual(openGap, gap, accuracy: 5)
+        input.typeText("Keep this draft")
+
+        // Pull the keyboard down with the list and keep the unsubmitted draft.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let from = origin.withOffset(CGVector(dx: app.frame.midX, dy: input.frame.minY - 72))
+        let to = origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 28))
+        from.press(forDuration: 0.08, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+
+        let first = app.staticTexts["大家早上好！我们今天一起看一下新的界面。"]
+        for _ in 0..<5 {
+            if first.exists && first.isHittable { break }
+            list.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(first.isHittable)
+        let historyY = first.frame.minY
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.frame.minY, historyY, accuracy: 3)
+        XCTAssertFalse(last.exists && last.isHittable)
+        let evidence = XCTAttachment(string: "bottom gap closed=\(gap) open=\(openGap) pt; history before=\(historyY) after=\(first.frame.minY) pt")
+        evidence.name = "Keyboard scroll positions"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    @MainActor
+    func testMessagesScrollBehindFloatingComposerAndClearItAtTheBottom() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("chat", extraArguments: ["-v2-mock-paged-history"])
+        let list = app.scrollViews["v2.message.list"]
+        let draft = app.textFields["v2.message.draft"]
+        let send = app.buttons["v2.message.send"]
+        let tail = app.descendants(matching: .any)["v2.message.row.history-30"].firstMatch
+        let body = app.descendants(matching: .any)["v2.message.body.history-30"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        func waitForTailAbove(_ top: XCUIElement, inset: CGFloat) {
+            let clear = NSPredicate { _, _ in
+                tail.exists && list.frame.intersects(tail.frame) && tail.frame.maxY <= top.frame.minY - inset
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clear, object: nil)], timeout: 5),
+                           .completed, "tail=\(tail.frame), composer control=\(top.frame)")
+            XCTAssertTrue(body.isHittable)
+        }
+        waitForTailAbove(send, inset: 4)
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.45))
+        let distance = send.frame.midY - body.frame.midY
+        start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                    withVelocity: .slow, thenHoldForDuration: 0.4)
+        let behind = body.frame.intersection(CGRect(x: draft.frame.minX, y: send.frame.minY,
+                                                   width: draft.frame.width, height: send.frame.height))
+        XCTAssertFalse(behind.isEmpty, "message=\(body.frame), input=\(draft.frame)")
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Message passing behind floating composer"
+        image.lifetime = .keepAlways
+        add(image)
+        list.swipeUp()
+        waitForTailAbove(send, inset: 4)
+        draft.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        draft.typeText("first line\nsecond line\nthird line\nfourth line")
+        waitForTailAbove(draft, inset: 15)
+        let bottom = XCTAttachment(screenshot: app.screenshot())
+        bottom.name = "Last message above expanded composer"
+        bottom.lifetime = .keepAlways
+        add(bottom)
+    }
+
+    @MainActor
+    func testMultilineComposerGrowsUpwardAndKeepsActionsReachable() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("chat")
+        let draft = app.textFields["v2.message.draft"]
+        let options = app.buttons["v2.message.composer.options"]
+        let send = app.buttons["v2.message.send"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertFalse(send.isEnabled)
+        draft.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let singleLineHeight = draft.frame.height
+        let bottom = send.frame.maxY
+        let message = "I checked the attachment and the earlier replies. I will send the updated notes here after the meeting."
+        draft.typeText(message)
+        XCTAssertGreaterThan(draft.frame.height, singleLineHeight + 10)
+        XCTAssertTrue(send.isEnabled)
+        let frames = "window=\(app.frame) keyboard=\(app.keyboards.firstMatch.frame) draft=\(draft.frame) options=\(options.frame) send=\(send.frame)"
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Multiline composer with keyboard"
+        image.lifetime = .keepAlways
+        add(image)
+        for action in [options, send] {
+            XCTAssertTrue(action.isHittable, frames)
+            XCTAssertGreaterThanOrEqual(action.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+            XCTAssertEqual(action.frame.maxY, bottom, accuracy: 2)
+        }
+        let extraLines = "\n1\n2\n3\n4\n5\n6"
+        draft.typeText(extraLines)
+        let fullHeight = draft.frame.height
+        draft.typeText("\n7\n8")
+        XCTAssertEqual(draft.frame.height, fullHeight, accuracy: 1)
+        options.tap()
+        app.buttons["v2.message.mentions.toggle"].tap()
+        XCTAssertTrue(app.textFields["v2.message.mentions"].waitForExistence(timeout: 5))
+        XCTAssertEqual(draft.value as? String, message + extraLines + "\n7\n8")
+    }
+
+    @MainActor
     func testRotationPreservesDraftAndSettingsNavigation() {
         let device = XCUIDevice.shared
         device.orientation = .portrait
@@ -449,14 +613,18 @@ final class IMAppGlassPresentationUITests: XCTestCase {
             }
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: completed, object: nil)], timeout: 10), .completed)
             XCTAssertTrue(app.keyboards.firstMatch.exists, "Sending must retain keyboard focus for the next message")
-            // Hosted MessagingUI cells do not expose their text to XCUI.
-            // Retain each settled frame for visual verification of the tail.
+            XCTAssertTrue(app.staticTexts["Scroll regression message \(index)"].isHittable)
             let screenshot = XCTAttachment(screenshot: app.screenshot())
             screenshot.name = "Timeline after send \(index)"
             screenshot.lifetime = .keepAlways
             add(screenshot)
         }
-        app.descendants(matching: .any)["v2.message.list"].firstMatch.tap()
+        // Touch the transparent gap just above the glass. It belongs to the timeline,
+        // even though it lies within the composer's outer layout padding.
+        let send = app.buttons["v2.message.send"]
+        let point = CGPoint(x: draft.frame.midX, y: send.frame.minY - 7)
+        XCTAssertTrue(app.scrollViews["v2.message.list"].frame.contains(point))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Tapping the chat outside the composer still dismisses the keyboard")
     }
 
@@ -469,10 +637,9 @@ final class IMAppGlassPresentationUITests: XCTestCase {
         let receive = app.buttons["mock.receive-messages"]
         XCTAssertTrue(receive.waitForExistence(timeout: 5))
         receive.tap()
-        // Keep actual rendered cells as evidence; hosted MessagingUI content is
-        // not fully represented by XCUI's accessibility tree.
         let tail = app.staticTexts["实时接收测试消息 17"]
-        _ = tail.waitForExistence(timeout: 3)
+        XCTAssertTrue(tail.waitForExistence(timeout: 5))
+        XCTAssertTrue(tail.isHittable)
         let received = XCTAttachment(screenshot: app.screenshot())
         received.name = "Incoming messages at latest end"
         received.lifetime = .keepAlways
@@ -481,11 +648,66 @@ final class IMAppGlassPresentationUITests: XCTestCase {
         XCTAssertTrue(list.exists)
         list.swipeDown()
         receive.tap()
-        _ = app.staticTexts["实时接收测试消息 29"].waitForExistence(timeout: 3)
+        let latest = app.staticTexts["实时接收测试消息 29"]
+        XCTAssertFalse(latest.exists && latest.isHittable)
+        for _ in 0..<5 {
+            if latest.exists && latest.isHittable { break }
+            list.swipeUp()
+        }
+        XCTAssertTrue(latest.exists && latest.isHittable)
         let history = XCTAttachment(screenshot: app.screenshot())
         history.name = "Incoming messages preserve history viewport"
         history.lifetime = .keepAlways
         add(history)
+    }
+
+    @MainActor
+    func testFocusedHistoryOpensOnTheRequestedMessage() {
+        let app = launch("chat", extraArguments: ["-v2-mock-paged-history", "-v2-mock-focused-history"])
+        let target = app.descendants(matching: .any)["v2.message.body.history-24"].firstMatch
+        let draft = app.textFields["v2.message.draft"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        let midpoint = (app.navigationBars.firstMatch.frame.maxY + draft.frame.minY) / 2
+        let centered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            target.exists && target.isHittable && abs(target.frame.midY - midpoint) < 70
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [centered], timeout: 6), .completed,
+                       "target center=\(target.exists ? target.frame.midY : -1), viewport center=\(midpoint)")
+    }
+
+    @MainActor
+    func testOlderPageKeepsVisibleMessageAtSameHeight() {
+        let app = launch("chat", extraArguments: ["-v2-mock-paged-history"])
+        let list = app.scrollViews["v2.message.list"]
+        let anchor = app.descendants(matching: .any)["v2.message.body.history-22"].firstMatch
+        let tail = app.descendants(matching: .any)["v2.message.body.history-30"].firstMatch
+        XCTAssertTrue(tail.waitForExistence(timeout: 10))
+        XCTAssertTrue(tail.isHittable)
+        list.swipeDown(velocity: .fast)
+        let older = app.buttons["v2.message.load-older"]
+        let loading = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            older.exists && !older.isEnabled && anchor.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loading], timeout: 5), .completed)
+        let y = anchor.frame.minY
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !older.exists || !older.isHittable || older.isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 8), .completed)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            anchor.exists && anchor.isHittable && abs(anchor.frame.minY - y) <= 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 4), .completed,
+                       "anchor before=\(y) after=\(anchor.exists ? anchor.frame.minY : -1)")
+        let after = anchor.frame.minY
+        print("History prepend · before \(y) pt · after \(after) pt")
+        XCTAssertEqual(after, y, accuracy: 1)
+        let earlier = app.descendants(matching: .any)["v2.message.body.history-12"].firstMatch
+        for _ in 0..<3 {
+            if earlier.exists && earlier.isHittable { break }
+            list.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(earlier.exists && earlier.isHittable)
     }
 
     @MainActor

@@ -64,3 +64,5 @@ python3 IMAndroid/scripts/verify_shared_sdk.py --phase 11 --serial <设备序列
 真实服务使用已有本地服务端构建，缺少时按脚本提示构建。验收使用专用 `.sharedverification` App，测试 CA 只加入该 Debug 构建；不清空正常 App、不修改系统信任库。测试夹具通过真实 HTTPS 建立隔离账户、私聊及联系人头像；实际 App 和对端均调用共享 SDK，没有旧 Kotlin SDK 依赖。ADB reverse 与 relay 由驱动创建和清理。
 
 第十一阶段结果见 [回复、转发与表情回应验收](../experiments/swift-android/verification/phase11/RESULTS.md)，前阶段回归分别使用 `--phase 10`、`--phase 9`、`--phase 8`、`--phase 7`、`--phase 6`、`--phase 5`。既有 iOS 公开接口清单见 [sdk-parity](sdk-parity/README.md)，该清单用于兼容性检查，不代表 Android UI 全量对齐。
+
+在聊天消息上点「收藏」会保存一份独立快照，同一消息可保存多次。在「我 → 收藏」可以查看正文和附件、同步状态，也可删除其中一份。离线时本机先保存请求，成功同步的快照可以在退群后继续打开。

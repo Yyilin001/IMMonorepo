@@ -13,7 +13,4 @@ struct V2ConversationCapabilitiesTestService: V2GatewayConversationCapabilitiesH
     func setConversationState(actorUserID: UserID, command: V2ConversationStateCommand) async throws
         -> V2PersonalPreferenceReceipt
     { try await store.setConversationState(actorUserID: actorUserID, command: command, now: now()) }
-    func setMessageFavorite(actorUserID: UserID, command: V2MessageFavoriteCommand) async throws
-        -> V2PersonalPreferenceReceipt
-    { try await store.setMessageFavorite(actorUserID: actorUserID, command: command, now: now()) }
 }

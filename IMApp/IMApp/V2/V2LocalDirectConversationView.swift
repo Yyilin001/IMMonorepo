@@ -83,6 +83,8 @@ final class V2LocalDirectConversationStore {
 }
 
 struct V2LocalDirectConversationView: View {
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var followsTail = true
     @State private var store: V2LocalDirectConversationStore
     let conversations: V2ConversationListStore
     let groupInvitations: V2GroupInvitationStore?
@@ -102,45 +104,52 @@ struct V2LocalDirectConversationView: View {
                 V2ConversationDetailView(store: detail,
                     groupInvitationStore: groupInvitations)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 16) {
-                            ForEach(store.messages) { message in
-                                HStack {
-                                    Spacer(minLength: 48)
-                                    VStack(alignment: .trailing, spacing: 6) {
-                                        Text(message.text).padding(14).foregroundStyle(.white)
-                                            .background(V2VisualStyle.outgoing, in: RoundedRectangle(cornerRadius: 20))
-                                        Text("等待会话连接后发送").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }.id(message.id)
-                            }
-                        }.padding(16)
+                ScrollView {
+                    LazyVStack(spacing: 16) {
+                        ForEach(store.messages) { message in
+                            HStack {
+                                Spacer(minLength: 48)
+                                VStack(alignment: .trailing, spacing: 6) {
+                                    Text(message.text).padding(14).foregroundStyle(.white)
+                                        .background(V2VisualStyle.outgoing, in: RoundedRectangle(cornerRadius: 20))
+                                    Text("等待会话连接后发送").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.id(message.id)
+                        }
+                    }.padding(16)
+                    .scrollTargetLayout()
+                }
+                .v2FloatingComposerScrollEdge()
+                .scrollPosition($position, anchor: .bottom)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+                .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
+                .onScrollPhaseChange { old, new, context in
+                    if new == .interacting { followsTail = false }
+                    if new == .idle, old == .interacting || old == .decelerating {
+                        followsTail = context.geometry.v2ChatPointsFromBottom <= 20
                     }
-                    .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: store.messages.last?.id) { _, id in
-                        if let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: store.messages.last?.id) { _, id in
+                    if let id {
+                        followsTail = true
+                        position.scrollTo(id: id, anchor: .bottom)
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 8) {
+                    V2MessageComposerPanel {
                         if let feedback = store.feedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
-                        HStack(alignment: .bottom, spacing: 8) {
+                        V2MessageComposerBar(
+                            sendState: store.isSaving ? .saving : (store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .unavailable : .ready),
+                            sendIdentifier: "v2.local-direct.send",
+                            onSend: { Task { await store.send() } }
+                        ) {
                             V2ComposerTextInput(text: $store.draft, placeholder: "发送消息…",
                                 accessibilityLabel: "消息内容", accessibilityHint: "连接前发送的消息会保存在本机")
+                                .padding(.leading, 10)
                                 .accessibilityIdentifier("v2.local-direct.draft")
-                            Button { Task { await store.send() } } label: {
-                                Image(systemName: "arrow.up").font(.body.weight(.semibold))
-                                    .foregroundStyle(.white).frame(width: 36, height: 36)
-                                    .background(V2VisualStyle.outgoing, in: Circle())
-                            }
-                            .disabled(store.isSaving || store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityLabel("发送")
-                            .accessibilityIdentifier("v2.local-direct.send")
-                        }.padding(10)
-                            .background(V2VisualStyle.surface, in: RoundedRectangle(cornerRadius: 26))
-                            .overlay(RoundedRectangle(cornerRadius: 26).stroke(.quaternary))
-                    }.padding(.horizontal, 16).padding(.vertical, 8).background(.background)
+                        }
+                    }
                 }
                 .navigationTitle(store.publicIdentity?.displayName ?? "聊天")
                 .navigationBarTitleDisplayMode(.inline)
@@ -150,7 +159,7 @@ struct V2LocalDirectConversationView: View {
                             Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(store.publicIdentity?.displayName ?? "聊天").font(.headline)
-                                Text(store.request.map { conversations.directConversationRequestStatus($0) } ?? "正在连接")
+                                Text(store.request.map { V2ConversationListStore.directConversationRequestStatus($0) } ?? "正在连接")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }

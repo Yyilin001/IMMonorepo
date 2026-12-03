@@ -53,8 +53,11 @@ data class SharedPendingMessage(val id: String, val text: String, val status: Sh
 data class SharedChat(val roomID: String, val messages: PersistentList<SharedMessage>, val pending: PersistentList<SharedPendingMessage>, val hasOlder: Boolean, val isLatest: Boolean, val hasMorePending: Boolean, val pendingPage: Int, val focusMessageID: String?)
 data class SharedDeviceSession(val deviceID: String, val deviceName: String, val platform: String, val createdAt: Long, val lastActiveAt: Long, val isCurrentDevice: Boolean)
 data class SharedDeviceSessions(val sessions: PersistentList<SharedDeviceSession>, val nextCursor: String?)
-data class SharedFavoriteMessage(val id: String, val roomID: String, val roomTitle: String, val senderID: String, val text: String, val createdAt: Long?, val attachmentNames: List<String>)
-data class SharedFavorites(val messages: List<SharedFavoriteMessage>, val hasMore: Boolean)
+data class SharedFavoriteAttachment(val id: String, val name: String, val contentType: String, val byteCount: Long)
+data class SharedFavoriteMessage(val id: String, val sourceName: String, val senderName: String, val text: String,
+    val savedAtMS: Long, val messageTimeMS: Long, val state: String,
+    val entities: PersistentList<SharedEntity>, val attachments: PersistentList<SharedFavoriteAttachment>, val replyPreview: String?)
+data class SharedFavorites(val messages: PersistentList<SharedFavoriteMessage>, val hasMore: Boolean)
 data class SharedPushState(val preferenceEnabled: Boolean, val desiredEnabled: Boolean, val waitingForToken: Boolean, val pending: Boolean, val pauseReason: String?)
 data class SharedActivity(val roomID: String, val isGroup: Boolean, val isOnline: Boolean?, val typingUserIDs: List<String>)
 data class SharedPrivacy(val allowsStrangerMessages: Boolean?, val allowsUserAdd: Boolean?, val allowsDirectReadReceipts: Boolean?,
@@ -178,8 +181,11 @@ class SharedClient private constructor(private val handle: Long) {
         execute(JSONObject().put("operation", "pinMessage").put("roomID", roomID).put("messageID", messageID)
             .put("offset", roomSequence).put("flag1", isPinned))
     }
-    suspend fun setFavorite(roomID: String, messageID: String, favorited: Boolean): SharedSnapshot = mutation.withLock {
-        execute(JSONObject().put("operation", "setFavorite").put("roomID", roomID).put("messageID", messageID).put("flag1", favorited))
+    suspend fun createFavorite(roomID: String, messageID: String, revision: Long): SharedSnapshot = mutation.withLock {
+        execute(JSONObject().put("operation","createFavorite").put("roomID",roomID).put("messageID",messageID).put("revision",revision))
+    }
+    suspend fun deleteFavorite(favoriteID: String): SharedSnapshot = mutation.withLock {
+        execute(JSONObject().put("operation","deleteFavorite").put("favoriteID",favoriteID))
     }
     suspend fun privacy(): SharedSnapshot = mutation.withLock { execute(JSONObject().put("operation", "privacy")) }
     suspend fun setPrivacy(kind: String, flag1: Boolean?, flag2: Boolean?): SharedSnapshot = mutation.withLock {
@@ -307,15 +313,22 @@ class SharedClient private constructor(private val handle: Long) {
     suspend fun sendAttachment(roomID: String, assetID: String, text: String = ""): SharedSnapshot = directoryCall("sendAttachment", "roomID" to roomID, "intentID" to assetID, "text" to text)
     suspend fun clearResources(): SharedSnapshot = mutate("clearResources")
     suspend fun openResource(roomID: String, messageID: String, mediaID: String): SharedSnapshot = directoryCall("openResource", "roomID" to roomID, "messageID" to messageID, "mediaID" to mediaID)
+    suspend fun favoriteDetail(favoriteID: String): SharedFavoriteMessage? =
+        directoryCall("favoriteDetail", "favoriteID" to favoriteID).favorites?.messages?.singleOrNull()
+    suspend fun openFavoriteResource(favoriteID: String, mediaID: String): SharedSnapshot =
+        directoryCall("openFavoriteResource", "favoriteID" to favoriteID, "mediaID" to mediaID)
     suspend fun downloadResource(): SharedSnapshot = mutate("downloadResource")
     suspend fun previewResource(): SharedSnapshot = mutate("previewResource")
     suspend fun transferAction(id: String, action: SharedTransferAction): SharedSnapshot = directoryCall("transferAction", "intentID" to id, "action" to action.wire)
     suspend fun cancelAttachmentSend(id: String): SharedSnapshot = directoryCall("cancelAttachmentSend", "intentID" to id)
     /** No cache path escapes Swift. Each chunk borrows the same authorized resource again. */
-    suspend fun exportResource(output: java.io.OutputStream): SharedSnapshot = mutation.withLock {
+    suspend fun exportResource(output: java.io.OutputStream, mediaID: String? = null, favoriteID: String? = null): SharedSnapshot = mutation.withLock {
         withContext(Dispatchers.IO) {
             try {
-                val begin = execute(JSONObject().put("operation", "beginResourceRead")); val id = checkNotNull(begin.resource?.readID)
+                val begin = execute(JSONObject().put("operation", "beginResourceRead").apply {
+                    if (mediaID != null) put("mediaID", mediaID)
+                    if (favoriteID != null) put("favoriteID", favoriteID)
+                }); val id = checkNotNull(begin.resource?.readID)
                 var offset = 0L
                 while (true) {
                     ensureActive()
@@ -454,11 +467,13 @@ class SharedClient private constructor(private val handle: Long) {
             }, favorites = value.optJSONObject("favorites")?.let { favorites ->
                 val rows = favorites.getJSONArray("messages")
                 SharedFavorites((0 until rows.length()).map { index -> rows.getJSONObject(index).let {
-                    val names = it.getJSONArray("attachmentNames")
-                    SharedFavoriteMessage(it.getString("id"), it.getString("roomID"), it.getString("roomTitle"),
-                        it.getString("senderID"), it.getString("text"), it.optionalLong("createdAt"),
-                        (0 until names.length()).map { i -> names.getString(i) })
-                } }, favorites.getBoolean("hasMore"))
+                    SharedFavoriteMessage(it.getString("id"), it.getString("sourceName"), it.getString("senderName"), it.getString("text"),
+                        it.getLong("savedAtMS"), it.getLong("messageTimeMS"), it.getString("state"),
+                        it.getJSONArray("entities").let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { e ->
+                            SharedEntity(e.getString("kind"), e.getInt("offset"), e.getInt("length"), e.optString("url").takeIf(String::isNotEmpty)) } }.toPersistentList() },
+                        it.getJSONArray("attachments").let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { f ->
+                            SharedFavoriteAttachment(f.getString("id"), f.getString("name"), f.getString("contentType"), f.getLong("byteCount")) } }.toPersistentList() }, it.optString("replyPreview").takeUnless(String::isEmpty))
+                } }.toPersistentList(), favorites.getBoolean("hasMore"))
             }, deviceSessions = value.optJSONObject("deviceSessions")?.let { sessions ->
                 val rows = sessions.getJSONArray("sessions")
                 SharedDeviceSessions((0 until rows.length()).map { index -> rows.getJSONObject(index).let {

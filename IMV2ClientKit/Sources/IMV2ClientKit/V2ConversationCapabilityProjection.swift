@@ -33,33 +33,3 @@ public struct V2ClientConversationState: Equatable, Sendable {
         roomID = try .init(wire.roomID); isPinned = wire.isPinned; isArchived = wire.isArchived; muteUntil = wire.muteUntilMs == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(wire.muteUntilMs) / 1_000); updatedAt = Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000); revision = wire.revision
     }
 }
-
-/// 客户端侧的消息收藏投影。
-public struct V2ClientMessageFavorite: Equatable, Sendable {
-    /// 目标房间。
-    public let roomID: RoomID
-    /// 被收藏的消息。
-    public let messageID: MessageID
-    /// 当前是否处于已收藏状态。
-    public let isFavorited: Bool
-    /// 该状态的更新时间。
-    public let updatedAt: Date
-    public let revision: V2PersonalPreferenceRevision
-    /// 创建收藏投影。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - messageID: 被收藏的消息。
-    ///   - isFavorited: 当前是否已收藏。
-    ///   - updatedAt: 该状态的更新时间。
-    init(roomID: RoomID, messageID: MessageID, isFavorited: Bool, updatedAt: Date, revision: V2PersonalPreferenceRevision) { self.roomID = roomID; self.messageID = messageID; self.isFavorited = isFavorited; self.updatedAt = updatedAt; self.revision = revision }
-    /// 从本地同步记录解码收藏状态。
-    ///
-    /// - Parameter record: 投影类型为 `message_favorite` 的同步记录。
-    /// - Throws: 投影类型不符、载荷非法或时间字段为负时抛出 `invalidMessagePayload`。
-    init(record: V2ClientSyncRecord) throws {
-        struct Wire: Decodable { let roomID: String; let messageID: String; let isFavorited: Bool; let updatedAtMs: Int64; let revision: V2PersonalPreferenceRevision; enum CodingKeys: String, CodingKey { case roomID = "room_id", messageID = "message_id", isFavorited = "is_favorited", updatedAtMs = "updated_at_ms", revision } }
-        guard record.projectionKind == "message_favorite", let wire = try? JSONDecoder().decode(Wire.self, from: record.payload), wire.updatedAtMs >= 0, wire.revision.rawValue > 0 else { throw V2ClientProjectionError.invalidMessagePayload }
-        roomID = try .init(wire.roomID); messageID = try .init(wire.messageID); isFavorited = wire.isFavorited; updatedAt = Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000); revision = wire.revision
-    }
-}

@@ -2,26 +2,6 @@ import Foundation
 import GRDB
 import IMV2Core
 
-public struct V2ClientFavoriteMessageCursor: Equatable, Sendable {
-    public let updatedAt: Date
-    public let messageID: MessageID
-
-    public init(updatedAt: Date, messageID: MessageID) {
-        self.updatedAt = updatedAt
-        self.messageID = messageID
-    }
-}
-
-public struct V2ClientFavoriteMessagePage: Equatable, Sendable {
-    public let messages: [V2ClientMessageProjection]
-    public let nextCursor: V2ClientFavoriteMessageCursor?
-
-    public init(messages: [V2ClientMessageProjection], nextCursor: V2ClientFavoriteMessageCursor?) {
-        self.messages = messages
-        self.nextCursor = nextCursor
-    }
-}
-
 public struct V2ClientConversationListCursor: Equatable, Sendable {
     public let isPinned: Bool
     public let lastActivity: Date
@@ -403,7 +383,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         try databasePool.read { try Self.roomAllowsLocalRead(roomID: roomID, db: $0) }
     }
 
-    private static func roomAllowsLocalRead(roomID: RoomID, db: Database) throws -> Bool {
+    static func roomAllowsLocalRead(roomID: RoomID, db: Database) throws -> Bool {
         if try Bool.fetchOne(db, sql: "SELECT is_member = 0 FROM v2_room_membership_states WHERE room_id = ?", arguments: [roomID.rawValue]) == true { return false }
         if try Bool.fetchOne(db, sql: "SELECT is_authorized = 0 FROM v2_room_event_authorizations WHERE room_id = ?", arguments: [roomID.rawValue]) == true { return false }
         if let authorized = try Bool.fetchOne(db, sql: "SELECT is_group_event_authorized FROM v2_room_profile_projections WHERE room_id = ?", arguments: [roomID.rawValue]) { return authorized }
@@ -697,8 +677,8 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
                     try Self.applyReadReceiptPreference(record, db: db)
                 } else if record.projectionKind == "conversation_state" {
                     try Self.persist(V2ClientConversationState(record: record), db: db)
-                } else if record.projectionKind == "message_favorite" {
-                    try Self.persist(V2ClientMessageFavorite(record: record), db: db)
+                } else if record.projectionKind == "favorite_snapshot" {
+                    try Self.applyFavoriteSnapshot(record, target: .live, db: db)
                 } else if record.projectionKind == "contact_alias" {
                     try Self.applyContactAliasInvalidation(record, db: db)
                 } else if record.projectionKind == "room" || record.projectionKind == "membership" {
@@ -824,24 +804,28 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
                     sql: "SELECT * FROM v2_reset_rollback WHERE singleton = 1"
                   )
             else { throw V2ClientSyncError.resetFenceMismatch }
-            let restored = try V2LocalSyncCursor(
-                state: .ready,
-                generation: try Self.storageUnsigned(rollback, column: "generation"),
-                appliedSequence: try Self.storageUnsigned(rollback, column: "applied_sequence"),
-                serverAcknowledgedSequence: try Self.storageUnsigned(rollback, column: "server_acknowledged_sequence"),
-                // A reset can expire after the capabilities that preceded it.
-                // Pull without either old capability and acknowledge bounded
-                // duplicate pages until the server cursor catches up.
-                syncToken: nil,
-                pendingAcknowledgementReceipt: nil,
-                pendingAcknowledgementSequence: nil,
-                pendingReset: nil
-            )
-            try Self.dropSnapshotShadowTables(db: db)
-            try db.execute(sql: "DELETE FROM v2_snapshot_import")
-            try db.execute(sql: "DELETE FROM v2_reset_rollback WHERE singleton = 1")
-            try Self.writeCursor(restored, db: db)
+            try Self.restoreBeforeReset(rollback, db: db)
         }
+    }
+
+    private static func restoreBeforeReset(_ rollback: Row, db: Database) throws {
+        let restored = try V2LocalSyncCursor(
+            state: .ready,
+            generation: try Self.storageUnsigned(rollback, column: "generation"),
+            appliedSequence: try Self.storageUnsigned(rollback, column: "applied_sequence"),
+            serverAcknowledgedSequence: try Self.storageUnsigned(rollback, column: "server_acknowledged_sequence"),
+            // A reset can expire after the capabilities that preceded it.
+            // Pull without either old capability and acknowledge bounded
+            // duplicate pages until the server cursor catches up.
+            syncToken: nil,
+            pendingAcknowledgementReceipt: nil,
+            pendingAcknowledgementSequence: nil,
+            pendingReset: nil
+        )
+        try Self.dropSnapshotShadowTables(db: db)
+        try db.execute(sql: "DELETE FROM v2_snapshot_import")
+        try db.execute(sql: "DELETE FROM v2_reset_rollback WHERE singleton = 1")
+        try Self.writeCursor(restored, db: db)
     }
 
     public func importedSnapshotManifest(for reset: V2ClientResetRequired) throws -> V2ClientSnapshotManifest? {
@@ -1244,7 +1228,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         "v2_user_add_preference",
         "v2_live_activity_preference",
         "v2_conversation_states",
-        "v2_message_favorites",
+        "v2_favorite_snapshots",
         "v2_timeline_activity_projections",
         "v2_direct_sending_capabilities",
         "v2_group_pinned_messages",
@@ -1904,7 +1888,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         case "own_read_watermark": try applyOwnReadWatermark(record, target: .snapshotShadow, db: db)
         case "read_receipt_preferences": try applyReadReceiptPreference(record, target: .snapshotShadow, db: db)
         case "conversation_state": try persist(V2ClientConversationState(record: record), target: .snapshotShadow, db: db)
-        case "message_favorite": try persist(V2ClientMessageFavorite(record: record), target: .snapshotShadow, db: db)
+        case "favorite_snapshot": try applyFavoriteSnapshot(record, target: .snapshotShadow, db: db)
         case "contact_alias": try applyContactAliasInvalidation(record, target: .snapshotShadow, db: db)
         case "room_head": try applyAccountRoomHead(record, target: .snapshotShadow, db: db)
         case "room": try applyMembershipAwareRoomProjection(record, target: .snapshotShadow, db: db)
@@ -1936,7 +1920,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         case "stranger_message_permission", "user_add_permission", "read_receipt_preferences", "live_activity_preferences": return "singleton"
         case "direct_room_profile", "conversation_state", "direct_sending_capability":
             return try string("room_id")
-        case "message_favorite": return try string("message_id")
+        case "favorite_snapshot": return try string("id").uppercased()
         case "timeline_activity": return sourceEventID.rawValue
         case "profile_invalidation": return try string("user_id")
         default: throw V2ClientSyncError.snapshotProjectionConflict
@@ -2039,7 +2023,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         }
         return try databasePool.read { db in
             if requiresAuthorization, try !Self.roomAllowsLocalRead(roomID: roomID, db: db) {
-                return (.init(messages: [], activities: [], pinnedMessageIDs: [], favoritedMessageIDs: [],
+                return (.init(messages: [], activities: [], pinnedMessageIDs: [],
                               directReadReceipt: nil, olderCursor: nil),
                         .init(preparing: [], submitted: [], hasNext: false, localImages: [:]))
             }
@@ -2127,10 +2111,8 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         let messageIDs = messages.map(\.messageID)
 
         let pinnedMessageIDs: Set<MessageID>
-        let favoritedMessageIDs: Set<MessageID>
         if messageIDs.isEmpty {
             pinnedMessageIDs = []
-            favoritedMessageIDs = []
         } else {
             let placeholders = Array(repeating: "?", count: messageIDs.count).joined(separator: ", ")
             let messageArguments = StatementArguments(messageIDs.map(\.rawValue))
@@ -2138,11 +2120,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
                 db,
                 sql: "SELECT message_id FROM v2_group_pinned_messages WHERE room_id = ? AND is_pinned = 1 AND message_id IN (\(placeholders))",
                 arguments: StatementArguments([roomID.rawValue]) + messageArguments
-            ).map(MessageID.init))
-            favoritedMessageIDs = try Set(String.fetchAll(
-                db,
-                sql: "SELECT message_id FROM v2_message_favorites WHERE is_favorited = 1 AND message_id IN (\(placeholders))",
-                arguments: messageArguments
             ).map(MessageID.init))
         }
 
@@ -2183,7 +2160,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
             messages: messages,
             activities: activities,
             pinnedMessageIDs: pinnedMessageIDs,
-            favoritedMessageIDs: favoritedMessageIDs,
             directReadReceipt: directReadReceipt,
             olderCursor: olderCursor,
             localSendIntentIDs: localSendIntentIDs
@@ -2223,80 +2199,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
                 sql: "SELECT room_id, is_pinned, is_archived, mute_until, updated_at, revision FROM v2_conversation_states"
             ).map(Self.decodeConversationState)
             return Dictionary(uniqueKeysWithValues: states.map { ($0.roomID, $0) })
-        }
-    }
-
-    public func isMessageFavorited(_ messageID: MessageID) throws -> Bool {
-        try databasePool.read { db in (try Bool.fetchOne(db, sql: "SELECT is_favorited FROM v2_message_favorites WHERE message_id = ?", arguments: [messageID.rawValue])) ?? false }
-    }
-
-    /// 以一次查询读取房间内被收藏的消息标识，用于时间线装饰。
-    ///
-    /// 这样无需为每条可见消息各查一次。
-    ///
-    /// - Parameter roomID: 目标房间。
-    /// - Returns: 被收藏的消息标识集合。
-    /// - Throws: 数据库读取失败时抛出。
-    public func favoritedMessageIDs(in roomID: RoomID) throws -> Set<MessageID> {
-        try databasePool.read { db in
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT message_id FROM v2_message_favorites WHERE room_id = ? AND is_favorited = 1",
-                arguments: [roomID.rawValue]
-            )
-            return try Set(rows.map { try MessageID($0["message_id"] as String) })
-        }
-    }
-
-    /// 面向已授权本地消息的个人收藏视图。
-    ///
-    /// 收藏是投影而不是第二份消息缓存，因此撤回与重置行为与普通时间线完全一致。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - limit: 本页最多返回的条数。
-    ///   - cursor: 上一页游标。
-    /// - Returns: 收藏消息分页。
-    /// - Throws: 参数越界或数据库读取失败时抛出。
-    public func favoritedMessages(
-        before cursor: V2ClientFavoriteMessageCursor? = nil,
-        limit: Int = 50
-    ) throws -> V2ClientFavoriteMessagePage {
-        guard (1 ... 100).contains(limit) else { throw V2ClientProjectionError.invalidMessagePayload }
-        return try databasePool.read { db -> V2ClientFavoriteMessagePage in
-            let predicate: String
-            var arguments: StatementArguments
-            if let cursor {
-                predicate = "AND (favorite.updated_at < ? OR (favorite.updated_at = ? AND message.message_id < ?))"
-                arguments = [cursor.updatedAt.timeIntervalSince1970, cursor.updatedAt.timeIntervalSince1970, cursor.messageID.rawValue, limit + 1]
-            } else {
-                predicate = ""
-                arguments = [limit + 1]
-            }
-            let rows = try Row.fetchAll(
-                db,
-                sql: """
-                SELECT message.*
-                     , favorite.updated_at AS favorite_updated_at
-                FROM v2_message_favorites AS favorite
-                INNER JOIN v2_message_projections AS message
-                    ON message.message_id = favorite.message_id
-                WHERE favorite.is_favorited = 1 AND message.is_withdrawn = 0
-                \(predicate)
-                ORDER BY favorite.updated_at DESC, message.message_id DESC
-                LIMIT ?
-                """,
-                arguments: arguments
-            )
-            let pageRows = rows.prefix(limit)
-            let messages = try pageRows.map(Self.decodeMessageProjection)
-            let nextCursor: V2ClientFavoriteMessageCursor? = rows.count > limit ? try pageRows.last.map { row in
-                V2ClientFavoriteMessageCursor(
-                    updatedAt: Date(timeIntervalSince1970: row["favorite_updated_at"] as Double),
-                    messageID: try .init(row["message_id"] as String)
-                )
-            } : nil
-            return V2ClientFavoriteMessagePage(messages: messages, nextCursor: nextCursor)
         }
     }
 
@@ -3641,7 +3543,7 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         for table in [
             "v2_message_reactions", "v2_reaction_versions", "v2_reaction_effects", "v2_message_effects", "v2_message_tombstones", "v2_message_projections",
             "v2_moderation_projections", "v2_room_control_projections", "v2_room_profile_projections", "v2_account_room_heads",
-            "v2_conversation_states", "v2_message_favorites", "v2_timeline_activity_projections",
+            "v2_conversation_states", "v2_timeline_activity_projections",
             "v2_group_pinned_messages", "v2_pin_effects", "v2_group_announcements", "v2_announcement_effects", "v2_group_avatar_invalidations", "v2_group_avatar_effects", "v2_group_nickname_invalidations", "v2_group_nickname_effects", "v2_group_role_policies", "v2_role_policy_effects", "v2_group_role_policy_baselines", "v2_role_policy_recovery_requests",
             "v2_group_member_roles", "v2_member_effects", "v2_group_permission_revisions", "v2_group_events",
             "v2_group_event_cursors", "v2_conversation_summaries", "v2_conversation_list_entries",
@@ -4225,18 +4127,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
             }
         }
         try db.execute(sql: "INSERT INTO \(table) (room_id, is_pinned, is_archived, mute_until, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(room_id) DO UPDATE SET is_pinned = excluded.is_pinned, is_archived = excluded.is_archived, mute_until = excluded.mute_until, updated_at = excluded.updated_at, revision=excluded.revision", arguments: [projection.roomID.rawValue, projection.isPinned, projection.isArchived, projection.muteUntil?.timeIntervalSince1970 ?? 0, projection.updatedAt.timeIntervalSince1970, projection.revision.signedValue])
-    }
-    private static func persist(_ projection: V2ClientMessageFavorite, target: ProjectionTableTarget = .live, db: Database) throws {
-        let table = target.table("v2_message_favorites")
-        if let prior = try Row.fetchOne(db, sql: "SELECT * FROM \(table) WHERE message_id=?", arguments: [projection.messageID.rawValue]) {
-            let previous: Int64 = prior["revision"]
-            if previous > projection.revision.signedValue { return }
-            if previous == projection.revision.signedValue {
-                guard (prior["room_id"] as String) == projection.roomID.rawValue, (prior["is_favorited"] as Bool) == projection.isFavorited, (prior["updated_at"] as Double) == projection.updatedAt.timeIntervalSince1970 else { throw V2ClientProjectionError.invalidMessagePayload }
-                return
-            }
-        }
-        try db.execute(sql: "INSERT INTO \(table) (message_id, room_id, is_favorited, updated_at, revision) VALUES (?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET room_id = excluded.room_id, is_favorited = excluded.is_favorited, updated_at = excluded.updated_at, revision=excluded.revision", arguments: [projection.messageID.rawValue, projection.roomID.rawValue, projection.isFavorited, projection.updatedAt.timeIntervalSince1970, projection.revision.signedValue])
     }
 
     private static func applyModeration(_ record: V2ClientSyncRecord, expectedRoomID: RoomID, db: Database) throws {
@@ -5143,6 +5033,19 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         migrator.registerMigration("retireMessageReactionWork") { db in
             try db.execute(sql: "DROP TABLE IF EXISTS v2_message_reaction_intents")
             try db.execute(sql: "DELETE FROM v2_operation_work WHERE operation_kind = 'reaction'")
+        }
+        migrator.registerMigration("independentFavoriteSnapshots") { db in
+            if try db.tableExists("v2_message_favorites") {
+                // Old sync cursors and staged imports can contain retired preference events.
+                // Restore the last live generation and request a fresh account snapshot.
+                if let rollback = try Row.fetchOne(db, sql: "SELECT * FROM v2_reset_rollback WHERE singleton=1") {
+                    try restoreBeforeReset(rollback, db: db)
+                }
+                try db.execute(sql: "INSERT OR IGNORE INTO v2_sync_rebuild_requests(singleton) VALUES(1)")
+            }
+            try db.execute(sql: "DROP TABLE IF EXISTS v2_message_favorites; DROP TABLE IF EXISTS v2_snapshot_shadow_message_favorites; DROP TABLE IF EXISTS v2_snapshot_retired_message_favorites")
+            try db.execute(sql: "DELETE FROM v2_personal_preference_intents WHERE ordering_key LIKE 'messageFavorite/%'; DELETE FROM v2_operation_work WHERE operation_kind='messageFavorite'; DELETE FROM v2_personal_preference_confirmed WHERE ordering_key LIKE 'messageFavorite/%'")
+            try db.execute(sql: favoriteSchemaSQL)
         }
         return migrator
     }()

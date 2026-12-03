@@ -45,7 +45,6 @@ final class V2PreferenceActivityStore {
     }
     static func title(_ entry: V2PersonalPreferencePending) -> String {
         switch entry.target {
-        case .favorite(_, _, let value): return value ? "收藏消息" : "取消收藏"
         case .conversation(_, let pinned, let archived, let mute):
             return [pinned ? "置顶" : "不置顶", archived ? "隐藏" : "不隐藏", mute == nil ? "接收提醒" : "免打扰"].joined(separator: " · ")
         }
@@ -66,23 +65,21 @@ final class V2PreferenceActivityStore {
 struct V2PreferenceActivityView: View {
     @State var store: V2PreferenceActivityStore
     let roomTitles: [String: String]
-    let openTarget: (String, String?) -> Void
+    let openConversation: (String) -> Void
     var body: some View {
         NavigationStack {
             List {
                 if let error = store.error { Text(error).foregroundStyle(.secondary) }
-                if store.entries.isEmpty { Text("没有待处理的收藏或会话设置。") }
+                if store.entries.isEmpty { Text("没有待处理的会话设置。") }
                 ForEach(store.entries) { entry in
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
                             switch entry.target {
-                            case .conversation(let room, _, _, _): openTarget(room.rawValue, nil)
-                            case .favorite(let room, let message, _): openTarget(room.rawValue, message.rawValue)
+                            case .conversation(let room, _, _, _): openConversation(room.rawValue)
                             }
                         } label: {
                             switch entry.target {
                             case .conversation(let room, _, _, _): Text(roomTitles[room.rawValue] ?? "打开对应会话")
-                            case .favorite(let room, _, _): Text((roomTitles[room.rawValue] ?? "对应会话") + " · 查看消息")
                             }
                         }
                         Text(V2PreferenceActivityStore.title(entry)).font(.headline)

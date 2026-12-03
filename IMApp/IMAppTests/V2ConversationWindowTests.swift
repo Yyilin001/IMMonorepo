@@ -135,13 +135,22 @@ struct V2ConversationWindowTests {
         try await waitUntil { store.viewport.anchorID.map(store.viewport.containsVisibleRow) == true }
         let last = try #require(store.items.last?.id)
         store.viewport.restore(to: last)
-        try await waitUntil { store.viewport.restoration == nil && store.viewport.containsVisibleRow(last) }
+        do { try await waitUntil { store.viewport.restoration == nil && store.viewport.containsVisibleRow(last) } }
+        catch {
+            Issue.record("scroll target=\(last), anchor=\(String(describing: store.viewport.anchorID)), layout=\(store.viewport.layoutDescription(for: last))")
+            throw error
+        }
         #expect(store.items.count == 1_000)
         try await seed(local, range: 1_001...2_000)
         let anchor = try #require(store.viewport.anchorID)
         #expect(store.viewport.containsVisibleRow(anchor))
-        await store.refresh()
-        do { try await waitUntil { store.viewport.restoration == nil && store.viewport.containsVisibleRow(anchor) } }
+        func refreshControl(in view: UIView) -> UIRefreshControl? {
+            if let control = (view as? UIScrollView)?.refreshControl { return control }
+            return view.subviews.lazy.compactMap { refreshControl(in: $0) }.first
+        }
+        let control = try #require(refreshControl(in: host.view))
+        control.sendActions(for: .valueChanged)
+        do { try await waitUntil { store.items.count == 2_000 && store.viewport.restoration == nil && store.viewport.containsVisibleRow(anchor) } }
         catch {
             Issue.record("refresh target=\(anchor), anchor=\(String(describing: store.viewport.anchorID)), pending=\(String(describing: store.viewport.restoration)), layout=\(store.viewport.layoutDescription(for: anchor))")
             throw error

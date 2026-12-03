@@ -41,30 +41,6 @@ public struct PostgresV2ConversationCapabilitiesStore: V2ConversationCapabilitie
         }
         return receipt
     }
-    public func setMessageFavorite(actorUserID: UserID, command: V2MessageFavoriteCommand, now: Date) async throws
-        -> V2PersonalPreferenceReceipt
-    {
-        let identity = try command.identity(actorUserID: actorUserID)
-        let fingerprint = try command.fingerprint(actorUserID: actorUserID)
-        let receipt = try await submit(
-            identity: identity, fingerprint: fingerprint, deadline: command.firstSubmissionDeadlineMilliseconds,
-            expected: command.expectedRevision, now: now
-        ) { sql, actor, room, current, time in
-            guard current < Int64.max else { throw V2ConversationCapabilitiesStoreError.corruptPersistenceState }
-            let message = try v2PersistenceUUID(command.messageID, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)
-            let revision = current + 1
-            try await sql.raw(
-                "INSERT INTO im_v2.user_message_favorites(user_id,message_id,room_id,is_favorited,created_at,revision) VALUES(\(bind:actor),\(bind:message),\(bind:room),\(bind:command.isFavorited),\(bind:time),\(bind:revision)) ON CONFLICT(user_id,message_id) DO UPDATE SET is_favorited=EXCLUDED.is_favorited,created_at=EXCLUDED.created_at,revision=EXCLUDED.revision"
-            ).run()
-            let value = V2MessageFavorite(
-                roomID: command.roomID, messageID: command.messageID, isFavorited: command.isFavorited, updatedAt: time,
-                revision: .init(rawValue: UInt64(revision))!)
-            try await appendFavoriteProjection(
-                actor: actor, source: v2PersistenceUUID(command.operationID, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState), value: value, now: time, sql: sql)
-            return .messageFavorite(value)
-        }
-        return receipt
-    }
     private func submit(
         identity: V2OperationIdentity, fingerprint: V2OperationFingerprint, deadline: UInt64,
         expected: V2PersonalPreferenceRevision, now: Date,
@@ -93,13 +69,6 @@ public struct PostgresV2ConversationCapabilitiesStore: V2ConversationCapabilitie
             } catch V2ConversationCapabilitiesStoreError.roomNotFound {
                 rejection = .notFound
             } catch V2ConversationCapabilitiesStoreError.actorNotMember { rejection = .permissionDenied }
-            if rejection == nil, case .message(_, let messageID) = identity.scope {
-                let exists =
-                    try await sql.raw(
-                        "SELECT EXISTS(SELECT 1 FROM im_v2.messages WHERE room_id=\(bind:room) AND message_id=\(bind:v2PersistenceUUID(messageID, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState))) AS value"
-                    ).first(decoding: CapabilityBooleanRow.self)?.value ?? false
-                if !exists { rejection = .notFound }
-            }
             guard
                 let time = try await sql.raw("SELECT clock_timestamp() AS value").first(
                     decoding: PreferenceClockRow.self)?.value,
@@ -108,19 +77,10 @@ public struct PostgresV2ConversationCapabilitiesStore: V2ConversationCapabilitie
             if rejection == nil, UInt64(millis) > deadline { rejection = .expiredUnsubmitted }
             var current: Int64 = 0
             if rejection == nil {
-                switch identity.scope {
-                case .room:
-                    current =
-                        try await sql.raw(
-                            "SELECT revision AS value FROM im_v2.user_room_preferences WHERE user_id=\(bind:actor) AND room_id=\(bind:room) FOR UPDATE"
-                        ).first(decoding: PreferenceRevisionRow.self)?.value ?? 0
-                case .message(_, let message):
-                    current =
-                        try await sql.raw(
-                            "SELECT revision AS value FROM im_v2.user_message_favorites WHERE user_id=\(bind:actor) AND message_id=\(bind:v2PersistenceUUID(message, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)) FOR UPDATE"
-                        ).first(decoding: PreferenceRevisionRow.self)?.value ?? 0
-                default: throw V2ConversationCapabilitiesStoreError.corruptPersistenceState
-                }
+                current =
+                    try await sql.raw(
+                        "SELECT revision AS value FROM im_v2.user_room_preferences WHERE user_id=\(bind:actor) AND room_id=\(bind:room) FOR UPDATE"
+                    ).first(decoding: PreferenceRevisionRow.self)?.value ?? 0
                 if current != expected.signedValue || current == Int64.max {
                     rejection = .revisionConflict(current: .init(rawValue: UInt64(current))!)
                 }
@@ -214,7 +174,7 @@ public struct PostgresV2ConversationCapabilitiesStore: V2ConversationCapabilitie
     }
     private func roomUUID(_ identity: V2OperationIdentity) throws -> UUID {
         switch identity.scope {
-        case .room(let room), .message(let room, _): return try v2PersistenceUUID(room, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)
+        case .room(let room): return try v2PersistenceUUID(room, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)
         default: throw V2ConversationCapabilitiesStoreError.corruptPersistenceState
         }
     }
@@ -237,13 +197,6 @@ public struct PostgresV2ConversationCapabilitiesStore: V2ConversationCapabilitie
     ) async throws {
         try await sql.raw(
             "INSERT INTO im_v2.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: actor), \(bind: source), 'conversation_state', jsonb_build_object('room_id', \(bind: value.roomID.rawValue), 'is_pinned', \(bind: value.isPinned), 'is_archived', \(bind: value.isArchived), 'mute_until_ms', \(bind: value.muteUntil.map { Int64($0.timeIntervalSince1970 * 1_000) } ?? 0), 'revision', \(bind: value.revision.signedValue), 'updated_at_ms', \(bind: Int64(value.updatedAt.timeIntervalSince1970 * 1_000))), \(bind: now), \(bind: now), \(bind: v2PersistenceUUID(value.roomID, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)))"
-        ).run()
-    }
-    private func appendFavoriteProjection(
-        actor: UUID, source: UUID, value: V2MessageFavorite, now: Date, sql: any SQLDatabase
-    ) async throws {
-        try await sql.raw(
-            "INSERT INTO im_v2.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: actor), \(bind: source), 'message_favorite', jsonb_build_object('room_id', \(bind: value.roomID.rawValue), 'message_id', \(bind: value.messageID.rawValue), 'is_favorited', \(bind: value.isFavorited), 'revision', \(bind: value.revision.signedValue), 'updated_at_ms', \(bind: Int64(value.updatedAt.timeIntervalSince1970 * 1_000))), \(bind: now), \(bind: now), \(bind: v2PersistenceUUID(value.roomID, invalid: V2ConversationCapabilitiesStoreError.corruptPersistenceState)))"
         ).run()
     }
 

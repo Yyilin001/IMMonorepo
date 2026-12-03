@@ -475,7 +475,6 @@ public struct V2GatewayDomainCommandHandler:
                 return successEnvelope()
             case .setTypingState(let request): return try await liveActivityCommands.handleTypingState(request, identity: identity)
             case .setConversationState(let request): return try await messageCommands.handleConversationState(request, identity: identity)
-            case .setMessageFavorite(let request): return try await messageCommands.handleMessageFavorite(request, identity: identity)
             case .syncPull(let request): return try await syncCommands.handlePull(request, identity: identity)
             case .syncAck(let request):
                 try await syncCommands.sync.acknowledge(userID: identity.userID, deviceID: identity.deviceID, generation: request.generation, highestContiguousSequence: request.highestContiguousSequence, receipt: try .init(request.syncReceipt))
@@ -578,7 +577,7 @@ public struct V2GatewayDomainCommandHandler:
             return errorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
         } catch V2ConversationCapabilitiesStoreError.actorNotMember {
             return errorEnvelope(code: "FORBIDDEN", retryable: false)
-        } catch V2ConversationCapabilitiesStoreError.roomNotFound, V2ConversationCapabilitiesStoreError.messageNotFound {
+        } catch V2ConversationCapabilitiesStoreError.roomNotFound {
             return errorEnvelope(code: "NOT_FOUND", retryable: false)
         } catch V2ConversationCapabilitiesStoreError.corruptPersistenceState {
             return errorEnvelope(code: "UNAVAILABLE", retryable: true)

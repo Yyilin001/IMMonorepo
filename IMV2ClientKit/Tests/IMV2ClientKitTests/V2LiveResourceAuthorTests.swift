@@ -1231,12 +1231,7 @@ extension V2LiveResourceAuthorTests {
             guard case .committed(.conversationState(let archivedState)) = archivedProof.outcome else { throw ResourceLiveFailure.presentation }
             #expect(!archivedState.isPinned && archivedState.isArchived && archivedState.muteUntil != nil)
             #expect(try await transport.setConversationState(command: archived) == archivedProof)
-            let favorite = try V2MessageFavoriteCommand(operationID: .init(uuid: UUID()), roomID: room, messageID: sent.messageID,
-                isFavorited: true, expectedRevision: .init(rawValue: 0)!, firstSubmissionDeadlineMilliseconds: liveAcceptanceDeadline())
-            let favoriteProof = try await transport.setMessageFavorite(command: favorite)
-            guard case .committed(.messageFavorite(let value)) = favoriteProof.outcome else { throw ResourceLiveFailure.presentation }
-            #expect(value.isFavorited)
-            #expect(try await transport.setMessageFavorite(command: favorite) == favoriteProof)
+
             let capabilities = try V2HTTPGroupCapabilityOperationClient(baseURL: fixture.url(""), credentials: credentials, transport: http)
             let baseline = try await capabilities.pinBaseline(roomID: room, messageID: sent.messageID)
             let pinned = try await acceptCapability(capabilities, owner: author.userID, room: room,
@@ -1288,7 +1283,7 @@ extension V2LiveResourceAuthorTests {
             print("Live acceptance: real TLS history to SQLite search; edit removes old text and withdrawal removes search hit.")
             await reader.disconnect(); await socket.disconnect()
         } catch { await reader.disconnect(); await socket.disconnect(); throw error }
-        print("Live acceptance: TCP send idempotency/recovery, edit, conversation preference, favorite, pin, forward, history and withdrawal passed.")
+        print("Live acceptance: TCP send idempotency/recovery, edit, conversation preference, pin, forward, history and withdrawal passed.")
     }
 
     @Test("real TCP acceptance waits for local projection before history GC and retains canonical content",

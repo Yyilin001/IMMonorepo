@@ -10,13 +10,13 @@ public enum V2SchemaReadinessError: Error, Equatable, Sendable { case unavailabl
 /// 它把 schema 供应变为部署前置条件，避免在 TLS 监听已经开始接受已认证流量之后
 /// 才发现缺表。
 public enum V2SchemaReadiness {
-    public static let currentSchemaID = "im-v2-current-95"
+    public static let currentSchemaID = "im-v2-current-96"
     private static let requiredTables = [
         "schema_contract", "room_core_writer", "room_dispatch_progress", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "account_notification_outbox", "author_presentation_change_head", "author_presentation_control_changes", "control_housekeeping_cursor", "realtime_device_control_versions", "auth_devices", "device_access_tokens", "device_refresh_sessions", "device_refresh_token_history", "device_credential_operations", "device_revocation_events", "gateway_worker_cursors", "device_session_operations", "remote_device_revocation_baselines", "remote_device_revocation_receipts", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits", "account_password_credentials", "account_password_login_rate_limits", "account_password_authentication_audit", "account_edge_client_rate_limits", "account_disables", "public_user_profiles", "public_identity_lookup_rate_limits",
         "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "public_profile_update_operations", "user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts", "group_rooms", "group_invitation_admissions", "group_invitation_receipts", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
         "group_join_quota_aliases", "group_join_submission_receipts", "user_relationships", "user_blocks", "user_stranger_message_preferences", "user_add_preferences", "stranger_message_windows", "user_direct_send_policy_versions", "room_memberships", "room_member_mutes", "room_membership_operations", "message_reactions", "message_reaction_key_revisions", "message_reaction_receipts", "room_read_receipts", "read_receipt_operations", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "user_live_activity_preferences", "user_live_presence_leases", "room_admission",
         "shard_admission_pools", "messages", "message_send_completions", "message_mutation_receipts", "message_content_versions", "message_edit_visibility", "message_projection_states", "message_projection_state_values", "room_events", "realtime_partition_leases", "user_sync_wake_outbox", "durable_work_replay_audit", "forward_work_replay_audit",
-        "personal_preference_operation_receipts", "user_room_preferences", "user_message_favorites", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "message_moderation_admissions", "message_moderation_receipts", "member_administration_admissions", "member_administration_receipts", "membership_operation_admissions", "membership_operation_receipts", "group_capability_admissions", "group_capability_receipts", "account_preference_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "direct_room_owner_receipts", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
+        "personal_preference_operation_receipts", "account_favorite_snapshots", "account_favorite_assets", "user_room_preferences", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "message_moderation_admissions", "message_moderation_receipts", "member_administration_admissions", "member_administration_receipts", "membership_operation_admissions", "membership_operation_receipts", "group_capability_admissions", "group_capability_receipts", "account_preference_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "direct_room_owner_receipts", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
         "user_state_event_outbox", "user_state_event_receipts", "user_sync_sequences", "user_sync_log", "user_projection_effects", "device_sync_cursors", "revoked_device_projection_tombstones",
         "user_projection_versions", "user_projection_checkpoints", "user_projection_ready", "user_sync_retention", "sync_snapshot_artifacts",
         "sync_snapshot_pages", "device_snapshot_resets", "sync_tokens", "sync_receipts", "push_campaigns",
@@ -365,6 +365,36 @@ public enum V2SchemaReadiness {
             """).first(decoding:ProfileOperationContractRow.self), reactionContract.valid else {
             throw V2SchemaReadinessError.unavailableTable("\(schema).message_reaction_receipts.contract")
         }
+        guard try await sql.raw("""
+            SELECT NOT EXISTS (
+                SELECT FROM (VALUES
+                  ('account_favorite_snapshots','account_id','uuid','NO'), ('account_favorite_snapshots','favorite_id','uuid','NO'),
+                  ('account_favorite_snapshots','saved_at_ms','int8','YES'), ('account_favorite_snapshots','payload','jsonb','YES'),
+                  ('account_favorite_assets','account_id','uuid','NO'), ('account_favorite_assets','favorite_id','uuid','NO'),
+                  ('account_favorite_assets','ordinal','int2','NO'), ('account_favorite_assets','media_id','uuid','NO')
+                ) expected(t,c,typ,nullable)
+                WHERE NOT EXISTS (SELECT FROM information_schema.columns
+                  WHERE table_schema=\(bind: schema) AND (table_name,column_name,udt_name,is_nullable)=(t,c,typ,nullable)))
+            AND NOT EXISTS (
+                SELECT FROM (VALUES
+                  ('account_favorite_snapshots','PRIMARY KEY (account_id, favorite_id)'),
+                  ('account_favorite_assets','PRIMARY KEY (account_id, favorite_id, ordinal)'),
+                  ('account_favorite_snapshots','FOREIGN KEY (account_id) REFERENCES ' || \(bind: schema) || '.public_user_profiles(user_id) ON DELETE CASCADE'),
+                  ('account_favorite_assets','FOREIGN KEY (account_id, favorite_id) REFERENCES ' || \(bind: schema) || '.account_favorite_snapshots(account_id, favorite_id) ON DELETE CASCADE'),
+                  ('account_favorite_assets','FOREIGN KEY (media_id) REFERENCES ' || \(bind: schema) || '.media_objects(media_id)')
+                ) expected(t,ddl)
+                WHERE NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass(\(bind: schema) || '.' || t)
+                  AND convalidated AND pg_get_constraintdef(oid)=ddl))
+            AND EXISTS (SELECT FROM pg_indexes WHERE schemaname=\(bind: schema) AND tablename='account_favorite_snapshots'
+              AND indexname='account_favorite_snapshots_page' AND indexdef LIKE '%USING btree (account_id, saved_at_ms DESC, favorite_id DESC) WHERE (payload IS NOT NULL)')
+            AND EXISTS (SELECT FROM pg_trigger tg JOIN pg_proc f ON f.oid=tg.tgfoid
+              WHERE tg.tgrelid=to_regclass(\(bind: schema) || '.public_user_profiles') AND tg.tgname='clear_deleted_account_favorites'
+                AND NOT tg.tgisinternal AND tg.tgenabled='O' AND tg.tgtype=17 AND f.proname='delete_account_favorite_snapshots')
+            AND EXISTS (SELECT FROM pg_indexes WHERE schemaname=\(bind: schema) AND tablename='account_favorite_assets'
+              AND indexname='account_favorite_assets_media' AND indexdef LIKE '%USING btree (media_id, account_id)') AS valid
+            """).first(decoding: ProfileOperationContractRow.self)?.valid == true else {
+            throw V2SchemaReadinessError.unavailableTable("\(schema).account_favorite_snapshots.contract")
+        }
         guard let personalContract = try await sql.raw("""
             SELECT NOT EXISTS (
                 SELECT 1 FROM (VALUES
@@ -372,9 +402,7 @@ public enum V2SchemaReadiness {
                     ('personal_preference_operation_receipts','request_fingerprint','bytea','NO'),
                     ('personal_preference_operation_receipts','fingerprint_version','int2','NO'),
                     ('personal_preference_operation_receipts','identity_key','text','NO'),
-                    ('user_room_preferences','revision','int8','NO'),
-                    ('user_message_favorites','revision','int8','NO'),
-                    ('user_message_favorites','is_favorited','bool','NO')) AS expected(table_name,column_name,udt_name,is_nullable)
+                    ('user_room_preferences','revision','int8','NO')) AS expected(table_name,column_name,udt_name,is_nullable)
                 LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema)
                     AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
                         (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)

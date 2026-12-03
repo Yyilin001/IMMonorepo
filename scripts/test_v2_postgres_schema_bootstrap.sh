@@ -94,15 +94,15 @@ assert_scalar() {
 # remote-device security metadata. Counts include views and application-only
 # triggers; retired ledgers must remain absent rather than be recreated.
 assert_scalar 'im_v2 relation count' \
-  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im_v2'" '175'
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im_v2'" '176'
 assert_scalar 'unused Room Core writer authority' \
   "SELECT count(*) FROM im_v2.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
 assert_scalar 'im_v2 index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im_v2'" '378'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im_v2'" '380'
 assert_scalar 'im_v2 application trigger count' \
-  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im_v2' AND NOT trigger.tgisinternal" '69'
+  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im_v2' AND NOT trigger.tgisinternal" '70'
 assert_scalar 'im_v2 function count' \
-  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im_v2'" '47'
+  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im_v2'" '48'
 assert_scalar 'fresh CDC source checkpoint' \
   "SELECT count(*) FROM im_v2.room_dispatch_cdc_checkpoint WHERE singleton AND snapshot_lsn IS NULL" '1'
 
@@ -195,6 +195,8 @@ for drift in \
   "ALTER TABLE im_v2.messages DISABLE TRIGGER messages_log_position_insert;" \
   "ALTER TABLE im_v2.message_send_completions DROP CONSTRAINT message_send_completions_dispatch_route_check, ADD CONSTRAINT message_send_completions_dispatch_route_check CHECK (true);" \
   "DROP INDEX im_v2.room_dispatch_progress_pending_idx;" \
+  "DROP INDEX im_v2.account_favorite_snapshots_page;" \
+  "ALTER TABLE im_v2.account_favorite_assets DROP CONSTRAINT account_favorite_assets_media_id_fkey;" \
   "DROP INDEX im_v2.rooms_large_dispatch_scan_idx;" \
   "ALTER FUNCTION im_v2.enqueue_user_projection_v8() RESET enable_seqscan;" \
   "CREATE UNIQUE INDEX messages_room_sender_client_key ON im_v2.messages (room_id,sender_user_id,client_message_id);" \

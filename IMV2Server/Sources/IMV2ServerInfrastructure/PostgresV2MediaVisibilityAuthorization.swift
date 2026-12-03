@@ -6,7 +6,7 @@ import SQLKit
 
 /// 媒体可见性授权判定的 PostgreSQL 实现。
 ///
-/// 此路径只授权消息附件；头像由资料展示服务签发独立的展示租约与下载能力。
+/// 此路径授权消息附件和账号收藏的有效引用；头像由资料展示服务签发独立的展示租约与下载能力。
 /// 共享状态、旧个人副本或媒体标识本身不构成授权；每次签发和兑换都重新检查。
 enum V2PostgresMediaVisibilityAuthorization {
     /// 判断请求者是否有权访问指定媒体。
@@ -73,7 +73,12 @@ enum V2PostgresMediaVisibilityAuthorization {
                         )
                   )
                   AND (
-                      EXISTS (
+                      EXISTS (SELECT 1 FROM im_v2.account_favorite_assets AS f
+                              JOIN im_v2.resource_catalog c ON c.media_id = f.media_id
+                              JOIN im_v2.resource_blob_placements p ON p.media_id = c.media_id
+                                  AND p.generation = c.generation AND p.state = 'active'
+                              WHERE f.media_id = media.media_id AND f.account_id = \(bind: requesterUserID))
+                      OR EXISTS (
                           SELECT 1
                           FROM im_v2.message_media_references AS reference
                           JOIN im_v2.messages AS message

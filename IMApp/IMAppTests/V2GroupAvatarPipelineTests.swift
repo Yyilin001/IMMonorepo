@@ -44,7 +44,9 @@ struct V2GroupAvatarPipelineTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let listStore = V2ConversationListStore(environment: .init(userID: f.presentation.actorUserID.rawValue,
-            projections: .init(dataSource: GroupAvatarSettingsDataSource())))
+            projections: .init(dataSource: GroupAvatarSettingsDataSource(item: .init(id: f.presentation.state.roomID.rawValue,
+                title: "冷启动测试群", preview: "测试", lastActivity: .now, isOutgoing: false, kind: .group)))))
+        await listStore.refresh()
         let host = UIHostingController(rootView: ColdAvatarLaunchView(state: state, room: f.presentation.state.roomID,
             listStore: inCollection ? listStore : nil)
             .environment(\.v2GroupAvatarDisplayObservation, { _, image in displayed.withLock { $0 = image } }))
@@ -354,7 +356,8 @@ private struct GroupManagementBoundary: V2GroupAvatarManaging, V2ConversationAtt
 }
 
 private struct GroupAvatarSettingsDataSource: V2ConversationDataSource {
-    func conversationSummaryPage(for userID: String, isArchived: Bool, before cursor: V2ClientConversationListCursor?, limit: Int) async throws -> V2ConversationListPage { throw CancellationError() }
+    var item: V2ConversationListItem? = nil
+    func conversationSummaryPage(for userID: String, isArchived: Bool, before cursor: V2ClientConversationListCursor?, limit: Int) async throws -> V2ConversationListPage { .init(items: item.map { [$0] } ?? [], nextCursor: nil) }
     func timelinePage(in roomID: String, for userID: String, before cursor: V2ConversationTimelineCursor?, limit: Int) async throws -> V2ConversationTimelinePage { throw CancellationError() }
     func timelineWindow(in roomID: String, for userID: String, around messageID: String, before: Int, after: Int) async throws -> V2ConversationTimelineLocation { throw CancellationError() }
 }
@@ -372,9 +375,7 @@ private struct ColdAvatarLaunchView: View {
     var body: some View {
         Group {
             if let listStore {
-                V2ConversationSnapshotList(store: listStore,
-                    conversations: [.init(id: room.rawValue, title: "冷启动测试群", preview: "测试", lastActivity: .now, isOutgoing: false, kind: .group)],
-                    pending: [], query: "", navigation: navigation)
+                V2ConversationSnapshotList(store: listStore, query: "", navigation: navigation)
             } else {
                 V2AuthorizedGroupAvatarView(roomID: room, size: 52)
             }

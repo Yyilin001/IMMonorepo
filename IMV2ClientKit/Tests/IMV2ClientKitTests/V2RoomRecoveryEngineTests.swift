@@ -845,6 +845,33 @@ struct V2RoomRecoveryEngineTests {
         await engine.stop()
     }
 
+    @Test func supersededDirectoryResponseResumesFromDurableScan() async throws {
+        let (store, wire, engine, user) = try await fixture()
+        await wire.pauseDirectory()
+        let pending = Task { try await engine.runBudget(userID: user, maximumDirectoryPages: 1, maximumRooms: 0) }
+        await wire.waitUntilPaused()
+        try await store.databasePool.write { try $0.execute(sql: "UPDATE v2_sync_cursor SET generation = generation + 1") }
+        await wire.releaseDirectory()
+        let discarded = try await pending.value
+        #expect(discarded.directoryPages == 0)
+        #expect(try await store.databasePool.read { try String.fetchOne($0, sql: "SELECT cursor FROM v2_room_recovery_scan") } == nil)
+        let recovered = try await engine.runBudget(userID: user, maximumDirectoryPages: 2, maximumRooms: 0)
+        #expect(recovered.directoryComplete)
+        #expect(await wire.directoryCursors == [nil, nil, "next"])
+        await engine.stop()
+    }
+
+    @Test func nonAdvancingServerCursorIsNotASupersededDirectoryPage() async throws {
+        let (store, wire, engine, user) = try await fixture()
+        _ = try await engine.runBudget(userID: user, maximumDirectoryPages: 1, maximumRooms: 0)
+        await wire.repeatDirectoryCursor()
+        await #expect(throws: V2RoomRecoveryPersistenceError.stalePage) {
+            try await engine.runBudget(userID: user, maximumDirectoryPages: 1, maximumRooms: 0)
+        }
+        #expect(try await store.databasePool.read { try String.fetchOne($0, sql: "SELECT cursor FROM v2_room_recovery_scan") } == "next")
+        await engine.stop()
+    }
+
     private func fixture(contentConcurrency: Int = 4, now: @escaping @Sendable () -> Date = { .init(timeIntervalSince1970: 10) }) async throws -> (GRDBV2LocalSyncStore, RecoveryDriverWire, V2RoomRecoveryEngine, UserID) {
         let user = UserID(uuid: UUID())
         let store = try GRDBV2LocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "recovery-driver-\(UUID()).sqlite"),
@@ -927,6 +954,8 @@ private actor RecoveryDriverWire: V2ClientRoomRecoveryTransport, V2ClientGroupEv
     private var unavailable = false
     private var shouldReset = false
     private(set) var directoryCursors: [String?] = []
+    private var repeatsCursor = false
+    func repeatDirectoryCursor() { repeatsCursor = true }
     func resetNextDirectory() { shouldReset = true }
     private var paused = false
     private var gate: CheckedContinuation<Void, Never>?
@@ -950,7 +979,7 @@ private actor RecoveryDriverWire: V2ClientRoomRecoveryTransport, V2ClientGroupEv
         }
         let index = cursor == nil ? 0 : 1
         return try .init(rooms: [.init(roomID: rooms[index], kind: .group, viewerMembershipRevision: membershipRevisions[rooms[index]] ?? 1, ownerEpoch: 1)],
-            nextCursor: index == 0 ? "next" : nil, topologyGeneration: "one")
+            nextCursor: repeatsCursor ? cursor : (index == 0 ? "next" : nil), topologyGeneration: "one")
     }
     func roomSyncStates(roomIDs: [RoomID]) async throws -> [RoomID: V2ClientRoomStateResult] {
         try failOnce(at: "state")

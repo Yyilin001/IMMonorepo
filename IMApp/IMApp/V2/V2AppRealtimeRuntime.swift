@@ -99,9 +99,6 @@ protocol V2ConversationStateChanging: Sendable {
     func setState(roomID: String, isPinned: Bool, isArchived: Bool, muteUntil: Date?) async throws -> V2ConversationCapabilityOutcome
 }
 
-protocol V2MessageFavoriting: Sendable {
-    func setFavorite(roomID: String, messageID: String, isFavorited: Bool) async throws -> V2ConversationCapabilityOutcome
-}
 
 protocol V2GroupMessagePinning: Sendable {
     func pinBaseline(roomID:String,messageID:String) async throws -> V2PinnedMessageBaseline
@@ -412,21 +409,6 @@ actor V2OutboxConversationStateChanger: V2ConversationStateChanging, V2PersonalP
     func setState(roomID: String, isPinned: Bool, isArchived: Bool, muteUntil: Date?) async throws -> V2ConversationCapabilityOutcome {
         try Task.checkCancellation()
         try await service.enqueue(.conversation(roomID: .init(roomID), isPinned: isPinned, isArchived: isArchived, muteUntil: muteUntil))
-        return .queuedForRetry
-    }
-}
-
-actor V2OutboxMessageFavoriter: V2MessageFavoriting, V2PersonalPreferenceManaging {
-    private let service: V2PersonalPreferenceService
-    init(service: V2PersonalPreferenceService) { self.service = service }
-    func preferenceUpdates(limit: Int) async -> AsyncThrowingStream<[V2PersonalPreferencePending], any Error> { await service.pendingUpdates(limit: limit) }
-    func desiredPreferenceTarget(_ fallback: V2PersonalPreferenceTarget) async throws -> V2PersonalPreferenceTarget { try await service.desiredTarget(fallback: fallback) }
-    func resumePreference(_ id: UUID) async throws { try await service.resumeConfirmation(intentID: id) }
-    func discardPreference(_ id: UUID) async throws { try await service.discard(intentID: id) }
-
-    func setFavorite(roomID: String, messageID: String, isFavorited: Bool) async throws -> V2ConversationCapabilityOutcome {
-        try Task.checkCancellation()
-        try await service.enqueue(.favorite(roomID: .init(roomID), messageID: .init(messageID), isFavorited: isFavorited))
         return .queuedForRetry
     }
 }
@@ -1007,7 +989,7 @@ struct V2AppRealtimeRuntime {
     let readReceiptOperations: V2ReadReceiptOperationService
     let readReceiptReporter: any V2ConversationReadReporting
     let conversationStateChanger: any V2ConversationStateChanging
-    let messageFavoriter: any V2MessageFavoriting
+    let favoriteSnapshots: V2FavoriteSnapshotService
     let groupMessagePinner: any V2GroupMessagePinning
     let messageModerationOperations:V2MessageModerationOperationService
     let contacts: V2ContactService
@@ -1315,7 +1297,7 @@ struct V2AppRealtimeRuntime {
         messageEditor = V2OperationMessageEditor(service: messages)
         readReceiptReporter = V2OperationConversationReadReporter(service: readReceipts)
         conversationStateChanger = V2OutboxConversationStateChanger(service: personalPreferences)
-        messageFavoriter = V2OutboxMessageFavoriter(service: personalPreferences)
+        favoriteSnapshots = try V2FavoriteSnapshotService(store: localStore, client: V2HTTPFavoriteSnapshotClient(baseURL: configuration.accountBaseURL, credentials: accountHTTP, transport: accountHTTP))
         groupMessagePinner = V2OperationGroupMessagePinner(service:groups.capabilities)
         messageForwarder = V2OperationMessageForwarder(service: messages)
         groupAnnouncementManager = V2OperationGroupAnnouncementManager(service:groups.capabilities)

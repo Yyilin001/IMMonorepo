@@ -42,7 +42,7 @@ struct V2ConversationMessageDependencies {
     let editor: (any V2MessageEditing)?
     let readReceiptReporter: (any V2ConversationReadReporting)?
     let stateChanger: (any V2ConversationStateChanging)?
-    let favoriter: (any V2MessageFavoriting)?
+    let favoriteSnapshots: V2FavoriteSnapshotService?
     let moderator: V2MessageModerationOperationService?
     let groupPinner: (any V2GroupMessagePinning)?
     let forwarder: (any V2MessageForwarding)?
@@ -53,7 +53,7 @@ struct V2ConversationMessageDependencies {
         editor: (any V2MessageEditing)? = nil,
         readReceiptReporter: (any V2ConversationReadReporting)? = nil,
         stateChanger: (any V2ConversationStateChanging)? = nil,
-        favoriter: (any V2MessageFavoriting)? = nil,
+        favoriteSnapshots: V2FavoriteSnapshotService? = nil,
         moderator: V2MessageModerationOperationService? = nil,
         groupPinner: (any V2GroupMessagePinning)? = nil,
         forwarder: (any V2MessageForwarding)? = nil
@@ -63,7 +63,7 @@ struct V2ConversationMessageDependencies {
         self.editor = editor
         self.readReceiptReporter = readReceiptReporter
         self.stateChanger = stateChanger
-        self.favoriter = favoriter
+        self.favoriteSnapshots = favoriteSnapshots
         self.moderator = moderator
         self.groupPinner = groupPinner
         self.forwarder = forwarder

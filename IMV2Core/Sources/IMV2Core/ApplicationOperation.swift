@@ -20,7 +20,6 @@ public enum V2OperationKind: String, CaseIterable, Codable, Sendable {
     case relationship
     case userBlock
     case conversationPreference
-    case messageFavorite
     case pinnedMessage
     case groupAnnouncement
     case groupPermission
@@ -58,7 +57,6 @@ public enum V2OperationReference: Equatable, Codable, Sendable {
     case relationship(RelationshipOperationID)
     case userBlock(UserBlockOperationID)
     case conversationPreference(ConversationPreferenceOperationID)
-    case messageFavorite(MessageFavoriteOperationID)
     case pinnedMessage(PinnedMessageOperationID)
     case groupAnnouncement(GroupAnnouncementOperationID)
     case groupPermission(GroupPermissionOperationID)
@@ -94,7 +92,6 @@ public enum V2OperationReference: Equatable, Codable, Sendable {
         case .relationship: .relationship
         case .userBlock: .userBlock
         case .conversationPreference: .conversationPreference
-        case .messageFavorite: .messageFavorite
         case .pinnedMessage: .pinnedMessage
         case .groupAnnouncement: .groupAnnouncement
         case .groupPermission: .groupPermission
@@ -133,7 +130,6 @@ public enum V2OperationReference: Equatable, Codable, Sendable {
         case .relationship(let id): id.rawValue
         case .userBlock(let id): id.rawValue
         case .conversationPreference(let id): id.rawValue
-        case .messageFavorite(let id): id.rawValue
         case .pinnedMessage(let id): id.rawValue
         case .groupAnnouncement(let id): id.rawValue
         case .groupPermission(let id): id.rawValue
@@ -186,7 +182,7 @@ public struct V2OperationIdentity: Equatable, Codable, Sendable {
             if case .account(let user) = scope { valid = user == accountID } else { valid = false }
         case .relationship, .userBlock, .contactAlias, .directRoom:
             if case .userPair(let user, let target) = scope { valid = user == accountID && target != user } else { valid = false }
-        case .withdrawMessage, .editMessage, .reaction, .messageFavorite, .pinnedMessage:
+        case .withdrawMessage, .editMessage, .reaction, .pinnedMessage:
             if case .message = scope { valid = true } else { valid = false }
         case .forwardMessage:
             if case .account(let user) = scope { valid = user == accountID }

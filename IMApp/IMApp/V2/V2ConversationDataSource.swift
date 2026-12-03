@@ -237,7 +237,6 @@ actor V2GRDBConversationDataSource: V2ConversationSendTimelineReading, V2GroupDi
                     message,
                     userID: userID,
                     pinnedMessageIDs: page.pinnedMessageIDs,
-                    favoritedMessageIDs: page.favoritedMessageIDs,
                     directReceipt: page.directReadReceipt,
                     localSendIntentID: page.localSendIntentIDs[message.messageID]
                 ),
@@ -300,23 +299,16 @@ actor V2GRDBConversationDataSource: V2ConversationSendTimelineReading, V2GroupDi
         try await searchBusiness.progress()
     }
 
-    func favoriteMessages(
-        for _: String,
-        before cursor: V2ClientFavoriteMessageCursor?,
-        limit: Int
-    ) async throws -> V2ConversationFavoriteMessagesPage {
-        let page = try await localStore.favoritedMessages(before: cursor, limit: limit)
-        let contexts = try await localStore.conversationLookupContexts(for: Array(Set(page.messages.map(\.roomID))))
-        let items: [V2FavoriteConversationMessageItem] = page.messages.map { message in
-            V2FavoriteConversationMessageItem(
-                id: message.messageID.rawValue,
-                roomID: message.roomID.rawValue,
-                label: .init(context: contexts[message.roomID]),
-                text: Self.preview(for: message),
-                createdAt: message.createdAt
-            )
-        }
-        return .init(items: items, nextCursor: page.nextCursor)
+    func favorite(id: UUID) async throws -> V2LocalFavorite? {
+        try await localStore.favorite(id: id)
+    }
+
+    func favoritePage(before: V2FavoriteCursor?) async throws -> V2LocalFavoritePage {
+        try await localStore.favoritePage(before: before, limit: 50)
+    }
+
+    func favoriteChanges() async -> AsyncThrowingStream<Void, any Error> {
+        await localStore.favoriteChanges()
     }
 
     private static func roomTitle(_ roomID: String) -> String {
@@ -338,7 +330,6 @@ actor V2GRDBConversationDataSource: V2ConversationSendTimelineReading, V2GroupDi
         _ message: V2ClientMessageProjection,
         userID: String,
         pinnedMessageIDs: Set<MessageID>,
-        favoritedMessageIDs: Set<MessageID>,
         directReceipt: V2DirectReadReceiptProjection?,
         localSendIntentID: UUID? = nil
     ) -> V2ConversationMessageItem {
@@ -357,7 +348,6 @@ actor V2GRDBConversationDataSource: V2ConversationSendTimelineReading, V2GroupDi
             isWithdrawn: message.isWithdrawn,
             isReadByPeer: message.senderUserID.rawValue == userID
                 && (directReceipt?.readThroughRoomSequence ?? 0) >= message.roomSequence,
-            isFavorited: favoritedMessageIDs.contains(message.messageID),
             isPinnedInGroup: pinnedMessageIDs.contains(message.messageID),
             isForwarded: !message.isWithdrawn && message.forwardedFrom != nil,
             senderUserID: message.senderUserID, localSendIntentID: localSendIntentID

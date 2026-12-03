@@ -2286,14 +2286,14 @@ CREATE TABLE im_v2.control_housekeeping_cursor (
 INSERT INTO im_v2.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im_v2.schema_contract (
-    schema_id text DEFAULT 'im-v2-current-95'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-95'::text))
+    schema_id text DEFAULT 'im-v2-current-96'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-96'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-95');
+INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-96');
 
 CREATE TABLE im_v2.shard_admission_pools (
     room_shard_id text NOT NULL,
@@ -2496,14 +2496,6 @@ CREATE TABLE im_v2.user_live_presence_leases (
 );
 
 
-CREATE TABLE im_v2.user_message_favorites (
-    is_favorited boolean NOT NULL,
-    revision bigint NOT NULL CHECK(revision>0),
-    user_id uuid NOT NULL,
-    message_id uuid NOT NULL,
-    room_id uuid NOT NULL,
-    created_at timestamp with time zone NOT NULL
-);
 
 CREATE TABLE im_v2.user_projection_checkpoints (
     user_id uuid NOT NULL,
@@ -2614,7 +2606,7 @@ CREATE TABLE im_v2.user_state_event_outbox (
     CONSTRAINT user_state_event_outbox_room_binding CHECK (source_room_id IS NULL OR COALESCE(lower(payload->>'room_id') = source_room_id::text, false)),
     source_event_id uuid NOT NULL,
     user_id uuid NOT NULL,
-    projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'message_favorite', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
+    projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
     created_at timestamptz NOT NULL CHECK (isfinite(created_at)),
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'leased', 'delivered', 'paused')),
@@ -2647,7 +2639,7 @@ CREATE INDEX user_state_event_outbox_delivered_idx
 CREATE TABLE im_v2.user_state_event_receipts (
     user_id uuid NOT NULL,
     source_event_id uuid NOT NULL,
-    projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'message_favorite', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
+    projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
     -- A room head stores a second payload only when projection changed the source.
     projection_payload jsonb CHECK (jsonb_typeof(projection_payload) = 'object'),
@@ -3050,8 +3042,6 @@ ALTER TABLE ONLY im_v2.user_live_presence_leases
     ADD CONSTRAINT user_live_presence_leases_pkey PRIMARY KEY (connection_id);
 
 
-ALTER TABLE ONLY im_v2.user_message_favorites
-    ADD CONSTRAINT user_message_favorites_pkey PRIMARY KEY (user_id, message_id);
 
 ALTER TABLE ONLY im_v2.user_projection_checkpoints
     ADD CONSTRAINT user_projection_checkpoints_pkey PRIMARY KEY (user_id);
@@ -3260,7 +3250,6 @@ CREATE INDEX user_live_presence_leases_expiry_idx ON im_v2.user_live_presence_le
 CREATE INDEX user_live_presence_leases_lookup_idx ON im_v2.user_live_presence_leases USING btree (user_id, expires_at DESC);
 
 
-CREATE INDEX user_message_favorites_room_idx ON im_v2.user_message_favorites USING btree (user_id, room_id, created_at DESC, message_id);
 
 CREATE INDEX user_projection_checkpoints_claim_idx ON im_v2.user_projection_checkpoints USING btree (next_attempt_at, updated_at, user_id) WHERE (state = 'ready'::text);
 
@@ -3546,11 +3535,7 @@ ALTER TABLE ONLY im_v2.user_live_presence_leases
 
 
 
-ALTER TABLE ONLY im_v2.user_message_favorites
-    ADD CONSTRAINT user_message_favorites_message_id_fkey FOREIGN KEY (message_id) REFERENCES im_v2.messages(message_id) ON DELETE RESTRICT;
 
-ALTER TABLE ONLY im_v2.user_message_favorites
-    ADD CONSTRAINT user_message_favorites_room_id_fkey FOREIGN KEY (room_id) REFERENCES im_v2.rooms(room_id) ON DELETE RESTRICT;
 
 
 ALTER TABLE ONLY im_v2.user_room_preferences
@@ -3944,7 +3929,7 @@ CREATE TABLE im_v2.personal_preference_operation_receipts (
     actor_user_id uuid NOT NULL,
     operation_id uuid NOT NULL,
     room_id uuid NOT NULL,
-    kind text NOT NULL CHECK(kind IN ('conversationPreference','messageFavorite')),
+    kind text NOT NULL CHECK(kind = 'conversationPreference'),
     fingerprint_version smallint NOT NULL CHECK(fingerprint_version=1),
     request_fingerprint bytea NOT NULL CHECK(octet_length(request_fingerprint)=32),
     outcome_kind text NOT NULL CHECK(outcome_kind IN ('committed','rejected','closed')),
@@ -4432,5 +4417,41 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION im_v2.capture_social
 -- A cross-room implicit append must establish its mutation counts before
 -- PostgreSQL commits the statement, including transactional triggers.
 CREATE DOMAIN im_v2.complete_room_append AS boolean CHECK (VALUE IS TRUE);
+
+-- Install on the fixed database shared by account and room storage.
+CREATE TABLE im_v2.account_favorite_snapshots (
+    account_id uuid NOT NULL REFERENCES im_v2.public_user_profiles(user_id) ON DELETE CASCADE,
+    favorite_id uuid NOT NULL,
+    saved_at_ms bigint,
+    payload jsonb,
+    PRIMARY KEY(account_id, favorite_id),
+    CHECK ((payload IS NULL) = (saved_at_ms IS NULL)),
+    CHECK (payload IS NULL OR (jsonb_typeof(payload) = 'object' AND
+        (payload->>'id')::uuid = favorite_id AND (payload->>'savedAtMS')::bigint = saved_at_ms) IS TRUE)
+);
+CREATE INDEX account_favorite_snapshots_page ON im_v2.account_favorite_snapshots
+    (account_id, saved_at_ms DESC, favorite_id DESC) WHERE payload IS NOT NULL;
+
+-- Each account snapshot owns independent retention and access to immutable media bytes.
+CREATE TABLE im_v2.account_favorite_assets (
+    account_id uuid NOT NULL, favorite_id uuid NOT NULL,
+    ordinal smallint NOT NULL CHECK (ordinal >= 0),
+    media_id uuid NOT NULL REFERENCES im_v2.media_objects(media_id),
+    PRIMARY KEY(account_id, favorite_id, ordinal),
+    FOREIGN KEY(account_id, favorite_id) REFERENCES im_v2.account_favorite_snapshots ON DELETE CASCADE
+);
+CREATE INDEX account_favorite_assets_media ON im_v2.account_favorite_assets(media_id, account_id);
+
+-- Logical account deletion is represented by a profile state transition.
+CREATE FUNCTION im_v2.delete_account_favorite_snapshots() RETURNS trigger
+    LANGUAGE plpgsql SET search_path=pg_catalog,im_v2 AS $$
+BEGIN
+    DELETE FROM im_v2.account_favorite_snapshots WHERE account_id=NEW.user_id;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER clear_deleted_account_favorites AFTER UPDATE OF state ON im_v2.public_user_profiles
+    FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state AND NEW.state='deleted')
+    EXECUTE FUNCTION im_v2.delete_account_favorite_snapshots();
 
 COMMIT;

@@ -46,6 +46,7 @@ public struct PostgresV2MediaRetentionStore: V2MediaRetentionStore {
             }
             let eligible: SQLQueryString = """
                 WHERE media.state <> 'expired'
+                  AND NOT EXISTS (SELECT 1 FROM im_v2.account_favorite_assets AS f WHERE f.media_id = media.media_id)
                   AND NOT EXISTS (
                     SELECT 1 FROM im_v2.resource_storage_migrations migration
                     WHERE migration.media_id = media.media_id AND migration.source_released_at IS NULL

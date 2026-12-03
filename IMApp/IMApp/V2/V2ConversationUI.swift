@@ -3,7 +3,6 @@ import IMV2ClientKit
 import IMV2Core
 import Observation
 import SwiftUI
-import MessagingUI
 import UIKit
 import AVKit
 import UniformTypeIdentifiers
@@ -108,11 +107,10 @@ struct V2ConversationMessageItem: Hashable, Identifiable, Sendable {
     /// 群回执详情刻意按需查询，不会在常规时间线渲染时为每一行都填充。
     let isReadByPeer: Bool
     let isWithdrawn: Bool
-    let isFavorited: Bool
     let isPinnedInGroup: Bool
     let isForwarded: Bool
 
-    init(id: String, roomSequence: UInt64 = 1, revision: UInt64, text: String, media: [V2MediaReference] = [], mediaPresentations: [V2MediaPresentation] = [], mentions: [V2MentionTarget] = [], entities: [V2MessageEntity] = [], replyTo: V2MessageReplyReference? = nil, createdAt: Date, isOutgoing: Bool, isWithdrawn: Bool, isReadByPeer: Bool = false, isFavorited: Bool = false, isPinnedInGroup: Bool = false, isForwarded: Bool = false, senderUserID: UserID? = nil, localSendIntentID: UUID? = nil) {
+    init(id: String, roomSequence: UInt64 = 1, revision: UInt64, text: String, media: [V2MediaReference] = [], mediaPresentations: [V2MediaPresentation] = [], mentions: [V2MentionTarget] = [], entities: [V2MessageEntity] = [], replyTo: V2MessageReplyReference? = nil, createdAt: Date, isOutgoing: Bool, isWithdrawn: Bool, isReadByPeer: Bool = false, isPinnedInGroup: Bool = false, isForwarded: Bool = false, senderUserID: UserID? = nil, localSendIntentID: UUID? = nil) {
         self.localSendIntentID = localSendIntentID
         self.senderUserID = senderUserID
         self.id = id
@@ -129,7 +127,6 @@ struct V2ConversationMessageItem: Hashable, Identifiable, Sendable {
         self.isOutgoing = isOutgoing
         self.isReadByPeer = isReadByPeer
         self.isWithdrawn = isWithdrawn
-        self.isFavorited = isFavorited
         self.isPinnedInGroup = isPinnedInGroup
         self.isForwarded = isForwarded
     }
@@ -200,17 +197,6 @@ enum V2ConversationTimelineLocation: Sendable {
 struct V2ConversationTimelinePage: Equatable, Sendable {
     let items: [V2ConversationTimelineItem]
     let olderCursor: V2ConversationTimelineCursor?
-}
-
-/// 个人收藏页使用的跨会话紧凑条目。
-///
-/// 标识仅作为导航键使用；私聊名称在可见行中取得限期展示授权。
-struct V2FavoriteConversationMessageItem: Hashable, Identifiable, Sendable {
-    let id: String
-    let roomID: String
-    let label: V2ConversationLabel
-    let text: String
-    let createdAt: Date
 }
 
 struct V2ConversationAttachmentItem: Hashable, Identifiable, Sendable {
@@ -317,17 +303,12 @@ protocol V2ConversationSendingCapabilityReading: Sendable {
     func directSendingCapability(in roomID: String) async throws -> Bool?
 }
 
-protocol V2ConversationFavoritesReading: Sendable {
-    func favoriteMessages(
-        for userID: String,
-        before cursor: V2ClientFavoriteMessageCursor?,
-        limit: Int
-    ) async throws -> V2ConversationFavoriteMessagesPage
-}
+private enum FavoriteReadError: Error { case unavailable }
 
-struct V2ConversationFavoriteMessagesPage: Equatable, Sendable {
-    let items: [V2FavoriteConversationMessageItem]
-    let nextCursor: V2ClientFavoriteMessageCursor?
+protocol V2ConversationFavoritesReading: Sendable {
+    func favorite(id: UUID) async throws -> V2LocalFavorite?
+    func favoritePage(before: V2FavoriteCursor?) async throws -> V2LocalFavoritePage
+    func favoriteChanges() async -> AsyncThrowingStream<Void, any Error>
 }
 
 protocol V2GroupAnnouncementReading: Sendable {
@@ -438,11 +419,13 @@ final class V2ConversationListStore {
     private let publicIdentityResolver: (any V2ConversationPublicIdentityResolving)?
     private let groupConversationCreator: (any V2GroupConversationCreating)?
     private let projectionChangeNotifier: V2ProjectionChangeNotifier?
-    private(set) var items: [V2ConversationListItem] = []
-    private(set) var favoriteMessages: [V2FavoriteConversationMessageItem] = []
+    private(set) var listRevision: UInt64 = 0
+    private(set) var items: [V2ConversationListItem] = [] { didSet { listRevision &+= 1 } }
+    private(set) var favoriteMessages: [V2LocalFavorite] = []
+    private var favoriteReadRequest: UUID?
     private(set) var isLoadingFavorites = false
     private(set) var favoritesFeedback: String?
-    private(set) var favoritesNextCursor: V2ClientFavoriteMessageCursor?
+    private(set) var favoritesNextCursor: V2FavoriteCursor?
     /// 当前是否展示归档列表。
     ///
     /// 收件箱与归档是同一份持久化投影上的两个不同视图；
@@ -453,7 +436,7 @@ final class V2ConversationListStore {
     }
     private(set) var state: State = .loading
     private(set) var directConversationFeedback: String?
-    private(set) var directConversationRequests: [V2DirectRoomPending] = []
+    private(set) var directConversationRequests: [V2DirectRoomPending] = [] { didSet { listRevision &+= 1 } }
     private var discoveredDirectRoomIDs = Set<RoomID>()
 
     var pendingDirectConversationRequests: [V2DirectRoomPending] {
@@ -461,7 +444,7 @@ final class V2ConversationListStore {
         return Self.pendingDirectRequests(directConversationRequests, conversations: items)
     }
 
-    static func pendingDirectRequests(_ requests: [V2DirectRoomPending], conversations: [V2ConversationListItem]) -> [V2DirectRoomPending] {
+    nonisolated static func pendingDirectRequests(_ requests: [V2DirectRoomPending], conversations: [V2ConversationListItem]) -> [V2DirectRoomPending] {
         let existingPeers = Set(conversations.compactMap { $0.kind.directAccountKind != nil ? $0.presentationKey?.userID : nil })
         var seen = existingPeers
         return requests.sorted { $0.work.localSequence > $1.work.localSequence }.filter {
@@ -707,40 +690,76 @@ final class V2ConversationListStore {
         await refresh(resetWindow: true)
     }
 
-    func loadFavorites() async {
-        guard let favoritesReader, !isLoadingFavorites else {
-            if favoritesReader == nil { favoritesFeedback = "收藏暂不可用。" }
-            return
-        }
-        isLoadingFavorites = true
-        defer { isLoadingFavorites = false }
+    func observeFavorites() async {
+        guard let favoritesReader else { favoritesFeedback = "收藏暂不可用。"; return }
         do {
-            let page = try await favoritesReader.favoriteMessages(for: userID, before: nil, limit: 50)
-            favoriteMessages = page.items
-            favoritesNextCursor = page.nextCursor
+            for try await _ in await favoritesReader.favoriteChanges() {
+                try Task.checkCancellation()
+                await loadFavorites(pages: max(1, (favoriteMessages.count + 49) / 50))
+            }
+        } catch is CancellationError { } catch { favoritesFeedback = "无法更新收藏。" }
+    }
+
+    func loadFavorites(pages: Int = 1) async {
+        guard let favoritesReader else { favoritesFeedback = "收藏暂不可用。"; return }
+        let request = UUID()
+        favoriteReadRequest = request
+        isLoadingFavorites = true
+        defer { if favoriteReadRequest == request { isLoadingFavorites = false } }
+        do {
+            var items = [V2LocalFavorite]()
+            var cursor: V2FavoriteCursor?
+            for _ in 0..<pages {
+                let page = try await favoritesReader.favoritePage(before: cursor)
+                items += page.items
+                cursor = page.next
+                if cursor == nil { break }
+            }
+            try Task.checkCancellation()
+            guard favoriteReadRequest == request else { return }
+            favoriteMessages = items
+            favoritesNextCursor = cursor
             favoritesFeedback = nil
-        } catch is CancellationError {
-            return
-        } catch {
-            favoritesFeedback = "无法读取收藏消息。"
-        }
+        } catch is CancellationError { } catch { if favoriteReadRequest == request { favoritesFeedback = "无法读取收藏。" } }
     }
 
     func loadMoreFavorites() async {
-        guard let favoritesReader, let cursor = favoritesNextCursor, !isLoadingFavorites else { return }
-        isLoadingFavorites = true
-        defer { isLoadingFavorites = false }
-        do {
-            let page = try await favoritesReader.favoriteMessages(for: userID, before: cursor, limit: 50)
+        guard favoritesNextCursor != nil else { return }
+        await loadFavorites(pages: (favoriteMessages.count + 49) / 50 + 1)
+    }
+
+    func favorite(id: UUID) async throws -> V2LocalFavorite? {
+        guard let favoritesReader else { throw FavoriteReadError.unavailable }
+        return try await favoritesReader.favorite(id: id)
+    }
+
+    func observeFavorite(id: UUID, update: (V2LocalFavorite?) -> Void) async throws {
+        guard let favoritesReader else { throw FavoriteReadError.unavailable }
+        for try await _ in await favoritesReader.favoriteChanges() {
+            let item = try await favoritesReader.favorite(id: id)
             try Task.checkCancellation()
-            let existing = Set(favoriteMessages.map(\.id))
-            favoriteMessages.append(contentsOf: page.items.filter { !existing.contains($0.id) })
-            favoritesNextCursor = page.nextCursor
-            favoritesFeedback = nil
-        } catch is CancellationError {
-        } catch {
-            favoritesFeedback = "无法继续读取收藏消息。"
+            update(item)
         }
+    }
+
+    @discardableResult
+    func deleteFavorite(_ id: UUID) async -> Bool {
+        guard let favorites = environment.messages.favoriteSnapshots else { favoritesFeedback = "收藏暂不可用。"; return false }
+        do {
+            try await favorites.delete(id: id)
+            favoriteMessages.removeAll { $0.snapshot.id == id }
+            return true
+        } catch { favoritesFeedback = "无法移除收藏。"; return false }
+    }
+
+    func favoriteFile(_ attachment: V2FavoriteAttachment, in favoriteID: UUID) async throws -> V2ConversationMediaFileLease {
+        guard let saved = try await favorite(id: favoriteID), saved.state == .saved,
+              saved.snapshot.attachments.contains(attachment)
+        else { throw V2MediaFileAccessError.unavailable }
+        guard let downloader = environment.media.downloader else { throw V2MediaFileAccessError.unavailable }
+        let file = try await downloader.download(.init(mediaID: attachment.mediaID), message: nil)
+        let borrowed = try await file.borrowFile()
+        return try await borrowed.forPresentation(fileExtension: UTType(mimeType: attachment.contentType)?.preferredFilenameExtension ?? "bin")
     }
 
     func displayedConversationState(_ item: V2ConversationListItem) async -> V2ConversationListItem {
@@ -923,7 +942,7 @@ final class V2ConversationListStore {
         catch { directConversationFeedback="暂时无法继续核对私聊请求。" }
     }
 
-    func directConversationRequestStatus(_ request:V2DirectRoomPending) -> String {
+    nonisolated static func directConversationRequestStatus(_ request:V2DirectRoomPending) -> String {
         if let receipt=request.receipt {
             switch receipt.outcome {
             case .opened:return "会话已就绪"
@@ -1148,21 +1167,8 @@ struct V2ConversationListView: View {
                         Button("重试") { Task { await store.refresh() } }
                     }
                 case .loaded:
-                    let visible = store.visibleItems
-                    let pending = store.pendingDirectConversationRequests
-                    if visible.isEmpty && pending.isEmpty {
-                        V2ConversationEmptyState(
-                            title: store.isShowingArchived ? "没有隐藏的聊天" : "暂无会话",
-                            symbol: store.isShowingArchived ? "archivebox" : "bubble.left.and.bubble.right",
-                            description: store.isShowingArchived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
-                        )
-                    } else {
-                        V2ConversationSnapshotList(
-                            store: store, conversations: visible, pending: pending, query: conversationQuery,
-                            navigation: rootNavigation
-                        )
+                    V2ConversationSnapshotList(store: store, query: conversationQuery, navigation: rootNavigation)
                         .id(ObjectIdentifier(store))
-                    }
                 }
             }
             .navigationTitle(store.isShowingArchived ? "隐藏的聊天" : "消息")
@@ -1197,18 +1203,13 @@ struct V2ConversationListView: View {
             }
             .sheet(isPresented: $isPresentingPreferenceActivity, onDismiss: openConversationAfterSheetDismissal) {
                 if let activity = store.preferenceActivity {
-                    V2PreferenceActivityView(store: activity, roomTitles: Dictionary(store.items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })) { roomID, messageID in
-                        conversationAfterSheetDismissal = .init(roomID: roomID, messageID: messageID)
+                    V2PreferenceActivityView(store: activity, roomTitles: Dictionary(store.items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })) { roomID in
+                        conversationAfterSheetDismissal = .init(roomID: roomID)
                         isPresentingPreferenceActivity = false
                     }
                 }
             }
-            .sheet(isPresented: $isPresentingFavorites, onDismiss: openConversationAfterSheetDismissal) {
-                V2FavoriteMessagesSheet(store: store) { item in
-                    conversationAfterSheetDismissal = .init(roomID: item.roomID, messageID: item.id)
-                    isPresentingFavorites = false
-                }
-            }
+            .sheet(isPresented: $isPresentingFavorites) { V2FavoriteMessagesSheet(store: store) }
             .task { await store.observeDirectConversationRequests() }
             .task { await store.observeProjectionChanges() }
             .sheet(isPresented: $isPresentingMessageSearch, onDismiss: {
@@ -1501,73 +1502,6 @@ struct V2MessageSearchView: View {
     }
 }
 
-struct V2FavoriteMessagesSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Bindable var store: V2ConversationListStore
-    let select: (V2FavoriteConversationMessageItem) -> Void
-    @State private var profilePageID = UUID()
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if store.isLoadingFavorites {
-                    ProgressView("正在读取收藏…")
-                } else if let feedback = store.favoritesFeedback {
-                    ContentUnavailableView("无法读取收藏", systemImage: "exclamationmark.triangle", description: Text(feedback))
-                } else if store.favoriteMessages.isEmpty {
-                    ContentUnavailableView("暂无收藏", systemImage: "star", description: Text("长按消息后选择“收藏”，会显示在这里。"))
-                } else {
-                    List {
-                        ForEach(store.favoriteMessages) { item in
-                            Button {
-                                select(item)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    V2ConversationLabelView(label: item.label)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(item.text)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                    Text(item.createdAt, format: .dateTime.year().month().day().hour().minute())
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityHint("打开这条收藏消息所在的会话")
-                            .accessibilityIdentifier("v2.message.favorite.item.\(item.id)")
-                        }
-                        if store.favoritesNextCursor != nil {
-                            Button {
-                                Task { await store.loadMoreFavorites() }
-                            } label: {
-                                if store.isLoadingFavorites { ProgressView() } else { Text("加载更多收藏") }
-                            }
-                            .disabled(store.isLoadingFavorites)
-                            .accessibilityIdentifier("v2.message.favorites.load-more")
-                        }
-                    }
-                    .accessibilityIdentifier("v2.message.favorites.list")
-                }
-            }
-            .navigationTitle("收藏消息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("刷新", systemImage: "arrow.clockwise") { Task { await store.loadFavorites() } }
-                        .accessibilityIdentifier("v2.message.favorites.refresh")
-                }
-            }
-            .task { await store.loadFavorites() }
-        }
-        .authorPresentationPage(context: .list(profilePageID))
-    }
-}
-
 struct V2ConversationDetailView: View {
     private enum Destination: Hashable { case settings }
     private enum PresentedDetailSheet: Identifiable {
@@ -1606,25 +1540,18 @@ struct V2ConversationDetailView: View {
     @State private var focusedMessageID: String?
     @State private var showsMentionInput = false
     @State private var followsOwnSend = false
-    @State private var timelinePresentation = V2MessageTimelinePresentation()
-    @State private var timelinePosition = TiledScrollState<String>()
-    @State private var initialBottomAnchor = V2MessageTimelineInitialBottomAnchor()
+    @State private var latestScrollRequest = 0
     private let groupInvitationStore: V2GroupInvitationStore?
 
     init(store: V2ConversationDetailStore, initiallyFocusedMessageID: String? = nil, groupInvitationStore: V2GroupInvitationStore? = nil) {
         _store = State(initialValue: store)
         _focusedMessageID = State(initialValue: initiallyFocusedMessageID)
-        let opensAtLatest = initiallyFocusedMessageID == nil && !store.isBrowsingHistoricalTimeline
-        _initialBottomAnchor = State(initialValue: .init(isActive: opensAtLatest))
-        _timelinePosition = State(initialValue: .init(
-            autoScrollsToBottomOnAppend: opensAtLatest, scrollsToBottomOnReplace: opensAtLatest))
         self.groupInvitationStore = groupInvitationStore
     }
 
     var body: some View {
         @Bindable var store = store
         @Bindable var groupManagement = store.groupManagement
-        @Bindable var composer = store.composer
         Group {
             switch store.state {
             case .loading:
@@ -1775,323 +1702,7 @@ struct V2ConversationDetailView: View {
                             presentedDetailSheet = .groupAnnouncement
                         }
                     }
-                    if store.timeline.isEmpty && store.composer.pendingResourceSends.isEmpty {
-                        V2ConversationEmptyState(title: "暂无消息", symbol: "bubble", description: "发送第一条消息，开始会话。")
-                    } else {
-                        V2MessageTimelineEnvironment { environment in
-                        VStack(spacing: 0) {
-                            TiledView(dataSource: timelinePresentation.dataSource, scrollPosition: $timelinePosition) { item in
-                                Group {
-                                        switch item {
-                                        case .committed(.message(let message, _)):
-                                            V2ConversationMessageRow(
-                                                store: store,
-                                                message: message,
-                                                beginEditing: { presentedDetailSheet = .edit(message) },
-                                                showReadReceipts: { presentedDetailSheet = .groupReadReceipts(message) },
-                                                beginForward: {
-                                                    store.beginForwardSelection(with: message)
-                                                    presentedDetailSheet = .forward
-                                                },
-                                                beginCopyAttachments: { presentedDetailSheet = .copyAttachments(message) }
-                                            )
-                                        case .committed(.activity(let activity)):
-                                            V2ConversationTimelineActivityRow(activity: activity)
-                                        case .pending(let pending):
-                                            V2PendingMessageRow(pending: pending,
-                                                retry: { Task { await store.composer.retryResourceSend(pending.id) } },
-                                                cancel: { Task { await store.composer.cancelResourceSend(pending.id) } },
-                                                rememberImage: store.rememberOutgoingPreview,
-                                                borrowImage: { try await store.composer.borrowPendingImage(jobID: $0) })
-                                            }
-                                }
-                                .modifier(V2MessageTimelineInheritedEnvironment(source: environment))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                            }
-                            .headerContent(.header {
-                                VStack(spacing: 8) {
-                                    if store.composer.pendingResourceSendPage > 0 {
-                                        Button("较新的待处理发送") { store.composer.previousPendingResourceSendPage() }
-                                    }
-                                    if store.composer.hasNextPendingResourceSendPage {
-                                        Button("查看更多待处理发送") { store.composer.nextPendingResourceSendPage() }
-                                    }
-                                    if store.isHistoryIncomplete {
-                                        Label("更早的消息已不可用", systemImage: "clock.badge.exclamationmark")
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 4)
-                                            .accessibilityLabel("更早的消息已不可用")
-                                            .accessibilityIdentifier("v2.message.history-incomplete")
-                                    }
-                                    if store.canLoadOlderTimeline {
-                                        Button {
-                                            Task { await store.loadOlderTimeline() }
-                                        } label: {
-                                            if store.isLoadingOlderTimeline {
-                                                ProgressView("正在加载更早消息…")
-                                            } else {
-                                                Label("加载更早消息", systemImage: "clock.arrow.circlepath")
-                                            }
-                                        }
-                                        .disabled(store.isLoadingOlderTimeline || store.isReturningToLatestTimeline)
-                                        .frame(maxWidth: .infinity)
-                                        .accessibilityIdentifier("v2.message.load-older")
-                                    }
-                                }.modifier(V2MessageTimelineInheritedEnvironment(source: environment)).padding(.horizontal, 16)
-                            })
-                            .onTiledScrollGeometryChange { geometry in
-                                if store.isBrowsingHistoricalTimeline || focusedMessageID != nil {
-                                    initialBottomAnchor.release()
-                                }
-                                if initialBottomAnchor.needsCorrection(.init(
-                                    contentSize: geometry.contentSize, visibleSize: geometry.visibleSize,
-                                    bottomInset: geometry.contentInset.bottom, pointsFromBottom: geometry.pointsFromBottom
-                                ), hasItems: !timelinePresentation.dataSource.items.isEmpty) {
-                                    // Correct against the actual content edge after sizing,
-                                    // not a last-row frame captured before the final layout.
-                                    timelinePosition.scrollTo(edge: .bottom, animated: false)
-                                }
-                                // Follow both incoming and outgoing messages only while
-                                // reading the tail. Browsing history keeps its anchor.
-                                timelinePosition.autoScrollsToBottomOnAppend = (initialBottomAnchor.isActive || geometry.pointsFromBottom < 80)
-                                    && !store.isBrowsingHistoricalTimeline && focusedMessageID == nil
-                            }
-                            .onTiledUserScrollInput {
-                                initialBottomAnchor.release()
-                                focusedMessageID = nil
-                                followsOwnSend = false
-                            }
-                            .onScrollFailure { _ in focusedMessageID = nil }
-                            .onChange(of: V2MessageTimelinePresentation.Snapshot(
-                                timeline: store.timeline, pending: store.composer.pendingResourceSends
-                            ), initial: true) { _, snapshot in
-                                let wasEmpty = timelinePresentation.dataSource.items.isEmpty
-                                let wasFollowingLatest = timelinePosition.autoScrollsToBottomOnAppend
-                                    && !store.isBrowsingHistoricalTimeline
-                                guard timelinePresentation.apply(snapshot.timeline, pending: snapshot.pending) else { return }
-                                if focusedMessageID != nil { scrollToFocusedMessage() }
-                                else if wasEmpty || followsOwnSend || wasFollowingLatest {
-                                    scrollToLatestMessage()
-                                }
-                            }
-                            .onChange(of: focusedMessageID) { _, messageID in
-                                if messageID != nil {
-                                    initialBottomAnchor.release()
-                                    followsOwnSend = false
-                                }
-                                scrollToFocusedMessage()
-                            }
-                            .accessibilityIdentifier("v2.message.list")
-                            if timelinePresentation.hasInvalidSnapshot {
-                                Text("消息列表暂时无法更新，请刷新重试。")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                                    if store.isBrowsingHistoricalTimeline {
-                                        Button {
-                                            Task {
-                                                await store.returnToLatestTimeline()
-                                                if !store.isBrowsingHistoricalTimeline, timelinePresentation.apply(store.timeline, pending: store.composer.pendingResourceSends) {
-                                                    scrollToLatestMessage()
-                                                }
-                                            }
-                                        } label: {
-                                            if store.isReturningToLatestTimeline {
-                                                ProgressView("正在返回最新消息…")
-                                            } else {
-                                                Label("返回最新消息", systemImage: "arrow.down.to.line")
-                                            }
-                                        }
-                                        .disabled(store.isLoadingOlderTimeline || store.isReturningToLatestTimeline)
-                                        .frame(maxWidth: .infinity)
-                                        .accessibilityHint("重新加载当前会话的最新消息")
-                                        .accessibilityIdentifier("v2.message.return-latest")
-                                    }
-                        }
-                        }
-                    }
-                    if !store.composer.attachments.isEmpty {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 10) {
-                                ForEach(store.composer.attachments) { attachment in
-                                    V2ConversationAttachmentRow(store: store.composer, attachment: attachment)
-                                        .frame(width: 240)
-                                        .padding(8)
-                                        .background(V2VisualStyle.surface, in: RoundedRectangle(cornerRadius: 12))
-                                }
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal)
-                        .padding(.vertical, 8)
-                        .accessibilityIdentifier("v2.message.attachments")
-                    }
-                    if store.isGroupConversation && (showsMentionInput || !store.composer.mentionHandlesText.isEmpty) {
-                        V2ComposerTextInput(
-                            text: $composer.mentionHandlesText,
-                            placeholder: "提及（@all 或 @handle）",
-                            accessibilityLabel: "提及成员",
-                            accessibilityHint: "输入 @all 或成员公开 ID，用逗号或换行分隔；最多 20 个"
-                        )
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .disabled(store.composer.isSending || store.composer.canSendInDirectConversation == false)
-                            .accessibilityIdentifier("v2.message.mentions")
-                            .padding(.horizontal)
-                            .padding(.top, 8)
-                    }
-                    if let replyTarget = store.composer.replyTarget {
-                        HStack(spacing: 8) {
-                            Image(systemName: "arrowshape.turn.up.left.fill")
-                            Text("回复：\(replyTarget.text.isEmpty ? "附件" : replyTarget.text)")
-                                .lineLimit(1)
-                            Spacer()
-                            Button("取消") { store.composer.cancelReply() }
-                                .accessibilityIdentifier("v2.message.reply.cancel")
-                        }
-                        .font(.subheadline)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("v2.message.reply.composer")
-                    }
-                    V2ComposerContainer {
-                        HStack(alignment: .bottom, spacing: 12) {
-                            Menu {
-                                Button("照片", systemImage: "photo.on.rectangle") {
-                                    photoSelectionLimit = V2MessageCommandLimits.maxMediaAttachments - store.composer.attachments.count
-                                    isPresentingPhotoPicker = true
-                                }
-                                .disabled(!store.composer.canAddAttachment || store.directAccountKind == .system || isImportingPhotos)
-                                .accessibilityIdentifier("v2.message.photo.add")
-                                Button("文件", systemImage: "paperclip") {
-                                    isPresentingAttachmentImporter = true
-                                }
-                                .disabled(!store.composer.canAddAttachment || store.directAccountKind == .system || isImportingPhotos)
-                                .accessibilityIdentifier("v2.message.attachment.add")
-                                if store.isGroupConversation {
-                                    Button(showsMentionInput ? "收起提及" : "提及成员", systemImage: "at") {
-                                        showsMentionInput.toggle()
-                                    }
-                                    .accessibilityIdentifier("v2.message.mentions.toggle")
-                                }
-                            } label: {
-                                if isImportingPhotos {
-                                    ProgressView().frame(width: 44, height: 44)
-                                        .accessibilityLabel("正在准备图片")
-                                } else {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 18, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                        .frame(width: 32, height: 32)
-                                        .background(Color.secondary.opacity(0.08), in: Circle())
-                                        .frame(width: 44, height: 44)
-                                        .contentShape(Rectangle())
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("消息附件与提及")
-                            .accessibilityIdentifier("v2.message.composer.options")
-
-                            HStack(alignment: .bottom, spacing: 8) {
-                                V2ComposerTextInput(
-                                    text: $composer.draft,
-                                    placeholder: "发送消息…",
-                                    accessibilityLabel: "消息内容",
-                                    accessibilityHint: "输入要发送的消息"
-                                )
-                                .disabled(store.composer.canSendInDirectConversation == false || store.directAccountKind == .system)
-                                .onChange(of: store.composer.draft) { _, _ in store.liveActivity.updateTyping(for: store.composer.draft) }
-                                .accessibilityIdentifier("v2.message.draft")
-                                if store.composer.isSending {
-                                    ProgressView()
-                                        .frame(width: 36, height: 36)
-                                        .accessibilityLabel("正在保存消息")
-                                } else {
-                                    Button {
-                                        focusedMessageID = nil
-                                        followsOwnSend = true
-                                        Task {
-                                            await store.sendDraft()
-                                            if !store.composer.draft.isEmpty {
-                                                followsOwnSend = false
-                                            }
-                                        }
-                                    } label: {
-                                        Image(systemName: "arrow.up")
-                                            .font(.body.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 36, height: 36)
-                                            .background(canSendDraft ? V2VisualStyle.outgoing : Color.secondary, in: Circle())
-                                            .padding(4)
-                                            .contentShape(Circle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!canSendDraft)
-                                    .accessibilityLabel("发送")
-                                    .accessibilityIdentifier("v2.message.send")
-                                }
-                            }
-                            .padding(.leading, 14)
-                            .padding(.trailing, 2)
-                            .padding(.vertical, 2)
-                            .background(V2VisualStyle.surface, in: RoundedRectangle(cornerRadius: 24))
-                            .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(V2VisualStyle.separator) }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(V2KeyboardDismissal.PreservedRegion())
-                    if !store.isGroupConversation, store.composer.canSendInDirectConversation == false || store.directAccountKind == .system {
-                        Text(store.directAccountKind == .system ? "此系统账号仅用于发送通知" : "当前无法向此会话发送消息")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-                            .accessibilityIdentifier("v2.message.sending-restricted")
-                    }
-                    if let feedback = store.composer.availabilityFeedback {
-                        Text(feedback).font(.footnote).foregroundStyle(.secondary)
-                            .onAppear { announceV2AccessibilityAnnouncement(feedback) }
-                            .onChange(of: feedback) { _, value in announceV2AccessibilityAnnouncement(value) }
-                            .accessibilityIdentifier("v2.message.availability-feedback")
-                    }
-                    if let sendFeedback = store.composer.sendFeedback {
-                        Text(sendFeedback)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-                            .onAppear { announceV2AccessibilityAnnouncement(sendFeedback) }
-                            .onChange(of: sendFeedback) { _, updatedFeedback in
-                                announceV2AccessibilityAnnouncement(updatedFeedback)
-                            }
-                            .accessibilityIdentifier("v2.message.send-feedback")
-                    }
-                    if let messageActionFeedback = store.messageActionFeedback {
-                        Text(messageActionFeedback)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-                            .onAppear { announceV2AccessibilityAnnouncement(messageActionFeedback) }
-                            .onChange(of: messageActionFeedback) { _, updatedFeedback in
-                                announceV2AccessibilityAnnouncement(updatedFeedback)
-                            }
-                            .accessibilityIdentifier("v2.message.action-feedback")
-                    }
-                    if let feedback = store.groupManagement.feedback {
-                        Text(feedback)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-                            .onAppear { announceV2AccessibilityAnnouncement(feedback) }
-                            .onChange(of: feedback) { _, value in announceV2AccessibilityAnnouncement(value) }
-                            .accessibilityIdentifier("v2.group.action-feedback")
-                    }
+                    conversationTimeline
                 }
             }
         }
@@ -2270,6 +1881,246 @@ struct V2ConversationDetailView: View {
         }
     }
 
+    private var conversationTimeline: some View {
+        V2ChatTimelineScroll(
+            snapshot: .init(timeline: store.timeline, pending: store.composer.pendingResourceSends),
+            historical: store.isBrowsingHistoricalTimeline, focusedMessageID: $focusedMessageID,
+            followsOwnSend: $followsOwnSend, latestRequest: latestScrollRequest,
+            canLoadOlder: store.canLoadOlderTimeline && !store.isLoadingOlderTimeline && !store.isReturningToLatestTimeline,
+            loadOlder: { await store.loadOlderTimeline() }
+        ) {
+            VStack(spacing: 8) {
+                if store.composer.pendingResourceSendPage > 0 {
+                    Button("较新的待处理发送") { store.composer.previousPendingResourceSendPage() }
+                }
+                if store.composer.hasNextPendingResourceSendPage {
+                    Button("查看更多待处理发送") { store.composer.nextPendingResourceSendPage() }
+                }
+                if store.isHistoryIncomplete {
+                    Label("更早的消息已不可用", systemImage: "clock.badge.exclamationmark")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .accessibilityLabel("更早的消息已不可用")
+                        .accessibilityIdentifier("v2.message.history-incomplete")
+                }
+                if store.canLoadOlderTimeline {
+                    Button {
+                        Task { await store.loadOlderTimeline() }
+                    } label: {
+                        Label("加载更早消息", systemImage: "clock.arrow.circlepath")
+                            .opacity(store.isLoadingOlderTimeline ? 0 : 1)
+                            .overlay {
+                                if store.isLoadingOlderTimeline { ProgressView().controlSize(.small) }
+                            }
+                    }
+                    .accessibilityLabel(store.isLoadingOlderTimeline ? "正在加载更早消息" : "加载更早消息")
+                    .disabled(store.isLoadingOlderTimeline || store.isReturningToLatestTimeline)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("v2.message.load-older")
+                }
+            }.padding(.horizontal, 16)
+        } row: { item in
+            Group {
+                switch item {
+                case .committed(.message(let message, _)):
+                    V2ConversationMessageRow(
+                        store: store,
+                        message: message,
+                        beginEditing: { presentedDetailSheet = .edit(message) },
+                        showReadReceipts: { presentedDetailSheet = .groupReadReceipts(message) },
+                        beginForward: {
+                            store.beginForwardSelection(with: message)
+                            presentedDetailSheet = .forward
+                        },
+                        beginCopyAttachments: { presentedDetailSheet = .copyAttachments(message) }
+                    )
+                case .committed(.activity(let activity)):
+                    V2ConversationTimelineActivityRow(activity: activity)
+                case .pending(let pending):
+                    V2PendingMessageRow(pending: pending,
+                        retry: { Task { await store.composer.retryResourceSend(pending.id) } },
+                        cancel: { Task { await store.composer.cancelResourceSend(pending.id) } },
+                        rememberImage: store.rememberOutgoingPreview,
+                        borrowImage: { try await store.composer.borrowPendingImage(jobID: $0) })
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        } composer: {
+            floatingComposer
+        }
+    }
+
+    private var floatingComposer: some View {
+        VStack(spacing: 0) {
+            if store.isBrowsingHistoricalTimeline && (!store.timeline.isEmpty || !store.composer.pendingResourceSends.isEmpty) {
+                Button {
+                    Task {
+                        await store.returnToLatestTimeline()
+                        if !store.isBrowsingHistoricalTimeline {
+                            focusedMessageID = nil
+                            latestScrollRequest &+= 1
+                        }
+                    }
+                } label: {
+                    if store.isReturningToLatestTimeline {
+                        ProgressView("正在返回最新消息…")
+                    } else {
+                        Label("返回最新消息", systemImage: "arrow.down.to.line")
+                    }
+                }
+                .disabled(store.isLoadingOlderTimeline || store.isReturningToLatestTimeline)
+                .frame(maxWidth: .infinity)
+                .accessibilityHint("重新加载当前会话的最新消息")
+                .accessibilityIdentifier("v2.message.return-latest")
+            }
+
+            if !store.isGroupConversation, store.composer.canSendInDirectConversation == false || store.directAccountKind == .system {
+                Text(store.directAccountKind == .system ? "此系统账号仅用于发送通知" : "当前无法向此会话发送消息")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("v2.message.sending-restricted")
+            }
+            if let feedback = store.composer.availabilityFeedback {
+                Text(feedback).font(.footnote).foregroundStyle(.secondary)
+                    .onAppear { announceV2AccessibilityAnnouncement(feedback) }
+                    .onChange(of: feedback) { _, value in announceV2AccessibilityAnnouncement(value) }
+                    .accessibilityIdentifier("v2.message.availability-feedback")
+            }
+            if let sendFeedback = store.composer.sendFeedback {
+                Text(sendFeedback)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .onAppear { announceV2AccessibilityAnnouncement(sendFeedback) }
+                    .onChange(of: sendFeedback) { _, updatedFeedback in
+                        announceV2AccessibilityAnnouncement(updatedFeedback)
+                    }
+                    .accessibilityIdentifier("v2.message.send-feedback")
+            }
+            if let messageActionFeedback = store.messageActionFeedback {
+                Text(messageActionFeedback)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .onAppear { announceV2AccessibilityAnnouncement(messageActionFeedback) }
+                    .onChange(of: messageActionFeedback) { _, updatedFeedback in
+                        announceV2AccessibilityAnnouncement(updatedFeedback)
+                    }
+                    .accessibilityIdentifier("v2.message.action-feedback")
+            }
+            if let feedback = store.groupManagement.feedback {
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                    .onAppear { announceV2AccessibilityAnnouncement(feedback) }
+                    .onChange(of: feedback) { _, value in announceV2AccessibilityAnnouncement(value) }
+                    .accessibilityIdentifier("v2.group.action-feedback")
+            }
+            messageComposer
+        }
+    }
+
+    private var messageComposer: some View {
+        @Bindable var composer = store.composer
+        return V2MessageComposerPanel {
+            if !composer.attachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 10) {
+                        ForEach(composer.attachments) { attachment in
+                            V2ConversationAttachmentRow(store: composer, attachment: attachment)
+                                .frame(width: 240)
+                                .padding(8)
+                                .background(V2VisualStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("v2.message.attachments")
+            }
+            if store.isGroupConversation && (showsMentionInput || !composer.mentionHandlesText.isEmpty) {
+                V2ComposerTextInput(
+                    text: $composer.mentionHandlesText,
+                    placeholder: "提及（@all 或 @handle）",
+                    accessibilityLabel: "提及成员",
+                    accessibilityHint: "输入 @all 或成员公开 ID，用逗号或换行分隔；最多 20 个"
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .disabled(composer.isSending || composer.canSendInDirectConversation == false)
+                .accessibilityIdentifier("v2.message.mentions")
+            }
+            if let replyTarget = composer.replyTarget {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                    Text("回复：\(replyTarget.text.isEmpty ? "附件" : replyTarget.text)")
+                        .lineLimit(1)
+                    Spacer()
+                    Button("取消") { composer.cancelReply() }
+                        .accessibilityIdentifier("v2.message.reply.cancel")
+                }
+                .font(.subheadline)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("v2.message.reply.composer")
+            }
+            V2MessageComposerBar(
+                sendState: composer.isSending ? .saving : (canSendDraft ? .ready : .unavailable),
+                sendIdentifier: "v2.message.send",
+                onSend: sendFromComposer
+            ) {
+                composerOptions
+                V2ComposerTextInput(
+                    text: $composer.draft,
+                    placeholder: "发送消息…",
+                    accessibilityLabel: "消息内容",
+                    accessibilityHint: "输入要发送的消息"
+                )
+                .disabled(composer.canSendInDirectConversation == false || store.directAccountKind == .system)
+                .onChange(of: composer.draft) { _, draft in store.liveActivity.updateTyping(for: draft) }
+                .accessibilityIdentifier("v2.message.draft")
+            }
+        }
+    }
+
+    private var composerOptions: some View {
+        V2ComposerOptionsButton(
+            display: .init(
+                canAttach: store.composer.canAddAttachment && store.directAccountKind != .system && !isImportingPhotos,
+                isImporting: isImportingPhotos,
+                mentionsTitle: store.isGroupConversation ? (showsMentionInput ? "收起提及" : "提及成员") : nil
+            )
+        ) { action in
+            switch action {
+            case .photos:
+                photoSelectionLimit = V2MessageCommandLimits.maxMediaAttachments - store.composer.attachments.count
+                isPresentingPhotoPicker = true
+            case .file:
+                isPresentingAttachmentImporter = true
+            case .mentions:
+                showsMentionInput.toggle()
+            }
+        }
+        .frame(width: 44, height: 44)
+    }
+
+    private func sendFromComposer() {
+        focusedMessageID = nil
+        followsOwnSend = true
+        Task {
+            await store.sendDraft()
+            if !store.composer.draft.isEmpty { followsOwnSend = false }
+        }
+    }
+
     private var canSendDraft: Bool {
         !store.composer.isSending
             && store.composer.attachmentImportsInFlight == 0
@@ -2311,42 +2162,6 @@ struct V2ConversationDetailView: View {
                 .accessibilityIdentifier("v2.conversation.detail.tools")
             }
         }
-    }
-
-
-    private func scrollToLatestMessage() {
-        guard let id = timelinePresentation.dataSource.items.last?.id else { return }
-        // Use one stable tail identity for both pending and confirmed rows.
-        // MessagingUI defers this command until its snapshot queue settles.
-        timelinePosition.scrollTo(id: id, anchor: .bottom, animated: false)
-    }
-
-    private func scrollToFocusedMessage() {
-        guard let focusedMessageID,
-              let target = store.timeline.first(where: { item in
-                  guard case .message(let message, _) = item else { return false }
-                  return message.id == focusedMessageID
-              }) else { return }
-        timelinePosition.scrollTo(id: V2MessageTimelineRow.committed(target).id, anchor: .centered)
-    }
-}
-
-/// 使用可滚动编辑器，避免消息输入框在辅助功能动态字体尺寸下
-/// 因 UIKit 文本框固定高度而被裁剪。
-struct V2ComposerTextInput: View {
-    @Binding var text: String
-    let placeholder: String
-    let accessibilityLabel: String
-    let accessibilityHint: String
-
-    var body: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
-            .font(.body)
-            .lineLimit(1...5)
-            .padding(.vertical, 9)
-
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint(accessibilityHint)
     }
 }
 
@@ -2502,7 +2317,9 @@ private struct V2ConversationMessageRow: View {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
         .v2UserProfileSheet(item: $userProfile)
-        .onAppear { Task { await store.reportVisibleMessage(message) } }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if visible { Task { await store.reportVisibleMessage(message) } }
+        }
         // VoiceOver message operations belong to the whole row, whose target
         // includes the complete bubble and surrounding touch area. Attaching
         // them to the bubble lets a one-character Text inherit actionable
@@ -2511,10 +2328,9 @@ private struct V2ConversationMessageRow: View {
             canEdit: store.canEditMessage(message),
             canWithdraw: store.canWithdrawMessage(message),
             canUseMessageMenu: !message.isWithdrawn,
-            isFavorited: message.isFavorited,
             reply: { store.composer.beginReply(to: message) },
             forward: beginForward,
-            setFavorite: { desired in Task { await store.setFavorite(message, desired: desired) } },
+            createFavorite: { Task { await store.createFavorite(message) } },
             edit: beginEditing,
             withdraw: { Task { await store.withdrawMessage(message) } }
         ))
@@ -2535,13 +2351,6 @@ private struct V2ConversationMessageBubble: View {
     var body: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 5) {
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
-                if message.isFavorited {
-                    Label("已收藏", systemImage: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(message.isOutgoing && !message.isWithdrawn ? Color.white : Color.secondary)
-                        .accessibilityLabel("已收藏")
-                        .accessibilityIdentifier("v2.message.favorite.indicator.\(message.id)")
-                }
                 if let replyTo = message.replyTo {
                     Label(store.replyPreview(for: replyTo), systemImage: "arrowshape.turn.up.left")
                         .font(.caption)
@@ -2663,10 +2472,7 @@ private struct V2ConversationMessageBubble: View {
             .accessibilityIdentifier("v2.message.withdraw.\(message.id)")
         }
         if !message.isWithdrawn {
-            Menu("收藏设置", systemImage: "star") {
-                Button("设为收藏") { Task { await store.setFavorite(message, desired: true) } }
-                Button("取消收藏") { Task { await store.setFavorite(message, desired: false) } }
-            }
+            Button("收藏", systemImage: "star") { Task { await store.createFavorite(message) } }
             .accessibilityIdentifier("v2.message.favorite.\(message.id)")
             if store.groupManagement.canManageMessages && !message.isWithdrawn {
                 Button("管理移除消息", systemImage: "trash", role: .destructive) {
@@ -2708,7 +2514,7 @@ private struct V2ConversationMessageBubble: View {
     }
 }
 
-private struct V2RichMessageText: View {
+struct V2RichMessageText: View {
     let text: String
     let entities: [V2MessageEntity]
 
@@ -2750,10 +2556,9 @@ private struct V2MessageAccessibilityActions: ViewModifier {
     let canEdit: Bool
     let canWithdraw: Bool
     let canUseMessageMenu: Bool
-    let isFavorited: Bool
     let reply: () -> Void
     let forward: () -> Void
-    let setFavorite: (Bool) -> Void
+    let createFavorite: () -> Void
     let edit: () -> Void
     let withdraw: () -> Void
 
@@ -2774,20 +2579,18 @@ private struct V2MessageAccessibilityActions: ViewModifier {
         }
         .modifier(V2MessageMenuAccessibilityActions(
             isAvailable: canUseMessageMenu,
-            isFavorited: isFavorited,
             reply: reply,
             forward: forward,
-            setFavorite: setFavorite
+            createFavorite: createFavorite
         ))
     }
 }
 
 private struct V2MessageMenuAccessibilityActions: ViewModifier {
     let isAvailable: Bool
-    let isFavorited: Bool
     let reply: () -> Void
     let forward: () -> Void
-    let setFavorite: (Bool) -> Void
+    let createFavorite: () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -2795,7 +2598,7 @@ private struct V2MessageMenuAccessibilityActions: ViewModifier {
             content
                 .accessibilityAction(named: "回复消息") { reply() }
                 .accessibilityAction(named: "转发消息") { forward() }
-                .accessibilityAction(named: isFavorited ? "取消收藏" : "设为收藏") { setFavorite(!isFavorited) }
+                .accessibilityAction(named: "收藏") { createFavorite() }
         } else {
             content
         }
@@ -2985,14 +2788,5 @@ private struct V2MessageEditSheet: View {
                 }
             }
         }
-    }
-}
-
-
-private struct V2ComposerContainer<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        if #available(iOS 26, *) { GlassEffectContainer(spacing: 12, content: content) }
-        else { content() }
     }
 }

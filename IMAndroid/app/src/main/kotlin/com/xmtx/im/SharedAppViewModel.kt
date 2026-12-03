@@ -197,6 +197,22 @@ internal class SharedAppViewModel(application: Application) : AndroidViewModel(a
     fun inviteAction(room: String, action: SharedInviteAction, revision: Long? = null, id: String? = null, note: String? = null) = command { it.inviteAction(room, action, revision, id, note) }
     fun importAttachment(room: String, uri: android.net.Uri, image: Boolean) = command { SharedDocumentIO.import(getApplication(), it, room, uri, image) }
     fun sendAttachment(room: String, id: String, text: String, sent: () -> Unit = {}) = command { it.sendAttachment(room, id, text).also { sent() } }
+    fun createFavorite(room: String, message: SharedMessage, saved: () -> Unit) = command {
+        it.createFavorite(room, message.id, message.revision).also { saved() }
+    }
+    suspend fun favorites(next: Boolean) = lifecycleGate.withLock { client?.favorites(next)?.favorites }
+    suspend fun favoriteDetail(id: String) = lifecycleGate.withLock { client?.favoriteDetail(id) }
+    fun deleteFavorite(id: String, success: () -> Unit) = command { it.deleteFavorite(id).also { success() } }
+    // Favorite resource responses deliberately omit chat, directory and cursor projections.
+    private fun favoriteResource(action: suspend (SharedClient) -> SharedSnapshot) = command { client ->
+        val response = action(client)
+        mutable.value.snapshot?.copy(resource = response.resource) ?: response
+    }
+    fun openFavoriteResource(id: String, media: String) = favoriteResource { it.openFavoriteResource(id, media) }
+    fun previewFavoriteImage() = favoriteResource { it.previewResource() }
+    fun exportFavoriteResource(id: String, media: String, uri: android.net.Uri, success: () -> Unit) = favoriteResource { client ->
+        SharedDocumentIO.export(getApplication(), client, uri) { client.openFavoriteResource(id, media) }.also { success() }
+    }
     fun clearResources() = command { it.clearResources() }
     fun openResource(room: String, message: String, media: String) = command { it.openResource(room, message, media) }
     fun downloadResource() = command { it.downloadResource() }

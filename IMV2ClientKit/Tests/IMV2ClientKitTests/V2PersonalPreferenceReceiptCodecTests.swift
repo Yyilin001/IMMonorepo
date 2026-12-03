@@ -31,8 +31,6 @@ struct V2PersonalPreferenceReceiptCodecTests {
         #expect(throws: (any Error).self) { try V2PersonalPreferenceReceiptCodec.decode(wire) }
         wire = try receipt(); wire.closed = false
         #expect(throws: (any Error).self) { try V2PersonalPreferenceReceiptCodec.decode(wire) }
-        wire = try receipt(); wire.messageID = "unexpected"
-        #expect(throws: (any Error).self) { try V2PersonalPreferenceReceiptCodec.decode(wire) }
         wire = try receipt(); wire.rejected = .init(); wire.rejected.reason = .revisionConflict
         #expect(throws: (any Error).self) { try V2PersonalPreferenceReceiptCodec.decode(wire) }
         wire.rejected.currentRevision = 0

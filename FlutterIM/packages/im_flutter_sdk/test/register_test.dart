@@ -12,7 +12,7 @@ void main() {
     final calls = <Object?>[];
     final lifecycle = <Object?>[];
     final devices = <Object?>[];
-    for (final method in ['open', 'register', 'passwordLifecycle', 'deviceSessions', 'revokeDevice', 'privacy', 'setPrivacy', 'favorites', 'setFavorite', 'sendText', 'pinMessage', 'moderateMessage', 'synchronize', 'activity', 'setTyping', 'closeActivity', 'pushState', 'setPushEnabled', 'receivePushToken', 'retryPush', 'removePushEndpoint', 'close']) {
+    for (final method in ['open', 'register', 'passwordLifecycle', 'deviceSessions', 'revokeDevice', 'privacy', 'setPrivacy', 'favorites', 'createFavorite', 'sendText', 'pinMessage', 'moderateMessage', 'synchronize', 'activity', 'setTyping', 'closeActivity', 'pushState', 'setPushEnabled', 'receivePushToken', 'retryPush', 'removePushEndpoint', 'close']) {
       final channel = BasicMessageChannel<Object?>(
         'dev.flutter.pigeon.im_flutter_sdk.ImHost.$method',
         wire.ImHost.pigeonChannelCodec,
@@ -29,18 +29,15 @@ void main() {
               wire.ImFavorites(
                 messages: [
                   wire.ImFavoriteMessage(
-                    id: 'message',
-                    roomId: 'room',
-                    roomTitle: '会话',
-                    senderId: 'peer',
+                    id: 'snapshot', sourceName: '会话', senderName: 'peer', savedAtMS: 1, messageTimeMS: 0, state: 'saved', entities: [],
                     text: '收藏内容',
-                    attachmentNames: ['a.txt'],
+                    attachments: [wire.ImFavoriteAttachment(id:'file', name:'a.txt',contentType:'text/plain',byteCount:20)],
                   ),
                 ],
                 hasMore: true,
               ),
             ];
-          case 'setFavorite':
+          case 'createFavorite':
             devices.add(args as List<Object?>? ?? const []);
           case 'sendText':
             devices.add(args as List<Object?>? ?? const []);
@@ -155,8 +152,8 @@ void main() {
     final favorites = await client.favorites();
     expect(favorites.messages.single.text, '收藏内容');
     expect(favorites.hasMore, true);
-    await client.setFavorite('room', 'message', favorited: true);
-    expect(devices.last, ['room', 'message', true]);
+    await client.createFavorite('room', 'message', 1);
+    expect(devices.last, ['room', 'message', 1]);
 
     await client.sendText(
       'room',

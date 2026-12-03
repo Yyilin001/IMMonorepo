@@ -13,26 +13,30 @@ struct V2ConversationEmptyState: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(spacing: 16) {
-                    Image(systemName: symbol)
-                        .font(.largeTitle).foregroundStyle(V2VisualStyle.accent)
-                        .frame(width: 88, height: 88)
-                        .background(V2VisualStyle.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 28))
-                        .accessibilityHidden(true)
-                    Text(title).font(.title2.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("v2.conversation.empty.title")
-                    Text(description).font(.body).foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("v2.conversation.empty.description")
-                }
-                .multilineTextAlignment(.center)
+                label
                 .frame(maxWidth: .infinity, minHeight: max(0, geometry.size.height - 48))
                 .padding(24)
             }
         }
+    }
+
+    var label: some View {
+        VStack(spacing: 16) {
+            Image(systemName: symbol)
+                .font(.largeTitle).foregroundStyle(V2VisualStyle.accent)
+                .frame(width: 88, height: 88)
+                .background(V2VisualStyle.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 28))
+                .accessibilityHidden(true)
+            Text(title).font(.title2.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("v2.conversation.empty.title")
+            Text(description).font(.body).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("v2.conversation.empty.description")
+        }
+        .multilineTextAlignment(.center)
     }
 }
 
@@ -48,14 +52,15 @@ struct V2UnreadBadge: View {
             .minimumScaleFactor(0.75)
             .lineLimit(1)
             .frame(width: diameter, height: diameter)
-            .background(V2VisualStyle.outgoing, in: Capsule())
+            .background(V2VisualStyle.unreadBadge, in: Capsule())
             .accessibilityLabel("\(count) 条未读")
     }
 }
 
 struct V2ConversationSummaryRow: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.secondaryText == rhs.secondaryText }
     let item: V2ConversationListItem
+    var secondaryText: Color = .secondary
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
@@ -73,23 +78,23 @@ struct V2ConversationSummaryRow: View, Equatable {
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                     if let kind = item.kind.directAccountKind, let badge = kind.badgeTitle {
-                        Text(badge).font(.caption2).foregroundStyle(.secondary)
+                        Text(badge).font(.caption2).foregroundStyle(secondaryText)
                             .accessibilityIdentifier("v2.conversation.account-kind.\(kind.rawValue)")
                     }
                     if item.isPinned {
-                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(secondaryText).accessibilityHidden(true)
                     }
                     Spacer(minLength: 4)
                     Text(item.lastActivity, format: .dateTime.hour().minute())
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(secondaryText)
                 }
                 HStack(spacing: 10) {
                     Text((item.isOutgoing ? "我：" : "") + item.preview)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(secondaryText)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if item.muteUntil.map({ $0 > .now }) == true {
-                        Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("免打扰")
+                        Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(secondaryText).accessibilityLabel("免打扰")
                     }
                     if let count = item.unreadCount, count > 0 {
                         V2UnreadBadge(count: count)

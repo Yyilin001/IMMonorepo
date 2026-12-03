@@ -116,6 +116,7 @@ final class V2ProjectionTransactionObserver: TransactionObserver {
             table.hasPrefix("v2_contact_profile_search") || table.hasPrefix("sqlite_") { return .none }
         let conversation: V2ProjectionScopes = [.conversations, .conversationDetails]
         switch table {
+        case "v2_favorite_snapshots", "v2_favorite_pending": return .none
         case "v2_profile_intents":
             return .init(scopes: .resources, requiresImmediateRefresh: false)
         case "v2_operation_work", "v2_operation_dependencies", "v2_own_profile_snapshot",
@@ -171,7 +172,7 @@ final class V2ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: [.conversationDetails, .resources], requiresImmediateRefresh: true)
         case "v2_room_event_authorizations", "v2_group_member_roles", "v2_room_control_projections", "v2_group_avatar_invalidations":
             return .init(scopes: [.conversations, .conversationDetails, .presentations], requiresImmediateRefresh: true)
-        case "v2_message_favorites", "v2_group_pinned_messages", "v2_timeline_activity_projections", "v2_message_mutation_operations":
+        case "v2_group_pinned_messages", "v2_timeline_activity_projections", "v2_message_mutation_operations":
             return .init(scopes: [.conversations, .conversationTimeline], requiresImmediateRefresh: true)
         case "v2_message_tombstones", "v2_moderation_projections", "v2_message_moderation_operations":
             return .init(scopes: [.conversations, .conversationDetails], requiresImmediateRefresh: true)
