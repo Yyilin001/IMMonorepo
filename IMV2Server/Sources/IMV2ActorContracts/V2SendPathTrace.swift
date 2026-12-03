@@ -14,6 +14,8 @@ public final class V2SendPathTrace: Sendable {
         public let operations: [String]
         public let segment: String
         public let startedAtUnixMilliseconds: Int64
+        public let processID: UUID
+        public let startedAtProcessMilliseconds: Double
         public let durationMilliseconds: Double
         public let spans: [Span]
     }
@@ -43,6 +45,7 @@ public final class V2SendPathTrace: Sendable {
     }
     private static let sink = Mutex<SinkBox?>(nil)
     private static let sinkEnabled = Atomic<Bool>(false)
+    private static let processClock = (id: UUID(), origin: ContinuousClock.now)
     @TaskLocal public static var current: V2SendPathTrace?
     private let segment: String
     private let collection: Collection
@@ -112,6 +115,8 @@ public final class V2SendPathTrace: Sendable {
                 durationMilliseconds: $0.durationMilliseconds) }
             return .init(operations: value.operations, segment: segment,
                 startedAtUnixMilliseconds: Int64(wallStartedAt.timeIntervalSince1970 * 1_000 + offset),
+                processID: Self.processClock.id,
+                startedAtProcessMilliseconds: Self.milliseconds(Self.processClock.origin.duration(to: startedAt)) + offset,
                 durationMilliseconds: Self.milliseconds(startedAt.duration(to: .now)) - offset, spans: spans)
         }
         if let snapshot { Self.sink.withLock { $0 }?.emit(snapshot) }

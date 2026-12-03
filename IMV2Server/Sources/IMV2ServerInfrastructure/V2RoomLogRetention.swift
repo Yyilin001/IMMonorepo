@@ -35,7 +35,7 @@ public struct V2RoomLogTrimReport: Equatable, Sendable {
 /// 承担送达义务，返回的客户端会通过下界标记得知历史不完整。
 ///
 /// 删除是本项目里**唯一**允许移除房间事件的路径，由触发器双重约束：语句必须显式声明
-/// 这是保留裁剪，且被删事件序号必须已经低于房间的裁剪下界。
+/// 这是保留裁剪，且事件必须低于裁剪下界。仍需 CDC 投递的房间变更也会保护日志。
 public actor PostgresV2RoomLogRetentionStore {
     private let database: any Database
     /// 每个获准房间事务最多删除的事件数。
@@ -159,7 +159,7 @@ private func roomLogRetentionCandidates(
 ) async throws -> [RoomLogRetentionCandidateRow] {
     try await sql.raw("""
         SELECT room.room_id, room.log_trimmed_through_room_sequence AS trimmed_through,
-               GREATEST(
+               LEAST(GREATEST(
                    COALESCE(
                        (
                            SELECT MIN(reader.read_sequence)
@@ -185,7 +185,14 @@ private func roomLogRetentionCandidates(
                        room.room_sequence
                    ),
                    0
-               )::bigint AS floor_sequence
+               ), COALESCE((
+                   SELECT event.room_sequence FROM im_v2.room_events event
+                   LEFT JOIN im_v2.room_dispatch_progress progress ON progress.room_id=event.room_id
+                   WHERE event.room_id=room.room_id AND event.event_type<>'message.accepted'
+                     AND (event.room_sequence,event.event_id)>(coalesce(progress.delivered_through,0),
+                         coalesce(progress.delivered_event_id,'00000000-0000-0000-0000-000000000000'::uuid))
+                   ORDER BY event.room_sequence,event.event_id LIMIT 1
+               ), room.room_sequence))::bigint AS floor_sequence
         FROM im_v2.rooms AS room
         WHERE room.room_id = ANY(\(bind: roomIDs)::uuid[])
         ORDER BY room.room_id
@@ -200,13 +207,14 @@ private func trimRoomLogCandidate(
     let targetFloor = max(candidate.floorSequence, candidate.trimmedThrough)
     guard targetFloor > 1 else { return (false, 0) }
     // 先固定有界事件集，投影还原和删除共用这些 ID。
-    // 同一序号可有多个事件类型；若预算在该序号内耗尽，未删除的行由后续批次处理，
-    // 不能要求每轮都推进下界，否则同一序号的大批事件会永久停滞。
     let events = try await sql.raw("""
-        SELECT event_id, room_sequence FROM im_v2.room_events
-        WHERE room_id = \(bind: candidate.roomID)
-          AND room_sequence < \(bind: targetFloor)
-        ORDER BY room_sequence, event_type LIMIT \(bind: eventLimit + 1)
+        SELECT event.event_id, event.room_sequence FROM im_v2.room_events event
+        LEFT JOIN im_v2.room_dispatch_progress progress ON progress.room_id=event.room_id
+        WHERE event.room_id = \(bind: candidate.roomID)
+          AND event.room_sequence < \(bind: targetFloor)
+          AND (event.event_type='message.accepted' OR (event.room_sequence,event.event_id)
+               <= (progress.delivered_through,progress.delivered_event_id))
+        ORDER BY event.room_sequence LIMIT \(bind: eventLimit + 1)
         """).all(decoding: RoomLogDeletionCandidateRow.self)
     let selected = Array(events.prefix(eventLimit))
     let batchFloor = events.count > eventLimit

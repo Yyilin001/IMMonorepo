@@ -32,6 +32,7 @@ public struct V2RoomClusterHostDescriptor: Sendable {
 /// Immutable directory reads and synchronous Peer selection never enter a global RPC Actor.
 public final class V2RoomClusterClient: V2RoomClientTransport, V2RoomHostDiscovering, Sendable {
     private let system: IMActorSystem
+    private let localInbound: V2RoomClusterInboundService?
     private let directory: V2RoomClusterDirectory
     private let control: V2RoomClusterDirectoryControl
     public let callerIncarnation: UUID
@@ -47,6 +48,7 @@ public final class V2RoomClusterClient: V2RoomClientTransport, V2RoomHostDiscove
         configuration: V2RoomRuntimeConfiguration, callerIncarnation: UUID = UUID(),
         localPort: V2RoomLocalPort?) {
         self.system = system
+        self.localInbound = localPort?.inbound
         self.callerIncarnation = callerIncarnation
         let directory = V2RoomClusterDirectory()
         self.directory = directory
@@ -293,12 +295,21 @@ public final class V2RoomClusterClient: V2RoomClientTransport, V2RoomHostDiscove
             batchRejectedPeer: batchRejectedPeer)
         result.localSendDispatches = snapshots.reduce(0) { $0 &+ $1.localSendDispatches }
         result.remoteSendDispatches = snapshots.reduce(0) { $0 &+ $1.remoteSendDispatches }
+        result.remoteMessageBatches = snapshots.reduce(0) { $0 &+ $1.remoteMessageBatches }
+        result.remoteBatchedMessages = snapshots.reduce(0) { $0 &+ $1.remoteBatchedMessages }
         result.unsentMessageSubmits = snapshots.reduce(0) { $0 &+ $1.unsentMessageSubmits }
         result.unsentMessageRecoveries = snapshots.reduce(0) { $0 &+ $1.unsentMessageRecoveries }
         result.sendReferenceEvictions = snapshots.reduce(0) { $0 &+ $1.sendReferenceEvictions }
         if let metrics = system.transportMetrics {
             result.messageCreditWaits = Dictionary(uniqueKeysWithValues: metrics.messageCreditWaits.map { ($0.key.rawValue, $0.value) })
             result.rpcAdmissionRejections = Dictionary(uniqueKeysWithValues: metrics.rpcRejections.map { ($0.key.rawValue, $0.value) })
+        }
+        for snapshot in snapshots {
+            result.messageCreditWaits.merge(snapshot.messageCreditWaits) { $0 &+ $1 }
+            result.rpcAdmissionRejections.merge(snapshot.rpcAdmissionRejections) { $0 &+ $1 }
+        }
+        if let localInbound {
+            result.rpcAdmissionRejections["core_message_batch_admission"] = localInbound.messageBatchAdmissionRejections
         }
         return result
     }

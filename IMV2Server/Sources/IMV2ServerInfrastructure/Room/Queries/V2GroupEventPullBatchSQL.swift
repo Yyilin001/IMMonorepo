@@ -5,29 +5,11 @@ import IMV2ServerContracts
 import IMV2ServerApplication
 import SQLKit
 
-// The scalar and collection paths share this complete authoritative page query.
-// Arguments are typed SQL fragments (bound values or fixed input columns).
-func v2GroupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
-    cursor: SQLQueryString, pageLimit: SQLQueryString, candidateLimit: SQLQueryString
+private func v2GroupEventPullCandidates(room: SQLQueryString, cursor: SQLQueryString,
+    candidateLimit: SQLQueryString
 ) -> SQLQueryString {
-        let acceptance = v2MessageAcceptanceFactQuery(
-            messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
-            roomID: "event.room_id"
-        )
-    return """
-            WITH room AS MATERIALIZED (
-                SELECT rooms.room_sequence, rooms.room_kind,
-                       rooms.log_trimmed_through_room_sequence,
-                       EXISTS (
-                           SELECT 1 FROM im_v2.room_memberships AS membership
-                           WHERE membership.room_id = rooms.room_id
-                             AND membership.user_id = \(viewer)
-                             AND membership.joined_revision <= rooms.membership_revision
-                             AND (membership.left_revision IS NULL OR membership.left_revision > rooms.membership_revision)
-                       ) AS actor_is_active_member
-                FROM im_v2.rooms AS rooms
-                WHERE rooms.room_id = \(room)
-            ), event_candidates AS MATERIALIZED (
+    """
+            WITH event_candidates AS MATERIALIZED (
                 SELECT event.event_id, event.room_id, event.room_sequence, event.event_type,
                        event.payload, event.committed_membership_revision,
                        NULL::uuid AS message_id, FALSE AS is_message_row
@@ -41,21 +23,76 @@ func v2GroupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                        'message.accepted' AS event_type, NULL::jsonb AS payload,
                        message.accepted_membership_revision AS committed_membership_revision,
                        message.message_id, TRUE AS is_message_row
-                FROM im_v2.messages AS message
-                WHERE message.room_id = \(room)
-                  AND message.accepted_event_storage = 'message_row'
-                  AND message.timeline_sequence > \(cursor)
-                ORDER BY message.timeline_sequence
-                LIMIT \(candidateLimit)
+                FROM im_v2.room_log_message_page(\(room), \(cursor), \(candidateLimit)) AS message
+            )
+            SELECT * FROM event_candidates
+            UNION ALL
+            SELECT * FROM message_candidates
+            ORDER BY room_sequence
+            LIMIT \(candidateLimit)
+        """
+}
+
+private func v2GroupEventMembershipCheck(room: SQLQueryString, viewer: SQLQueryString,
+    revision: SQLQueryString
+) -> SQLQueryString {
+    """
+        CASE viewer_span.interval_count
+            WHEN 0 THEN false
+            WHEN 1 THEN viewer_span.joined_revision <= \(revision)
+                AND (viewer_span.left_revision IS NULL OR viewer_span.left_revision > \(revision))
+            ELSE EXISTS (
+                SELECT 1 FROM im_v2.room_memberships AS membership
+                WHERE membership.room_id = \(room)
+                  AND membership.user_id = \(viewer)
+                  AND membership.joined_revision <= \(revision)
+                  AND (membership.left_revision IS NULL OR membership.left_revision > \(revision))
+            )
+        END
+        """
+}
+
+/// Candidates depend on the room and cursor. Visibility and payload validation
+/// are evaluated separately for every viewer within the same statement.
+func v2GroupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
+    cursor: SQLQueryString, pageLimit: SQLQueryString, candidateLimit: SQLQueryString,
+    usesSharedCandidates: Bool = false
+) -> SQLQueryString {
+    let candidates: SQLQueryString = usesSharedCandidates ? "SELECT * FROM room_candidates" :
+        v2GroupEventPullCandidates(room: room, cursor: cursor, candidateLimit: candidateLimit)
+    let acceptance = v2MessageAcceptanceFactQuery(
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        roomID: "event.room_id"
+    )
+    let activeMember = v2GroupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
+        revision: "rooms.membership_revision")
+    let eventMember = v2GroupEventMembershipCheck(room: "event.room_id", viewer: viewer,
+        revision: "event.committed_membership_revision")
+    let originalMember = v2GroupEventMembershipCheck(room: "event.room_id", viewer: viewer,
+        revision: "accepted.accepted_membership_revision")
+    return """
+            WITH viewer_span AS MATERIALIZED (
+                -- One interval can satisfy all revision predicates. Two signal
+                -- rejoin history, which uses the indexed checks at each revision.
+                SELECT count(*) AS interval_count, min(joined_revision) AS joined_revision,
+                       min(left_revision) AS left_revision
+                FROM (
+                    SELECT membership.joined_revision, membership.left_revision
+                    FROM im_v2.room_memberships AS membership
+                    WHERE membership.room_id = \(room) AND membership.user_id = \(viewer)
+                    LIMIT 2
+                ) intervals
+            ), room AS MATERIALIZED (
+                SELECT rooms.room_sequence, rooms.room_kind,
+                       rooms.log_trimmed_through_room_sequence,
+                       \(activeMember) AS actor_is_active_member
+                FROM im_v2.rooms AS rooms CROSS JOIN viewer_span
+                WHERE rooms.room_id = \(room)
             ), candidates AS MATERIALIZED (
-                SELECT * FROM event_candidates
-                UNION ALL
-                SELECT * FROM message_candidates
-                ORDER BY room_sequence
-                LIMIT \(candidateLimit)
+                \(candidates)
             ), scan_window AS MATERIALIZED (
-                -- The extra candidate proves there is more work; it is not
-                -- authorized, hydrated or consumed by this page.
+                -- The extra candidate proves there is more work. Only this
+                -- bounded window participates in authorization and hydration.
                 SELECT * FROM candidates ORDER BY room_sequence LIMIT \(pageLimit)
             ), scan_progress AS MATERIALIZED (
                 SELECT (SELECT count(*) FROM candidates) > \(pageLimit) AS has_more,
@@ -67,30 +104,23 @@ func v2GroupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                         OR accepted.message_id IS NOT NULL) AS authority_complete
                 FROM room
                 JOIN scan_window AS event ON TRUE
-                LEFT JOIN LATERAL (\(acceptance)) AS accepted ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT original.*
+                    FROM LATERAL (\(acceptance)) AS original
+                    WHERE event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                    LIMIT 1
+                ) AS accepted ON TRUE
+                CROSS JOIN viewer_span
                 WHERE room.room_kind IN ('group', 'direct')
                   AND room.actor_is_active_member
                   AND event.room_sequence > \(cursor)
-                  AND EXISTS (
-                      SELECT 1 FROM im_v2.room_memberships AS membership
-                      WHERE membership.room_id = event.room_id
-                        AND membership.user_id = \(viewer)
-                        AND membership.joined_revision <= event.committed_membership_revision
-                        AND (membership.left_revision IS NULL OR membership.left_revision > event.committed_membership_revision)
-                  )
+                  AND \(eventMember)
                   AND (
                       event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
                       -- Keep unknown authority as an incomplete row: fail the
                       -- page instead of silently skipping its cursor range.
                       OR accepted.message_id IS NULL
-                      OR EXISTS (
-                          SELECT 1 FROM im_v2.room_memberships AS original_membership
-                          WHERE original_membership.room_id = event.room_id
-                            AND original_membership.user_id = \(viewer)
-                            AND original_membership.joined_revision <= accepted.accepted_membership_revision
-                            AND (original_membership.left_revision IS NULL
-                                 OR original_membership.left_revision > accepted.accepted_membership_revision)
-                      )
+                      OR \(originalMember)
                   )
                 ORDER BY event.room_sequence
             )
@@ -163,13 +193,18 @@ func v2GroupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
             FROM room
             CROSS JOIN scan_progress
             LEFT JOIN visible_events AS event ON TRUE
-            LEFT JOIN im_v2.messages AS message
-              ON message.message_id = COALESCE(
-                    event.message_id,
-                    (event.payload->>'message_id')::uuid
-                 )
-             AND message.room_id = \(room)
-             AND message.room_sequence = event.room_sequence
+            LEFT JOIN LATERAL (
+                SELECT message_id, room_id, timeline_sequence, sender_user_id, text_body,
+                       rich_entities, reply_to_message_id, forwarded_from_message_id,
+                       forwarded_from_user_id, created_at, content_revision
+                FROM im_v2.messages
+                WHERE (event.is_message_row OR (event.event_type = 'message.accepted'
+                       AND event.payload->>'payload_storage' = 'message_reference_v1'))
+                  AND message_id = COALESCE(event.message_id, (event.payload->>'message_id')::uuid)
+                  AND room_id = \(room)
+                  AND room_sequence = event.room_sequence
+                LIMIT 1
+            ) AS message ON TRUE
             LEFT JOIN im_v2.message_content_versions AS snapshot
               ON snapshot.message_id = message.message_id
              AND snapshot.message_revision = CASE
@@ -239,6 +274,11 @@ func v2PackedGroupEventPulls(_ inputs: [V2GroupEventPullBatchInput],
         let owner_shard: String, owner_epoch: Int64, activation_epoch: Int64
         let host_id: String, incarnation: UUID, header_bytes: Int
     }
+    struct Window: Hashable {
+        let roomID: UUID
+        let cursor: Int64
+        let pageSize: Int
+    }
     guard !inputs.isEmpty, inputs.count <= 100, maximumBytes > 0 else {
         throw V2GroupEventLogError.invalidRequest
     }
@@ -254,8 +294,42 @@ func v2PackedGroupEventPulls(_ inputs: [V2GroupEventPullBatchInput],
             header_bytes: header + 64)
     }
     let payload = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+    let distinctWindows = Set(inputs.map { Window(roomID: $0.roomID, cursor: $0.cursor, pageSize: $0.pageSize) })
+    // Grouping pays for itself when it can remove a substantial share of scans.
+    let sharesWindow = distinctWindows.count <= inputs.count / 2
     let page = v2GroupEventPullQuery(room: "valid.room_id", viewer: "valid.viewer_id", cursor: "valid.cursor",
-        pageLimit: "valid.page_size", candidateLimit: "valid.page_size + 1")
+        pageLimit: "valid.page_size", candidateLimit: "valid.page_size + 1", usesSharedCandidates: sharesWindow)
+    let pages: SQLQueryString
+    if sharesWindow {
+        let candidates = v2GroupEventPullCandidates(room: "windows.room_id", cursor: "windows.cursor",
+            candidateLimit: "windows.page_size + 1")
+        pages = """
+            WITH windows AS MATERIALIZED (SELECT DISTINCT room_id, cursor, page_size FROM valid)
+            SELECT viewer_page.*
+            FROM windows CROSS JOIN LATERAL (
+                WITH room_candidates AS MATERIALIZED (\(candidates))
+                SELECT valid.ordinal, page.*
+                FROM valid CROSS JOIN LATERAL (\(page)) page
+                WHERE (valid.room_id, valid.cursor, valid.page_size) = (windows.room_id, windows.cursor, windows.page_size)
+            ) viewer_page
+            """
+    } else {
+        pages = "SELECT valid.ordinal, page.* FROM valid CROSS JOIN LATERAL (\(page)) page"
+    }
+    // Only one repeated window makes the saved payloads worth grouping.
+    // The window function runs after visibility and page budget selection.
+    let sharesBodies = sharesWindow && distinctWindows.count == 1
+    let payloadColumns: SQLQueryString
+    if sharesBodies {
+        payloadColumns = """
+            CASE WHEN page.event_id IS NOT NULL THEN min(packed.ordinal) OVER repeated_body END AS body_ordinal,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.payload_json END AS payload_json
+            """
+    } else {
+        payloadColumns = "page.payload_json"
+    }
+    let bodyWindow: SQLQueryString = sharesBodies
+        ? "WINDOW repeated_body AS (PARTITION BY page.event_id,page.room_sequence,page.event_type)" : ""
     let rows = try await sql.raw("""
         /* imv2_room_pull_snapshot */
         WITH input AS MATERIALIZED (
@@ -273,7 +347,7 @@ func v2PackedGroupEventPulls(_ inputs: [V2GroupEventPullBatchInput],
             FROM input CROSS JOIN observed LEFT JOIN im_v2.rooms room USING(room_id)
         ), valid AS MATERIALIZED (SELECT * FROM authority WHERE failure IS NULL),
         pages AS MATERIALIZED (
-            SELECT valid.ordinal, page.* FROM valid CROSS JOIN LATERAL (\(page)) page
+            \(pages)
         ), facts AS MATERIALIZED (
             SELECT authority.ordinal,authority.failure,authority.header_bytes,
                 max(pages.room_kind) AS room_kind,
@@ -296,13 +370,21 @@ func v2PackedGroupEventPulls(_ inputs: [V2GroupEventPullBatchInput],
         )
         SELECT packed.*, page.actor_is_active_member,page.scanned_through_room_sequence,
             page.has_more_candidates,page.trimmed_through_room_sequence,page.event_id,
-            page.room_sequence,page.event_type,page.payload_json,page.payload_is_complete
+            page.room_sequence,page.event_type,\(payloadColumns),page.payload_is_complete
         FROM packed LEFT JOIN pages page ON page.ordinal=packed.ordinal AND packed.selected
+        \(bodyWindow)
         ORDER BY packed.ordinal,page.room_sequence NULLS LAST
         """).all()
+    struct BodyReference: Hashable {
+        let ordinal: Int
+        let eventID: UUID
+        let sequence: Int64
+        let eventType: String
+    }
     let expectedOrdinals = Set(inputs.map(\.ordinal))
     var metadata: [Int: V2GroupEventPullMetadata] = [:], failures: [Int: any Error] = [:]
     var selected = Set<Int>(), hydrated: [Int: [GroupEventLogRow]] = [:], hints: [Int: Int] = [:]
+    var bodies: [BodyReference: String?] = [:]
     for row in rows {
         let ordinal = try row.decode(column: "ordinal", as: Int.self)
         guard expectedOrdinals.contains(ordinal) else { throw V2GroupEventLogError.corruptPersistenceState }
@@ -319,7 +401,23 @@ func v2PackedGroupEventPulls(_ inputs: [V2GroupEventPullBatchInput],
             } else { metadata[ordinal] = try row.decode(model: V2GroupEventPullMetadata.self) }
         }
         if selected.contains(ordinal), metadata[ordinal]?.roomKind != nil {
-            hydrated[ordinal, default: []].append(try row.decode(model: GroupEventLogRow.self))
+            var event = try row.decode(model: GroupEventLogRow.self)
+            if sharesBodies, let eventID = event.eventID {
+                guard let owner = try row.decode(column: "body_ordinal", as: Int?.self),
+                      let sequence = event.roomSequence, let eventType = event.eventType else {
+                    throw V2GroupEventLogError.corruptPersistenceState
+                }
+                let key = BodyReference(ordinal: owner, eventID: eventID, sequence: sequence, eventType: eventType)
+                if owner == ordinal {
+                    bodies.updateValue(event.payloadJSON, forKey: key)
+                } else {
+                    guard owner < ordinal, event.payloadJSON == nil, let payload = bodies[key] else {
+                        throw V2GroupEventLogError.corruptPersistenceState
+                    }
+                    event.payloadJSON = payload
+                }
+            }
+            hydrated[ordinal, default: []].append(event)
         }
     }
     guard hints.count == inputs.count else { throw V2GroupEventLogError.corruptPersistenceState }

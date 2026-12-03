@@ -47,7 +47,7 @@ enum PostgresV2MessageSendResults {
                  created_at, operation_fingerprint, operation_resolved_at_ms, rejection_code)
             VALUES (\(bind: key.room), \(bind: key.actor), \(bind: key.operation), \(bind: Int16(domain.version)),
                     \(bind: domain.digest), \(bind: now), \(bind: fingerprint.digest), \(bind: Int64(milliseconds)), \(bind: reason.rawValue))
-            ON CONFLICT (room_id, sender_user_id, client_message_id) DO NOTHING
+            ON CONFLICT ON CONSTRAINT message_send_completions_pkey DO NOTHING
             """).run()
         // A competing acceptance may have held the unique key until its COMMIT.
         // Read in a fresh READ COMMITTED statement, not the INSERT's old snapshot.

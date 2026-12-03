@@ -98,6 +98,56 @@ struct V2ActorRoomQueryExecutorIntegrationTests {
         }
     }
 
+    @Test("shared pull windows keep each viewer's historical membership and cursor")
+    func sharedPullWindows() async throws {
+        try await withActorQueryDatabase { database, sql in
+            let room = UUID(), originalMember = UUID(), newMember = UUID(), rejoinedMember = UUID(), stranger = UUID()
+            try await seedRoom(sql: sql, room: room, actor: originalMember, sequence: 3)
+            try await sql.raw("""
+                UPDATE im_v2.rooms SET membership_revision=3 WHERE room_id=\(bind: room)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im_v2.room_memberships(room_id, user_id, joined_revision, left_revision)
+                VALUES (\(bind: room), \(bind: newMember), 2, NULL),
+                       (\(bind: room), \(bind: rejoinedMember), 1, 2),
+                       (\(bind: room), \(bind: rejoinedMember), 3, NULL)
+                """).run()
+            let restricted = UUID(), shared = UUID(), next = UUID()
+            try await sql.raw("""
+                INSERT INTO im_v2.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                VALUES (\(bind: restricted),\(bind: room),1,'room.created','{"fixture":1}',1,now()),
+                       (\(bind: shared),\(bind: room),2,'membership_changed','{"fixture":2}',2,now()),
+                       (\(bind: next),\(bind: room),3,'member.muted','{"fixture":3}',3,now())
+                """).run()
+            let roomID = RoomID(uuid: room)
+            try await withRoomActivation(database: database, roomID: roomID, shardID: "owner-a") { token in
+                let inputs = try [(originalMember, 0), (newMember, 0), (stranger, 0), (newMember, 1), (rejoinedMember, 0)]
+                    .enumerated().map { ordinal, item in
+                        try V2GroupEventPullBatchInput(ordinal: ordinal, query: .init(roomID: roomID,
+                            actorUserID: .init(uuid: item.0), afterRoomSequence: UInt64(item.1), pageSize: 2))
+                    }
+                let packed = try await v2PackedGroupEventPulls(inputs, tokens: [roomID: token], maximumBytes: 4096, sql: sql)
+                #expect(packed.rows[0]?.compactMap(\.eventID) == [restricted, shared])
+                #expect(packed.rows[1]?.compactMap(\.eventID) == [shared])
+                #expect(packed.rows[2]?.compactMap(\.eventID).isEmpty == true && packed.metadata[2]?.active == false)
+                #expect(packed.rows[3]?.compactMap(\.eventID) == [shared, next])
+                #expect(packed.rows[4]?.compactMap(\.eventID) == [restricted])
+                #expect(packed.metadata[4]?.active == true)
+                #expect(packed.metadata[0]?.scannedThrough == 2 && packed.metadata[0]?.hasMore == true)
+                #expect(packed.metadata[1]?.scannedThrough == 2 && packed.metadata[1]?.hasMore == true)
+                #expect(packed.metadata[3]?.scannedThrough == 3 && packed.metadata[3]?.hasMore == false)
+
+                let sameWindow = try await v2PackedGroupEventPulls(inputs.filter { $0.cursor == 0 },
+                    tokens: [roomID: token], maximumBytes: 4096, sql: sql)
+                for ordinal in [0, 1, 2, 4] {
+                    #expect(sameWindow.rows[ordinal]?.compactMap(\.eventID) == packed.rows[ordinal]?.compactMap(\.eventID))
+                    #expect(sameWindow.rows[ordinal]?.compactMap(\.payloadJSON) == packed.rows[ordinal]?.compactMap(\.payloadJSON))
+                    #expect(sameWindow.metadata[ordinal]?.payloadBytes == packed.metadata[ordinal]?.payloadBytes)
+                }
+            }
+        }
+    }
+
     @Test("receipt replay is fenced before reading the operation record")
     func receiptReplayFence() async throws {
         try await withActorQueryDatabase { database, sql in

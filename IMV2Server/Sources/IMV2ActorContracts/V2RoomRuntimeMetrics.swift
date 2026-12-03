@@ -84,6 +84,8 @@ public struct V2RoomDirectoryCallMetricsSnapshot: Equatable, Sendable {
 public struct V2RoomTransportCallMetricsSnapshot: Equatable, Sendable {
     public var localSendDispatches: UInt64 = 0
     public var remoteSendDispatches: UInt64 = 0
+    public var remoteMessageBatches: UInt64 = 0
+    public var remoteBatchedMessages: UInt64 = 0
     public var sendReferenceEvictions: UInt64 = 0
     public var unsentMessageSubmits: UInt64 = 0
     public var unsentMessageRecoveries: UInt64 = 0

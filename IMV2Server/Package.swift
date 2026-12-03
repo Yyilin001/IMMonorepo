@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "IMV2Server",
-    platforms: [.macOS("26.2")],
+    platforms: [.macOS(.v27)],
     products: [
         .executable(name: "IMActorRuntimeProbe", targets: ["IMActorRuntimeProbe"]),
         .library(name: "IMV2ActorContracts", targets: ["IMV2ActorContracts"]),
@@ -38,7 +38,9 @@ let package = Package(
         .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", from: "2.11.0"),
         .package(path: "../IMV2Core"),
         .package(path: "../IMV2Compression"),
-        .package(url: "https://github.com/vapor/vapor.git", exact: "5.0.0-beta.3"),
+        .package(url: "https://github.com/vapor/vapor.git", exact: "5.0.0-beta.5"),
+        // Swift HTTP Server 0.6.0 with the macOS Release metadata fix documented in PATCHES.md.
+        .package(path: "Vendor/swift-http-server"),
         .package(url: "https://github.com/vapor/fluent-kit.git", exact: "1.57.0"),
         .package(url: "https://github.com/vapor/fluent-postgres-driver.git", from: "2.9.0"),
         .package(path: "Vendor/postgres-nio"),
@@ -48,7 +50,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.29.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.34.0"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
     ],
     targets: [
         .executableTarget(name: "IMActorRuntimeProbe", dependencies: ["IMActorSystem",
@@ -124,12 +126,13 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Logging", package: "swift-log")]
         ),
+        .systemLibrary(name: "CLibPQ", pkgConfig: "libpq", providers: [.brew(["libpq"]), .apt(["libpq-dev"])]),
         .target(
             name: "IMV2ServerInfrastructure",
             dependencies: [
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 "IMV2ServerContracts", "IMV2ServerApplication",
-                "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2ActorCluster", "IMV2Core", "CIMV2Argon2",
+                "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2ActorCluster", "IMV2Core", "CIMV2Argon2", "CLibPQ",
                 .product(name: "FluentKit", package: "fluent-kit"),
                 .product(name: "SQLKit", package: "sql-kit"),
                 .product(name: "PostgresNIO", package: "postgres-nio"),

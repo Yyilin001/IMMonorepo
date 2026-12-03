@@ -28,15 +28,33 @@ INSERT INTO im_v2.room_core_writer DEFAULT VALUES;
 
 CREATE FUNCTION im_v2.capture_user_projection_effect_v4() RETURNS trigger
     LANGUAGE plpgsql
+    -- ANALYZE on a fresh receipt table can otherwise cache one full scan
+    -- per log entry. Keep keyed lookups even as the receipt table grows.
+    SET enable_seqscan TO off
+    SET jit TO off
     AS $$
 BEGIN
+    -- Room heads already have a durable, immutable account apply receipt.
+    IF EXISTS (
+        SELECT 1 FROM inserted_user_sync_rows AS log
+        WHERE log.projection_kind = 'room_head' AND NOT EXISTS (
+            SELECT 1 FROM im_v2.user_state_event_receipts AS receipt
+            WHERE receipt.user_id = log.user_id AND receipt.source_event_id = log.source_event_id
+              AND receipt.projection_kind = 'room_head'
+              AND ROW(receipt.user_sync_sequence, COALESCE(receipt.projection_payload, receipt.payload), receipt.source_created_at)
+                  = ROW(log.user_sync_sequence, log.payload, log.created_at)
+        )
+    ) THEN
+        RAISE EXCEPTION 'room head log requires matching account apply receipt';
+    END IF;
+
     INSERT INTO im_v2.user_projection_effects
         (user_id, source_event_id, projection_kind,
          user_sync_sequence, payload, created_at)
     SELECT user_id, source_event_id, projection_kind,
            user_sync_sequence, payload, created_at
     FROM inserted_user_sync_rows
-    WHERE projection_kind NOT IN ('message', 'membership', 'moderation', 'room')
+    WHERE projection_kind NOT IN ('message', 'membership', 'moderation', 'room', 'room_head')
     ON CONFLICT (user_id, source_event_id, projection_kind) DO NOTHING;
 
     IF EXISTS (
@@ -45,7 +63,7 @@ BEGIN
         JOIN im_v2.user_projection_effects AS effect
           USING (user_id, source_event_id, projection_kind)
         WHERE inserted.projection_kind NOT IN
-              ('message', 'membership', 'moderation', 'room')
+              ('message', 'membership', 'moderation', 'room', 'room_head')
           AND ROW(effect.user_sync_sequence, effect.payload, effect.created_at)
               IS DISTINCT FROM
               ROW(inserted.user_sync_sequence, inserted.payload, inserted.created_at)
@@ -58,12 +76,16 @@ $$;
 
 CREATE FUNCTION im_v2.enqueue_user_projection_v8() RETURNS trigger
     LANGUAGE plpgsql
+    -- Keep per-user lookups when planning against newly analyzed empty tables.
+    SET enable_seqscan TO off
+    SET jit TO off
     AS $$
 BEGIN
     -- Checkpoint and retention rows live for the lifetime of a user. Avoid an
     -- INSERT conflict attempt for every later Sync Log batch: it can wait on
     -- the projector's update lock even though DO NOTHING would win. The final
     -- conflict fence remains necessary for two first-ever batches racing.
+    -- OFFSET 0 preserves the parameterized lookup inside each anti-filter.
     WITH users AS MATERIALIZED (
         SELECT user_id, min(created_at) AS created_at
         FROM inserted_user_sync_rows
@@ -76,6 +98,7 @@ BEGIN
     WHERE NOT EXISTS (
         SELECT 1 FROM im_v2.user_projection_checkpoints AS checkpoint
         WHERE checkpoint.user_id = users.user_id
+        OFFSET 0
     )
     ON CONFLICT (user_id) DO NOTHING;
 
@@ -106,6 +129,7 @@ BEGIN
     WHERE NOT EXISTS (
         SELECT 1 FROM im_v2.user_sync_retention AS retention
         WHERE retention.user_id = users.user_id
+        OFFSET 0
     )
     ON CONFLICT (user_id) DO NOTHING;
     RETURN NULL;
@@ -135,6 +159,11 @@ BEGIN
             SELECT 1 FROM im_v2.rooms AS room
             WHERE room.room_id = OLD.room_id
               AND OLD.room_sequence < room.log_trimmed_through_room_sequence
+              AND (OLD.event_type = 'message.accepted' OR EXISTS (
+                  SELECT 1 FROM im_v2.room_dispatch_progress progress
+                  WHERE progress.room_id = OLD.room_id
+                    AND (OLD.room_sequence, OLD.event_id) <= (progress.delivered_through, progress.delivered_event_id)
+              ))
         ) THEN
             RETURN OLD;
         END IF;
@@ -1153,13 +1182,32 @@ CREATE TABLE im_v2.message_projection_states (
     created_at timestamp with time zone NOT NULL,
     payload_storage text DEFAULT 'inline'::text NOT NULL,
     CONSTRAINT message_projection_states_message_revision_check CHECK ((message_revision > 0)),
-    CONSTRAINT message_projection_states_payload_check CHECK (((payload ->> 'event_type'::text) = 'message.accepted'::text)),
-    CONSTRAINT message_projection_states_payload_message_check CHECK ((lower((payload ->> 'message_id'::text)) = (message_id)::text)),
-    CONSTRAINT message_projection_states_payload_revision_check CHECK ((((payload ->> 'message_revision'::text))::bigint = message_revision)),
-    CONSTRAINT message_projection_states_payload_room_check CHECK ((lower((payload ->> 'room_id'::text)) = (room_id)::text)),
+    -- Inline projection v1 has the same required top-level fields as its Swift decoder.
+    -- IS TRUE makes a missing key fail even when the other comparisons yield NULL.
+    CONSTRAINT message_projection_states_inline_payload_check CHECK (payload_storage <> 'inline' OR (
+        jsonb_typeof(payload) = 'object'
+        AND payload->'event_type' = '"message.accepted"'::jsonb
+        AND lower(payload->>'message_id') = message_id::text
+        AND lower(payload->>'room_id') = room_id::text
+        AND jsonb_typeof(payload->'message_revision') = 'number'
+        AND payload->>'message_revision' = message_revision::text
+        AND jsonb_typeof(payload->'room_sequence') = 'number'
+        AND pg_input_is_valid(payload->>'room_sequence', 'bigint') AND payload->'room_sequence' > '0'::jsonb
+        AND jsonb_typeof(payload->'timeline_sequence') = 'number'
+        AND pg_input_is_valid(payload->>'timeline_sequence', 'bigint') AND payload->'timeline_sequence' > '0'::jsonb
+        AND jsonb_typeof(payload->'server_created_at_ms') = 'number'
+        AND pg_input_is_valid(payload->>'server_created_at_ms', 'bigint')
+        AND jsonb_typeof(payload->'sender_user_id') = 'string'
+        AND jsonb_typeof(payload->'text') = 'string'
+        AND jsonb_typeof(payload->'media_ids') = 'array'
+        AND jsonb_typeof(payload->'media_presentations') = 'array'
+        AND jsonb_typeof(payload->'mention_user_ids') = 'array'
+        AND jsonb_typeof(payload->'mentions_everyone') = 'boolean'
+        AND jsonb_typeof(payload->'entities') = 'array'
+        AND coalesce(NULLIF(payload->'is_withdrawn', 'null'::jsonb), 'false'::jsonb) = to_jsonb(is_withdrawn)
+    ) IS TRUE),
     CONSTRAINT message_projection_states_payload_schema_check CHECK ((payload_schema_version = 1)),
     CONSTRAINT message_projection_states_payload_storage_check CHECK ((((payload_storage = 'inline'::text) AND (payload IS NOT NULL)) OR ((payload_storage = 'room_event'::text) AND (payload IS NULL) AND (message_revision = 1) AND (variant_key = 0) AND (state_event_id IS NOT NULL) AND (origin_event_id = state_event_id) AND (NOT is_withdrawn)))),
-    CONSTRAINT message_projection_states_payload_withdrawn_check CHECK ((COALESCE(((payload ->> 'is_withdrawn'::text))::boolean, false) = is_withdrawn)),
     CONSTRAINT message_projection_states_variant_key_check CHECK ((variant_key >= 0))
 );
 
@@ -1224,15 +1272,14 @@ CREATE TABLE im_v2.messages (
     forwarded_from_message_id uuid,
     forwarded_from_user_id uuid,
     timeline_sequence bigint NOT NULL,
-    -- Most messages retain a separate immutable room event.  The hot plain
-    -- direct-room path is different: the message row itself is its immutable
-    -- accepted event, identified by `accepted_event_id`.  Keeping the mode
-    -- explicit lets readers safely combine both generations during rollout.
+    -- Plain direct sends carry their accepted event on the body row. Richer
+    -- sends use a room_events record to retain their original event payload.
     accepted_event_id uuid,
     accepted_event_storage text DEFAULT 'room_event'::text NOT NULL,
+    -- Derived from the owning room at append; checked by check_room_log_positions.
+    is_direct_message_row boolean DEFAULT false NOT NULL,
     accepted_membership_revision bigint,
-    CONSTRAINT messages_accepted_event_storage_check CHECK (((accepted_event_storage = 'room_event'::text) AND (accepted_event_id IS NULL) AND (accepted_membership_revision IS NULL)) OR ((accepted_event_storage = 'message_row'::text) AND (accepted_event_id IS NOT NULL) AND (accepted_membership_revision >= 0))),
-    CONSTRAINT messages_message_row_sequences_match CHECK (((accepted_event_storage <> 'message_row'::text) OR (room_sequence = timeline_sequence))),
+    CONSTRAINT messages_accepted_event_storage_check CHECK (((accepted_event_storage = 'room_event'::text) AND (accepted_event_id IS NULL) AND (accepted_membership_revision IS NULL)) OR ((accepted_event_storage = 'message_row'::text) AND (accepted_event_id IS NOT NULL) AND (accepted_membership_revision IS NOT NULL) AND (accepted_membership_revision >= 0))),
     CONSTRAINT messages_check CHECK ((((withdrawn_at IS NULL) AND (withdrawn_by_user_id IS NULL)) OR ((withdrawn_at IS NOT NULL) AND (withdrawn_by_user_id IS NOT NULL)))),
     CONSTRAINT messages_content_revision_check CHECK ((content_revision > 0)),
     CONSTRAINT messages_rich_entities_array CHECK ((jsonb_typeof(rich_entities) = 'array'::text)),
@@ -1242,22 +1289,52 @@ CREATE TABLE im_v2.messages (
 
 -- 支持"未读排除自己发的消息"：每个房间按发送者取最新序号时只走索引，不扫消息表。
 CREATE INDEX messages_room_sender_sequence_idx
-    ON im_v2.messages (room_id, sender_user_id, room_sequence DESC);
+    ON im_v2.messages ((((room_sequence / 64) % 4)::smallint), room_id, sender_user_id, room_sequence DESC);
 
 -- Bounded room-log reads must skip room_event-backed messages in the index,
 -- including withdrawn message_row entries whose accepted event remains readable.
-CREATE INDEX messages_room_log_candidates_idx
-    ON im_v2.messages (room_id, timeline_sequence)
+CREATE UNIQUE INDEX messages_room_log_candidates_idx
+    ON im_v2.messages ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
     WHERE accepted_event_storage = 'message_row';
 
+-- Scan each band in index order; a sparse room or deep cursor costs at most
+-- four page limits before the global page is selected.
+CREATE FUNCTION im_v2.room_log_message_page(target_room uuid, after_sequence bigint, page_limit bigint)
+RETURNS TABLE (room_id uuid, room_sequence bigint, accepted_event_id uuid,
+               accepted_membership_revision bigint, message_id uuid)
+LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT page.* FROM generate_series(0, 3) AS bands(band)
+    CROSS JOIN LATERAL (
+        SELECT m.room_id, m.room_sequence, m.accepted_event_id, m.accepted_membership_revision, m.message_id
+        FROM im_v2.messages m
+        WHERE m.room_id = target_room AND m.accepted_event_storage = 'message_row'
+          AND ((m.room_sequence / 64) % 4)::smallint = bands.band::smallint
+          AND m.room_sequence > after_sequence
+        ORDER BY m.room_sequence LIMIT page_limit
+    ) page
+    ORDER BY page.room_sequence LIMIT page_limit
+$$;
+
+CREATE FUNCTION im_v2.latest_sender_room_sequence(target_room uuid, target_sender uuid)
+RETURNS bigint LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT max(head.room_sequence) FROM generate_series(0, 3) AS bands(band)
+    CROSS JOIN LATERAL (
+        SELECT m.room_sequence FROM im_v2.messages m
+        WHERE m.room_id = target_room AND m.sender_user_id = target_sender
+          AND ((m.room_sequence / 64) % 4)::smallint = bands.band::smallint
+        ORDER BY m.room_sequence DESC LIMIT 1
+    ) head
+$$;
+
 -- Latest authorized summary candidates skip withdrawn history and avoid per-room sorting.
-CREATE INDEX messages_latest_visible_idx
-    ON im_v2.messages (room_id, room_sequence DESC, message_id DESC)
+CREATE UNIQUE INDEX messages_latest_visible_idx
+    ON im_v2.messages ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC)
     WHERE withdrawn_at IS NULL;
 
+-- Group membership gaps require seeks by acceptance revision.
 CREATE INDEX messages_visible_membership_idx
     ON im_v2.messages (room_id, accepted_membership_revision, room_sequence DESC)
-    WHERE accepted_event_storage = 'message_row' AND withdrawn_at IS NULL;
+    WHERE accepted_event_storage = 'message_row' AND withdrawn_at IS NULL AND NOT is_direct_message_row;
 
 CREATE INDEX room_events_accepted_membership_idx
     ON im_v2.room_events (room_id, committed_membership_revision, room_sequence DESC)
@@ -1267,6 +1344,8 @@ CREATE INDEX room_events_accepted_membership_idx
 -- A send's accepted or rejected result outlives its editable/deletable content. Deliberately no
 -- message/room foreign key or cascading delete: content retention must not
 -- make an acknowledged operation eligible for acceptance a second time.
+-- Its primary key is the operation uniqueness boundary. The acceptance
+-- transaction writes the body and its completion together.
 CREATE TABLE im_v2.message_send_completions (
     room_id uuid NOT NULL,
     sender_user_id uuid NOT NULL,
@@ -1280,21 +1359,116 @@ CREATE TABLE im_v2.message_send_completions (
     accepted_membership_revision bigint CHECK (accepted_membership_revision >= 0),
     group_capacity_class text CHECK (group_capacity_class IN ('standard', 'large')),
     direct_recipient_user_id uuid,
+    dispatch_mentioned_user_ids uuid[] NOT NULL DEFAULT '{}',
+    dispatch_mentions_everyone boolean NOT NULL DEFAULT false,
     created_at timestamp with time zone NOT NULL,
     operation_fingerprint bytea CHECK (octet_length(operation_fingerprint) = 32),
     operation_resolved_at_ms bigint CHECK (operation_resolved_at_ms > 0),
     rejection_code text CHECK (rejection_code IN ('expiredUnsubmitted', 'permissionDenied', 'roomNotFound', 'invalidContent', 'directPolicyDenied', 'closedUnsubmitted')),
     CHECK ((operation_fingerprint IS NULL) = (operation_resolved_at_ms IS NULL)),
+    CONSTRAINT message_send_completions_dispatch_route_check
+        CHECK (group_capacity_class IS NULL OR direct_recipient_user_id IS NULL),
+    CONSTRAINT message_send_completions_mentions_check CHECK (
+        CASE WHEN cardinality(dispatch_mentioned_user_ids) = 0 THEN true
+             WHEN array_ndims(dispatch_mentioned_user_ids) = 1 THEN
+                 array_lower(dispatch_mentioned_user_ids, 1) = 1
+                 AND cardinality(dispatch_mentioned_user_ids) <= 20
+                 AND array_position(dispatch_mentioned_user_ids, NULL::uuid) IS NULL
+             ELSE false END
+    ),
     CONSTRAINT message_send_completions_result_check CHECK (
         (rejection_code IS NULL AND message_id IS NOT NULL AND event_id IS NOT NULL
             AND room_sequence IS NOT NULL AND timeline_sequence IS NOT NULL AND accepted_membership_revision IS NOT NULL)
         OR (rejection_code IS NOT NULL AND message_id IS NULL AND event_id IS NULL
             AND room_sequence IS NULL AND timeline_sequence IS NULL AND accepted_membership_revision IS NULL
             AND group_capacity_class IS NULL AND direct_recipient_user_id IS NULL
+            AND cardinality(dispatch_mentioned_user_ids) = 0 AND NOT dispatch_mentions_everyone
             AND operation_fingerprint IS NOT NULL AND operation_resolved_at_ms IS NOT NULL)
     ),
     PRIMARY KEY (room_id, sender_user_id, client_message_id)
 );
+
+-- Consecutive room positions write one of four bands for 64 positions at a time.
+-- The band is derived from the sequence, so (room_id, room_sequence) remains unique.
+CREATE UNIQUE INDEX message_send_completions_dispatch_sequence_idx
+    ON im_v2.message_send_completions ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
+    WHERE rejection_code IS NULL;
+
+CREATE INDEX room_events_dispatch_sequence_idx ON im_v2.room_events (room_id, room_sequence, event_id)
+    WHERE event_type <> 'message.accepted';
+
+CREATE TABLE im_v2.room_dispatch_progress (
+    room_id uuid PRIMARY KEY,
+    delivered_through bigint NOT NULL DEFAULT 0 CHECK (delivered_through >= 0),
+    delivered_event_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    pending_through bigint NOT NULL DEFAULT 0,
+    pending_event_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    active_sequence bigint,
+    active_event_id uuid,
+    recipient_after uuid,
+    CHECK ((pending_through,pending_event_id) >= (delivered_through,delivered_event_id)),
+    CHECK ((active_sequence IS NULL) = (active_event_id IS NULL)),
+    CHECK (active_sequence IS NULL OR ((active_sequence,active_event_id) > (delivered_through,delivered_event_id)
+                                    AND (active_sequence,active_event_id) <= (pending_through,pending_event_id))),
+    CHECK (recipient_after IS NULL OR active_sequence IS NOT NULL)
+);
+
+CREATE INDEX room_dispatch_progress_pending_idx
+    ON im_v2.room_dispatch_progress (room_id) WHERE (pending_through,pending_event_id) > (delivered_through,delivered_event_id);
+
+CREATE TABLE im_v2.room_dispatch_cdc_checkpoint (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    source_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    -- NULL fences an incomplete slot rebuild after a crash.
+    snapshot_lsn pg_lsn
+);
+INSERT INTO im_v2.room_dispatch_cdc_checkpoint DEFAULT VALUES;
+
+-- Recovery and paged delivery share the same fact set as the publication.
+CREATE VIEW im_v2.room_dispatch_facts AS
+SELECT event_id, room_id, room_sequence, message_id,
+       accepted_membership_revision AS membership_revision, sender_user_id,
+       direct_recipient_user_id, group_capacity_class, dispatch_mentioned_user_ids AS mentioned_user_ids,
+       dispatch_mentions_everyone AS mentions_everyone, created_at,
+       coalesce(group_capacity_class = 'large' AND cardinality(dispatch_mentioned_user_ids) = 0
+                AND NOT dispatch_mentions_everyone, false) AS can_coalesce
+-- Constant bands let recovery seek each prefix of the dispatch index.
+FROM (
+    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 0::smallint
+    UNION ALL
+    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 1::smallint
+    UNION ALL
+    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 2::smallint
+    UNION ALL
+    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 3::smallint
+) AS accepted
+UNION ALL
+SELECT event_id, room_id, room_sequence, NULL::uuid,
+       committed_membership_revision, actor_user_id, NULL::uuid, NULL::text, '{}'::uuid[], false, created_at, false
+FROM im_v2.room_events
+WHERE event_type <> 'message.accepted';
+
+-- Slot rebuild only needs the newest fact. Each index probe reads at most one
+-- matching row, even if a room has many old facts beyond its saved cursor.
+CREATE FUNCTION im_v2.room_dispatch_head(target_room uuid)
+RETURNS TABLE (room_sequence bigint, event_id uuid)
+LANGUAGE sql STABLE PARALLEL SAFE AS $$
+    SELECT head.room_sequence, head.event_id
+    FROM (
+        SELECT receipt.* FROM generate_series(0, 3) AS bands(band)
+        CROSS JOIN LATERAL (
+            SELECT c.room_sequence, c.event_id FROM im_v2.message_send_completions c
+            WHERE c.room_id = target_room AND c.rejection_code IS NULL
+              AND ((c.room_sequence / 64) % 4)::smallint = bands.band::smallint
+            ORDER BY c.room_sequence DESC LIMIT 1
+        ) receipt
+        UNION ALL
+        (SELECT e.room_sequence, e.event_id FROM im_v2.room_events e
+         WHERE e.room_id = target_room AND e.event_type <> 'message.accepted'
+         ORDER BY e.room_sequence DESC LIMIT 1)
+    ) head
+    ORDER BY head.room_sequence DESC LIMIT 1
+$$;
 
 CREATE FUNCTION im_v2.reject_message_send_completion_mutation() RETURNS trigger
     LANGUAGE plpgsql
@@ -1637,48 +1811,6 @@ CREATE INDEX account_notification_outbox_expiry_idx ON im_v2.account_notificatio
 CREATE INDEX account_notification_outbox_room_idx ON im_v2.account_notification_outbox
     (user_id, room_id, room_sequence);
 
-CREATE TABLE im_v2.room_dispatch_outbox (
-    source_event_id uuid PRIMARY KEY,
-    message_id uuid UNIQUE,
-    room_id uuid NOT NULL,
-    room_sequence bigint NOT NULL CHECK (room_sequence > 0),
-    membership_revision bigint NOT NULL CHECK (membership_revision >= 0),
-    sender_user_id uuid,
-    mentioned_user_ids uuid[] NOT NULL DEFAULT '{}',
-    mentions_everyone boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL CHECK (isfinite(created_at)),
-    next_attempt_at timestamptz NOT NULL CHECK (isfinite(next_attempt_at)),
-    recipient_cursor uuid,
-    claim_token uuid,
-    lease_expires_at timestamptz CHECK (lease_expires_at IS NULL OR isfinite(lease_expires_at)),
-    attempt integer NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    CHECK (message_id IS NULL OR sender_user_id IS NOT NULL),
-    CHECK ((claim_token IS NULL) = (lease_expires_at IS NULL))
-);
-CREATE INDEX room_dispatch_due_idx ON im_v2.room_dispatch_outbox
-    (next_attempt_at, created_at, source_event_id);
-CREATE INDEX room_dispatch_room_idx ON im_v2.room_dispatch_outbox
-    (room_id, membership_revision, room_sequence);
-
--- Non-message changes also wake account recovery (edits, withdrawals,
--- reactions and room controls). Only committed metadata is copied. Message
--- acceptance supplies its richer intent explicitly in its existing CTE/TX.
-CREATE FUNCTION im_v2.enqueue_room_change_dispatch() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-BEGIN
-    INSERT INTO im_v2.room_dispatch_outbox
-        (source_event_id, room_id, room_sequence, membership_revision, sender_user_id,
-         created_at, next_attempt_at)
-    SELECT event_id, room_id, room_sequence, committed_membership_revision, actor_user_id,
-           created_at, created_at
-    FROM inserted_room_changes WHERE event_type <> 'message.accepted';
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER room_events_account_dispatch AFTER INSERT ON im_v2.room_events
-    REFERENCING NEW TABLE AS inserted_room_changes FOR EACH STATEMENT
-    EXECUTE FUNCTION im_v2.enqueue_room_change_dispatch();
-
 CREATE TABLE im_v2.push_wake_outbox (
     dispatch_id uuid NOT NULL,
     source_event_id uuid NOT NULL,
@@ -1836,7 +1968,17 @@ CREATE FUNCTION im_v2.touch_room_last_event_at() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF NEW.room_sequence IS DISTINCT FROM OLD.room_sequence THEN
+    IF TG_OP = 'UPDATE' AND NEW.log_trimmed_through_room_sequence < OLD.log_trimmed_through_room_sequence THEN
+        RAISE EXCEPTION 'room log trim floor cannot move backwards'
+            USING ERRCODE = '23514', CONSTRAINT = 'rooms_log_trimmed_through_check';
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.room_kind IS DISTINCT FROM OLD.room_kind THEN
+        IF EXISTS (SELECT FROM im_v2.room_log_message_page(OLD.room_id, 0, 1)) THEN
+            RAISE EXCEPTION 'cannot change room kind after a body-backed event' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    NEW.log_writer_xid := pg_current_xact_id();
+    IF TG_OP = 'UPDATE' AND NEW.room_sequence IS DISTINCT FROM OLD.room_sequence THEN
         NEW.last_event_at := CURRENT_TIMESTAMP;
     END IF;
     RETURN NEW;
@@ -1845,6 +1987,8 @@ $$;
 
 CREATE TABLE im_v2.rooms (
     room_id uuid NOT NULL,
+    -- Transaction owning this version, including the transaction ID epoch.
+    log_writer_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
     owner_epoch bigint DEFAULT 0 NOT NULL CHECK (owner_epoch >= 0),
     room_kind text DEFAULT 'group'::text NOT NULL,
     room_shard_id text NOT NULL,
@@ -1872,15 +2016,127 @@ CREATE TABLE im_v2.rooms (
     CONSTRAINT rooms_group_permission_revision_check CHECK ((group_permission_revision > 0)),
     CONSTRAINT rooms_membership_revision_check CHECK ((membership_revision >= 0)),
     CONSTRAINT rooms_room_kind_check CHECK ((room_kind = ANY (ARRAY['group'::text, 'direct'::text]))),
-    CONSTRAINT rooms_log_trimmed_through_check CHECK ((log_trimmed_through_room_sequence >= 0)),
+    CONSTRAINT rooms_log_trimmed_through_check CHECK (log_trimmed_through_room_sequence BETWEEN 0 AND room_sequence),
     CONSTRAINT rooms_room_sequence_check CHECK ((room_sequence >= 0)),
     CONSTRAINT rooms_timeline_sequence_check CHECK ((timeline_sequence >= 0))
 );
 
 -- 会话排序依据：任何推进房间序列的写入都会刷新该列。用触发器而不是逐写入点维护，
 -- 是为了让新增写入路径无法忘记刷新。
-CREATE TRIGGER rooms_touch_last_event_at BEFORE UPDATE ON im_v2.rooms
+CREATE TRIGGER rooms_touch_last_event_at BEFORE INSERT OR UPDATE ON im_v2.rooms
     FOR EACH ROW EXECUTE FUNCTION im_v2.touch_room_last_event_at();
+
+-- The room log and its CDC facts share the same room cursor. Their local unique indexes
+-- cover collisions within one source. Serialize cross-source checks on the
+-- room row, which normal append operations have already updated. An import or
+-- fixture that inserts without advancing the head must also create a room row
+-- version: a concurrent REPEATABLE READ writer then receives a serialization
+-- failure instead of validating against an obsolete snapshot.
+CREATE FUNCTION im_v2.check_room_log_positions() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+DECLARE
+    writer_xid xid8 := pg_current_xact_id();
+    needs_lock boolean;
+    unlocked_room uuid;
+    locks_acquired boolean := false;
+    below_floor boolean;
+    invalid_message_scope boolean;
+    collision boolean;
+BEGIN
+    -- Inspect ownership and the room's current invariants in the same join.
+    -- The normal append already owns every room row. Other writers must
+    -- acquire the rooms in order, then read their state again after waiting.
+    LOOP
+        IF TG_TABLE_NAME = 'messages' THEN
+            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid),
+                   bool_or(n.room_sequence < r.log_trimmed_through_room_sequence),
+                   bool_or(n.is_direct_message_row <> (r.room_kind = 'direct' AND n.accepted_event_storage = 'message_row'))
+            INTO needs_lock, below_floor, invalid_message_scope
+            FROM new_positions n LEFT JOIN im_v2.rooms r USING (room_id);
+        ELSE
+            SELECT bool_or(r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid),
+                   bool_or(n.room_sequence < r.log_trimmed_through_room_sequence)
+            INTO needs_lock, below_floor
+            FROM new_positions n LEFT JOIN im_v2.rooms r USING (room_id)
+            WHERE n.room_sequence IS NOT NULL; -- A rejection has no room position.
+        END IF;
+        EXIT WHEN needs_lock IS NOT TRUE OR locks_acquired;
+
+        FOR unlocked_room IN
+            SELECT n.room_id
+            FROM (SELECT DISTINCT room_id FROM new_positions WHERE room_sequence IS NOT NULL) n
+            LEFT JOIN im_v2.rooms r USING (room_id)
+            WHERE r.log_writer_xid IS DISTINCT FROM writer_xid OR r.xmin IS DISTINCT FROM writer_xid::xid
+            ORDER BY n.room_id
+        LOOP
+            UPDATE im_v2.rooms SET room_sequence = room_sequence WHERE room_id = unlocked_room;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'a new room log position requires a live room' USING ERRCODE = '23503';
+            END IF;
+        END LOOP;
+        -- xmin can be a subtransaction ID even when the row is already locked.
+        locks_acquired := true;
+    END LOOP;
+
+    IF TG_OP = 'UPDATE' AND below_floor THEN
+        -- Editing a retained body at its original position is still valid.
+        IF EXISTS (SELECT FROM new_positions n JOIN im_v2.rooms r USING (room_id)
+                   WHERE n.accepted_event_storage = 'message_row' AND n.room_sequence < r.log_trimmed_through_room_sequence
+                     AND NOT EXISTS (SELECT FROM old_positions o WHERE o.message_id = n.message_id
+                         AND o.room_id = n.room_id AND o.room_sequence = n.room_sequence
+                         AND o.accepted_event_storage = 'message_row' AND o.accepted_event_id = n.accepted_event_id)) THEN
+            RAISE EXCEPTION 'cannot move an accepted event into trimmed history' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    IF invalid_message_scope THEN
+        RAISE EXCEPTION 'message row scope disagrees with room kind and storage' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'INSERT' AND below_floor THEN
+        RAISE EXCEPTION 'cannot append below the room log trim floor' USING ERRCODE = '23514';
+    END IF;
+
+    IF TG_TABLE_NAME = 'messages' THEN
+        SELECT EXISTS (
+            SELECT FROM new_positions n JOIN im_v2.room_events e
+                USING (room_id, room_sequence)
+            WHERE n.accepted_event_storage = 'message_row'
+        ) INTO collision;
+    ELSIF TG_TABLE_NAME = 'message_send_completions' THEN
+        SELECT EXISTS (
+            SELECT FROM new_positions n JOIN im_v2.room_events e USING (room_id, room_sequence)
+            WHERE n.rejection_code IS NULL AND e.event_type <> 'message.accepted'
+        ) INTO collision;
+    ELSE
+        SELECT EXISTS (
+            SELECT FROM new_positions n JOIN im_v2.messages m
+                USING (room_id, room_sequence)
+            WHERE m.accepted_event_storage = 'message_row'
+              AND ((m.room_sequence / 64) % 4)::smallint = ((n.room_sequence / 64) % 4)::smallint
+        ) OR EXISTS (
+            SELECT FROM new_positions n JOIN im_v2.message_send_completions c USING (room_id, room_sequence)
+            WHERE n.event_type <> 'message.accepted' AND c.rejection_code IS NULL
+              AND ((c.room_sequence / 64) % 4)::smallint = ((n.room_sequence / 64) % 4)::smallint
+        ) INTO collision;
+    END IF;
+    IF collision THEN
+        RAISE EXCEPTION 'room log position already has an event'
+            USING ERRCODE = '23505', CONSTRAINT = 'room_log_position_key';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER messages_log_position_insert AFTER INSERT ON im_v2.messages
+    REFERENCING NEW TABLE AS new_positions FOR EACH STATEMENT EXECUTE FUNCTION im_v2.check_room_log_positions();
+CREATE TRIGGER messages_log_position_update AFTER UPDATE ON im_v2.messages
+    REFERENCING OLD TABLE AS old_positions NEW TABLE AS new_positions FOR EACH STATEMENT EXECUTE FUNCTION im_v2.check_room_log_positions();
+CREATE TRIGGER room_events_log_position_insert AFTER INSERT ON im_v2.room_events
+    REFERENCING NEW TABLE AS new_positions FOR EACH STATEMENT EXECUTE FUNCTION im_v2.check_room_log_positions();
+
+CREATE TRIGGER completions_log_position_insert AFTER INSERT ON im_v2.message_send_completions
+    REFERENCING NEW TABLE AS new_positions FOR EACH STATEMENT EXECUTE FUNCTION im_v2.check_room_log_positions();
+
+CREATE INDEX rooms_large_dispatch_scan_idx ON im_v2.rooms (room_id) WHERE capacity_class = 'large';
 
 -- Pending applications are part of profile visibility for group reviewers.
 -- Advancing the room authority counter in the same transaction also fences ABA
@@ -2030,14 +2286,14 @@ CREATE TABLE im_v2.control_housekeeping_cursor (
 INSERT INTO im_v2.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im_v2.schema_contract (
-    schema_id text DEFAULT 'im-v2-current-85'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-85'::text))
+    schema_id text DEFAULT 'im-v2-current-95'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-95'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-85');
+INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-95');
 
 CREATE TABLE im_v2.shard_admission_pools (
     room_shard_id text NOT NULL,
@@ -2393,9 +2649,11 @@ CREATE TABLE im_v2.user_state_event_receipts (
     source_event_id uuid NOT NULL,
     projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'message_favorite', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
     payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
-    projection_payload jsonb NOT NULL CHECK (jsonb_typeof(projection_payload) = 'object'),
+    -- A room head stores a second payload only when projection changed the source.
+    projection_payload jsonb CHECK (jsonb_typeof(projection_payload) = 'object'),
     source_created_at timestamptz NOT NULL CHECK (isfinite(source_created_at)),
     user_sync_sequence bigint CHECK (user_sync_sequence > 0),
+    CONSTRAINT user_state_event_receipts_projection_required_check CHECK (projection_payload IS NOT NULL OR projection_kind = 'room_head'),
     PRIMARY KEY (user_id, source_event_id, projection_kind)
 );
 
@@ -2619,11 +2877,21 @@ ALTER TABLE ONLY im_v2.messages
 ALTER TABLE ONLY im_v2.message_content_versions
     ADD CONSTRAINT message_content_versions_pkey PRIMARY KEY (message_id, message_revision);
 
-ALTER TABLE ONLY im_v2.messages
-    ADD CONSTRAINT messages_room_timeline_sequence_key UNIQUE (room_id, timeline_sequence);
+-- Equal timeline positions always map to the same band, including after a wrap.
+CREATE UNIQUE INDEX messages_room_timeline_sequence_key
+    ON im_v2.messages ((((timeline_sequence / 64) % 4)::smallint), room_id, timeline_sequence);
 
-ALTER TABLE ONLY im_v2.messages
-    ADD CONSTRAINT messages_room_sender_client_key UNIQUE (room_id, sender_user_id, client_message_id);
+CREATE FUNCTION im_v2.room_timeline_page(target_room uuid, after_sequence bigint, page_limit bigint)
+RETURNS SETOF im_v2.messages LANGUAGE sql STABLE AS $$
+    SELECT page.* FROM generate_series(0, 3) AS bands(band)
+    CROSS JOIN LATERAL (
+        SELECT m.* FROM im_v2.messages m
+        WHERE m.room_id = target_room AND m.timeline_sequence > after_sequence
+          AND ((m.timeline_sequence / 64) % 4)::smallint = bands.band::smallint
+        ORDER BY m.timeline_sequence LIMIT page_limit
+    ) page
+    ORDER BY page.timeline_sequence LIMIT page_limit
+$$;
 
 ALTER TABLE ONLY im_v2.moderation_audit_entries
     ADD CONSTRAINT moderation_audit_entries_pkey PRIMARY KEY (actor_user_id, operation_id);
@@ -2678,7 +2946,7 @@ ALTER TABLE ONLY im_v2.room_events
     ADD CONSTRAINT room_events_pkey PRIMARY KEY (event_id);
 
 ALTER TABLE ONLY im_v2.room_events
-    ADD CONSTRAINT room_events_room_id_room_sequence_event_type_key UNIQUE (room_id, room_sequence, event_type);
+    ADD CONSTRAINT room_events_room_position_key UNIQUE (room_id, room_sequence);
 
 ALTER TABLE ONLY im_v2.room_member_mutes
     ADD CONSTRAINT room_member_mutes_actor_user_id_operation_id_key UNIQUE (actor_user_id, operation_id);

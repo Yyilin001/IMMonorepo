@@ -19,29 +19,42 @@ AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
        WHERE t.tgrelid=to_regclass('im_v2.user_sync_log') AND t.tgname='user_sync_log_snapshot_v8_projection'
          AND t.tgtype=4 AND t.tgenabled='O' AND NOT t.tgisinternal
          AND p.proname='enqueue_user_projection_v8'
-         AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='f4648a24e22fad385df2dad131c252f003f6ac2b469f55a055d150655d85cb0f') AND
+         AND p.proconfig @> ARRAY['enable_seqscan=off','jit=off']
+         AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='8e80c2d87f9e0ff6a44bb50d01c8f643f71367c70445f70d3933243133afafe1') AND
 
-(NOT EXISTS (SELECT 1 FROM (VALUES ('source_event_id','uuid','NO'),
-('room_id','uuid','NO'),
-('room_sequence','int8','NO'),
-('membership_revision','int8','NO'),
-('created_at','timestamptz','NO'),
-('next_attempt_at','timestamptz','NO'),
-('claim_token','uuid','YES'),
-('lease_expires_at','timestamptz','YES'),
-('attempt','int4','NO'),
-('message_id','uuid','YES'),
-('sender_user_id','uuid','YES'),
-('mentioned_user_ids','_uuid','NO'),
-('mentions_everyone','bool','NO'),
-('recipient_cursor','uuid','YES')) AS required(name,type,nullable)
-    WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
-        WHERE c.table_schema='im_v2' AND c.table_name='room_dispatch_outbox' AND c.column_name=required.name
-          AND c.udt_name=required.type AND c.is_nullable=required.nullable))
-AND NOT EXISTS (SELECT 1 FROM (VALUES ('CHECK ((room_sequence > 0))'),('CHECK ((membership_revision >= 0))'),('CHECK ((attempt >= 0))'),('CHECK (isfinite(created_at))'),('CHECK (isfinite(next_attempt_at))'),('CHECK (((claim_token IS NULL) = (lease_expires_at IS NULL)))'),('PRIMARY KEY (source_event_id)'),('UNIQUE (message_id)'),('CHECK (((message_id IS NULL) OR (sender_user_id IS NOT NULL)))'),('CHECK (((lease_expires_at IS NULL) OR isfinite(lease_expires_at)))')) AS required(definition)
-    WHERE NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('im_v2.room_dispatch_outbox')
-        AND c.convalidated AND NOT c.condeferrable AND pg_get_constraintdef(c.oid)=required.definition
-        AND (c.contype='c' OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=c.conindid AND i.indisvalid AND i.indisready))))
+(to_regclass('im_v2.room_dispatch_outbox') IS NULL
+AND to_regclass('im_v2.messages_room_sender_client_key') IS NULL
+AND EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid
+    WHERE c.conrelid=to_regclass('im_v2.message_send_completions') AND c.contype='p'
+      AND c.convalidated AND NOT c.condeferrable AND i.indisvalid AND i.indisready
+      AND pg_get_constraintdef(c.oid)='PRIMARY KEY (room_id, sender_user_id, client_message_id)')
+AND EXISTS (SELECT 1 FROM pg_index i
+    WHERE i.indrelid=to_regclass('im_v2.message_send_completions')
+      AND i.indexrelid=to_regclass('im_v2.message_send_completions_dispatch_sequence_idx')
+      AND i.indisunique AND i.indisvalid AND i.indisready AND i.indnkeyatts=3 AND i.indnatts=3
+      AND pg_get_indexdef(i.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+      AND pg_get_indexdef(i.indexrelid,2,true)='room_id'
+      AND pg_get_indexdef(i.indexrelid,3,true)='room_sequence'
+      AND pg_get_expr(i.indpred,i.indrelid)='(rejection_code IS NULL)')
+AND to_regprocedure('im_v2.room_dispatch_head(uuid)') IS NOT NULL
+AND EXISTS (SELECT 1 FROM pg_index i
+    WHERE i.indrelid=to_regclass('im_v2.room_dispatch_progress')
+      AND i.indexrelid=to_regclass('im_v2.room_dispatch_progress_pending_idx')
+      AND i.indisvalid AND i.indisready AND i.indpred IS NOT NULL)
+AND EXISTS (SELECT 1 FROM pg_index i
+    WHERE i.indrelid=to_regclass('im_v2.rooms')
+      AND i.indexrelid=to_regclass('im_v2.rooms_large_dispatch_scan_idx')
+      AND i.indisvalid AND i.indisready
+      AND pg_get_indexdef(i.indexrelid,1,true)='room_id'
+      AND pg_get_expr(i.indpred,i.indrelid)='(capacity_class = ''large''::text)')
+AND (SELECT count(*)=2 FROM information_schema.columns c
+    WHERE c.table_schema='im_v2' AND c.table_name='message_send_completions' AND c.is_nullable='NO'
+      AND ((c.column_name='dispatch_mentioned_user_ids' AND c.udt_name='_uuid')
+        OR (c.column_name='dispatch_mentions_everyone' AND c.udt_name='bool')))
+AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+    WHERE t.tgrelid=to_regclass('im_v2.room_events') AND t.tgname='room_events_immutable'
+      AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27 AND p.proname='reject_room_event_mutation'
+      AND p.prosrc LIKE '%room_dispatch_progress%' AND p.prosrc LIKE '%delivered_event_id%')
 AND NOT EXISTS (SELECT 1 FROM (VALUES ('source_event_id','uuid','NO'),
 ('room_id','uuid','NO'),
 ('room_sequence','int8','NO'),
@@ -62,12 +75,6 @@ AND NOT EXISTS (SELECT 1 FROM (VALUES ('CHECK ((room_sequence > 0))'),('CHECK ((
     WHERE NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('im_v2.account_notification_outbox')
         AND c.convalidated AND NOT c.condeferrable AND pg_get_constraintdef(c.oid)=required.definition
         AND (c.contype='c' OR EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=c.conindid AND i.indisvalid AND i.indisready))))
-AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im_v2.room_dispatch_outbox')
-    AND i.indexrelid=to_regclass('im_v2.room_dispatch_due_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
-    AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (next_attempt_at, created_at, source_event_id)')
-AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im_v2.room_dispatch_outbox')
-    AND i.indexrelid=to_regclass('im_v2.room_dispatch_room_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
-    AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (room_id, membership_revision, room_sequence)')
 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im_v2.account_notification_outbox')
     AND i.indexrelid=to_regclass('im_v2.account_notification_outbox_due_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (next_attempt_at, created_at, user_id, source_event_id)')
@@ -77,12 +84,6 @@ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im_v2.account
 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('im_v2.account_notification_outbox')
     AND i.indexrelid=to_regclass('im_v2.account_notification_outbox_expiry_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (created_at, user_id, source_event_id)')
-AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
-    WHERE t.tgrelid=to_regclass('im_v2.room_events') AND t.tgname='room_events_account_dispatch'
-      AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=4 AND t.tgqual IS NULL
-      AND t.tgnewtable='inserted_room_changes' AND p.pronamespace=to_regnamespace('im_v2')
-      AND p.proname='enqueue_room_change_dispatch' AND NOT p.prosecdef
-      AND regexp_replace(p.prosrc, '[[:space:]]', '', 'g')='BEGININSERTINTOim_v2.room_dispatch_outbox(source_event_id,room_id,room_sequence,membership_revision,sender_user_id,created_at,next_attempt_at)SELECTevent_id,room_id,room_sequence,committed_membership_revision,actor_user_id,created_at,created_atFROMinserted_room_changesWHEREevent_type<>''message.accepted'';RETURNNULL;END;')
 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('im_v2.user_state_event_outbox')
     AND c.contype='c' AND c.convalidated AND pg_get_constraintdef(c.oid) LIKE '%room_head%')
 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('im_v2.user_state_event_receipts')
@@ -684,13 +685,18 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
    AND EXISTS (
      SELECT 1 FROM information_schema.columns
      WHERE table_schema = 'im_v2' AND table_name = 'user_state_event_receipts'
-       AND column_name = 'projection_payload' AND udt_name = 'jsonb' AND is_nullable = 'NO'
+       AND column_name = 'projection_payload' AND udt_name = 'jsonb' AND is_nullable = 'YES'
    )
    AND EXISTS (
      SELECT 1 FROM pg_constraint
      WHERE conrelid = to_regclass('im_v2.user_state_event_receipts')
        AND conname = 'user_state_event_receipts_projection_payload_check' AND convalidated
        AND pg_get_constraintdef(oid) = 'CHECK ((jsonb_typeof(projection_payload) = ''object''::text))'
+   ) AND EXISTS (
+     SELECT 1 FROM pg_constraint
+     WHERE conrelid = to_regclass('im_v2.user_state_event_receipts')
+       AND conname = 'user_state_event_receipts_projection_required_check' AND convalidated
+       AND pg_get_constraintdef(oid) = 'CHECK (((projection_payload IS NOT NULL) OR (projection_kind = ''room_head''::text)))'
    )
    AND to_regclass('im_v2.user_state_event_outbox_delivered_idx') IS NOT NULL
    AND to_regclass('im_v2.personal_preference_operation_receipts') IS NOT NULL
@@ -781,7 +787,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        AND table_name = 'schema_contract'
        AND column_name = 'schema_id'
        AND is_nullable = 'NO'
-       AND column_default = '''im-v2-current-85''::text'
+       AND column_default = '''im-v2-current-95''::text'
    )
    AND EXISTS (
      SELECT 1
@@ -791,7 +797,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
      WHERE namespace.nspname = 'im_v2'
        AND relation.relname = 'schema_contract'
        AND constraint_record.contype = 'c'
-       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-85%'
+       AND pg_get_constraintdef(constraint_record.oid) LIKE '%im-v2-current-95%'
    )
    AND EXISTS (
      SELECT 1 FROM information_schema.columns
@@ -853,7 +859,7 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
        WHERE namespace.nspname = 'im_v2' AND relation.relname = 'rooms'
          AND trigger_record.tgname = 'rooms_touch_last_event_at'
-         AND trigger_record.tgenabled = 'O'
+         AND trigger_record.tgenabled = 'O' AND trigger_record.tgtype = 23
          AND NOT trigger_record.tgisinternal
    )
    AND EXISTS (
@@ -863,8 +869,12 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
        WHERE namespace.nspname = 'im_v2' AND relation.relname = 'messages'
          AND index_record.relname = 'messages_latest_visible_idx'
-         AND definition.indisvalid AND definition.indisready
-         AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, room_sequence DESC, message_id DESC) WHERE (withdrawn_at IS NULL)'
+         AND definition.indisunique AND definition.indisvalid AND definition.indisready
+         AND definition.indnkeyatts=3 AND definition.indnatts=3
+         AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+         AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+         AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence' AND (definition.indoption[2] & 1)=1
+         AND pg_get_expr(definition.indpred,definition.indrelid)='(withdrawn_at IS NULL)'
    )
    AND EXISTS (
        SELECT 1 FROM pg_index AS definition
@@ -873,8 +883,12 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
        WHERE namespace.nspname = 'im_v2' AND relation.relname = 'messages'
          AND index_record.relname = 'messages_room_log_candidates_idx'
-         AND definition.indisvalid AND definition.indisready
-         AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, timeline_sequence) WHERE (accepted_event_storage = ''message_row''::text)'
+         AND definition.indisunique AND definition.indisvalid AND definition.indisready
+         AND definition.indnkeyatts=3 AND definition.indnatts=3
+         AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+         AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+         AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence'
+         AND pg_get_expr(definition.indpred,definition.indrelid)='(accepted_event_storage = ''message_row''::text)'
    )
    AND EXISTS (
        SELECT 1 FROM pg_index AS definition
@@ -883,8 +897,9 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
        WHERE namespace.nspname = 'im_v2' AND relation.relname = 'messages'
          AND index_record.relname = 'messages_visible_membership_idx'
+         AND EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid = relation.oid AND a.attname = 'is_direct_message_row' AND a.attnotnull AND NOT a.attisdropped)
          AND definition.indisvalid AND definition.indisready
-         AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, accepted_membership_revision, room_sequence DESC) WHERE ((accepted_event_storage = ''message_row''::text) AND (withdrawn_at IS NULL))'
+         AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, accepted_membership_revision, room_sequence DESC) WHERE ((accepted_event_storage = ''message_row''::text) AND (withdrawn_at IS NULL) AND (NOT is_direct_message_row))'
    )
    AND EXISTS (
        SELECT 1 FROM pg_index AS definition
@@ -897,11 +912,20 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
          AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, committed_membership_revision, room_sequence DESC) WHERE (event_type = ''message.accepted''::text)'
    )
    AND EXISTS (
-       SELECT 1 FROM pg_class AS index_record
-       JOIN pg_namespace AS namespace ON namespace.oid = index_record.relnamespace
+       SELECT 1 FROM pg_index AS definition
+       JOIN pg_class AS index_record ON index_record.oid=definition.indexrelid
+       JOIN pg_namespace AS namespace ON namespace.oid=index_record.relnamespace
        WHERE namespace.nspname = 'im_v2'
-         AND index_record.relname = 'messages_room_sender_sequence_idx'
-         AND index_record.relkind = 'i'
+         AND index_record.relname='messages_room_sender_sequence_idx'
+         AND definition.indrelid=to_regclass('im_v2' || '.messages')
+         AND definition.indisvalid AND definition.indisready AND definition.indpred IS NULL
+         AND definition.indnkeyatts=4 AND definition.indnatts=4
+         AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+         AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+         AND pg_get_indexdef(definition.indexrelid,3,true)='sender_user_id'
+         AND pg_get_indexdef(definition.indexrelid,4,true)='room_sequence' AND (definition.indoption[3] & 1)=1
+         AND to_regprocedure('im_v2' || '.latest_sender_room_sequence(uuid,uuid)') IS NOT NULL
+         AND to_regprocedure('im_v2' || '.room_log_message_page(uuid,bigint,bigint)') IS NOT NULL
    )
    AND NOT EXISTS (
        SELECT 1 FROM information_schema.columns
@@ -916,14 +940,52 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im_v2.
    )
    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'im_v2' AND table_name IN ('room_admission', 'shard_admission_pools') AND column_name IN ('fanout_window_limit', 'fanout_window_used', 'max_outstanding_fanout_units', 'outstanding_fanout_units', 'max_outstanding_plans', 'outstanding_plans'))
    AND EXISTS (
-       SELECT 1 FROM pg_constraint
-       WHERE conrelid = to_regclass('im_v2.messages')
-         AND conname = 'messages_message_row_sequences_match' AND convalidated
+       SELECT FROM pg_constraint c
+       WHERE c.conrelid = to_regclass('im_v2' || '.room_events') AND c.conname = 'room_events_room_position_key'
+         AND c.convalidated AND pg_get_constraintdef(c.oid) = 'UNIQUE (room_id, room_sequence)'
    )
+   AND EXISTS (
+       SELECT FROM pg_constraint c
+       WHERE c.conrelid = to_regclass('im_v2' || '.messages') AND c.conname = 'messages_accepted_event_storage_check'
+         AND c.convalidated AND pg_get_constraintdef(c.oid) LIKE '%(accepted_membership_revision IS NOT NULL)%'
+   )
+   AND (SELECT count(*) = 2 FROM pg_constraint c
+       WHERE c.conrelid = to_regclass('im_v2' || '.message_send_completions') AND c.convalidated
+         AND ((c.conname = 'message_send_completions_dispatch_route_check'
+               AND pg_get_constraintdef(c.oid) = 'CHECK (((group_capacity_class IS NULL) OR (direct_recipient_user_id IS NULL)))')
+           OR (c.conname = 'message_send_completions_mentions_check'
+               AND pg_get_constraintdef(c.oid) LIKE '%array_ndims(dispatch_mentioned_user_ids) = 1%array_lower(dispatch_mentioned_user_ids, 1) = 1%cardinality(dispatch_mentioned_user_ids) <= 20%array_position(dispatch_mentioned_user_ids, NULL::uuid) IS NULL%')))
+   AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('im_v2' || '.rooms')
+       AND c.conname = 'rooms_log_trimmed_through_check' AND c.convalidated
+       AND pg_get_constraintdef(c.oid) = 'CHECK (((log_trimmed_through_room_sequence >= 0) AND (log_trimmed_through_room_sequence <= room_sequence)))')
+   AND EXISTS (SELECT FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+       WHERE t.tgrelid = to_regclass('im_v2' || '.rooms') AND t.tgname = 'rooms_touch_last_event_at'
+         AND t.tgenabled = 'O' AND t.tgtype = 23 AND f.proname = 'touch_room_last_event_at'
+         AND f.prosrc LIKE '%NEW.log_trimmed_through_room_sequence < OLD.log_trimmed_through_room_sequence%'
+         AND f.prosrc LIKE '%NEW.room_kind IS DISTINCT FROM OLD.room_kind%')
+   AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('im_v2' || '.message_projection_states')
+       AND c.conname = 'message_projection_states_inline_payload_check' AND c.convalidated
+       AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%message_id%room_id%message_revision%room_sequence%timeline_sequence%server_created_at_ms%sender_user_id%media_ids%entities%is_withdrawn%IS TRUE%')
+   AND (SELECT count(*) = 4 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+       WHERE ((t.tgrelid = to_regclass('im_v2' || '.messages')
+               AND ((t.tgname = 'messages_log_position_insert' AND t.tgtype = 4)
+                 OR (t.tgname = 'messages_log_position_update' AND t.tgtype = 16 AND t.tgoldtable = 'old_positions')))
+           OR (t.tgrelid = to_regclass('im_v2' || '.room_events')
+               AND t.tgname = 'room_events_log_position_insert' AND t.tgtype = 4)
+           OR (t.tgrelid = to_regclass('im_v2' || '.message_send_completions')
+               AND t.tgname = 'completions_log_position_insert' AND t.tgtype = 4))
+         AND f.proname = 'check_room_log_positions' AND t.tgenabled = 'O' AND t.tgnewtable = 'new_positions'
+         AND f.prosrc LIKE '%n.room_sequence < r.log_trimmed_through_room_sequence%'
+         AND f.prosrc LIKE '%n.is_direct_message_row <> (r.room_kind = ''direct'' AND n.accepted_event_storage = ''message_row'')%'
+         AND f.prosrc LIKE '%e.event_type <> ''message.accepted''%' AND f.prosrc LIKE '%c.rejection_code IS NULL%')
    AND EXISTS (
        SELECT 1 FROM pg_index
        WHERE indexrelid = to_regclass('im_v2.messages_room_timeline_sequence_key')
-         AND indisvalid AND indisready
+         AND indisvalid AND indisready AND indisunique AND indpred IS NULL
+         AND indnkeyatts=3 AND indnatts=3 AND indrelid=to_regclass('im_v2.messages')
+         AND pg_get_indexdef(indexrelid,1,true)='((timeline_sequence / 64 % 4::bigint)::smallint)'
+         AND pg_get_indexdef(indexrelid,2,true)='room_id' AND pg_get_indexdef(indexrelid,3,true)='timeline_sequence'
+         AND to_regprocedure('im_v2.room_timeline_page(uuid,bigint,bigint)') IS NOT NULL
    )
    AND EXISTS (SELECT 1 FROM information_schema.columns
        WHERE table_schema = 'im_v2' AND table_name = 'account_password_credentials'

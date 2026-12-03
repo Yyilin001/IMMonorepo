@@ -15,8 +15,10 @@ def prepare(args, actors):
     if not enabled(args):
         return
     config = json.loads(args.server_deployment.read_text())
-    name = config['processes']['ingress']['dns']
-    directory = actors/'public-ingress'
+    create_server_certificate(actors, actors/'public-ingress', config['processes']['ingress']['dns'])
+
+
+def create_server_certificate(actors, directory, name):
     directory.mkdir(mode=0o700)
     extensions = directory/'extensions.cnf'
     extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'

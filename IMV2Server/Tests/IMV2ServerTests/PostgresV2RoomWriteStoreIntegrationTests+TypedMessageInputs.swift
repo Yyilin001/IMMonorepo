@@ -8,7 +8,7 @@ import SQLKit
 import Testing
 
 extension PostgresV2RoomWriteStoreIntegrationTests {
-    @Test("Plain direct append skips empty event statements and preserves divergent events and realtime heads",
+    @Test("Plain direct append stores one body and one CDC fact with aligned or divergent cursors",
           arguments: ["aligned", "diverged", "mixed"])
     func plainDirectEventStatementSelection(mode: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { _, owner, _, sql, _ in
@@ -52,32 +52,31 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             struct Statement: Decodable { let inserted_rows: Int64 }
             let statements = try await sql.raw("SELECT inserted_rows FROM im_v2.test_event_statements").all(decoding: Statement.self)
-            #expect(statements.map(\.inserted_rows) == (mode == "aligned" ? [] : [mode == "mixed" ? 1 : 2]))
+            #expect(statements.isEmpty)
             struct Stored: Decodable {
                 let storage: String, message_event: UUID?, completion_event: UUID, persisted_event: UUID?
-                let fingerprint: Data, room_sequence: Int64, timeline_sequence: Int64, head_sequence: Int64
+                let fingerprint: Data, room_sequence: Int64, timeline_sequence: Int64, dispatch_sequence: Int64
             }
             for input in batch {
                 let stored = try #require(try await sql.raw("""
                     SELECT m.accepted_event_storage AS storage, m.accepted_event_id AS message_event,
                            c.event_id AS completion_event, e.event_id AS persisted_event,
                            c.request_fingerprint AS fingerprint, r.room_sequence, r.timeline_sequence,
-                           h.room_sequence AS head_sequence
+                           f.room_sequence AS dispatch_sequence
                     FROM im_v2.messages m JOIN im_v2.message_send_completions c USING(message_id)
                     JOIN im_v2.rooms r ON r.room_id=m.room_id
-                    JOIN im_v2.realtime_dirty_room_heads h ON h.room_id=m.room_id
+                    JOIN im_v2.room_dispatch_facts f ON f.event_id=c.event_id
                     LEFT JOIN im_v2.room_events e ON e.event_id=c.event_id
                     WHERE m.message_id=\(bind: input.messageID)
                     """).first(decoding: Stored.self))
-                let aligned = input.roomSequence == input.timelineSequence
-                #expect(stored.storage == (aligned ? "message_row" : "room_event"))
-                #expect(stored.message_event == (aligned ? input.eventID : nil))
-                #expect(stored.persisted_event == (aligned ? nil : input.eventID))
+                #expect(stored.storage == "message_row")
+                #expect(stored.message_event == input.eventID)
+                #expect(stored.persisted_event == nil)
                 #expect(stored.completion_event == input.eventID)
                 #expect(stored.fingerprint == fingerprint.digest)
                 #expect(stored.room_sequence == input.roomSequence)
                 #expect(stored.timeline_sequence == input.timelineSequence)
-                #expect(stored.head_sequence == input.roomSequence)
+                #expect(stored.dispatch_sequence == input.roomSequence)
             }
         }
     }

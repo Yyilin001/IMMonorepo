@@ -9,20 +9,24 @@ import IMV2ActorContracts
 /// bounded work carrying immutable permits for the final socket-local check.
 public final class V2GatewayRoomSubscriptionIngress: V2RoomSubscriptionHandler, Sendable {
     public typealias OfferEvent = @Sendable (V2RealtimeRoomEvent, [V2GatewayRoomSubscriptionAuthority.Permit]) -> Void
+    public typealias OfferBroadcasts = @Sendable ([V2RealtimeRoomEvent], [V2GatewayRoomSubscriptionAuthority.Permit]) -> Void
     public typealias OfferHead = @Sendable (RoomID, UInt64) -> Void
     public let authority: V2GatewayRoomSubscriptionAuthority
     private let offerEvent: OfferEvent
+    private let offerBroadcasts: OfferBroadcasts?
     private let offerHead: OfferHead
     private let observePresentationEvent: @Sendable (V2RealtimeRoomEvent) -> Void
     private let invalidatePresentations: @Sendable (RoomID) -> Void
 
     public init(authority: V2GatewayRoomSubscriptionAuthority, maximumRooms: Int = 256,
                 offerEvent: @escaping OfferEvent, offerHead: @escaping OfferHead,
+                offerBroadcasts: OfferBroadcasts? = nil,
                 observePresentationEvent: @escaping @Sendable (V2RealtimeRoomEvent) -> Void = { _ in },
                 invalidatePresentations: @escaping @Sendable (RoomID) -> Void = { _ in }) {
         precondition(maximumRooms > 0)
         self.authority = authority
         self.offerEvent = offerEvent; self.offerHead = offerHead
+        self.offerBroadcasts = offerBroadcasts
         self.observePresentationEvent = observePresentationEvent; self.invalidatePresentations = invalidatePresentations
     }
 
@@ -77,7 +81,26 @@ public final class V2GatewayRoomSubscriptionIngress: V2RoomSubscriptionHandler, 
     }
     public func applyRoomSubscription(_ delivery: V2RoomSubscriptionDelivery,
                                       authenticatedServiceID: String, sourceShardID: String) async -> V2RoomSubscriptionDeliveryResult {
-        guard sourceShardID == delivery.fence.activation.owner.shardID else { return .stale }
+        let (result, permits) = await admit(delivery, authenticatedServiceID: authenticatedServiceID,
+            sourceShardID: sourceShardID)
+        if case .appliedThrough = result {
+            offerBody(delivery.payload, permits: permits)
+            await resignalProgress(roomID: delivery.fence.roomID)
+        }
+        return result
+    }
+
+    private func offerBody(_ payload: V2RoomSubscriptionPayload, permits: [V2GatewayRoomSubscriptionAuthority.Permit]) {
+        guard !permits.isEmpty else { return }
+        switch payload {
+        case .event(let event, _), .broadcast(let event): offerEvent(event, permits)
+        default: break
+        }
+    }
+
+    private func admit(_ delivery: V2RoomSubscriptionDelivery, authenticatedServiceID: String,
+        sourceShardID: String) async -> (V2RoomSubscriptionDeliveryResult, [V2GatewayRoomSubscriptionAuthority.Permit]) {
+        guard sourceShardID == delivery.fence.activation.owner.shardID else { return (.stale, []) }
         switch await authority.apply(delivery, authenticatedServiceID: authenticatedServiceID,
             observeAccepted: { [observePresentationEvent, invalidatePresentations] accepted in
                 switch accepted.payload {
@@ -91,26 +114,14 @@ public final class V2GatewayRoomSubscriptionIngress: V2RoomSubscriptionHandler, 
                 }
             }) {
         case .applied(let permits):
-            if !permits.isEmpty {
-                switch delivery.payload {
-                case .event(let event, _), .broadcast(let event): offerEvent(event, permits)
-                default: break
-                }
-            }
-            // Terminal controls have already purged every body permit. The
-            // retained advisory H only wakes the existing room worker so its
-            // trusted coordinator can schedule a new baseline, never reopen it.
-            if let highWatermark = await authority.recoveryHighWatermark(roomID: delivery.fence.roomID) {
-                offerHead(delivery.fence.roomID, highWatermark)
-            }
-            return .appliedThrough(delivery.deliverySequence)
+            return (.appliedThrough(delivery.deliverySequence), permits)
         case .snapshotRequired:
             invalidatePresentations(delivery.fence.roomID)
             await requestBaseline(for: delivery.fence)
-            return .snapshotRequired
+            return (.snapshotRequired, [])
         case .stale, .invalid:
             await requestBaseline(for: delivery.fence)
-            return .stale
+            return (.stale, [])
         }
     }
     public func applyRoomSubscriptionBatch(_ batch: V2RoomSubscriptionDeliveryBatch,
@@ -146,11 +157,48 @@ public final class V2GatewayRoomSubscriptionIngress: V2RoomSubscriptionHandler, 
     private func applyRoom(_ room: V2ValidatedRoomSubscriptionBatch.Room, in batch: V2ValidatedRoomSubscriptionBatch,
         authenticatedServiceID: String, sourceShardID: String) async -> V2RoomSubscriptionBatchReceipt {
         var result: V2RoomSubscriptionDeliveryResult = .stale
-        for index in room.indices {
-            result = await applyRoomSubscription(batch.batch.deliveries[index],
-                authenticatedServiceID: authenticatedServiceID, sourceShardID: sourceShardID)
-            if case .appliedThrough = result {} else { break }
+        var accepted = false
+        var broadcasts: [V2RealtimeRoomEvent] = []
+        var audience: [V2GatewayRoomSubscriptionAuthority.Permit] = []
+
+        func flushBroadcasts() {
+            if broadcasts.count == 1, let event = broadcasts.first { offerEvent(event, audience) }
+            else if !broadcasts.isEmpty { offerBroadcasts?(broadcasts, audience) }
+            broadcasts.removeAll(keepingCapacity: true)
         }
+
+        for index in room.indices {
+            let delivery = batch.batch.deliveries[index]
+            let broadcast: V2RealtimeRoomEvent?
+            if offerBroadcasts != nil, case .broadcast(let event) = delivery.payload, event.excludedConnectionID == nil {
+                broadcast = event
+            } else {
+                flushBroadcasts()
+                broadcast = nil
+            }
+            let (admission, permits) = await admit(delivery,
+                authenticatedServiceID: authenticatedServiceID, sourceShardID: sourceShardID)
+            result = admission
+            guard case .appliedThrough = result else { break }
+            accepted = true
+            if let broadcast, !permits.isEmpty {
+                // A grant or a connection can change while awaiting authority.
+                // Share a frame only across equal permits for every body in it.
+                if let first = broadcasts.first,
+                   first.groupMembershipRevision != broadcast.groupMembershipRevision || audience != permits {
+                    flushBroadcasts()
+                }
+                audience = permits
+                broadcasts.append(broadcast)
+            } else {
+                flushBroadcasts()
+                offerBody(delivery.payload, permits: permits)
+            }
+        }
+        flushBroadcasts()
+        // The latest retained head covers the entire applied prefix, even if
+        // the batch stops at a later rejected entry.
+        if accepted { await resignalProgress(roomID: room.fence.roomID) }
         return .init(fence: room.fence, result: result)
     }
 }

@@ -6,7 +6,7 @@ import IMV2ActorContracts
 
 /// Partition fencing and the journal counter are locked before reading committed
 /// outbox rows. No sequence is allocated until its source is visible here.
-public struct PostgresV2RealtimeChangeJournalStore: V2RealtimeJournalProjectionStore, V2RealtimeRoomHeadChangeStore, V2RealtimeJournalUserSnapshotStore, V2RealtimeJournalPublisherLeaseReading, V2RealtimeRoomHeadAntiEntropyStore {
+public struct PostgresV2RealtimeChangeJournalStore: V2RealtimeJournalProjectionStore, V2RealtimeJournalUserSnapshotStore, V2RealtimeJournalPublisherLeaseReading, V2RealtimeRoomHeadAntiEntropyStore {
     private let database: any Database
     private let schema: String
     public init(database: any Database, schema: String = "im_v2") throws {
@@ -99,7 +99,6 @@ public struct PostgresV2RealtimeChangeJournalStore: V2RealtimeJournalProjectionS
             throw V2RealtimeJournalError.invalidInput
         }
         // Reuse the authoritative RR read without any viewer/device lookup.
-        // Read rooms.room_sequence even when the dirty marker was already ACKed.
         let snapshot = try await projectionSnapshot(roomIDs: roomIDs, viewerKeys: [], partitionIDs: [partitionID])
         guard let cut = snapshot.cuts.first, snapshot.cuts.count == 1,
               Set(snapshot.rooms.map(\.roomID)) == Set(roomIDs) else { throw V2RealtimeJournalError.corruptPersistenceState }
@@ -261,64 +260,6 @@ public struct PostgresV2RealtimeChangeJournalStore: V2RealtimeJournalProjectionS
             WHERE partition_id IN (SELECT value::integer FROM jsonb_array_elements_text(\(bind: ids)::jsonb))
             ORDER BY partition_id LIMIT \(bind: limit)
             """).all(decoding: Pending.self).map(\.partition_id)
-    }
-
-    public func pendingRoomHeadPartitions(partitionIDs: [Int], limit: Int) async throws -> [Int] {
-        guard partitionIDs.count <= 256, partitionIDs.allSatisfy({ (0..<256).contains($0) }),
-              (1...256).contains(limit) else { throw V2RealtimeJournalError.invalidInput }
-        guard !partitionIDs.isEmpty else { return [] }
-        let ids = String(decoding: try JSONEncoder().encode(Array(Set(partitionIDs)).sorted()), as: UTF8.self)
-        struct Pending: Decodable { let partition_id: Int }
-        return try await sqlDatabase(database).raw("""
-            SELECT DISTINCT partition_id FROM \(unsafeRaw: schema).realtime_dirty_room_heads
-            WHERE pending AND partition_id IN(SELECT value::integer FROM jsonb_array_elements_text(\(bind: ids)::jsonb))
-            ORDER BY partition_id LIMIT \(bind: limit)
-            """).all(decoding: Pending.self).map(\.partition_id)
-    }
-
-    public func pendingRoomHeads(lease: V2RealtimePartitionLease, limit: Int) async throws -> [V2RealtimeRoomHeadChange] {
-        guard (1...128).contains(limit) else { throw V2RealtimeJournalError.invalidInput }
-        try validate(partitionID: lease.partitionID, after: 0, limit: limit)
-        return try await transaction { db in
-            let sql = try sqlDatabase(db)
-            try await fence(sql, lease: lease)
-            guard let row = try await sql.raw("""
-                SELECT coalesce(jsonb_agg(jsonb_build_object(
-                    'partitionID',h.partition_id,'roomID',h.room_id,'roomSequence',h.room_sequence,
-                    'ownerEpoch',h.owner_epoch,'roomControlVersion',h.room_control_version,'revision',h.revision)
-                    ORDER BY h.room_id),'[]'::jsonb)::text AS payload
-                FROM (SELECT * FROM \(unsafeRaw: schema).realtime_dirty_room_heads
-                    WHERE partition_id=\(bind: lease.partitionID) AND pending ORDER BY room_id LIMIT \(bind: limit)) h
-                """).first(decoding: Payload.self) else { throw V2RealtimeJournalError.corruptPersistenceState }
-            let heads = try JSONDecoder().decode([V2RealtimeRoomHeadChange].self, from: Data(row.payload.utf8))
-            try await fence(sql, lease: lease)
-            return heads
-        }
-    }
-
-    public func acknowledgeRoomHeads(lease: V2RealtimePartitionLease, heads: [V2RealtimeRoomHeadChange]) async throws {
-        guard heads.count <= 128, Set(heads.map(\.roomID)).count == heads.count,
-              heads.allSatisfy({ $0.partitionID == lease.partitionID && $0.revision > 0
-                && $0.roomSequence >= 0 && $0.ownerEpoch >= 0 && $0.roomControlVersion >= 0 }) else {
-            throw V2RealtimeJournalError.invalidInput
-        }
-        try validate(partitionID: lease.partitionID, after: 0, limit: 1)
-        guard !heads.isEmpty else { return }
-        let json = String(decoding: try JSONEncoder().encode(heads), as: UTF8.self)
-        try await transaction { db in
-            let sql = try sqlDatabase(db)
-            try await fence(sql, lease: lease)
-            try await sql.raw("""
-                UPDATE \(unsafeRaw: schema).realtime_dirty_room_heads h SET pending=false
-                FROM jsonb_to_recordset(\(bind: json)::jsonb) AS ack(
-                    "roomID" uuid,"partitionID" integer,"roomSequence" bigint,"ownerEpoch" bigint,
-                    "roomControlVersion" bigint,revision bigint)
-                WHERE h.room_id=ack."roomID" AND h.partition_id=\(bind: lease.partitionID)
-                  AND h.revision=ack.revision AND h.room_sequence=ack."roomSequence"
-                  AND h.owner_epoch=ack."ownerEpoch" AND h.room_control_version=ack."roomControlVersion"
-                """).run()
-            try await fence(sql, lease: lease)
-        }
     }
 
     public func publishPending(lease: V2RealtimePartitionLease, limit: Int) async throws -> V2RealtimeJournalBatch {

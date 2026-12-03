@@ -15,7 +15,7 @@ struct GatewayOwnerMaintenanceAssembly {
     let durableWorkMetrics: V2AggregateDurableWorkMetricsSource
     let userShardWork: GatewayUserShardWork
     let userStateWorkers: [V2UserStateEventWorker]
-    let roomDispatchWorkers: [V2RoomDispatchWorker]
+    let roomCDC: PostgresV2RoomCDCWorker
 
     /// 汇总控制库、用户分片和房间归属库的指标，并准备持久投递 Worker。
     /// 此阶段只创建 Worker 和指标源，轮询由 `GatewayBackgroundWorkers.start` 启动。
@@ -76,15 +76,8 @@ struct GatewayOwnerMaintenanceAssembly {
                 projector: userStateProjector
             )
         }
-        let roomDispatchProjector = V2RoutedRoomDispatchProjector(
-            routeFence: topology.userStateRouter, registry: topology.deliveryUserShardStorage)
-        let roomDispatchWorkers = try roomOwnerDatabaseURLs.map { ownerURL in
-            guard let owner = topology.databaseForRole(for: .delivery, url: ownerURL) else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            return V2RoomDispatchWorker(outbox: PostgresV2RoomDispatchStore(database: owner),
-                projector: roomDispatchProjector)
-        }
+        let roomCDC = try PostgresV2RoomCDCWorker(databaseURL: configuration.roomCDCDatabaseURL,
+            maintenanceDatabase: maintenanceDatabase, deliveryDatabase: topology.deliveryDatabase)
         return .init(
             roomOwnerMaintenanceDatabases: roomOwnerMaintenanceDatabases,
             personalEventGCWorkers: personalEventGCWorkers,
@@ -93,7 +86,7 @@ struct GatewayOwnerMaintenanceAssembly {
             durableWorkMetrics: durableWorkMetrics,
             userShardWork: userShardWork,
             userStateWorkers: userStateWorkers,
-            roomDispatchWorkers: roomDispatchWorkers
+            roomCDC: roomCDC
         )
     }
 }

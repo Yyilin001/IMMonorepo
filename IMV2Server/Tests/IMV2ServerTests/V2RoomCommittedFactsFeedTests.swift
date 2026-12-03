@@ -131,14 +131,41 @@ struct V2RoomCommittedFactsFeedTests {
         feed.finish()
     }
 
+    @Test func ordinaryLargeGroupKeepsLiveBodyWhenBudgetAllowsAndHeaderUnderPressure() throws {
+        let token = try activation()
+        let feed = V2RoomCommittedFactsFeed(notify: { _ in }, maximumTextBytes: 600)
+        #expect(feed.register(activation: token))
+        let large = message(token: token, sequence: 1, text: String(repeating: "x", count: 200), capacity: .large)
+        let standard = message(token: token, sequence: 2, text: "small")
+        feed.observeCommittedMessages([.accepted(large), .accepted(standard)], activation: token)
+        let head = try #require(V2CommittedRoomMessageHeader(large))
+        let batch = try #require(feed.take(activation: token))
+        #expect(batch.facts == [.header(head), .body(standard)])
+        #expect(batch.dirtyHighWatermark == nil)
+        feed.acknowledge(activation: token, consumedThrough: 2)
+
+        let live = message(token: token, sequence: 3, text: "small", capacity: .large)
+        feed.observeCommittedMessages([.accepted(live)], activation: token)
+        #expect(feed.take(activation: token)?.facts == [.body(live)])
+        feed.acknowledge(activation: token, consumedThrough: 3)
+
+        let mention = message(token: token, sequence: 4, capacity: .large, mentions: [.everyone])
+        feed.observeCommittedMessages([.accepted(mention)], activation: token)
+        let repair = try #require(feed.take(activation: token))
+        #expect(repair.facts.isEmpty)
+        #expect(repair.dirtyHighWatermark == 4)
+    }
+
     private func activation() throws -> V2RoomActivationToken {
         .init(roomID: RoomID(uuid: UUID()), owner: try .init(shardID: "rooms", epoch: 0),
             activationEpoch: try .init(1), host: .init(hostID: .init(uuid: UUID()), incarnationID: UUID()))
     }
-    private func message(token: V2RoomActivationToken, sequence: UInt64, text: String = "committed") -> V2AcceptedMessage {
+    private func message(token: V2RoomActivationToken, sequence: UInt64, text: String = "committed",
+                         capacity: V2GroupCapacityClass = .standard,
+                         mentions: [V2MentionTarget] = []) -> V2AcceptedMessage {
         .init(messageID: .init(uuid: UUID()), roomID: token.roomID, roomSequence: sequence,
             senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()), text: text,
-            mediaPresentations: [], groupCapacityClass: .large, sourceEventID: .init(uuid: UUID()),
+            mediaPresentations: [], mentions: mentions, groupCapacityClass: capacity, sourceEventID: .init(uuid: UUID()),
             acceptedMembershipRevision: 0, createdAt: Date(timeIntervalSince1970: 1))
     }
     private final class Observer: V2CommittedMessageBatchObserving {

@@ -21,7 +21,13 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
 
     /// 供执行计划集成测试复用，以便测量生产环境使用的查询。
     static func latestVisibleQuery(schema: String, ids: [UUID], actor: UUID) -> SQLQueryString {
-        """
+        let authorizedAtAcceptance: SQLQueryString = """
+            EXISTS (SELECT 1 FROM \(unsafeRaw: schema).room_memberships AS history
+                    WHERE history.room_id = room.room_id AND history.user_id = member.user_id
+                      AND history.joined_revision <= candidate.accepted_revision
+                      AND (history.left_revision IS NULL OR history.left_revision > candidate.accepted_revision))
+            """
+        return """
             SELECT room.room_id, room.owner_epoch, member.joined_revision, room.room_sequence AS head,
                    latest.message_id, latest.sender_user_id, latest.room_sequence AS message_sequence,
                    latest.message_revision, latest.preview, latest.created_at,
@@ -32,8 +38,9 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
               ON member.room_id = room.room_id AND member.user_id = \(bind: actor)
              AND member.left_revision IS NULL AND member.joined_revision <= room.membership_revision
             LEFT JOIN LATERAL (
-                WITH recent AS MATERIALIZED (
-                    SELECT message.message_id, CASE message.accepted_event_storage
+                WITH candidates AS NOT MATERIALIZED (
+                    SELECT message.message_id, message.room_sequence, ((message.room_sequence / 64) % 4)::smallint AS band,
+                           CASE message.accepted_event_storage
                         WHEN 'message_row' THEN message.accepted_membership_revision
                         WHEN 'room_event' THEN event.committed_membership_revision END AS accepted_revision
                     FROM \(unsafeRaw: schema).messages AS message
@@ -44,17 +51,25 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                      AND lower(event.payload->>'message_id') = message.message_id::text
                     WHERE message.room_id = room.room_id AND message.room_sequence <= room.room_sequence
                       AND message.withdrawn_at IS NULL
-                    ORDER BY message.room_sequence DESC, message.message_id DESC LIMIT 1
+                ), recent AS MATERIALIZED (
+                    SELECT head.* FROM generate_series(0,3) AS bands(band)
+                    CROSS JOIN LATERAL (
+                        SELECT c.* FROM candidates AS c WHERE c.band = bands.band::smallint
+                        ORDER BY c.room_sequence DESC LIMIT 1
+                    ) AS head ORDER BY head.room_sequence DESC LIMIT 1
                 ), fast AS MATERIALIZED (
-                    SELECT recent.message_id FROM recent
-                    WHERE EXISTS (
-                        SELECT 1 FROM \(unsafeRaw: schema).room_memberships AS history
-                        WHERE history.room_id = room.room_id AND history.user_id = \(bind: actor)
-                          AND history.joined_revision <= recent.accepted_revision
-                          AND (history.left_revision IS NULL OR history.left_revision > recent.accepted_revision)
-                    )
+                    SELECT candidate.message_id FROM recent AS candidate WHERE \(authorizedAtAcceptance)
                 ), chosen AS (
                     SELECT message_id FROM fast
+                    UNION ALL
+                    SELECT direct.message_id FROM (
+                        SELECT head.message_id FROM generate_series(0,3) AS bands(band)
+                        CROSS JOIN LATERAL (
+                            SELECT candidate.message_id, candidate.room_sequence FROM candidates AS candidate
+                            WHERE candidate.band = bands.band::smallint AND \(authorizedAtAcceptance)
+                            ORDER BY candidate.room_sequence DESC LIMIT 1
+                        ) AS head ORDER BY head.room_sequence DESC LIMIT 1
+                    ) AS direct WHERE room.room_kind = 'direct' AND NOT EXISTS (SELECT 1 FROM fast)
                     UNION ALL
                     SELECT fallback.message_id FROM (
                         -- Seek one visible head per distinct revision and storage kind.
@@ -69,11 +84,12 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                         FROM \(unsafeRaw: schema).messages AS message
                                         WHERE message.room_id = history.room_id
                                           AND message.accepted_event_storage = 'message_row'
+                                          AND NOT message.is_direct_message_row
                                           AND message.withdrawn_at IS NULL
                                           AND message.room_sequence <= room.room_sequence
                                           AND message.accepted_membership_revision >= history.joined_revision
                                           AND message.accepted_membership_revision <= COALESCE(history.left_revision - 1, 9223372036854775807)
-                                        ORDER BY message.accepted_membership_revision ASC, message.room_sequence DESC, message.message_id DESC LIMIT 1)
+                                        ORDER BY message.accepted_membership_revision ASC, message.room_sequence DESC LIMIT 1)
                                     UNION ALL
                                     SELECT next_head.* FROM revision_heads
                                     CROSS JOIN LATERAL (
@@ -82,12 +98,13 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                         FROM \(unsafeRaw: schema).messages AS message
                                         WHERE message.room_id = history.room_id
                                           AND message.accepted_event_storage = 'message_row'
+                                          AND NOT message.is_direct_message_row
                                           AND message.withdrawn_at IS NULL
                                           AND message.room_sequence <= room.room_sequence
                                           AND message.accepted_membership_revision >= history.joined_revision
                                           AND message.accepted_membership_revision <= COALESCE(history.left_revision - 1, 9223372036854775807)
                                           AND message.accepted_membership_revision > revision_heads.revision
-                                        ORDER BY message.accepted_membership_revision ASC, message.room_sequence DESC, message.message_id DESC LIMIT 1
+                                        ORDER BY message.accepted_membership_revision ASC, message.room_sequence DESC LIMIT 1
                                     ) AS next_head
                                 ) SELECT message_id, room_sequence FROM revision_heads)
                                 UNION ALL
@@ -99,6 +116,7 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                             SELECT message.message_id, message.room_sequence
                                             FROM \(unsafeRaw: schema).messages AS message
                                             WHERE message.room_id = event.room_id AND message.room_sequence = event.room_sequence
+                                              AND ((message.room_sequence / 64) % 4)::smallint = ((event.room_sequence / 64) % 4)::smallint
                                               AND lower(event.payload->>'message_id') = message.message_id::text
                                               AND message.accepted_event_storage = 'room_event'
                                               AND message.withdrawn_at IS NULL
@@ -108,7 +126,7 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                           AND event.room_sequence <= room.room_sequence
                                           AND event.committed_membership_revision >= history.joined_revision
                                           AND event.committed_membership_revision <= COALESCE(history.left_revision - 1, 9223372036854775807)
-                                        ORDER BY event.committed_membership_revision ASC, event.room_sequence DESC, message.message_id DESC LIMIT 1)
+                                        ORDER BY event.committed_membership_revision ASC, event.room_sequence DESC LIMIT 1)
                                     UNION ALL
                                     SELECT next_head.* FROM revision_heads
                                     CROSS JOIN LATERAL (
@@ -119,6 +137,7 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                             SELECT message.message_id, message.room_sequence
                                             FROM \(unsafeRaw: schema).messages AS message
                                             WHERE message.room_id = event.room_id AND message.room_sequence = event.room_sequence
+                                              AND ((message.room_sequence / 64) % 4)::smallint = ((event.room_sequence / 64) % 4)::smallint
                                               AND lower(event.payload->>'message_id') = message.message_id::text
                                               AND message.accepted_event_storage = 'room_event'
                                               AND message.withdrawn_at IS NULL
@@ -129,14 +148,14 @@ public struct PostgresV2RoomLatestVisibleStore: V2RoomLatestVisibleReading {
                                           AND event.committed_membership_revision >= history.joined_revision
                                           AND event.committed_membership_revision <= COALESCE(history.left_revision - 1, 9223372036854775807)
                                           AND event.committed_membership_revision > revision_heads.revision
-                                        ORDER BY event.committed_membership_revision ASC, event.room_sequence DESC, message.message_id DESC LIMIT 1
+                                        ORDER BY event.committed_membership_revision ASC, event.room_sequence DESC LIMIT 1
                                     ) AS next_head
                                 ) SELECT message_id, room_sequence FROM revision_heads)
                             ) AS candidate
                             WHERE history.room_id = room.room_id AND history.user_id = \(bind: actor)
                         ) SELECT message_id FROM authorized
                         ORDER BY room_sequence DESC, message_id DESC LIMIT 1
-                    ) AS fallback WHERE NOT EXISTS (SELECT 1 FROM fast)
+                    ) AS fallback WHERE room.room_kind = 'group' AND NOT EXISTS (SELECT 1 FROM fast)
                 )
                 SELECT message.message_id, message.sender_user_id, message.room_sequence,
                        COALESCE(visible_edit.message_revision, 1) AS message_revision,

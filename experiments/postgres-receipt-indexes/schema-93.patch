@@ -1,0 +1,82 @@
+--- schema.sql
++++ schema.sql
+@@ -1289,42 +1289,13 @@
+ 
+ -- 支持"未读排除自己发的消息"：每个房间按发送者取最新序号时只走索引，不扫消息表。
+ CREATE INDEX messages_room_sender_sequence_idx
+-    ON im_v2.messages ((((room_sequence / 64) % 4)::smallint), room_id, sender_user_id, room_sequence DESC);
++    ON im_v2.messages (room_id, sender_user_id, room_sequence DESC);
+ 
+ -- Bounded room-log reads must skip room_event-backed messages in the index,
+ -- including withdrawn message_row entries whose accepted event remains readable.
+ CREATE UNIQUE INDEX messages_room_log_candidates_idx
+-    ON im_v2.messages ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
++    ON im_v2.messages (room_id, room_sequence)
+     WHERE accepted_event_storage = 'message_row';
+-
+--- Scan each band in index order; a sparse room or deep cursor costs at most
+--- four page limits before the global page is selected.
+-CREATE FUNCTION im_v2.room_log_message_page(target_room uuid, after_sequence bigint, page_limit bigint)
+-RETURNS TABLE (room_id uuid, room_sequence bigint, accepted_event_id uuid,
+-               accepted_membership_revision bigint, message_id uuid)
+-LANGUAGE sql STABLE PARALLEL SAFE AS $$
+-    SELECT page.* FROM generate_series(0, 3) AS bands(band)
+-    CROSS JOIN LATERAL (
+-        SELECT m.room_id, m.room_sequence, m.accepted_event_id, m.accepted_membership_revision, m.message_id
+-        FROM im_v2.messages m
+-        WHERE m.room_id = target_room AND m.accepted_event_storage = 'message_row'
+-          AND ((m.room_sequence / 64) % 4)::smallint = bands.band::smallint
+-          AND m.room_sequence > after_sequence
+-        ORDER BY m.room_sequence LIMIT page_limit
+-    ) page
+-    ORDER BY page.room_sequence LIMIT page_limit
+-$$;
+-
+-CREATE FUNCTION im_v2.latest_sender_room_sequence(target_room uuid, target_sender uuid)
+-RETURNS bigint LANGUAGE sql STABLE PARALLEL SAFE AS $$
+-    SELECT max(head.room_sequence) FROM generate_series(0, 3) AS bands(band)
+-    CROSS JOIN LATERAL (
+-        SELECT m.room_sequence FROM im_v2.messages m
+-        WHERE m.room_id = target_room AND m.sender_user_id = target_sender
+-          AND ((m.room_sequence / 64) % 4)::smallint = bands.band::smallint
+-        ORDER BY m.room_sequence DESC LIMIT 1
+-    ) head
+-$$;
+ 
+ -- Latest authorized summary candidates skip withdrawn history and avoid per-room sorting.
+ CREATE UNIQUE INDEX messages_latest_visible_idx
+@@ -1973,7 +1944,7 @@
+             USING ERRCODE = '23514', CONSTRAINT = 'rooms_log_trimmed_through_check';
+     END IF;
+     IF TG_OP = 'UPDATE' AND NEW.room_kind IS DISTINCT FROM OLD.room_kind THEN
+-        IF EXISTS (SELECT FROM im_v2.room_log_message_page(OLD.room_id, 0, 1)) THEN
++        IF EXISTS (SELECT FROM im_v2.messages WHERE room_id = OLD.room_id AND accepted_event_storage = 'message_row') THEN
+             RAISE EXCEPTION 'cannot change room kind after a body-backed event' USING ERRCODE = '23514';
+         END IF;
+     END IF;
+@@ -2111,7 +2082,6 @@
+             SELECT FROM new_positions n JOIN im_v2.messages m
+                 USING (room_id, room_sequence)
+             WHERE m.accepted_event_storage = 'message_row'
+-              AND ((m.room_sequence / 64) % 4)::smallint = ((n.room_sequence / 64) % 4)::smallint
+         ) OR EXISTS (
+             SELECT FROM new_positions n JOIN im_v2.message_send_completions c USING (room_id, room_sequence)
+             WHERE n.event_type <> 'message.accepted' AND c.rejection_code IS NULL
+@@ -2286,14 +2256,14 @@
+ INSERT INTO im_v2.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
+ 
+ CREATE TABLE im_v2.schema_contract (
+-    schema_id text DEFAULT 'im-v2-current-94'::text NOT NULL,
+-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-94'::text))
++    schema_id text DEFAULT 'im-v2-current-93'::text NOT NULL,
++    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-v2-current-93'::text))
+ );
+ 
+ -- Readiness verification requires one canonical contract row. A DEFAULT only
+ -- applies when callers insert; it does not populate a freshly initialized
+ -- table, so seed it as part of the authoritative schema bootstrap.
+-INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-94');
++INSERT INTO im_v2.schema_contract (schema_id) VALUES ('im-v2-current-93');
+ 
+ CREATE TABLE im_v2.shard_admission_pools (
+     room_shard_id text NOT NULL,

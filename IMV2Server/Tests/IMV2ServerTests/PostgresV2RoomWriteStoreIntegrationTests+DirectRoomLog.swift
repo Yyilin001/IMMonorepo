@@ -372,8 +372,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("schema readiness rejects a legacy cursor index without the current sequence invariant")
-    func schemaReadinessRejectsLegacyDirectEventCursorContract() async throws {
+    @Test("schema readiness requires the cross-source room log position fence")
+    func schemaReadinessRequiresCrossSourceRoomPositionFence() async throws {
         guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
               ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
         else { return }
@@ -389,10 +389,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             try await installSchema(on: sql)
 
-            // An old index cannot substitute for the current sequence invariant.
             try await V2SchemaReadiness.verify(database: resources.database(.psql))
-            try await sql.raw("ALTER TABLE im_v2.messages DROP CONSTRAINT messages_message_row_sequences_match").run()
-            try await sql.raw("CREATE INDEX messages_direct_event_cursor_idx ON im_v2.messages (room_id, room_sequence) WHERE accepted_event_storage = 'message_row'").run()
+            try await sql.raw("ALTER TABLE im_v2.messages DISABLE TRIGGER messages_log_position_update").run()
             await #expect(throws: V2SchemaReadinessError.unavailableTable("im_v2.messages[direct-event-source]")) {
                 try await V2SchemaReadiness.verify(database: resources.database(.psql))
             }
@@ -1221,11 +1219,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(String(data: try #require(senderPage.events.first?.payload), encoding: .utf8)?.contains("只写一次的私聊") == true)
                 let acceptedEventID = try #require(UUID(uuidString: senderPage.events.first?.sourceEventID.rawValue ?? ""))
                 let directMessageEvent = try #require(try await sql.raw("""
-                    SELECT accepted_event_id, accepted_event_storage,
+                    SELECT accepted_event_id, accepted_event_storage, is_direct_message_row,
                            accepted_membership_revision
                     FROM im_v2.messages
                     WHERE message_id = \(bind: UUID(uuidString: accepted.messageID.rawValue)!)
                     """).first(decoding: DirectMessageRowEventRow.self))
+                #expect(directMessageEvent.isDirectMessageRow)
                 #expect(directMessageEvent.acceptedEventID == acceptedEventID)
                 #expect(directMessageEvent.acceptedEventStorage == "message_row")
                 #expect(accepted.sourceEventID?.rawValue == acceptedEventID.uuidString)
@@ -1293,6 +1292,45 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     )) else {
                         Issue.record("expected membership-fence warmup acceptance")
                         throw CancellationError()
+                    }
+                }
+                let firstNewID = UUID()
+                guard case .accepted(let original) = try await messages.send(.init(
+                    roomID: secondRoom.roomID, actorUserID: senderID, clientMessageID: .init(uuid: firstNewID), text: "before edit"
+                )) else { throw V2RoomWriteStoreError.corruptPersistenceState }
+                let edits = PostgresV2MessageEditStore(database: resources.database(.psql), contentReviewMode: .disabled)
+                _ = try await edits.edit(command: .init(roomID: secondRoom.roomID, actorUserID: senderID,
+                    operationID: .init(uuid: UUID()), messageID: original.messageID, expectedMessageRevision: 1,
+                    text: "edited", maximumUTF8Bytes: 64), capacityProfile: profile, eventID: .init(uuid: UUID()), now: now)
+                let withdrawals = PostgresV2MessageWithdrawalStore(database: resources.database(.psql))
+                for offset in 1...2 {
+                    let key = UUID()
+                    guard case .accepted(let next) = try await messages.send(.init(roomID: secondRoom.roomID,
+                        actorUserID: senderID, clientMessageID: .init(uuid: key), text: "next")) else {
+                        throw V2RoomWriteStoreError.corruptPersistenceState
+                    }
+                    #expect(next.roomSequence == original.roomSequence + UInt64(2 * offset))
+                    #expect(next.timelineSequence == original.timelineSequence + UInt64(offset))
+                    guard case .idempotent(let replay) = try await messages.send(.init(roomID: secondRoom.roomID,
+                        actorUserID: senderID, clientMessageID: .init(uuid: key), text: "next")) else {
+                        throw V2RoomWriteStoreError.corruptPersistenceState
+                    }
+                    #expect(replay.messageID == next.messageID)
+                    let page = try await roomLog.pull(roomID: secondRoom.roomID, actorUserID: senderID,
+                        afterRoomSequence: next.roomSequence - 1, pageSize: 1)
+                    #expect(page.events.map(\.roomSequence) == [next.roomSequence])
+                    let body = try await sql.raw("""
+                        SELECT m.accepted_event_id=c.event_id AND m.accepted_event_storage='message_row'
+                               AND e.event_id IS NULL AS exists
+                        FROM im_v2.messages m JOIN im_v2.message_send_completions c USING (room_id,sender_user_id,client_message_id)
+                        LEFT JOIN im_v2.room_events e ON e.room_id=m.room_id AND e.room_sequence=m.room_sequence
+                        WHERE m.client_message_id=\(bind: key)
+                        """).first(decoding: ExistsRow.self)
+                    #expect(body?.exists == true)
+                    if offset == 1 {
+                        _ = try await withdrawals.withdraw(command: .init(roomID: secondRoom.roomID, actorUserID: senderID,
+                            operationID: .init(uuid: UUID()), messageID: next.messageID, expectedMessageRevision: 1),
+                            capacityProfile: profile, eventID: .init(uuid: UUID()), now: now)
                     }
                 }
                 let secondRoomUUID = try #require(secondRoom.roomID.uuidValue)
@@ -1427,10 +1465,12 @@ private struct ProfilePropagationFailingProjectionDelivery: V2UserShardProjectio
 private struct DirectMessageRowEventRow: Decodable {
     let acceptedEventID: UUID
     let acceptedEventStorage: String
+    let isDirectMessageRow: Bool
     let acceptedMembershipRevision: Int64
     enum CodingKeys: String, CodingKey {
         case acceptedEventID = "accepted_event_id"
         case acceptedEventStorage = "accepted_event_storage"
+        case isDirectMessageRow = "is_direct_message_row"
         case acceptedMembershipRevision = "accepted_membership_revision"
     }
 }

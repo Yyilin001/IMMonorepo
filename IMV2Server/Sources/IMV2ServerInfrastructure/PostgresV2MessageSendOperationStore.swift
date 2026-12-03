@@ -133,6 +133,16 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         now: @escaping @Sendable () -> Date) async throws
         -> [Result<V2PreparedMessageSendBatch, any Error>] {
         let inputs = try await readOwnerPreparationInputs(requests, now: now)
+        // One Room Actor turn supplies one request. Keep preparation on its
+        // calling task and reserve the group for truly independent requests.
+        if inputs.count == 1, let input = inputs.first {
+            do {
+                let prepared = try await prepareOwnerPolicyInput(input.get(), policyDirectory: policyDirectory)
+                return [.success(prepared)]
+            } catch {
+                return [.failure(error)]
+            }
+        }
         var results = Array<Result<V2PreparedMessageSendBatch, any Error>?>(repeating: nil, count: inputs.count)
         await withTaskGroup(of: (Int, Result<V2PreparedMessageSendBatch, any Error>).self) { group in
             var next = 0
@@ -269,6 +279,18 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
                 try await directory.registry(token: request.token)
             }
             V2SendPathTrace.current?.record("prepare_registry", from: registryStartedAt)
+            if input.pending.count == 1, let operation = input.pending.first {
+                guard let user = operation.command.senderUserID.uuidValue else {
+                    throw V2RoomCallFailure.notAccepted(.invalidRequest)
+                }
+                let runtimeStartedAt = ContinuousClock.now
+                let runtime = try await registry.runtime(sender: user, token: request.token)
+                V2SendPathTrace.current?.record("prepare_runtime", from: runtimeStartedAt)
+                let policyStartedAt = ContinuousClock.now
+                let policy = try await runtime.prepareBatch(commands: [operation.command], callerDeadline: deadline)
+                V2SendPathTrace.current?.record("prepare_policy_snapshot", from: policyStartedAt)
+                return [policy]
+            }
             let directions = Dictionary(grouping: input.pending, by: { $0.command.senderUserID })
             for sender in directions.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
                 guard let user = sender.uuidValue, let commands = directions[sender] else {
@@ -630,6 +652,9 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         var items: [V2RoomWriteDurableOwnerBatchPath.Item] = []
         var policyInputs: [(execution: V2RoomPolicyExecution, command: V2SendMessageCommand)] = []
         var rows: [PlainDirectRoomLogBatchPreflightRow] = []
+        items.reserveCapacity(prepared.commands.count)
+        policyInputs.reserveCapacity(prepared.commands.count)
+        rows.reserveCapacity(prepared.commands.count)
         // Receipt lookup order is independent of the FIFO supplied by the room actor.
         for ordinal in prepared.commands.indices {
             let command = prepared.commands[ordinal]
@@ -664,13 +689,17 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         let path = V2RoomWriteDurableOwnerBatchPath(profileDatabase: writes.controlDatabase as? any SQLDatabase, strangerMessagePolicy: writes.strangerMessagePolicy)
         let appends = try path.reduce(items, rows: rows, usesPreloadedRows: true, metrics: sendOperationMetrics)
         guard V2RoomWriteDirectBatchPath.supportsSingleStatement(appends) else { return nil }
-        let combined = V2DurableOwnerCombinedWrite(commands: Dictionary(uniqueKeysWithValues:
-            prepared.commands.indices.map { ($0, prepared.commands[$0]) }), resolvedAtMilliseconds: milliseconds)
-        let receipts = try combined.receipts(for: appends)
-        let byIndex = Dictionary(uniqueKeysWithValues: zip(appends, receipts).map { ($0.0.originalIndex, $0.1.receipt) })
-        let values = try prepared.commands.indices.map { ordinal -> V2RoomMessagingResult in
-            guard let receipt = byIndex[ordinal] else { throw V2MessageOperationValidationError.invalidReceipt }
-            return .sendOperation(.receipt(receipt))
+        let combined = V2DurableOwnerCombinedWrite(commands: prepared.commands, resolvedAtMilliseconds: milliseconds)
+        var receipts: [V2DurableSendBatchPermanentReceipt] = []
+        var values: [V2RoomMessagingResult] = []
+        receipts.reserveCapacity(appends.count)
+        values.reserveCapacity(appends.count)
+        // Reduction receives items in command order and returns the whole room or none.
+        for (ordinal, append) in appends.enumerated() {
+            guard append.originalIndex == ordinal else { throw V2MessageOperationValidationError.invalidReceipt }
+            let receipt = try combined.receipt(for: append)
+            receipts.append(receipt)
+            values.append(.sendOperation(.receipt(receipt.receipt)))
         }
         let metadata = try prepared.commands.indices.map { try V2SendSuccessMetadata.Entry(plan.successMetadata[$0], now: resolvedAt) }
         return PlainWrite(appends: appends, receipts: receipts, values: values, metadata: metadata)
@@ -922,7 +951,7 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
                 let appended = try await V2RoomWriteDurableOwnerBatchPath(profileDatabase: writes.controlDatabase as? any SQLDatabase, strangerMessagePolicy: writes.strangerMessagePolicy)
                     .append(items, sql: sql, sendOperationMetrics: sendOperationMetrics,
                         preloadedRows: preparedRead?.rooms,
-                        combinedWrite: combinesCurrentDirect ? .init(commands: Dictionary(uniqueKeysWithValues: ordered.map { ($0, operations[$0]) }),
+                        combinedWrite: combinesCurrentDirect ? .init(commands: operations,
                             resolvedAtMilliseconds: milliseconds) : nil)
                 // A denied/unready command invalidates its entire turn,
                 // including any previously reduced prefix. Isolation occurs
@@ -1290,10 +1319,16 @@ private func durableOwnerConstraintFailure(_ error: any Error) -> Bool {
 }
 
 /// The database idempotency key shared by policy preparation, replay and the result cache.
-fileprivate struct PreparedSendKey: Hashable, Sendable {
+struct PreparedSendKey: Hashable, Sendable {
     let room: UUID
     let sender: UUID
     let message: UUID
+
+    init(room: UUID, sender: UUID, message: UUID) {
+        self.room = room
+        self.sender = sender
+        self.message = message
+    }
 
     init(_ operation: V2MessageSendOperationCommand) throws {
         let command = operation.command

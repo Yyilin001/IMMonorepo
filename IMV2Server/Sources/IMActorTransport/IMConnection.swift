@@ -9,7 +9,16 @@ package enum IMRPCAdmission {
         package let reason: IMRPCRejection
         package init(reason: IMRPCRejection) { self.reason = reason }
     }
+    package enum WireStage: String, Sendable {
+        case requestQueued = "rpc_wire_request_queued"
+        case eventLoopEntered = "rpc_wire_event_loop_entered"
+        case frameEnqueued = "rpc_wire_frame_enqueued"
+        case firstPartReceived = "rpc_wire_first_part_received"
+        case terminalReceived = "rpc_wire_terminal_received"
+    }
+    package typealias WireTrace = @Sendable (WireStage) -> Void
     @TaskLocal package static var usesMessageWindow = false
+    @TaskLocal package static var wireTrace: WireTrace?
 }
 
 private final class IMCancellation: Sendable {
@@ -46,11 +55,27 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     private var peerMaximumFrame = 0
     private var executing: [UInt64: Task<Void, Never>] = [:]
     private var executionTimers: [UInt64: Scheduled<Void>] = [:]
+    private struct PartBudget {
+        var count = IMReplyParts.maximumCount
+        var bytes = IMReplyParts.maximumBytes
+
+        mutating func consume(_ size: Int) -> Bool {
+            guard size > 0, count > 0, size <= bytes else { return false }
+            count -= 1
+            bytes -= size
+            return true
+        }
+    }
+    private var sendingParts: [UInt64: PartBudget] = [:]
     private var executingBytes = 0
     private var writingBytes = 0
     private struct Pending {
         let continuation: CheckedContinuation<IMTransportReply, any Error>
         let deadline: NIODeadline
+        let messageAdmission: Bool
+        let receivePart: (@Sendable (ByteBuffer) -> Bool)?
+        let wireTrace: IMRPCAdmission.WireTrace?
+        var parts = PartBudget()
     }
     private struct OutboundCall: Sendable {
         let frame: IMFrame
@@ -58,6 +83,8 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         let deadline: ContinuousClock.Instant
         let cancellation: IMCancellation
         let messageAdmission: Bool
+        let receivePart: (@Sendable (ByteBuffer) -> Bool)?
+        let wireTrace: IMRPCAdmission.WireTrace?
         let result: CheckedContinuation<IMTransportReply, any Error>
         var bytes: Int { frame.body.readableBytes + IMFrame.headerBytes }
     }
@@ -70,7 +97,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     private var creditOrder = CircularBuffer<IMCancellation>()
     private var creditWaitBytes = 0
     // Leave a fraction of this shared lane available for dependency and delivery RPCs.
-    private var messageCreditReserve: Int { maximumSendCredits / 8 }
+    private var messageCreditReserve: Int { lane == .rpc ? maximumSendCredits / 8 : 0 }
     private var pending: [UInt64: Pending] = [:]
     private var deadlines = DeadlineHeap()
     private var deadlineTimer: Scheduled<Void>?
@@ -112,12 +139,34 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             guard let remote else { throw IMActorError.malformed }
             switch frame.kind {
             case .hello: throw IMActorError.malformed
-            case .request, .lookup: try acceptRequest(frame, remote: remote)
+            case .request, .lookup, .streamingRequest: try acceptRequest(frame, remote: remote)
+            case .responsePart:
+                guard lane == .message else { throw IMActorError.malformed }
+                if var call = pending[frame.callID] {
+                    guard let receive = call.receivePart, call.parts.consume(frame.body.readableBytes) else {
+                        throw IMActorError.malformed
+                    }
+                    if call.parts.count == IMReplyParts.maximumCount - 1 { call.wireTrace?(.firstPartReceived) }
+                    guard receive(frame.body) else { throw IMActorError.malformed }
+                    pending[frame.callID] = call
+                }
             case .response, .failure:
                 if let call = pending.removeValue(forKey: frame.callID) {
+                    call.wireTrace?(.terminalReceived)
                     call.continuation.resume(returning: .init(body: frame.body, isFailure: frame.kind == .failure))
                     scheduleDeadline()
                 } // Unknown/late replies cannot re-create an entry or complete it twice.
+            case .refused:
+                guard frame.body.readableBytes == 0 else { throw IMActorError.malformed }
+                if let call = pending.removeValue(forKey: frame.callID) {
+                    transport.recordRejection(.peerAdmissionRefusal, lane: lane)
+                    if call.messageAdmission {
+                        call.continuation.resume(throwing: IMRPCAdmission.Refusal(reason: .receiverAdmission))
+                    } else {
+                        call.continuation.resume(throwing: IMActorError.overloaded)
+                    }
+                    scheduleDeadline()
+                }
             case .cancel: executing[frame.callID]?.cancel()
             case .credit:
                 var body = frame.body
@@ -141,6 +190,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         let node = try IMNode.decodeWire(from: &bytes)
         guard bytes.readBytes(length: 32) == transport.configuration.protocolDigest,
               let peerLane = IMTrafficClass(rawValue: try bytes.imRead(UInt8.self)),
+              peerLane != .message || transport.configuration.messageLaneEnabled,
               lane == nil || lane == peerLane,
               expected == nil || expected == node.endpoint,
               node != transport.configuration.node else { throw IMActorError.incompatibleProtocol }
@@ -165,11 +215,23 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     func request(_ original: IMFrame, expectedNode: IMNode?, deadline: ContinuousClock.Instant) async throws -> IMTransportReply {
         let cancellation = IMCancellation()
         let messageAdmission = IMRPCAdmission.usesMessageWindow
+        let receivePart = IMReplyParts.receive
+        let wireTrace = IMRPCAdmission.wireTrace
+        var frame = original
+        if receivePart != nil {
+            guard original.kind == .request else { throw IMActorError.malformed }
+            frame.kind = .streamingRequest
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let call = OutboundCall(frame: original, expectedNode: expectedNode, deadline: deadline,
-                    cancellation: cancellation, messageAdmission: messageAdmission, result: continuation)
-                channel.eventLoop.execute { self.submit(call, mayWait: true) }
+                let call = OutboundCall(frame: frame, expectedNode: expectedNode, deadline: deadline,
+                    cancellation: cancellation, messageAdmission: messageAdmission,
+                    receivePart: receivePart, wireTrace: wireTrace, result: continuation)
+                wireTrace?(.requestQueued)
+                channel.eventLoop.execute {
+                    call.wireTrace?(.eventLoopEntered)
+                    self.submit(call, mayWait: true)
+                }
             }
         } onCancel: {
             let id = cancellation.cancel()
@@ -186,13 +248,14 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         do {
             guard !closed, authenticated, !draining else { throw IMActorError.connectionLost }
             guard call.expectedNode == nil || remote == call.expectedNode else { throw IMActorError.staleIncarnation }
+            guard call.receivePart == nil || lane == .message else { throw IMActorError.forbidden }
             let duration = ContinuousClock.now.duration(to: call.deadline)
             let parts = duration.components
             guard duration > .zero, parts.seconds <= 3600 else { throw IMActorError.deadlineExceeded }
             let ms = max(1, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
             let bytes = call.bytes
             if let reason = requestRejection(bytes: bytes, messageAdmission: call.messageAdmission) {
-                if call.messageAdmission, lane == .rpc {
+                if call.messageAdmission {
                     guard !call.cancellation.isCancelled else { throw IMActorError.cancelled }
                     if mayWait, reason == .sendCallCredit || reason == .messageCreditReserve,
                        enqueueForCredit(call, remainingMilliseconds: ms) { return }
@@ -207,21 +270,25 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             guard !call.cancellation.install(id) else { throw IMActorError.cancelled }
             var frame = call.frame; frame.callID = id; frame.budgetMilliseconds = UInt32(ms)
             let expires = NIODeadline.now() + .milliseconds(ms)
-            pending[id] = Pending(continuation: call.result, deadline: expires)
+            pending[id] = Pending(continuation: call.result, deadline: expires, messageAdmission: call.messageAdmission,
+                                  receivePart: call.receivePart, wireTrace: call.wireTrace)
             deadlines.push(.init(id: id, deadline: expires)); sendCredits -= 1; sendBytes -= bytes
             if !mayWait { transport.recordMessageCreditWait(.dispatched) }
-            do { try write(frame); scheduleDeadline() } catch { fail(error) }
+            do {
+                try write(frame)
+                call.wireTrace?(.frameEnqueued)
+                scheduleDeadline()
+            } catch { fail(error) }
         } catch { call.result.resume(throwing: error) }
     }
 
     private func requestRejection(bytes: Int, messageAdmission: Bool) -> IMRPCRejection? {
-        if messageAdmission, lane == .rpc, bytes > peerMaximumFrame { return .peerFrame }
+        if bytes > peerMaximumFrame { return .peerFrame }
         if sendCredits == 0 { return .sendCallCredit }
         if sendBytes < bytes { return .sendByteCredit }
-        if bytes > peerMaximumFrame { return .peerFrame }
         if pending.count >= transport.configuration.maximumCallsPerConnection { return .pendingOnConnection }
         if !channel.isWritable { return .channelWritable }
-        if messageAdmission, lane == .rpc, sendCredits <= messageCreditReserve { return .messageCreditReserve }
+        if messageAdmission, sendCredits <= messageCreditReserve { return .messageCreditReserve }
         return nil
     }
 
@@ -303,6 +370,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         guard frame.callID > lastIncomingID, frame.budgetMilliseconds > 0,
               frame.budgetMilliseconds <= 3_600_000 else { throw IMActorError.malformed }
         guard frame.kind != .lookup || lane == .control else { throw IMActorError.forbidden }
+        guard frame.kind != .streamingRequest || lane == .message else { throw IMActorError.forbidden }
         lastIncomingID = frame.callID
         let bytes = frame.body.readableBytes + IMFrame.headerBytes
         // Input ownership lasts through actual execution. Encoded replies have
@@ -312,17 +380,33 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
               bytes <= transport.configuration.maximumBytesPerConnection - executingBytes,
               transport.acquireExecution(bytes: reservation, lane: lane ?? .rpc) else {
             transport.recordRejection(.receiverAdmission, lane: lane)
-            try sendReply(.failure(.overloaded), id: frame.callID); try returnCredit(bytes: bytes); return
+            try write(.init(kind: .refused, callID: frame.callID)); try returnCredit(bytes: bytes); return
         }
         executingBytes += bytes
+        let partSender: (@Sendable (ByteBuffer) async throws -> Void)?
+        if frame.kind == .streamingRequest {
+            sendingParts[frame.callID] = PartBudget()
+            partSender = { [self] body in try await writePart(body, id: frame.callID) }
+        } else {
+            partSender = nil
+        }
         let task = Task { [self] in
             let reply: IMTransportReply
-            do { reply = try await transport.receive(remote, lane ?? .rpc, frame) }
+            do {
+                if let partSender {
+                    reply = try await IMReplyParts.$send.withValue(partSender) {
+                        try await transport.receive(remote, .message, frame)
+                    }
+                } else {
+                    reply = try await transport.receive(remote, lane ?? .rpc, frame)
+                }
+            }
             catch { reply = .failure(error as? IMActorError ?? .remoteFailure) }
             // Execution ownership remains alive even after the channel/caller disappears.
             channel.eventLoop.execute { [self] in
                 defer { transport.releaseExecution(bytes: reservation, lane: lane ?? .rpc) }
                 executing[frame.callID] = nil; executingBytes -= bytes
+                sendingParts.removeValue(forKey: frame.callID)
                 executionTimers.removeValue(forKey: frame.callID)?.cancel()
                 guard !closed else { return }
                 do { try sendReply(reply, id: frame.callID); try returnCredit(bytes: bytes) }
@@ -333,6 +417,20 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         executionTimers[frame.callID] = channel.eventLoop.scheduleTask(in: .milliseconds(Int64(frame.budgetMilliseconds))) {
             task.cancel()
         }
+    }
+    private func writePart(_ body: ByteBuffer, id: UInt64) async throws {
+        try Task.checkCancellation()
+        let reservation = try transport.reserveReply(bytes: body.readableBytes, lane: .message)
+        try await channel.eventLoop.submit { [self] in
+            defer { withExtendedLifetime(reservation) {} }
+            guard !closed, var budget = sendingParts[id], executing[id]?.isCancelled == false else {
+                throw IMActorError.cancelled
+            }
+            guard body.readableBytes + IMFrame.headerBytes <= peerMaximumFrame,
+                  budget.consume(body.readableBytes) else { throw IMActorError.overloaded }
+            try write(.init(kind: .responsePart, callID: id, body: body))
+            sendingParts[id] = budget
+        }.get()
     }
     private func sendReply(_ reply: IMTransportReply, id: UInt64) throws {
         defer { withExtendedLifetime(reply) {} }

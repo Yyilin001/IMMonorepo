@@ -147,12 +147,6 @@ public struct V2RealtimeRoomHeadChange: Codable, Equatable, Sendable {
         self.ownerEpoch = ownerEpoch; self.roomControlVersion = roomControlVersion; self.revision = revision
     }
 }
-public protocol V2RealtimeRoomHeadChangeStore: Sendable {
-    func pendingRoomHeadPartitions(partitionIDs: [Int], limit: Int) async throws -> [Int]
-    func pendingRoomHeads(lease: V2RealtimePartitionLease, limit: Int) async throws -> [V2RealtimeRoomHeadChange]
-    func acknowledgeRoomHeads(lease: V2RealtimePartitionLease, heads: [V2RealtimeRoomHeadChange]) async throws
-}
-
 /// Shared source-partition reconciliation. No viewer grants or recipient queue
 /// are implied. Callers page actual room interests in batches of at most 256.
 public struct V2RealtimeRoomHeadSnapshot: Codable, Equatable, Sendable {

@@ -83,6 +83,59 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
     private var descriptors: [V2ActorHostIdentity: V2RoomClusterHostDescriptor] = [:]
     private var retiredDescriptors: [V2ActorHostIdentity: V2RoomClusterHostDescriptor] = [:]
     private var suspendedHosts: Set<V2ActorHostIdentity> = []
+    private struct QueuedMessage: Sendable {
+        let id: UUID
+        let item: V2RoomMessageBatchItem
+        let deadline: ContinuousClock.Instant
+        let completion: V2RoomRPCCompletion<V2RoomResponse>
+        let trace: V2SendPathTrace?
+    }
+
+    private final class MessageBatchReceipts: Sendable {
+        private let messages: [QueuedMessage]
+        private let settled = Mutex<Set<Int>>([])
+
+        init(_ messages: [QueuedMessage]) { self.messages = messages }
+
+        func apply(_ outcomes: [V2RoomMessageBatchReplyItem], terminal: Bool) throws {
+            try settled.withLock { indices in
+                var next = indices
+                for item in outcomes {
+                    guard messages.indices.contains(item.index), next.insert(item.index).inserted else {
+                        throw V2RoomCallFailure.outcomeUnknown
+                    }
+                }
+                guard !terminal || next.count == messages.count else { throw V2RoomCallFailure.outcomeUnknown }
+                indices = next
+            }
+            for item in outcomes {
+                let message = messages[item.index]
+                if !terminal { message.trace?.mark("rpc_message_batch_partial_result") }
+                switch item.outcome {
+                case .result(.messaging(let result))
+                    where V2RoomClusterPeer.validMessageBatchResult(result, for: message.item.operation):
+                    message.completion.finishPhysical(with: .success(.messaging(result)))
+                case .failure(let failure):
+                    message.completion.finishPhysical(with: .failure(failure))
+                default:
+                    message.completion.finishPhysical(with: .failure(V2RoomCallFailure.outcomeUnknown))
+                }
+            }
+        }
+    }
+    private struct PendingMessageBatch {
+        let id: UUID
+        let timer: Task<Void, Never>
+        let creditDeadline: ContinuousClock.Instant
+        var ready = false
+        var messages: [QueuedMessage] = []
+    }
+    private var pendingMessageBatches: [V2ActorHostIdentity: PendingMessageBatch] = [:]
+    private var dispatchedMessages: [UUID: V2RoomRPCCompletion<V2RoomResponse>] = [:]
+    private var messageBatchCredits: V2RoomMessageBatchCredits
+    private var messageBatchQueueFull: UInt64 = 0
+    private var messageBatchCreditExpired: UInt64 = 0
+    private var messageBatchCreditWaits: UInt64 = 0
     private var activeExchangesByHost: [V2ActorHostIdentity: Int] = [:]
     private var sessions: [V2ActorHostIdentity: Session] = [:]
     private var sessionClosures: [UUID: Task<Void, Never>] = [:]
@@ -115,6 +168,8 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
     private var dispatchedCalls: [UUID: DispatchedCall] = [:]
     private var localSendDispatches: UInt64 = 0
     private var remoteSendDispatches: UInt64 = 0
+    private var remoteMessageBatches: UInt64 = 0
+    private var remoteBatchedMessages: UInt64 = 0
     private var sendReferenceEvictions: UInt64 = 0
     private var unsentMessageSubmits: UInt64 = 0
     private var unsentMessageRecoveries: UInt64 = 0
@@ -142,6 +197,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
          stableHostID: V2ActorHostID, budget: V2RoomClusterBudget,
          references: V2RoomClusterReferenceCache) {
         self.system = system
+        messageBatchCredits = .init(batchLimit: min(64, max(8, system.settings.threadPoolSize * 8)))
         self.signer = signer
         self.trust = trust
         self.limits = limits
@@ -195,6 +251,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         }
         for old in previous {
             let oldDescriptor = descriptors.removeValue(forKey: old)
+            rejectPendingMessageBatch(on: old, reason: .staleActivation)
             suspendedHosts.remove(old)
             // 取消不一定会停止原生握手。在 finishHandshake 观察到实际结果前，
             // 将其 Task 保留在 `handshakes` 中。
@@ -233,6 +290,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
 
     public func stop() {
         accepting = false
+        for host in Array(pendingMessageBatches.keys) { rejectPendingMessageBatch(on: host, reason: .retired) }
         for task in handshakes.values { task.cancel() }
         for probe in recoveryProbes.values { probe.task.cancel() }
         for host in Array(recoveryProbes.keys) { failRecoveryWaiters(host, failure: .notAccepted(.retired)) }
@@ -281,7 +339,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
 
     private var isQuiescent: Bool {
         sessionClosures.isEmpty && handshakes.isEmpty && recoveryProbes.isEmpty && dispatchedCalls.isEmpty && activeExchanges == 0 &&
-            pendingReservationSlots.isEmpty
+            pendingReservationSlots.isEmpty && messageBatchCredits.isEmpty && dispatchedMessages.isEmpty
     }
 
     private func finishStopIfIdle() {
@@ -329,9 +387,16 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
               batchRejectedPeer: batchRejectedPeer)
         result.localSendDispatches = localSendDispatches
         result.remoteSendDispatches = remoteSendDispatches
+        result.remoteMessageBatches = remoteMessageBatches
+        result.remoteBatchedMessages = remoteBatchedMessages
         result.sendReferenceEvictions = sendReferenceEvictions
         result.unsentMessageSubmits = unsentMessageSubmits
         result.unsentMessageRecoveries = unsentMessageRecoveries
+        result.rpcAdmissionRejections = [
+            "gateway_message_batch_queue_full": messageBatchQueueFull,
+            "gateway_message_batch_credit_expired": messageBatchCreditExpired,
+        ]
+        result.messageCreditWaits = ["gateway_message_batch_waiting": messageBatchCreditWaits]
         return result
     }
 
@@ -443,6 +508,9 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
             referenceMisses &+= 1
             return .cacheMiss
         }
+        if let operation = batchedMessage(request, token: token, principal: principal) {
+            return .response(try await enqueueMessage(operation, token: token, deadline: deadline))
+        }
         do {
             let reply = try await exchange(.invoke(token: token, request: request), on: token.host,
                 principal: principal.actorPrincipal, deadline: deadline, roomToken: token,
@@ -463,6 +531,9 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         guard try await roomActor(for: token, deadline: deadline) != nil else {
             throw V2RoomCallFailure.notAccepted(.notReady)
         }
+        if let operation = batchedMessage(request, token: token, principal: principal) {
+            return try await enqueueMessage(operation, token: token, deadline: deadline)
+        }
         let response = try await exchange(.invoke(token: token, request: request), on: token.host,
                                           principal: principal.actorPrincipal, deadline: deadline,
                                           roomToken: token)
@@ -470,6 +541,206 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         case .result(let result): return result
         case .failure(let failure): throw failure
         default: throw V2RoomCallFailure.outcomeUnknown
+        }
+    }
+
+    private func batchedMessage(_ request: V2RoomRequest, token: V2RoomActivationToken,
+        principal: V2RoomClientPrincipal) -> V2MessageSendOperationCommand? {
+        guard localPort?.identity != token.host,
+              limits.maximumRequestBytes >= V2RoomMessageBatchItem.maximumRequestBytes,
+              limits.maximumReplyBytes >= V2RoomMessageBatchItem.maximumReplyBytes,
+              case .messaging(.sendOperation(let operation)) = request,
+              case .user(let sender) = principal.actorPrincipal, sender == operation.command.senderUserID,
+              V2RoomMessageBatchItem.allows(operation) else { return nil }
+        return operation
+    }
+
+    private func enqueueMessage(_ operation: V2MessageSendOperationCommand, token: V2RoomActivationToken,
+        deadline: ContinuousClock.Instant) async throws -> V2RoomResponse {
+        let id = UUID()
+        let completion = V2RoomRPCCompletion<V2RoomResponse>()
+        let host = token.host
+        let trace = V2SendPathTrace.current
+        trace?.mark("rpc_message_batch_queued")
+        defer { trace?.mark("rpc_message_batch_return") }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled, deadline > .now else {
+                    continuation.resume(throwing: V2RoomCallFailure.notAccepted(
+                        Task.isCancelled ? .cancelled : .deadlineExceeded))
+                    return
+                }
+                guard accepting, !suspendedHosts.contains(host), descriptors[host] != nil else {
+                    continuation.resume(throwing: V2RoomCallFailure.notAccepted(.unavailable))
+                    return
+                }
+                if let pending = pendingMessageBatches[host] {
+                    let blocked = pending.messages.count == V2RoomMessageBatchItem.maximumCount ||
+                        pending.messages.contains { $0.item.token.roomID == token.roomID }
+                    if blocked || pending.creditDeadline <= .now { flushMessageBatch(host: host, id: pending.id) }
+                    if blocked, pendingMessageBatches[host]?.id == pending.id {
+                        messageBatchQueueFull &+= 1
+                        continuation.resume(throwing: V2RoomCallFailure.notAccepted(.overloaded))
+                        return
+                    }
+                }
+                if pendingMessageBatches[host] == nil {
+                    let batchID = UUID()
+                    let collectUntil = min(deadline, .now + .milliseconds(2))
+                    let creditDeadline = min(deadline, collectUntil + .milliseconds(8))
+                    let timer = Task { [weak self] in
+                        do { try await Task.sleep(until: collectUntil) } catch { return }
+                        await self?.flushMessageBatch(host: host, id: batchID)
+                        do { try await Task.sleep(until: creditDeadline) } catch { return }
+                        await self?.flushMessageBatch(host: host, id: batchID)
+                    }
+                    pendingMessageBatches[host] = .init(id: batchID, timer: timer, creditDeadline: creditDeadline)
+                }
+                completion.install(continuation)
+                pendingMessageBatches[host]?.messages.append(.init(id: id,
+                    item: .init(token: token, operation: operation), deadline: deadline, completion: completion,
+                    trace: trace))
+                if let pending = pendingMessageBatches[host], pending.messages.count == V2RoomMessageBatchItem.maximumCount {
+                    flushMessageBatch(host: host, id: pending.id)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelQueuedMessage(host: host, id: id) }
+        }
+    }
+
+    private func cancelQueuedMessage(host: V2ActorHostIdentity, id: UUID) {
+        if let index = pendingMessageBatches[host]?.messages.firstIndex(where: { $0.id == id }),
+           let message = pendingMessageBatches[host]?.messages.remove(at: index) {
+            message.completion.finishPhysical(with: .failure(V2RoomCallFailure.notAccepted(.cancelled)))
+            if pendingMessageBatches[host]?.messages.isEmpty == true {
+                pendingMessageBatches.removeValue(forKey: host)?.timer.cancel()
+            }
+        } else {
+            dispatchedMessages[id]?.cancelCaller(with: V2RoomCallFailure.outcomeUnknown)
+        }
+    }
+
+    private func flushMessageBatch(host: V2ActorHostIdentity, id: UUID) {
+        guard let pending = pendingMessageBatches[host], pending.id == id else { return }
+        guard accepting, descriptors[host] != nil, !suspendedHosts.contains(host) else {
+            rejectPendingMessageBatch(on: host, reason: .unavailable)
+            return
+        }
+        let now = ContinuousClock.now
+        // The open batch retains at most one frame per Core while all wire
+        // slots are occupied. Returned item credit can dispatch the next batch.
+        let slotsInUse = !messageBatchCredits.canAdmit
+        if (pending.ready || slotsInUse) && now >= pending.creditDeadline {
+            messageBatchCreditExpired &+= UInt64(pending.messages.filter { $0.deadline > now }.count)
+            rejectPendingMessageBatch(on: host, reason: .overloaded)
+            return
+        }
+        if slotsInUse {
+            if !pending.ready {
+                pendingMessageBatches[host]?.ready = true
+                messageBatchCreditWaits &+= 1
+            }
+            return
+        }
+        pendingMessageBatches.removeValue(forKey: host)?.timer.cancel()
+        var messages: [QueuedMessage] = []
+        for message in pending.messages {
+            if message.deadline <= now {
+                message.completion.finishPhysical(with: .failure(V2RoomCallFailure.notAccepted(.deadlineExceeded)))
+            } else {
+                dispatchedMessages[message.id] = message.completion
+                messages.append(message)
+            }
+        }
+        guard !messages.isEmpty else { return }
+        let admitted = messageBatchCredits.admit(id)
+        precondition(admitted)
+        let ready = messages
+        Task { await V2SendPathTrace.$current.withValue(nil) { await self.sendMessageBatch(ready, id: id, on: host) } }
+    }
+
+    private func rejectPendingMessageBatch(on host: V2ActorHostIdentity, reason: V2RoomFailureReason) {
+        guard let pending = pendingMessageBatches.removeValue(forKey: host) else { return }
+        pending.timer.cancel()
+        let now = ContinuousClock.now
+        for message in pending.messages {
+            let failure = reason == .overloaded && message.deadline <= now ? .deadlineExceeded : reason
+            message.completion.finishPhysical(with: .failure(V2RoomCallFailure.notAccepted(failure)))
+        }
+    }
+
+    private func resumeReadyMessageBatch() {
+        guard messageBatchCredits.canAdmit,
+              let (host, pending) = pendingMessageBatches.first(where: { $0.value.ready }) else { return }
+        flushMessageBatch(host: host, id: pending.id)
+    }
+
+    private func releaseMessageCredits(_ id: UUID, completed: Int) {
+        if messageBatchCredits.release(id, completed: completed) { resumeReadyMessageBatch() }
+    }
+
+    private func sendMessageBatch(_ messages: [QueuedMessage], id: UUID, on host: V2ActorHostIdentity) async {
+        defer {
+            for message in messages { dispatchedMessages.removeValue(forKey: message.id) }
+            messageBatchCredits.finishUndispatched(id)
+            resumeReadyMessageBatch()
+            finishStopIfIdle()
+        }
+        guard let deadline = messages.map(\.deadline).min() else { return }
+        do {
+            let items = messages.map(\.item)
+            if messages.count == 1, let message = messages.first {
+                let item = message.item
+                let reply = try await V2SendPathTrace.$current.withValue(message.trace) {
+                    try await exchange(.invoke(token: item.token, request: item.request), on: host,
+                        principal: .user(item.operation.command.senderUserID), deadline: deadline, roomToken: item.token,
+                        creditBatchID: id)
+                }
+                switch reply {
+                case .result(let result): message.completion.finishPhysical(with: .success(result))
+                case .failure(let failure): message.completion.finishPhysical(with: .failure(failure))
+                default: throw V2RoomCallFailure.outcomeUnknown
+                }
+                return
+            }
+            let trace: V2SendPathTrace?
+            if V2SendPathTrace.enabled {
+                let operations = items.compactMap { try? $0.operation.identity.operation.rawOperationID }
+                trace = V2SendPathTrace.shouldCollect(operations: operations)
+                    ? V2SendPathTrace(operations: operations, segment: "gateway_rpc_batch") : nil
+            } else {
+                trace = nil
+            }
+            let receipts = MessageBatchReceipts(messages)
+            let response: V2ActorRPCResponse
+            if let trace {
+                defer { trace.finish() }
+                response = try await V2SendPathTrace.$current.withValue(trace) {
+                    try await exchange(.messageBatch(items), on: host, principal: .service,
+                        deadline: deadline, roomToken: nil, creditBatchID: id, batchReceipts: receipts)
+                }
+            } else {
+                response = try await exchange(.messageBatch(items), on: host, principal: .service,
+                    deadline: deadline, roomToken: nil, creditBatchID: id, batchReceipts: receipts)
+            }
+            if case .failure(let failure) = response { throw failure }
+            guard case .messageBatch(let outcomes) = response else { throw V2RoomCallFailure.outcomeUnknown }
+            try receipts.apply(outcomes, terminal: true)
+        } catch {
+            for message in messages { message.completion.finishPhysical(with: .failure(error)) }
+        }
+    }
+
+    private static func validMessageBatchResult(_ result: V2RoomMessagingResult,
+        for operation: V2MessageSendOperationCommand) -> Bool {
+        switch result {
+        case .sendOperation(.receipt(let receipt)):
+            return (try? receipt.validates(identity: operation.identity, fingerprint: operation.fingerprint)) == true
+        case .sendOperation(.deferred(let hint)):
+            return (try? hint.validates(identity: operation.identity, fingerprint: operation.fingerprint)) == true
+        case .sendOperation, .failure: return true
+        default: return false
         }
     }
 
@@ -718,10 +989,14 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                           principal: V2ActorCallPrincipal, deadline: ContinuousClock.Instant,
                           roomToken: V2RoomActivationToken?,
                           requireCachedLocal: Bool = false,
-                          requireCachedReference: Bool = false) async throws -> V2ActorRPCResponse {
+                          requireCachedReference: Bool = false,
+                          creditBatchID: UUID? = nil,
+                          batchReceipts: MessageBatchReceipts? = nil) async throws -> V2ActorRPCResponse {
         let sendTrace: V2SendPathTrace?
-        if case .invoke(_, .messaging(.sendOperation(_))) = request { sendTrace = V2SendPathTrace.current }
-        else { sendTrace = nil }
+        switch request {
+        case .invoke(_, .messaging(.sendOperation)), .messageBatch: sendTrace = V2SendPathTrace.current
+        default: sendTrace = nil
+        }
         let inlineMessageCodec: Bool
         if case .invoke(_, .messaging(.sendOperation(let command))) = request {
             inlineMessageCodec = command.estimatedRetainedBytes <= Self.maximumInlineMessageCodecBytes
@@ -731,8 +1006,9 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         let permittedSuspendedCleanup = permitsPinnedCleanup(request, host: host)
         let recoveryBatch: Bool
         switch request { case .recoveryBatch: recoveryBatch = true; default: recoveryBatch = false }
-        let requestBytes = recoveryBatch ? min(65_536, limits.maximumRequestBytes) : limits.maximumRequestBytes
-        let replyBytes = recoveryBatch ? min(262_144, limits.maximumReplyBytes) : limits.maximumReplyBytes
+        let boundedBatch = recoveryBatch || request.isMessageBatch
+        let requestBytes = boundedBatch ? min(V2RoomMessageBatchItem.maximumRequestBytes, limits.maximumRequestBytes) : limits.maximumRequestBytes
+        let replyBytes = boundedBatch ? min(V2RoomMessageBatchItem.maximumReplyBytes, limits.maximumReplyBytes) : limits.maximumReplyBytes
         guard accepting, (!suspendedHosts.contains(host) || permittedSuspendedCleanup),
               let descriptor = descriptors[host] ?? retiredDescriptor(for: request, host: host) else {
             throw V2RoomCallFailure.notAccepted(.unavailable)
@@ -846,9 +1122,10 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
             throw V2RoomCallFailure.notAccepted(.staleActivation)
         }
         let messageOperation: Bool = switch request {
-        case .invoke(_, .messaging(.sendOperation)), .invoke(_, .messaging(.recoverSendOperation)): true
+        case .invoke(_, .messaging(.sendOperation)), .invoke(_, .messaging(.recoverSendOperation)), .messageBatch: true
         default: false
         }
+        let messageSubmit = request.isMessageSubmit
         let transportReply: TransportReply
         sendTrace?.mark("rpc_transport_dispatch")
         sendTrace?.mark(isLocal ? "rpc_transport_local" : "rpc_transport_remote")
@@ -886,12 +1163,13 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                     .local(try await port.inbound.exchangeLocal(payload, capability: capability,
                         generation: port.generation, boundToken: roomToken))
                 }
-            } else if let roomToken {
+            } else if roomToken != nil {
                 guard let actor = reference?.actor else {
                     throw V2RoomCallFailure.notAccepted(.notReady)
                 }
                 transportReply = try await boundedDispatch(deadline: deadline, request: request,
-                                                           host: host, cached: requireCachedReference || requireCachedLocal, local: isLocal) { [self, mac = live.mac] in
+                    host: host, cached: requireCachedReference || requireCachedLocal, local: isLocal,
+                    creditBatchID: creditBatchID) { [self, mac = live.mac] in
                     let packet: V2ActorSignedPacket
                     if let remotePacket { packet = remotePacket }
                     else {
@@ -899,7 +1177,10 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                         catch { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
                     }
                     let reply = try await IMRPCAdmission.$usesMessageWindow.withValue(messageOperation) {
-                        try await IMRemoteCall.with(timeout: timeout) { try await actor.exchange(packet) }
+                        try await IMRemoteCall.with(timeout: timeout) {
+                            if messageSubmit { return try await actor.submitMessage(packet) }
+                            return try await actor.exchange(packet)
+                        }
                     }
                     sendTrace?.mark("rpc_remote_return")
                     if codecOnDispatch {
@@ -913,14 +1194,45 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                 guard let packet = remotePacket else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
                 let endpoint = try V2RoomHostEndpoint.resolve(id: descriptor.endpointID, using: system)
                 transportReply = try await boundedDispatch(deadline: deadline, request: request,
-                                                           host: host, cached: requireCachedReference || requireCachedLocal, local: isLocal) {
-                    let reply = try await IMRemoteCall.with(timeout: timeout) {
-                        switch try request.transportTraffic {
-                        case .control: return try await endpoint.control(packet)
-                        case .bulk: return try await endpoint.transfer(packet)
-                        case .rpc: return try await endpoint.exchange(packet)
+                    host: host, cached: requireCachedReference || requireCachedLocal, local: isLocal,
+                    creditBatchID: creditBatchID) { [self, mac = live.mac] in
+                    let reply = try await IMRPCAdmission.$usesMessageWindow.withValue(messageOperation) {
+                        try await IMRemoteCall.with(timeout: timeout) {
+                            switch request {
+                            case .activate, .lookup: return try await endpoint.control(packet)
+                            case .recoveryBatch: return try await endpoint.transfer(packet)
+                            case .messageBatch:
+                                guard let batchReceipts, let creditBatchID else {
+                                    throw V2RoomCallFailure.notAccepted(.invalidRequest)
+                                }
+                                let wireTrace: IMRPCAdmission.WireTrace?
+                                if let sendTrace {
+                                    wireTrace = { stage in sendTrace.mark(stage.rawValue) }
+                                } else {
+                                    wireTrace = nil
+                                }
+                                return try await IMRPCAdmission.$wireTrace.withValue(wireTrace) {
+                                    try await IMReplyParts.withReceiver({ bytes in
+                                        do {
+                                            var bytes = bytes
+                                            let part = try V2ActorSignedPacket.decodeWire(from: &bytes)
+                                            try bytes.imRequireEnd()
+                                            let response = try self.verifyReply(.signed(part), for: call, mac: mac, maximumBytes: replyBytes)
+                                            guard case .messageBatch(let outcomes) = response, !outcomes.isEmpty else {
+                                                throw V2ActorAuthenticationError.invalidRequest
+                                            }
+                                            try batchReceipts.apply(outcomes, terminal: false)
+                                            await self.releaseMessageCredits(creditBatchID, completed: outcomes.count)
+                                        } catch {
+                                            throw ReplyVerificationFailure(underlying: error)
+                                        }
+                                    }) { try await endpoint.submitMessageBatch(packet) }
+                                }
+                            default: return try await endpoint.exchange(packet)
+                            }
                         }
                     }
+                    sendTrace?.mark("rpc_remote_return")
                     if case .policySnapshots = request { V2SendPathTrace.current?.mark("policy_rpc_remote_return") }
                     return .signed(reply)
                 }
@@ -930,8 +1242,11 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                            deadline: deadline)
             throw transportFailure(for: request)
         } catch let refusal as IMRPCAdmission.Refusal {
-            if case .invoke(_, .messaging(.sendOperation)) = request { unsentMessageSubmits &+= 1 }
-            if case .invoke(_, .messaging(.recoverSendOperation)) = request { unsentMessageRecoveries &+= 1 }
+            if refusal.reason != .receiverAdmission {
+                if messageSubmit { unsentMessageSubmits &+= 1 }
+                if case .messageBatch(let items) = request { unsentMessageSubmits &+= UInt64(items.count) }
+                if case .invoke(_, .messaging(.recoverSendOperation)) = request { unsentMessageRecoveries &+= 1 }
+            }
             throw V2RoomCallFailure.notAccepted(refusal.reason == .peerFrame ? .invalidRequest : .overloaded)
         } catch let failure as V2RoomCallFailure {
             if failure == .outcomeUnknown {
@@ -1068,6 +1383,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         if let mac { return try mac.seal(call, reply: false, maximumBytes: maximumBytes) }
         return try signer.sign(call, maximumBytes: maximumBytes)
     }
+
     @concurrent private nonisolated func verifyReplyOffloaded(_ reply: TransportReply,
         for call: V2ActorAuthenticatedCall, mac: V2ActorSessionMAC?, maximumBytes: Int) async throws -> V2ActorRPCResponse {
         try verifyReply(reply, for: call, mac: mac, maximumBytes: maximumBytes)
@@ -1113,6 +1429,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
     private func boundedDispatch(
         deadline: ContinuousClock.Instant, request: V2ActorRPCRequest,
         host: V2ActorHostIdentity, cached: Bool = false, local: Bool = false,
+        creditBatchID: UUID? = nil,
         operation: @escaping @Sendable () async throws -> TransportReply
     ) async throws -> TransportReply {
         let sendTrace: V2SendPathTrace?
@@ -1120,6 +1437,11 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         switch request {
         case .invoke(_, .messaging(.sendOperation(_))):
             if local { localSendDispatches &+= 1 } else { remoteSendDispatches &+= 1 }
+            sendTrace = V2SendPathTrace.current; tracePrefix = "rpc"
+        case .messageBatch(let items):
+            remoteSendDispatches &+= 1
+            remoteMessageBatches &+= 1
+            remoteBatchedMessages &+= UInt64(items.count)
             sendTrace = V2SendPathTrace.current; tracePrefix = "rpc"
         case .policySnapshots:
             sendTrace = V2SendPathTrace.current; tracePrefix = "policy_rpc"
@@ -1161,6 +1483,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                 }
                 switch request {
                 case .lookup: roomLookups &+= 1
+                case .messageBatch(let items): roomInvocations &+= UInt64(items.count)
                 case .invoke:
                     roomInvocations &+= 1
                     if cached {
@@ -1181,7 +1504,8 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
                 timer.futureResult.whenFailure { _ in _ = completion.cancelCaller(with: failure) }
                 dispatchedCalls[id] = .init(host: host, completion: completion, timer: timer,
                     permit: dispatchPermit, recoveryPermit: recoveryPermit,
-                    recoveryBatch: recoveryBatch)
+                    recoveryBatch: recoveryBatch, creditBatchID: creditBatchID)
+                if let creditBatchID { messageBatchCredits.markDispatched(creditBatchID) }
                 if recoveryBatch {
                     startRecoveryStage(.actualDispatch, id: id, items: Self.batchItemCount(request))
                     activeRecoveryBatches += 1
@@ -1229,6 +1553,10 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         call.timer.cancel()
         call.permit.release()
         call.recoveryPermit?.release()
+        if let creditBatchID = call.creditBatchID {
+            messageBatchCredits.finish(creditBatchID)
+            resumeReadyMessageBatch()
+        }
         pruneRetiredDescriptor(call.host)
         finishStopIfIdle()
     }
@@ -1515,6 +1843,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         // Close admission first: repeated recovery calls must not prevent the
         // Discovery owner from ever observing an actually drained old node.
         suspendedHosts.insert(host)
+        rejectPendingMessageBatch(on: host, reason: .unavailable)
         guard !hasRetiredWork(host) else { return false }
         sessions.removeValue(forKey: host)
         return true
@@ -1826,6 +2155,7 @@ actor V2RoomClusterPeer: V2RoomClientTransport, V2RoomHostDiscovering {
         let permit: V2RoomClusterBudget.Permit
         let recoveryPermit: V2RoomClusterBudget.Permit?
         let recoveryBatch: Bool
+        let creditBatchID: UUID?
     }
 }
 
@@ -1834,18 +2164,6 @@ private extension V2RoomClientPrincipal {
         switch self {
         case .user(let id): .user(id)
         case .service: .service
-        }
-    }
-}
-
-private extension V2ActorRPCRequest {
-    var transportTraffic: IMTrafficClass {
-        get throws {
-            switch self {
-            case .activate, .lookup: return .control
-            case .recoveryBatch: return .bulk
-            default: return .rpc
-            }
         }
     }
 }

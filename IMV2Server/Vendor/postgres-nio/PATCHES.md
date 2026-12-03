@@ -12,8 +12,13 @@
 `elementsEqual(_:by:)` 重载，导致已发布的 Swift 6.4 Linux 工具链出现歧义。
 显式循环保留了顺序、重复键以及首个差异返回 false 的语义。
 
-不能直接换用 Collections 1.7：其预览 API 删除了 AsyncStreaming 1.1.5 仍使用的
-`Optional.borrow()`。
+早期锁文件中的 AsyncStreaming 1.1.5 依赖 `Optional.borrow()`，与 Collections 1.7 不兼容。
+Vapor beta.5 构建使用 Async Algorithms 1.1.7 和 Collections 1.7.6。
+
+## Swift Crypto 5
+
+Vapor 5.0.0-beta.5 要求 Swift Crypto 5。驱动包清单把允许范围从 `3.9.0..<5.0.0`
+扩大到 `3.9.0..<6.0.0`。SCRAM-SHA-256 认证实现和此前的消息写入补丁保留。
 
 ## 已有消息路径优化
 
@@ -34,8 +39,15 @@
   完成边界；普通命令等待流水线排空后执行。
 
 校验清单已补齐该提交的两个新增文件和四个修改文件；更新前逐项确认源码与
-当前 Git HEAD 一致。本次只修正校验记录和补丁说明，没有改变驱动行为。
-其他上游源码、包配置和测试保持原样。根包的本地依赖会覆盖传递依赖中的远程
+该次提交一致。
+
+## PostgreSQL 数组解码
+
+PostgreSQL 16 替换数组中的最后一个空元素后，二进制数组头仍可能带有空值位图。
+`Array+PostgresCodable.swift` 接受这种头部，逐项检查元素长度。长度为 −1 的实际空元素仍会触发解码错误。
+`Array+PSQLCodableTests.swift` 覆盖了这两种输入。该补丁用于从 SQL 恢复携带提及用户列表的消息投递事实。
+
+根包的本地依赖会覆盖传递依赖中的远程
 PostgresNIO 身份，正常构建不需要修改 `.build` 或使用远程 fork。
 
 上游发布能兼容当前 Vapor 依赖图的版本后，才可移除此目录并恢复远程依赖。

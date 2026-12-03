@@ -111,6 +111,7 @@ struct GatewayPreparedAssembly {
             }
         }
         let schedulingRegistry = frontdoor.connectionRegistry
+        let roomCDC = ownerMaintenance?.roomCDC
         let traceCollection: V2SendPathTrace.Collection? = switch ProcessInfo.processInfo.environment["IM_V2_SEND_PATH_TRACE_MODE"] {
         case "all": .all
         case "sampled": .sampledOperations
@@ -159,6 +160,7 @@ struct GatewayPreparedAssembly {
                     + v2RenderPrometheusGatewayHeartbeatDiagnostics()
                     + GatewayJournalRecoveryCoordinator.prometheus()
                     + GatewayJournalDiagnostics.prometheus()
+                    + (roomCDC?.projectionPrometheus() ?? "")
             })
     }
 }

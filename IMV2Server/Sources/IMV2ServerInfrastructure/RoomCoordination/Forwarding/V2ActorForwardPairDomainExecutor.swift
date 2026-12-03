@@ -123,14 +123,13 @@ public struct V2ActorForwardPairDomainExecutor: Sendable {
                        COALESCE(saved.room_sequence, recovered.room_sequence, completion.room_sequence) AS room_sequence
                 FROM im_v2.message_forward_operations AS operation
                 LEFT JOIN im_v2.messages AS saved ON saved.message_id = operation.result_message_id
-                LEFT JOIN im_v2.messages AS recovered
-                  ON operation.result_message_id IS NULL
-                 AND recovered.sender_user_id = operation.actor_user_id
-                 AND recovered.client_message_id = operation.target_client_message_id
                 LEFT JOIN im_v2.message_send_completions AS completion
                   ON completion.room_id = operation.target_room_id
                  AND completion.sender_user_id = operation.actor_user_id
                  AND completion.client_message_id = operation.target_client_message_id
+                LEFT JOIN im_v2.messages AS recovered
+                  ON operation.result_message_id IS NULL
+                 AND recovered.message_id = completion.message_id
                 WHERE operation.actor_user_id = \(bind: key.actor)
                   AND operation.operation_id = \(bind: key.operation)
                   AND operation.source_message_id = \(bind: key.source)

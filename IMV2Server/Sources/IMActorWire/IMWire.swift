@@ -16,7 +16,7 @@ public enum IMActorError: UInt16, Error, Sendable, Equatable {
     case forbidden, invalidConfiguration, registrationComplete
 }
 
-public enum IMTrafficClass: UInt8, Sendable, CaseIterable { case control = 1, rpc = 2, bulk = 3 }
+public enum IMTrafficClass: UInt8, Sendable, CaseIterable { case control = 1, rpc = 2, bulk = 3, message = 4 }
 
 public struct IMEndpoint: Hashable, Codable, Sendable, Comparable {
     public let host: String
@@ -156,11 +156,12 @@ extension IMActorID: IMWireValue {
 }
 
 public enum IMFrameKind: UInt8, Sendable {
-    case hello = 1, request, response, failure, cancel, credit, ping, pong, drain, retired, lookup
+    case hello = 1, request, response, failure, cancel, credit, ping, pong, drain, retired, lookup, refused
+    case streamingRequest, responsePart
 }
 
 public struct IMFrame: Sendable {
-    public static let version: UInt16 = 1
+    public static let version: UInt16 = 3
     public static let headerBytes = 32
     public var kind: IMFrameKind
     public var callID: UInt64

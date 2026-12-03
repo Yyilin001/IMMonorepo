@@ -25,13 +25,15 @@ func v2WithRoomActivationTransaction<Value: Sendable>(
     sendOperationMetrics: V2SendOperationBatchMetrics? = nil,
     measureConnectionAcquire: Bool = true,
     readOnlyRepeatableRead: Bool = false,
+    importedSnapshot: String? = nil,
     pinnedConnection: V2BorrowedRoomConnection? = nil,
     _ body: @escaping @Sendable (any Database) async throws -> Value
 ) async throws -> Value {
     try await v2WithRoomActivationTransactionCore(
         database: database, deadline: deadline, timeouts: timeouts, needsContext: false,
         sendOperationMetrics: sendOperationMetrics, measureConnectionAcquire: measureConnectionAcquire,
-        readOnlyRepeatableRead: readOnlyRepeatableRead, pinnedConnection: pinnedConnection
+        readOnlyRepeatableRead: readOnlyRepeatableRead, importedSnapshot: importedSnapshot,
+        pinnedConnection: pinnedConnection
     ) { borrowed, _ in
         try await body(borrowed)
     }
@@ -63,6 +65,7 @@ private func v2WithRoomActivationTransactionCore<Value: Sendable>(
     timeouts: V2RoomActivationSQLTimeouts, needsContext: Bool,
     sendOperationMetrics: V2SendOperationBatchMetrics?, measureConnectionAcquire: Bool = true,
     readOnlyRepeatableRead: Bool = false,
+    importedSnapshot: String? = nil,
     pinnedConnection: V2BorrowedRoomConnection? = nil,
     _ body: @escaping @Sendable (any Database, V2ConfiguredRoomFenceContext?) async throws -> Value
 ) async throws -> Value {
@@ -71,14 +74,14 @@ private func v2WithRoomActivationTransactionCore<Value: Sendable>(
         return try await v2ExecutePinnedRoomTransaction(connection: pinnedConnection,
             deadline: deadline, timeouts: timeouts, needsContext: needsContext,
             sendOperationMetrics: sendOperationMetrics, continuationMetrics: continuationMetrics,
-            readOnlyRepeatableRead: readOnlyRepeatableRead, body)
+            readOnlyRepeatableRead: readOnlyRepeatableRead, importedSnapshot: importedSnapshot, body)
     }
     return try await v2WithRoomPhysicalConnection(database: database, deadline: deadline,
         sendOperationMetrics: sendOperationMetrics, measureConnectionAcquire: measureConnectionAcquire) { borrowed, control, sql, state in
         try await v2ExecuteBorrowedRoomTransaction(borrowed: borrowed, control: control, sql: sql,
             state: state, deadline: deadline, timeouts: timeouts, needsContext: needsContext,
             sendOperationMetrics: sendOperationMetrics, continuationMetrics: continuationMetrics,
-            readOnlyRepeatableRead: readOnlyRepeatableRead, body)
+            readOnlyRepeatableRead: readOnlyRepeatableRead, importedSnapshot: importedSnapshot, body)
     }
 }
 
@@ -388,6 +391,7 @@ private func v2ExecutePinnedRoomTransaction<Value: Sendable>(
     timeouts: V2RoomActivationSQLTimeouts, needsContext: Bool,
     sendOperationMetrics: V2SendOperationBatchMetrics?, continuationMetrics: V2SendOperationBatchMetrics?,
     readOnlyRepeatableRead: Bool,
+    importedSnapshot: String?,
     _ body: @escaping @Sendable (any Database, V2ConfiguredRoomFenceContext?) async throws -> Value
 ) async throws -> Value {
     guard ContinuousClock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
@@ -405,7 +409,7 @@ private func v2ExecutePinnedRoomTransaction<Value: Sendable>(
                 control: connection.control, sql: connection.sql, state: state,
                 deadline: deadline, timeouts: timeouts, needsContext: needsContext,
                 sendOperationMetrics: sendOperationMetrics, continuationMetrics: continuationMetrics,
-                readOnlyRepeatableRead: readOnlyRepeatableRead, body)
+                readOnlyRepeatableRead: readOnlyRepeatableRead, importedSnapshot: importedSnapshot, body)
         } onCancel: { state.stop(.cancelled) })
     } catch { outcome = .failure(error) }
     timer.disarm()
@@ -424,6 +428,7 @@ private func v2ExecuteBorrowedRoomTransaction<Value: Sendable>(
     sendOperationMetrics: V2SendOperationBatchMetrics?,
     continuationMetrics: V2SendOperationBatchMetrics?,
     readOnlyRepeatableRead: Bool = false,
+    importedSnapshot: String? = nil,
     _ body: @escaping @Sendable (any Database, V2ConfiguredRoomFenceContext?) async throws -> Value
 ) async throws -> Value {
     let continuationTrace = continuationMetrics.map { V2RoomSQLContinuationTrace(metrics: $0) }
@@ -444,10 +449,13 @@ private func v2ExecuteBorrowedRoomTransaction<Value: Sendable>(
             if let timeline = V2OwnerConnectionTimeline.current, let settled = timeline.marker("begin_future_completed") {
                 timeline.record(.ownerBeginResume, from: settled)
             }
-            // Isolation must precede the timeout SELECT, which establishes a
-            // snapshot. The physical loan watchdog still owns close and join.
-            if readOnlyRepeatableRead {
+            // Isolation and an imported snapshot must precede the timeout
+            // SELECT. The physical loan watchdog still owns close and join.
+            if readOnlyRepeatableRead || importedSnapshot != nil {
                 try await sql.raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").run()
+            }
+            if let importedSnapshot {
+                try await sql.raw("SET TRANSACTION SNAPSHOT \(SQLLiteral.string(importedSnapshot))").run()
             }
             // Verified message-pool defaults need no setup round trip. Other handles
             // and custom policies install LOCAL limits before any business SQL.

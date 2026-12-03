@@ -39,13 +39,15 @@ public struct V2PostgresWorkloadPoolBudget: Equatable, Sendable {
     /// - Throws: 任一变量缺失时抛出
     ///   ``V2GatewayRuntimeConfigurationError/missing(_:)``；
     ///   取值非整数或不在 `1...256` 时抛出 ``V2GatewayRuntimeConfigurationError/invalid(_:)``。
-    public init(environment: any V2RuntimeEnvironment) throws {
+    public init(environment: any V2RuntimeEnvironment, automaticMessageWriteConnections: Int = 0,
+                maximumConnectionsPerEventLoop: Int = 256) throws {
+        let explicitMessageWriteConnections: Int?
         if let raw = environment.value(for: "IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP") {
             guard let value = Int(raw), (1...256).contains(value) else {
                 throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP")
             }
-            messageWriteConnectionsPerEventLoop = value
-        } else { messageWriteConnectionsPerEventLoop = 0 }
+            explicitMessageWriteConnections = value
+        } else { explicitMessageWriteConnections = nil }
         foregroundConnectionsPerEventLoop = try Self.value(
             "IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP", environment: environment
         )
@@ -61,6 +63,10 @@ public struct V2PostgresWorkloadPoolBudget: Equatable, Sendable {
         maintenanceConnectionsPerEventLoop = try Self.value(
             "IM_V2_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP", environment: environment
         )
+        let otherConnections = foregroundConnectionsPerEventLoop + syncConnectionsPerEventLoop
+            + deliveryConnectionsPerEventLoop + projectionConnectionsPerEventLoop + maintenanceConnectionsPerEventLoop
+        messageWriteConnectionsPerEventLoop = explicitMessageWriteConnections
+            ?? min(automaticMessageWriteConnections, max(0, maximumConnectionsPerEventLoop - otherConnections))
     }
 
     /// 各工作类别每事件循环连接数之和。
@@ -140,10 +146,14 @@ public struct V2PostgresRuntimePolicy: Equatable, Sendable {
     /// - Throws: 任一变量缺失时抛出
     ///   ``V2GatewayRuntimeConfigurationError/missing(_:)``；取值越界或锁超时大于语句超时时抛出
     ///   ``V2GatewayRuntimeConfigurationError/invalid(_:)``。
-    public init(environment: any V2RuntimeEnvironment) throws {
-        eventLoopThreads = try Self.boundedPositive(
-            "IM_V2_DATABASE_EVENT_LOOP_THREADS", maximum: 64, environment: environment
-        )
+    public init(environment: any V2RuntimeEnvironment, defaultEventLoopThreads: Int? = nil) throws {
+        if let defaultEventLoopThreads, environment.value(for: "IM_V2_DATABASE_EVENT_LOOP_THREADS") == nil {
+            eventLoopThreads = defaultEventLoopThreads
+        } else {
+            eventLoopThreads = try Self.boundedPositive(
+                "IM_V2_DATABASE_EVENT_LOOP_THREADS", maximum: 64, environment: environment
+            )
+        }
         maximumConnectionsPerEventLoop = try Self.boundedPositive(
             "IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP", maximum: 256, environment: environment
         )

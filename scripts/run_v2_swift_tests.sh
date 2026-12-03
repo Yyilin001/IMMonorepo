@@ -12,7 +12,7 @@ elif [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-python3 "${repo_root}/scripts/check_v2_postgres_vendor.py"
+python3 "${repo_root}/scripts/check_v2_swift_vendors.py"
 python3 "${repo_root}/scripts/check_v2_server_boundaries.py"
 python3 "${repo_root}/scripts/check_actor_serialization_boundaries.py"
 python3 "${repo_root}/IMV2Server/Protocol/generate_actor_rpc.py" --check

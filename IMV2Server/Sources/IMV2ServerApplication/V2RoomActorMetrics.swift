@@ -72,6 +72,8 @@ func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String
         ("recovery_batch_rejected_peer", transport.batchRejectedPeer),
         ("send_local_dispatches", transport.localSendDispatches),
         ("send_remote_dispatches", transport.remoteSendDispatches),
+        ("send_remote_batches", transport.remoteMessageBatches),
+        ("send_remote_batched_items", transport.remoteBatchedMessages),
         ("unsent_message_submits", transport.unsentMessageSubmits),
         ("unsent_message_recoveries", transport.unsentMessageRecoveries),
         ("send_transport_reference_evictions", transport.sendReferenceEvictions),
@@ -95,7 +97,7 @@ func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String
         lines.append("\(creditWaitMetric){event=\"\(event)\"} \(count)")
     }
     let rpcMetric = "im_v2_actor_transport_rpc_rejections_total"
-    lines += ["# HELP \(rpcMetric) Native RPC admission rejections by first failing check.",
+    lines += ["# HELP \(rpcMetric) Transport and message-batch admission rejections by first failing check.",
               "# TYPE \(rpcMetric) counter"]
     for (reason, count) in transport.rpcAdmissionRejections.sorted(by: { $0.key < $1.key }) {
         lines.append("\(rpcMetric){reason=\"\(reason)\"} \(count)")

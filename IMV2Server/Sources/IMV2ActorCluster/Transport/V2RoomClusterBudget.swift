@@ -50,3 +50,56 @@ final class V2RoomClusterBudget: Sendable {
         }
     }
 }
+
+/// A new call reserves one batch's worth of credit. Authenticated parts return
+/// credit per finished item while the call still occupies a physical slot.
+struct V2RoomMessageBatchCredits {
+    private struct Entry {
+        var credits: Int
+        var dispatched = false
+    }
+    private let batchLimit: Int
+    private var remaining: [UUID: Entry] = [:]
+    private var inUse = 0
+
+    init(batchLimit: Int) {
+        precondition(batchLimit > 0)
+        self.batchLimit = batchLimit
+    }
+
+    var isEmpty: Bool { remaining.isEmpty }
+
+    var canAdmit: Bool {
+        remaining.count < 2 * batchLimit &&
+            inUse <= (batchLimit - 1) * V2RoomMessageBatchItem.maximumCount
+    }
+
+    mutating func admit(_ id: UUID) -> Bool {
+        guard canAdmit, remaining[id] == nil else { return false }
+        let width = V2RoomMessageBatchItem.maximumCount
+        remaining[id] = .init(credits: width)
+        inUse += width
+        return true
+    }
+
+    mutating func markDispatched(_ id: UUID) {
+        precondition(remaining[id]?.dispatched == false)
+        remaining[id]?.dispatched = true
+    }
+
+    mutating func release(_ id: UUID, completed: Int) -> Bool {
+        guard let held = remaining[id], held.dispatched,
+              completed > 0, completed <= held.credits else { return false }
+        remaining[id]?.credits -= completed
+        inUse -= completed
+        return true
+    }
+
+    mutating func finishUndispatched(_ id: UUID) {
+        if remaining[id]?.dispatched == false { finish(id) }
+    }
+
+    mutating func finish(_ id: UUID) {
+        if let held = remaining.removeValue(forKey: id) { inUse -= held.credits }
+    }
+}

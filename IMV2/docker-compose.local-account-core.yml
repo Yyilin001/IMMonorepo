@@ -9,6 +9,7 @@ services:
       - ./sql/00-pg-stat-statements.sql:/docker-entrypoint-initdb.d/00-pg-stat-statements.sql:ro
       - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./sql/realtime-change-journal.sql:/docker-entrypoint-initdb.d/02-realtime-change-journal.sql:ro
+      - ./sql/room-dispatch-cdc.sql:/docker-entrypoint-initdb.d/03-room-dispatch-cdc.sql:ro
   account:
     environment:
       <<: *core-stores

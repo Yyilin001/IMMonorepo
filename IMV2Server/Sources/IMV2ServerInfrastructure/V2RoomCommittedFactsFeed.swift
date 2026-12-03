@@ -118,6 +118,7 @@ public final class V2RoomCommittedFactsFeed: V2CommittedMessageBatchObserving, S
                 guard case .accepted(let message) = outcome, message.roomID == activation.roomID else { continue }
                 changed = true
                 let bytes = message.text.utf8.count + 512
+                let hasTextBudget = bytes <= maximumTextBytes && value.bytes <= maximumTextBytes - bytes
                 if let previous = room.messages[message.roomSequence] {
                     if previous != message { Self.degrade(&room, through: message.roomSequence, state: &value) }
                     continue
@@ -126,11 +127,13 @@ public final class V2RoomCommittedFactsFeed: V2CommittedMessageBatchObserving, S
                 guard room.dirty == nil, room.headers[message.roomSequence] == nil,
                       room.messages.count + room.headers.count < maximumFactsPerRoom,
                       let header = V2CommittedRoomMessageHeader(message),
-                      bytes <= maximumTextBytes, value.bytes <= maximumTextBytes - bytes else {
+                      hasTextBudget || message.groupCapacityClass == .large else {
                     Self.degrade(&room, through: message.roomSequence, state: &value)
                     continue
                 }
-                if value.facts >= maximumFactsTotal {
+                // Large rooms can send one authorized body per Gateway while
+                // capacity remains. Pressure retains the contiguous header.
+                if !hasTextBudget || value.facts >= maximumFactsTotal {
                     guard value.headers < maximumHeadersTotal else {
                         Self.degrade(&room, through: message.roomSequence, state: &value)
                         continue

@@ -11,6 +11,365 @@ import Testing
 
 @Suite("Room Cluster bridge authenticates native distributed exchanges", .serialized)
 struct V2RoomClusterBridgeTests {
+    @Test("partial receipts release item credit while outstanding calls retain their physical slots")
+    func messageBatchCreditTracksPartialAndTerminalReplies() {
+        var credits = V2RoomMessageBatchCredits(batchLimit: 2)
+        let first = UUID(), second = UUID(), third = UUID(), fourth = UUID()
+        let width = V2RoomMessageBatchItem.maximumCount
+        let half = width / 2
+        #expect(credits.admit(first) == true)
+        #expect(credits.admit(second) == true)
+        #expect(!credits.canAdmit)
+        #expect(credits.release(first, completed: half) == false)
+        credits.markDispatched(first)
+        credits.markDispatched(second)
+        credits.finishUndispatched(first)
+        #expect(!credits.canAdmit)
+        #expect(credits.release(first, completed: half) == true)
+        #expect(credits.release(second, completed: width - half - 1) == true)
+        #expect(!credits.canAdmit)
+        #expect(credits.release(second, completed: 1) == true)
+        #expect(credits.admit(third) == true)
+        credits.markDispatched(third)
+        #expect(credits.release(first, completed: half) == true)
+        #expect(credits.release(second, completed: width - half) == true)
+        #expect(credits.admit(fourth) == true)
+        credits.markDispatched(fourth)
+        #expect(credits.release(third, completed: width) == true)
+        #expect(credits.release(fourth, completed: width) == true)
+        #expect(!credits.canAdmit)
+        credits.finish(first)
+        #expect(credits.canAdmit)
+        #expect(credits.release(first, completed: 1) == false)
+        #expect(credits.release(second, completed: 1) == false)
+        credits.finish(second)
+        credits.finish(third)
+        credits.finish(fourth)
+        #expect(credits.isEmpty)
+    }
+
+    @Test("Gateway receives every signed receipt while TCP batch terminals are held for 500 ms")
+    func messageBatchAcrossTCP() async throws {
+        let count = V2RoomMessageBatchItem.maximumCount
+        let terminalGate = RestoreGate()
+        let fixture = try await Fixture(maximumInboundRequests: 64, maximumActiveRooms: count,
+            messageReceipts: true, maximumActivationWaitersPerHost: 64, batchTerminalGate: terminalGate)
+        let remote = try await makeBridgeSystem("v2-message-batch-caller")
+        let caller = V2RoomClusterClient(system: remote, signer: fixture.client,
+            trust: fixture.trust, limits: fixture.limits, configuration: fixture.configuration)
+        var failure: (any Error)?
+        do {
+            try await caller.register(.init(identity: fixture.identity, endpointID: fixture.endpoint.id,
+                address: "127.0.0.1", port: fixture.port, accessibleShardIDs: [fixture.owner.shardID],
+                availableRooms: count, isHealthy: true))
+            var requests: [V2RoomMessageBatchItem] = []
+            for index in 0..<count {
+                let room = RoomID(uuid: UUID())
+                let resolution = try await caller.activate(on: fixture.identity, roomID: room,
+                    owner: fixture.owner, deadline: .now + .seconds(3))
+                guard case .ready(let token) = resolution else { throw V2ActorAuthenticationError.invalidConfiguration }
+                let operation = try V2MessageSendOperationCommand(command: .init(roomID: room,
+                    senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()),
+                    text: index == 0 ? "denied" : "accepted", limits: .init(maxUTF8Bytes: 64)),
+                    firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+                requests.append(.init(token: token, operation: operation))
+            }
+            let before = await caller.callMetricsSnapshot()
+            let batchTraces = Mutex<[V2SendPathTrace.Snapshot]>([])
+            V2SendPathTrace.installSink { snapshot in
+                if snapshot.segment == "room_rpc_batch" || snapshot.segment == "gateway_rpc_batch" {
+                    batchTraces.withLock { $0.append(snapshot) }
+                }
+            }
+            defer { V2SendPathTrace.installSink(nil) }
+            try await withThrowingTaskGroup(of: V2MessageSendOperationReceipt.self) { group in
+                for item in requests {
+                    group.addTask {
+                        let result = try await caller.tryInvokeCached(item.token, request: item.request,
+                            principal: .user(item.operation.command.senderUserID), deadline: .now + .seconds(5))
+                        guard case .response(.messaging(.sendOperation(.receipt(let receipt)))) = result,
+                              try receipt.validates(identity: item.operation.identity, fingerprint: item.operation.fingerprint) else {
+                            throw V2ActorAuthenticationError.invalidRequest
+                        }
+                        return receipt
+                    }
+                }
+                var rejected = 0, accepted = 0
+                for try await receipt in group {
+                    switch receipt.outcome {
+                    case .accepted: accepted += 1
+                    case .rejected(.permissionDenied): rejected += 1
+                    case .rejected: Issue.record("unexpected rejection")
+                    }
+                }
+                #expect(accepted == count - 1 && rejected == 1)
+            }
+            let after = await caller.callMetricsSnapshot()
+            #expect(after.remoteSendDispatches - before.remoteSendDispatches < UInt64(count))
+            let physical = Int(after.remoteMessageBatches - before.remoteMessageBatches)
+            try #require(physical > 0)
+            try await terminalGate.waitForEntry()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(await caller.dispatchedCallCount() == physical)
+            #expect(remote.transportMetrics?.pendingCalls == physical)
+            #expect(fixture.system.transportMetrics?.executingCalls == physical)
+            #expect(fixture.system.transportMetrics?.writingBytes == 0)
+            await terminalGate.openAndRemainOpen()
+            try await waitUntil {
+                batchTraces.withLock { $0.filter { $0.segment == "gateway_rpc_batch" }.count == physical }
+            }
+            let operations = try Set(requests.map { try $0.operation.identity.operation.rawOperationID })
+            let traces = batchTraces.withLock { $0 }
+            let coreTraces = traces.filter { $0.segment == "room_rpc_batch" }
+            let gatewayTraces = traces.filter { $0.segment == "gateway_rpc_batch" }
+            #expect(!coreTraces.isEmpty)
+            #expect(Set(coreTraces.map(\.operations)) == Set(gatewayTraces.map(\.operations)))
+            for trace in coreTraces {
+                #expect(trace.operations.count > 1)
+                #expect(Set(trace.operations).isSubset(of: operations))
+                #expect(trace.spans.first?.stage == "receiver_authentication")
+                #expect(trace.spans.last?.stage == "receiver_result_ready")
+                let results = trace.spans.filter {
+                    $0.stage == "receiver_batch_first_room_result" || $0.stage == "receiver_batch_last_room_result"
+                }
+                #expect(results.map(\.stage) == ["receiver_batch_first_room_result", "receiver_batch_last_room_result"])
+            }
+            for trace in gatewayTraces {
+                let boundaries = trace.spans.filter { $0.stage == "rpc_dispatch_task_enter" || $0.stage == "rpc_remote_return" }
+                #expect(boundaries.map(\.stage) == ["rpc_dispatch_task_enter", "rpc_remote_return"])
+                let required = ["rpc_wire_request_queued", "rpc_wire_event_loop_entered",
+                    "rpc_wire_frame_enqueued", "rpc_wire_terminal_received"]
+                let wire = trace.spans.filter { required.contains($0.stage) }
+                #expect(wire.map(\.stage) == required)
+            }
+            #expect(await fixture.executionCount.snapshot() == count)
+        } catch { failure = error }
+        await terminalGate.openAndRemainOpen()
+        #expect(await caller.quiesce(deadline: .now + .seconds(3)))
+        #expect((await fixture.host.drain(deadline: .now + .seconds(3))).completed)
+        await fixture.inbound.stop()
+        try await remote.shutdown()
+        try await fixture.system.shutdown()
+        if let failure { throw failure }
+    }
+
+    @Test("TCP flushes two sparse committed batch receipts while another room still holds the call",
+          arguments: [false, true])
+    func messageBatchRepliesBeforeSlowRoomSettles(cancelAfterReceipt: Bool) async throws {
+        let gate = RestoreGate()
+        let slowRoom = RoomID(uuid: UUID())
+        let fixture = try await Fixture(executeGate: gate, maximumInboundRequests: 64,
+            maximumActiveRooms: 3, executeGateRoom: slowRoom, messageReceipts: true)
+        let remote = try await makeBridgeSystem("v2-progressive-receipt-caller")
+        var active: Task<V2ActorSignedPacket, any Error>?
+        var failure: (any Error)?
+        do {
+            let endpoint = try V2RoomHostEndpoint.resolve(id: fixture.endpoint.id, using: remote)
+            var items: [V2RoomMessageBatchItem] = []
+            for room in [slowRoom, fixture.room, RoomID(uuid: UUID())] {
+                let activation = try await fixture.host.activate(roomID: room, owner: fixture.owner,
+                    deadline: .now + .seconds(3))
+                guard case .ready(let token) = activation else { throw V2ActorAuthenticationError.invalidConfiguration }
+                let operation = try V2MessageSendOperationCommand(command: .init(roomID: room,
+                    senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()),
+                    text: "accepted", limits: .init(maxUTF8Bytes: 64)),
+                    firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+                items.append(.init(token: token, operation: operation))
+            }
+            let grant = try await fixture.open()
+            let call = fixture.call(grant: grant, sequence: 1, request: .messageBatch(items))
+            let packet = try fixture.client.sign(call, maximumBytes: 65_536)
+            let received = Mutex<[V2RoomMessageBatchReplyItem]>([])
+            let executing = Task {
+                try await IMReplyParts.withReceiver({ bytes in
+                    var bytes = bytes
+                    let signed = try V2ActorSignedPacket.decodeWire(from: &bytes)
+                    try bytes.imRequireEnd()
+                    let reply = try fixture.trust.verifyReply(signed, for: call, maximumBytes: 262_144)
+                    guard case .messageBatch(let items) = reply else { throw V2ActorAuthenticationError.invalidRequest }
+                    received.withLock { $0.append(contentsOf: items) }
+                }) { try await endpoint.submitMessageBatch(packet) }
+            }
+            active = executing
+            try await waitUntil { received.withLock { $0.count >= 2 } }
+            let receipts = received.withLock { $0 }
+            try #require(receipts.count == 2 && Set(receipts.map(\.index)) == [1, 2])
+            for item in receipts {
+                guard case .result(.messaging(.sendOperation(.receipt(let receipt)))) = item.outcome else {
+                    throw V2ActorAuthenticationError.invalidRequest
+                }
+                let operation = items[item.index].operation
+                #expect(try receipt.validates(identity: operation.identity, fingerprint: operation.fingerprint))
+            }
+            #expect(await fixture.executionCount.snapshot() == 2)
+            #expect(fixture.inbound.inFlightRequestCount() == 1)
+
+            if cancelAfterReceipt {
+                executing.cancel()
+                do {
+                    _ = try await executing.value
+                    Issue.record("cancelled streaming call completed while its room was held")
+                } catch {
+                    #expect(error is CancellationError || error as? IMActorError == .cancelled)
+                }
+                #expect(received.withLock { $0.map(\.index) } == receipts.map(\.index))
+            } else {
+                await gate.openAndRemainOpen()
+                let final = try fixture.trust.verifyReply(await executing.value, for: call, maximumBytes: 262_144)
+                guard case .messageBatch(let remaining) = final else { throw V2ActorAuthenticationError.invalidRequest }
+                #expect(remaining.isEmpty)
+                let all = received.withLock { $0 }
+                #expect(all.map(\.index) == receipts.map(\.index) + [0])
+                guard case .result(.messaging(.sendOperation(.receipt(let tail)))) = all.last?.outcome else {
+                    throw V2ActorAuthenticationError.invalidRequest
+                }
+                #expect(try tail.validates(identity: items[0].operation.identity, fingerprint: items[0].operation.fingerprint))
+                #expect(await fixture.executionCount.snapshot() == 3)
+            }
+        } catch { failure = error }
+        await gate.openAndRemainOpen()
+        _ = await active?.result
+        #expect((await fixture.host.drain(deadline: .now + .seconds(3))).completed)
+        await fixture.inbound.stop()
+        try await remote.shutdown()
+        try await fixture.system.shutdown()
+        if let failure { throw failure }
+    }
+
+    @Test("a failed first or last part leaves exactly the unsent results for the terminal", arguments: [false, true])
+    func failedMessageBatchPartRetainsResults(failTail: Bool) async throws {
+        let roomGate = RestoreGate(), partGate = RestoreGate()
+        let slowRoom = RoomID(uuid: UUID())
+        let fixture = try await Fixture(executeGate: roomGate, maximumInboundRequests: 64,
+            maximumActiveRooms: 3, executeGateRoom: slowRoom, messageReceipts: true)
+        var active: Task<V2ActorSignedPacket, any Error>?
+        var failure: (any Error)?
+        do {
+            var items: [V2RoomMessageBatchItem] = []
+            for room in [slowRoom, fixture.room, RoomID(uuid: UUID())] {
+                let activation = try await fixture.host.activate(roomID: room, owner: fixture.owner,
+                    deadline: .now + .seconds(3))
+                guard case .ready(let token) = activation else { throw V2ActorAuthenticationError.invalidConfiguration }
+                let operation = try V2MessageSendOperationCommand(command: .init(roomID: room,
+                    senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()),
+                    text: "accepted", limits: .init(maxUTF8Bytes: 64)),
+                    firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+                items.append(.init(token: token, operation: operation))
+            }
+            let grant = try await fixture.open()
+            let call = fixture.call(grant: grant, sequence: 1, request: .messageBatch(items))
+            let packet = try fixture.client.sign(call, maximumBytes: 65_536)
+            let attempts = Mutex(0)
+            let delivered = Mutex<[V2RoomMessageBatchReplyItem]>([])
+            let finished = Mutex(false)
+            let executing = Task {
+                defer { finished.withLock { $0 = true } }
+                return try await IMReplyParts.$send.withValue({ bytes in
+                    var bytes = bytes
+                    let signed = try V2ActorSignedPacket.decodeWire(from: &bytes)
+                    try bytes.imRequireEnd()
+                    let reply = try fixture.trust.verifyReply(signed, for: call, maximumBytes: 262_144)
+                    guard case .messageBatch(let part) = reply else { throw V2ActorAuthenticationError.invalidRequest }
+                    if failTail && !part.contains(where: { $0.index == 0 }) {
+                        delivered.withLock { $0.append(contentsOf: part) }
+                        return
+                    }
+                    attempts.withLock { $0 += 1 }
+                    await partGate.wait()
+                    throw IMActorError.overloaded
+                }) { try await fixture.endpoint.submitMessageBatch(packet) }
+            }
+            active = executing
+            if failTail {
+                try await waitUntil { delivered.withLock { $0.count == 2 } }
+            } else {
+                try await partGate.waitForEntry()
+            }
+            await roomGate.openAndRemainOpen()
+            try await waitUntil { await fixture.executionCount.snapshot() == 3 }
+            try await partGate.waitForEntry()
+            #expect(!finished.withLock { $0 })
+            await partGate.openAndRemainOpen()
+            let reply = try fixture.trust.verifyReply(await executing.value, for: call, maximumBytes: 262_144)
+            guard case .messageBatch(let remaining) = reply else { throw V2ActorAuthenticationError.invalidRequest }
+            #expect(attempts.withLock { $0 } == 1)
+            #expect(remaining.map(\.index).sorted() == (failTail ? [0] : [0, 1, 2]))
+            let all = delivered.withLock { $0 } + remaining
+            #expect(all.map(\.index).sorted() == [0, 1, 2])
+            for item in all {
+                guard items.indices.contains(item.index),
+                      case .result(.messaging(.sendOperation(.receipt(let receipt)))) = item.outcome else {
+                    throw V2ActorAuthenticationError.invalidRequest
+                }
+                let operation = items[item.index].operation
+                #expect(try receipt.validates(identity: operation.identity, fingerprint: operation.fingerprint))
+            }
+        } catch { failure = error }
+        await roomGate.openAndRemainOpen()
+        await partGate.openAndRemainOpen()
+        _ = await active?.result
+        #expect((await fixture.host.drain(deadline: .now + .seconds(3))).completed)
+        await fixture.inbound.stop()
+        try await fixture.system.shutdown()
+        if let failure { throw failure }
+    }
+
+    @Test("a saturated message sender expires the held batch before it can enter Core")
+    func messageBatchCreditExpiryNeverDispatches() async throws {
+        let gate = RestoreGate()
+        let fixture = try await Fixture(executeGate: gate, maximumInboundRequests: 64,
+            messageReceipts: true, maximumActivationWaitersPerHost: 64)
+        let remote = try await makeBridgeSystem("v2-message-credit-caller")
+        let caller = V2RoomClusterClient(system: remote, signer: fixture.client,
+            trust: fixture.trust, limits: fixture.limits, configuration: fixture.configuration)
+        var inFlight: [Task<V2RoomResponse, any Error>] = []
+        var failure: (any Error)?
+        do {
+            try await caller.register(.init(identity: fixture.identity, endpointID: fixture.endpoint.id,
+                address: "127.0.0.1", port: fixture.port, accessibleShardIDs: [fixture.owner.shardID],
+                availableRooms: 2, isHealthy: true))
+            guard case .ready(let token) = try await caller.activate(on: fixture.identity, roomID: fixture.room,
+                owner: fixture.owner, deadline: .now + .seconds(5)) else {
+                throw V2ActorAuthenticationError.invalidConfiguration
+            }
+            let sender = UserID(uuid: UUID())
+            func operation() throws -> V2RoomMessageBatchItem {
+                let value = try V2MessageSendOperationCommand(command: .init(roomID: fixture.room,
+                    senderUserID: sender, clientMessageID: .init(uuid: UUID()), text: "accepted",
+                    limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+                return .init(token: token, operation: value)
+            }
+            let baseline = await caller.callMetricsSnapshot().remoteSendDispatches
+            // The fixture assigns one Actor I/O thread, giving eight wire slots.
+            for count in 1...8 {
+                let item = try operation()
+                inFlight.append(Task {
+                    try await caller.invoke(token, request: item.request, principal: .user(sender), deadline: .now + .seconds(5))
+                })
+                try await waitUntil { await caller.callMetricsSnapshot().remoteSendDispatches == baseline + UInt64(count) }
+            }
+            let delayed = try operation()
+            await #expect(throws: V2RoomCallFailure.notAccepted(.overloaded)) {
+                try await caller.invoke(token, request: delayed.request, principal: .user(sender), deadline: .now + .seconds(5))
+            }
+            let expired = await caller.callMetricsSnapshot()
+            #expect(expired.rpcAdmissionRejections["gateway_message_batch_credit_expired"] == 1)
+            #expect(expired.remoteSendDispatches == baseline + 8)
+            await gate.openAndRemainOpen()
+            for task in inFlight { _ = try await task.value }
+            _ = try await caller.invoke(token, request: delayed.request, principal: .user(sender), deadline: .now + .seconds(5))
+            #expect(await fixture.executionCount.snapshot() == 9)
+        } catch { failure = error }
+        await gate.openAndRemainOpen()
+        for task in inFlight { _ = try? await task.value }
+        #expect(await caller.quiesce(deadline: .now + .seconds(3)))
+        #expect((await fixture.host.drain(deadline: .now + .seconds(3))).completed)
+        await fixture.inbound.stop()
+        try await remote.shutdown()
+        try await fixture.system.shutdown()
+        if let failure { throw failure }
+    }
+
     @Test("100 independent profile viewers cross real TCP in one authenticated invocation")
     func profileCohortAcrossTCP() async throws {
         let fixture = try await Fixture(coordinatorUserCalls: true, profileCohorts: true)
@@ -1071,7 +1430,7 @@ struct V2RoomClusterBridgeTests {
         catch { #expect(error as? V2ActorAuthenticationError == expected) }
     }
 
-    private struct Fixture {
+    private struct Fixture: Sendable {
         let system: IMActorSystem
         let endpoint: V2RoomHostEndpoint
         let inbound: V2RoomClusterInboundService
@@ -1092,10 +1451,11 @@ struct V2RoomClusterBridgeTests {
              invalidationGate: RestoreGate? = nil,
              maximumInboundRequests: Int = 2,
              maximumResolveAttempts: Int = 3,
-             maximumActiveRooms: Int = 2, restoreGateRoom: RoomID? = nil,
+             maximumActiveRooms: Int = 2, restoreGateRoom: RoomID? = nil, executeGateRoom: RoomID? = nil,
              coordinatorUserCalls: Bool = false, recoveryBatchGate: RecoveryBatchGate? = nil,
-             profileCohorts: Bool = false,
+             profileCohorts: Bool = false, messageReceipts: Bool = false,
              maximumActivationWaitersPerHost: Int = 2, maximumConcurrentReservations: Int = 1,
+             batchTerminalGate: RestoreGate? = nil,
              ownerShardID: String = "allowed",
              watchChanges: Bool = true,
              authenticationNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws {
@@ -1149,7 +1509,9 @@ struct V2RoomClusterBridgeTests {
                         }
                     },
                           execute: { turn in
-                              if let executeGate { await executeGate.wait() }
+                              if let executeGate, executeGateRoom == nil || executeGateRoom == token.roomID {
+                                  await executeGate.wait()
+                              }
                               await count.record()
                               if profileCohorts {
                                   let now = Date()
@@ -1163,6 +1525,20 @@ struct V2RoomClusterBridgeTests {
                                               observedAt: now, activationExpiresAt: now.addingTimeInterval(20), permissionRevision: 1)
                                       }))
                                   })
+                              }
+                              if messageReceipts {
+                                  do {
+                                      return .committed(try turn.items.map { item in
+                                          guard case .messaging(.sendOperation(let operation)) = item.request else {
+                                              throw V2ActorAuthenticationError.invalidRequest
+                                          }
+                                          let outcome: V2MessageSendOperationTerminalOutcome = operation.command.text == "denied"
+                                              ? .rejected(.permissionDenied)
+                                              : .accepted(try .init(messageID: .init(uuid: UUID()), roomSequence: 1))
+                                          return .messaging(.sendOperation(.receipt(try .init(identity: operation.identity,
+                                              fingerprint: operation.fingerprint, outcome: outcome, resolvedAtMilliseconds: 1))))
+                                      })
+                                  } catch { return .outcomeUnknown }
                               }
                               return .committed(turn.items.map { _ in .recovery(.failure(.invalidRequest)) })
                           },
@@ -1183,7 +1559,12 @@ struct V2RoomClusterBridgeTests {
                 maximumInboundRequests: maximumInboundRequests,
                 localGeneration: generation, actorSystem: system
             )
-            endpoint = V2RoomHostEndpoint(actorSystem: system, service: inbound)
+            if let batchTerminalGate {
+                endpoint = V2RoomHostEndpoint(actorSystem: system,
+                    service: DelayedBatchTerminal(service: inbound, gate: batchTerminalGate))
+            } else {
+                endpoint = V2RoomHostEndpoint(actorSystem: system, service: inbound)
+            }
             await host.start()
             if watchChanges { await inbound.startWatching() }
         }
@@ -1249,15 +1630,35 @@ struct V2RoomClusterBridgeTests {
         }
     }
 
+    private struct DelayedBatchTerminal: V2MessageBatchInboundServing {
+        let service: V2RoomClusterInboundService
+        let gate: RestoreGate
+
+        func openSession(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+            try await service.openSession(packet)
+        }
+        func closeSession(_ packet: V2ActorSignedPacket) async throws {
+            try await service.closeSession(packet)
+        }
+        func exchange(_ packet: V2ActorSignedPacket, boundToken: V2RoomActivationToken?) async throws -> V2ActorSignedPacket {
+            try await service.exchange(packet, boundToken: boundToken)
+        }
+        func exchangeMessageBatch(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+            let terminal = try await service.exchangeMessageBatch(packet)
+            await gate.wait()
+            return terminal
+        }
+    }
+
     private actor RestoreGate {
         private var entered = false
         private var remainOpen = false
-        private var continuation: CheckedContinuation<Void, Never>?
+        private var waiters: [CheckedContinuation<Void, Never>] = []
 
         func wait() async {
             entered = true
             if remainOpen { return }
-            await withCheckedContinuation { continuation = $0 }
+            await withCheckedContinuation { waiters.append($0) }
         }
 
         func waitForEntry() async throws {
@@ -1268,11 +1669,12 @@ struct V2RoomClusterBridgeTests {
             }
         }
 
-        func open() { continuation?.resume(); continuation = nil }
+        func open() { if !waiters.isEmpty { waiters.removeFirst().resume() } }
 
         func openAndRemainOpen() {
             remainOpen = true
-            open()
+            for waiter in waiters { waiter.resume() }
+            waiters.removeAll()
         }
     }
 

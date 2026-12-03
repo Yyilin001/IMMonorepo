@@ -115,7 +115,7 @@ struct V2PreparedGatewayGroupEventAvailable: Sendable {
         envelope.protocolVersion = UInt32(protocolVersion)
         envelope.groupEventAvailable = .init()
         envelope.groupEventAvailable.roomID = first.roomID.rawValue
-        envelope.groupEventAvailable.highWatermark = ordered.last?.roomSequence ?? first.highWatermark
+        envelope.groupEventAvailable.highWatermark = ordered.reduce(first.highWatermark) { max($0, $1.highWatermark) }
         envelope.groupEventAvailable.liveEvents = ordered.map { event in
             var wire = IMV2GroupEvent()
             wire.sourceEventID = event.sourceEventID.rawValue
@@ -407,6 +407,7 @@ public actor V2GatewayByteStream {
     }
     private nonisolated let pendingSyncRecovery = Mutex<PendingSyncRecovery?>(nil)
     private var registeredIdentity: V2AuthenticatedConnection?
+    private var messageSendFrameVersion: UInt8?
     private var unregisterTask: Task<Void, Never>?
     private var revocationTask: Task<Void, Never>?
     private let authorPresentationDispatcher: V2AuthorPresentationDispatcher?
@@ -708,13 +709,10 @@ public actor V2GatewayByteStream {
                 guard !transportClosed else { throw V2ConnectionStateError.unexpectedCommand }
                 if let concurrentMessageSendRespond,
                    frame.command == .messageSendOperation || frame.command == .messageSendOperationRecover {
-                    guard registeredIdentity != nil,
-                          await session.authenticatedIdentity() == registeredIdentity else {
-                        throw V2GatewaySessionError.unsupportedCommand
-                    }
-                    let send = try await session.validateMessageSendDispatch(frame)
-                    frame.sendTrace?.mark("gateway_send_validated")
-                    guard messageSendTasks[frame.requestID] == nil else {
+                    guard !transportClosed, let identity = registeredIdentity,
+                          let version = messageSendFrameVersion,
+                          session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version),
+                          messageSendTasks[frame.requestID] == nil else {
                         throw V2GatewaySessionError.unsupportedCommand
                     }
                     let bytes = frame.flags.contains(.compressed)
@@ -734,15 +732,11 @@ public actor V2GatewayByteStream {
                         busy.protocolVersion = UInt32(frame.version)
                         busy.error.code = "SERVER_BUSY"
                         busy.error.retryable = true
-                        busy.error.retryAfterSeconds = 1
+                        busy.error.retryAfterSeconds = frame.command == .messageSendOperation ? 2 : 1
                         try await respond(V2ServerProtobufFrameCodec.encodeBuffered(busy, frameVersion: frame.version))
                         continue
                     }
-                    guard !transportClosed, registeredIdentity != nil,
-                          await session.authenticatedIdentity() == registeredIdentity else {
-                        messageSendBudget.release(bytes)
-                        throw V2GatewaySessionError.unsupportedCommand
-                    }
+                    // Own the credit and decoding task together through ACK or shutdown.
                     messageSendReservedBytes += bytes
                     messageSendExecutingRequests += 1
                     let sendTrace = frame.sendTrace ?? (V2SendPathTrace.enabled && frame.command == .messageSendOperation
@@ -753,6 +747,9 @@ public actor V2GatewayByteStream {
                         defer { sendTrace?.finish() }
                         var hasExecutionSlot = true
                         do {
+                            try Task.checkCancellation()
+                            let send = try await session.validateMessageSendDispatch(frame, identity: identity)
+                            sendTrace?.mark("gateway_send_validated")
                             let startedAt = ContinuousClock.now
                             let response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
                             sendTrace?.record("gateway_to_result_ready", from: startedAt)
@@ -799,6 +796,7 @@ public actor V2GatewayByteStream {
                 let newlyAuthenticated = try await registerAuthenticatedDeviceIfNeeded()
                 if newlyAuthenticated {
                     let allowsLargeFrames = await session.authenticatedMessageSendOperationsEnabled()
+                    messageSendFrameVersion = allowsLargeFrames ? UInt8(exactly: exchange.responseEnvelope.protocolVersion) : nil
                     decoder.setAllowsLargeMessageSendFrames(allowsLargeFrames)
                     await authenticationCompleted?(allowsLargeFrames)
                 }
@@ -1914,6 +1912,7 @@ public actor V2GatewayByteStream {
         }
         guard registeredIdentity != nil else { return }
         registeredIdentity = nil
+        messageSendFrameVersion = nil
         foregroundTransport.deactivate()
         authorPresentationTransport.deactivate(); authorPresentationView = nil
         authorPresentationRegistered = false

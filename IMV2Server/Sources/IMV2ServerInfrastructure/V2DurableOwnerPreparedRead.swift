@@ -27,7 +27,6 @@ struct V2DurableOwnerPreparedRead {
         let prior: SQLQueryString = """
             SELECT map.preflight_ordinal AS ordinal FROM receipt_snapshot receipt
             JOIN receipt_ordinal_map map ON map.receipt_ordinal=receipt.ordinal
-            WHERE receipt.kind IN ('envelope','completion')
             """
         let preflight = try PlainDirectRoomLogPreflight.query(ordered, leasedPolicies: policies, priorOperation: prior, validatesDirectMemberships: !insertFirst, usesAcceptedRoomState: insertFirst)
         V2RoomSQLContinuationObservation.current?.willDispatch()
@@ -74,7 +73,7 @@ struct V2DurableOwnerPreparedRead {
             """).all()
         var receiptRows: [any SQLRow] = [], rooms: [Int: PlainDirectRoomLogBatchPreflightRow] = [:]
         for row in rows {
-            if try !row.decodeNil(column: "kind") { receiptRows.append(row) }
+            if try !row.decodeNil(column: "ordinal") { receiptRows.append(row) }
             if try !row.decodeNil(column: "preflight_ordinal") {
                 guard try row.decode(column: "preflight_valid_direct_memberships", as: Bool.self) else {
                     throw V2RoomWriteStoreError.corruptPersistenceState

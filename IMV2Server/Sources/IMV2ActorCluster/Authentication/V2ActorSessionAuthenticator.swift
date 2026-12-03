@@ -288,6 +288,18 @@ public final class V2ActorSessionAuthenticator: Sendable {
             guard call.principal == .service, !peer.permissions.subtracting([.policyRegistration, .policyMutation]).isEmpty else {
                 throw V2ActorAuthenticationError.forbidden
             }
+        case .messageBatch(let items):
+            guard call.principal == .service, peer.permissions.contains(.userRoomCalls) else {
+                throw V2ActorAuthenticationError.forbidden
+            }
+            guard (1...V2RoomMessageBatchItem.maximumCount).contains(items.count),
+                  Set(items.compactMap { $0.token.roomID.uuidValue }).count == items.count,
+                  items.allSatisfy({ item in
+                      let command = item.operation.command
+                      return item.token.host == host && item.token.roomID == command.roomID
+                          && command.senderUserID.uuidValue != nil && command.clientMessageID.uuidValue != nil
+                          && V2RoomMessageBatchItem.allows(item.operation)
+                  }) else { throw V2ActorAuthenticationError.invalidRequest }
         case .recoveryBatch(let items):
             guard call.principal == .service, peer.permissions.contains(.userRoomCalls),
                   peer.permissions.contains(.roomCoordination) else { throw V2ActorAuthenticationError.forbidden }

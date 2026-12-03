@@ -8,6 +8,35 @@ import Testing
 
 @Suite("room policy activation directory", .serialized, .timeLimit(.minutes(2)))
 struct PostgresV2RoomPolicyAuthorizationDirectoryTests {
+    @Test("policy shutdown still joins a cancelled caller's in-progress snapshot load")
+    func shutdownDrainsInlineSnapshotLoad() async throws {
+        let gate = CreationGate()
+        let authorization = PostgresV2RoomPolicyAuthorization(activation: try token(), sender: UUID(),
+            recipient: nil, currentLoader: {
+                await gate.hold()
+                try Task.checkCancellation()
+                throw V2PolicyAuthorizationLifecycleError.invalidRequest
+            })
+        let loading = Task { try await authorization.warm() }
+        var closing: Task<Void, Never>?
+        do {
+            try await eventually { await gate.calls == 1 }
+            loading.cancel()
+            closing = Task { await authorization.shutdown() }
+            try await eventually { await authorization.pressure().closed }
+            #expect(await authorization.pressure().loading)
+            await gate.release()
+            await #expect(throws: CancellationError.self) { try await loading.value }
+            await closing?.value
+            #expect(await authorization.pressure().loading == false)
+        } catch {
+            await gate.release()
+            _ = await loading.result
+            await closing?.value
+            throw error
+        }
+    }
+
     @Test("initialized registry references are shared by concurrent readers and close atomically")
     func initializedReferencesAndShutdown() async throws {
         let token = try token()

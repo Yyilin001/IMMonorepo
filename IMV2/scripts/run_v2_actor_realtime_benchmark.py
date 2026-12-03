@@ -10,6 +10,7 @@ system tuning is performed. Both revisions use the same Release load generator.
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import hashlib
 import importlib
@@ -30,7 +31,10 @@ import time
 import uuid
 import urllib.request
 import v2_benchmark_ingress as ingress
-from v2_benchmark_remote_process import endpoint, hostname, remote_command, gateway_metrics, management_endpoint, validate_deployment
+from v2_benchmark_capacity_10k import (capacity_10k_report, capacity_window_offset,
+                                       CONNECTIONS, MESSAGES_PER_SECOND, ROOM_CDC_DRAIN_SQL, WINDOW_SECONDS)
+from v2_benchmark_remote_process import (COLIMA_HOST_ENDPOINT, colima_loader_command, endpoint, gateway_metrics,
+    hostname, management_endpoint, remote_command, stop_colima_loaders, validate_deployment)
 from v2_benchmark_diagnostic_scope import loader_failure_guard_percent
 
 
@@ -129,6 +133,31 @@ def settle_app_cleanup_result(result, *, postgres_passed):
 def sample_host_resources(previous=None):
     """Read host-wide pressure separately from the benchmark's owned processes."""
     sample = dict(time=time.time(), cpuCount=os.cpu_count(), loadAverage=list(os.getloadavg()))
+    if platform.system() == 'Linux':
+        sample['resourceScope'] = 'linux_procfs'
+        counters = ('user', 'nice', 'system', 'idle', 'ioWait', 'interrupt', 'softInterrupt', 'steal')
+        try:
+            row = Path('/proc/stat').read_text().splitlines()[0].split()
+            if row[0] != 'cpu' or len(row) < len(counters) + 1:
+                raise ValueError('aggregate CPU counters unavailable')
+            # Guest counters are already included in user/nice.
+            sample['cpuTicks'] = dict(zip(counters, map(int, row[1:len(counters) + 1])))
+            old = (previous or {}).get('cpuTicks', {})
+            if all(key in old for key in counters):
+                deltas = {key: value - old[key] for key, value in sample['cpuTicks'].items()}
+                total = sum(deltas.values())
+                if total > 0 and min(deltas.values()) >= 0:
+                    sample['cpuPercent'] = {key: 100 * value / total for key, value in deltas.items()}
+                    sample['cpuIntervalStartedAt'] = previous['time']
+        except (OSError, ValueError, IndexError) as error:
+            sample['cpuError'] = type(error).__name__
+        for key, path in (('memory', '/proc/meminfo'), ('networkBuffers', '/proc/net/sockstat'),
+                          ('fileHandles', '/proc/sys/fs/file-nr')):
+            try:
+                sample[key] = dict(returnCode=0, output=Path(path).read_text().strip())
+            except OSError as error:
+                sample[key] = dict(error=type(error).__name__)
+        return sample
     if platform.system() != 'Darwin':
         sample['status'] = 'unsupported_host_platform'
         return sample
@@ -217,8 +246,13 @@ def private_json_snapshot(path, body):
 
 def verify_fixture(path):
     manifest = json.loads((path/'manifest.json').read_text())
-    if manifest['topology'] != 'direct-ring' or manifest['targetsPerConnection'] != 2:
-        raise ValueError('requires the direct-ring fixture generator')
+    if manifest['topology'] not in ('direct-ring', 'direct-ring-with-hot-group') or manifest['targetsPerConnection'] != 2:
+        raise ValueError('requires a two-target fixture from the direct-ring generator')
+    if manifest['topology'] == 'direct-ring-with-hot-group':
+        group = manifest['hotGroup']
+        uuid.UUID(group['roomID'])
+        if type(group['members']) is not int or not 33 <= group['members'] <= manifest['users']:
+            raise ValueError('invalid hot-group member count')
     for name, digest in manifest['filesSHA256'].items():
         if sha(path/name) != digest:
             raise ValueError(f'fixture hash mismatch: {name}')
@@ -230,19 +264,34 @@ def candidate_message_write_socket(args):
         return None
     if args.kind != 'candidate' or args.shared_postgres:
         raise ValueError('Unix message writes require an owned candidate-only PostgreSQL cluster')
+    return owned_postgres_socket_path(args)
+
+
+def owned_postgres_socket_path(args):
     path = args.output_dir / 'pg-socket' / f'.s.PGSQL.{args.pg_port}'
     if len(str(path).encode('utf-8')) > 103:
         raise ValueError('owned PostgreSQL Unix socket path exceeds 103 bytes')
     return path
 
-def gateway_env(args, kind, database, index, actors, manifest):
+
+def postgres_evidence_environment(args, **settings):
+    environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user, **settings)
+    if getattr(args, 'pg_connectivity_diagnostics', False):
+        environment['PGHOST'] = str(owned_postgres_socket_path(args).parent)
+        environment.pop('PGHOSTADDR', None)
+        environment.pop('PGSERVICE', None)
+    return environment
+
+
+def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None):
     values = {}
     defaults_checkout = args.baseline_checkout or ROOT
     for line in (defaults_checkout/'IMV2Server/.env.example').read_text().splitlines():
         if line.startswith('IM_V2_') and '=' in line:
             key, value = line.split('=', 1)
             values[key] = value
-    actor = actors/f'gateway-{index}'
+    node_name = node_name or f'gateway-{index}'
+    actor = actors/node_name
     public_tls = actors/'public-ingress' if ingress.enabled(args) else actor
     connections_per_gateway = max(20_000, (manifest.get('users', 0) + NODES - 1) // NODES)
     database_host = json.loads(args.server_deployment.read_text())['postgresHost'] if getattr(args, 'server_deployment', None) else args.pg_host
@@ -252,7 +301,7 @@ def gateway_env(args, kind, database, index, actors, manifest):
         IM_V2_TLS_CERTIFICATE_CHAIN_PATH=str(public_tls/'tls.pem'), IM_V2_TLS_PRIVATE_KEY_PATH=str(public_tls/'tls.key'),
         IM_V2_ACCESS_TOKEN_HMAC_KEY_BASE64=(args.fixture/'access-token-hmac-key.base64').read_text().strip(),
         IM_V2_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64=base64.b64encode(bytes([7])*32).decode(),
-        IM_V2_GATEWAY_NODE_ID=f'gateway-{index}', IM_V2_USER_SHARD_BUCKET=manifest['userBucket'],
+        IM_V2_GATEWAY_NODE_ID=node_name, IM_V2_USER_SHARD_BUCKET=manifest['userBucket'],
         IM_V2_DIRECT_ROOM_SHARD_ID=manifest['shardID'],
         IM_V2_GROUP_ROOM_SHARD_ID=manifest['shardID'], IM_V2_CAPACITY_PROFILE_ID=manifest['capacityProfileID'],
         IM_V2_MAX_COMMANDS_PER_WINDOW=str(manifest['commandWindowLimit']), IM_V2_CONTENT_REVIEW_MODE='disabled',
@@ -365,12 +414,20 @@ def prepare(args, manifest):
     # Exercise the redesigned candidate through the real local benchmark
     # entrypoint. Baseline files below retain their original authorization.
     command += ['--policy-partitions', '16']
-    for index in range(NODES):
-        role = '--host' if index == 0 else '--gateway'
-        command += [role, f'gateway-{index}={hostname(args, f"gateway-{index}")}:{args.actor_port+index}']
+    node_names = [f'gateway-{index}' for index in range(NODES)]
+    dedicated_core = getattr(args, 'dedicated_room_core', False)
+    if dedicated_core:
+        command += ['--host', f'room-core={hostname(args, "room-core")}:{args.actor_port+NODES+1}']
+    for index, name in enumerate(node_names):
+        role = '--host' if index == 0 and not dedicated_core else '--gateway'
+        command += [role, f'{name}={hostname(args, name)}:{args.actor_port+index}']
     run_command(command, args.output_dir/'prepare.log')
     ingress.prepare(args, actors)
-    for name in [f'gateway-{index}' for index in range(NODES)]+['account']:
+    if getattr(args, 'colima_loaders', None):
+        ingress.create_server_certificate(actors, actors/'loader-https', COLIMA_HOST_ENDPOINT)
+    if dedicated_core:
+        node_names.append('room-core')
+    for name in node_names+['account']:
         node = actors/name
         config = json.loads((node/'configuration.json').read_text())
         private_json(node/'candidate.json',config)
@@ -430,6 +487,7 @@ def seed(args, kind, database, directory, manifest):
         # fixture writes. Baseline uses its frozen schema and identical inputs.
         run_command(['bash',str(checkout/'IMV2/scripts/install_v2_realtime_journal.sh'),
                      '--','-d',database],log,pg_env)
+        run_command(psql+['-f',str(checkout/'IMV2/sql/room-dispatch-cdc.sql')],log,pg_env)
     fid = str(uuid.UUID(manifest['fixtureID']))
     run_command(psql+['-c',f"CREATE TABLE public.imv2_disposable_fixture_guard(fixture_id uuid PRIMARY KEY); INSERT INTO public.imv2_disposable_fixture_guard VALUES ('{fid}');"],log,pg_env)
     for name in ('common.sql','auth-control.sql','control.sql','owner.sql'):
@@ -586,12 +644,21 @@ def summarize(reports, codes, requested, reconnect_canary=False, measurement_pha
         attribution='original_scheduled_phase')
     for kind in ('messageLatency', 'messageEndToEndLatency'):
         result['measurementLatency'][kind] = merge_latency_histograms([c.get(kind, {}) for c in cohorts]) if complete else None
-    result['acknowledgedMessagesPerSecond'] = sum(p['messagesAcknowledged']/p['observedDurationSeconds'] for p in phases if p['observedDurationSeconds']>0)
     # Reconnects may make authenticated cumulative counts exceed the population.
     result['capacityCompleted'] = len(reports)==PARTS and not any(codes) and result['peakActive']==requested and all(not r.get('terminalError') for r in reports)
     result['steadyStateCompleted'] = len(phases)==PARTS and all(p['completed'] for p in phases)
+    result['acknowledgedMessagesPerSecond'] = None
+    result['measurementWallWindowSeconds'] = None
     if len(phases)==PARTS and all('startedAtUnixMilliseconds' in p and 'endedAtUnixMilliseconds' in p for p in phases):
-        result['steadyStateCommonWindowSeconds']=max(0,min(p['endedAtUnixMilliseconds'] for p in phases)-max(p['startedAtUnixMilliseconds'] for p in phases))/1000
+        starts = [p['startedAtUnixMilliseconds'] for p in phases]
+        ends = [p['endedAtUnixMilliseconds'] for p in phases]
+        result['steadyStateCommonWindowSeconds'] = max(0, min(ends) - max(starts)) / 1000
+        wall_seconds = (max(ends) - min(starts)) / 1000
+        if wall_seconds > 0:
+            # Every shard contributes only ACKs received during its own phase.
+            # A shard that exits early contributes zero for the remaining wall time.
+            result['measurementWallWindowSeconds'] = wall_seconds
+            result['acknowledgedMessagesPerSecond'] = sum(p['messagesAcknowledged'] for p in phases) / wall_seconds
         result['steadyStateCommonWindowPassed']=result['steadyStateCommonWindowSeconds']>=.9*min(p['durationSeconds'] for p in phases)
     else:
         result['steadyStateCommonWindowSeconds']=0
@@ -622,13 +689,13 @@ def summarize(reports, codes, requested, reconnect_canary=False, measurement_pha
     return result
 
 
-def capture_foreground_wake_witness(args, database, directory, lagging_rooms):
+def capture_foreground_progress_witness(args, database, directory, lagging_rooms):
     """Best-effort read-only evidence, independent of delivery acceptance."""
     try:
         selected = sorted({str(uuid.UUID(room)) for room in lagging_rooms})[:256]
     except (ValueError, TypeError, AttributeError):
         try:
-            private_json(directory/'foreground-wake-witness.json',
+            private_json(directory/'foreground-progress-witness.json',
                          dict(formatVersion=1, status='missing', errorCode='invalid_room_identity'))
         except OSError:
             pass
@@ -649,21 +716,19 @@ def capture_foreground_wake_witness(args, database, directory, lagging_rooms):
         observed AS MATERIALIZED (SELECT clock_timestamp() AS observed_at),
         evidence AS (
             SELECT selected.room_id, room.room_sequence AS committed_head,
-                   CASE WHEN room.room_id IS NULL THEN 'room_missing'
-                        WHEN wake.room_id IS NULL THEN 'no_dirty_head'
-                        ELSE 'dirty_head_present' END AS status,
-                   wake.pending, wake.room_sequence AS target_high_watermark,
-                   wake.revision, wake.owner_epoch, wake.room_control_version
+                   CASE WHEN room.room_id IS NULL THEN 'room_missing' ELSE 'room_found' END AS status,
+                   room.membership_revision, room.owner_epoch,
+                   dispatch.delivered_through, dispatch.pending_through, dispatch.active_sequence
             FROM selected CROSS JOIN observed
             LEFT JOIN im_v2.rooms AS room ON room.room_id = selected.room_id
-            LEFT JOIN im_v2.realtime_dirty_room_heads AS wake ON wake.room_id = selected.room_id
+            LEFT JOIN im_v2.room_dispatch_progress AS dispatch ON dispatch.room_id = selected.room_id
         )
         SELECT json_build_object(
             'databaseObservedAt', (SELECT observed_at FROM observed),
             'rooms', (SELECT json_agg(evidence ORDER BY room_id) FROM evidence))::text
         """
     try:
-        pg_env = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user)
+        pg_env = postgres_evidence_environment(args)
         pg_env['PGOPTIONS'] = (pg_env.get('PGOPTIONS', '') +
                                ' -c default_transaction_read_only=on -c statement_timeout=4000').strip()
         result = subprocess.run(['psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
@@ -683,7 +748,7 @@ def capture_foreground_wake_witness(args, database, directory, lagging_rooms):
         witness['errorCode'] = 'diagnostic_read_failed'
     witness['clientObservedAfterUnixSeconds'] = time.time()
     try:
-        private_json(directory/'foreground-wake-witness.json', witness)
+        private_json(directory/'foreground-progress-witness.json', witness)
     except OSError:
         # Diagnostics must not replace the original quality result or failure.
         pass
@@ -751,14 +816,13 @@ def capture_preclose_witness(args, database, directory, loaders, counts, request
         SELECT json_build_object('databaseObservedAt',(SELECT observed_at FROM observed),
           'rooms',(SELECT json_agg(json_build_object(
             'roomID',selected.room_id,'committedHead',room.room_sequence,
-            'status',CASE WHEN room.room_id IS NULL THEN 'room_missing'
-                          WHEN wake.room_id IS NULL THEN 'no_dirty_head' ELSE 'dirty_head_present' END,
-            'pending',wake.pending,'targetHighWatermark',wake.room_sequence,
-            'revision',wake.revision,'ownerEpoch',wake.owner_epoch,
-            'roomControlVersion',wake.room_control_version)
+            'status',CASE WHEN room.room_id IS NULL THEN 'room_missing' ELSE 'room_found' END,
+            'membershipRevision',room.membership_revision,'ownerEpoch',room.owner_epoch,
+            'deliveredThrough',dispatch.delivered_through,'pendingThrough',dispatch.pending_through,
+            'activeSequence',dispatch.active_sequence)
             ORDER BY selected.room_id)
             FROM selected LEFT JOIN im_v2.rooms room USING(room_id)
-            LEFT JOIN im_v2.realtime_dirty_room_heads wake USING(room_id)))::text
+            LEFT JOIN im_v2.room_dispatch_progress dispatch USING(room_id)))::text
         """
     sampled_live = all(slot.get('state') == 'active' and slot.get('physicalConnectionID')
                        and slot.get('coverage') is not None and len(slot.get('rooms', [])) == 1
@@ -782,7 +846,7 @@ def capture_preclose_witness(args, database, directory, loaders, counts, request
     workers_live = not any((directory/f'checkpoint-response-{part}.json.closed').exists() for part in range(PARTS))
     closure_diagnostic_ok = preclose_closure_diagnostic_ok(directory)
     still_live = processes_live and workers_live and closure_diagnostic_ok
-    private_json(output, dict(formatVersion=1, status='observed' if still_live and sampled_live else 'incomplete',
+    private_json(output, dict(formatVersion=2, status='observed' if still_live and sampled_live else 'incomplete',
         reason=('loader_exited_during_database_snapshot' if not processes_live
                 else 'checkpoint_stopped_during_database_snapshot' if not workers_live
                 else 'checkpoint_close_marker_failed' if not closure_diagnostic_ok
@@ -799,13 +863,13 @@ def capture_preclose_witness(args, database, directory, loaders, counts, request
 def finish_preclose_witness(directory, reason):
     path = directory/'preclose-recovery-witness.json'
     if not path.exists():
-        private_json(path, dict(formatVersion=1, status='incomplete', reason=reason,
+        private_json(path, dict(formatVersion=2, status='incomplete', reason=reason,
                                 capacityEvidence=False, changesQuality=False))
 
 
-def verify_foreground_cursors(args, database, directory):
+def verify_foreground_cursors(args, database, directory, hot_group=None):
     """Compare each actual foreground viewer with independent committed room heads."""
-    pg_env=dict(os.environ,PGHOST=args.pg_host,PGPORT=str(args.pg_port),PGUSER=args.pg_user)
+    pg_env=postgres_evidence_environment(args)
     heads_path=directory/'committed-room-heads.txt'
     with heads_path.open('x') as output:
         subprocess.run(['psql','-X','-A','-t','-v','ON_ERROR_STOP=1','-d',database,'-c',
@@ -814,6 +878,8 @@ def verify_foreground_cursors(args, database, directory):
     heads={room:int(sequence) for room,sequence in (line.split('|') for line in heads_path.read_text().splitlines())}
     checked=missing=behind=ahead=0
     lagging_rooms=set()
+    group_id = str(uuid.UUID(hot_group['roomID'])) if hot_group else None
+    group_viewers = dict(checked=0, missing=0, behind=0, ahead=0)
     for part in range(PARTS):
         report_path=directory/f'report-{part}.json'
         if not report_path.exists():continue
@@ -824,16 +890,32 @@ def verify_foreground_cursors(args, database, directory):
             room=credential['targetRoomIDs'][0].lower()
             applied=cursors.get((index,room));head=heads.get(room)
             checked+=1
-            if applied is None or head is None:missing+=1
+            group_viewer = room == group_id
+            if group_viewer: group_viewers['checked'] += 1
+            if applied is None or head is None:
+                missing+=1
+                if group_viewer: group_viewers['missing'] += 1
             elif applied<head:
                 behind+=1
                 lagging_rooms.add(room)
-            elif applied>head:ahead+=1
+                if group_viewer: group_viewers['behind'] += 1
+            elif applied>head:
+                ahead+=1
+                if group_viewer: group_viewers['ahead'] += 1
     proof=dict(checkedForegroundViewers=checked,missing=missing,behindCommittedHead=behind,
                aheadOfCommittedHead=ahead,passed=checked==sum(1 for _ in (args.fixture/'credentials.jsonl').open()) and missing==0 and behind==0 and ahead==0)
+    if hot_group:
+        proof['hotGroup'] = dict(group_viewers, members=hot_group['members'], committedRoomSequence=heads.get(group_id))
+        try:
+            proof['hotGroup']['cdcProgress'] = json.loads(fault_read_query(args, database,
+                "SELECT COALESCE((SELECT json_build_object('deliveredThrough',delivered_through,"
+                "'pendingThrough',pending_through,'activeSequence',active_sequence) "
+                f"FROM im_v2.room_dispatch_progress WHERE room_id='{group_id}'::uuid),'null'::json)"))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            proof['hotGroup']['cdcProgressUnavailable'] = True
     private_json(directory/'foreground-delivery-proof.json',proof)
     if lagging_rooms:
-        capture_foreground_wake_witness(args, database, directory, lagging_rooms)
+        capture_foreground_progress_witness(args, database, directory, lagging_rooms)
     return proof
 
 
@@ -857,9 +939,16 @@ def postgres_statement_category_case(column):
     return rf"""CASE
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*imv2_plain_direct_append[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'message_append'
 {admission_cases}
+   WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*imv2_sync_pull_page[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_pull_page'
+   WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*imv2_sync_issue_capabilities[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_issue_capabilities'
+   WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*imv2_sync_ack[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_ack'
    WHEN {operation} AND {column} ~* '(shard_admission_pools|room_admission)' THEN 'admission_credit'
    WHEN {operation} AND {column} ~* 'realtime_partition_leases' THEN 'realtime_partition_control'
    WHEN {operation} AND {column} ~* 'user_live_presence_leases' THEN 'presence'
+   WHEN {operation} AND {column} ~* 'room_dispatch_progress' THEN 'room_cdc_progress'
+   WHEN {operation} AND {column} ~* 'user_state_event_receipts' AND {column} ~* 'room_head' THEN 'room_cdc_account_append'
+   WHEN {operation} AND {column} ~* 'user_sync_sequences' THEN 'account_sequence'
+   WHEN {operation} AND {column} ~* 'user_projection_ready' THEN 'account_snapshot_projection'
    WHEN {operation} AND {column} ~* '(messages|message_send_completions)' THEN 'message_append'
    WHEN {operation} AND {column} ~* '(FROM|UPDATE)[[:space:]]+[^[:space:]]*rooms([[:space:]]|$)' AND
         {column} ~* 'FOR[[:space:]]+(NO[[:space:]]+KEY[[:space:]]+UPDATE|UPDATE|SHARE|KEY[[:space:]]+SHARE)' THEN 'room_state_lock'
@@ -882,6 +971,11 @@ def postgres_statement_category_probe_sql():
         ('update_admission', 'UPDATE im_v2.shard_admission_pools SET command_window_used=1', 'admission_credit'),
         ('update_presence', 'UPDATE im_v2.user_live_presence_leases SET expires_at=clock_timestamp()', 'presence'),
         ('locked_room_state', 'SELECT room_sequence FROM im_v2.rooms FOR UPDATE', 'room_state_lock'),
+        ('cdc_progress', 'SELECT pending_through FROM im_v2.room_dispatch_progress', 'room_cdc_progress'),
+        ('cdc_account_append', "WITH input AS (SELECT 'room_head') SELECT * FROM im_v2.user_state_event_receipts", 'room_cdc_account_append'),
+        ('sync_pull_page', '/* imv2_sync_pull_page */ WITH active AS (SELECT 1) SELECT * FROM active', 'sync_pull_page'),
+        ('sync_issue_capabilities', '/* imv2_sync_issue_capabilities */ WITH tokens AS (SELECT 1) SELECT * FROM tokens', 'sync_issue_capabilities'),
+        ('sync_ack', '/* imv2_sync_ack */ WITH active AS (SELECT 1) SELECT * FROM active', 'sync_ack'),
         ('begin', 'BEGIN', 'transaction_control'),
         ('commit', 'COMMIT', 'transaction_control'),
         ('set_config', "SELECT set_config('lock_timeout','1s',true)", 'transaction_control'),
@@ -894,7 +988,13 @@ def postgres_statement_category_probe_sql():
  SELECT json_agg(json_build_object('name',name,'expected',expected,'actual',actual,'passed',expected=actual)) FROM classified;"""
 
 
-def postgres_hotspot_sample_sql():
+def postgres_hotspot_sample_sql(hot_group=None):
+    group_progress = 'NULL'
+    if hot_group:
+        room = str(uuid.UUID(hot_group['roomID']))
+        group_progress = f"""(SELECT json_build_object('room_sequence',r.room_sequence,
+      'delivered_through',p.delivered_through,'pending_through',p.pending_through,'active_sequence',p.active_sequence)
+     FROM im_v2.rooms r LEFT JOIN im_v2.room_dispatch_progress p USING(room_id) WHERE r.room_id='{room}'::uuid)"""
     return f"""
 WITH activity_snapshot AS MATERIALIZED (
  SELECT pid, datname, state, wait_event_type, wait_event, xact_start, query_start,
@@ -977,7 +1077,16 @@ SELECT json_build_object(
    FROM pg_stat_user_tables WHERE relname IN (
      'user_live_presence_leases','realtime_partition_leases',
      'rooms','room_admission','shard_admission_pools','messages','message_send_completions',
-     'realtime_dirty_room_heads','user_sync_wake_outbox') ORDER BY schemaname,relname) t),
+     'user_sync_wake_outbox','room_dispatch_progress',
+     'user_state_event_receipts','user_sync_log','user_projection_effects','user_projection_ready',
+     'account_notification_outbox','sync_tokens','sync_receipts') ORDER BY schemaname,relname) t),
+ 'room_cdc', (SELECT json_build_object('active',active,'wal_status',wal_status,
+      'restart_lsn',restart_lsn,'confirmed_flush_lsn',confirmed_flush_lsn,
+      'retained_wal_bytes',pg_wal_lsn_diff(pg_current_wal_lsn(),restart_lsn),
+      'unconfirmed_wal_bytes',pg_wal_lsn_diff(pg_current_wal_lsn(),confirmed_flush_lsn),
+      'safe_wal_bytes',safe_wal_size)
+     FROM pg_replication_slots WHERE database=current_database() AND slot_name='imv2_room_dispatch'),
+ 'hot_group_progress', {group_progress},
  'database', (SELECT row_to_json(d) FROM (
    SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit,
           blk_read_time, blk_write_time, deadlocks, conflicts,
@@ -995,6 +1104,8 @@ def postgres_sampler_failure_category(returncode, stderr):
     patterns = (
         ('timeout expired', 'connection_timeout'),
         ('connection refused', 'connection_refused'),
+        ("can't assign requested address", 'source_address_unavailable'),
+        ('cannot assign requested address', 'source_address_unavailable'),
         ('too many clients', 'connection_capacity'),
         ('remaining connection slots', 'connection_capacity'),
         ('authentication failed', 'authentication'),
@@ -1010,16 +1121,48 @@ def postgres_sampler_failure_category(returncode, stderr):
     return 'connection_error' if returncode == 2 else 'statement_error'
 
 
-def sample_owned_postgres(args, database):
-    """Only sample this runner's cluster; never retain SQL text or client inputs."""
+def probe_postgres_connectivity(args, database, stop, destination):
+    """Read-only SQL probes on both transports, with independent deadlines."""
+    def probe(host):
+        start = time.monotonic()
+        environment = dict(os.environ, PGHOST=str(host), PGPORT=str(args.pg_port), PGUSER=args.pg_user,
+                           PGCONNECT_TIMEOUT='2', PGAPPNAME='imv2_benchmark_connectivity',
+                           PGOPTIONS='-c statement_timeout=1500')
+        environment.pop('PGHOSTADDR', None)
+        environment.pop('PGSERVICE', None)
+        try:
+            result = subprocess.run([str(args.pg_bin_directory/'psql'), '-XAt', '-v', 'ON_ERROR_STOP=1',
+                                     '-d', database, '-c', 'SELECT 1'], env=environment,
+                                    text=True, capture_output=True, timeout=3)
+            if result.returncode:
+                status = postgres_sampler_failure_category(result.returncode, result.stderr)
+            else:
+                status = 'ok' if result.stdout.strip() == '1' else 'invalid_response'
+        except subprocess.TimeoutExpired:
+            status = 'probe_deadline'
+        except OSError:
+            status = 'probe_error'
+        return dict(status=status, elapsedSeconds=time.monotonic()-start)
+
+    with destination.open('x') as evidence, ThreadPoolExecutor(max_workers=2) as pool:
+        while not stop.wait(2):
+            started = time.time()
+            tcp = pool.submit(probe, args.pg_host)
+            unix = pool.submit(probe, owned_postgres_socket_path(args).parent)
+            evidence.write(json.dumps(dict(time=started, tcp=tcp.result(), unix=unix.result()))+'\n')
+            evidence.flush()
+
+
+def sample_owned_postgres(args, database, hot_group=None):
+    """Sample a disposable test cluster without retaining SQL text or client inputs."""
     sampled_at = time.time()
-    environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port),
-                       PGUSER=args.pg_user, PGCONNECT_TIMEOUT='2',
+    environment = postgres_evidence_environment(args, PGCONNECT_TIMEOUT='2',
                        PGAPPNAME='imv2_benchmark_metrics', PGOPTIONS='-c statement_timeout=1500')
-    statement = postgres_hotspot_sample_sql()
+    statement = postgres_hotspot_sample_sql(hot_group)
     sample = dict(time=sampled_at, postmasterPID=args.owned_postgres_pid,
-                  samplerVersion='pg-hotspot-v3', queryCategoryVersion='message-append-v4',
-                  walScope='owned_cluster', statisticsScope='current_database')
+                  samplerVersion='pg-hotspot-v6', queryCategoryVersion='message-append-v6',
+                  walScope='owned_cluster' if args.owned_postgres_pid is not None else 'external_test_cluster',
+                  statisticsScope='current_database')
     statistics_started = time.monotonic()
     try:
         result = subprocess.run([str(args.pg_bin_directory/'psql'), '-X', '-At',
@@ -1148,8 +1291,7 @@ def derive_postgres_rates(current, previous):
 
 
 def wait_for_database_client_drain(args, database):
-    environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port),
-                       PGUSER=args.pg_user, PGCONNECT_TIMEOUT='2', PGOPTIONS='-c statement_timeout=1500')
+    environment = postgres_evidence_environment(args, PGCONNECT_TIMEOUT='2', PGOPTIONS='-c statement_timeout=1500')
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         result = subprocess.run([str(args.pg_bin_directory/'psql'), '-X', '-At', '-d', database, '-c',
@@ -1204,17 +1346,32 @@ def trim_owned_app_journal(args, database):
     return evidence
 
 
-def fault_read_query(args, database, sql):
+def fault_read_query(args, database, sql, *, statement_timeout_ms=1500, process_timeout=3):
     # Only this bounded reader changes connection policy; writer environments do not.
-    environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port),
-                       PGUSER=args.pg_user, PGCONNECT_TIMEOUT='2',
-                       PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=1500')
+    environment = postgres_evidence_environment(args, PGCONNECT_TIMEOUT='2',
+                       PGOPTIONS=f'-c default_transaction_read_only=on -c statement_timeout={statement_timeout_ms}')
     result = subprocess.run([str(args.pg_bin_directory/'psql'), '-X', '-At', '-v', 'ON_ERROR_STOP=1',
                              '-d', database, '-c', sql], env=environment,
-                            capture_output=True, text=True, timeout=3)
+                            capture_output=True, text=True, timeout=process_timeout)
     if result.returncode:
         raise RuntimeError('canary_read_failed')
     return result.stdout.strip()
+
+
+def verify_room_cdc_drain(args, database, directory):
+    """Compare every room's retained fact head and delivery cursor in one snapshot."""
+    path = directory/'room-cdc-drain-proof.json'
+    if path.exists():
+        return json.loads(path.read_text())
+    try:
+        proof = json.loads(fault_read_query(args, database, ROOM_CDC_DRAIN_SQL,
+                                             statement_timeout_ms=5000, process_timeout=8))
+        proof['passed'] = (proof['sourceRooms'] > 0 and proof['slotUsable'] is True
+                           and all(proof[key] == 0 for key in ('roomsBehind', 'pendingRooms', 'unfinishedPages')))
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        proof = dict(passed=False, failureCode='cdc_drain_read_failed')
+    private_json(path, proof)
+    return proof
 
 
 def benchmark_message_send_window(args, kind):
@@ -1296,17 +1453,26 @@ def workload_tcp_tuple_count(gateway_port, local_port_base, deployment=None):
 
 
 def run_revision(args, kind, actors, counts, manifest):
+    if kind == 'candidate' and args.shared_postgres and args.dedicated_room_core:
+        # Each revision creates a new database, but PostgreSQL slot names span the cluster.
+        occupied = fault_read_query(args, 'postgres', "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots "
+                                    "WHERE slot_name = 'imv2_room_dispatch')")
+        if occupied != 'f':
+            raise RuntimeError('Room CDC slot imv2_room_dispatch is already in use. Run with an isolated PostgreSQL instance.')
     directory = args.output_dir/kind
     directory.mkdir(mode=0o700)
     # A previous revision's local TIME_WAIT tuples cannot be reused immediately.
     # Observe only this workload's source range and Gateway destination ports.
-    origin=time.monotonic()
-    while True:
-        lingering=workload_tcp_tuple_count(args.gateway_port, args.loader_local_port_base, getattr(args, 'server_deployment', None))
-        if not lingering:break
-        if time.monotonic()-origin>60:raise TimeoutError('previous owned workload TCP tuples have not retired')
-        time.sleep(1)
-    private_json(directory/'source-port-wait.json',dict(elapsedSeconds=time.monotonic()-origin,remainingOwnedTuples=0))
+    colima_loaders = getattr(args, 'colima_loaders', None)
+    if colima_loaders is None:
+        origin=time.monotonic()
+        while True:
+            lingering=workload_tcp_tuple_count(args.gateway_port, args.loader_local_port_base, getattr(args, 'server_deployment', None))
+            if not lingering:break
+            if time.monotonic()-origin>60:raise TimeoutError('previous owned workload TCP tuples have not retired')
+            time.sleep(1)
+        private_json(directory/'source-port-wait.json',dict(elapsedSeconds=time.monotonic()-origin,remainingOwnedTuples=0))
+    loader_run_id = uuid.uuid4().hex if colima_loaders else None
     database = 'imv2_va_actor_' + kind + '_' + uuid.uuid4().hex[:12]
     private_json(directory/'database.json',dict(name=database,fixtureID=manifest['fixtureID'],disposable=True))
     seed(args,kind,database,directory,manifest)
@@ -1328,6 +1494,7 @@ def run_revision(args, kind, actors, counts, manifest):
     loader_report_drain = LoaderFailureReportDrain(getattr(args, 'loader_report_drain_seconds', 120))
     app_expected_killed = set()
     stop_monitor = threading.Event()
+    dedicated_core = getattr(args, 'dedicated_room_core', False)
     def start(command, name, environment=None):
         stream=(directory/(name+'.log')).open('x'); streams.append(stream)
         if getattr(args, 'server_deployment', None) is not None:
@@ -1366,14 +1533,24 @@ def run_revision(args, kind, actors, counts, manifest):
                     metrics.write(json.dumps(dict(time=time.time(),samples=samples,
                         samplingStartedAtUnixSeconds=sampling_started,
                         samplingCompletedAtUnixSeconds=sampling_completed))+'\n')
-                if args.owned_postgres_pid is not None or (args.server_deployment and
+                if dedicated_core:
+                    try:
+                        sample = dict(body=gateway_metrics(args, NODES, node_name='room-core'))
+                    except Exception as error:
+                        sample = dict(error=str(error))
+                    with (directory/'room-core-metrics.jsonl').open('a') as metrics:
+                        metrics.write(json.dumps(dict(time=time.time(), **sample))+'\n')
+                if args.owned_postgres_pid is not None or getattr(args, 'isolated_postgres_statistics', False) or (args.server_deployment and
                         json.loads(args.server_deployment.read_text()).get('postgres')):
-                    current_postgres = sample_owned_postgres(args, database)
+                    current_postgres = sample_owned_postgres(args, database, manifest.get('hotGroup'))
                     current_postgres['rates'] = derive_postgres_rates(current_postgres, previous_postgres)
                     previous_postgres = current_postgres
                     with (directory/'postgres-metrics.jsonl').open('a') as metrics:
                         metrics.write(json.dumps(current_postgres)+'\n')
     thread=threading.Thread(target=monitor,daemon=True)
+    connectivity_thread = threading.Thread(target=probe_postgres_connectivity, daemon=True,
+        args=(args, database, stop_monitor, directory/'postgres-connectivity.jsonl')) \
+        if getattr(args, 'pg_connectivity_diagnostics', False) else None
     def monitor_recovery_scheduling():
         # Separate from the potentially slow full scrape. Completed-span totals
         # remain useful even if one observation arrives after its intended time.
@@ -1397,36 +1574,50 @@ def run_revision(args, kind, actors, counts, manifest):
                     samplingCompletedAtUnixSeconds=time.time()))+'\n')
                 stream.flush()
     scheduling_thread = threading.Thread(target=monitor_recovery_scheduling, daemon=True) if getattr(args, 'recovery_scheduling_metrics', False) else None
+
+    def wait_for_room_core(process, metrics_index, *, node_name=None):
+        deadline = time.monotonic() + 45
+        while True:
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('single Core did not become ready before ingress launch')
+            try:
+                gateway_metrics(args, metrics_index, node_name=node_name)
+                return
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                time.sleep(0.25)
+
     try:
         if kind=='baseline':
             start([str(args.nats_binary),'-a','127.0.0.1','-p',str(args.nats_port)],'nats')
         account_values=account_env(args,kind,database,actors,manifest)
         account_binary=args.baseline_account_binary if kind=='baseline' else args.candidate_account_binary
         start([str(account_binary)],'account',account_values)
+        edge_tls = actors/('loader-https' if colima_loaders else 'account' if args.server_deployment else 'gateway-0')
         for i in range(NODES):
             edge_config=directory/f'edge-configuration-{i}.json'
             private_json(edge_config,dict(listenPort=args.https_port+i,upstreamPort=args.account_port,
                          listenHost='0.0.0.0' if args.server_deployment else '127.0.0.1',upstreamHost='127.0.0.1',
-                         certificate=str(args.app_tls_certificate if app_canary_enabled(args) else actors/('account' if args.server_deployment else 'gateway-0')/'tls.pem'),
-                         key=str(args.app_tls_key if app_canary_enabled(args) else actors/('account' if args.server_deployment else 'gateway-0')/'tls.key'),
+                         certificate=str(args.app_tls_certificate if app_canary_enabled(args) else edge_tls/'tls.pem'),
+                         key=str(args.app_tls_key if app_canary_enabled(args) else edge_tls/'tls.key'),
                          edgeAuthorizationSecret=account_values['IM_V2_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64'],
                          maximumUpstreamConnections=128))
             start(['python3',str(ROOT/'IMV2/scripts/v2_benchmark_https_edge.py'),
                    '--configuration',str(edge_config),'--metrics',str(directory/f'edge-metrics-{i}.jsonl')],f'edge-{i}')
         binary = args.baseline_binary if kind=='baseline' else args.candidate_binary
         gateway_environments = [gateway_env(args,kind,database,i,actors,manifest) for i in range(NODES)]
+        core_environment = (gateway_env(args, kind, database, NODES, actors, manifest, node_name='room-core')
+                            if dedicated_core else gateway_environments[0])
+        if kind == 'candidate' and args.single_core:
+            cross_room_limit = int(core_environment['IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT'])
+            print(f'{kind}: Room Core cross-room write limit {cross_room_limit}', flush=True)
+        if dedicated_core:
+            core = start([str(binary)], 'room-core', core_environment)
+            wait_for_room_core(core, NODES, node_name='room-core')
+            print(f'{kind}: dedicated Room Core ready', flush=True)
         for i in range(NODES):
             gateways.append(start([str(binary)], f'gateway-{i}', gateway_environments[i]))
-            if i == 0 and NODES > 1 and getattr(args, 'single_core', False):
-                deadline = time.monotonic() + 45
-                while True:
-                    if gateways[0].poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError('single Core did not become ready before ingress launch')
-                    try:
-                        gateway_metrics(args, 0)
-                        break
-                    except (OSError, RuntimeError):
-                        time.sleep(0.25)
+            if i == 0 and NODES > 1 and args.single_core and not dedicated_core:
+                wait_for_room_core(gateways[0], 0)
         def restart_gateway(index):
             replacement = start([str(binary)], f'gateway-{index}-restarted', gateway_environments[index])
             service_processes.append(replacement)
@@ -1434,6 +1625,7 @@ def run_revision(args, kind, actors, counts, manifest):
         ingress.start(args, directory, NODES, start)
         service_processes=list(processes)
         thread.start()
+        if connectivity_thread is not None: connectivity_thread.start()
         if scheduling_thread is not None: scheduling_thread.start()
         deadline=time.monotonic()+120
         while True:
@@ -1454,7 +1646,7 @@ def run_revision(args, kind, actors, counts, manifest):
                         try:
                             body = gateway_metrics(args,index)
                             if re.search(r'^im_v2_actor_realtime_service_qualified 1$', body, re.M): eligible += 1
-                        except (OSError, ValueError): pass
+                        except (OSError, ValueError, subprocess.SubprocessError): pass
                     if eligible == NODES and ingress.ready(args, directory, NODES):
                         private_json(directory/'service-readiness.json', dict(qualifiedNodes=eligible,
                             expectedNodes=NODES, checkedAt=time.time(), beforeClientAdmission=True))
@@ -1505,8 +1697,10 @@ def run_revision(args, kind, actors, counts, manifest):
         failure_stage = 'workload'
         def loader_command(i, count):
             client_gateway = i % NODES
-            command=[str(args.loader_binary),'--benchmark-wire-version',str(45 if kind=='baseline' else CANDIDATE_WIRE_VERSION),'--host',endpoint(args, f'gateway-{client_gateway}'),'--port',str(args.gateway_port+client_gateway),
-                     '--account-base-url',f'https://{hostname(args, "account" if args.server_deployment else f"gateway-{client_gateway}")}:{args.https_port+client_gateway}',
+            gateway_address = COLIMA_HOST_ENDPOINT if colima_loaders else endpoint(args, f'gateway-{client_gateway}')
+            account_dns = COLIMA_HOST_ENDPOINT if colima_loaders else hostname(args, 'account' if args.server_deployment else f'gateway-{client_gateway}')
+            command=[str(args.loader_binary),'--benchmark-wire-version',str(45 if kind=='baseline' else CANDIDATE_WIRE_VERSION),'--host',gateway_address,'--port',str(args.gateway_port+client_gateway),
+                     '--account-base-url',f'https://{account_dns}:{args.https_port+client_gateway}',
                      '--server-name',hostname(args, f'gateway-{client_gateway}'),'--ca-path',str(actors/'ca/cert.pem'),
                      '--credentials',str(args.output_dir/f'part-{i}.jsonl'),'--report',str(directory/f'report-{i}.json'),
                      '--revision',kind,'--connections',str(count),'--ramp-per-second',str(args.loader_ramp_per_second),'--ramp-batch-size',str(args.loader_ramp_batch_size),
@@ -1518,6 +1712,7 @@ def run_revision(args, kind, actors, counts, manifest):
                      '--peer-topology','ring','--max-rss-mb','1800','--max-failure-percent',
                      loader_failure_guard_percent(args.diagnostic_observe_through_failures),
                      '--scenario',str(args.scenario),'--scenario-rate-scale',str(1/PARTS),
+                     '--scenario-message-shard',f'{i}/{PARTS}',
                      '--scenario-ready-path',str(directory/f'part-{i}-ready.json'),
                      '--scenario-start-barrier-path',str(barrier_path)]
             if ingress.enabled(args):
@@ -1533,7 +1728,7 @@ def run_revision(args, kind, actors, counts, manifest):
                                       '--max-failure-percent': '0'}.items():
                     command[command.index(option) + 1] = value
                 command += ['--online-only', '1']
-            if not args.server_deployment:
+            if not args.server_deployment and not colima_loaders:
                 at = command.index('--hold-seconds')
                 command[at:at] = ['--local-port-base', str(
                     args.loader_local_port_base + (i // NODES) * LOADER_LOCAL_PORT_SPAN)]
@@ -1551,6 +1746,10 @@ def run_revision(args, kind, actors, counts, manifest):
         for i in initial_indices:
             command = loader_command(i, counts[i])
             private_json(directory/f'command-{i}.json', command)
+            if colima_loaders:
+                command = colima_loader_command(colima_loaders, command,
+                    inputs=(args.output_dir/f'part-{i}.jsonl', actors/'ca/cert.pem', args.scenario),
+                    output=directory, run_id=loader_run_id)
             loaders.append(start(command, f'load-{i}'))
         deadline=time.monotonic()+args.timeout_seconds
         barrier_released=False
@@ -1572,7 +1771,12 @@ def run_revision(args, kind, actors, counts, manifest):
                     raise RuntimeError('scenario barrier requires every requested connection active')
                 release=int(time.time()*1000)+3000
                 temporary=directory/'scenario-start-barrier.tmp'
-                private_json(temporary,dict(releaseAtUnixMilliseconds=release))
+                barrier = dict(releaseAtUnixMilliseconds=release)
+                if args.capacity_10k:
+                    start = release + args.capacity_window_offset * 1000
+                    barrier['capacityWindow'] = dict(phase=args.measurement_phase, startUnixMilliseconds=start,
+                                                     endUnixMilliseconds=start + WINDOW_SECONDS * 1000)
+                private_json(temporary, barrier)
                 temporary.rename(barrier_path)
                 barrier_released=True
                 print(f'{kind}: all {sum(counts[i] for i in initial_indices)} initial connections warm; common scenario barrier released',flush=True)
@@ -1591,12 +1795,19 @@ def run_revision(args, kind, actors, counts, manifest):
             finish_preclose_witness(directory, 'loader_exited_or_response_missing_before_capture')
         failure_stage = 'report_aggregation'
         loader_report_drain.observe([p.poll() for p in loaders], time.monotonic())
-        reports=[json.loads((directory/f'report-{i}.json').read_text()) for i in range(PARTS) if (directory/f'report-{i}.json').exists()]
+        reports = []
         expected_wire = 45 if kind == 'baseline' else CANDIDATE_WIRE_VERSION
-        expected_algorithm = args.loader_algorithm_source_sha256
-        if any(report.get('benchmarkWireVersion') != expected_wire or
-               report.get('algorithmSourceSHA256') != expected_algorithm for report in reports):
-            raise RuntimeError('Loader report wire adapter/common algorithm identity mismatch; no capacity comparison')
+        for index in range(PARTS):
+            path = directory / f'report-{index}.json'
+            if not path.exists():
+                continue
+            report = json.loads(path.read_text())
+            if (report.get('benchmarkWireVersion') != expected_wire
+                    or report.get('algorithmSourceSHA256') != args.loader_algorithm_source_sha256
+                    or report.get('scenarioMessageShardIndex') != index
+                    or report.get('scenarioMessageShardCount') != PARTS):
+                raise RuntimeError('Loader report wire, algorithm or message shard identity mismatch; no capacity comparison')
+            reports.append(report)
         result=summarize(reports,[p.returncode for p in loaders],manifest['users'], args.planned_reconnect_inflight_canary, args.measurement_phase, online_only=args.online_only)
         if args.planned_reconnect_inflight_canary:
             failure_stage = 'planned_reconnect_fact_drain'
@@ -1628,13 +1839,17 @@ def run_revision(args, kind, actors, counts, manifest):
             result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True,
                 status='not_applicable_no_room_subscriptions')
         else:
-            result['foregroundDelivery']=verify_foreground_cursors(args,database,directory)
+            result['foregroundDelivery']=verify_foreground_cursors(args,database,directory,manifest.get('hotGroup'))
             result['qualityPassed']=result['qualityPassed'] and result['foregroundDelivery']['passed']
         if args.room_notification_loss_canary:
             proof = room_notification_loss_proof(reports, result['foregroundDelivery'])
             result['roomNotificationLossCanary'] = proof
             private_json(directory/'room-notification-loss-canary.json', proof)
             result['qualityPassed'] = result['qualityPassed'] and proof['passed']
+        if getattr(args, 'capacity_10k', False):
+            result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
+            result['capacity10k'] = capacity_10k_report(directory, result, reports, PARTS, NODES,
+                                                      diagnostic=args.diagnostic_run)
         private_json(directory/'result.json',result)
         if loader_report_drain.started is not None:
             failure_stage = 'workload'
@@ -1655,6 +1870,7 @@ def run_revision(args, kind, actors, counts, manifest):
             except OSError: pass
         stop_monitor.set()
         if thread.is_alive(): thread.join(timeout=10)
+        if connectivity_thread is not None and connectivity_thread.is_alive(): connectivity_thread.join(timeout=4)
         if scheduling_thread is not None and scheduling_thread.is_alive(): scheduling_thread.join(timeout=10)
         app_forced_kills = 0
         service_forced_kills = 0
@@ -1670,6 +1886,12 @@ def run_revision(args, kind, actors, counts, manifest):
                 proc.kill();proc.wait()
                 service_forced_kills += 1
                 if app_canary_enabled(args): app_forced_kills += 1
+        if colima_loaders:
+            try:
+                stopped = stop_colima_loaders(colima_loaders, loader_run_id)
+                private_json_snapshot(directory/'colima-loader-cleanup.json', dict(settled=True, additionalStops=stopped))
+            except (OSError, subprocess.SubprocessError):
+                private_json_snapshot(directory/'colima-loader-cleanup.json', dict(settled=False, runID=loader_run_id))
         # Aggregate lifecycle evidence only: no argv, environment, credentials
         # or database URLs. Loader drain is a separate quality witness.
         private_json_snapshot(directory/'service-cleanup.json', dict(
@@ -1725,10 +1947,17 @@ def run_revision(args, kind, actors, counts, manifest):
                     if args.online_only:
                         failed_result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True, status='not_applicable_no_room_subscriptions')
                     elif not (directory/'foreground-delivery-proof.json').exists():
-                        failed_result['foregroundDelivery'] = verify_foreground_cursors(args, database, directory)
+                        failed_result['foregroundDelivery'] = verify_foreground_cursors(args, database, directory, manifest.get('hotGroup'))
                     else:
                         failed_result['foregroundDelivery'] = json.loads((directory/'foreground-delivery-proof.json').read_text())
                 except Exception: diagnostics['deliveryProofCode'] = 'delivery_proof_failed'
+                if getattr(args, 'capacity_10k', False):
+                    try:
+                        failed_result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
+                    except (OSError, ValueError):
+                        diagnostics['roomCDCDrainCode'] = 'cdc_drain_evidence_unavailable'
+                    failed_result['capacity10k'] = capacity_10k_report(directory, failed_result, reports, PARTS, NODES,
+                                                                     diagnostic=args.diagnostic_run)
                 try:
                     private_json_snapshot(directory/'result.json', failed_result)
                     private_json(directory/'failure-diagnostics.json', diagnostics)
@@ -1736,18 +1965,22 @@ def run_revision(args, kind, actors, counts, manifest):
                     # Do not print exception text, or replace the original failure.
                     print('failed_run_evidence_write_failed', flush=True)
         if args.drop_disposable_databases:
-            pg_env=dict(os.environ,PGHOST=args.pg_host,PGPORT=str(args.pg_port),PGUSER=args.pg_user)
+            pg_env=postgres_evidence_environment(args)
             run_command(['dropdb',database],directory/'cleanup.log',pg_env)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--single-core', action='store_true', help='single local Room Core, without Placement services')
+    parser.add_argument('--dedicated-room-core', action='store_true',
+                        help='start a separate Room Core and send all client traffic to the configured Gateways')
     parser.add_argument('--nodes', type=int, choices=(1, 2, 4, 6, 8), default=6)
     parser.add_argument('--loader-partitions', type=int, default=12)
     parser.add_argument('--maximum-rooms-per-host', type=int, metavar='128...65536')
     parser.add_argument('--actor-identity-seed', help='Test namespace UUID fixing logical Host/voter IDs across repeats')
     parser.add_argument('--server-deployment', type=Path, help='explicit independent VM endpoints and owned process placement')
+    parser.add_argument('--colima-loaders', nargs=2, metavar=('PROFILE', 'IMAGE'),
+                        help='diagnostic: run Linux loaders in Colima while the services run natively')
     parser.add_argument('--server-log-level', choices=('trace','debug','info','notice','warning','error','critical'),
                         help='explicit diagnostic log level; omitted preserves the workload default')
     parser.add_argument('--process-launcher-config', type=Path,
@@ -1760,8 +1993,16 @@ def main():
     parser.add_argument('--kind', choices=('candidate',), default='candidate')
     parser.add_argument('--pg-shared-buffers-mib', type=int,
                         help='explicit owned PostgreSQL shared buffer size in MiB; omit to keep initdb default')
+    parser.add_argument('--pg-max-wal-size-mib', type=int,
+                        help='explicit owned PostgreSQL checkpoint WAL budget; omit to keep initdb default')
+    parser.add_argument('--pg-wal-compression', choices=('off', 'pglz', 'lz4', 'zstd'),
+                        help='explicit compression of full-page WAL images in the owned cluster')
     parser.add_argument('--pg-track-wal-io-timing', action='store_true',
                         help='opt-in owned PostgreSQL WAL I/O timing diagnostic; commit durability stays unchanged')
+    parser.add_argument('--pg-connectivity-diagnostics', action='store_true',
+                        help='sample paired TCP and Unix socket SQL probes on the owned PostgreSQL instance')
+    parser.add_argument('--isolated-postgres-statistics', action='store_true',
+                        help='sample activity and WAL on an explicitly isolated external test PostgreSQL')
     parser.add_argument('--pg-wal-sync-method', choices=('fdatasync', 'open_datasync'),
                         help='explicit owned PostgreSQL durable WAL sync method; omit to keep the platform default')
     parser.add_argument('--candidate-event-loop-threads', type=int, choices=(1, 2, 3, 4), default=4,
@@ -1840,29 +2081,43 @@ def main():
     parser.add_argument('--planned-reconnect-inflight-canary', action='store_true', help='explicit lost-ACK injection; requires small canary <=500 users; never capacity mode')
     parser.set_defaults(baseline_checkout=None, baseline_binary=None, baseline_account_binary=None, nats_binary=None)
     args=parser.parse_args()
-    if args.kind == 'candidate' and args.server_deployment is None:
+    if args.kind == 'candidate' and (args.server_deployment is None or args.dedicated_room_core):
         args.single_core = True
     if not 1 <= args.loader_ramp_per_second <= 1000 or not 1 <= args.loader_ramp_batch_size <= 1000:
         parser.error('invalid per-partition connection admission settings')
     if args.maximum_rooms_per_host is not None and not 128 <= args.maximum_rooms_per_host <= 65536:
         parser.error('maximum rooms per host must be 128...65536')
     try:
-        configure_topology(args.nodes, args.loader_partitions, automatic_source_ports=args.server_deployment is not None)
+        automatic_source_ports = bool(args.server_deployment or args.colima_loaders)
+        configure_topology(args.nodes, args.loader_partitions, automatic_source_ports=automatic_source_ports)
     except ValueError as error:
         parser.error(str(error))
-    if args.single_core and (args.kind != 'candidate' or args.server_deployment is not None
-            or app_canary_enabled(args)):
-        parser.error('single-core requires a local candidate without placement fault or App mode')
+    if args.single_core and (args.kind != 'candidate' or app_canary_enabled(args)
+            or (args.server_deployment is not None and not args.dedicated_room_core)):
+        parser.error('single-core requires a candidate without App mode and a dedicated Room Core for remote runs')
+    if args.dedicated_room_core and (not args.single_core or args.process_launcher_config):
+        parser.error('dedicated Room Core requires native single-core processes')
+    if args.colima_loaders:
+        if args.server_deployment or args.process_launcher_config or app_canary_enabled(args):
+            parser.error('Colima loaders require native benchmark services')
+        if args.loader_excluded_local_ports:
+            parser.error('Colima loaders use automatic source ports')
+        profile, image = args.colima_loaders
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', profile) or not image or image.startswith('-'):
+            parser.error('invalid Colima loader profile or image')
     diagnostic_topology = args.allow_scaled_diagnostic or (args.single_core and args.allow_small_canary)
     if args.nodes != 6 and (args.kind != 'candidate' or not diagnostic_topology
             or app_canary_enabled(args)):
         parser.error('variable topology requires candidate scaled simulation without fault/App modes')
     if args.server_deployment is not None:
-        if args.kind != 'candidate' or not args.allow_scaled_diagnostic or not args.shared_postgres or args.process_launcher_config or app_canary_enabled(args):
-            parser.error('server deployment requires candidate scaled diagnostic and explicit shared test PG, without local fault/App modes')
+        if not args.shared_postgres or args.process_launcher_config or app_canary_enabled(args):
+            parser.error('server deployment requires an explicit shared test PostgreSQL instance and no local process launcher or App mode')
+        if not args.dedicated_room_core and not args.allow_scaled_diagnostic:
+            parser.error('server deployment without a dedicated Room Core requires scaled diagnostic mode')
         args.server_deployment = args.server_deployment.resolve(strict=True)
         try:
-            validate_deployment(json.loads(args.server_deployment.read_text()), args.nodes, args.loader_partitions)
+            validate_deployment(json.loads(args.server_deployment.read_text()), args.nodes, args.loader_partitions,
+                dedicated_room_core=args.dedicated_room_core)
         except (KeyError, ValueError) as error:
             parser.error('invalid server deployment: ' + str(error))
         args.pg_bin_directory = Path(shutil.which('psql')).parent
@@ -1880,6 +2135,14 @@ def main():
         parser.error('WAL sync method override requires an owned PostgreSQL cluster')
     if args.pg_track_wal_io_timing and args.shared_postgres:
         parser.error('WAL I/O timing override requires an owned PostgreSQL cluster')
+    if args.pg_connectivity_diagnostics and args.shared_postgres:
+        parser.error('connectivity diagnostics require an owned PostgreSQL cluster')
+    if args.isolated_postgres_statistics and not args.shared_postgres:
+        parser.error('isolated PostgreSQL statistics require an external test instance')
+    if args.shared_postgres and (args.pg_max_wal_size_mib is not None or args.pg_wal_compression is not None):
+        parser.error('WAL budget and compression overrides require an owned PostgreSQL cluster')
+    if args.pg_max_wal_size_mib is not None and args.pg_max_wal_size_mib < 32:
+        parser.error('max_wal_size must hold at least two default WAL segments (32 MiB)')
     if args.pg_shared_buffers_mib is not None:
         if not 16 <= args.pg_shared_buffers_mib <= 16384:
             parser.error('owned PostgreSQL shared buffers must be 16...16384 MiB')
@@ -1899,11 +2162,13 @@ def main():
     for name in ('fixture','output_dir','baseline_checkout','baseline_binary','candidate_binary','loader_binary','baseline_account_binary','candidate_account_binary','scenario','nats_binary'):
         if getattr(args,name) is not None:
             setattr(args,name,getattr(args,name).resolve())
-    if args.server_deployment is None and not 1_024 <= args.loader_local_port_base <= 65_536 - LOADER_LOCAL_PORT_COUNT:
+    if not automatic_source_ports and not 1_024 <= args.loader_local_port_base <= 65_536 - LOADER_LOCAL_PORT_COUNT:
         parser.error('loader source-port ranges must fit in unprivileged TCP ports')
     for name in ('app_xctestrun','app_derived_data','app_trusted_ca','app_tls_certificate','app_tls_key'):
         if getattr(args,name) is not None: setattr(args,name,getattr(args,name).resolve())
     candidate_message_write_socket(args)
+    if args.pg_connectivity_diagnostics:
+        owned_postgres_socket_path(args)
     scenario_phases = [] if app_canary_enabled(args) else json.loads(args.scenario.read_text())['phases']
     if args.online_only:
         if (args.kind != 'candidate' or not args.allow_scaled_diagnostic or app_canary_enabled(args)
@@ -1939,7 +2204,17 @@ def main():
             args.preclose_measurement_end_offset += phase['durationSeconds']
             if phase['name'] == args.measurement_phase: break
     non_capacity = (args.allow_small_canary or args.allow_scaled_diagnostic
-                    or args.diagnostic_observe_through_failures)
+                    or args.diagnostic_observe_through_failures or args.colima_loaders is not None
+                    or args.pg_connectivity_diagnostics)
+    args.diagnostic_run = non_capacity
+    args.capacity_10k = manifest['users'] == CONNECTIONS and any(
+        phase['name'] == args.measurement_phase and phase.get('messagesPerSecond', 0) >= MESSAGES_PER_SECOND
+        and phase['durationSeconds'] >= WINDOW_SECONDS for phase in scenario_phases)
+    if args.capacity_10k:
+        try:
+            args.capacity_window_offset = capacity_window_offset(scenario_phases, args.measurement_phase)
+        except ValueError as error:
+            parser.error(str(error))
     if manifest['users']!=50000 and not non_capacity:parser.error('capacity acceptance requires exactly 50000 users; use an explicit diagnostic mode for smaller workloads')
     if manifest['users']<PARTS:parser.error(f'fixture needs at least {PARTS} users')
     if args.planned_reconnect_inflight_canary and (not args.allow_small_canary or manifest['users'] > 500):
@@ -1955,10 +2230,13 @@ def main():
     if not app_canary_enabled(args):
         # Validate the actual executable before starting services or consuming ports.
         # SwiftPM build systems can emit separate native/Xcode products.
+        command = [str(args.loader_binary), '--describe-message-transport']
+        if args.server_deployment:
+            command = remote_command(args.server_deployment, 'load-0', command, {}, args.output_dir.parent)
+        if args.colima_loaders:
+            command = colima_loader_command(args.colima_loaders, command)
         try:
-            loader_contract = json.loads(subprocess.check_output(
-                (remote_command(args.server_deployment, 'load-0', [str(args.loader_binary), '--describe-message-transport'], {}, args.output_dir.parent)
-                 if args.server_deployment else [str(args.loader_binary), '--describe-message-transport']), text=True,
+            loader_contract = json.loads(subprocess.check_output(command, text=True,
                 stderr=subprocess.DEVNULL, timeout=10))
         except (subprocess.SubprocessError, ValueError):
             parser.error('loader executable does not describe its TCP message contract; check actual build output path')
@@ -1975,7 +2253,10 @@ def main():
         common_source = (ROOT/'IMV2Server/Sources/IMV2GatewayLoadGenerator/main.swift').read_text()
         canonical_source = re.sub(r'(static let algorithmSourceSHA256 = ")[0-9a-f]{64}(")',
                                   r'\1ALGORITHM_SOURCE_SHA256\2', common_source)
-        args.loader_algorithm_source_sha256 = hashlib.sha256(canonical_source.encode()).hexdigest()
+        support = ROOT/'IMV2Server/Sources/IMV2LoadGeneratorSupport'
+        support_sources = ''.join((support/name).read_text() for name in (
+            'V2LoadMessageSchedule.swift', 'V2LoadCapacityWindow.swift'))
+        args.loader_algorithm_source_sha256 = hashlib.sha256((canonical_source + support_sources).encode()).hexdigest()
         if loader_contract['algorithmSourceSHA256'] != args.loader_algorithm_source_sha256:
             parser.error('loader common algorithm hash differs from frozen source; build the exact measurement artifact')
     os.umask(0o077);args.output_dir.mkdir(mode=0o700)
@@ -1983,13 +2264,20 @@ def main():
     resource.setrlimit(resource.RLIMIT_NOFILE,(hard,hard))
     evidence=dict(fixtureManifestSHA256=sha(args.fixture/'manifest.json'),fixture=manifest,
                   scenarioSHA256=sha(args.scenario),measurementPhase=args.measurement_phase,platform=platform.platform(),cpuCount=os.cpu_count(),
+                  capacity10kRequested=args.capacity_10k,diagnosticRun=args.diagnostic_run,
                   fdLimitBefore=soft,fdLimit=hard,nodes=NODES,loaderPartitions=0 if app_canary_enabled(args) else PARTS,
                   processLauncherConfigurationSHA256=sha(args.process_launcher_config) if args.process_launcher_config else None,
+                  colimaLoaders=dict(zip(('profile','image'), args.colima_loaders)) if args.colima_loaders else None,
                   ownedPostgresSharedBuffersMiB=args.pg_shared_buffers_mib,
+                  ownedPostgresMaxWALSizeMiB=args.pg_max_wal_size_mib,
+                  ownedPostgresWALCompression=args.pg_wal_compression,
                   ownedPostgresWALIOTimeDiagnostic=args.pg_track_wal_io_timing,
+                  ownedPostgresConnectivityDiagnostic=args.pg_connectivity_diagnostics,
+                  externalIsolatedPostgresStatistics=args.isolated_postgres_statistics,
                   ownedPostgresWALSyncMethod=args.pg_wal_sync_method,
                   baselineBinarySHA256=sha(args.baseline_binary) if args.kind != 'candidate' else None,candidateBinarySHA256=sha(args.candidate_binary),
-                  singleCore=args.single_core, runnerSHA256=sha(Path(__file__)),
+                  singleCore=args.single_core, dedicatedRoomCore=args.dedicated_room_core, runnerSHA256=sha(Path(__file__)),
+                  capacityProofSHA256=sha(ROOT/'IMV2/scripts/v2_benchmark_capacity_10k.py'),
                   loaderBinarySHA256=sha(args.loader_binary),loaderContract=loader_contract,
                   loaderRampPerSecond=args.loader_ramp_per_second,loaderRampBatchSize=args.loader_ramp_batch_size,
                   loaderWorkloadRampPerSecond=args.loader_workload_ramp_per_second,
@@ -2011,10 +2299,10 @@ def main():
                   candidateActorBinaryInvocations=args.candidate_actor_binary_invocations,
                   messageTransport='tcp',messageRecoveryTransport='tcp_query',
                   accountHTTPConnectionsPerHostSoftLimit=256,scenarioStartBarrier=not app_canary_enabled(args),
-                  explicitLocalSourcePorts=not app_canary_enabled(args) and args.server_deployment is None,
+                  explicitLocalSourcePorts=not app_canary_enabled(args) and not automatic_source_ports,
                   localSourcePortRange=[args.loader_local_port_base,
                       args.loader_local_port_base + LOADER_LOCAL_PORT_COUNT - 1]
-                      if not app_canary_enabled(args) and args.server_deployment is None else None,
+                      if not app_canary_enabled(args) and not automatic_source_ports else None,
                   candidateWorkingDiffSHA256=hashlib.sha256(subprocess.check_output(['git','-C',str(ROOT),'diff','--binary','HEAD'])).hexdigest(),
                   receiverVisibilityRunID=str(args.visibility_run_id) if args.visibility_run_id else None,
                   candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for p in sorted((ROOT/'IMV2Server/Sources').rglob('*')) if p.is_file()},
@@ -2047,12 +2335,16 @@ def main():
         run_command([str(args.pg_bin_directory/'initdb'),'-D',str(pg_directory),'--auth=trust',
                      '--username',args.pg_user,'--no-locale'],args.output_dir/'postgres-init.log')
         socket = candidate_message_write_socket(args)
+        if args.pg_connectivity_diagnostics:
+            socket = owned_postgres_socket_path(args)
         if socket is not None:
             socket.parent.mkdir(mode=0o700)
         socket_directory = str(socket.parent).replace("'", "''") if socket is not None else ''
         (pg_directory/'postgresql.auto.conf').write_text("listen_addresses = '127.0.0.1'\n"
-                     +f"port = {args.pg_port}\nmax_connections = 320\nunix_socket_directories = '{socket_directory}'\n"
+                     +f"port = {args.pg_port}\nmax_connections = 320\nwal_level = logical\nunix_socket_directories = '{socket_directory}'\n"
                      +(f"shared_buffers = '{args.pg_shared_buffers_mib}MB'\n" if args.pg_shared_buffers_mib is not None else '')
+                     +(f"max_wal_size = '{args.pg_max_wal_size_mib}MB'\n" if args.pg_max_wal_size_mib is not None else '')
+                     +(f"wal_compression = '{args.pg_wal_compression}'\n" if args.pg_wal_compression is not None else '')
                      +("track_wal_io_timing = on\n" if args.pg_track_wal_io_timing else '')
                      +(f"wal_sync_method = '{args.pg_wal_sync_method}'\n" if args.pg_wal_sync_method is not None else ''))
         run_command([str(args.pg_bin_directory/'pg_ctl'),'-D',str(pg_directory),'-l',
@@ -2068,17 +2360,20 @@ def main():
         settings = subprocess.check_output(['psql', '-X', '-At', '-d', 'postgres', '-c',
             "SELECT json_object_agg(name,json_build_object('setting',setting,'unit',unit,'source',source)) "
             "FROM pg_settings WHERE name IN ('shared_buffers','wal_buffers','max_connections',"
-            "'synchronous_commit','fsync','full_page_writes','track_wal_io_timing',"
+            "'synchronous_commit','fsync','full_page_writes','track_wal_io_timing','max_wal_size','wal_compression','checkpoint_timeout',"
             "'wal_sync_method','commit_delay','commit_siblings')"],
             env=dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user), text=True)
         private_json(args.output_dir/'postgres-settings.json', json.loads(settings))
         results={kind:run_revision(args,kind,actors,counts,manifest) for kind in (('baseline','candidate') if args.kind=='both' else (args.kind,))}
         if args.kind=='both':
             baseline=results['baseline']['acknowledgedMessagesPerSecond']
-            ratio=results['candidate']['acknowledgedMessagesPerSecond']/baseline if baseline>0 else None
+            candidate=results['candidate']['acknowledgedMessagesPerSecond']
+            ratio=candidate/baseline if candidate is not None and baseline and baseline>0 else None
             private_json(args.output_dir/'comparison.json',dict(candidateToBaselineThroughputRatio=ratio,
                          minimumRatio=0.8,accepted=not non_capacity and manifest['users']==50000 and all(r['qualityPassed'] for r in results.values()) and ratio is not None and ratio>=0.8))
         if not app_canary_enabled(args) and not all(result['qualityPassed'] for result in results.values()):
+            raise SystemExit(1)
+        if args.capacity_10k and not non_capacity and not all(result['capacity10k']['passed'] for result in results.values()):
             raise SystemExit(1)
         if args.kind == 'both' and not non_capacity and (ratio is None or ratio < 0.8):
             raise SystemExit(1)

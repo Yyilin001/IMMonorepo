@@ -109,13 +109,14 @@ struct GatewayComposition {
                 throw V2RoomActorApplicationError.invalidRole
             }
             if let identity = actorConfiguration.hostIdentity {
-                guard configuration.databaseAllocatedConnectionLimit < configuration.databasePolicy.maximumTotalConnections else {
+                guard configuration.databasePolicy.maximumTotalConnections - configuration.databaseAllocatedConnectionLimit >= 2 else {
                     throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")
                 }
                 roomCoreAuthority = try await GatewaySingleRoomCoreAuthority.acquire(
                     url: configuration.databaseURL, identity: identity,
                     eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
                     policy: configuration.databasePolicy, qualification: serviceQualification, logger: logger)
+                try await prepared.ownerMaintenance?.roomCDC.verify()
             }
             let actors = try await V2RoomActorApplication.start(
                 configuration: prepared.roomOwners.actorConfiguration,

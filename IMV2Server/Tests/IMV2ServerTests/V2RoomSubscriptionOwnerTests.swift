@@ -7,7 +7,8 @@ import IMV2ServerContracts
 @testable import IMV2ServerApplication
 
 struct V2RoomSubscriptionOwnerTests {
-    @Test func headersRequireAContinuousAuthorizedPrefixAndOnlyDeliverWatermarks() async throws {
+    @Test("committed large-room facts require an authorized prefix", arguments: [false, true])
+    func committedLargeRoomFactsRequireAnAuthorizedPrefix(offersBody: Bool) async throws {
         let room = RoomID(uuid: UUID()), alice = UserID(uuid: UUID()), bob = UserID(uuid: UUID())
         let owner = try V2RoomDataOwner(shardID: "source", epoch: 0)
         let token = try roomSubscriptionFixtureActivation(roomID: room, ownerEpoch: 0)
@@ -22,11 +23,12 @@ struct V2RoomSubscriptionOwnerTests {
             received.withLock { $0.append(delivery.payload) }
             return .appliedThrough(delivery.deliverySequence)
         })
-        func header(_ sequence: UInt64, revision: UInt64, in target: RoomID) throws -> V2CommittedRoomMessageFact {
+        func fact(_ sequence: UInt64, revision: UInt64, in target: RoomID, body: Bool = false) throws -> V2CommittedRoomMessageFact {
             let message = V2AcceptedMessage(messageID: .init(uuid: UUID()), roomID: target, roomSequence: sequence,
-                senderUserID: alice, clientMessageID: .init(uuid: UUID()), text: "body must be retrieved from log",
+                senderUserID: alice, clientMessageID: .init(uuid: UUID()), text: "large-room committed text",
                 mediaPresentations: [], groupCapacityClass: .large, sourceEventID: .init(uuid: UUID()),
                 acceptedMembershipRevision: revision, createdAt: Date())
+            if body { return .body(message) }
             return .header(try #require(V2CommittedRoomMessageHeader(message)))
         }
         await pump.start()
@@ -36,16 +38,16 @@ struct V2RoomSubscriptionOwnerTests {
             try #require(try await service.activate(to: pump, descriptor: descriptor, userID: alice,
                                                    fence: grant.fence, token: token, deadline: deadline))
             let beforeReads = await source.reads.count
-            let one = try header(1, revision: 0, in: room), two = try header(2, revision: 0, in: room)
+            let one = try fact(1, revision: 0, in: room, body: offersBody), two = try fact(2, revision: 0, in: room)
             let gap = try await service.consumeCommittedMessages(.init(activation: token, facts: [two],
                 dirtyHighWatermark: nil), token: token, deadline: deadline)
             #expect(gap.hasMore && gap.consumedThrough == 0)
-            let other = try header(1, revision: 0, in: RoomID(uuid: UUID()))
+            let other = try fact(1, revision: 0, in: RoomID(uuid: UUID()), body: offersBody)
             await #expect(throws: V2RoomSubscriptionOwnerError.stale) {
                 try await service.consumeCommittedMessages(.init(activation: token, facts: [other],
                     dirtyHighWatermark: nil), token: token, deadline: deadline)
             }
-            let four = try header(4, revision: 0, in: room)
+            let four = try fact(4, revision: 0, in: room, body: offersBody)
             let result = try await service.consumeCommittedMessages(.init(activation: token, facts: [one, two, four],
                 dirtyHighWatermark: nil), token: token, deadline: deadline)
             #expect(result.hasMore && result.consumedThrough == 2 && result.observedHighWatermark == 4)
@@ -55,10 +57,17 @@ struct V2RoomSubscriptionOwnerTests {
                 try #require(ContinuousClock.now < deadline)
                 try await Task.sleep(for: .milliseconds(1))
             }
-            #expect(received.withLock { values in !values.contains { value in
-                switch value { case .event, .broadcast: true; default: false }
-            } })
-            let changedMembership = try header(3, revision: 1, in: room)
+            let bodies: [V2RealtimeRoomEvent] = received.withLock { values in values.compactMap { value in
+                switch value { case .event(let event, _), .broadcast(let event): event; default: nil }
+            } }
+            #expect(bodies.map(\.roomSequence) == (offersBody ? [1] : []))
+            if offersBody {
+                let body = try #require(bodies.first)
+                let payload = try #require(JSONSerialization.jsonObject(with: body.payload) as? [String: Any])
+                #expect(payload["text"] as? String == "large-room committed text")
+                #expect(body.groupMembershipRevision == 0)
+            }
+            let changedMembership = try fact(3, revision: 1, in: room, body: offersBody)
             await #expect(throws: V2RoomSubscriptionSourceError.snapshotRequired) {
                 try await service.consumeCommittedMessages(.init(activation: token, facts: [changedMembership],
                     dirtyHighWatermark: nil), token: token, deadline: deadline)

@@ -16,7 +16,8 @@ public enum V2RealtimeJournalSchemaReadiness {
         guard let sql = database as? any SQLDatabase else { throw V2RealtimeJournalSchemaReadinessError.unsupportedDatabase }
         struct Ready: Decodable { let ready: Bool }
         guard let row = try await sql.raw("""
-            SELECT to_regclass(\(bind: schema) || '.room_event_wake_outbox') IS NULL AND NOT EXISTS (
+            SELECT to_regclass(\(bind: schema) || '.room_event_wake_outbox') IS NULL
+              AND to_regclass(\(bind: schema) || '.realtime_dirty_room_heads') IS NULL AND NOT EXISTS (
                 SELECT 1 FROM (VALUES
                     ('realtime_journal_source_identity','singleton','bool','NO'),
                     ('realtime_journal_source_identity','source_id','uuid','NO'),
@@ -37,11 +38,6 @@ public enum V2RealtimeJournalSchemaReadiness {
                     ('realtime_change_journal','membership_room_id','uuid','YES'),
                     ('realtime_control_publication_floors','published_version','int8','NO'),
                     ('realtime_control_versions','version','int8','NO'),
-                    ('realtime_dirty_room_heads','room_sequence','int8','NO'),
-                    ('realtime_dirty_room_heads','room_control_version','int8','NO'),
-                    ('realtime_dirty_room_heads','owner_epoch','int8','NO'),
-                    ('realtime_dirty_room_heads','revision','int8','NO'),
-                    ('realtime_dirty_room_heads','pending','bool','NO'),
                     ('realtime_control_versions','membership_discovery_version','int8','NO'),
                     ('realtime_control_versions','session_control_version','int8','NO'),
                     ('realtime_device_control_versions','latest_change_version','int8','NO')
@@ -52,17 +48,19 @@ public enum V2RealtimeJournalSchemaReadiness {
                       AND actual.is_nullable=expected.is_nullable)
             ) AND NOT EXISTS (
                 SELECT 1 FROM (VALUES('rooms',29,'capture_realtime_change'),('room_memberships',29,'capture_realtime_change'),
-                    ('room_events',4,'capture_realtime_room_events_heads'),('messages',4,'capture_realtime_messages_heads'),
                     ('auth_devices',29,'capture_realtime_change'),('device_refresh_sessions',29,'capture_realtime_change')) expected(table_name,trigger_type,function_name)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid
                     JOIN pg_namespace n ON n.oid=r.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
                     WHERE n.nspname=\(bind: schema) AND r.relname=expected.table_name
                       AND t.tgname='realtime_journal_capture' AND t.tgtype=expected.trigger_type AND t.tgenabled IN('O','A')
-                      AND NOT t.tgisinternal AND p.pronamespace=n.oid AND p.proname=expected.function_name
-                      AND (expected.trigger_type<>4 OR t.tgnewtable='new_realtime_rows'))
+                      AND NOT t.tgisinternal AND p.pronamespace=n.oid AND p.proname=expected.function_name)
             ) AND NOT EXISTS (
-                SELECT 1 FROM (VALUES('realtime_change_outbox_partition_idx'),('realtime_change_outbox_topic_idx'),
-                    ('realtime_dirty_room_heads_pending_idx')) expected(index_name)
+                SELECT 1 FROM pg_trigger t JOIN pg_class r ON r.oid=t.tgrelid
+                    JOIN pg_namespace n ON n.oid=r.relnamespace
+                WHERE n.nspname=\(bind: schema) AND r.relname IN('messages','room_events')
+                    AND t.tgname='realtime_journal_capture' AND NOT t.tgisinternal
+            ) AND NOT EXISTS (
+                SELECT 1 FROM (VALUES('realtime_change_outbox_partition_idx'),('realtime_change_outbox_topic_idx')) expected(index_name)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace
                     JOIN pg_index i ON i.indexrelid=r.oid WHERE n.nspname=\(bind: schema)
                     AND r.relname=expected.index_name AND i.indisvalid AND i.indisready)
@@ -76,7 +74,6 @@ public enum V2RealtimeJournalSchemaReadiness {
                     ('realtime_change_journal','source_event_id','u'),
                     ('realtime_control_publication_floors','topic_kind,topic_id','p'),
                     ('realtime_control_versions','topic_kind,topic_id','p'),
-                    ('realtime_dirty_room_heads','room_id','p'),
                     ('realtime_device_control_versions','user_id,device_id','p')
                 ) expected(table_name,key_columns,constraint_type)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_constraint c JOIN pg_class r ON r.oid=c.conrelid
@@ -90,15 +87,12 @@ public enum V2RealtimeJournalSchemaReadiness {
             """).first(decoding: Ready.self), row.ready else {
             throw V2RealtimeJournalSchemaReadinessError.unavailableContract
         }
-        // Exact normalized source hashes cover control-only dirty UPSERT,
-        // monotonic H, current owner/control version and revision++/pending=true.
-        // Mere function/trigger existence cannot establish those CAS semantics.
+        // The source hash covers authorization version allocation and the fast
+        // return for ordinary sends that only move the canonical room sequence.
         guard let functions = try await sql.raw("""
             SELECT NOT EXISTS(SELECT 1 FROM (VALUES
                     ('realtime_topic_partition','77a3422e4f7dcd0100366a6c4b850dc7'),
-                    ('capture_realtime_room_events_heads','77ab90c14e37f5c1e45fc77e4c956ad5'),
-                    ('capture_realtime_messages_heads','7520812f6e8aef33156021adb72807e1'),
-                    ('capture_realtime_change','9ac9e0b999285c37e8d169a676c33cfb')
+                    ('capture_realtime_change','6f74792ebc51d60a57ab5752eb6ca7ba')
                 ) expected(function_name,source_hash)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname=\(bind: schema) AND p.proname=expected.function_name

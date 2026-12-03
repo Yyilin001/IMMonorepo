@@ -1,15 +1,104 @@
 """Measured-phase quality regression; no services or load required."""
 import importlib.util
 import json
+import os
 import re
 import tempfile
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location('benchmark', Path(__file__).with_name('run_v2_actor_realtime_benchmark.py'))
 benchmark = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(benchmark)
+
+
+class Capacity10kProofTests(unittest.TestCase):
+    def test_occupied_cluster_wide_cdc_slot_stops_before_fixture_creation(self):
+        args = SimpleNamespace(shared_postgres=True, dedicated_room_core=True)
+        with patch.object(benchmark, 'fault_read_query', return_value='t'), patch.object(benchmark, 'seed') as seed:
+            with self.assertRaisesRegex(RuntimeError, 'imv2_room_dispatch'):
+                benchmark.run_revision(args, 'candidate', None, None, None)
+            seed.assert_not_called()
+
+    def test_full_proof_requires_window_population_rate_gateway_latency_and_foreground(self):
+        window = dict(phase='load', startUnixMilliseconds=6000, endUnixMilliseconds=96000)
+        phase = dict(name='load', startedAtUnixMilliseconds=1000, endedAtUnixMilliseconds=101000,
+                     durationSeconds=100, completed=True)
+        report = dict(scenarioPhases=[phase],
+                      capacityWindow=dict(window=window, scheduled=900000, acknowledged=900000))
+        result = dict(measurementPhase='load', steadyStateCompleted=True, acknowledgedMessagesPerSecond=10000,
+                      qualityPassed=True, foregroundDelivery=dict(passed=True), roomCDCDrain=dict(passed=True))
+        trace = dict(segment='gateway', startedAtUnixMilliseconds=6500, spans=[
+            dict(stage='gateway_chunk_to_dispatch', startMilliseconds=0, durationMilliseconds=1),
+            dict(stage='result_ready_to_ack_write', startMilliseconds=99, durationMilliseconds=1),
+        ])
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            load_path = directory/'load-0.log'
+            gateway_path = directory/'gateway-0.log'
+            (directory/'scenario-start-barrier.json').write_text(json.dumps(dict(capacityWindow=window)))
+            load_path.write_text(''.join(f'scenario phase=load second={second} active=50000 suffix\n'
+                                         for second in range(1, 101)))
+            gateway_path.write_text(('send_path='+json.dumps(trace)+'\n')*100)
+
+            def proof(*, diagnostic=False):
+                return benchmark.capacity_10k_report(directory, result, [report], 1, 1, diagnostic=diagnostic)
+
+            self.assertTrue(proof()['passed'])
+            self.assertFalse(proof(diagnostic=True)['passed'])
+            cdc = result.pop('roomCDCDrain')
+            self.assertFalse(proof()['checks']['cdcDrain'])
+            self.assertFalse(proof()['passed'])
+            result['roomCDCDrain'] = cdc
+            report['capacityWindow']['acknowledged'] = 899999
+            self.assertFalse(proof()['checks']['acknowledgedThroughput'])
+            report['capacityWindow']['acknowledged'] = 900000
+            report['capacityWindow']['window'] = dict(window, startUnixMilliseconds=6001)
+            self.assertFalse(proof()['checks']['offeredVolume'])
+            report['capacityWindow']['window'] = window
+            phase['endedAtUnixMilliseconds'] = 95999
+            self.assertFalse(proof()['checks']['fullWindow'])
+            phase['endedAtUnixMilliseconds'] = 101000
+            trace['spans'][1]['durationMilliseconds'] = 1.001
+            gateway_path.write_text(('send_path='+json.dumps(trace)+'\n')*100)
+            self.assertFalse(proof()['checks']['serverAckLatency'])
+            load_path.write_text(load_path.read_text().replace('second=20 active=50000', 'second=20 active=49999'))
+            self.assertFalse(proof()['checks']['onlinePopulation'])
+
+    def test_capacity_window_starts_inside_the_named_phase(self):
+        phases = [dict(name='warm', durationSeconds=180), dict(name='load', durationSeconds=100)]
+        self.assertEqual(benchmark.capacity_window_offset(phases, 'load'), 185)
+        with self.assertRaises(ValueError):
+            benchmark.capacity_window_offset([dict(name='load', durationSeconds=90)], 'load')
+
+    def test_room_cdc_proof_requires_a_usable_slot_and_every_room_drained(self):
+        ready = dict(sourceRooms=2, roomsBehind=0, pendingRooms=0, unfinishedPages=0, slotUsable=True)
+        for update, allowed in (({}, True), (dict(sourceRooms=0), False), (dict(roomsBehind=1), False),
+                                (dict(pendingRooms=1), False), (dict(unfinishedPages=1), False),
+                                (dict(slotUsable=False), False)):
+            with self.subTest(update=update), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                with patch.object(benchmark, 'fault_read_query', return_value=json.dumps(ready | update)) as read:
+                    proof = benchmark.verify_room_cdc_drain(None, 'disposable', directory)
+                    self.assertIs(proof['passed'], allowed)
+                    self.assertEqual(json.loads((directory/'room-cdc-drain-proof.json').read_text()), proof)
+                    self.assertEqual(benchmark.verify_room_cdc_drain(None, 'disposable', directory), proof)
+                    read.assert_called_once()
+
+
+class LinuxHostSamplingTests(unittest.TestCase):
+    def test_cpu_delta_excludes_guest_ticks_already_charged_to_user(self):
+        old = dict(time=1, cpuTicks=dict(user=20, nice=0, system=10, idle=100, ioWait=3,
+            interrupt=1, softInterrupt=0, steal=0))
+        with patch.object(benchmark.platform, 'system', return_value='Linux'), \
+             patch.object(Path, 'read_text', side_effect=['cpu 30 0 20 170 13 1 0 0 9 1\n', 'm', 'n', 'f']):
+            sample = benchmark.sample_host_resources(old)
+        self.assertEqual(sample['cpuPercent']['user'], 10)
+        self.assertEqual(sample['cpuPercent']['idle'], 70)
+        self.assertEqual(sample['cpuPercent']['ioWait'], 10)
+        self.assertEqual(sample['cpuIntervalStartedAt'], 1)
 
 
 class MergedLatencyHistogramTests(unittest.TestCase):
@@ -139,6 +228,7 @@ class PostgresSamplerFailureTests(unittest.TestCase):
         cases = (
             (2, 'connection to server at private-host failed: timeout expired', 'connection_timeout'),
             (2, 'Connection refused', 'connection_refused'),
+            (2, "Can't assign requested address", 'source_address_unavailable'),
             (2, 'FATAL: remaining connection slots are reserved', 'connection_capacity'),
             (2, 'FATAL: too many clients already', 'connection_capacity'),
             (2, 'password authentication failed for user private-user', 'authentication'),
@@ -152,6 +242,16 @@ class PostgresSamplerFailureTests(unittest.TestCase):
         for returncode, stderr, expected in cases:
             with self.subTest(expected=expected):
                 self.assertEqual(benchmark.postgres_sampler_failure_category(returncode, stderr), expected)
+
+    def test_diagnostic_evidence_uses_owned_socket_despite_libpq_host_overrides(self):
+        args = SimpleNamespace(pg_host='127.0.0.1', pg_port=18532, pg_user='benchmark',
+                               output_dir=Path('/temporary/bench'), pg_connectivity_diagnostics=True)
+        with patch.dict(os.environ, {'PGHOSTADDR': '192.0.2.8', 'PGSERVICE': 'unused'}):
+            environment = benchmark.postgres_evidence_environment(args, PGAPPNAME='benchmark-evidence')
+        self.assertEqual(environment['PGHOST'], '/temporary/bench/pg-socket')
+        self.assertNotIn('PGHOSTADDR', environment)
+        self.assertNotIn('PGSERVICE', environment)
+        self.assertEqual(environment['PGAPPNAME'], 'benchmark-evidence')
 
 
 class LoaderFailureReportDrainTests(unittest.TestCase):
@@ -322,25 +422,34 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             benchmark.verify_candidate_authorization_mode(args, 'candidate', unexpected_query)
 
     def test_real_generated_configs_enable_memory_only_for_candidate(self):
-        for mode in (None, 'memory'):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
+        for mode, dedicated_core in ((None, False), ('memory', False), ('memory', True)):
+            with self.subTest(mode=mode, dedicated_core=dedicated_core), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 fixture = root / 'fixture'
                 fixture.mkdir()
                 (fixture / 'credentials.jsonl').write_text('{}\n' * benchmark.PARTS)
                 output = root / 'output'
                 output.mkdir()
-                args = SimpleNamespace(output_dir=output, fixture=fixture, actor_port=28337, placement_port=None)
+                args = SimpleNamespace(output_dir=output, fixture=fixture, actor_port=28337,
+                    dedicated_room_core=dedicated_core)
                 if mode is not None:
                     args.candidate_authorization_mode = mode
                 actors, parts = benchmark.prepare(args, dict(shardID='rooms-primary',
                     userBucket='users-primary', users=benchmark.PARTS, rooms=benchmark.PARTS))
                 self.assertEqual(parts, [1] * benchmark.PARTS)
                 placement = None
-                for name in [f'gateway-{index}' for index in range(benchmark.NODES)] + ['account']:
+                hosts = [f'gateway-{index}' for index in range(benchmark.NODES)]
+                if dedicated_core:
+                    hosts.append('room-core')
+                core_name = 'room-core' if dedicated_core else 'gateway-0'
+                for name in hosts + ['account']:
                     node = actors / name
                     candidate = json.loads((node / 'candidate.json').read_text())
                     baseline = json.loads((node / 'baseline.json').read_text())
+                    self.assertEqual(candidate['hostID'] is not None, name == core_name)
+                    self.assertEqual([peer['serviceID'] for peer in candidate['peers']], [core_name])
+                    self.assertEqual(len({peer['port'] for peer in candidate['realtimePeers']}),
+                        len(candidate['realtimePeers']))
                     self.assertNotIn('policyPlacement', baseline)
                     self.assertFalse(any(permission.startswith(('policy', 'realtime'))
                         for service in baseline['services'] for permission in service['permissions']))
@@ -408,8 +517,17 @@ class MeasuredPhaseTests(unittest.TestCase):
         self.assertEqual(summary['steadyStateCommonWindowSeconds'], 30)
         self.assertEqual(summary['acknowledgedMessagesPerSecond'], 40)
         self.assertFalse(benchmark.summarize(*args)['qualityPassed'])
+        reports[-1]['scenarioPhases'][0].update(messagesAcknowledged=50, observedDurationSeconds=15,
+                                               endedAtUnixMilliseconds=16000, completed=False)
+        shortened = benchmark.summarize(*args, measurement_phase='rate-1000')
+        self.assertEqual(shortened['steadyStateCommonWindowSeconds'], 15)
+        self.assertEqual(shortened['measurementWallWindowSeconds'], 30)
+        self.assertAlmostEqual(shortened['acknowledgedMessagesPerSecond'], 1150 / 30)
+        self.assertFalse(shortened['qualityPassed'])
         reports[-1]['scenarioPhases'] = []
-        self.assertFalse(benchmark.summarize(*args, measurement_phase='rate-1000')['qualityPassed'])
+        missing = benchmark.summarize(*args, measurement_phase='rate-1000')
+        self.assertFalse(missing['qualityPassed'])
+        self.assertIsNone(missing['acknowledgedMessagesPerSecond'])
 
 
 class OnlineOnlySummaryTests(unittest.TestCase):

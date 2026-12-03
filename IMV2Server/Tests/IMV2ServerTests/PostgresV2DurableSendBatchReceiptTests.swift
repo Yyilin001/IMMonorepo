@@ -34,7 +34,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 }
                 let helper = PostgresV2DurableSendBatchReceipts()
                 let inputs: [V2DurableSendBatchReceiptInput] = [.init(command: command)]
-                let existing = try await helper.existing(inputs, sql: sql)
+                let existing = try await helper.snapshot(inputs, sql: sql).existing
                 #expect(existing.values.first == result)
                 let snapshot = try await helper.snapshot(inputs, sql: sql)
                 #expect(snapshot.existing.values.first == result)

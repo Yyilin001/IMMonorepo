@@ -66,6 +66,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     public static let defaultRoomLogRetentionWindowSeconds: TimeInterval = 30 * 24 * 60 * 60
 
     public let databaseURL: String
+    package let roomCDCDatabaseURL: String
     /// Explicit canonical database URL -> local message-write socket mapping.
     public let messageWriteUnixSockets: [String: String]
     public let messageWriteCrossRoomLimit: Int
@@ -296,8 +297,40 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         }
     }
 
+    public let allocatedCPUCount: Int
+
     public init(environment: any V2RuntimeEnvironment) throws {
+        try self.init(environment: environment, allocatedCPUCount: Self.effectiveCPUCount)
+    }
+
+    private static var effectiveCPUCount: Int {
+        let quota = System.coreCount
+        #if os(Linux)
+        // NIO may use the cgroup quota before checking the process's allowed CPUs.
+        if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8),
+           let affinity = linuxAffinityCPUCount(status) {
+            return min(quota, affinity)
+        }
+        #endif
+        return quota
+    }
+
+    static func linuxAffinityCPUCount(_ status: String) -> Int? {
+        let prefix = "Cpus_allowed:"
+        guard let line = status.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        var count = 0
+        for character in line.dropFirst(prefix.count) where character != "," && !character.isWhitespace {
+            guard let digit = character.hexDigitValue else { return nil }
+            count += digit.nonzeroBitCount
+        }
+        return count > 0 ? count : nil
+    }
+
+    init(environment: any V2RuntimeEnvironment, allocatedCPUCount: Int) throws {
+        let cpus = max(1, allocatedCPUCount)
+        self.allocatedCPUCount = cpus
         databaseURL = try v2RequiredEnvironmentValue("IM_V2_DATABASE_URL", environment: environment)
+        roomCDCDatabaseURL = Self.optional("IM_V2_ROOM_CDC_DATABASE_URL", environment: environment) ?? databaseURL
         if let raw = Self.optional("IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON", environment: environment) {
             guard let data = raw.data(using: .utf8),
                   let paths = try? JSONDecoder().decode([String: String].self, from: data),
@@ -309,7 +342,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             messageWriteUnixSockets = paths
         } else { messageWriteUnixSockets = [:] }
         messageWriteCrossRoomLimit = try Self.positiveWithDefault(
-            "IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 1,
+            "IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 32,
             maximum: V2SendOperationSchedulingConfiguration.supportedCrossRoomMessageLimit.upperBound, environment: environment)
         if let raw = Self.optional("IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH", environment: environment) {
             guard let depth = Int(raw), (1...2).contains(depth) else {
@@ -318,18 +351,25 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             messageWritePipelineDepth = depth
         } else { messageWritePipelineDepth = 2 }
 
-        databasePolicy = try .init(environment: environment)
-        databaseWorkloadPoolBudget = try .init(environment: environment)
         databaseWorkloadPoolIsolationEnabled = try Self.explicitBoolean(
             "IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED", environment: environment
         )
+        let automaticDatabaseThreads = environment.value(for: "IM_V2_DATABASE_EVENT_LOOP_THREADS") == nil
+        let writeLoopBudget = min(8, max(1, cpus - 2))
+        databasePolicy = try .init(environment: environment, defaultEventLoopThreads:
+            databaseWorkloadPoolIsolationEnabled ? writeLoopBudget : 1)
+        databaseWorkloadPoolBudget = try .init(environment: environment, automaticMessageWriteConnections:
+            automaticDatabaseThreads && databaseWorkloadPoolIsolationEnabled ? min(3, max(1, cpus / 2)) : 0,
+            maximumConnectionsPerEventLoop: databasePolicy.maximumConnectionsPerEventLoop)
         if let raw = Self.optional("IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS", environment: environment) {
             guard let count = Int(raw), count > 0, count <= databasePolicy.eventLoopThreads,
                   databaseWorkloadPoolIsolationEnabled || count == databasePolicy.eventLoopThreads else {
                 throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS")
             }
             databaseNonMessagePoolEventLoopThreads = count
-        } else { databaseNonMessagePoolEventLoopThreads = databasePolicy.eventLoopThreads }
+        } else {
+            databaseNonMessagePoolEventLoopThreads = automaticDatabaseThreads ? 1 : databasePolicy.eventLoopThreads
+        }
         if let raw = Self.optional("IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP", environment: environment) {
             guard let count = Int(raw), count > 0 else {
                 throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP")
@@ -348,7 +388,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
                 throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_TCP_EVENT_LOOP_THREADS")
             }
             tcpEventLoopThreads = count
-        } else { tcpEventLoopThreads = System.coreCount }
+        } else { tcpEventLoopThreads = min(256, max(1, cpus - 1)) }
         tls = try .init(
             host: try v2RequiredEnvironmentValue("IM_V2_TLS_HOST", environment: environment),
             port: try v2RequiredEnvironmentInteger("IM_V2_TLS_PORT", environment: environment),
@@ -365,7 +405,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         messageSendMaximumInFlightPerConnection = try Self.positiveWithDefault(
             "IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 4, maximum: 64, environment: environment)
         messageSendMaximumInFlightProcess = try Self.positiveWithDefault(
-            "IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS", defaultValue: 1_024,
+            "IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS", defaultValue: max(256, min(cpus, 64) * 192),
             maximum: 1_048_576, environment: environment)
         messageSendMaximumInFlightBytesPerConnection = try Self.positiveWithDefault(
             "IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION", defaultValue: 4_194_304,

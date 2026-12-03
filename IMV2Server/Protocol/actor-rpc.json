@@ -128,6 +128,22 @@
       "traffic": "bulk",
       "argument": "packet",
       "void": false
+    },
+    {
+      "id": 1017,
+      "actor": "V2RoomClusterActor",
+      "method": "submitMessage",
+      "traffic": "message",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1018,
+      "actor": "V2RoomHostEndpoint",
+      "method": "submitMessageBatch",
+      "traffic": "message",
+      "argument": "packet",
+      "void": false
     }
   ]
 }

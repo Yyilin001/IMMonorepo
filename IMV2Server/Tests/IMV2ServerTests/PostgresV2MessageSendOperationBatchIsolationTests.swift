@@ -208,8 +208,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("durable send batch propagates a shared configuration failure")
-    func durableSendBatchPropagatesSharedStoreFailure() async throws {
+    @Test("durable send batch propagates a shared configuration failure", arguments: [false, true])
+    func durableSendBatchPropagatesSharedStoreFailure(identicalRetry: Bool) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
@@ -221,6 +221,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let command = try V2MessageSendOperationCommand(command: .init(roomID: roomID,
                 senderUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "valid",
                 limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
+            let next = identicalRetry ? command : try V2MessageSendOperationCommand(command: command.command,
+                firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds + 1)
+            let initialHead = try await sql.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: roomUUID)").first(decoding: CountRow.self)
             try await withRoomActivation(database: database, roomID: roomID) { token in
                 let batcher = V2DurableSendOperationOwnerBatcher(fixtureStore: store,
                     connectionCapacity: 1, capacityProfile: try .init(id: "wrong-deployment-profile", limits: profile.limits), now: { now },
@@ -231,14 +234,18 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     sendOperationOwnerBatcher: batcher,
                     directSendPreparation: policies.fixtureSendPreparation(store: store, now: { now }))
                 await #expect(throws: V2RoomWriteStoreError.capacityProfileMismatch) {
-                    _ = try await executor.executeSendOperationBatch([command, command])
+                    _ = try await executor.executeSendOperationBatch([command, next])
                 }
                 await batcher.shutdown()
             }
             let stages = metrics.sendOperationBatchMetricsSnapshot().stages
             #expect(stages.values.allSatisfy { $0.inFlight == 0 })
             #expect(stages[.ownerRollback, default: .init()].count == 1)
-            #expect(stages[.ownerCommit, default: .init()].count == 0)
+            // A folded retry can finish a read-only eligibility transaction before
+            // the scalar write rejects the profile. Conflicting fingerprints keep both submissions.
+            if !identicalRetry { #expect(stages[.ownerCommit, default: .init()].count == 0) }
+            #expect(metrics.sendOperationBatchMetricsSnapshot().ownerCohortAcceptedCommands == 0)
+            #expect(try await sql.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: roomUUID)").first(decoding: CountRow.self)?.value == initialHead?.value)
             #expect(try await count("im_v2.message_send_completions", on: sql) == 0)
             #expect(try await count("im_v2.messages", on: sql) == 0)
         }

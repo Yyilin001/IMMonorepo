@@ -27,9 +27,8 @@
 | 房间 Host | 按激活令牌维护房间发送游标和已提交状态。生产批次通过 `prepareSendOperationBatch` 校验、准备后执行。公开的 `executeSendOperationBatch` 仍有调用方，并复用同一套校验与结果排序。[Host 装配](../../IMV2Server/Sources/IMV2Server/Composition/Room/V2RoomServerActivationFactory.swift) · [消息执行器](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMessagingExecutor.swift) |
 | 房间分片 PostgreSQL | 以完成记录保存发送终态。Host 的重放缓存按操作键保存已提交的接受结果，返回缓存回执时仍核对指纹。缓存未命中时走持久化路径。[发送存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageSendOperationStore.swift) |
 
-房间 Actor 持有顺序和当前已提交状态。同房间执行轮次串行；不同房间可以并发，事务互相独立。
-同房间积压的兼容消息可以合批；批处理不是将多个房间放进一个消息事务。
-数据库资源按实际物理池调度，写连接仍是有限的共享资源。
+房间 Actor 持有顺序和当前已提交状态。同房间执行轮次串行，不同房间可以并发。
+同房间积压的兼容消息可以组成一个就绪轮次。普通私聊的就绪轮次可由同一个写连接合并提交，事务完成后逐房间结算。复杂权限与策略变更按房间执行。合批上限、字节预算与真实物理连接池共同限制在途写入。[普通私聊跨房间合批](../../IMV2Server/README.md#普通私聊跨房间合批)
 
 普通 current-state 权限路径使用节点版本化内存事实。冷加载按 scope 合并，首次从控制数据库读取，策略提交后主动更新。
 权限事实的具体边界见 [版本化权限快照](policy-versioned-memory-snapshot-implementation.zh-CN.md)。

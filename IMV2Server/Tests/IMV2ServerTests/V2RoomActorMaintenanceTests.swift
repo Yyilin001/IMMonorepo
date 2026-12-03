@@ -24,16 +24,8 @@ struct V2RoomActorMaintenanceTests {
             try await insertSummaryFixtureReadReceipt(on: sql, room: room, user: user,
                 readThrough: 3, at: now)
             let firstEvent = UUID(), firstMessage = UUID(), stateID = UUID()
-            try await sql.raw("""
-                INSERT INTO im_v2.room_events
-                    (event_id, room_id, room_sequence, event_type, actor_user_id,
-                     payload, committed_membership_revision, created_at)
-                VALUES (\(bind: firstEvent), \(bind: room), 1, 'message.accepted', \(bind: user),
-                    jsonb_build_object('event_type', 'message.accepted',
-                        'room_id', \(bind: room.uuidString.lowercased()),
-                        'message_id', \(bind: firstMessage.uuidString.lowercased()),
-                        'message_revision', 1, 'is_withdrawn', false), 1, \(bind: now))
-                """).run()
+            try await insertSummaryFixtureRoomEvent(on: sql, room: room, sequence: 1,
+                revision: 1, message: firstMessage, event: firstEvent, sender: user, createdAt: now)
             try await sql.raw("""
                 INSERT INTO im_v2.message_projection_states
                     (state_id, message_id, room_id, message_revision, variant_key,
@@ -98,16 +90,8 @@ struct V2RoomActorMaintenanceTests {
                 joined: 1, left: nil)
             try await insertSummaryFixtureReadReceipt(on: sql, room: room, user: user,
                 readThrough: 3, at: now)
-            try await sql.raw("""
-                INSERT INTO im_v2.room_events
-                    (event_id, room_id, room_sequence, event_type, actor_user_id,
-                     payload, committed_membership_revision, created_at)
-                VALUES (\(bind: event), \(bind: room), 1, 'message.accepted', \(bind: user),
-                    jsonb_build_object('event_type', 'message.accepted',
-                        'room_id', \(bind: room.uuidString.lowercased()),
-                        'message_id', \(bind: message.uuidString.lowercased()),
-                        'message_revision', 1, 'is_withdrawn', false), 1, \(bind: now))
-                """).run()
+            try await insertSummaryFixtureRoomEvent(on: sql, room: room, sequence: 1,
+                revision: 1, message: message, event: event, sender: user, createdAt: now)
             try await sql.raw("""
                 INSERT INTO im_v2.message_projection_states
                     (state_id, message_id, room_id, message_revision, variant_key,
@@ -187,16 +171,8 @@ struct V2RoomActorMaintenanceTests {
                 joined: 1, left: nil)
             try await insertSummaryFixtureReadReceipt(on: sql, room: room, user: user,
                 readThrough: 2, at: now)
-            try await sql.raw("""
-                INSERT INTO im_v2.room_events
-                    (event_id, room_id, room_sequence, event_type, actor_user_id,
-                     payload, committed_membership_revision, created_at)
-                VALUES (\(bind: event), \(bind: room), 1, 'message.accepted', \(bind: user),
-                    jsonb_build_object('event_type', 'message.accepted',
-                        'room_id', \(bind: room.uuidString.lowercased()),
-                        'message_id', \(bind: message.uuidString.lowercased()),
-                        'message_revision', 1, 'is_withdrawn', false), 1, \(bind: now))
-                """).run()
+            try await insertSummaryFixtureRoomEvent(on: sql, room: room, sequence: 1,
+                revision: 1, message: message, event: event, sender: user, createdAt: now)
             try await sql.raw("""
                 INSERT INTO im_v2.message_projection_states
                     (state_id, message_id, room_id, message_revision, variant_key,

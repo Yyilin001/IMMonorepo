@@ -39,13 +39,18 @@ struct V2GatewaySessionTests {
         request.protocolVersion = UInt32(protocolVersion)
         if recovery { request.messageSendOperationRecover = .init() } else { request.messageSendOperation = .init() }
         let frame = try V2ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion)
-        let send = try await session.validateMessageSendDispatch(V2GatewayInboundFrame(frame))
+        let identity = try #require(await session.authenticatedIdentity())
+        let inbound = V2GatewayInboundFrame(frame)
+        #expect(session.allowsMessageSendDispatchHeader(inbound, negotiatedVersion: protocolVersion))
+        #expect(!session.allowsMessageSendDispatchHeader(inbound, negotiatedVersion: protocolVersion &+ 1))
+        let send = try await session.validateMessageSendDispatch(inbound, identity: identity)
         let expected: V2GatewaySessionError
         switch end {
         case .close: await session.close(); expected = .unsupportedCommand
         case .revoke: await session.revokeDevice(); expected = .unsupportedCommand
         case .expire: clock.now = expiry; expected = .sessionExpired
         }
+        #expect(!session.allowsMessageSendDispatchHeader(inbound, negotiatedVersion: protocolVersion))
         await #expect(throws: expected) {
             _ = try await send.execute(handler: GatewayCommandFake(), originatingConnectionID: UUID())
         }

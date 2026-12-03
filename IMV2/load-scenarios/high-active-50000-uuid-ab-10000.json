@@ -16,6 +16,6 @@
   ],
   "phases": [
     { "name": "checkpoint-barrier", "durationSeconds": 180, "messagesPerSecond": 0, "roomLogReadsPerSecond": 0, "syncPullsPerSecond": 0, "reconnectPercentPerMinute": 0 },
-    { "name": "rate-10000", "durationSeconds": 90, "messagesPerSecond": 10000, "roomLogReadsPerSecond": 0, "syncPullsPerSecond": 100, "reconnectPercentPerMinute": 0.05 }
+    { "name": "rate-10000", "durationSeconds": 100, "messagesPerSecond": 10000, "roomLogReadsPerSecond": 0, "syncPullsPerSecond": 100, "reconnectPercentPerMinute": 0.05 }
   ]
 }

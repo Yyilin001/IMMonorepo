@@ -25,6 +25,7 @@ V2 是一条没有历史兼容层的 从零构建的运行路径。本文档只�
 | 用本地文件系统卷验证附件上传/扫描/下载 | [本地文件系统媒体测试](10-operations/local-filesystem-media-test.md) |
 | 消息发送、成功记录及结果恢复 | [当前发送合同](../../docs/reviews/message-send-contract.md) |
 | 当前 Actor 发送链路的性能测量 | [运行与优化记录](../../docs/reviews/send-throughput-5000-20261008.zh-CN.md) |
+| 设计单 Room Core 的房间写入、合批与反压 | [Single Writer 设计指导](09-capacity/room-core-single-writer-guide.md) · [Fan-in、合批与反压设计指导](09-capacity/room-core-fan-in-guide.md) |
 
 ## 容量与压测入口
 

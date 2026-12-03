@@ -467,21 +467,35 @@ public actor V2GatewaySession {
         }
     }
 
-    /// Validate a send before the connection owner reserves a concurrent slot.
-    /// Over-capacity requests still have to satisfy authentication and wire shape.
-    func validateMessageSendDispatch(_ frame: V2GatewayInboundFrame) throws -> ValidatedMessageSend {
-        guard terminalGate.isActive(),
-              case .authenticated(let version, _) = state.phase,
-              frame.version == version,
+    /// The byte stream supplies the version captured from its authenticated response.
+    /// The live gate rejects a closed, revoked or expired session synchronously.
+    nonisolated func allowsMessageSendDispatchHeader(_ frame: V2GatewayInboundFrame,
+                                                     negotiatedVersion: UInt8) -> Bool {
+        connectionIsActive && hasMessageSendHeader(frame, version: negotiatedVersion)
+    }
+
+    private nonisolated func hasMessageSendHeader(_ frame: V2GatewayInboundFrame, version: UInt8) -> Bool {
+        frame.version == version && frame.requestID != 0 && frame.payloadCount <= maximumMessageSendPayloadBytes
+    }
+
+    private func validateMessageSendDispatchHeader(
+        _ frame: V2GatewayInboundFrame, identity: V2AuthenticatedConnection
+    ) throws {
+        guard let connection = currentAuthenticatedConnection(),
+              connection.identity == identity,
               negotiatedMessageSendOperations,
-              frame.requestID != 0,
-              frame.payloadCount <= maximumMessageSendPayloadBytes,
-              authenticatedSessionExpiresAt.map({ $0 > now() }) ?? true else {
+              hasMessageSendHeader(frame, version: connection.version) else {
             throw V2GatewaySessionError.unsupportedCommand
         }
+    }
+
+    func validateMessageSendDispatch(
+        _ frame: V2GatewayInboundFrame, identity: V2AuthenticatedConnection
+    ) throws -> ValidatedMessageSend {
+        try validateMessageSendDispatchHeader(frame, identity: identity)
         let envelope = try decode(frame)
         guard envelope.requestID == frame.requestID,
-              envelope.protocolVersion == UInt32(version) else {
+              envelope.protocolVersion == UInt32(frame.version) else {
             throw V2GatewaySessionError.unsupportedCommand
         }
         switch (frame.command, envelope.body) {

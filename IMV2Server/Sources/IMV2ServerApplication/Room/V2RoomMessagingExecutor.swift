@@ -43,6 +43,11 @@ public struct V2RoomMessagingExecutor: Sendable {
         try await prepareBatch(commands, deadline: deadline)
     }
 
+    private struct OperationKey: Hashable {
+        let sender: UserID
+        let operation: ClientMessageID
+    }
+
     private func prepareBatch(_ commands: [V2MessageSendOperationCommand],
                               deadline: ContinuousClock.Instant?) async throws -> V2PreparedRoomSendOperationBatch {
         V2SendPathTrace.current?.mark("messaging_prepare_enter")
@@ -51,24 +56,38 @@ public struct V2RoomMessagingExecutor: Sendable {
         }
         var validationResults = Array<V2RoomMessagingResult?>(repeating: nil, count: commands.count)
         var eligible: [V2MessageSendOperationCommand] = []
-        var indices: [Int] = []
+        var positions: [(output: Int, submission: Int)] = []
+        var lastForOperation: [OperationKey: Int] = [:]
         for (index, command) in commands.enumerated() {
             if command.command.text.utf8.count > limits.maxUTF8Bytes {
                 validationResults[index] = .failure(.sendValidation(.invalidTextLength))
-            } else {
-                eligible.append(command)
-                indices.append(index)
+                continue
             }
+            // Budget the original requests even when one submission can serve several callers.
+            guard positions.count < 256 else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+            if commands.count > 1 {
+                // The activation has already checked the room. Keep a changed payload or
+                // first-submission deadline in FIFO order for the durable arbiter.
+                let key = OperationKey(sender: command.command.senderUserID, operation: command.command.clientMessageID)
+                if let prior = lastForOperation[key], try eligible[prior].fingerprint == command.fingerprint {
+                    positions.append((index, prior))
+                    continue
+                }
+                lastForOperation[key] = eligible.count
+            }
+            positions.append((index, eligible.count))
+            eligible.append(command)
         }
         let prepared = eligible.isEmpty ? nil : try await persistence.prepareSendOperationBatch(eligible, deadline: deadline)
         let fixedResults = validationResults
-        let eligibleIndices = indices
+        let destinations = positions
+        let submissionCount = eligible.count
         return .init {
             var output = fixedResults
             if let prepared {
                 let results = try await prepared.execute()
-                guard results.count == eligibleIndices.count else { throw V2RoomCallFailure.outcomeUnknown }
-                for (index, result) in zip(eligibleIndices, results) { output[index] = result }
+                guard results.count == submissionCount else { throw V2RoomCallFailure.outcomeUnknown }
+                for position in destinations { output[position.output] = results[position.submission] }
             }
             return try output.map {
                 guard let result = $0 else { throw V2RoomCallFailure.outcomeUnknown }

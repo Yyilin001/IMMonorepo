@@ -91,10 +91,11 @@ def main():
     print('isolated E2E root='+str(root),flush=True)
     try:
         run([PG/'initdb','-D',root/'pg','--auth=trust','--username=imv2_e2e','--no-locale'])
-        run([PG/'pg_ctl','-D',root/'pg','-l',root/'postgres.log','-o',f'-h 127.0.0.1 -p {ports["pg"]} -k {root} -c max_connections=512','-w','start']); pg_started=True
+        run([PG/'pg_ctl','-D',root/'pg','-l',root/'postgres.log','-o',f'-h 127.0.0.1 -p {ports["pg"]} -k {root} -c max_connections=512 -c wal_level=logical','-w','start']); pg_started=True
         run([PG/'createdb','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','imv2_e2e'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IMV2/sql/schema.sql'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IMV2/sql/realtime-change-journal.sql'])
+        run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IMV2/sql/room-dispatch-cdc.sql'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','imv2_e2e','-d','imv2_e2e','-v','ON_ERROR_STOP=1',
              '-c',f"INSERT INTO im_v2.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ('rooms-primary','standard','{uuid.uuid4()}',1,CURRENT_TIMESTAMP+INTERVAL '1 hour',1000)"])
         run([sys.executable,REPO/'IMV2/scripts/prepare_v2_room_actor_configuration.py','--output-dir',root/'actors',
@@ -112,8 +113,8 @@ def main():
                     name,default=match.group(1),match.group(2)
                     return generated.get(name,default or '')
                 values[k]=re.sub(r'\$\{([A-Z0-9_]+)(?::[-?]([^}]*))?\}',expand,str(v))
-            database=f'postgres://imv2_e2e@127.0.0.1:{ports["pg"]}/imv2_e2e'
-            values.update(IM_V2_DATABASE_URL=database,
+            database=f'postgres://imv2_e2e@127.0.0.1:{ports["pg"]}/imv2_e2e?sslmode=disable'
+            values.update(IM_V2_DATABASE_URL=database, IM_V2_ROOM_CDC_DATABASE_URL=database,
                 IM_V2_DIRECT_ROOM_SHARD_ID='rooms-primary', IM_V2_GROUP_ROOM_SHARD_ID='rooms-primary',
                 IM_V2_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id':'rooms-primary','database_url':database,'schema':'im_v2'}]),
                 IM_V2_USER_SHARD_STORES_JSON=json.dumps([{'bucket':'users-primary','database_url':database,'schema':'im_v2'}]),

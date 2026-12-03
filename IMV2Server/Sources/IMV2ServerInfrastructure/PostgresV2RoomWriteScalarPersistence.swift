@@ -118,8 +118,12 @@ enum V2RoomWriteScalarPersistencePath {
                 (\(bind: messageID), \(bind: roomID), \(bind: roomSequence), \(bind: timelineSequence), \(bind: senderID), \(bind: clientMessageID), \(bind: message.text), \(bind: entitiesJSON)::jsonb, NULLIF(\(bind: replyToMessageID), '')::uuid, \(bind: forwardedFromMessageID), \(bind: forwardedFromUserID), \(bind: message.createdAt))
             RETURNING *
             )
-            \(v2SendCompletionCTE(fingerprint: command.fingerprint, eventID: eventID, acceptedMembershipRevision: room.membershipRevision, groupCapacityClass: room.kind == "group" ? room.capacityClass : nil))
-            SELECT count(*) FROM completion_insert
+            \(v2SendCompletionCTE(fingerprint: command.fingerprint, eventID: eventID,
+                acceptedMembershipRevision: room.membershipRevision,
+                groupCapacityClass: room.kind == "group" ? room.capacityClass : nil,
+                mentionedUserIDs: hybridMentionTargetIDs(message.mentions, excluding: senderID),
+                mentionsEveryone: message.mentions.contains(.everyone)))
+            SELECT (count(*) = 1)::im_v2.complete_room_append FROM completion_insert
             """).run()
         if contentReviewMode.enqueuesJobs {
             // 此发件箱记录与消息一同提交。因此接受与工作器唤醒之间的进程崩溃
@@ -175,11 +179,6 @@ enum V2RoomWriteScalarPersistencePath {
                  )),
                  \(bind: room.membershipRevision), \(bind: message.createdAt))
             """).run()
-        try await v2EnqueueMessageDispatch(
-            eventID: eventID, messageID: messageID, roomID: roomID, roomSequence: roomSequence,
-            membershipRevision: room.membershipRevision, senderID: senderID,
-            mentionedUserIDs: hybridMentionTargetIDs(message.mentions, excluding: senderID),
-            mentionsEveryone: message.mentions.contains(.everyone), createdAt: message.createdAt, sql: sql)
         try await PostgresV2MessageProjectionStateRepository().persist(
             messageProjectionState,
             storage: .roomEvent,
@@ -330,14 +329,19 @@ enum V2RoomWriteScalarPersistencePath {
                 FROM message_insert
                 RETURNING event_id
             )
-            \(v2SendCompletionCTE(fingerprint: command.fingerprint, eventID: eventID, acceptedMembershipRevision: room.membershipRevision, groupCapacityClass: room.kind == "group" ? room.capacityClass : nil))
+            \(v2SendCompletionCTE(fingerprint: command.fingerprint, eventID: eventID,
+                acceptedMembershipRevision: room.membershipRevision,
+                groupCapacityClass: room.kind == "group" ? room.capacityClass : nil,
+                mentionedUserIDs: hybridMentionTargetIDs(message.mentions, excluding: senderID),
+                mentionsEveryone: message.mentions.contains(.everyone)))
             SELECT (SELECT count(*) FROM room_update) AS room_count,
                    (SELECT count(*) FROM admission_gate) AS admission_count,
                    (SELECT count(*) FROM message_insert) AS message_count,
                    (SELECT count(*) FROM review_insert) AS review_count,
                    (SELECT count(*) FROM media_insert) AS media_count,
                    (SELECT count(*) FROM mention_insert) AS mention_count,
-                   (SELECT count(*) FROM event_insert) AS event_count
+                   (SELECT count(*) FROM event_insert) AS event_count,
+                   (SELECT count(*) FROM completion_insert) AS completion_count
             """).first(decoding: RoomLogMessageMutationRow.self),
               mutation.roomCount == 1,
               mutation.admissionCount == 1,
@@ -345,15 +349,11 @@ enum V2RoomWriteScalarPersistencePath {
               mutation.reviewCount == (contentReviewMode.enqueuesJobs ? 1 : 0),
               mutation.mediaCount == Int64(message.media.count),
               mutation.mentionCount == Int64(message.mentions.count),
-              mutation.eventCount == 1
+              mutation.eventCount == 1,
+              mutation.completionCount == 1
         else {
             throw V2RoomWriteStoreError.corruptPersistenceState
         }
-        try await v2EnqueueMessageDispatch(
-            eventID: eventID, messageID: messageID, roomID: roomID, roomSequence: roomSequence,
-            membershipRevision: room.membershipRevision, senderID: senderID,
-            mentionedUserIDs: hybridMentionTargetIDs(message.mentions, excluding: senderID),
-            mentionsEveryone: message.mentions.contains(.everyone), createdAt: message.createdAt, sql: sql)
     }
 
     /// 单命令持久化复用集合式追加 SQL，保持消息、事件和完成记录原子提交。

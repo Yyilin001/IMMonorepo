@@ -149,12 +149,7 @@ public struct PostgresV2RoomSubscriptionSource: V2RoomSubscriptionSource {
                 UNION ALL
                 (SELECT m.accepted_event_id, m.room_sequence, 'message.accepted', NULL::jsonb,
                         m.accepted_membership_revision
-                 FROM \(unsafeRaw: schema).messages m
-                 WHERE m.room_id = \(bind: room) AND m.accepted_event_storage = 'message_row'
-                   -- message_row has a validated room_sequence = timeline_sequence fence.
-                   -- Seek the existing partial index; keep the returned room cursor unchanged.
-                   AND m.timeline_sequence > \(bind: after)
-                 ORDER BY m.timeline_sequence LIMIT \(bind: limit))
+                 FROM \(unsafeRaw: schema).room_log_message_page(\(bind: room), \(bind: after), \(bind: limit)) m)
             ), event AS MATERIALIZED (
                 SELECT *, CASE WHEN event_type IN ('membership_changed', 'group.member_role_changed','group.ownership_transferred','group.dissolved')
                                THEN (payload->>'membership_revision')::bigint
