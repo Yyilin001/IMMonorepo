@@ -22,7 +22,9 @@ struct V2HTTPServiceTests {
         #expect(app.serverConfiguration.port == 0)
         #expect(app.configReader.string(forKey: "hostname") == nil)
         #expect(app.configReader.string(forKey: "port") == nil)
-        app.get("probe") { _ in "ready" }
+        app.get("probe") { request in
+            "HTTP/\(request.version.major).\(request.version.minor)"
+        }
         try await V2HTTPService.withRunning(app, logger: .init(label: "test.http")) { _ in
             let address = try await app.server.listeningAddress
             #expect(address.host == "127.0.0.1")
@@ -30,7 +32,7 @@ struct V2HTTPServiceTests {
             let url = try #require(URL(string: "http://127.0.0.1:\(port)/probe"))
             let (body, response) = try await URLSession.shared.data(from: url)
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
-            #expect(String(decoding: body, as: UTF8.self) == "ready")
+            #expect(String(decoding: body, as: UTF8.self) == "HTTP/1.1")
         }
         try await app.shutdown()
     }

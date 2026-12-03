@@ -19,7 +19,7 @@
   "files": {
     "LICENSE": "306aaf598da31a66f6aa3c1cac42e197e5bdd3004da0244abd1bde1bbea6d318",
     "NOTICE.txt": "4826554e5747bf969e44ef828aacc47a2d52ae0c99455700b4e59c96af3e7211",
-    "Package.swift": "15c8841461e6e7ba026bf20bec0de3946251a5efcb3fbb12092eef50c91098b1",
+    "Package.swift": "cd8478cf744738f26242504bbd427fd9b23d5b0c5d5927b1b00bb30406088192",
     "README.md": "2a94f6fcdbcc1457365059f646e8fbd55ca2442b82f13bce0855e52c37df16ef",
     "Sources/ConnectionPoolModule/ConnectionIDGenerator.swift": "8fdf4a3f31e70b493cee20c4f691e88d3eecbc3f45c0a0f4e7b03a150d783e91",
     "Sources/ConnectionPoolModule/ConnectionLease.swift": "fd77c7060d70907f5e433644fdaa4e98bcde374cb9d16a328be1df052ec41379",

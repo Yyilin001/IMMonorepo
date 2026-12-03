@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 repo_root=/workspace
-python3 "${repo_root}/scripts/check_v2_postgres_vendor.py"
+python3 "${repo_root}/scripts/check_v2_swift_vendors.py"
 timeout_seconds="${V2_TEST_TIMEOUT_SECONDS:-10800}"
 # The test container uses an explicit resource envelope. SwiftPM otherwise
 # derives a much larger host-dependent default, which can OOM while compiling

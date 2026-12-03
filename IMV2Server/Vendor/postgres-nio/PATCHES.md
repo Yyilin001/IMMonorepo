@@ -12,8 +12,13 @@
 `elementsEqual(_:by:)` 重载，导致已发布的 Swift 6.4 Linux 工具链出现歧义。
 显式循环保留了顺序、重复键以及首个差异返回 false 的语义。
 
-不能直接换用 Collections 1.7：其预览 API 删除了 AsyncStreaming 1.1.5 仍使用的
-`Optional.borrow()`。
+早期锁文件中的 AsyncStreaming 1.1.5 依赖 `Optional.borrow()`，与 Collections 1.7 不兼容。
+Vapor beta.5 构建使用 Async Algorithms 1.1.7 和 Collections 1.7.6。
+
+## Swift Crypto 5
+
+Vapor 5.0.0-beta.5 要求 Swift Crypto 5。驱动包清单把允许范围从 `3.9.0..<5.0.0`
+扩大到 `3.9.0..<6.0.0`。SCRAM-SHA-256 认证实现和此前的消息写入补丁保留。
 
 ## 已有消息路径优化
 

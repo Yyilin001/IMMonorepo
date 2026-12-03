@@ -4,13 +4,19 @@
 
 ## 工具链与依赖
 
-- Server 使用 Swift 6.4，macOS 最低版本为 26.2；Linux 使用 Swift 6.4 Jammy。
-- Vapor 固定为 `5.0.0-beta.3`，FluentKit 固定为 `1.57.0`。移除依赖 Vapor 4 的 `vapor/fluent` 集成包。
-- PostgreSQL 驱动、PostgresNIO、SQLKit 和 AsyncKit 保留迁移基线中的解析版本；beta.3 升级将 Swift HTTP Server 从 0.2.0 更新为 0.3.0，并将 NIO 从 2.101.3 更新为 2.104.0，以满足 HTTP Server 的 NIO 2.103.0 最低要求。以 `IMV2Server/Package.resolved` 为准。
-- PostgresNIO 1.33.1 通过 `Vendor/postgres-nio` 固定源码提供，只有一处等值比较的 Swift 6.4 Linux 编译兼容补丁；其版本和逐文件校验记录在 `UPSTREAM.json`，原因见 [补丁说明](../../../IMV2Server/Vendor/postgres-nio/PATCHES.md)。它由本地 package 提供，因此不再出现在远程锁文件条目中。Collections 保持 1.6.0。
-- Server 解析 Crypto 4.5.2。Core 允许 Crypto 3.9 至 5.0 之前的版本，独立 Core 与 ClientKit 的锁文件仍使用 Crypto 3.15.1。客户端最低系统要求保持原有约束。
-- Docker 构建和运行阶段、Linux CI 使用同一个 Swift 镜像摘要：`sha256:a6053d2de72091906bfa064f76f145e3f28830664cae250e1b84aa8c499a8ee6`。
+- Server 使用 Swift 6.4.2。Vapor `5.0.0-beta.5` 的包清单要求 macOS 27，Linux 继续使用 Swift 6.4.2 Jammy。客户端 SDK 的最低系统版本保持不变。
+- 服务端锁定 Swift HTTP Server 0.6.0、SwiftNIO 2.104.0、FluentKit 1.57.0 和 Swift Crypto 5.2.0。HTTP/3 的 `UnstableHTTP3` trait 保持关闭。
+- 独立 Core 允许 Swift Crypto 3.9 至 6.0 之前的版本。Core 和 ClientKit 的独立锁文件继续使用 Crypto 3.15.1。
+- 本地 PostgresNIO 1.33.1 保留消息写入路径补丁，包清单允许 Crypto 5。源码校验见 `UPSTREAM.json`，各项修改见[驱动补丁说明](../../../IMV2Server/Vendor/postgres-nio/PATCHES.md)。本次解析使用 Swift Collections 1.7.6 和 Swift Async Algorithms 1.1.7。
+- Docker 和 CI 的构建镜像为 `swift:6.4.2-jammy`，部署使用 `swift:6.4.2-jammy-slim`。两个镜像的摘要分别固定在 [Dockerfile](../../Dockerfile.account) 中。
 - 正常构建与测试使用 `--disable-automatic-resolution`。升级 beta 或其依赖时必须显式更新锁文件，再执行本页的验证。
+
+## beta.5 升级验证（2026-12-03）
+
+- 服务端精确固定到 Vapor 官方标签 `5.0.0-beta.5`（`8671b050`）。沿用现有路由和显式请求体大小限制。真实 HTTP 测试通过 `Request.version` 检查默认监听器收到 HTTP/1.1 请求。
+- Xcode 27.2 默认 Release 构建在链接 Vapor 请求体代码时缺少两个类型元数据符号。仓库保留了 Swift HTTP Server 0.6.0 的源码，只为 `Reader.State` 和 `State.Reading` 增加 `@usableFromInline`。可用 `python3 scripts/check_v2_swift_vendors.py` 离线验证两个本地依赖的文件和摘要。详见 [HTTP Server 补丁说明](../../../IMV2Server/Vendor/swift-http-server/PATCHES.md)。
+- macOS 27.2.1 arm64 和 Linux Jammy arm64 均以 Swift 6.4.2 通过整个服务端包的 Release 构建，命令为 `swift build --disable-automatic-resolution -c release --package-path IMV2Server`。独立 Core 的 205 项测试全部通过，Core 和 ClientKit 的独立锁文件逐字节保持一致。
+- 两端各选取 40 组、214 项服务端回归，覆盖真实 HTTP、认证、流式响应、请求体大小限制及 PostgreSQL。每次运行均创建并清理 11 个临时数据库，Linux 的跨容器连接使用 PostgreSQL 16.16 SCRAM-SHA-256 认证。macOS 有 213 项通过，Linux 有 212 项通过，另以普通用户单独跑通了 root 环境跳过的目录权限用例。两端都未运行需要真实云凭据的 OSS 用例。本轮没有运行吞吐压测。
 
 ## beta.3 升级验证（2026-10-11）
 
@@ -43,7 +49,7 @@ Schema readiness 在读取 PostgreSQL catalog 时临时使用空 `search_path`�
 
 ## 验证入口
 
-下述已完成的迁移验收数据属于 Vapor beta.2 的历史记录，不代表 beta.3 的验证结果。
+本节末尾的验收数字来自 Vapor beta.2。各次升级的验证结果分别记录在上方对应版本的章节中。
 
 本次迁移按约定以本地 Linux 容器作为最终验收环境。隔离测试栈提供三个 PostgreSQL 实例和 NATS，源码只读挂载，构建产物写入独立 volume。迁移重点回归可使用：
 
@@ -101,7 +107,7 @@ Linux 的 NIO FileSystem 可以用 `O_TMPFILE` 写入匿名暂存文件，上传
 
 ## 上游依据
 
-- [Vapor beta.3 固定源码与依赖](https://github.com/vapor/vapor/tree/5.0.0-beta.3)
-- [Application 生命周期](https://github.com/vapor/vapor/blob/5.0.0-beta.3/Sources/Vapor/Application.swift)
-- [VaporTesting](https://github.com/vapor/vapor/tree/5.0.0-beta.3/Sources/VaporTesting)
+- [Vapor beta.5 发布说明](https://github.com/vapor/vapor/releases/tag/5.0.0-beta.5)
+- [Application 生命周期](https://github.com/vapor/vapor/blob/5.0.0-beta.5/Sources/Vapor/Application.swift)
+- [VaporTesting](https://github.com/vapor/vapor/tree/5.0.0-beta.5/Sources/VaporTesting)
 - [FluentKit 1.57.0](https://github.com/vapor/fluent-kit/tree/1.57.0)
