@@ -50,7 +50,7 @@ SQL 从 room_memberships_current_user_rooms_idx 的 user_id 前缀开始，过�
 
 按明确 ID 返回最新有效消息及必要排序元数据，复用现有历史成员与当前成员交集授权。只为首次恢复、可见列表或活动候选失效请求，不为每页目录强制加载正文。摘要固定到所附 head；返回载荷受总字节限制，未返回的项明确标记继续读取。摘要不能推进公共日志 applied cursor。
 
-最新候选先沿 messages_latest_visible_idx 读取一条未撤回消息并校验接受时的成员权限；有权限即返回，否则进入授权区间补充查询。message_row 使用 messages_visible_membership_idx，room_event 使用 room_events_accepted_membership_idx，再关联匹配消息身份的当前投影。补充分支仅在快速候选不可用时执行，两条路径处于同一 SQL 快照，保留当前成员校验、head 边界与媒体计数。开区间上界按 bigint 最大值处理，关闭区间按 left_revision - 1 包含式比较。补充查询仍需排序授权候选，成本随该用户可见历史增长；它消除了逐条扫描长不可见尾部的特定瓶颈，不承诺任意历史分布下固定成本。
+最新候选先沿 messages_latest_visible_idx 读取一条未撤回消息并校验接受时的成员权限；有权限即返回，否则进入授权区间补充查询。群聊按成员历史区间回查时，message_row 使用 messages_visible_membership_idx，room_event 使用 room_events_accepted_membership_idx，再关联匹配消息身份的当前投影。普通私聊正文跳过成员历史索引，回查时按房间序号倒序找到第一条在接受时对请求者可见的消息。补充分支仅在快速候选不可用时执行，两条路径处于同一 SQL 快照，保留当前成员校验、head 边界与媒体计数。开区间上界按 bigint 最大值处理，关闭区间按 left_revision - 1 包含式比较。补充查询仍需排序授权候选，成本随该用户可见历史增长；它消除了逐条扫描长不可见尾部的特定瓶颈，不承诺任意历史分布下固定成本。
 
 ## 4. 全房间在线变化通知
 

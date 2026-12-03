@@ -115,7 +115,7 @@ struct V2PreparedGatewayGroupEventAvailable: Sendable {
         envelope.protocolVersion = UInt32(protocolVersion)
         envelope.groupEventAvailable = .init()
         envelope.groupEventAvailable.roomID = first.roomID.rawValue
-        envelope.groupEventAvailable.highWatermark = ordered.last?.roomSequence ?? first.highWatermark
+        envelope.groupEventAvailable.highWatermark = ordered.reduce(first.highWatermark) { max($0, $1.highWatermark) }
         envelope.groupEventAvailable.liveEvents = ordered.map { event in
             var wire = IMV2GroupEvent()
             wire.sourceEventID = event.sourceEventID.rawValue
@@ -407,6 +407,7 @@ public actor V2GatewayByteStream {
     }
     private nonisolated let pendingSyncRecovery = Mutex<PendingSyncRecovery?>(nil)
     private var registeredIdentity: V2AuthenticatedConnection?
+    private var messageSendFrameVersion: UInt8?
     private var unregisterTask: Task<Void, Never>?
     private var revocationTask: Task<Void, Never>?
     private let authorPresentationDispatcher: V2AuthorPresentationDispatcher?
@@ -708,11 +709,9 @@ public actor V2GatewayByteStream {
                 guard !transportClosed else { throw V2ConnectionStateError.unexpectedCommand }
                 if let concurrentMessageSendRespond,
                    frame.command == .messageSendOperation || frame.command == .messageSendOperationRecover {
-                    guard let identity = registeredIdentity else {
-                        throw V2GatewaySessionError.unsupportedCommand
-                    }
-                    try await session.validateMessageSendDispatchHeader(frame, identity: identity)
-                    guard !transportClosed, registeredIdentity == identity,
+                    guard !transportClosed, let identity = registeredIdentity,
+                          let version = messageSendFrameVersion,
+                          session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version),
                           messageSendTasks[frame.requestID] == nil else {
                         throw V2GatewaySessionError.unsupportedCommand
                     }
@@ -797,6 +796,7 @@ public actor V2GatewayByteStream {
                 let newlyAuthenticated = try await registerAuthenticatedDeviceIfNeeded()
                 if newlyAuthenticated {
                     let allowsLargeFrames = await session.authenticatedMessageSendOperationsEnabled()
+                    messageSendFrameVersion = allowsLargeFrames ? UInt8(exactly: exchange.responseEnvelope.protocolVersion) : nil
                     decoder.setAllowsLargeMessageSendFrames(allowsLargeFrames)
                     await authenticationCompleted?(allowsLargeFrames)
                 }
@@ -1912,6 +1912,7 @@ public actor V2GatewayByteStream {
         }
         guard registeredIdentity != nil else { return }
         registeredIdentity = nil
+        messageSendFrameVersion = nil
         foregroundTransport.deactivate()
         authorPresentationTransport.deactivate(); authorPresentationView = nil
         authorPresentationRegistered = false

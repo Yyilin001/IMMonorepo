@@ -1,0 +1,11 @@
+--- schema.sql
++++ schema.sql
+@@ -1356,7 +1356,7 @@
+             AND cardinality(dispatch_mentioned_user_ids) = 0 AND NOT dispatch_mentions_everyone
+             AND operation_fingerprint IS NOT NULL AND operation_resolved_at_ms IS NOT NULL)
+     ),
+-    PRIMARY KEY (room_id, sender_user_id, client_message_id)
++    PRIMARY KEY (client_message_id, room_id, sender_user_id)
+ );
+ 
+ -- Slot recovery and group delivery scan one room's durable facts in event order.

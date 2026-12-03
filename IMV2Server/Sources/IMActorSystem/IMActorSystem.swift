@@ -113,6 +113,7 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
         configuration.maximumBytesPerConnection = max(settings.maximumBytesPerConnection, settings.maximumInboundFrameBytes)
         configuration.maximumExecutingCalls = settings.maximumExecutingCalls
         configuration.maximumExecutingBytes = max(settings.maximumExecutingBytes, settings.maximumInboundFrameBytes)
+        configuration.messageLaneEnabled = settings.methods.contains { $0.traffic == .message }
         configuration.shutdownTimeout = settings.shutdownTimeout
         let transport = try IMTransport(configuration: configuration,
             receive: { [weak self] node, lane, frame in

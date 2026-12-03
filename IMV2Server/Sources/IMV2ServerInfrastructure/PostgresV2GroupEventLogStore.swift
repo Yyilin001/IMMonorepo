@@ -285,7 +285,7 @@ struct GroupEventLogRow: Decodable {
     let eventID: UUID?
     let roomSequence: Int64?
     let eventType: String?
-    let payloadJSON: String?
+    var payloadJSON: String?
     let payloadIsComplete: Bool
     enum CodingKeys: String, CodingKey {
         case hasMoreCandidates = "has_more_candidates"

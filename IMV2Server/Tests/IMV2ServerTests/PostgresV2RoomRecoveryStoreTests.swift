@@ -407,11 +407,14 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let replies = PullCollectionReplies()
                 do {
                     let responseBudget = overflow ? 128 * 1024 : 256 * 1024
-                    try await executor.pullSnapshots(requests, maximumResponseBytes: responseBudget) { id, result in
-                        await replies.record(id, result)
+                    try await executor.pullSnapshots(requests, maximumResponseBytes: responseBudget) { outcomes in
+                        await replies.record(outcomes)
                     }
                     let values = await replies.snapshot()
                     #expect(values.count == requests.count)
+                    let subgroupSizes = await replies.subgroupSizes()
+                    #expect(subgroupSizes.count == (overflow ? 2 : 1))
+                    #expect(subgroupSizes.reduce(0, +) == requests.count)
                     var encodedWholePages = 0
                     for (index, request) in requests.prefix(4).enumerated() {
                         let result = try #require(values[request.id]).get()
@@ -446,10 +449,11 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             query: .init(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: 4),
                             callDeadline: deadline)
                         let large = PullCollectionReplies()
-                        try await executor.pullSnapshots([singleton], maximumResponseBytes: responseBudget) { id, result in
-                            await large.record(id, result)
+                        try await executor.pullSnapshots([singleton], maximumResponseBytes: responseBudget) { outcomes in
+                            await large.record(outcomes)
                         }
                         let singleResults = await large.snapshot()
+                        #expect(await large.subgroupSizes() == [1])
                         let result = try #require(singleResults[singleton.id]).get()
                         guard case .page(let page) = result else { throw V2RoomRecoveryReadError.corruptPersistence }
                         #expect(page.events.count == 4 && page.nextRoomSequence == 4 && !page.hasMore)
@@ -472,6 +476,14 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
 private actor PullCollectionReplies {
     private var values: [UUID: Result<V2RoomLogQueryResult, any Error>] = [:]
-    func record(_ id: UUID, _ value: Result<V2RoomLogQueryResult, any Error>) { values[id] = value }
+    private var sizes: [Int] = []
+    func record(_ outcomes: [UUID: Result<V2RoomLogQueryResult, any Error>]) {
+        sizes.append(outcomes.count)
+        for (id, result) in outcomes {
+            let previous = values.updateValue(result, forKey: id)
+            #expect(previous == nil)
+        }
+    }
+    func subgroupSizes() -> [Int] { sizes }
     func snapshot() -> [UUID: Result<V2RoomLogQueryResult, any Error>] { values }
 }

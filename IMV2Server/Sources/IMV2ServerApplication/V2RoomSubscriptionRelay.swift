@@ -704,29 +704,30 @@ public actor V2RoomSubscriptionRelay {
     }
 
     private func emitEvent(_ event: V2RealtimeRoomEvent, eligible: Set<UserID>?, hasBody: Bool) {
-        for gateway in Array(subscriptions.keys) {
-            guard var subscription = subscriptions[gateway], !subscription.controlInvalidated else { continue }
+        var index = subscriptions.startIndex
+        while index != subscriptions.endIndex {
+            // This loop updates values without adding or removing keys.
+            defer { subscriptions.formIndex(after: &index) }
+            guard !subscriptions.values[index].controlInvalidated else { continue }
+            let payload: V2RoomSubscriptionPayload
             if eligible == nil && event.recipientUserIDs.isEmpty {
-                // The only mutations of subscription.members are validated
-                // grants and preceding membership controls. No ordinary body
-                // enumerates or rebuilds the room's online authorization set.
-                guard !subscription.members.isEmpty else { continue }
-                subscription.latestHighWatermark = max(subscription.latestHighWatermark, event.highWatermark)
-                append(hasBody ? .broadcast(event) : .head(highWatermark: event.highWatermark), to: &subscription)
-                subscriptions[gateway] = subscription
-                continue
+                // Grants and preceding membership controls maintain this
+                // authorization set. An ordinary broadcast does not enumerate it.
+                guard !subscriptions.values[index].members.isEmpty else { continue }
+                payload = hasBody ? .broadcast(event) : .head(highWatermark: event.highWatermark)
+            } else {
+                let members = subscriptions.values[index].members.compactMap { user, revision -> V2RoomSubscriptionMember? in
+                    guard let permission = membership[user], permission.authorized, permission.revision == revision,
+                          eligible?.contains(user) ?? true,
+                          event.recipientUserIDs.isEmpty || event.recipientUserIDs.contains(user) else { return nil }
+                    return .init(userID: user, memberRevision: revision)
+                }.sorted { $0.userID.rawValue < $1.userID.rawValue }
+                guard !members.isEmpty else { continue }
+                payload = hasBody ? .event(event, members: members) : .head(highWatermark: event.highWatermark)
             }
-            let members = subscription.members.compactMap { user, revision -> V2RoomSubscriptionMember? in
-                guard let permission = membership[user], permission.authorized, permission.revision == revision,
-                      eligible?.contains(user) ?? true,
-                      event.recipientUserIDs.isEmpty || event.recipientUserIDs.contains(user) else { return nil }
-                return .init(userID: user, memberRevision: revision)
-            }.sorted { $0.userID.rawValue < $1.userID.rawValue }
-            if !members.isEmpty {
-                subscription.latestHighWatermark = max(subscription.latestHighWatermark, event.highWatermark)
-                append(hasBody ? .event(event, members: members) : .head(highWatermark: event.highWatermark), to: &subscription)
-                subscriptions[gateway] = subscription
-            }
+            let latest = subscriptions.values[index].latestHighWatermark
+            subscriptions.values[index].latestHighWatermark = max(latest, event.highWatermark)
+            append(payload, to: &subscriptions.values[index])
         }
     }
 }

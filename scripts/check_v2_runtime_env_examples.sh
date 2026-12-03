@@ -30,7 +30,6 @@ check_example() {
 
 check_example "${repo_root}/IMV2Server/.env.example" \
   IM_V2_DATABASE_URL \
-  IM_V2_DATABASE_EVENT_LOOP_THREADS \
   IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP \
   IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP \
   IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP \
@@ -54,7 +53,6 @@ check_example "${repo_root}/IMV2Server/.env.example" \
   IM_V2_MAX_MESSAGE_UTF8_BYTES \
   IM_V2_MAX_FRAME_BYTES \
   IM_V2_MESSAGE_SEND_OPERATIONS_ENABLED \
-  IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP \
   IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION \
   IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION \
   IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PROCESS \
@@ -117,6 +115,14 @@ check_example "${repo_root}/IMV2Server/.env.example" \
   IM_V2_MAX_ELIGIBLE_MEMBERS \
   IM_V2_MAX_COMMANDS_PER_WINDOW \
   IM_V2_RATE_LIMIT_RETRY_AFTER_SECONDS
+
+# The gateway derives these two limits from available CPU when omitted.
+for key in IM_V2_DATABASE_EVENT_LOOP_THREADS IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP; do
+  if ! grep -Eq "^(# *)?${key}=" "${repo_root}/IMV2Server/.env.example"; then
+    printf 'missing optional gateway override example %s\n' "${key}" >&2
+    exit 1
+  fi
+done
 
 check_example "${repo_root}/IMV2Server/account.env.example" \
   IM_V2_DATABASE_URL \

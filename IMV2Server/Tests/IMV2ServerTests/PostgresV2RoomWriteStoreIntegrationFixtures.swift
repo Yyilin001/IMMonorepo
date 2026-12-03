@@ -90,6 +90,30 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
+    /// Creates the alternate source layout for tests of historical audiences.
+    /// Only the fixture's immutable event is replaced; the completion stays intact.
+    func useMessageRowFixture(database: any Database, messageID: UUID, revision: Int) async throws {
+        try await database.transaction { tx in
+            let sql = try #require(tx as? any SQLDatabase)
+            try await sql.raw("ALTER TABLE im_v2.room_events DISABLE TRIGGER room_events_immutable").run()
+            let row = try await sql.raw("""
+                WITH removed AS (
+                    DELETE FROM im_v2.room_events e USING im_v2.messages m
+                    WHERE m.message_id=\(bind: messageID) AND e.room_id=m.room_id
+                      AND e.room_sequence=m.room_sequence AND e.event_type='message.accepted'
+                    RETURNING e.event_id
+                )
+                UPDATE im_v2.messages AS m SET accepted_event_storage='message_row',
+                    is_direct_message_row=(SELECT room_kind='direct' FROM im_v2.rooms WHERE room_id=m.room_id),
+                    accepted_event_id=coalesce((SELECT event_id FROM removed), accepted_event_id),
+                    accepted_membership_revision=\(bind: revision)
+                WHERE message_id=\(bind: messageID) RETURNING message_id
+                """).first()
+            _ = try #require(row)
+            try await sql.raw("ALTER TABLE im_v2.room_events ENABLE TRIGGER room_events_immutable").run()
+        }
+    }
+
     internal func seedRoom(
         capacityClass: V2GroupCapacityClass = .standard,
         roomID: UUID = roomUUID,
@@ -237,15 +261,15 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 WHERE message.message_id IS NULL
             ) AND NOT EXISTS (
                 SELECT 1 FROM im_v2.message_send_completions AS completion
-                LEFT JOIN im_v2.room_dispatch_outbox AS dispatch
-                  ON dispatch.source_event_id = completion.event_id
+                LEFT JOIN im_v2.room_dispatch_facts AS dispatch
+                  ON dispatch.event_id = completion.event_id
                  AND dispatch.message_id = completion.message_id
                  AND dispatch.room_id = completion.room_id
                  AND dispatch.room_sequence = completion.room_sequence
                  AND dispatch.membership_revision = completion.accepted_membership_revision
                  AND dispatch.sender_user_id = completion.sender_user_id
                  AND dispatch.created_at = completion.created_at
-                WHERE dispatch.source_event_id IS NULL
+                WHERE completion.rejection_code IS NULL AND dispatch.event_id IS NULL
             ) AS exists
             """).first(decoding: ExistsRow.self))
         #expect(result.exists)

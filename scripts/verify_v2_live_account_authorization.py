@@ -589,14 +589,14 @@ def main():
                                           env=environment, check=True, **kwargs)
                 run(['initdb', '-D', str(data), '-U', 'postgres', '--auth=trust', '--no-locale', '--encoding=UTF8'])
                 run(['pg_ctl', '-D', str(data), '-l', str(private / 'postgres.log'), '-o',
-                     '-p {} -h 127.0.0.1 -k {} -c max_connections={}'.format(
+                     '-p {} -h 127.0.0.1 -k {} -c max_connections={} -c wal_level=logical'.format(
                          db_port, private, 320 if args.multi_gateway else 160), 'start', '-w'])
                 postgres_started = True
                 run(['createdb', *database_arguments, 'im_live_account'])
                 run(['psql', '-X', *database_arguments, '-d', 'im_live_account', '-v', 'ON_ERROR_STOP=1',
                      '-f', str(ROOT / 'IMV2/sql/schema.sql')])
                 run(['psql', '-X', *database_arguments, '-d', 'im_live_account', '-v', 'ON_ERROR_STOP=1',
-                     '-f', str(ROOT / 'IMV2/sql/realtime-change-journal.sql')])
+                     '-f', str(ROOT / 'IMV2/sql/realtime-change-journal.sql'), '-f', str(ROOT / 'IMV2/sql/room-dispatch-cdc.sql')])
 
                 # Separate authenticated Actor identities share only this disposable
                 # topology/CA. Each process receives its own signing key and listener.
@@ -650,7 +650,7 @@ def main():
                 # policy values; override listener/database and omit media.
                 config = compose_policy_defaults('account')
                 config.update(IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(private / 'actors/account/configuration.json'),
-                              IM_V2_DATABASE_URL='postgres://postgres@127.0.0.1:{}/im_live_account'.format(db_port),
+                              IM_V2_DATABASE_URL='postgres://postgres@127.0.0.1:{}/im_live_account?sslmode=disable'.format(db_port),
                               IM_V2_DIRECT_ROOM_SHARD_ID='rooms-primary', IM_V2_GROUP_ROOM_SHARD_ID='rooms-primary',
                               IM_V2_ACCOUNT_LISTEN_HOST='127.0.0.1', IM_V2_ACCOUNT_LISTEN_PORT=str(account_port))
                 if args.gateway_recovery_connections:

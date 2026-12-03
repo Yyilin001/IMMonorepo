@@ -54,7 +54,7 @@ struct PostgresV2RealtimeJournalIntegrationTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
-    func copyAndMultipleStatementsKeepCoalescedHeadsAndIndependentControlRows() async throws {
+    func roomLogCopyAndAppendKeepMembershipControlsIndependent() async throws {
         try await withJournalDatabase { database, sql, schema in
             let store = try PostgresV2RealtimeChangeJournalStore(database: database, schema: schema)
             let room = UUID(), user = UUID()
@@ -62,8 +62,6 @@ struct PostgresV2RealtimeJournalIntegrationTests {
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id) VALUES(\(bind: room),'source','standard')").run()
             let lease = try await journalLease(store, partitionID: partition)
             _ = try await store.publishPending(lease: lease, limit: 128)
-            let initialHead = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(initialHead.roomSequence == 0)
             try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=10 WHERE room_id=\(bind: room)").run()
             let postgres = try #require(database as? any PostgresDatabase)
             let rows = (1...10).map { "\(UUID().uuidString)\t\(room.uuidString)\t\($0)\ttest.copy\t{}\t0\t2026-01-01 00:00:00+00\n" }.joined()
@@ -79,17 +77,14 @@ struct PostgresV2RealtimeJournalIntegrationTests {
                     }
                 }
             }.get()
-            let copied = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(copied.roomSequence == 10 && copied.revision == initialHead.revision + 1)
-            // Two distinct INSERT statements in one transaction each invalidate
-            // once; transaction-level aggregation must never hide a writer.
             try await database.transaction { db in
                 let tx = try #require(db as? any SQLDatabase)
                 try await insertHeadEvent(tx, schema: schema, room: room, sequence: 11)
                 try await insertHeadEvent(tx, schema: schema, room: room, sequence: 12)
+                try await tx.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=12 WHERE room_id=\(bind: room)").run()
             }
-            let inserted = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(inserted.roomSequence == 12 && inserted.revision == copied.revision + 2)
+            #expect(try await journalCount(sql, schema: schema, table: "room_events") == 12)
+            #expect(try await store.pendingPartitions(partitionIDs: [partition], limit: 256).isEmpty)
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,role,joined_revision)
                 VALUES(\(bind: room),\(bind: user),'member',1)
@@ -112,8 +107,8 @@ struct PostgresV2RealtimeJournalIntegrationTests {
             #expect(memberEntries.allSatisfy { $0.membershipRoomID == room && $0.changeKind == "membership.changed" })
             let replayedMembers = try await store.replay(partitionID: userPartition, after: 0, limit: 128)
             #expect(replayedMembers.entries.filter { $0.topicID == user.uuidString.lowercased() }.map(\.membershipRoomID) == [room, room])
-            let updated = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(updated.roomControlVersion > inserted.roomControlVersion && updated.roomSequence == 12)
+            let snapshot = try await store.roomHeadSnapshot(roomIDs: [room], partitionID: partition)
+            #expect(snapshot.rooms.first?.roomSequence == 12)
         }
     }
 
@@ -145,7 +140,7 @@ struct PostgresV2RealtimeJournalIntegrationTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
-    func statementBatchCoalescesOnceAndAntiEntropyReadsACKedAuthoritativeHead() async throws {
+    func roomLogBatchLeavesControlCutUnchangedAndCanonicalHeadVisible() async throws {
         try await withJournalDatabase { database, sql, schema in
             let store = try PostgresV2RealtimeChangeJournalStore(database: database, schema: schema)
             let room = UUID()
@@ -153,22 +148,17 @@ struct PostgresV2RealtimeJournalIntegrationTests {
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id) VALUES(\(bind: room),'source','standard')").run()
             let lease = try await journalLease(store, partitionID: partition)
             _ = try await store.publishPending(lease: lease, limit: 128)
-            let initialHead = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(initialHead.roomSequence == 0)
             try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=20 WHERE room_id=\(bind: room)").run()
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
                 SELECT gen_random_uuid(),\(bind: room),h,'test.batch','{}'::jsonb,0,clock_timestamp()
                 FROM generate_series(1,20) h
                 """).run()
-            let head = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(head.roomSequence == 20 && head.revision == initialHead.revision + 1)
-            try await store.acknowledgeRoomHeads(lease: lease, heads: [head])
-            #expect(try await store.pendingRoomHeadPartitions(partitionIDs: [partition], limit: 256).isEmpty)
+            #expect(try await store.pendingPartitions(partitionIDs: [partition], limit: 256).isEmpty)
             let snapshot = try await store.roomHeadSnapshot(roomIDs: [room], partitionID: partition)
             let authoritative = try #require(snapshot.rooms.first)
             #expect(authoritative.exists && authoritative.roomSequence == 20)
-            #expect(authoritative.ownerEpoch == head.ownerEpoch && authoritative.roomControlVersion == head.roomControlVersion)
+            #expect(authoritative.ownerEpoch == 0 && authoritative.roomControlVersion == 1)
             #expect(snapshot.identity == (try await store.sourceIdentity()))
             #expect(snapshot.cut.publishedThrough == 1)
             #expect(try await journalCount(sql, schema: schema, table: "realtime_change_journal") == 1)
@@ -194,46 +184,6 @@ struct PostgresV2RealtimeJournalIntegrationTests {
             #expect(replay.publishedThrough == 0 && replay.entries.isEmpty)
             #expect(try await journalCount(sql, schema: schema, table: "realtime_change_outbox") == 1)
             #expect(try await journalCount(sql, schema: schema, table: "realtime_control_publication_floors") == 0)
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
-    func roomHeadsCoalesceWithoutJournalCopiesAndStaleACKCannotClearNewDirtyHead() async throws {
-        try await withJournalDatabase { database, sql, schema in
-            let store = try PostgresV2RealtimeChangeJournalStore(database: database, schema: schema)
-            let room = UUID()
-            let partition = V2RealtimeTopicKey(kind: .roomEvents, id: room.uuidString.lowercased()).partitionID()
-            try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id) VALUES(\(bind: room),'source','standard')").run()
-            let lease = try await journalLease(store, partitionID: partition)
-            let control = try await store.publishPending(lease: lease, limit: 128)
-            #expect(control.entries.count == 1)
-            let initialHead = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(initialHead.roomSequence == 0)
-            for h in 1...3 {
-                try await insertHeadEvent(sql, schema: schema, room: room, sequence: Int64(h))
-            }
-            #expect(try await store.pendingPartitions(partitionIDs: [partition], limit: 256).isEmpty)
-            #expect(try await store.pendingRoomHeadPartitions(partitionIDs: [partition], limit: 256) == [partition])
-            let older = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(older.roomSequence == 3 && older.revision == initialHead.revision + 3)
-            #expect(try await journalCount(sql, schema: schema, table: "realtime_change_journal") == 1)
-            #expect(try await journalCount(sql, schema: schema, table: "realtime_control_publication_floors") == 1)
-            try await insertHeadEvent(sql, schema: schema, room: room, sequence: 4)
-            try await store.acknowledgeRoomHeads(lease: lease, heads: [older])
-            let newer = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(newer.roomSequence == 4 && newer.revision > older.revision)
-            try await store.acknowledgeRoomHeads(lease: lease, heads: [newer])
-            #expect(try await store.pendingRoomHeads(lease: lease, limit: 128).isEmpty)
-            // A later transaction with an older business H remains observable,
-            // but cannot move the authoritative high watermark backwards.
-            try await insertHeadEvent(sql, schema: schema, room: room, sequence: 2, kind: "test.late-head")
-            let late = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(late.roomSequence == 4 && late.revision > newer.revision)
-            try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET owner_epoch=2 WHERE room_id=\(bind: room)").run()
-            let changed = try #require(try await store.pendingRoomHeads(lease: lease, limit: 128).first)
-            #expect(changed.ownerEpoch == 2 && changed.roomControlVersion > late.roomControlVersion)
-            let nextControl = try await store.publishPending(lease: lease, limit: 128)
-            #expect(nextControl.entries.map(\.sequence) == [2])
         }
     }
 
@@ -275,8 +225,8 @@ struct PostgresV2RealtimeJournalIntegrationTests {
             #expect(floor > joinedRoom.roomControlVersion)
             let lease = try await journalLease(store, partitionID: partition)
             let published = try await store.publishPending(lease: lease, limit: 128)
-            let heads = try await store.pendingRoomHeads(lease: lease, limit: 128)
-            let head = try #require(heads.first)
+            let headSnapshot = try await store.roomHeadSnapshot(roomIDs: [room], partitionID: partition)
+            let head = try #require(headSnapshot.rooms.first)
             #expect(head.ownerEpoch == 7 && head.roomControlVersion == floor && head.roomSequence == 15)
             #expect(published.entries.allSatisfy { $0.changeKind != "test.head" })
             // All earlier controls are at/below the installed floor. Replaying

@@ -496,6 +496,7 @@ public func v2RenderPrometheusRuntimePressureMetrics(
             }
             for phase in V2DatabaseLoanObservationMetricSQLPhase.allCases {
                 let item = value.sqlPhases[phase, default: .init()]
+                guard item.count > 0 || V2DatabaseLoanObservationMetricSQLPhase.generalCases.contains(phase) else { continue }
                 let labels = "\(sourceLabel),phase=\"\(phase.rawValue)\""
                 lines.append(contentsOf: [
                     "\(prefix)_sql_duration_sum{\(labels)} \(item.totalMilliseconds)",

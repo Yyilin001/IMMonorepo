@@ -36,7 +36,7 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
             SELECT room.room_id, room.owner_epoch, member.joined_revision,
                    room.room_sequence AS head, room.log_trimmed_through_room_sequence AS trimmed,
                    COALESCE(receipt.read_through_room_sequence, 0) AS read_through,
-                   COALESCE(own.room_sequence, 0) AS own_sequence
+                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(room.room_id, \(bind: actor)), 0) AS own_sequence
             FROM \(unsafeRaw: schema).rooms AS room
             JOIN LATERAL (
                 SELECT member.joined_revision
@@ -47,11 +47,6 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
             ) AS member ON TRUE
             LEFT JOIN \(unsafeRaw: schema).room_read_receipts AS receipt
               ON receipt.room_id = room.room_id AND receipt.user_id = \(bind: actor)
-            LEFT JOIN LATERAL (
-                SELECT message.room_sequence FROM \(unsafeRaw: schema).messages AS message
-                WHERE message.room_id = room.room_id AND message.sender_user_id = \(bind: actor)
-                ORDER BY message.room_sequence DESC LIMIT 1
-            ) AS own ON TRUE
             WHERE room.room_id = ANY(\(bind: ids)::uuid[])
             """).all(decoding: RecoveryStateRow.self)
         var result = Dictionary(uniqueKeysWithValues: Set(roomIDs).map { ($0, V2RoomStateReadResult.unavailable) })
@@ -91,7 +86,7 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
             SELECT request.ordinal, request.room_id, room.owner_epoch, member.joined_revision,
                    room.room_sequence AS head, room.log_trimmed_through_room_sequence AS trimmed,
                    COALESCE(receipt.read_through_room_sequence, 0) AS read_through,
-                   COALESCE(own.room_sequence, 0) AS own_sequence
+                   COALESCE(\(unsafeRaw: schema).latest_sender_room_sequence(request.room_id, request.viewer_user_id), 0) AS own_sequence
             FROM requested AS request
             LEFT JOIN \(unsafeRaw: schema).rooms AS room ON room.room_id = request.room_id
             LEFT JOIN LATERAL (
@@ -102,11 +97,6 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
             ) AS member ON TRUE
             LEFT JOIN \(unsafeRaw: schema).room_read_receipts AS receipt
               ON receipt.room_id = request.room_id AND receipt.user_id = request.viewer_user_id
-            LEFT JOIN LATERAL (
-                SELECT message.room_sequence FROM \(unsafeRaw: schema).messages AS message
-                WHERE message.room_id = request.room_id AND message.sender_user_id = request.viewer_user_id
-                ORDER BY message.room_sequence DESC LIMIT 1
-            ) AS own ON TRUE
             ORDER BY request.ordinal
             """).all(decoding: RecoveryPairStateRow.self)
         guard rows.count == keys.count else { throw V2RoomRecoveryReadError.corruptPersistence }

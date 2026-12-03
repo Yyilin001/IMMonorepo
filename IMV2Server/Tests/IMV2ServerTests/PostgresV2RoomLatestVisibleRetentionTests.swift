@@ -63,6 +63,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(before.latest?.revision == (hiddenLatest ? 2 : 3))
             #expect(before.latest?.preview == (hiddenLatest ? "authorized revision two" : "authorized revision three"))
             try await insertSummaryFixtureReadReceipt(on: sql, room: room, user: user, readThrough: 4, at: now)
+            try await sql.raw("""
+                INSERT INTO im_v2.room_dispatch_progress
+                    (room_id, delivered_through, delivered_event_id, pending_through, pending_event_id)
+                SELECT room_id, room_sequence, event_id, room_sequence, event_id FROM im_v2.room_events
+                WHERE room_id=\(bind: room) ORDER BY room_sequence DESC LIMIT 1
+                """).run()
             let retention = V2RoomLogRetentionTestDriver(database: database)
             let report = try await retention.trimRoomLogs(mode: .permanent, window: 3600, now: now, limit: 100)
             #expect(report.trimmedRooms == 1 && report.deletedEvents == 2)

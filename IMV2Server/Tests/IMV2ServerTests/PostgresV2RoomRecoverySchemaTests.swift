@@ -156,7 +156,7 @@ struct PostgresV2RoomRecoverySchemaTests {
         try await withUserEventDatabase { database, sql, schema in
             let table = index == "messages_visible_membership_idx" ? "messages" : "room_events"
             let definition = index == "messages_visible_membership_idx"
-                ? "(room_id, accepted_membership_revision, room_sequence DESC) WHERE accepted_event_storage = 'message_row' AND withdrawn_at IS NULL"
+                ? "(room_id, accepted_membership_revision, room_sequence DESC) WHERE accepted_event_storage = 'message_row' AND withdrawn_at IS NULL AND NOT is_direct_message_row"
                 : "(room_id, committed_membership_revision, room_sequence DESC) WHERE event_type = 'message.accepted'"
             try await V2SchemaReadiness.verify(database: database, schema: schema)
             try await sql.raw("DROP INDEX \(unsafeRaw: schema).\(unsafeRaw: index)").run()
@@ -186,8 +186,8 @@ struct PostgresV2RoomRecoverySchemaTests {
             }
             try await sql.raw("DROP INDEX \(unsafeRaw: schema).messages_latest_visible_idx").run()
             try await sql.raw("""
-                CREATE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages
-                    (room_id, room_sequence DESC, message_id DESC) WHERE withdrawn_at IS NULL
+                CREATE UNIQUE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages
+                    ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) WHERE withdrawn_at IS NULL
                 """).run()
             try await V2SchemaReadiness.verify(database: database, schema: schema)
         }

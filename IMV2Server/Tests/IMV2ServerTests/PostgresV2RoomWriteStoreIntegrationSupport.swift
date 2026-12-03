@@ -93,15 +93,22 @@ func insertSummaryFixtureRoomEvent(
     sequence: Int64,
     revision: Int64,
     message: UUID,
+    event: UUID = UUID(),
+    sender: UUID = UUID(),
     createdAt: Date
 ) async throws {
     try await sql.raw("""
         INSERT INTO im_v2.room_events
             (event_id, room_id, room_sequence, event_type, actor_user_id, payload,
              committed_membership_revision, created_at)
-        VALUES (\(bind: UUID()), \(bind: room), \(bind: sequence), 'message.accepted', \(bind: UUID()),
+        VALUES (\(bind: event), \(bind: room), \(bind: sequence), 'message.accepted', \(bind: sender),
                 jsonb_build_object('event_type', 'message.accepted',
-                                   'message_id', \(bind: message.uuidString)),
+                    'message_id', \(bind: message.uuidString), 'room_id', \(bind: room.uuidString),
+                    'room_sequence', \(bind: sequence), 'timeline_sequence', \(bind: sequence),
+                    'message_revision', 1, 'sender_user_id', \(bind: sender.uuidString), 'text', 'fixture',
+                    'media_ids', '[]'::jsonb, 'media_presentations', '[]'::jsonb, 'mention_user_ids', '[]'::jsonb,
+                    'mentions_everyone', false, 'entities', '[]'::jsonb,
+                    'server_created_at_ms', \(bind: Int64(createdAt.timeIntervalSince1970 * 1_000))),
                 \(bind: revision), \(bind: createdAt))
         """).run()
 }
@@ -131,11 +138,12 @@ func insertSummaryFixtureMessage(
         INSERT INTO im_v2.messages
             (message_id, room_id, room_sequence, sender_user_id, client_message_id, text_body,
              created_at, timeline_sequence, accepted_event_id, accepted_event_storage,
-             accepted_membership_revision, withdrawn_at, withdrawn_by_user_id)
+             accepted_membership_revision, withdrawn_at, withdrawn_by_user_id, is_direct_message_row)
         VALUES (\(bind: message), \(bind: room), \(bind: roomSequence), \(bind: sender), \(bind: clientMessageID),
                 \(bind: text), \(bind: createdAt), \(bind: timelineSequence), \(bind: acceptedEventID),
                 \(bind: storage == .messageRow ? "message_row" : "room_event"), \(bind: revision),
-                \(bind: withdrawnAt), \(bind: withdrawnBy))
+                \(bind: withdrawnAt), \(bind: withdrawnBy), \(bind: storage == .messageRow) AND
+                (SELECT room_kind = 'direct' FROM im_v2.rooms WHERE room_id = \(bind: room)))
         """).run()
     return clientMessageID
 }

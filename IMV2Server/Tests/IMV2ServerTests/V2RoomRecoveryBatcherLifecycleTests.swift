@@ -10,6 +10,15 @@ import Testing
 
 @Suite("Room recovery batcher timer lifecycle")
 struct V2RoomRecoveryBatcherLifecycleTests {
+    private struct ReflectedReadInput {
+        let token: V2RoomActivationToken
+        let query: Query
+        enum Query {
+            case state(UserID)
+            case pull(V2ActorRoomLogPullWire)
+        }
+    }
+
     @Test("two granted room turns share one Host SQL read permit")
     func onePermitPerRecoveryBatch() async throws {
         let admission = V2DatabaseWorkAdmissionController(policy: .init(
@@ -103,6 +112,48 @@ struct V2RoomRecoveryBatcherLifecycleTests {
         await #expect(throws: V2RoomRecoveryReadError.corruptPersistence) { try await first.value }
         await #expect(throws: V2RoomRecoveryReadError.corruptPersistence) { try await second.value }
         #expect(observed.withLock { $0 } == [earlier])
+    }
+
+    @Test("an earlier queued deadline re-arms the existing wake while a read holds the only slot")
+    func earlierQueuedDeadlineRearmsWake() async throws {
+        let token = V2RoomActivationToken(roomID: .init(uuid: UUID()),
+            owner: try .init(shardID: "room-a", epoch: 0), activationEpoch: try .init(1),
+            host: .init(hostID: try .init("wake-host"), incarnationID: UUID()))
+        let viewer = UserID(uuid: UUID())
+        let entered = RecoveryExecutionGate(), release = RecoveryExecutionGate()
+        defer { Task { await release.signal() } }
+        let batcher = V2HostRoomRecoveryQueryBatcher(configuration: try .init(maximumInFlightBatches: 1)) { _, _ in
+            await entered.signal()
+            await release.wait()
+            throw V2RoomCallFailure.outcomeUnknown
+        }
+        let later = ContinuousClock.now + .seconds(6)
+        let held = Task { try await batcher.state(.init(token: token, actorUserID: viewer,
+            batchDeadline: .now, callDeadline: later)) }
+        await entered.wait()
+        let opaqueViewer = try UserID("opaque-recovery-viewer")
+        let waiting = Task { try await batcher.state(.init(token: token, actorUserID: opaqueViewer,
+            batchDeadline: .now, callDeadline: later)) }
+        defer { waiting.cancel() }
+        try await waitForFirstPendingCall(batcher)
+        #expect(await batcher.scheduledKeyCount == 1)
+        let expected = [viewer, opaqueViewer].reduce(0) { sum, actor in
+            sum + V2ActorPayloadBudget.retainedBytes(of: [ReflectedReadInput(token: token, query: .state(actor))])
+        }
+        #expect(await batcher.collectorSnapshot().retainedBytes == expected)
+        let earlier = ContinuousClock.now + .milliseconds(500)
+        await #expect(throws: V2HostRoomRecoveryBatchError.deadlineExceeded) {
+            _ = try await batcher.state(.init(token: token, actorUserID: viewer,
+                batchDeadline: .now, callDeadline: earlier))
+        }
+        #expect(await batcher.pendingCount == 1)
+        #expect(await batcher.collectorSnapshot().actualBatches == 1)
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        #expect(await batcher.scheduledKeyCount == 0)
+        await release.signal()
+        await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await held.value }
+        await batcher.shutdown()
     }
 
     @Test("response budgets charge duplicate replies and preserve per-pair failures", arguments: [false, true])
@@ -212,51 +263,59 @@ struct V2RoomRecoveryBatcherLifecycleTests {
         defer { Task { await firstRelease.signal(); await partialRelease.signal(); await finalRelease.signal() } }
         let invocations = Mutex(0)
         let batcher = V2HostRoomRecoveryQueryBatcher(configuration: try .init(
-            maximumItems: 2, maximumPendingItems: 6, maximumInFlightBatches: 1),
+            maximumItems: 3, maximumPendingItems: 8, maximumInFlightBatches: 1),
             executeStates: { _ in throw V2HostRoomRecoveryBatchError.corruptResult },
             executePulls: { items, _, settled in
                 let index = invocations.withLock { value in defer { value += 1 }; return value }
                 if index == 0 {
                     #expect(items.count == 1)
                     await entered.signal(); await firstRelease.wait()
-                    await settled(items[0].id, .failure(V2RoomCallFailure.outcomeUnknown))
+                    await settled([items[0].id: .failure(V2RoomCallFailure.outcomeUnknown)])
                 } else {
-                    #expect(items.count == 2)
+                    #expect(items.count == 3)
                     await partialEntered.signal(); await partialRelease.wait()
                     let page = try V2ActorRoomLogPageWire(roomID: token.roomID, events: [], nextRoomSequence: 0,
                         hasMore: false, logTrimmedThroughRoomSequence: 0)
-                    await settled(items[0].id, .success(.page(page)))
+                    await settled([items[0].id: .success(.page(page)),
+                                   items[1].id: .success(.page(page))])
                     await finalRelease.wait()
-                    await settled(items[1].id, .failure(V2RoomCallFailure.outcomeUnknown))
+                    await settled([items[2].id: .failure(V2RoomCallFailure.outcomeUnknown)])
                 }
             }, execute: { _, _ in throw V2HostRoomRecoveryBatchError.corruptResult })
         func grant(_ after: UInt64) throws -> V2GrantedRoomLogPull {
             .init(token: token, query: try .init(roomID: token.roomID, actorUserID: viewer,
                 afterRoomSequence: after, pageSize: 100), callDeadline: deadline)
         }
-        let firstGrant = try grant(0), secondGrant = try grant(0), thirdGrant = try grant(1)
+        let firstGrant = try grant(0), secondGrant = try grant(0), thirdGrant = try grant(1), fourthGrant = try grant(2)
         let first = Task { try await batcher.pull(firstGrant) }
         await entered.wait()
         let second = Task { try await batcher.pull(secondGrant) }
         try await observe { await batcher.pendingCount == 1 }
         let third = Task { try await batcher.pull(thirdGrant) }
         try await observe { await batcher.pendingCount == 2 }
+        let fourth = Task { try await batcher.pull(fourthGrant) }
+        try await observe { await batcher.pendingCount == 3 }
+        let expected = [firstGrant, secondGrant, thirdGrant, fourthGrant].reduce(0) { sum, grant in
+            sum + V2ActorPayloadBudget.retainedBytes(of: [ReflectedReadInput(token: grant.token, query: .pull(grant.query))])
+        }
+        #expect(await batcher.collectorSnapshot().retainedBytes == expected)
         first.cancel()
-        #expect(await batcher.collectorSnapshot().retainedItems == 3)
+        #expect(await batcher.collectorSnapshot().retainedItems == 4)
         await firstRelease.signal()
         await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await first.value }
         await partialEntered.wait()
         await partialRelease.signal()
         _ = try await second.value
+        _ = try await third.value
         let partial = await batcher.collectorSnapshot()
-        #expect(partial.retainedItems == 1 && partial.actualBatches == 1 && partial.itemsSettled == 2)
+        #expect(partial.retainedItems == 1 && partial.actualBatches == 1 && partial.itemsSettled == 3)
         let exportedPartial = batcher.pressureSnapshot()
-        #expect(exportedPartial.retainedItems == 1 && exportedPartial.actualBatches == 1 && exportedPartial.itemsSettled == 2)
-        third.cancel()
+        #expect(exportedPartial.retainedItems == 1 && exportedPartial.actualBatches == 1 && exportedPartial.itemsSettled == 3)
+        fourth.cancel()
         let stopped = Task { await batcher.shutdown() }
         #expect(await batcher.collectorSnapshot().actualBatches == 1)
         await finalRelease.signal()
-        await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await third.value }
+        await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await fourth.value }
         await stopped.value
         #expect(await batcher.collectorSnapshot().retainedItems == 0)
         #expect(await batcher.collectorSnapshot().actualBatches == 0)

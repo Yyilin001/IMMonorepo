@@ -1,0 +1,13 @@
+--- schema.sql
++++ schema.sql
+@@ -1356,7 +1356,9 @@
+             AND cardinality(dispatch_mentioned_user_ids) = 0 AND NOT dispatch_mentions_everyone
+             AND operation_fingerprint IS NOT NULL AND operation_resolved_at_ms IS NOT NULL)
+     ),
+-    PRIMARY KEY (room_id, sender_user_id, client_message_id)
++    receipt_id bigint GENERATED ALWAYS AS IDENTITY (CACHE 128) PRIMARY KEY,
++    CONSTRAINT message_send_completions_operation_key EXCLUDE USING hash
++        ((ARRAY[room_id,sender_user_id,client_message_id]) WITH =)
+ );
+ 
+ -- Slot recovery and group delivery scan one room's durable facts in event order.

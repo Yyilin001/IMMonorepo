@@ -949,8 +949,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             } else if scenario == "missing-acceptance" {
                 try await removeAcceptanceForCorruptionTest(database: database, message: target)
             } else if scenario == "accepted-storage-drift" {
-                // The physical compatibility copy is not accepted authority.
-                try await sql.raw("UPDATE im_v2.messages SET accepted_event_storage='message_row', accepted_membership_revision=99, accepted_event_id=\(bind: UUID()) WHERE message_id=\(bind: target)").run()
+                try await useMessageRowFixture(database: database, messageID: target, revision: 99)
             } else if scenario == "visible-edit" {
                 _ = try await mutateAcceptedMessage(database: database, room: roomID, message: source.messageID, operation: "edit", operationID: UUID())
             } else if scenario == "wrong-completion" {

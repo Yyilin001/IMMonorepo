@@ -26,7 +26,7 @@ struct GatewayBackgroundWorkers {
 
     struct Delivery {
         let forwardRuntime: V2ForwardDeliveryRuntime
-        let roomDispatchWorkers: [V2RoomDispatchWorker]
+        let roomCDC: PostgresV2RoomCDCWorker
         let userSyncWakeRelays: [V2UserSyncWakeRelay]
         let contentReviewWorker: V2RoutedContentReviewWorker?
         let pushWakeWorker: V2PushWakeWorker?
@@ -74,7 +74,7 @@ struct GatewayBackgroundWorkers {
         return .init(
             delivery: .init(
                 forwardRuntime: forwardDelivery.runtime,
-                roomDispatchWorkers: ownerMaintenance.roomDispatchWorkers,
+                roomCDC: ownerMaintenance.roomCDC,
                 userSyncWakeRelays: realtime.userSyncWakeStores.map {
                     V2UserSyncWakeRelay(store: $0, publisher: realtime.publisher)
                 },

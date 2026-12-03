@@ -26,6 +26,7 @@ jobs:
           POSTGRES_DB: im_v2_test
           POSTGRES_USER: im_v2_test
           POSTGRES_PASSWORD: im_v2_test
+          POSTGRES_INITDB_ARGS: "-c wal_level=logical"
         options: >-
           --health-cmd "pg_isready -U im_v2_test -d im_v2_test"
           --health-interval 1s --health-timeout 3s --health-retries 30
@@ -50,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install native verification dependencies
-        run: apt-get update && apt-get install --yes --no-install-recommends ripgrep postgresql-client protobuf-compiler python3 imagemagick ffmpeg openssl
+        run: apt-get update && apt-get install --yes --no-install-recommends ripgrep postgresql-client libpq-dev pkg-config protobuf-compiler python3 imagemagick ffmpeg openssl
       - name: Run package tests
         env:
           # This job runs inside a Swift container and cannot launch sibling
@@ -106,6 +107,20 @@ jobs:
           IMV2_ACTOR_D5_MEDIA_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
           IMV2_ACTOR_D5_MEDIA_TEST_DATABASE_IS_DISPOSABLE: "1"
         run: swift test --disable-automatic-resolution --no-parallel --package-path IMV2Server
+
+      - name: Verify PostgreSQL Room Core authority and CDC
+        env:
+          PGHOST: postgres
+          PGPORT: "5432"
+          PGUSER: im_v2_test
+          PGPASSWORD: im_v2_test
+          IMV2_ROOM_CDC_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_cdc_test?sslmode=disable
+          IMV2_ROOM_CORE_AUTHORITY_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_cdc_test?sslmode=disable
+        run: |
+          createdb im_v2_cdc_test
+          psql -Xq -v ON_ERROR_STOP=1 -d im_v2_cdc_test -f IMV2/sql/schema.sql -f IMV2/sql/room-dispatch-cdc.sql
+          swift test --disable-automatic-resolution --skip-build --package-path IMV2Server --filter PostgresV2RoomCDCTests
+          swift test --disable-automatic-resolution --skip-build --package-path IMV2Server --filter GatewaySingleRoomCoreAuthorityTests
 
       - name: Run resource PostgreSQL integration tests
         env:

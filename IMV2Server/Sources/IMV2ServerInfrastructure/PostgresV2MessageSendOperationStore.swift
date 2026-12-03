@@ -1319,10 +1319,16 @@ private func durableOwnerConstraintFailure(_ error: any Error) -> Bool {
 }
 
 /// The database idempotency key shared by policy preparation, replay and the result cache.
-fileprivate struct PreparedSendKey: Hashable, Sendable {
+struct PreparedSendKey: Hashable, Sendable {
     let room: UUID
     let sender: UUID
     let message: UUID
+
+    init(room: UUID, sender: UUID, message: UUID) {
+        self.room = room
+        self.sender = sender
+        self.message = message
+    }
 
     init(_ operation: V2MessageSendOperationCommand) throws {
         let command = operation.command

@@ -200,8 +200,10 @@ extension Array: PostgresDecodable where Element: PostgresArrayDecodable, Elemen
             throw PostgresDecodingError.Code.failure
         }
 
-        guard let (isNotEmpty, b, element) = buffer.readMultipleIntegers(endianness: .big, as: (Int32, Int32, UInt32).self),
-              0 <= isNotEmpty, isNotEmpty <= 1, b == 0
+        // An array can retain a null bitmap even when all its elements have values.
+        // The element length check below rejects actual nulls.
+        guard let (isNotEmpty, hasNullBitmap, element) = buffer.readMultipleIntegers(endianness: .big, as: (Int32, Int32, UInt32).self),
+              0 <= isNotEmpty, isNotEmpty <= 1, hasNullBitmap == 0 || hasNullBitmap == 1
         else {
             throw PostgresDecodingError.Code.failure
         }

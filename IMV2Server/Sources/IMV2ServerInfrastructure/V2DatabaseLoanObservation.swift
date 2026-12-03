@@ -29,7 +29,7 @@ public struct V2DatabaseLoanSourceSnapshot: Equatable, Sendable {
     /// SQL API invocation until its actual future completion, including driver,
     /// network and database waiting. Concurrent queries may overlap; this is
     /// neither PostgreSQL CPU time nor a partition of the held interval.
-    public var sqlPhases = Dictionary(uniqueKeysWithValues: V2DatabaseLoanSQLPhase.allCases.map {
+    public var sqlPhases = Dictionary(uniqueKeysWithValues: V2DatabaseLoanSQLPhase.generalCases.map {
         ($0, V2DatabaseLoanSQLPhaseSnapshot())
     })
     /// Grant until actual loan return; includes driver acquisition waiting.
@@ -49,8 +49,7 @@ public struct V2DatabaseLoanSourceSnapshot: Equatable, Sendable {
             result.maxMilliseconds = max(result.maxMilliseconds, item.maxMilliseconds)
             stages[stage] = result
         }
-        for phase in V2DatabaseLoanSQLPhase.allCases {
-            let item = other.sqlPhases[phase, default: .init()]
+        for (phase, item) in other.sqlPhases {
             var result = sqlPhases[phase, default: .init()]
             result.count = v2LoanObservationAdd(result.count, item.count)
             result.totalMilliseconds += item.totalMilliseconds

@@ -8,6 +8,43 @@ import Testing
 
 @Suite("Signed actor sessions bind authority and reject replay")
 struct V2ActorAuthenticationTests {
+    @Test("message batches require user-call authority and distinct exact room tokens", arguments: [false, true])
+    func messageBatchAuthority(allowed: Bool) async throws {
+        let fixture = try Fixture(clientPermissions: allowed ? [.userRoomCalls] : [.roomCoordination])
+        let grant = try await fixture.open()
+        let operation = try V2MessageSendOperationCommand(command: .init(roomID: fixture.token.roomID,
+            senderUserID: fixture.user, clientMessageID: .init(uuid: UUID()), text: "batch",
+            limits: .init(maxUTF8Bytes: 32)), firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+        let item = V2RoomMessageBatchItem(token: fixture.token, operation: operation)
+        func packet(_ items: [V2RoomMessageBatchItem], principal: V2ActorCallPrincipal,
+                    sequence: UInt64) throws -> V2ActorSignedPacket {
+            try fixture.client.sign(V2ActorAuthenticatedCall(serviceID: grant.serviceID,
+                callerIncarnation: grant.callerIncarnation, recipient: fixture.token.host,
+                sessionID: grant.sessionID, sequence: sequence, attemptID: UUID(), traceID: UUID(),
+                remainingBudget: .init(5_000), principal: principal, request: .messageBatch(items)), maximumBytes: 10_000)
+        }
+        await failure(.forbidden) {
+            _ = try fixture.auth.accept(packet([item], principal: .user(fixture.user), sequence: 1))
+        }
+        if allowed {
+            let call = try fixture.auth.accept(packet([item], principal: .service, sequence: 2))
+            #expect(call.call.request == .messageBatch([item]))
+            await failure(.invalidRequest) {
+                _ = try fixture.auth.accept(packet([item, item], principal: .service, sequence: 3))
+            }
+            let other = try V2RoomActivationToken(roomID: .init(uuid: UUID()), owner: fixture.token.owner,
+                activationEpoch: fixture.token.activationEpoch, host: fixture.token.host)
+            await failure(.invalidRequest) {
+                _ = try fixture.auth.accept(packet([.init(token: other, operation: operation)],
+                    principal: .service, sequence: 4))
+            }
+        } else {
+            await failure(.forbidden) {
+                _ = try fixture.auth.accept(packet([item], principal: .service, sequence: 2))
+            }
+        }
+    }
+
     @Test("concurrent copies of a signed, MAC or local call dispatch exactly once", arguments: ["signed", "mac", "local", "mixed"])
     func concurrentReplayIsAtomic(mode: String) async throws {
         let fixture = try Fixture(), generation = UUID()

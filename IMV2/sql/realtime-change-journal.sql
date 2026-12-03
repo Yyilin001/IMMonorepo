@@ -57,13 +57,6 @@ CREATE TABLE IF NOT EXISTS im_v2.realtime_control_publication_floors (
  topic_kind text NOT NULL, topic_id text NOT NULL, published_version bigint NOT NULL CHECK(published_version>0),
  PRIMARY KEY(topic_kind,topic_id)
 );
-CREATE TABLE IF NOT EXISTS im_v2.realtime_dirty_room_heads (
- room_id uuid PRIMARY KEY, partition_id integer NOT NULL CHECK(partition_id BETWEEN 0 AND 255),
- room_sequence bigint NOT NULL CHECK(room_sequence>=0), owner_epoch bigint NOT NULL CHECK(owner_epoch>=0),
- room_control_version bigint NOT NULL CHECK(room_control_version>=0),
- revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), pending boolean NOT NULL DEFAULT true
-);
-CREATE INDEX IF NOT EXISTS realtime_dirty_room_heads_pending_idx ON im_v2.realtime_dirty_room_heads(partition_id,room_id) WHERE pending;
 CREATE TABLE IF NOT EXISTS im_v2.realtime_control_versions (
  topic_kind text NOT NULL, topic_id text NOT NULL, version bigint NOT NULL CHECK(version > 0),
  membership_discovery_version bigint NOT NULL DEFAULT 0, session_control_version bigint NOT NULL DEFAULT 0,
@@ -131,84 +124,12 @@ BEGIN
   SELECT owner_epoch INTO oe FROM im_v2.rooms WHERE room_id=id::uuid;
   IF rv IS NULL THEN SELECT coalesce((SELECT version FROM im_v2.realtime_control_versions WHERE topic_kind=kind AND topic_id=id),0) INTO rv; END IF;
  END IF;
- -- Control changes refresh metadata on an existing H, without merging their
- -- journal history. Pending H delivery must carry the current version floor.
- IF TG_TABLE_NAME='rooms' AND TG_OP='DELETE' THEN
-  DELETE FROM im_v2.realtime_dirty_room_heads WHERE room_id=(r->>'room_id')::uuid;
- END IF;
- IF TG_TABLE_NAME IN ('rooms','room_memberships') THEN
-  SELECT owner_epoch INTO oe FROM im_v2.rooms WHERE room_id=(r->>'room_id')::uuid;
-  IF oe IS NOT NULL THEN
-   INSERT INTO im_v2.realtime_dirty_room_heads(room_id,partition_id,room_sequence,owner_epoch,room_control_version)
-    SELECT room_id,im_v2.realtime_topic_partition('roomEvents',room_id::text),room_sequence,oe,rv
-    FROM im_v2.rooms WHERE room_id=(r->>'room_id')::uuid
-   ON CONFLICT(room_id) DO UPDATE SET owner_epoch=EXCLUDED.owner_epoch,
-    room_sequence=greatest(im_v2.realtime_dirty_room_heads.room_sequence,EXCLUDED.room_sequence),
-    room_control_version=EXCLUDED.room_control_version,
-    revision=im_v2.realtime_dirty_room_heads.revision+1,pending=true;
-  END IF;
- END IF;
  INSERT INTO im_v2.realtime_change_outbox(source_event_id,partition_id,topic_kind,topic_id,change_kind,room_sequence,room_control_version,user_control_version,device_id,owner_epoch,membership_room_id)
  VALUES(coalesce(source,gen_random_uuid()),im_v2.realtime_topic_partition(kind,id),kind,id,ck,seq,rv,uv,dev,oe,CASE WHEN TG_TABLE_NAME='room_memberships' THEN (r->>'room_id')::uuid ELSE NULL END) ON CONFLICT(source_event_id) DO NOTHING;
  RETURN NULL;
 END $$;
--- Transition-table aggregation captures every INSERT writer, including COPY
--- and fast append, while locking/updating each affected room only once per statement.
-CREATE OR REPLACE FUNCTION im_v2.capture_realtime_room_events_heads() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
- INSERT INTO im_v2.realtime_dirty_room_heads(room_id,partition_id,room_sequence,owner_epoch,room_control_version)
- SELECT h.room_id,im_v2.realtime_topic_partition('roomEvents',h.room_id::text),h.room_sequence,
-        r.owner_epoch,coalesce(v.version,0)
- FROM (SELECT room_id,max(room_sequence) AS room_sequence FROM new_realtime_rows GROUP BY room_id) h
- JOIN im_v2.rooms r USING(room_id)
- LEFT JOIN im_v2.realtime_control_versions v ON v.topic_kind='roomEvents' AND v.topic_id=h.room_id::text
- ORDER BY h.room_id
- ON CONFLICT(room_id) DO UPDATE SET
-  room_sequence=greatest(im_v2.realtime_dirty_room_heads.room_sequence,EXCLUDED.room_sequence),
-  owner_epoch=greatest(im_v2.realtime_dirty_room_heads.owner_epoch,EXCLUDED.owner_epoch),
-  room_control_version=greatest(im_v2.realtime_dirty_room_heads.room_control_version,EXCLUDED.room_control_version),
-  revision=im_v2.realtime_dirty_room_heads.revision+1,pending=true;
- RETURN NULL;
-END $$;
--- Transition-table aggregation captures every INSERT writer, including COPY
--- and fast append, while locking/updating each affected room only once per statement.
-CREATE OR REPLACE FUNCTION im_v2.capture_realtime_messages_heads() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE head record;
-BEGIN
- -- Sort before taking dirty-head locks, including multi-room INSERT/COPY.
- FOR head IN
-  SELECT h.room_id,h.room_sequence,r.owner_epoch,coalesce(v.version,0) AS control_version
-  FROM (SELECT room_id,max(room_sequence) AS room_sequence FROM new_realtime_rows
-        WHERE accepted_event_storage='message_row' GROUP BY room_id) h
-  JOIN im_v2.rooms r USING(room_id)
-  LEFT JOIN im_v2.realtime_control_versions v ON v.topic_kind='roomEvents' AND v.topic_id=h.room_id::text
-  ORDER BY h.room_id
- LOOP
-  -- The partition is immutable. Existing heads need neither hashing nor an INSERT attempt.
-  UPDATE im_v2.realtime_dirty_room_heads SET
-   room_sequence=greatest(room_sequence,head.room_sequence),
-   owner_epoch=greatest(owner_epoch,head.owner_epoch),
-   room_control_version=greatest(room_control_version,head.control_version),
-   revision=revision+1,pending=true
-  WHERE room_id=head.room_id;
-  IF NOT FOUND THEN
-   -- Concurrent first writers still converge under the unique room key.
-   INSERT INTO im_v2.realtime_dirty_room_heads(room_id,partition_id,room_sequence,owner_epoch,room_control_version)
-   VALUES(head.room_id,im_v2.realtime_topic_partition('roomEvents',head.room_id::text),
-          head.room_sequence,head.owner_epoch,head.control_version)
-   ON CONFLICT(room_id) DO UPDATE SET
-    room_sequence=greatest(im_v2.realtime_dirty_room_heads.room_sequence,EXCLUDED.room_sequence),
-    owner_epoch=greatest(im_v2.realtime_dirty_room_heads.owner_epoch,EXCLUDED.owner_epoch),
-    room_control_version=greatest(im_v2.realtime_dirty_room_heads.room_control_version,EXCLUDED.room_control_version),
-    revision=im_v2.realtime_dirty_room_heads.revision+1,pending=true;
-  END IF;
- END LOOP;
- RETURN NULL;
-END $$;
-DROP TRIGGER IF EXISTS realtime_journal_capture ON im_v2.room_events;
-CREATE TRIGGER realtime_journal_capture AFTER INSERT ON im_v2.room_events REFERENCING NEW TABLE AS new_realtime_rows FOR EACH STATEMENT EXECUTE FUNCTION im_v2.capture_realtime_room_events_heads();
-DROP TRIGGER IF EXISTS realtime_journal_capture ON im_v2.messages;
-CREATE TRIGGER realtime_journal_capture AFTER INSERT ON im_v2.messages REFERENCING NEW TABLE AS new_realtime_rows FOR EACH STATEMENT EXECUTE FUNCTION im_v2.capture_realtime_messages_heads();
+-- Message and room-log inserts are read from committed facts. Only independent
+-- authorization and session changes are captured by the control journal.
 DROP TRIGGER IF EXISTS realtime_journal_capture ON im_v2.room_memberships;
 CREATE TRIGGER realtime_journal_capture AFTER INSERT OR UPDATE OR DELETE ON im_v2.room_memberships FOR EACH ROW EXECUTE FUNCTION im_v2.capture_realtime_change();
 DROP TRIGGER IF EXISTS realtime_journal_capture ON im_v2.auth_devices;

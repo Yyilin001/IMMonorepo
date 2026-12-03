@@ -91,6 +91,7 @@ public enum V2ActorRPCRequest: Codable, Equatable, Sendable {
     case releasePolicyInterests(V2PolicyInterestReleaseWire)
     case forwardPair(token: V2RoomActivationToken, pair: V2ActorForwardPairWire)
     case invoke(token: V2RoomActivationToken, request: V2RoomRequest)
+    case messageBatch([V2RoomMessageBatchItem])
     case recoveryBatch([V2RoomRecoveryBatchWireItem])
     case reserve(token: V2RoomActivationToken, requestID: UUID)
     case markDispatched(V2RoomReservation)
@@ -102,6 +103,7 @@ public enum V2ActorRPCResponse: Codable, Equatable, Sendable {
     /// 物理引用只保留在 Cluster 内；Runtime 的 RoomRef 只接触令牌。
     case ready(token: V2RoomActivationToken, physicalReference: Data)
     case result(V2RoomResponse)
+    case messageBatch([V2RoomMessageBatchReplyItem])
     case recoveryBatch([V2RoomRecoveryBatchWireOutcome])
     case reserved(V2RoomReservation)
     case completed(Bool)
@@ -112,6 +114,33 @@ public enum V2ActorRPCResponse: Codable, Equatable, Sendable {
     case policySnapshots(V2PolicySnapshotBatchWire)
     case forwardPair(V2ActorForwardMessageResultWire)
     case failure(V2RoomCallFailure)
+}
+
+public struct V2RoomMessageBatchItem: Codable, Equatable, Sendable {
+    static let maximumCount = 16
+    static let maximumRequestBytes = 65_536
+    static let maximumReplyBytes = 262_144
+
+    let token: V2RoomActivationToken
+    let operation: V2MessageSendOperationCommand
+
+    var request: V2RoomRequest { .messaging(.sendOperation(operation)) }
+
+    static func allows(_ operation: V2MessageSendOperationCommand) -> Bool {
+        let command = operation.command
+        return command.text.utf8.count <= 512 && command.media.isEmpty && command.mentions.isEmpty
+            && command.entities.isEmpty && command.replyTo == nil && command.forwardedFrom == nil
+    }
+}
+
+public enum V2RoomMessageBatchOutcome: Codable, Equatable, Sendable {
+    case result(V2RoomResponse)
+    case failure(V2RoomCallFailure)
+}
+
+public struct V2RoomMessageBatchReplyItem: Codable, Equatable, Sendable {
+    let index: Int
+    let outcome: V2RoomMessageBatchOutcome
 }
 
 public struct V2ActorAuthenticatedCall: Codable, Equatable, Sendable {

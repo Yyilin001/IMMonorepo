@@ -467,16 +467,24 @@ public actor V2GatewaySession {
         }
     }
 
-    /// Check session and frame metadata before reserving a slot or decoding the body.
-    func validateMessageSendDispatchHeader(
+    /// The byte stream supplies the version captured from its authenticated response.
+    /// The live gate rejects a closed, revoked or expired session synchronously.
+    nonisolated func allowsMessageSendDispatchHeader(_ frame: V2GatewayInboundFrame,
+                                                     negotiatedVersion: UInt8) -> Bool {
+        connectionIsActive && hasMessageSendHeader(frame, version: negotiatedVersion)
+    }
+
+    private nonisolated func hasMessageSendHeader(_ frame: V2GatewayInboundFrame, version: UInt8) -> Bool {
+        frame.version == version && frame.requestID != 0 && frame.payloadCount <= maximumMessageSendPayloadBytes
+    }
+
+    private func validateMessageSendDispatchHeader(
         _ frame: V2GatewayInboundFrame, identity: V2AuthenticatedConnection
     ) throws {
         guard let connection = currentAuthenticatedConnection(),
               connection.identity == identity,
-              frame.version == connection.version,
               negotiatedMessageSendOperations,
-              frame.requestID != 0,
-              frame.payloadCount <= maximumMessageSendPayloadBytes else {
+              hasMessageSendHeader(frame, version: connection.version) else {
             throw V2GatewaySessionError.unsupportedCommand
         }
     }

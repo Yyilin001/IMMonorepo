@@ -74,6 +74,12 @@ public enum V2ActorRPCManifest {
         result.append(try await IMActorSystem.register(id: 1016, traffic: .bulk, actor: V2RoomHostEndpoint.self) {
             _ = try await $0.transfer(packet)
         })
+        result.append(try await IMActorSystem.register(id: 1017, traffic: .message, actor: V2RoomClusterActor.self) {
+            _ = try await $0.submitMessage(packet)
+        })
+        result.append(try await IMActorSystem.register(id: 1018, traffic: .message, actor: V2RoomHostEndpoint.self) {
+            _ = try await $0.submitMessageBatch(packet)
+        })
         return result
     }
 }

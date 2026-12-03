@@ -395,7 +395,7 @@ def main():
             try:
                 run(['initdb', '-D', str(private / 'pg'), '-U', 'postgres', '--auth=trust', '--no-locale'])
                 run(['pg_ctl', '-D', str(private / 'pg'), '-l', str(output / 'postgres.log'),
-                     '-o', f'-h 127.0.0.1 -p {database_port} -k {private} -c max_connections={160 + 64 * (len(gateway_names) - 1)}'
+                     '-o', f'-h 127.0.0.1 -p {database_port} -k {private} -c max_connections={160 + 64 * (len(gateway_names) - 1)} -c wal_level=logical'
                      + (' -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all' if args.author_capacity else ''), '-w', 'start'])
                 started_postgres = True
                 run(['createdb', *database_args, 'im_live_resources'])
@@ -404,7 +404,7 @@ def main():
                 run(['psql', '-X', *database_args, '-d', 'im_live_resources', '-v', 'ON_ERROR_STOP=1',
                      '-f', str(ROOT / 'IMV2/sql/schema.sql')])
                 run(['psql', '-X', *database_args, '-d', 'im_live_resources', '-v', 'ON_ERROR_STOP=1',
-                     '-f', str(ROOT / 'IMV2/sql/realtime-change-journal.sql')])
+                     '-f', str(ROOT / 'IMV2/sql/realtime-change-journal.sql'), '-f', str(ROOT / 'IMV2/sql/room-dispatch-cdc.sql')])
                 run([sys.executable, str(ROOT / 'IMV2/scripts/prepare_v2_room_actor_configuration.py'),
                      '--output-dir', str(private / 'actors'), '--single-core',
                      '--host', f'{core_name}=localhost:{free_port()}']
@@ -628,7 +628,7 @@ def main():
                 proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
                 proxy_thread.start()
                 base_url = f'https://localhost:{proxy.server_port}'
-                db_url = f'postgres://postgres@127.0.0.1:{database_port}/im_live_resources'
+                db_url = f'postgres://postgres@127.0.0.1:{database_port}/im_live_resources?sslmode=disable'
                 shared = dict(secrets, IM_V2_DATABASE_URL=db_url,
                     IM_V2_DIRECT_ROOM_SHARD_ID='rooms-primary', IM_V2_GROUP_ROOM_SHARD_ID='rooms-primary',
                     IM_V2_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id': 'rooms-primary', 'database_url': db_url, 'schema': 'im_v2'}]),

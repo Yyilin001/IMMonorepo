@@ -389,15 +389,15 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
 
     @Test("cross-room commit shares one transaction, fences stale rooms and recovers lost ACKs",
-          arguments: ["commit", "sixteen", "thirtyTwo", "stale", "concurrentOwner", "staleCursor", "retiredPermit", "constraint", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent", "unknown", "scheduler", "cancelAfterCommit", "byteLimit"])
+          arguments: ["commit", "sixteen", "thirtyTwo", "stale", "concurrentOwner", "staleCursor", "retiredPermit", "constraint", "skipReceipt", "splitSequence", "skipBody", "unknown", "scheduler", "cancelAfterCommit", "byteLimit"])
     func crossRoomPlainCommit(scenario: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard, messageSessionDefaults: true) { _, database, _, sql, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now, shardID: "room-b")
-            if scenario == "splitSequence" || scenario == "skipRoomEvent" {
+            if scenario == "splitSequence" || scenario == "skipBody" {
                 // A retained snapshot can have an older non-timeline room event.
-                // The next accepted message in this room needs a room_events row.
+                // The next body must retain both independent cursors in its compact accepted event.
                 try await sql.raw("UPDATE im_v2.rooms SET room_sequence=GREATEST(room_sequence,timeline_sequence)+1 WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             }
             for recipient in [memberTwoUUID, memberThreeUUID] {
@@ -452,10 +452,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         try await sql.raw("UPDATE im_v2.rooms SET room_sequence=room_sequence+1 WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
                     } else if scenario == "retiredPermit" {
                         await policies.retire(token: second)
-                    } else if ["skipOutbox", "skipReceipt", "skipRoomEvent"].contains(scenario) {
+                    } else if ["skipReceipt", "skipBody"].contains(scenario) {
                         let table = switch scenario {
-                        case "skipOutbox": "room_dispatch_outbox"
-                        case "skipRoomEvent": "room_events"
+                        case "skipBody": "messages"
                         default: "message_send_completions"
                         }
                         try await sql.raw("""
@@ -486,7 +485,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             """).run()
                     }
                     let before = try await count("im_v2.messages", on: sql)
-                    let outboxBefore = try await count("im_v2.room_dispatch_outbox", on: sql)
+                    let dispatchFactsBefore = try await count("im_v2.room_dispatch_facts WHERE message_id IS NOT NULL", on: sql)
                     let eventsBefore = try await count("im_v2.room_events WHERE event_type='message.accepted'", on: sql)
                     @Sendable func heads() async throws -> [DurableOwnerFixtureHeads] {
                         try await sql.raw("""
@@ -605,7 +604,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         #expect(try await count("im_v2.message_send_completions", on: sql) == before + 2)
                         return
                     }
-                    if ["commit", "sixteen", "thirtyTwo", "skipOutbox", "skipReceipt", "splitSequence", "skipRoomEvent"].contains(scenario) {
+                    if ["commit", "sixteen", "thirtyTwo", "skipReceipt", "splitSequence", "skipBody"].contains(scenario) {
                         let implicitAfter = metrics.sendOperationBatchMetricsSnapshot().stages[.ownerSingleStatement]?.count ?? 0
                         #expect(implicitAfter == implicitBefore + 1)
                     }
@@ -613,7 +612,17 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     #expect(observed.withLock { $0 } == (reachedAppend ? [2] : []))
                     if ["commit", "sixteen", "thirtyTwo", "splitSequence"].contains(scenario) {
                         if scenario == "splitSequence" {
-                            #expect(try await count("im_v2.room_events WHERE event_type='message.accepted'", on: sql) == eventsBefore + 1)
+                            #expect(try await count("im_v2.room_events WHERE event_type='message.accepted'", on: sql) == eventsBefore)
+                            let ids = try batches[1].map { try #require($0.command.clientMessageID.uuidValue) }
+                            let compact = try await sql.raw("""
+                                SELECT count(*) AS value FROM im_v2.messages m
+                                JOIN im_v2.message_send_completions c USING (room_id, sender_user_id, client_message_id)
+                                WHERE m.room_id=\(bind: rooms[1].uuidValue!) AND m.accepted_event_storage='message_row'
+                                  AND m.client_message_id=ANY(\(bind: ids)::uuid[])
+                                  AND m.room_sequence <> m.timeline_sequence AND m.accepted_event_id=c.event_id
+                                  AND (m.room_sequence,m.timeline_sequence)=(c.room_sequence,c.timeline_sequence)
+                                """).first(decoding: DurableOwnerBatchCount.self)
+                            #expect(compact?.value == Int64(batches[1].count))
                         }
                         let commandCount = batches[0].count + batches[1].count
                         let committed = try #require(outcomes)
@@ -654,7 +663,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             #expect(try replay[i].get() == values)
                         }
                         #expect(try await count("im_v2.messages", on: sql) == before + Int64(commandCount))
-                        #expect(try await count("im_v2.room_dispatch_outbox", on: sql) == outboxBefore + Int64(commandCount))
+                        #expect(try await count("im_v2.room_dispatch_facts WHERE message_id IS NOT NULL", on: sql) == dispatchFactsBefore + Int64(commandCount))
                         #expect(try await count("im_v2.message_send_completions", on: sql) == before + Int64(commandCount))
                     } else {
                         #expect(outcomes == nil)
@@ -662,7 +671,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         #expect(try await count("im_v2.room_events WHERE event_type='message.accepted'", on: sql) == eventsBefore)
                         #expect(observer.count == 2)
                         #expect(try await count("im_v2.messages", on: sql) == before)
-                        #expect(try await count("im_v2.room_dispatch_outbox", on: sql) == outboxBefore)
+                        #expect(try await count("im_v2.room_dispatch_facts WHERE message_id IS NOT NULL", on: sql) == dispatchFactsBefore)
                         #expect(try await count("im_v2.message_send_completions", on: sql) == before)
                         let healthy = try await store.executeIndependentRoomTurns([a], capacityProfile: profile, identifiers: .init(), now: { now })
                         _ = try healthy[0].get()

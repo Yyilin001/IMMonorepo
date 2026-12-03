@@ -179,6 +179,7 @@ private struct LoadConfiguration: Sendable {
     let visibilityRunID: UUID?
     let visibilityClockDomain: UUID?
     let scenarioRateScale: Double
+    let scenarioMessageShard: (index: Int, count: Int)?
     let scenarioReadyPath: String?
     let scenarioStartBarrierPath: String?
     let checkpointRequestPath: String?
@@ -393,6 +394,15 @@ private struct LoadConfiguration: Sendable {
               scenarioRateScale > 0, scenarioRateScale <= 1
         else { throw LoadError.invalidArguments }
         self.scenarioRateScale = scenarioRateScale
+        if let value = values["--scenario-message-shard"] {
+            let pair = value.split(separator: "/", omittingEmptySubsequences: false)
+            guard scenario != nil, pair.count == 2,
+                  let index = Int(pair[0]), let count = Int(pair[1]),
+                  count > 0, index >= 0, index < count else { throw LoadError.invalidArguments }
+            scenarioMessageShard = (index, count)
+        } else {
+            scenarioMessageShard = nil
+        }
         recoveryBurst = try Self.integer(values["--recovery-burst"] ?? "0", range: 0...1) == 1
         roomNotificationLossCanary = try Self.integer(values["--room-notification-loss-canary"] ?? "0", range: 0...1) == 1
         guard !roomNotificationLossCanary || (roomLogReads && roomLogReadTrigger == .availabilityHint
@@ -547,7 +557,9 @@ private struct LoadScenario: Decodable, Sendable {
                   || ((scenario.maximumQueuedMessagesPerConnection ?? 0) >= 1
                       && (scenario.maximumQueuedMessagesPerConnection ?? 0) <= 1_024)),
               scenario.phases.allSatisfy({
-                  !$0.name.isEmpty && $0.durationSeconds > 0 && $0.messagesPerSecond >= 0
+                  !$0.name.isEmpty && (1...(Int.max / 1_000_000_000)).contains($0.durationSeconds)
+                      && $0.messagesPerSecond >= 0
+                      && Double($0.durationSeconds) * $0.messagesPerSecond < Double(Int.max).nextDown
                       && $0.roomLogReadsPerSecond >= 0 && $0.syncPullsPerSecond >= 0
                       && $0.effectiveReadReceiptsPerSecond >= 0
                       && $0.effectiveRoomSyncStateBatchesPerSecond >= 0
@@ -863,6 +875,16 @@ private final class LoadStatistics: @unchecked Sendable {
     }
     private var cohortWindows = V2LoadMessageCohortWindows()
     private var cohorts: [String: MessageCohort] = [:]
+    private var capacityWindow: V2LoadCapacityWindowCounter?
+
+    func registerCapacityWindow(_ counter: V2LoadCapacityWindowCounter) {
+        lock.withLock { capacityWindow = counter }
+    }
+
+    func capacityWindowReport() -> V2LoadCapacityWindowCounter.Report? {
+        lock.withLock { capacityWindow?.report() }
+    }
+
     func registerMessageCohort(name: String, start: NIODeadline, end: NIODeadline) throws {
         try lock.withLock {
             try cohortWindows.register(name: name, start: start.uptimeNanoseconds, end: end.uptimeNanoseconds)
@@ -980,9 +1002,10 @@ private final class LoadStatistics: @unchecked Sendable {
         }
     }
     func recordMessageAcknowledged(milliseconds: Double, endToEndMilliseconds: Double, scheduledAt: NIODeadline,
-                                   retryTiming: MessageRetryTiming) {
+                                   acknowledgedAt: NIODeadline, retryTiming: MessageRetryTiming) {
         lock.withLock {
             state.messagesAcknowledged += 1
+            capacityWindow?.recordAcknowledged(at: acknowledgedAt.uptimeNanoseconds)
             state.messageLatency.record(milliseconds)
             state.messageEndToEndLatency.record(endToEndMilliseconds)
             if let name = cohortWindows.cohort(scheduledAt: scheduledAt.uptimeNanoseconds), let cohort = cohorts[name] {
@@ -997,7 +1020,12 @@ private final class LoadStatistics: @unchecked Sendable {
         }
     }
     func recordMessageSkipped() { lock.withLock { state.messagesSkipped += 1 } }
-    func recordScenarioMessageScheduled() { lock.withLock { state.scenarioMessagesScheduled += 1 } }
+    func recordScenarioMessageScheduled(at scheduledAt: NIODeadline) {
+        lock.withLock {
+            state.scenarioMessagesScheduled += 1
+            capacityWindow?.recordScheduled(at: scheduledAt.uptimeNanoseconds)
+        }
+    }
     func recordScenarioMessageDeferred() {
         lock.withLock {
             state.scenarioMessagesDeferred += 1
@@ -1657,7 +1685,7 @@ private struct LoadRun: Sendable {
         eventLoopLagMetrics.stop()
         let eventLoopLag = eventLoopLagMetrics.snapshot()
         try await group.shutdownGracefully()
-        let report = LoadReport(configuration: configuration, startedAt: startedAt, endedAt: Date(), state: statistics.snapshot(), eventLoopLag: eventLoopLag, messageSendCohorts: statistics.messageSendCohorts(), receiverVisibility: statistics.visibilityReport(), scenarioPhases: scenarioPhases, scenarioDrain: scenarioDrain, receiverDrain: receiverDrain, terminalError: terminalError, roomCursorSnapshots: roomCursorSnapshots, connectionCoverageSnapshots: connectionCoverageSnapshots, recoveryBurst: recoveryBurstReport)
+        let report = LoadReport(configuration: configuration, startedAt: startedAt, endedAt: Date(), state: statistics.snapshot(), eventLoopLag: eventLoopLag, messageSendCohorts: statistics.messageSendCohorts(), capacityWindow: statistics.capacityWindowReport(), receiverVisibility: statistics.visibilityReport(), scenarioPhases: scenarioPhases, scenarioDrain: scenarioDrain, receiverDrain: receiverDrain, terminalError: terminalError, roomCursorSnapshots: roomCursorSnapshots, connectionCoverageSnapshots: connectionCoverageSnapshots, recoveryBurst: recoveryBurstReport)
         try statistics.messageAudit?.write(nextTo: configuration.reportPath)
         if let terminalError {
             let data = try JSONEncoder.loadReport.encode(report)
@@ -1841,6 +1869,7 @@ private struct LoadRun: Sendable {
     }
     private struct ScenarioStartBarrier: Decodable {
         let releaseAtUnixMilliseconds: Int64
+        let capacityWindow: V2LoadCapacityWindow?
     }
 
     /// No workload phase starts until all external workers have warmed their
@@ -1879,7 +1908,8 @@ private struct LoadRun: Sendable {
             }
             let bytes = try Data(contentsOf: barrierURL)
             guard bytes.count <= 1_024 else { throw LoadError.scenarioStartBarrierFailure("release descriptor oversized") }
-            let release = try JSONDecoder().decode(ScenarioStartBarrier.self, from: bytes).releaseAtUnixMilliseconds
+            let barrier = try JSONDecoder().decode(ScenarioStartBarrier.self, from: bytes)
+            let release = barrier.releaseAtUnixMilliseconds
             let nowMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
             guard release > 0, release <= nowMilliseconds + 600_000 else {
                 throw LoadError.scenarioStartBarrierFailure("release timestamp outside bounded wait")
@@ -1897,6 +1927,16 @@ private struct LoadRun: Sendable {
                 }
                 guard ContinuousClock.now < deadline else { throw LoadError.scenarioStartBarrierFailure("release wait timed out") }
                 try await Task.sleep(for: .milliseconds(min(50, remaining)))
+            }
+            if let window = barrier.capacityWindow {
+                let anchorUptime = NIODeadline.now().uptimeNanoseconds
+                let anchorWall = Int64(Date().timeIntervalSince1970 * 1_000)
+                guard scenario.phases.contains(where: { $0.name == window.phase }),
+                      let counter = V2LoadCapacityWindowCounter(window: window,
+                          anchorUnixMilliseconds: anchorWall, anchorUptimeNanoseconds: anchorUptime) else {
+                    throw LoadError.scenarioStartBarrierFailure("invalid capacity window")
+                }
+                statistics.registerCapacityWindow(counter)
             }
         } catch {
             if publishedReady { try? FileManager.default.removeItem(at: readyURL) }
@@ -1928,7 +1968,6 @@ private struct LoadRun: Sendable {
             try statistics.registerMessageCohort(name: phase.name, start: phaseStarted,
                 end: phaseStarted + .seconds(Int64(phase.durationSeconds)))
             var completedTicks = 0
-            var messageCarry = 0.0
             var roundRobinSendIndex = 0
             var roomLogCarry = 0.0
             var syncCarry = 0.0
@@ -1936,7 +1975,12 @@ private struct LoadRun: Sendable {
             var roomSyncStateCarry = 0.0
             var roomLatestVisibleCarry = 0.0
             var reconnectCarry = 0.0
-            let messageRate = phase.messagesPerSecond * configuration.scenarioRateScale
+            let messageShard = configuration.scenarioMessageShard
+            let messageRate = phase.messagesPerSecond
+                * (messageShard.map { 1 / Double($0.count) } ?? configuration.scenarioRateScale)
+            let messageSchedule = V2LoadMessageSchedule(
+                messagesPerSecond: messageShard == nil ? messageRate : phase.messagesPerSecond,
+                ticksPerSecond: ticksPerSecond, shardIndex: messageShard?.index ?? 0, shardCount: messageShard?.count ?? 1)
             let roomLogRate = phase.roomLogReadsPerSecond * configuration.scenarioRateScale
             let syncRate = phase.syncPullsPerSecond * configuration.scenarioRateScale
             let readReceiptRate = phase.effectiveReadReceiptsPerSecond
@@ -1948,7 +1992,6 @@ private struct LoadRun: Sendable {
             print("scenario phase=\(phase.name) seconds=\(phase.durationSeconds) scheduler_hz=\(ticksPerSecond) messages_per_second=\(messageRate) room_log_reads_per_second=\(roomLogRate) sync_pulls_per_second=\(syncRate) read_receipts_per_second=\(readReceiptRate) room_sync_state_batches_per_second=\(roomSyncStateRate) room_latest_visible_batches_per_second=\(roomLatestVisibleRate)")
             do {
                 for tick in 0..<(phase.durationSeconds * ticksPerSecond) {
-                    messageCarry += messageRate / Double(ticksPerSecond)
                     roomLogCarry += roomLogRate / Double(ticksPerSecond)
                     syncCarry += syncRate / Double(ticksPerSecond)
                     readReceiptCarry += readReceiptRate / Double(ticksPerSecond)
@@ -1956,14 +1999,13 @@ private struct LoadRun: Sendable {
                     roomLatestVisibleCarry += roomLatestVisibleRate / Double(ticksPerSecond)
                     reconnectCarry += phase.reconnectPercentPerMinute / 100
                         * Double(slots.count) / Double(60 * ticksPerSecond)
-                    let messageCount = Int(messageCarry.rounded(.down))
+                    let messageCount = messageSchedule.count(atTick: tick)
                     let roomLogCount = Int(roomLogCarry.rounded(.down))
                     let syncCount = Int(syncCarry.rounded(.down))
                     let readReceiptCount = Int(readReceiptCarry.rounded(.down))
                     let roomSyncStateCount = Int(roomSyncStateCarry.rounded(.down))
                     let roomLatestVisibleCount = Int(roomLatestVisibleCarry.rounded(.down))
                     let reconnectCount = Int(reconnectCarry.rounded(.down))
-                    messageCarry -= Double(messageCount)
                     roomLogCarry -= Double(roomLogCount)
                     syncCarry -= Double(syncCount)
                     readReceiptCarry -= Double(readReceiptCount)
@@ -2876,7 +2918,7 @@ private struct ScenarioRandom {
 
 private final class LoadConnectionHandler: ChannelInboundHandler {
     // SHA256 of this exact common algorithm source with the hash literal normalized.
-    static let algorithmSourceSHA256 = "27ec179346aaa7b638037567569f38629ace4d1fbfa0971f4519cb0238e904f2"
+    static let algorithmSourceSHA256 = "cfc52c0987fcc9a72d939b93a19c74a5741d85e1003d3f1fd3a201fa419cf6bb"
     static let messageAttemptTimeoutSeconds: Int64 = 20
     static let messageOperationTimeoutSeconds: Int64 = 60
     // Keep the load operation inside the server's 24-hour admission ceiling even
@@ -3599,7 +3641,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             }
         case let scheduled as ScenarioSendEvent:
             guard case .authenticated = stage, workloadStarted, context.channel.isActive else { return }
-            statistics.recordScenarioMessageScheduled()
+            statistics.recordScenarioMessageScheduled(at: scheduled.scheduledAt)
             do {
                 switch scenarioSendDispatch {
                 case .strictPerDevice:
@@ -4232,7 +4274,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 let acknowledgedAt = NIODeadline.now()
                 statistics.recordMessageAcknowledged(milliseconds: (acknowledgedAt - operation.sent).millisecondsDouble,
                     endToEndMilliseconds: (acknowledgedAt - operation.scheduledAt).millisecondsDouble, scheduledAt: operation.scheduledAt,
-                    retryTiming: operation.retryTiming)
+                    acknowledgedAt: acknowledgedAt, retryTiming: operation.retryTiming)
                 statistics.messageAudit?.record(operation.command, accepted: accepted, outcome: "accepted")
                 statistics.recordMessageTransportEvent("ACCEPTED")
                 if operation.restoredAfterReconnect { statistics.recordMessageTransportEvent("RECOVERED_AFTER_RECONNECT") }
@@ -5070,10 +5112,13 @@ private struct LoadReport: Encodable {
     let eventLoopLag: LoadEventLoopLagReport
     let scenarioName: String?
     let scenarioRateScale: Double?
+    let scenarioMessageShardIndex: Int?
+    let scenarioMessageShardCount: Int?
     let scenarioSchedulerTicksPerSecond: Int?
     let scenarioSendDispatch: String?
     let maximumQueuedScenarioMessagesPerConnection: Int?
     let messageSendCohorts: [String: MessageSendCohortReport]
+    let capacityWindow: V2LoadCapacityWindowCounter.Report?
     let scenarioPhases: [ScenarioPhaseReport]
     let scenarioDrain: ScenarioDrainReport?
     let receiverDrain: ReceiverDrainReport?
@@ -5085,7 +5130,7 @@ private struct LoadReport: Encodable {
     let terminalError: String?
     let recoveryBurst: RecoveryBurstReport?
 
-    init(configuration: LoadConfiguration, startedAt: Date, endedAt: Date, state: LoadStatistics.State, eventLoopLag: V2RuntimeLatencyHistogramSnapshot, messageSendCohorts: [String: MessageSendCohortReport], receiverVisibility: ReceiverVisibilityReport, scenarioPhases: [ScenarioPhaseReport], scenarioDrain: ScenarioDrainReport?, receiverDrain: ReceiverDrainReport?, terminalError: Error?, roomCursorSnapshots: [RoomCursorSnapshot], connectionCoverageSnapshots: [ConnectionCoverageSnapshot], recoveryBurst: RecoveryBurstReport?) {
+    init(configuration: LoadConfiguration, startedAt: Date, endedAt: Date, state: LoadStatistics.State, eventLoopLag: V2RuntimeLatencyHistogramSnapshot, messageSendCohorts: [String: MessageSendCohortReport], capacityWindow: V2LoadCapacityWindowCounter.Report?, receiverVisibility: ReceiverVisibilityReport, scenarioPhases: [ScenarioPhaseReport], scenarioDrain: ScenarioDrainReport?, receiverDrain: ReceiverDrainReport?, terminalError: Error?, roomCursorSnapshots: [RoomCursorSnapshot], connectionCoverageSnapshots: [ConnectionCoverageSnapshot], recoveryBurst: RecoveryBurstReport?) {
         self.receiverVisibility = receiverVisibility
         self.recoveryBurst = recoveryBurst
         self.connectionCoverageSnapshots = connectionCoverageSnapshots
@@ -5213,6 +5258,8 @@ private struct LoadReport: Encodable {
         self.eventLoopLag = .init(snapshot: eventLoopLag)
         scenarioName = configuration.scenario?.name
         scenarioRateScale = configuration.scenario.map { _ in configuration.scenarioRateScale }
+        scenarioMessageShardIndex = configuration.scenarioMessageShard?.index
+        scenarioMessageShardCount = configuration.scenarioMessageShard?.count
         scenarioSchedulerTicksPerSecond = configuration.scenario.map {
             $0.schedulerTicksPerSecond ?? 10
         }
@@ -5221,6 +5268,7 @@ private struct LoadReport: Encodable {
             _ in configuration.maximumQueuedScenarioMessagesPerConnection
         }
         self.messageSendCohorts = messageSendCohorts
+        self.capacityWindow = capacityWindow
         self.scenarioPhases = scenarioPhases
         self.receiverDrain = receiverDrain
         self.scenarioDrain = scenarioDrain

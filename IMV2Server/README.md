@@ -10,7 +10,9 @@
 
 服务端使用 Swift 6.4.2，macOS 环境要求 macOS 27 或更高版本，并固定使用 Vapor 5.0.0-beta.5。Linux 编译和 CI 使用同一份 Swift 6.4.2 Jammy 镜像，部署使用同版本的 Jammy slim 运行镜像。数据库所有权、关闭顺序、依赖边界与验证要求见 [Vapor 5 迁移合同](../IMV2/docs/00-foundation/vapor5-migration.md)。
 
-1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。新部署使用 `im-v2-current-85` 空库结构。房间归属从房间记录读取，用户写入目标通过部署配置指定。
+服务端构建依赖 `pkg-config` 和 `libpq` 开发头文件。Linux 构建使用 `libpq-dev`，运行镜像使用 `libpq5`。macOS 可使用 Homebrew 的 `libpq`，并通过 `pkg-config --modversion libpq` 确认构建能找到它。
+
+1. 创建空 PostgreSQL 数据库并安装唯一的当前结构：`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/schema.sql`。部署前，在隔离 Docker PostgreSQL 上运行 `bash scripts/test_v2_postgres_schema_bootstrap.sh`，检查空库初始化、当前结构合同，以及结构导出/恢复等价性。使用现有 PostgreSQL 时，设置 `IMV2_SCHEMA_BOOTSTRAP_NATIVE=1`、`PGHOST`、`PGPORT`、`PGUSER` 和必要凭据，将 PostgreSQL 16 的 `psql`、`pg_dump` 加入 `PATH`。原生检查会创建并删除两个唯一命名的测试数据库，要求具有建库权限。新部署使用 `im-v2-current-95` 空库结构。房间归属从房间记录读取，用户写入目标通过部署配置指定。
 2. 通过部署密钥存储提供 PEM 证书链和私钥文件。
 3. 提供至少 32 字节的随机访问令牌 HMAC 密钥，使用 Base64 编码。网关仅持久化高熵不透明访问令牌的 HMAC 摘要。
 4. 部署独立可信的账户/设备凭据签发服务，为其提供独立的随机 32 字节 ChaChaPoly 重放信封密钥。它在验证账户认证因素后调用 `V2PostgresDeviceCredentialService`；网关进程不得持有签发方的信封密钥。网关不接受客户端载荷提供的用户 ID。只有注入生产 `V2AccountAssertionVerifier`、TLS/限流策略、入口授权与客户端限流密钥，以及密钥供应机制后，才能在账户服务监听器上挂载 `V2VaporDeviceCredentialRoutes`；不得注册到实时网关监听器。
@@ -33,6 +35,7 @@
 
 ```sh
 bash IMV2/scripts/install_v2_realtime_journal.sh -- "$IM_V2_DATABASE_URL"
+psql "$IM_V2_DATABASE_URL" -v ON_ERROR_STOP=1 -f IMV2/sql/room-dispatch-cdc.sql
 python3 IMV2/scripts/prepare_v2_room_actor_configuration.py \
   --identity-seed "$IMV2_DEPLOYMENT_UUID" \
   --output-dir /run/imv2-actors --mount-root /run/im-v2-room-actor \
@@ -42,7 +45,9 @@ python3 IMV2/scripts/prepare_v2_room_actor_configuration.py \
   --shards rooms-primary --user-buckets users-primary
 ```
 
-首次部署时为 `IMV2_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_V2_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库按部署容量预置 `rooms-primary` 的准入租约。Room、用户和控制存储使用安装到主库中的同一个 journal 源。数据库总连接预算要给 Core 权限会话留一条连接。
+首次部署时为 `IMV2_DEPLOYMENT_UUID` 生成并保存一个 UUID，后续生成配置时沿用该值和 Core 名称，以保留数据库记录的 Core 逻辑身份。每个进程只挂载自己的凭据目录。配置 Gateway 的 `IM_V2_GATEWAY_NODE_ID=gateway`，Room 创建池为 `rooms-primary`，用户写入桶为 `users-primary`。空库按部署容量预置 `rooms-primary` 的准入租约。Room、用户和控制存储使用同一个主库。数据库总连接预算为 Core 权限会话和 CDC 连接各留一条连接。
+
+主库启用 `wal_level=logical`，为 `imv2_room_dispatch` 保留一个逻辑 slot 和一个 WAL sender。Core 可通过 `IM_V2_ROOM_CDC_DATABASE_URL` 使用单独的 `REPLICATION` 登录角色。该角色需能连接同一主库并读取 `im_v2.room_dispatch_cdc_checkpoint`，普通 SQL 账号继续负责业务数据和投递游标。复制 URL 默认使用 `sslmode=verify-full`，本地无 TLS 环境显式设置 `sslmode=disable`。WAL 留存、积压排查和 slot 重建见[投递运维手册](../IMV2/docs/10-operations/push-wake-notifications-runbook.md)。
 
 生成的 `singleCore` 文档固定一个 Core，并包含各调用方的 mTLS 身份。调用方在固定地址验证 Core 的当前进程身份。收件游标和同步数据保存在主库。
 
@@ -105,11 +110,11 @@ RETURNING epoch;
 COMMIT;
 ```
 
-性能对照使用[改造前基线](../IMV2/docs/09-capacity/single-room-core-baseline.md)。原生测试工具的 `--single-core --nodes 2 --kind candidate --allow-small-canary` 参数可运行双 Gateway 收发验证。第一个 Gateway 承担 Core，其余 Gateway 使用接入身份。
+性能对照使用[改造前基线](../IMV2/docs/09-capacity/single-room-core-baseline.md)。原生测试工具的 `--single-core --dedicated-room-core --nodes 2 --kind candidate --allow-small-canary` 参数可验证独立 Core 与双 Gateway 收发。
 
 ## 持久任务的运维重放
 
-`IMV2OperatorServerApp` 是独立、仅监听回环地址的控制面程序，每次重放一条明确暂停的房间发件箱或扇出投递记录。它使用专属访问令牌密钥和操作主体，不共享公开网关监听器，并将重放审计证据与状态变更原子写入。
+`IMV2OperatorServerApp` 是独立、仅监听回环地址的控制面程序，负责重放符合条件的可靠个人事件和转发任务。它使用专属访问令牌密钥和操作主体，并将重放审计证据与状态变更原子写入。源房间投递通过 CDC 复制游标和房间投递水位恢复。
 
 配置见 [`operator-replay.env.example`](operator-replay.env.example)，操作步骤见[运维重放手册](../IMV2/docs/10-operations/durable-work-operator-replay.md)。不要直接公开该端口，应通过已批准的堡垒机或双向 TLS 运维代理访问。
 
@@ -165,15 +170,17 @@ bash IMV2/scripts/verify_v2_local_account_stack.sh
 
 ## 普通私聊跨房间合批
 
-Room Host 启动时读取 `IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT`，取值为 1 到 32，默认 1。空闲写连接从同一分片的就绪队列领取完整的房间轮次，单批消息数受该参数限制。只有一个就绪房间时立即执行。跨房间事务只包含已授权且无需变更策略的普通私聊，沿用请求的截止时间和 64 KiB 保留字节预算。
+Room Core 启动时读取 `IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT`，取值为 1 到 32，默认 32。空闲写连接从同一分片的就绪队列领取完整的房间轮次，单批消息数受该参数限制。只有一个就绪房间时立即执行。跨房间事务只包含已授权且无需变更策略的普通私聊，沿用请求的截止时间和 64 KiB 保留字节预算。
 
-每个房间的序号、消息、永久完成记录和投递 outbox 在同一 PostgreSQL 事务中提交。确认提交后分别返回各自的 ACK。停机把上限改回 1 即可回退，无需改动分片映射或数据库 schema。`im_v2_send_operation_store_cross_room_commits_total` 按同一事务中的房间数计数。
+每个房间的序号、消息和永久完成记录在同一 PostgreSQL 事务中提交。确认提交后分别返回各自的 ACK。房间投递由 Core 的 CDC 工作者读取已提交的完成记录，再推进持久投递水位。停机把合批上限改回 1 即可恢复单房间事务，沿用现有分片映射和数据库结构。`im_v2_send_operation_store_cross_room_commits_total` 按同一事务中的房间数计数。
+
+Gateway 发给 Core 的短文本批量 RPC 支持分批回传。Core 收到首条房间结果就尝试回传，此后按 4 条或 1 ms 合并。最后一个房间完成时立即提交余下结果，每个批次同时最多写一个部分回执。Gateway 校验签名、批次索引和操作指纹，逐条回复并归还相应的发送额度。所有结果都交给部分回执写入器后，Core 发送空终帧。部分写入失败时，终帧携带所有尚未交付的结果。Gateway 在终帧检查批次完整性，物理调用结算时释放连接额度。连接中止时，尚无回执的操作可凭原操作 ID 查询永久完成记录。Core、Gateway 和 Account 使用统一的内部 Actor 帧版本 3，部署时一并更新。
 
 容量测试可给发送进程设置 `--message-audit-max-rows N`。结束时压测器将房间、发送者、操作 ID、返回的消息 ID 与序号写到 `<report>.messages.csv`。N 限制每个进程的记录数，超过预算时审计失败。将每个发送进程的文件传给 `--ledger`，将每个权威房间 database 的 libpq service 名传给 `--room-service`，逐条核对 ACK 和永久完成记录，同时统计结果未知但已提交的操作。[对账脚本](../IMV2/scripts/verify_v2_load_message_audit.py)
 
 ## 按 CPU 配额初始化并发预算
 
-网关进程启动时用 SwiftNIO 读取可用逻辑 CPU 数。Linux 容器采用 cgroup CPU 配额或 cpuset。未设置 `IM_V2_TCP_EVENT_LOOP_THREADS` 时，TLS EventLoop 默认留出一个 CPU，至少使用一个 EventLoop。未设置 `IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS` 时，进程发送在途额度按 CPU 数计算，每核 192 个，最低 256 个，最高按 64 核计算。
+网关进程启动时用 SwiftNIO 读取可用逻辑 CPU 数。Linux 同时按进程 CPU 亲和性收紧预算，覆盖 cpuset 和进程绑核。未设置 `IM_V2_TCP_EVENT_LOOP_THREADS` 时，TLS EventLoop 默认留出一个 CPU，至少使用一个 EventLoop。未设置 `IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS` 时，进程发送在途额度按 CPU 数计算，每核 192 个，最低 256 个，最高按 64 核计算。
 
 省略 `IM_V2_DATABASE_EVENT_LOOP_THREADS` 时，独立池模式给非消息工作留一个 EventLoop，给消息写入分配可用 CPU 数减二个 EventLoop，范围为 1 到 8。Core 每个写入 EventLoop 默认分配 1 到 3 条连接，且受 `IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP` 的剩余预算限制。自动模式下，显式覆盖非消息 EventLoop 时，按该值重新核对前台、同步、投影的并发额度和进程总连接上限。独立接入 Gateway 只创建控制数据库池。六核 Core 在池容量充足时启动 4 个写入 EventLoop 和 12 条写连接。实际分配见启动日志 `IM V2 process concurrency initialized`。
 

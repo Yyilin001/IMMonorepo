@@ -863,7 +863,7 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         #expect(incoming.wireScope == .account)
     }
 
-    @Test("ordinary broadcast uses controlled membership for all online devices")
+    @Test("ordinary broadcasts share one frame within an exact audience and stop at revocation")
     func broadcastUsesControlledMembers() async throws {
         let f = try RegistryFixture()
         let ingress = try await f.registry.configureRoomSubscriptionIngress(authority: f.authority)
@@ -872,24 +872,47 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         #expect(await ingress.applyRoomSubscription(f.delivery(1, .baseline(members: [f.member])),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(1))
         _ = try await f.registry.subscribeForegroundRoom(requested.stream, connectionID: requested.connectionID, roomID: f.room)
-        let event = V2RealtimeRoomEvent(roomID: f.room, highWatermark: 11, sourceEventID: EventID(uuid: UUID()),
-            roomSequence: 11, projectionKind: "message", payload: Data([1]), recipientUserIDs: [], groupMembershipRevision: 0)
-        #expect(await ingress.applyRoomSubscription(f.delivery(2, .broadcast(event)),
-            authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(2))
-        try await waitUntil { requested.writer.bodySequences == [11] }
-        #expect(requested.writer.bodySequences == [11])
-        try await waitUntil { unrelated.writer.bodySequences == [11] }
-        #expect(unrelated.writer.bodySequences == [11])
-        #expect(await ingress.applyRoomSubscription(f.delivery(3, authorization: 2, .revoke(userID: f.user, memberRevision: 0)),
-            authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(3))
-        let after = V2RealtimeRoomEvent(roomID: f.room, highWatermark: 12, sourceEventID: EventID(uuid: UUID()),
-            roomSequence: 12, projectionKind: "message", payload: Data([1]), recipientUserIDs: [], groupMembershipRevision: 1)
-        #expect(await ingress.applyRoomSubscription(f.delivery(4, authorization: 2, .broadcast(after)),
-            authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(4))
-        try await waitUntil { requested.writer.bodySequences == [11] }
-        #expect(requested.writer.bodySequences == [11])
+        let deliveries = (11...13).map { sequence in
+            let value = UInt64(sequence)
+            let event = V2RealtimeRoomEvent(roomID: f.room, highWatermark: value, sourceEventID: EventID(uuid: UUID()),
+                roomSequence: value, projectionKind: "message", payload: Data([1]), recipientUserIDs: [],
+                groupMembershipRevision: 0, excludedConnectionID: sequence == 13 ? requested.connectionID : nil)
+            return f.delivery(value - 9, .broadcast(event))
+        }
+        let batch = V2RoomSubscriptionDeliveryBatch(deliveries: deliveries)
+        let receipt = await ingress.applyRoomSubscriptionBatch(batch, authenticatedServiceID: "owner", sourceShardID: "rooms")
+        #expect(receipt.receipts == [.init(fence: f.fence, result: .appliedThrough(4))])
+        try await waitUntil { requested.writer.bodyFrames == [[11, 12]] && unrelated.writer.bodyFrames == [[11, 12], [13]] }
+        let replay = await ingress.applyRoomSubscriptionBatch(batch, authenticatedServiceID: "owner", sourceShardID: "rooms")
+        #expect(replay == receipt)
+        #expect(await ingress.applyRoomSubscription(f.delivery(5, authorization: 2, .revoke(userID: f.user, memberRevision: 0)),
+            authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(5))
+        let after = V2RealtimeRoomEvent(roomID: f.room, highWatermark: 14, sourceEventID: EventID(uuid: UUID()),
+            roomSequence: 14, projectionKind: "message", payload: Data([1]), recipientUserIDs: [], groupMembershipRevision: 1)
+        #expect(await ingress.applyRoomSubscription(f.delivery(6, authorization: 2, .broadcast(after)),
+            authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(6))
+        #expect(requested.writer.bodyFrames == [[11, 12]])
+        #expect(unrelated.writer.bodyFrames == [[11, 12], [13]])
         try await requested.stream.finish(); try await unrelated.stream.finish()
         await f.registry.shutdownRealtimeRecovery()
+    }
+
+    @Test("a rejected batch tail still offers one recovery head for the accepted prefix")
+    func broadcastBatchRetainsAcceptedHead() async throws {
+        let f = try RegistryFixture()
+        let heads = Mutex<[UInt64]>([])
+        let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority,
+            offerEvent: { _, _ in }, offerHead: { _, head in heads.withLock { $0.append(head) } })
+        try #require(await ingress.installTestSession(fence: f.fence, sourceShardID: "rooms", serviceID: "owner"))
+        _ = await ingress.applyRoomSubscription(f.delivery(1, .baseline(members: [f.member])),
+            authenticatedServiceID: "owner", sourceShardID: "rooms")
+        let receipt = await ingress.applyRoomSubscriptionBatch(.init(deliveries: [
+            f.delivery(2, .head(highWatermark: 24)),
+            f.delivery(3, .head(highWatermark: 26)),
+            f.delivery(4, authorization: 2, .head(highWatermark: 90))
+        ]), authenticatedServiceID: "owner", sourceShardID: "rooms")
+        #expect(receipt.receipts == [.init(fence: f.fence, result: .stale)])
+        #expect(heads.withLock { $0 } == [10, 26])
     }
 
     @Test("production Journal user control receiver does not attach room viewer authority")
@@ -1286,7 +1309,7 @@ private actor RegistrySocketWriter {
         var ready: [UInt64] = []
         var recovering: [UInt64] = []
         var hints: [UInt64] = []
-        var bodies: [UInt64] = []
+        var bodyFrames: [[UInt64]] = []
     }
     private nonisolated let output = Mutex(Output())
     nonisolated var readyHeads: [UInt64] { output.withLock { $0.ready } }
@@ -1297,10 +1320,11 @@ private actor RegistrySocketWriter {
     nonisolated func installForeground(_ transport: V2GatewayForegroundChannelFixture) {
         foreground.withLock { $0 = transport }
     }
-    nonisolated var bodySequences: [UInt64] {
+    nonisolated var bodySequences: [UInt64] { bodyFrames.flatMap { $0 } }
+    nonisolated var bodyFrames: [[UInt64]] {
         let transport = foreground.withLock { $0 }
         transport?.drain()
-        return output.withLock { $0.bodies }
+        return output.withLock { $0.bodyFrames }
     }
     private let holdReady: Bool
     private var refuseFirstRecovering: Bool
@@ -1336,7 +1360,8 @@ private actor RegistrySocketWriter {
             case .realtimeCoverage(let state) where state.scope == .room && state.state == .ready:
                 value.ready.append(state.highWatermark)
             case .groupEventAvailable(let event):
-                if !event.eventPayload.isEmpty { value.bodies.append(event.roomSequence) }
+                if !event.liveEvents.isEmpty { value.bodyFrames.append(event.liveEvents.map(\.roomSequence)) }
+                else if !event.eventPayload.isEmpty { value.bodyFrames.append([event.roomSequence]) }
                 else { value.hints.append(event.highWatermark) }
             default: break
             }

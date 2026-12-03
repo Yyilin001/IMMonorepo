@@ -85,6 +85,33 @@ struct IMRuntimeIsolationTests {
         #expect(caller.transportMetrics?.connections == 0)
     }
 
+    @Test func messageSubmitsHaveTheirOwnReceiveSlotsAndReportDefiniteRefusal() async throws {
+        let methods = try await self.methods() + [IMActorSystem.register(id: 4, traffic: .message,
+            actor: IsolationEndpoint.self) { _ = try await $0.submit(false) }]
+        let host = try await makeSystem("message-host", methods: methods, calls: 8)
+        let caller = try await makeSystem("message-caller", methods: methods, caller: true)
+        let gate = IsolationGate(), local = IsolationEndpoint(actorSystem: host, gate: gate)
+        let remote = try IsolationEndpoint.resolve(id: local.id, using: caller)
+        let ordinary = (0..<2).map { _ in Task { try await remote.rpc(true) } }
+        let ordinaryEntered = await waitFor { await gate.enteredCount == 2 }
+        #expect(try await remote.submit(false) == 42)
+
+        let messages = (0..<4).map { _ in Task { try await remote.submit(true) } }
+        let messagesEntered = await waitFor { await gate.enteredCount == 6 }
+        let refused = await Task {
+            try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.submit(false) }
+        }.result
+        #expect(try await remote.control() == 7)
+        await gate.release()
+        for task in ordinary + messages { #expect(try await task.value == 42) }
+        #expect(try await remote.submit(false) == 42)
+        try await caller.shutdown(); try await host.shutdown()
+
+        #expect(ordinaryEntered && messagesEntered)
+        guard case .failure(let error) = refused else { Issue.record("expected receiver admission refusal"); return }
+        #expect(error as? IMRPCAdmission.Refusal == .init(reason: .receiverAdmission))
+    }
+
     private func methods() async throws -> [IMMethod] {
         [try await IMActorSystem.register(id: 1, traffic: .rpc, actor: IsolationEndpoint.self) { _ = try await $0.rpc(false) },
          try await IMActorSystem.register(id: 2, traffic: .bulk, actor: IsolationEndpoint.self) { _ = try await $0.bulk(false) },
@@ -128,5 +155,6 @@ private distributed actor IsolationEndpoint {
     init(actorSystem: IMActorSystem, gate: IsolationGate) { self.actorSystem = actorSystem; self.gate = gate }
     distributed func rpc(_ hold: Bool) async throws -> Int { if hold { await gate.hold() }; return 42 }
     distributed func bulk(_ hold: Bool) async throws -> Int { if hold { await gate.hold() }; return 42 }
+    distributed func submit(_ hold: Bool) async throws -> Int { if hold { await gate.hold() }; return 42 }
     distributed func control() async throws -> Int { 7 }
 }

@@ -124,6 +124,8 @@ public enum V2DatabaseLoanObservationMetricSource: String, CaseIterable, Sendabl
     case roomRecovery = "room_recovery"
     case sync
     case userStateProjection = "user_state_projection"
+    case roomCDCProjection = "room_cdc_projection"
+    case roomCDCPaging = "room_cdc_paging"
     case query, maintenance, other
 }
 
@@ -151,6 +153,14 @@ public enum V2DatabaseLoanObservationMetricSQLPhase: String, CaseIterable, Senda
     case readBody = "read_body"
     case transactionControl = "transaction_control"
     case other
+    case roomCDCAudience = "room_cdc_audience"
+    case roomCDCPendingRead = "room_cdc_pending_read"
+    case roomCDCAccountSequenceEnsure = "room_cdc_account_sequence_ensure"
+    case roomCDCAccountSequenceLock = "room_cdc_account_sequence_lock"
+    case roomCDCAccountAppend = "room_cdc_account_append"
+    case roomCDCProgressWrite = "room_cdc_progress_write"
+
+    package static let generalCases: [Self] = [.fence, .readBody, .transactionControl, .other]
 }
 
 /// Actual completed SQL-future lifetimes, not exclusive stage wall-clock time.
@@ -162,7 +172,7 @@ public struct V2DatabaseLoanObservationSQLMetric: Equatable, Sendable {
 }
 
 public struct V2DatabaseLoanObservationSourceMetric: Equatable, Sendable {
-    public var sqlPhases = Dictionary(uniqueKeysWithValues: V2DatabaseLoanObservationMetricSQLPhase.allCases.map {
+    public var sqlPhases = Dictionary(uniqueKeysWithValues: V2DatabaseLoanObservationMetricSQLPhase.generalCases.map {
         ($0, V2DatabaseLoanObservationSQLMetric())
     })
     public var stages = Dictionary(uniqueKeysWithValues: V2DatabaseLoanObservationMetricStage.allCases.map {

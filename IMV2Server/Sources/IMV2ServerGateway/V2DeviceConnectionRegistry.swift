@@ -215,6 +215,7 @@ public actor V2DeviceConnectionRegistry {
         let ingress = V2GatewayRoomSubscriptionIngress(authority: authority, maximumRooms: maximumRooms,
             offerEvent: { [weak self] event, permits in self?.submitRoomSubscriptionEvent(event, permits: permits) },
             offerHead: { [weak worker] room, head in _ = worker?.offer(roomID: room, highWatermark: head) },
+            offerBroadcasts: { [weak self] events, permits in self?.submitRoomSubscriptionBroadcasts(events, permits: permits) },
             observePresentationEvent: { [weak self] event in self?.submitRoomPresentationEvent(event) },
             invalidatePresentations: { [weak self] room in self?.authorPresentationIngress?.submitRoomReset(room) })
         worker.start()
@@ -351,6 +352,21 @@ public actor V2DeviceConnectionRegistry {
                     ? V2AuthorPresentationHints(directEvent: event.localEvent)
                     : V2AuthorPresentationHints(events: [event.localEvent])
             })
+    }
+    private nonisolated func submitRoomSubscriptionBroadcasts(_ events: [V2RealtimeRoomEvent],
+        permits: [V2GatewayRoomSubscriptionAuthority.Permit]) {
+        guard let authority = roomSubscriptionAuthority.withLock({ $0 }) else { return }
+        let localEvents = events.map(\.localEvent)
+        guard let prepared = V2PreparedGatewayGroupEventAvailable(groupEvents: localEvents,
+            frameLimits: foregroundFrameLimits, compression: foregroundFrameCompression,
+            maximumUncompressedPayloadBytes: foregroundMaximumUncompressedPayloadBytes,
+            compressionThresholdBytes: foregroundCompressionThresholdBytes,
+            maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio) else {
+            for event in events { submitRoomSubscriptionEvent(event, permits: permits) }
+            return
+        }
+        submitRoomSubscriptionFrame(prepared, permits: permits, authority: authority,
+            hints: authorPresentationIngress.flatMap { _ in V2AuthorPresentationHints(events: localEvents) })
     }
     private nonisolated func submitRoomSubscriptionFrame(_ prepared: V2PreparedGatewayGroupEventAvailable,
         permits: [V2GatewayRoomSubscriptionAuthority.Permit], authority: V2GatewayRoomSubscriptionAuthority,

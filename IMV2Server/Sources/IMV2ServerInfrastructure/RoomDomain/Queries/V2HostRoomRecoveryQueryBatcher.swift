@@ -45,8 +45,16 @@ public actor V2HostRoomRecoveryQueryBatcher {
         var turns: [V2GrantedRoomReadTurn] {
             switch self { case .scalar(let turn, _): [turn]; case .states(let turns): turns; case .pull: [] }
         }
-        var tokens: [V2RoomActivationToken] {
-            switch self { case .pull(let item): [item.token]; default: turns.map(\.token) }
+        var coalescingToken: V2RoomActivationToken? {
+            switch self {
+            case .pull(let item): item.token
+            case .scalar(let turn, _): turn.token
+            case .states: nil
+            }
+        }
+        var latestVisibleViewer: UserID? {
+            if case .scalar(let turn, .latestVisible) = self { return turn.actorUserID }
+            return nil
         }
         var deadline: ContinuousClock.Instant {
             switch self { case .pull(let item): item.callDeadline; default: turns.map(\.callDeadline).min()! }
@@ -78,6 +86,11 @@ public actor V2HostRoomRecoveryQueryBatcher {
         let started: ContinuousClock.Instant
         let observation: UUID
     }
+    private struct ScheduledWake {
+        let deadline: ContinuousClock.Instant
+        let generation: UUID
+        let task: Task<Void, Never>
+    }
     public struct CollectorSnapshot: Sendable {
         public let pendingItems: Int
         public let retainedItems: Int
@@ -92,7 +105,7 @@ public actor V2HostRoomRecoveryQueryBatcher {
     }
     private let execute: @Sendable (V2RoomRecoveryQuery, [V2RoomActivationToken]) async throws -> V2RoomRecoveryResult
     private let executeStates: @Sendable ([V2GrantedRoomReadTurn]) async throws -> [V2RoomStateReadKey: Result<V2RoomStateReadResult, any Error>]
-    private let executePulls: @Sendable ([V2GrantedRoomLogPull], Int, @escaping @Sendable (UUID, Result<V2RoomLogQueryResult, any Error>) async -> Void) async throws -> Void
+    private let executePulls: @Sendable ([V2GrantedRoomLogPull], Int, @escaping @Sendable ([UUID: Result<V2RoomLogQueryResult, any Error>]) async -> Void) async throws -> Void
     private let configuration: Configuration
     private let databaseWorkAdmission: V2DatabaseWorkAdmissionController?
     private let sqlContinuationMetrics: V2SendOperationBatchMetrics?
@@ -100,8 +113,7 @@ public actor V2HostRoomRecoveryQueryBatcher {
     private var actual: [UUID: Actual] = [:]
     private var cancelledActual: Set<UUID> = []
     private var nextOrigin: Origin = .authenticatedRecoveryCohort
-    private var wake: Task<Void, Never>?
-    private var wakeGeneration: UUID?
+    private var wake: ScheduledWake?
     private var closed = false
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var retainedItems = 0
@@ -111,7 +123,7 @@ public actor V2HostRoomRecoveryQueryBatcher {
     private var batchesStarted: UInt64 = 0
     private var itemsSelected: UInt64 = 0
     private var itemsSettled: UInt64 = 0
-    internal var scheduledKeyCount: Int { wakeGeneration == nil ? 0 : 1 }
+    internal var scheduledKeyCount: Int { wake == nil ? 0 : 1 }
     internal var pendingCount: Int { pending.reduce(0) { $0 + $1.request.items } }
     private nonisolated let observation = Mutex(BatchObservation())
 
@@ -194,8 +206,13 @@ public actor V2HostRoomRecoveryQueryBatcher {
     // physical-owner snapshot. No scrape awaits the collector actor, and age is
     // computed at scrape time from the immutable earliest owned start.
     private func synchronizeCollectorObservation() {
-        let queued = pendingCount, oldestQueued = pending.map(\.enqueued).min()
-        let oldestActual = actual.values.map(\.started).min()
+        var queued = 0
+        var oldestQueued: ContinuousClock.Instant?
+        for item in pending {
+            queued += item.request.items
+            oldestQueued = min(oldestQueued ?? item.enqueued, item.enqueued)
+        }
+        let oldestActual = actual.values.lazy.map(\.started).min()
         let retained = retainedItems, bytes = retainedBytes, ordinary = ordinaryRetainedItems
         let batches = actual.count, started = batchesStarted, selected = itemsSelected, settled = itemsSettled
         observation.withLock { state in
@@ -230,7 +247,7 @@ public actor V2HostRoomRecoveryQueryBatcher {
          databaseWorkAdmission: V2DatabaseWorkAdmissionController? = nil,
          sqlContinuationMetrics: V2SendOperationBatchMetrics? = nil,
          executeStates: @escaping @Sendable ([V2GrantedRoomReadTurn]) async throws -> [V2RoomStateReadKey: Result<V2RoomStateReadResult, any Error>],
-         executePulls: @escaping @Sendable ([V2GrantedRoomLogPull], Int, @escaping @Sendable (UUID, Result<V2RoomLogQueryResult, any Error>) async -> Void) async throws -> Void = { _, _, _ in
+         executePulls: @escaping @Sendable ([V2GrantedRoomLogPull], Int, @escaping @Sendable ([UUID: Result<V2RoomLogQueryResult, any Error>]) async -> Void) async throws -> Void = { _, _, _ in
              throw V2HostRoomRecoveryBatchError.corruptResult
          },
          execute: @escaping @Sendable (V2RoomRecoveryQuery, [V2RoomActivationToken]) async throws -> V2RoomRecoveryResult) {
@@ -301,25 +318,26 @@ public actor V2HostRoomRecoveryQueryBatcher {
         return value
     }
 
-    // Encode each immutable input array once. Combining nonempty JSON arrays
-    // shares one array allocation charge; item costs are additive.
-    private struct ReadInput {
-        let token: V2RoomActivationToken
-        let query: Query
-        enum Query: Encodable {
-            case state(UserID), latestVisible(UserID), pull(V2ActorRoomLogPullWire)
-        }
+    // Each request owns one array header. Keep the existing per-entry and
+    // identifier wrapper charges while reusing the typed token and pull costs.
+    private static func turnInputBytes(_ turn: V2GrantedRoomReadTurn) -> Int {
+        V2ActorPayloadBudget.sum(128, turn.token.actorRetainedBytes,
+            V2ActorPayloadBudget.textBytes(turn.actorUserID.rawValue))
     }
-    private func inputs(_ request: Request) -> [ReadInput] {
+
+    private func inputBytes(_ request: Request) -> Int {
         switch request {
-        case .pull(let item): return [.init(token: item.token, query: .pull(item.query))]
-        case .states(let turns): return turns.map { .init(token: $0.token, query: .state($0.actorUserID)) }
-        case .scalar(let turn, let kind):
-            return [.init(token: turn.token, query: kind == .state ? .state(turn.actorUserID) : .latestVisible(turn.actorUserID))]
+        case .pull(let item):
+            V2ActorPayloadBudget.sum(96, item.token.actorRetainedBytes, item.query.actorRetainedBytes)
+        case .states(let turns):
+            turns.reduce(32) { V2ActorPayloadBudget.sum($0, Self.turnInputBytes($1)) }
+        case .scalar(let turn, _):
+            V2ActorPayloadBudget.sum(32, Self.turnInputBytes(turn))
         }
     }
+
     private func accept(_ request: Request, origin: Origin, id: UUID = UUID()) async throws -> Value {
-        let bytes = V2ActorPayloadBudget.retainedBytes(of: inputs(request)), enqueued = ContinuousClock.now
+        let bytes = inputBytes(request), enqueued = ContinuousClock.now
         let due = request.due
         let deadline = V2RoomSQLDeadline.current.map { min($0, request.deadline) } ?? request.deadline
         let admissionDeadline = databaseWorkAdmission.map { min(deadline, enqueued + $0.maximumQueueWait) } ?? deadline
@@ -371,37 +389,37 @@ public actor V2HostRoomRecoveryQueryBatcher {
     }
     private func prune() {
         let now = ContinuousClock.now
-        var live: [Pending] = []
-        for item in pending {
-            if item.admissionDeadline <= now {
-                release(item); item.continuation.resume(throwing: queuedExpiry(item))
-            } else { live.append(item) }
+        var expired: [Pending] = []
+        pending.removeAll { item in
+            guard item.admissionDeadline <= now else { return false }
+            expired.append(item)
+            return true
         }
-        pending = live
+        for item in expired {
+            release(item)
+            item.continuation.resume(throwing: queuedExpiry(item))
+        }
     }
 
-    private func compatible(_ a: Request, _ b: Request) -> Bool {
-        guard a.kind == b.kind, a.kind != .statesCohort else { return false }
-        if case .scalar(let x, .latestVisible) = a, case .scalar(let y, .latestVisible) = b,
-           x.actorUserID != y.actorUserID { return false }
-        var tokens: [RoomID: V2RoomActivationToken] = [:]
-        for token in a.tokens + b.tokens {
-            if let old = tokens[token.roomID], old != token { return false }
-            tokens[token.roomID] = token
-        }
-        return true
-    }
     private func selectedIndices(origin: Origin) -> [Int] {
-        let indices = pending.indices.filter { pending[$0].origin == origin }
-        guard let head = indices.first else { return [] }
-        var selected = [head], requests = [pending[head].request], count = pending[head].request.items
-        var bytes = pending[head].byteCount
-        for index in indices.dropFirst() {
+        guard let head = pending.firstIndex(where: { $0.origin == origin }) else { return [] }
+        let first = pending[head]
+        // A signed coverage cohort already represents a complete batch.
+        guard let firstToken = first.request.coalescingToken else { return [head] }
+        let kind = first.request.kind, viewer = first.request.latestVisibleViewer
+        var tokensByRoom = [firstToken.roomID: firstToken]
+        var selected = [head], count = first.request.items, bytes = first.byteCount
+        for index in (head + 1)..<pending.endIndex where pending[index].origin == origin {
             let next = pending[index]
-            guard requests.allSatisfy({ compatible($0, next.request) }),
-                  count + next.request.items <= configuration.maximumItems,
-                  next.byteCount - 32 <= configuration.maximumBytes - bytes else { break }
-            selected.append(index); requests.append(next.request); count += next.request.items
+            guard count + next.request.items <= configuration.maximumItems,
+                  next.byteCount - 32 <= configuration.maximumBytes - bytes,
+                  next.request.kind == kind,
+                  next.request.latestVisibleViewer == viewer,
+                  let token = next.request.coalescingToken,
+                  tokensByRoom[token.roomID, default: token] == token else { break }
+            tokensByRoom[token.roomID] = token
+            selected.append(index)
+            count += next.request.items
             bytes += next.byteCount - 32
         }
         return selected
@@ -413,7 +431,6 @@ public actor V2HostRoomRecoveryQueryBatcher {
     }
     private func pump() {
         defer { synchronizeCollectorObservation() }
-        wake?.cancel(); wake = nil; wakeGeneration = nil
         prune()
         guard !closed else { return }
         while actual.count < configuration.maximumInFlightBatches {
@@ -431,21 +448,28 @@ public actor V2HostRoomRecoveryQueryBatcher {
         scheduleWake()
     }
     private func scheduleWake() {
-        guard !closed, !pending.isEmpty else { return }
-        var deadline = pending.map { $0.admissionDeadline }.min()!
+        guard !closed, var deadline = pending.lazy.map(\.admissionDeadline).min() else {
+            wake?.task.cancel()
+            wake = nil
+            return
+        }
         if actual.count < configuration.maximumInFlightBatches {
             for origin: Origin in [.ordinary, .authenticatedRecoveryCohort] {
                 if let head = pending.first(where: { $0.origin == origin }) { deadline = min(deadline, head.due) }
             }
         }
-        let generation = UUID(); wakeGeneration = generation
-        wake = Task { [weak self] in
+        guard wake?.deadline != deadline else { return }
+        wake?.task.cancel()
+        let generation = UUID()
+        let task = Task { [weak self, deadline] in
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }
             await self?.wakeIfCurrent(generation)
         }
+        wake = .init(deadline: deadline, generation: generation, task: task)
     }
     private func wakeIfCurrent(_ generation: UUID) {
-        guard wakeGeneration == generation else { return }
+        guard wake?.generation == generation else { return }
+        wake = nil
         pump()
     }
     private func start(_ items: [Pending]) {
@@ -468,7 +492,6 @@ public actor V2HostRoomRecoveryQueryBatcher {
         }
     }
     private func settle(_ id: UUID, batchID: UUID, result: Result<Value, any Error>) {
-        defer { synchronizeCollectorObservation() }
         guard let item = actual[batchID]?.items.removeValue(forKey: id) else { return }
         itemsSettled = Self.add(itemsSettled, item.request.items)
         release(item)
@@ -488,15 +511,18 @@ public actor V2HostRoomRecoveryQueryBatcher {
             else { item.continuation.resume(returning: value) }
         }
     }
-    private func settlePull(_ id: UUID, batchID: UUID, result: Result<V2RoomLogQueryResult, any Error>) {
-        guard let item = actual[batchID]?.items[id], case .pull(let grant) = item.request else { return }
-        switch result {
-        case .success(.page(let page)) where page.roomID != grant.query.roomID:
-            settle(id, batchID: batchID, result: .failure(V2HostRoomRecoveryBatchError.corruptResult))
-        case .success(.subscription):
-            settle(id, batchID: batchID, result: .failure(V2HostRoomRecoveryBatchError.corruptResult))
-        default: settle(id, batchID: batchID, result: result.map(Value.pull))
+    private func settlePulls(_ outcomes: [UUID: Result<V2RoomLogQueryResult, any Error>], batchID: UUID) {
+        for (id, result) in outcomes {
+            guard let item = actual[batchID]?.items[id], case .pull(let grant) = item.request else { continue }
+            switch result {
+            case .success(.page(let page)) where page.roomID != grant.query.roomID:
+                settle(id, batchID: batchID, result: .failure(V2HostRoomRecoveryBatchError.corruptResult))
+            case .success(.subscription):
+                settle(id, batchID: batchID, result: .failure(V2HostRoomRecoveryBatchError.corruptResult))
+            default: settle(id, batchID: batchID, result: result.map(Value.pull))
+            }
         }
+        synchronizeCollectorObservation()
     }
     private func run(_ items: [Pending], batchID: UUID, admissionDeadline: ContinuousClock.Instant) async {
         let readPurpose: V2InteractiveReadAdmissionPurpose = items[0].origin == .authenticatedRecoveryCohort ? .coverageAuthorization : .ordinary
@@ -524,8 +550,8 @@ public actor V2HostRoomRecoveryQueryBatcher {
         case .pull:
             let grants = items.compactMap { if case .pull(let grant) = $0.request { return grant }; return nil }
             guard grants.count == items.count else { throw V2HostRoomRecoveryBatchError.corruptResult }
-            try await executePulls(grants, configuration.maximumResponseBytes) { id, result in
-                await self.settlePull(id, batchID: batchID, result: result)
+            try await executePulls(grants, configuration.maximumResponseBytes) { outcomes in
+                await self.settlePulls(outcomes, batchID: batchID)
             }
         case .state, .statesCohort:
             let turns = items.flatMap { $0.request.turns }
@@ -581,7 +607,9 @@ public actor V2HostRoomRecoveryQueryBatcher {
         } else if actual.values.contains(where: { $0.items[id] != nil }) { cancelledActual.insert(id) }
     }
     public func shutdown() async {
-        closed = true; wake?.cancel(); wake = nil; wakeGeneration = nil
+        closed = true
+        wake?.task.cancel()
+        wake = nil
         let queued = pending; pending.removeAll()
         for item in queued { release(item); item.continuation.resume(throwing: CancellationError()) }
         synchronizeCollectorObservation()

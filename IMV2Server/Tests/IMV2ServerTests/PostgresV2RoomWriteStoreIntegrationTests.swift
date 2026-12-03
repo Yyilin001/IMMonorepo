@@ -375,7 +375,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
                     Issue.record("expected the mention to be accepted"); return
                 }
             }
-            #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im_v2.room_dispatch_outbox WHERE message_id IS NOT NULL AND \(bind: mentioned)=ANY(mentioned_user_ids)").first(decoding: CountRow.self)?.value == 2)
+            #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im_v2.room_dispatch_facts WHERE message_id IS NOT NULL AND \(bind: mentioned)=ANY(mentioned_user_ids)").first(decoding: CountRow.self)?.value == 2)
             #expect(try await count("im_v2.push_wake_outbox", on: sql) == 0)
             // 提及内容仍可按房间游标恢复：权威副本没有因为通知路径而改变。
             let page = try await PostgresV2GroupEventLogStore(database: database)

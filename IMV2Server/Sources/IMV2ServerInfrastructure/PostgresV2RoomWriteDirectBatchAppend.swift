@@ -6,6 +6,38 @@ import SQLKit
 // Membership and policy are validated before this atomic room append.
 // The caller selects an explicit transaction or an owned implicit commit cycle.
 enum PlainDirectRoomLogBatchWritePath {
+    /// Each room's last input carries the cursor fence for its entire contiguous run.
+    struct RoomHead {
+        let previousRoom: Int64
+        let previousTimeline: Int64
+        var lastIndex: Int
+    }
+
+    static func roomHeads(_ inputs: [PlainRoomLogMessageInput]) throws -> [UUID: RoomHead] {
+        var heads: [UUID: RoomHead] = [:]
+        heads.reserveCapacity(inputs.count)
+        for (index, input) in inputs.enumerated() {
+            guard input.roomSequence > 0, input.timelineSequence > 0 else {
+                throw V2RoomWriteStoreError.corruptPersistenceState
+            }
+            if var head = heads[input.roomID] {
+                let previous = inputs[head.lastIndex]
+                guard previous.roomSequence == input.roomSequence - 1,
+                      previous.timelineSequence == input.timelineSequence - 1,
+                      previous.membershipRevision == input.membershipRevision,
+                      previous.runtimeGuard?.capacityProfileID == input.runtimeGuard?.capacityProfileID else {
+                    throw V2RoomWriteStoreError.corruptPersistenceState
+                }
+                head.lastIndex = index
+                heads[input.roomID] = head
+            } else {
+                heads[input.roomID] = RoomHead(previousRoom: input.roomSequence - 1,
+                    previousTimeline: input.timelineSequence - 1, lastIndex: index)
+            }
+        }
+        return heads
+    }
+
     static func persist(
         inputs: [PlainRoomLogMessageInput],
         sql: any SQLDatabase,
@@ -17,14 +49,28 @@ enum PlainDirectRoomLogBatchWritePath {
         guard !inputs.isEmpty, inputs.count <= 256 else {
             throw V2RoomWriteStoreError.corruptPersistenceState
         }
-        let completionCTE = roomLogSendCompletionCTE(isGroup: false,
-            recipientFromInput: inputs.allSatisfy({ $0.directRecipientID != nil }), metadataFromInput: true,
-            persistRoomEvents: inputs.contains { $0.roomSequence != $0.timelineSequence })
+        let recipient: SQLQueryString
+        let recipientJoin: SQLQueryString
+        if inputs.allSatisfy({ $0.directRecipientID != nil }) {
+            recipient = "input.direct_recipient_id"
+            recipientJoin = ""
+        } else {
+            recipient = """
+                CASE WHEN pair.lower_user_id = input.sender_id THEN pair.higher_user_id
+                     WHEN pair.higher_user_id = input.sender_id THEN pair.lower_user_id END
+                """
+            recipientJoin = "LEFT JOIN im_v2.direct_room_pairs pair ON pair.room_id = input.room_id"
+        }
         let metadata = Dictionary(V2SendSuccessMetadata.current.map {
-            ("\($0.room):\($0.sender):\($0.operation)", $0)
+            (PreparedSendKey(room: $0.room, sender: $0.sender, message: $0.operation), $0)
         }, uniquingKeysWith: { first, _ in first })
-        let values = try inputs.map { input -> SQLQueryString in
-            let success = metadata["\(input.roomID):\(input.senderID):\(input.clientMessageID)"]
+        let heads = try roomHeads(inputs)
+        let values = try inputs.enumerated().map { index, input -> SQLQueryString in
+            let head = heads[input.roomID].flatMap { $0.lastIndex == index ? $0 : nil }
+            let cursor: SQLQueryString = head.map {
+                "\(bind: $0.previousRoom)::bigint, \(bind: $0.previousTimeline)::bigint"
+            } ?? "NULL::bigint, NULL::bigint"
+            let success = metadata[PreparedSendKey(room: input.roomID, sender: input.senderID, message: input.clientMessageID)]
             guard let fingerprintVersion = Int16(exactly: input.fingerprint.version) else {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
@@ -32,7 +78,7 @@ enum PlainDirectRoomLogBatchWritePath {
             let entities: SQLQueryString = input.entities.isEmpty
                 ? "'[]'::jsonb" : "\(bind: try roomWriteJSON(input.entities))::jsonb"
             return """
-                (\(bind: input.ordinal)::integer, \(bind: input.roomID)::uuid,
+                (\(cursor), \(bind: input.roomID)::uuid,
                  \(bind: input.messageID)::uuid, \(bind: fingerprintVersion)::smallint,
                  \(bind: input.fingerprint.digest)::bytea, \(bind: input.eventID)::uuid,
                  \(bind: input.senderID)::uuid, \(bind: input.clientMessageID)::uuid,
@@ -48,7 +94,7 @@ enum PlainDirectRoomLogBatchWritePath {
         }
         let typedValues = SQLList(values.map { $0 as any SQLExpression })
         let expectedCount = Int64(inputs.count)
-        let expectedRoomCount = Int64(Set(inputs.map(\.roomID)).count)
+        let expectedRoomCount = Int64(heads.count)
         if let operationReceipts {
             try PostgresV2DurableSendBatchReceipts().validateAcknowledgments(operationReceipts, messages: inputs)
         }
@@ -57,7 +103,7 @@ enum PlainDirectRoomLogBatchWritePath {
         if let ownerScope {
             // Rows are locked in the same UUID order across overlapping batches.
             // Consume the entire locked set before allowing any cursor update.
-            let rooms = Array(Set(inputs.map(\.roomID)))
+            let rooms = Array(heads.keys)
             let owners = try rooms.map { try ownerScope.token(for: $0).owner }
             ownerLocks = """
                 , locked_owners AS MATERIALIZED (
@@ -74,22 +120,19 @@ enum PlainDirectRoomLogBatchWritePath {
             ownerLocks = ""
             validOwners = ""
         }
-        let checkGroup: SQLQueryString
-        if ownerScope != nil, implicitConnection != nil {
-            let expectedEvents = Int64(inputs.lazy.filter { $0.roomSequence != $0.timelineSequence }.count)
-            let eventCount: SQLQueryString = expectedEvents == 0 ? "0::bigint" : "(SELECT count(*) FROM event_insert)"
-            checkGroup = """
-                , ((SELECT count(*) FROM room_update) = \(bind: expectedRoomCount)
-                   AND (SELECT count(*) FROM message_insert) = \(bind: expectedCount)
-                   AND (SELECT count(*) FROM dispatch_insert) = \(bind: expectedCount)
-                   AND (SELECT count(*) FROM completion_insert) = \(bind: expectedCount)
-                   AND \(eventCount) = \(bind: expectedEvents))::im_v2.complete_room_append AS complete_room_append
+        let commitCheck: SQLQueryString
+        if implicitConnection != nil {
+            let allowNoMutation: SQLQueryString = ownerScope == nil && expectedRoomCount == 1
+                ? "OR (room_count=0 AND message_count=0 AND completion_count=0)" : ""
+            commitCheck = """
+                , ((room_count = \(bind: expectedRoomCount) AND message_count = \(bind: expectedCount)
+                    AND completion_count = \(bind: expectedCount)) \(allowNoMutation))::im_v2.complete_room_append AS complete_room_append
                 """
-        } else { checkGroup = "" }
+        } else { commitCheck = "" }
         let statement: SQLQueryString = """
             /* imv2_plain_direct_append */
             WITH typed_input(
-                ordinal, room_id, message_id, fingerprint_version, request_fingerprint,
+                previous_room, previous_timeline, room_id, message_id, fingerprint_version, request_fingerprint,
                 event_id, sender_id, client_message_id, room_sequence, timeline_sequence,
                 has_runtime_guard,
                 runtime_capacity_profile_id, direct_recipient_id,
@@ -103,78 +146,64 @@ enum PlainDirectRoomLogBatchWritePath {
                          + (created_at_postgres_microseconds % 86400000000) * INTERVAL '1 microsecond')
                          AT TIME ZONE 'UTC') AS created_at
                 FROM typed_input
-            ), final_room_input AS MATERIALIZED (
-                SELECT DISTINCT ON (room_id) *
-                FROM input
-                ORDER BY room_id, ordinal DESC
-            ), first_room_input AS MATERIALIZED (
-                SELECT DISTINCT ON (room_id) * FROM input ORDER BY room_id, ordinal
             ) \(ownerLocks), room_update AS (
                 UPDATE im_v2.rooms AS room
                 SET room_sequence = input.room_sequence,
                     timeline_sequence = input.timeline_sequence
-                FROM final_room_input AS input
-                JOIN first_room_input AS first ON first.room_id=input.room_id
-                WHERE room.room_id = input.room_id \(validOwners)
+                FROM input
+                WHERE input.previous_room IS NOT NULL AND room.room_id = input.room_id \(validOwners)
+                  AND room.room_sequence = input.previous_room AND room.timeline_sequence = input.previous_timeline
                   AND (NOT input.has_runtime_guard OR (
-                      room.room_sequence=first.room_sequence-1
-                      AND room.timeline_sequence=first.timeline_sequence-1
-                      AND room.membership_revision=input.membership_revision
+                      room.membership_revision=input.membership_revision
                       AND room.capacity_profile_id=input.runtime_capacity_profile_id
                       AND room.room_kind='direct' AND room.frozen_at IS NULL
                   ))
-                RETURNING room.room_id
+                RETURNING room.room_id, room.room_kind
+            ), admitted AS MATERIALIZED (
+                SELECT input.*, room_update.room_kind FROM input JOIN room_update USING (room_id)
             ), message_insert AS (
                 INSERT INTO im_v2.messages
                     (message_id, room_id, room_sequence, timeline_sequence, sender_user_id,
                      client_message_id, text_body, rich_entities, reply_to_message_id,
                      forwarded_from_message_id, forwarded_from_user_id, created_at,
                      accepted_event_id, accepted_event_storage,
-                     accepted_membership_revision)
+                     accepted_membership_revision, is_direct_message_row)
                 SELECT input.message_id, input.room_id, input.room_sequence,
                        input.timeline_sequence, input.sender_id,
                        input.client_message_id, input.text_body,
                        input.rich_entities, input.reply_to_message_id,
                        input.forwarded_from_message_id,
                        input.forwarded_from_user_id, input.created_at,
-                       CASE WHEN input.room_sequence = input.timeline_sequence THEN input.event_id END,
-                   CASE WHEN input.room_sequence = input.timeline_sequence THEN 'message_row' ELSE 'room_event' END,
-                   CASE WHEN input.room_sequence = input.timeline_sequence THEN input.membership_revision END
-                FROM input
-                JOIN room_update ON room_update.room_id = input.room_id
-                RETURNING *
+                       input.event_id, 'message_row', input.membership_revision, input.room_kind = 'direct'
+                FROM admitted AS input
+                RETURNING 1
+            ), completion_insert AS (
+                INSERT INTO im_v2.message_send_completions
+                    (room_id, sender_user_id, client_message_id, fingerprint_version, request_fingerprint,
+                     message_id, event_id, room_sequence, timeline_sequence, accepted_membership_revision,
+                     direct_recipient_user_id, created_at, operation_fingerprint, operation_resolved_at_ms)
+                SELECT input.room_id, input.sender_id, input.client_message_id, input.fingerprint_version,
+                       input.request_fingerprint, input.message_id, input.event_id, input.room_sequence,
+                       input.timeline_sequence, input.membership_revision, \(recipient), input.created_at,
+                       input.operation_fingerprint, input.operation_resolved_at_ms
+                FROM admitted AS input \(recipientJoin)
+                RETURNING 1
             )
-            \(unsafeRaw: completionCTE)
-            SELECT (SELECT count(*) FROM room_update) AS room_count,
-                   (SELECT count(*) FROM room_update) AS admission_count,
-                   (SELECT count(*) FROM message_insert) AS message_count,
-                   0::bigint AS review_count,
-                   0::bigint AS media_count,
-                   0::bigint AS mention_count,
-                   -- A plain direct accepted event is now materialized by
-                   -- the message row itself.  Keep this cardinality fence so
-                   -- callers still reject a partial set append.
-                   (SELECT count(*) FROM message_insert) AS event_count,
-                   (SELECT count(*) FROM completion_insert) AS completion_count
-                   \(checkGroup)
+            SELECT counts.* \(commitCheck)
+            FROM (SELECT (SELECT count(*) FROM room_update) AS room_count,
+                         (SELECT count(*) FROM message_insert) AS message_count,
+                         (SELECT count(*) FROM completion_insert) AS completion_count) AS counts
             """
         let execute: @Sendable () async throws -> Void = {
             guard let row = try await sql.raw(statement).first() else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            let mutation = try row.decode(model: RoomLogMessageMutationRow.self)
+            let roomCount = try row.decode(column: "room_count", as: Int64.self)
+            let messageCount = try row.decode(column: "message_count", as: Int64.self)
             let completionCount = try row.decode(column: "completion_count", as: Int64.self)
             if implicitConnection != nil, expectedRoomCount == 1,
-               mutation.roomCount == 0, mutation.messageCount == 0, mutation.eventCount == 0, completionCount == 0 {
+               roomCount == 0, messageCount == 0, completionCount == 0 {
                 throw V2SingleStatementNoMutation()
             }
-            guard completionCount == expectedCount,
-                  mutation.roomCount == expectedRoomCount,
-                  mutation.admissionCount == expectedRoomCount,
-                  mutation.messageCount == expectedCount,
-                  mutation.reviewCount == 0,
-                  mutation.mediaCount == 0,
-                  mutation.mentionCount == 0,
-                  mutation.eventCount == expectedCount
-            else {
+            guard roomCount == expectedRoomCount, messageCount == expectedCount, completionCount == expectedCount else {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
         }

@@ -10,9 +10,9 @@ public enum V2SchemaReadinessError: Error, Equatable, Sendable { case unavailabl
 /// 它把 schema 供应变为部署前置条件，避免在 TLS 监听已经开始接受已认证流量之后
 /// 才发现缺表。
 public enum V2SchemaReadiness {
-    public static let currentSchemaID = "im-v2-current-85"
+    public static let currentSchemaID = "im-v2-current-95"
     private static let requiredTables = [
-        "schema_contract", "room_core_writer", "room_dispatch_outbox", "account_notification_outbox", "author_presentation_change_head", "author_presentation_control_changes", "control_housekeeping_cursor", "realtime_device_control_versions", "auth_devices", "device_access_tokens", "device_refresh_sessions", "device_refresh_token_history", "device_credential_operations", "device_revocation_events", "gateway_worker_cursors", "device_session_operations", "remote_device_revocation_baselines", "remote_device_revocation_receipts", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits", "account_password_credentials", "account_password_login_rate_limits", "account_password_authentication_audit", "account_edge_client_rate_limits", "account_disables", "public_user_profiles", "public_identity_lookup_rate_limits",
+        "schema_contract", "room_core_writer", "room_dispatch_progress", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "account_notification_outbox", "author_presentation_change_head", "author_presentation_control_changes", "control_housekeeping_cursor", "realtime_device_control_versions", "auth_devices", "device_access_tokens", "device_refresh_sessions", "device_refresh_token_history", "device_credential_operations", "device_revocation_events", "gateway_worker_cursors", "device_session_operations", "remote_device_revocation_baselines", "remote_device_revocation_receipts", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits", "account_password_credentials", "account_password_login_rate_limits", "account_password_authentication_audit", "account_edge_client_rate_limits", "account_disables", "public_user_profiles", "public_identity_lookup_rate_limits",
         "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "public_profile_update_operations", "user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts", "group_rooms", "group_invitation_admissions", "group_invitation_receipts", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
         "group_join_quota_aliases", "group_join_submission_receipts", "user_relationships", "user_blocks", "user_stranger_message_preferences", "user_add_preferences", "stranger_message_windows", "user_direct_send_policy_versions", "room_memberships", "room_member_mutes", "room_membership_operations", "message_reactions", "message_reaction_key_revisions", "message_reaction_receipts", "room_read_receipts", "read_receipt_operations", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "user_live_activity_preferences", "user_live_presence_leases", "room_admission",
         "shard_admission_pools", "messages", "message_send_completions", "message_mutation_receipts", "message_content_versions", "message_edit_visibility", "message_projection_states", "message_projection_state_values", "room_events", "realtime_partition_leases", "user_sync_wake_outbox", "durable_work_replay_audit", "forward_work_replay_audit",
@@ -81,7 +81,8 @@ public enum V2SchemaReadiness {
                   AND column_name='revision' AND data_type='bigint' AND is_nullable='NO')
               AND EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                 WHERE n.nspname=\(bind: schema) AND p.proname='enqueue_user_projection_v8'
-                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im_v2.'),'UTF8')),'hex')='f4648a24e22fad385df2dad131c252f003f6ac2b469f55a055d150655d85cb0f') AS exists
+                  AND p.proconfig @> ARRAY['enable_seqscan=off','jit=off']
+                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im_v2.'),'UTF8')),'hex')='8e80c2d87f9e0ff6a44bb50d01c8f643f71367c70445f70d3933243133afafe1') AS exists
             """).first(decoding: ExistsRow.self)?.exists == true else {
             throw V2SchemaReadinessError.unavailableTable("\(schema).user_projection_ready[independent-consumer]")
         }
@@ -309,6 +310,20 @@ public enum V2SchemaReadiness {
                 WHERE conrelid=to_regclass(\(bind:schema + ".message_send_completions")) AND convalidated AND NOT condeferrable
                   AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check'))
               AND to_regclass(\(bind:schema + ".message_send_operation_receipts")) IS NULL
+              AND to_regclass(\(bind:schema + ".messages_room_sender_client_key")) IS NULL
+              AND EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid
+                WHERE c.conrelid=to_regclass(\(bind:schema + ".message_send_completions")) AND c.contype='p'
+                  AND c.convalidated AND NOT c.condeferrable AND i.indisvalid AND i.indisready
+                  AND pg_get_constraintdef(c.oid)='PRIMARY KEY (room_id, sender_user_id, client_message_id)')
+              AND EXISTS (SELECT 1 FROM pg_index i
+                  WHERE i.indrelid=to_regclass(\(bind:schema + ".message_send_completions"))
+                    AND i.indexrelid=to_regclass(\(bind:schema + ".message_send_completions_dispatch_sequence_idx"))
+                    AND i.indisunique AND i.indisvalid AND i.indisready AND i.indnkeyatts=3 AND i.indnatts=3
+                    AND pg_get_indexdef(i.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+                    AND pg_get_indexdef(i.indexrelid,2,true)='room_id'
+                    AND pg_get_indexdef(i.indexrelid,3,true)='room_sequence'
+                    AND pg_get_expr(i.indpred,i.indrelid)='(rejection_code IS NULL)')
+              AND to_regprocedure(\(bind:schema + ".room_dispatch_head(uuid)")) IS NOT NULL
               AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + ".message_send_completions"))
                 AND tgname='message_send_completions_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27) AS valid
             """).first(decoding:ProfileOperationContractRow.self), sendContract.valid else {
@@ -741,12 +756,17 @@ public enum V2SchemaReadiness {
                 ) AND EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = \(bind: schema) AND table_name = 'user_state_event_receipts'
-                      AND column_name = 'projection_payload' AND udt_name = 'jsonb' AND is_nullable = 'NO'
+                      AND column_name = 'projection_payload' AND udt_name = 'jsonb' AND is_nullable = 'YES'
                 ) AND EXISTS (
                     SELECT 1 FROM pg_constraint
                     WHERE conrelid = to_regclass(\(bind: schema + ".user_state_event_receipts"))
                       AND conname = 'user_state_event_receipts_projection_payload_check' AND convalidated
                       AND pg_get_constraintdef(oid) = 'CHECK ((jsonb_typeof(projection_payload) = ''object''::text))'
+                ) AND EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = to_regclass(\(bind: schema + ".user_state_event_receipts"))
+                      AND conname = 'user_state_event_receipts_projection_required_check' AND convalidated
+                      AND pg_get_constraintdef(oid) = 'CHECK (((projection_payload IS NOT NULL) OR (projection_kind = ''room_head''::text)))'
                 ) AND EXISTS (
                     SELECT 1 FROM pg_constraint
                     WHERE conrelid = to_regclass(\(bind: schema + ".auth_devices"))
@@ -792,7 +812,7 @@ public enum V2SchemaReadiness {
                     WHERE namespace.nspname = \(bind: schema)
                       AND relation.relname = 'rooms'
                       AND trigger_record.tgname = 'rooms_touch_last_event_at'
-                      AND trigger_record.tgenabled = 'O'
+                      AND trigger_record.tgenabled = 'O' AND trigger_record.tgtype = 23
                       AND NOT trigger_record.tgisinternal
                 )
                 AND EXISTS (
@@ -802,8 +822,12 @@ public enum V2SchemaReadiness {
                     JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
                     WHERE namespace.nspname = \(bind: schema) AND relation.relname = 'messages'
                       AND index_record.relname = 'messages_latest_visible_idx'
-                      AND definition.indisvalid AND definition.indisready
-                      AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, room_sequence DESC, message_id DESC) WHERE (withdrawn_at IS NULL)'
+                      AND definition.indisunique AND definition.indisvalid AND definition.indisready
+                      AND definition.indnkeyatts=3 AND definition.indnatts=3
+                      AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+                      AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+                      AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence' AND (definition.indoption[2] & 1)=1
+                      AND pg_get_expr(definition.indpred,definition.indrelid)='(withdrawn_at IS NULL)'
                 )
                 AND EXISTS (
                     SELECT 1 FROM pg_index AS definition
@@ -812,8 +836,12 @@ public enum V2SchemaReadiness {
                     JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
                     WHERE namespace.nspname = \(bind: schema) AND relation.relname = 'messages'
                       AND index_record.relname = 'messages_room_log_candidates_idx'
-                      AND definition.indisvalid AND definition.indisready
-                      AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, timeline_sequence) WHERE (accepted_event_storage = ''message_row''::text)'
+                      AND definition.indisunique AND definition.indisvalid AND definition.indisready
+                      AND definition.indnkeyatts=3 AND definition.indnatts=3
+                      AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+                      AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+                      AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence'
+                      AND pg_get_expr(definition.indpred,definition.indrelid)='(accepted_event_storage = ''message_row''::text)'
                 )
                 AND EXISTS (
                     SELECT 1 FROM pg_index AS definition
@@ -822,8 +850,9 @@ public enum V2SchemaReadiness {
                     JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
                     WHERE namespace.nspname = \(bind: schema) AND relation.relname = 'messages'
                       AND index_record.relname = 'messages_visible_membership_idx'
+                      AND EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid = relation.oid AND a.attname = 'is_direct_message_row' AND a.attnotnull AND NOT a.attisdropped)
                       AND definition.indisvalid AND definition.indisready
-                      AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, accepted_membership_revision, room_sequence DESC) WHERE ((accepted_event_storage = ''message_row''::text) AND (withdrawn_at IS NULL))'
+                      AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, accepted_membership_revision, room_sequence DESC) WHERE ((accepted_event_storage = ''message_row''::text) AND (withdrawn_at IS NULL) AND (NOT is_direct_message_row))'
                 )
                 AND EXISTS (
                     SELECT 1 FROM pg_index AS definition
@@ -836,11 +865,20 @@ public enum V2SchemaReadiness {
                       AND pg_get_indexdef(definition.indexrelid) LIKE '%USING btree (room_id, committed_membership_revision, room_sequence DESC) WHERE (event_type = ''message.accepted''::text)'
                 )
                 AND EXISTS (
-                    SELECT 1 FROM pg_class AS index_record
-                    JOIN pg_namespace AS namespace ON namespace.oid = index_record.relnamespace
+                    SELECT 1 FROM pg_index AS definition
+                    JOIN pg_class AS index_record ON index_record.oid=definition.indexrelid
+                    JOIN pg_namespace AS namespace ON namespace.oid=index_record.relnamespace
                     WHERE namespace.nspname = \(bind: schema)
-                      AND index_record.relname = 'messages_room_sender_sequence_idx'
-                      AND index_record.relkind = 'i'
+                      AND index_record.relname='messages_room_sender_sequence_idx'
+                      AND definition.indrelid=to_regclass(\(bind: schema) || '.messages')
+                      AND definition.indisvalid AND definition.indisready AND definition.indpred IS NULL
+                      AND definition.indnkeyatts=4 AND definition.indnatts=4
+                      AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
+                      AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
+                      AND pg_get_indexdef(definition.indexrelid,3,true)='sender_user_id'
+                      AND pg_get_indexdef(definition.indexrelid,4,true)='room_sequence' AND (definition.indoption[3] & 1)=1
+                      AND to_regprocedure(\(bind: schema) || '.latest_sender_room_sequence(uuid,uuid)') IS NOT NULL
+                      AND to_regprocedure(\(bind: schema) || '.room_log_message_page(uuid,bigint,bigint)') IS NOT NULL
                 )
                 -- 公共内容统一从房间日志恢复，当前结构不再提供旧投递选择列。
                 AND NOT EXISTS (
@@ -1585,20 +1623,45 @@ public enum V2SchemaReadiness {
                           'messages_accepted_event_storage_check'
                       AND constraint_record.convalidated
                 )
-                -- Only the current sequence invariant and cursor index are valid.
                 AND EXISTS (
-                    SELECT 1
-                    FROM pg_constraint AS constraint_record
-                    JOIN pg_class AS relation
-                      ON relation.oid = constraint_record.conrelid
-                    JOIN pg_namespace AS namespace
-                      ON namespace.oid = relation.relnamespace
-                    WHERE namespace.nspname = \(bind: schema)
-                      AND relation.relname = 'messages'
-                      AND constraint_record.conname =
-                          'messages_message_row_sequences_match'
-                      AND constraint_record.convalidated
+                    SELECT FROM pg_constraint c
+                    WHERE c.conrelid = to_regclass(\(bind: schema) || '.room_events') AND c.conname = 'room_events_room_position_key'
+                      AND c.convalidated AND pg_get_constraintdef(c.oid) = 'UNIQUE (room_id, room_sequence)'
                 )
+                AND EXISTS (
+                    SELECT FROM pg_constraint c
+                    WHERE c.conrelid = to_regclass(\(bind: schema) || '.messages') AND c.conname = 'messages_accepted_event_storage_check'
+                      AND c.convalidated AND pg_get_constraintdef(c.oid) LIKE '%(accepted_membership_revision IS NOT NULL)%'
+                )
+                AND (SELECT count(*) = 2 FROM pg_constraint c
+                    WHERE c.conrelid = to_regclass(\(bind: schema) || '.message_send_completions') AND c.convalidated
+                      AND ((c.conname = 'message_send_completions_dispatch_route_check'
+                            AND pg_get_constraintdef(c.oid) = 'CHECK (((group_capacity_class IS NULL) OR (direct_recipient_user_id IS NULL)))')
+                        OR (c.conname = 'message_send_completions_mentions_check'
+                            AND pg_get_constraintdef(c.oid) LIKE '%array_ndims(dispatch_mentioned_user_ids) = 1%array_lower(dispatch_mentioned_user_ids, 1) = 1%cardinality(dispatch_mentioned_user_ids) <= 20%array_position(dispatch_mentioned_user_ids, NULL::uuid) IS NULL%')))
+                AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass(\(bind: schema) || '.rooms')
+                    AND c.conname = 'rooms_log_trimmed_through_check' AND c.convalidated
+                    AND pg_get_constraintdef(c.oid) = 'CHECK (((log_trimmed_through_room_sequence >= 0) AND (log_trimmed_through_room_sequence <= room_sequence)))')
+                AND EXISTS (SELECT FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+                    WHERE t.tgrelid = to_regclass(\(bind: schema) || '.rooms') AND t.tgname = 'rooms_touch_last_event_at'
+                      AND t.tgenabled = 'O' AND t.tgtype = 23 AND f.proname = 'touch_room_last_event_at'
+                      AND f.prosrc LIKE '%NEW.log_trimmed_through_room_sequence < OLD.log_trimmed_through_room_sequence%'
+                      AND f.prosrc LIKE '%NEW.room_kind IS DISTINCT FROM OLD.room_kind%')
+                AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass(\(bind: schema) || '.message_projection_states')
+                    AND c.conname = 'message_projection_states_inline_payload_check' AND c.convalidated
+                    AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%message_id%room_id%message_revision%room_sequence%timeline_sequence%server_created_at_ms%sender_user_id%media_ids%entities%is_withdrawn%IS TRUE%')
+                AND (SELECT count(*) = 4 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+                    WHERE ((t.tgrelid = to_regclass(\(bind: schema) || '.messages')
+                            AND ((t.tgname = 'messages_log_position_insert' AND t.tgtype = 4)
+                              OR (t.tgname = 'messages_log_position_update' AND t.tgtype = 16 AND t.tgoldtable = 'old_positions')))
+                        OR (t.tgrelid = to_regclass(\(bind: schema) || '.room_events')
+                            AND t.tgname = 'room_events_log_position_insert' AND t.tgtype = 4)
+                        OR (t.tgrelid = to_regclass(\(bind: schema) || '.message_send_completions')
+                            AND t.tgname = 'completions_log_position_insert' AND t.tgtype = 4))
+                      AND f.proname = 'check_room_log_positions' AND t.tgenabled = 'O' AND t.tgnewtable = 'new_positions'
+                      AND f.prosrc LIKE '%n.room_sequence < r.log_trimmed_through_room_sequence%'
+                      AND f.prosrc LIKE '%n.is_direct_message_row <> (r.room_kind = ''direct'' AND n.accepted_event_storage = ''message_row'')%'
+                      AND f.prosrc LIKE '%e.event_type <> ''message.accepted''%' AND f.prosrc LIKE '%c.rejection_code IS NULL%')
                 AND EXISTS (
                     SELECT 1
                     FROM pg_index AS index_record
@@ -1609,8 +1672,11 @@ public enum V2SchemaReadiness {
                     WHERE namespace.nspname = \(bind: schema)
                       AND index_relation.relname =
                           'messages_room_timeline_sequence_key'
-                      AND index_record.indisvalid
-                      AND index_record.indisready
+                      AND index_record.indisvalid AND index_record.indisready AND index_record.indisunique AND index_record.indpred IS NULL
+                      AND index_record.indnkeyatts=3 AND index_record.indnatts=3 AND index_record.indrelid=to_regclass(\(bind:schema + ".messages"))
+                      AND pg_get_indexdef(index_record.indexrelid,1,true)='((timeline_sequence / 64 % 4::bigint)::smallint)'
+                      AND pg_get_indexdef(index_record.indexrelid,2,true)='room_id' AND pg_get_indexdef(index_record.indexrelid,3,true)='timeline_sequence'
+                      AND to_regprocedure(\(bind:schema + ".room_timeline_page(uuid,bigint,bigint)")) IS NOT NULL
                 ) AS exists
             FROM information_schema.columns
             WHERE table_schema = \(bind: schema)

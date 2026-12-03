@@ -86,8 +86,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     .map { try $0.decode(column: "QUERY PLAN", as: String.self) }.joined(separator: "\n")
                 #expect(plan.contains("messages_room_log_candidates_idx"))
                 #expect(!plan.contains("Seq Scan on messages") && !plan.contains("Seq Scan on room_events"))
-                // Check executed tuple counts, not planner estimates or SQL text.
-                let scans = plan.split(separator: "\n").filter { $0.contains("Scan") && ($0.contains(" on messages ") || $0.contains(" on room_events ")) }
+                // Skipped lookup branches read zero tuples. Count rows for the
+                // source scans that actually ran, including empty index lookups.
+                let scans = plan.split(separator: "\n").filter { line in
+                    line.contains("Scan") && !line.hasSuffix("(never executed)")
+                        && (line.contains(" on messages ") || line.contains(" on room_events "))
+                }
                 #expect(!scans.isEmpty)
                 let actualRows = try NSRegularExpression(pattern: #"actual time=[^)]* rows=(\d+) loops=(\d+)"#)
                 for scan in scans {
@@ -177,7 +181,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             try await V2SchemaReadiness.verify(database: database, schema: schema)
             for predicate in ["TRUE", "accepted_event_storage = 'message_row' AND withdrawn_at IS NULL"] {
                 try await sql.raw("DROP INDEX \(unsafeRaw: schema).messages_room_log_candidates_idx").run()
-                try await sql.raw("CREATE INDEX messages_room_log_candidates_idx ON \(unsafeRaw: schema).messages(room_id, timeline_sequence) WHERE \(unsafeRaw: predicate)").run()
+                try await sql.raw("CREATE UNIQUE INDEX messages_room_log_candidates_idx ON \(unsafeRaw: schema).messages((((room_sequence / 64) % 4)::smallint), room_id, room_sequence) WHERE \(unsafeRaw: predicate)").run()
                 await #expect(throws: V2SchemaReadinessError.unavailableTable(schema + ".rooms[activity-contract]")) {
                     try await V2SchemaReadiness.verify(database: database, schema: schema)
                 }
@@ -186,7 +190,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             await #expect(throws: V2SchemaReadinessError.unavailableTable(schema + ".rooms[activity-contract]")) {
                 try await V2SchemaReadiness.verify(database: database, schema: schema)
             }
-            try await sql.raw("CREATE INDEX messages_room_log_candidates_idx ON \(unsafeRaw: schema).messages(room_id, timeline_sequence) WHERE accepted_event_storage = 'message_row'").run()
+            try await sql.raw("CREATE UNIQUE INDEX messages_room_log_candidates_idx ON \(unsafeRaw: schema).messages((((room_sequence / 64) % 4)::smallint), room_id, room_sequence) WHERE accepted_event_storage = 'message_row'").run()
             try await V2SchemaReadiness.verify(database: database, schema: schema)
         }
     }

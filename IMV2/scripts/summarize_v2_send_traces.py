@@ -24,6 +24,66 @@ def trace_rows(log):
                 yield decoder.raw_decode(payload)[0]
 
 
+GATEWAY_BATCH_INTERVALS = (
+    ("beforeNIOQueue", "rpc_dispatch_task_enter", "rpc_wire_request_queued"),
+    ("nioQueue", "rpc_wire_request_queued", "rpc_wire_event_loop_entered"),
+    ("creditAndFrameEnqueue", "rpc_wire_event_loop_entered", "rpc_wire_frame_enqueued"),
+    ("frameEnqueueToFirstPartial", "rpc_wire_frame_enqueued", "rpc_wire_first_part_received"),
+    ("frameEnqueueToTerminal", "rpc_wire_frame_enqueued", "rpc_wire_terminal_received"),
+    ("terminalToSwiftReturn", "rpc_wire_terminal_received", "rpc_remote_return"),
+)
+CORE_BATCH_INTERVALS = (
+    ("dispatchToFirstRoomResult", "receiver_dispatch", "receiver_batch_first_room_result"),
+    ("dispatchToLastRoomResult", "receiver_dispatch", "receiver_batch_last_room_result"),
+    ("lastRoomToTerminalReady", "receiver_batch_last_room_result", "receiver_result_ready"),
+    ("lastRoomToCollectorSettled", "receiver_batch_last_room_result", "receiver_batch_collector_settled"),
+    ("collectorSettleToGroupJoin", "receiver_batch_collector_settled", "receiver_batch_group_joined"),
+    ("groupJoinToControlResume", "receiver_batch_group_joined", "receiver_batch_control_resumed"),
+    ("controlToCallerResume", "receiver_batch_control_resumed", "receiver_batch_caller_resumed"),
+    ("callerResumeToResultReady", "receiver_batch_caller_resumed", "receiver_result_ready"),
+)
+
+
+def physical_batch_summary(directory, window):
+    """Count each sampled physical attempt once in its process's planned window."""
+    start, end = window["startUnixMilliseconds"], window["endUnixMilliseconds"]
+    if end <= start:
+        raise ValueError("invalid capacity window")
+    result = {"window": window}
+    for label, logs, segment, intervals, repeated in (
+        ("gateway", sorted(directory.glob("gateway-*.log")), "gateway_rpc_batch", GATEWAY_BATCH_INTERVALS, ()),
+        ("core", [directory / "room-core.log"], "room_rpc_batch", CORE_BATCH_INTERVALS,
+         ("receiver_batch_part_start_wait", "receiver_batch_part_write")),
+    ):
+        batches = 0
+        durations = defaultdict(list)
+        if not logs:
+            raise FileNotFoundError(f"missing {label} trace logs in {directory}")
+        for path in logs:
+            for row in trace_rows(path):
+                if row["segment"] != segment or not start <= row["startedAtUnixMilliseconds"] < end:
+                    continue
+                batches += 1
+                spans = defaultdict(list)
+                for span in row["spans"]:
+                    spans[span["stage"]].append(span)
+                for name, first, last in intervals:
+                    if len(spans[first]) != 1 or len(spans[last]) != 1:
+                        continue
+                    elapsed = spans[last][0]["startMilliseconds"] - spans[first][0]["startMilliseconds"]
+                    if math.isfinite(elapsed) and elapsed >= 0:
+                        durations[name].append(elapsed)
+                for name in repeated:
+                    for span in spans[name]:
+                        elapsed = span["durationMilliseconds"]
+                        if math.isfinite(elapsed) and elapsed >= 0:
+                            durations[name].append(elapsed)
+        result[label] = {"logs": len(logs), "batches": batches,
+                         "stages": {name: {"samples": len(values), "milliseconds": percentiles(values)}
+                                    for name, values in durations.items()}}
+    return result
+
+
 def covered(intervals):
     end = -math.inf
     duration = 0.0
@@ -115,11 +175,76 @@ def collect_send_path(gateway, rpc, counts, durations):
         durations[key].append(value)
 
 
+def collect_batch_send_path(gateway, core, counts, durations, wire=None):
+    gateway_stages = ("rpc_message_batch_queued", "rpc_message_batch_return")
+    core_stages = ("receiver_authentication", "receiver_result_ready")
+    gateway_marks = [span for span in gateway["spans"] if span["stage"] in gateway_stages]
+    core_marks = [span for span in core["spans"] if span["stage"] in core_stages]
+    if (tuple(span["stage"] for span in gateway_marks) != gateway_stages or
+            tuple(span["stage"] for span in core_marks) != core_stages):
+        counts["missingOrRepeatedBoundary"] += 1
+        return
+    queued, returned = (span["startMilliseconds"] for span in gateway_marks)
+    partial = [span["startMilliseconds"] for span in gateway["spans"]
+               if span["stage"] == "rpc_message_batch_partial_result"]
+    if partial:
+        if len(partial) == 1 and queued <= partial[0] <= returned:
+            counts["progressiveGatewayResults"] += 1
+            durations["gatewayQueueToProgressiveResult"].append(partial[0] - queued)
+        else:
+            counts["inconsistentBoundary"] += 1
+        return
+    received, ready = (span["startMilliseconds"] for span in core_marks)
+    authentication = core_marks[0]["durationMilliseconds"]
+    gateway_elapsed = returned - queued
+    core_elapsed = ready - received
+    if (not all(math.isfinite(value) for value in (authentication, gateway_elapsed, core_elapsed)) or
+            not 0 <= authentication <= core_elapsed <= gateway_elapsed + 0.001):
+        counts["inconsistentBoundary"] += 1
+        return
+    counts["matched"] += 1
+    durations["gatewayQueueToResult"].append(gateway_elapsed)
+    durations["coreReceiveToResult"].append(core_elapsed)
+    durations["coreAuthentication"].append(authentication)
+    durations["gatewayQueueToResultOutsideCore"].append(max(0, gateway_elapsed - core_elapsed))
+
+    if wire is None:
+        return
+    wire_stages = ("rpc_dispatch_task_enter", "rpc_remote_return")
+    wire_marks = [span for span in wire["spans"] if span["stage"] in wire_stages]
+    if tuple(span["stage"] for span in wire_marks) != wire_stages:
+        counts["missingOrRepeatedPhysicalBoundary"] += 1
+        return
+    sent, replied = (span["startMilliseconds"] for span in wire_marks)
+    # Only align monotonic offsets from the same Gateway process. Core
+    # contributes an elapsed duration with no shared clock requirement.
+    if not gateway.get("processID") or gateway["processID"] != wire.get("processID"):
+        counts["differentGatewayProcess"] += 1
+        return
+    gateway_start = gateway.get("startedAtProcessMilliseconds")
+    wire_start = wire.get("startedAtProcessMilliseconds")
+    if not all(isinstance(start, (int, float)) and math.isfinite(start) for start in (gateway_start, wire_start)):
+        counts["missingProcessTime"] += 1
+        return
+    offset = wire_start - gateway_start
+    before_rpc = offset + sent - queued
+    physical = replied - sent
+    after_rpc = returned - offset - replied
+    parts = (before_rpc, physical - core_elapsed, after_rpc)
+    if not all(math.isfinite(value) and value >= -0.001 for value in parts):
+        counts["inconsistentPhysicalBoundary"] += 1
+        return
+    counts["physicalBreakdownMatched"] += 1
+    durations["gatewayBeforePhysicalRPC"].append(max(0, before_rpc))
+    durations["physicalRPCOutsideCore"].append(max(0, physical - core_elapsed))
+    durations["gatewayAfterPhysicalRPC"].append(max(0, after_rpc))
+
+
 def stage_summary(log, phases):
     """Use the phase of the Gateway receive timestamp. Exclude ambiguous joins from latency percentiles."""
     by_operation = defaultdict(lambda: defaultdict(list))
     for row in trace_rows(log):
-        if row["segment"] in ("gateway", "room_rpc", "room_actor"):
+        if row["segment"] in ("gateway", "gateway_rpc_batch", "room_rpc", "room_rpc_batch", "room_actor"):
             for op in row["operations"]:
                 by_operation[op][row["segment"]].append(row)
     result = {}
@@ -128,6 +253,8 @@ def stage_summary(log, phases):
         counts = Counter()
         path_counts = Counter()
         path_durations = defaultdict(list)
+        batch_counts = Counter()
+        batch_durations = defaultdict(list)
         queue_counts = Counter()
         queue_durations = defaultdict(list)
         for segments in by_operation.values():
@@ -139,9 +266,23 @@ def stage_summary(log, phases):
             counts["sampledGateway"] += len(attempts)
             if len(gateways) != 1:
                 counts["ambiguousGatewayAttempts"] += len(attempts)
-                path_counts["ambiguousGatewayAttempts"] += len(attempts)
+                applicable_counts = batch_counts if segments["room_rpc_batch"] else path_counts
+                applicable_counts["ambiguousGatewayAttempts"] += len(attempts)
                 continue
             gateway = attempts[0]
+            batches = segments["room_rpc_batch"]
+            if batches:
+                if len(batches) == 1:
+                    wire = segments["gateway_rpc_batch"]
+                    if len(wire) > 1:
+                        batch_counts["repeatedGatewayRPCBatches"] += 1
+                    collect_batch_send_path(gateway, batches[0], batch_counts, batch_durations,
+                                            wire=wire[0] if len(wire) == 1 else None)
+                    if len(segments["room_actor"]) == 1:
+                        collect_room_queue(segments["room_actor"][0]["spans"], queue_counts, queue_durations)
+                else:
+                    batch_counts["repeatedCoreBatches"] += 1
+                continue
             if len(segments["room_rpc"]) == 1:
                 collect_send_path(gateway, segments["room_rpc"][0], path_counts, path_durations)
             else:
@@ -185,6 +326,10 @@ def stage_summary(log, phases):
                 "counts": dict(path_counts),
                 "milliseconds": {name: percentiles(values) for name, values in path_durations.items()},
             },
+            "batchedSendPath": {
+                "counts": dict(batch_counts),
+                "milliseconds": {name: percentiles(values) for name, values in batch_durations.items()},
+            },
             "roomQueue": {
                 "counts": dict(queue_counts),
                 "milliseconds": {name: percentiles(values) for name, values in queue_durations.items()},
@@ -197,5 +342,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     directory = parser.parse_args().directory
-    phases = json.loads((directory / "result.json").read_text())["phases"]
-    print(json.dumps(stage_summary(directory / "send-traces.log", phases), indent=2))
+    barrier = directory / "scenario-start-barrier.json"
+    if barrier.is_file() and "capacityWindow" in (scenario := json.loads(barrier.read_text())):
+        summary = physical_batch_summary(directory, scenario["capacityWindow"])
+    else:
+        phases = json.loads((directory / "result.json").read_text())["phases"]
+        summary = stage_summary(directory / "send-traces.log", phases)
+    print(json.dumps(summary, indent=2))

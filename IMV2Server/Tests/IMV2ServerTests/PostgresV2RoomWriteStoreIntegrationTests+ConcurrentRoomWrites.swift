@@ -1009,16 +1009,16 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             // The predicate must remain a point lookup as room history grows.
             try await sql.raw("""
                 INSERT INTO im_v2.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                SELECT md5('audience-event-' || n)::uuid, \(bind: roomUUID), 1000 + n, 'message.edited', \(bind: senderUUID),
+                SELECT md5('audience-event-' || n)::uuid, \(bind: roomUUID), 1000 + 2*n, 'message.edited', \(bind: senderUUID),
                        jsonb_build_object('message_id', md5('audience-message-' || n)::uuid::text, 'room_id', \(bind: roomUUID.uuidString), 'message_revision', 2), 3, \(bind: now)
                 FROM generate_series(1, 2000) AS input(n)
                 """).run()
-            try await sql.raw("UPDATE im_v2.rooms SET room_sequence = 3000 WHERE room_id = \(bind: roomUUID)").run()
+            try await sql.raw("UPDATE im_v2.rooms SET room_sequence = 5000 WHERE room_id = \(bind: roomUUID)").run()
             try await sql.raw("ANALYZE im_v2.room_events").run()
             try await sql.raw("""
                 INSERT INTO im_v2.message_send_completions
                     (room_id,sender_user_id,client_message_id,fingerprint_version,request_fingerprint,message_id,event_id,room_sequence,timeline_sequence,accepted_membership_revision,group_capacity_class,created_at)
-                SELECT room_id,sender_user_id,md5('audience-client-'||n)::uuid,fingerprint_version,request_fingerprint,md5('audience-message-'||n)::uuid,md5('audience-accepted-'||n)::uuid,1000+n,1000+n,accepted_membership_revision,group_capacity_class,created_at
+                SELECT room_id,sender_user_id,md5('audience-client-'||n)::uuid,fingerprint_version,request_fingerprint,md5('audience-message-'||n)::uuid,md5('audience-accepted-'||n)::uuid,999+2*n,1000+n,accepted_membership_revision,group_capacity_class,created_at
                 FROM im_v2.message_send_completions CROSS JOIN generate_series(1,2000) AS input(n)
                 WHERE message_id=\(bind: legacy)
                 """).run()
@@ -1202,11 +1202,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             if storage == "message_row" {
                 // Exercise the second canonical accepted representation. The
                 // current body remains mutable in both storage generations.
-                try await sql.raw("""
-                    UPDATE im_v2.messages SET accepted_event_storage = 'message_row',
-                        accepted_event_id = \(bind: UUID()), accepted_membership_revision = 0
-                    WHERE message_id = \(bind: sourceID)
-                    """).run()
+                try await useMessageRowFixture(database: resources.database(.psql), messageID: sourceID, revision: 0)
             }
             let actorID = try UserID(memberTwoUUID.uuidString)
             func check(_ allowed: Bool, messageID: MessageID? = nil) async throws {
@@ -1264,11 +1260,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 clientMessageID: .init(UUID().uuidString), text: source.text
             )) else { throw V2RoomWriteStoreError.corruptPersistenceState }
             if storage == "message_row" {
-                try await sql.raw("""
-                    UPDATE im_v2.messages SET accepted_event_storage = 'message_row',
-                        accepted_event_id = \(bind: UUID()), accepted_membership_revision = 2
-                    WHERE message_id = \(bind: gapSource.messageID.uuidValue!)
-                    """).run()
+                try await useMessageRowFixture(database: resources.database(.psql), messageID: gapSource.messageID.uuidValue!, revision: 2)
             }
             // Rejoining restores access to messages from the first interval.
             try await sql.raw("INSERT INTO im_v2.room_memberships (room_id, user_id, joined_revision) VALUES (\(bind: roomUUID), \(bind: memberTwoUUID), 3)").run()

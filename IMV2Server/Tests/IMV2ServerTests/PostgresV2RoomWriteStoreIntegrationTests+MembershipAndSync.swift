@@ -424,12 +424,30 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 try await sql.raw("INSERT INTO im_v2.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission', '{\"allows_stranger_messages\":true,\"revision\":1,\"updated_at_ms\":1750000000000}'::jsonb, \(bind: now))").run()
                 try await drainV3Projection(database: resources.database(.psql))
             }
-            let sync = V2SyncService(store: PostgresV2SyncStore(database: resources.database(.psql)), now: { now })
-            guard case .ready(let generation, let records, _, let receipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
+            let store = PostgresV2SyncStore(database: resources.database(.psql))
+            let sync = V2SyncService(store: store, now: { now })
+            guard case .ready(let generation, let records, let token, let receipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
             #expect(generation == 1 && records.count == (empty ? 0 : 1))
             if !empty { try await sync.acknowledge(userID: user, deviceID: device, generation: 1, highestContiguousSequence: 1, receipt: receipt) }
-            guard case .ready(_, let ordinary, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
+            guard case .ready(_, let ordinary, let emptyToken, let emptyReceipt, _) = try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
             #expect(ordinary.isEmpty)
+            if empty {
+                #expect(emptyToken == token && emptyReceipt == receipt)
+                #expect(try await sync.pull(userID: user, deviceID: device, syncToken: token, requestedMaxRecords: 20)
+                    == .ready(generation: 1, records: [], nextSyncToken: token, receipt: receipt, hasMore: false))
+                #expect(try await count("im_v2.sync_tokens", on: sql) == 1)
+                #expect(try await count("im_v2.sync_receipts", on: sql) == 1)
+                guard case .ready(_, [], let renewedToken, let renewedReceipt, false) = try await store.pull(
+                    userID: user, deviceID: device, syncToken: token, maxRecords: 20,
+                    now: now.addingTimeInterval(43_201)) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
+                #expect(renewedToken != token && renewedReceipt != receipt)
+                await #expect(throws: V2SyncStoreError.invalidOrExpiredSyncToken) {
+                    try await store.pull(userID: user, deviceID: device, syncToken: token, maxRecords: 20,
+                        now: now.addingTimeInterval(86_401))
+                }
+                #expect(try await count("im_v2.sync_tokens", on: sql) == 2)
+                #expect(try await count("im_v2.sync_receipts", on: sql) == 2)
+            }
             let first = try await sync.pull(userID: user, deviceID: device, syncToken: .init("discarded-token"), requestedMaxRecords: 20, requireSnapshot: true)
             guard case .resetPreparing(let snapshot, let resetGeneration, _) = first else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
             #expect(resetGeneration == 2)
@@ -451,10 +469,17 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             try await sync.acknowledgeSnapshot(userID: user, deviceID: device, snapshotID: snapshot, generation: 2, baseSequence: base, receipt: manifest.receipt)
             guard case .ready(let resumedGeneration, let resumedRecords, _, _, _) = try await sync.pull(userID: user, deviceID: device, syncToken: manifest.nextSyncToken, requestedMaxRecords: 20) else { throw V2SyncStoreError.snapshotCheckpointUnavailable }
             #expect(resumedGeneration == 2 && resumedRecords.isEmpty)
+            let tokenCount = try await count("im_v2.sync_tokens", on: sql)
+            let receiptCount = try await count("im_v2.sync_receipts", on: sql)
             try await sql.raw("INSERT INTO im_v2.revoked_device_projection_tombstones (user_id, device_id, revoked_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: now))").run()
+            await #expect(throws: V2SyncStoreError.deviceRevoked) {
+                try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20)
+            }
             await #expect(throws: V2SyncStoreError.deviceRevoked) {
                 try await sync.pull(userID: user, deviceID: device, syncToken: nil, requestedMaxRecords: 20, requireSnapshot: true)
             }
+            #expect(try await count("im_v2.sync_tokens", on: sql) == tokenCount)
+            #expect(try await count("im_v2.sync_receipts", on: sql) == receiptCount)
             try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
             try await resources.shutdown()
         } catch {

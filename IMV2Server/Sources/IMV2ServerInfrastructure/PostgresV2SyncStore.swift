@@ -74,10 +74,13 @@ public struct PostgresV2SyncStore: V2SyncStore {
         }
         let userUUID = try uuid(userID)
         let deviceUUID = try uuid(deviceID)
+        let capabilityExpiry = v2PostgresFutureTimestamp(now: now, interval: capabilityLifetime)
+        let renewBefore = v2PostgresFutureTimestamp(now: now, interval: capabilityLifetime / 2)
         return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
             let metadata = try await preparePullPage(sql: sql, userID: userUUID, deviceID: deviceUUID,
-                syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: requireSnapshot, now: now)
+                syncToken: syncToken, maxRecords: maxRecords, requireSnapshot: requireSnapshot,
+                now: now, capabilityExpiry: capabilityExpiry, renewBefore: renewBefore)
             let cursor = metadata.cursor
             if cursor.state == "reset_preparing" {
                 guard let snapshotID = cursor.pendingSnapshotID else {
@@ -114,7 +117,7 @@ public struct PostgresV2SyncStore: V2SyncStore {
             guard cursor.state == "ready" else { throw V2RoomWriteStoreError.corruptPersistenceState }
             // 待处理的重置只报告其既有分配。
             // 签发能力或暂存重置时须设置新的截止时间。
-            guard let expiresAt = v2PostgresFutureTimestamp(now: now, interval: capabilityLifetime) else {
+            guard let expiresAt = capabilityExpiry else {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
             let generation = try unsigned(cursor.resetGeneration)
@@ -149,6 +152,13 @@ public struct PostgresV2SyncStore: V2SyncStore {
                 )
             }
             let rows = metadata.records
+            if rows.isEmpty {
+                guard let empty = metadata.emptyCapabilities else {
+                    throw V2RoomWriteStoreError.corruptPersistenceState
+                }
+                return .ready(generation: generation, records: [], nextSyncToken: empty.token,
+                    receipt: empty.receipt, hasMore: false)
+            }
             let candidates = try rows.prefix(maxRecords).map {
                 try V2SyncRecord(sequence: try unsigned($0.sequence), sourceEventID: try EventID($0.sourceEventID.uuidString), projectionKind: $0.projectionKind, payloadJSON: $0.payloadJSON)
             }
@@ -496,8 +506,10 @@ public struct PostgresV2SyncStore: V2SyncStore {
 
     private func preparePullPage(
         sql: any SQLDatabase, userID: UUID, deviceID: UUID,
-        syncToken: V2SyncToken?, maxRecords: Int, requireSnapshot: Bool, now: Date
-    ) async throws -> (cursor: DeviceCursorRow, retainedFloor: Int64, startSequence: Int64?, records: [SyncLogRow]) {
+        syncToken: V2SyncToken?, maxRecords: Int, requireSnapshot: Bool,
+        now: Date, capabilityExpiry: Date?, renewBefore: Date?
+    ) async throws -> (cursor: DeviceCursorRow, retainedFloor: Int64, startSequence: Int64?,
+        records: [SyncLogRow], emptyCapabilities: (token: V2SyncToken, receipt: V2SyncReceipt)?) {
         try await lockDevice(sql: sql, userID: userID, deviceID: deviceID)
         // Existing rows are actually locked. Newly inserted rows are returned by
         // the modifying CTE, never read back from its older statement snapshot.
@@ -533,29 +545,69 @@ public struct PostgresV2SyncStore: V2SyncStore {
                 WHERE retained.user_id = \(bind: userID) AND cursor_barrier.cursor_count = 1
                   AND cursor_barrier.is_ready
                 FOR SHARE OF retained
-            )
-            SELECT active.is_active, cursor_barrier.cursor_count, selected.*,
-                   COALESCE(retention.compacted_through_sequence, 0) AS retained_floor,
-                   position.start_sequence, page.*
-            FROM active CROSS JOIN cursor_barrier
-            LEFT JOIN selected ON TRUE LEFT JOIN retention ON TRUE
-            LEFT JOIN \(unsafeRaw: table("sync_tokens")) AS token
-              ON token.token = \(bind: syncToken?.rawValue)
-             AND token.user_id = selected.user_id AND token.device_id = selected.device_id
-             AND token.reset_generation = selected.reset_generation AND token.expires_at > \(bind: now)
-            CROSS JOIN LATERAL (
-                SELECT CASE WHEN \(bind: syncToken == nil || requireSnapshot)
+            ), position AS MATERIALIZED (
+                SELECT active.is_active, cursor_barrier.cursor_count, selected.*,
+                       COALESCE(retention.compacted_through_sequence, 0) AS retained_floor,
+                       CASE WHEN \(bind: syncToken == nil || requireSnapshot)
                             THEN selected.acknowledged_sequence ELSE token.watermark END AS start_sequence
-            ) AS position
-            LEFT JOIN LATERAL (
-                SELECT log.user_sync_sequence, log.source_event_id, log.projection_kind,
-                       log.payload::text AS payload_json
-                FROM \(unsafeRaw: table("user_sync_log")) AS log
-                WHERE log.user_id = \(bind: userID) AND log.user_sync_sequence > position.start_sequence
-                  AND selected.state = 'ready' AND NOT \(bind: requireSnapshot)
-                  AND position.start_sequence >= COALESCE(retention.compacted_through_sequence, 0)
-                ORDER BY log.user_sync_sequence LIMIT \(bind: maxRecords + 1)
-            ) AS page ON TRUE
+                FROM active CROSS JOIN cursor_barrier
+                LEFT JOIN selected ON TRUE LEFT JOIN retention ON TRUE
+                LEFT JOIN \(unsafeRaw: table("sync_tokens")) AS token
+                  ON token.token = \(bind: syncToken?.rawValue)
+                 AND token.user_id = selected.user_id AND token.device_id = selected.device_id
+                 AND token.reset_generation = selected.reset_generation AND token.expires_at > \(bind: now)
+            ), page AS MATERIALIZED (
+                SELECT entries.* FROM position
+                CROSS JOIN LATERAL (
+                    SELECT log.user_sync_sequence, log.source_event_id, log.projection_kind,
+                           log.payload::text AS payload_json
+                    FROM \(unsafeRaw: table("user_sync_log")) AS log
+                    WHERE log.user_id = \(bind: userID) AND log.user_sync_sequence > position.start_sequence
+                      AND position.state = 'ready' AND NOT \(bind: requireSnapshot)
+                      AND position.start_sequence >= position.retained_floor
+                    ORDER BY log.user_sync_sequence LIMIT \(bind: maxRecords + 1)
+                ) entries
+            ), empty_position AS MATERIALIZED (
+                SELECT user_id,device_id,reset_generation,start_sequence FROM position
+                WHERE state = 'ready' AND NOT \(bind: requireSnapshot)
+                  AND start_sequence >= retained_floor AND \(bind: capabilityExpiry)::timestamptz IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM page)
+            ), reusable AS MATERIALIZED (
+                SELECT token.token, receipt.receipt
+                FROM empty_position e
+                CROSS JOIN LATERAL (
+                    SELECT recent.token FROM (
+                        SELECT token,watermark FROM \(unsafeRaw: table("sync_tokens"))
+                        WHERE user_id=e.user_id AND device_id=e.device_id AND reset_generation=e.reset_generation
+                          AND expires_at > \(bind: renewBefore)
+                        ORDER BY expires_at DESC LIMIT 4
+                    ) recent WHERE recent.watermark=e.start_sequence LIMIT 1
+                ) token
+                CROSS JOIN LATERAL (
+                    SELECT recent.receipt FROM (
+                        SELECT receipt,first_sequence,last_sequence FROM \(unsafeRaw: table("sync_receipts"))
+                        WHERE user_id=e.user_id AND device_id=e.device_id AND reset_generation=e.reset_generation
+                          AND expires_at > \(bind: renewBefore)
+                        ORDER BY expires_at DESC LIMIT 4
+                    ) recent WHERE recent.first_sequence=e.start_sequence AND recent.last_sequence=e.start_sequence LIMIT 1
+                ) receipt
+            ), issued_empty_token AS (
+                INSERT INTO \(unsafeRaw: table("sync_tokens"))
+                    (token,user_id,device_id,reset_generation,watermark,expires_at,created_at)
+                SELECT gen_random_uuid()::text,user_id,device_id,reset_generation,start_sequence,\(bind: capabilityExpiry),\(bind: now)
+                FROM empty_position WHERE NOT EXISTS (SELECT 1 FROM reusable)
+                RETURNING token,user_id,device_id,reset_generation,watermark,expires_at,created_at
+            ), issued_empty_receipt AS (
+                INSERT INTO \(unsafeRaw: table("sync_receipts"))
+                    (receipt,user_id,device_id,reset_generation,first_sequence,last_sequence,expires_at,created_at)
+                SELECT gen_random_uuid()::text,user_id,device_id,reset_generation,watermark,watermark,expires_at,created_at
+                FROM issued_empty_token RETURNING receipt
+            ), empty_capabilities AS (
+                SELECT token,receipt FROM reusable UNION ALL
+                SELECT token,receipt FROM issued_empty_token CROSS JOIN issued_empty_receipt
+            )
+            SELECT position.*,page.*,empty_capabilities.token AS empty_token,empty_capabilities.receipt AS empty_receipt
+            FROM position LEFT JOIN page ON TRUE LEFT JOIN empty_capabilities ON TRUE
             ORDER BY page.user_sync_sequence
             """).all()
         guard let row = rows.first else { throw V2RoomWriteStoreError.corruptPersistenceState }
@@ -565,13 +617,22 @@ public struct PostgresV2SyncStore: V2SyncStore {
         guard try row.decode(column: "cursor_count", as: Int64.self) == 1 else {
             throw V2RoomWriteStoreError.corruptPersistenceState
         }
+        let emptyToken = try row.decode(column: "empty_token", as: String?.self)
+        let emptyReceipt = try row.decode(column: "empty_receipt", as: String?.self)
+        let emptyCapabilities: (V2SyncToken, V2SyncReceipt)?
+        if let emptyToken, let emptyReceipt {
+            emptyCapabilities = try (V2SyncToken(emptyToken), V2SyncReceipt(emptyReceipt))
+        } else {
+            guard emptyToken == nil && emptyReceipt == nil else { throw V2RoomWriteStoreError.corruptPersistenceState }
+            emptyCapabilities = nil
+        }
         return (try row.decode(model: DeviceCursorRow.self),
                 try row.decode(column: "retained_floor", as: Int64.self),
                 try row.decode(column: "start_sequence", as: Int64?.self),
                 try rows.compactMap { row in
                     guard try row.decode(column: "user_sync_sequence", as: Int64?.self) != nil else { return nil }
                     return try row.decode(model: SyncLogRow.self)
-                })
+                }, emptyCapabilities)
     }
 
     /// 使游标创建与变更同异步吊销清理串行化。

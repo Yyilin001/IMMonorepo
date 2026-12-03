@@ -16,6 +16,7 @@ public struct IMTransportConfiguration: Sendable {
     public var maximumBytesPerConnection = 8 * 1_048_576
     public var maximumExecutingCalls = 4096
     public var maximumExecutingBytes = 64 * 1_048_576
+    package var messageLaneEnabled = false
     public var handshakeTimeout: TimeAmount = .seconds(5)
     public var shutdownTimeout: Duration = .seconds(10)
     public init(node: IMNode, tls: TLSConfiguration?, protocolDigest: [UInt8]) {
@@ -107,7 +108,7 @@ public final class IMTransport: Sendable {
               configuration.maximumBytesPerConnection >= configuration.maximumFrameBytes,
               configuration.maximumBytesPerConnection <= 1_073_741_824,
               configuration.maximumConnections > 0,
-              configuration.maximumExecutingCalls >= 4,
+              configuration.maximumExecutingCalls >= (configuration.messageLaneEnabled ? 8 : 4),
               configuration.shutdownTimeout > .zero,
               configuration.maximumExecutingBytes >= configuration.maximumFrameBytes else { throw IMActorError.invalidConfiguration }
         if configuration.tls == nil {
@@ -289,16 +290,28 @@ public final class IMTransport: Sendable {
         }
         if let node, !stillConnected { peerChanged(node, false) }
     }
-    // Reserve half for ordinary RPC and a quarter each for control/bulk.
-    // No traffic class can consume another class's receive or write budget.
+    // The room runtime reserves half for message submits and uses the other
+    // half for regular RPC, control and bulk. Generic systems keep three lanes.
     private func byteLimit(_ lane: IMTrafficClass) -> Int {
-        max(configuration.maximumFrameBytes, configuration.maximumExecutingBytes / (lane == .rpc ? 2 : 4))
+        let divisor: Int
+        switch lane {
+        case .message: divisor = 2
+        case .rpc: divisor = configuration.messageLaneEnabled ? 4 : 2
+        case .control, .bulk: divisor = configuration.messageLaneEnabled ? 8 : 4
+        }
+        return max(configuration.maximumFrameBytes, configuration.maximumExecutingBytes / divisor)
     }
     /// Hard reservations also apply to small calls and cancelled dial waiters.
     /// RPC gets the remainder so the three limits sum to the configured total.
     private func callLimit(_ lane: IMTrafficClass) -> Int {
-        let quarter = configuration.maximumExecutingCalls / 4
-        return lane == .rpc ? configuration.maximumExecutingCalls - quarter * 2 : quarter
+        let total = configuration.maximumExecutingCalls
+        let reserved = total / (configuration.messageLaneEnabled ? 8 : 4)
+        let message = configuration.messageLaneEnabled ? total / 2 : 0
+        switch lane {
+        case .message: return message
+        case .rpc: return total - reserved * 2 - message
+        case .control, .bulk: return reserved
+        }
     }
     private func acquirePending(bytes: Int, lane: IMTrafficClass) throws {
         try state.withLock { state in
@@ -307,7 +320,7 @@ public final class IMTransport: Sendable {
                   state.pendingCallsByLane[lane, default: 0] < callLimit(lane),
                   bytes <= byteLimit(lane) - state.pendingByLane[lane, default: 0],
                   bytes <= configuration.maximumExecutingBytes - state.pendingBytes else {
-                if lane == .rpc {
+                if lane == .rpc || lane == .message {
                     state.rpcRejections[.pendingBudget, default: 0] &+= 1
                     if IMRPCAdmission.usesMessageWindow {
                         throw IMRPCAdmission.Refusal(reason: .pendingBudget)
@@ -334,7 +347,7 @@ public final class IMTransport: Sendable {
         try state.withLock { state in
             guard reservation <= byteLimit(lane) - state.replyByLane[lane, default: 0],
                   reservation <= configuration.maximumExecutingBytes - state.replyBytes else {
-                if lane == .rpc { state.rpcRejections[.replyBudget, default: 0] &+= 1 }
+                if lane == .rpc || lane == .message { state.rpcRejections[.replyBudget, default: 0] &+= 1 }
                 throw IMActorError.overloaded
             }
             state.replyBytes += reservation; state.replyByLane[lane, default: 0] += reservation
@@ -368,7 +381,7 @@ public final class IMTransport: Sendable {
         state.withLock { state in
             guard bytes <= byteLimit(lane) + 65_536 - state.writingByLane[lane, default: 0],
                   bytes <= configuration.maximumExecutingBytes - state.writingBytes else {
-                if lane == .rpc { state.rpcRejections[.writeBudget, default: 0] &+= 1 }
+                if lane == .rpc || lane == .message { state.rpcRejections[.writeBudget, default: 0] &+= 1 }
                 return false
             }
             state.writingBytes += bytes; state.writingByLane[lane, default: 0] += bytes; return true
@@ -382,7 +395,7 @@ public final class IMTransport: Sendable {
     }
 
     func recordRejection(_ reason: IMRPCRejection, lane: IMTrafficClass?) {
-        guard lane == .rpc else { return }
+        guard lane == .rpc || lane == .message else { return }
         state.withLock { $0.rpcRejections[reason, default: 0] &+= 1 }
     }
 
@@ -472,6 +485,7 @@ public enum IMRPCRejection: String, Sendable {
     case sendCallCredit = "send_call_credit", sendByteCredit = "send_byte_credit"
     case peerFrame = "peer_frame", pendingOnConnection = "pending_on_connection", channelWritable = "channel_writable"
     case pendingBudget = "pending_budget", receiverAdmission = "receiver_admission"
+    case peerAdmissionRefusal = "peer_admission_refusal"
     case replyBudget = "reply_budget", writeBudget = "write_budget"
 }
 

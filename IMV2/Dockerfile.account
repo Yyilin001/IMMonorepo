@@ -11,7 +11,7 @@ FROM swift:6.4.2-jammy@sha256:18a1cdd3e55ee32b0b3e1a15f12a4e1320b67544e542ed96c9
 LABEL com.imv2.local-account-build-stage=true
 
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libpq-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
@@ -61,7 +61,7 @@ FROM swift:6.4.2-jammy-slim@sha256:9cc9b3a717869275e25d1f3d2a989fbac8a4c7a010efb
 
 RUN sed -i 's|http://ports.ubuntu.com/ubuntu-ports/|https://ports.ubuntu.com/ubuntu-ports/|g' /etc/apt/sources.list \
     && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl imagemagick ffmpeg clamav python3 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl imagemagick ffmpeg clamav python3 libpq5 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY IMV2Server/Resources/imagemagick-policy.xml /etc/ImageMagick-6/policy.xml

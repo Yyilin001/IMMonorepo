@@ -126,12 +126,13 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Logging", package: "swift-log")]
         ),
+        .systemLibrary(name: "CLibPQ", pkgConfig: "libpq", providers: [.brew(["libpq"]), .apt(["libpq-dev"])]),
         .target(
             name: "IMV2ServerInfrastructure",
             dependencies: [
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 "IMV2ServerContracts", "IMV2ServerApplication",
-                "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2ActorCluster", "IMV2Core", "CIMV2Argon2",
+                "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2ActorCluster", "IMV2Core", "CIMV2Argon2", "CLibPQ",
                 .product(name: "FluentKit", package: "fluent-kit"),
                 .product(name: "SQLKit", package: "sql-kit"),
                 .product(name: "PostgresNIO", package: "postgres-nio"),

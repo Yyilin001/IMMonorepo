@@ -10,6 +10,7 @@ struct RoomLogMessageMutationRow: Decodable {
     let mediaCount: Int64
     let mentionCount: Int64
     let eventCount: Int64
+    let completionCount: Int64
 
     enum CodingKeys: String, CodingKey {
         case roomCount = "room_count"
@@ -19,5 +20,6 @@ struct RoomLogMessageMutationRow: Decodable {
         case mediaCount = "media_count"
         case mentionCount = "mention_count"
         case eventCount = "event_count"
+        case completionCount = "completion_count"
     }
 }

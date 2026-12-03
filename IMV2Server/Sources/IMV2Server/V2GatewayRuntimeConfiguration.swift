@@ -66,6 +66,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     public static let defaultRoomLogRetentionWindowSeconds: TimeInterval = 30 * 24 * 60 * 60
 
     public let databaseURL: String
+    package let roomCDCDatabaseURL: String
     /// Explicit canonical database URL -> local message-write socket mapping.
     public let messageWriteUnixSockets: [String: String]
     public let messageWriteCrossRoomLimit: Int
@@ -299,13 +300,37 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     public let allocatedCPUCount: Int
 
     public init(environment: any V2RuntimeEnvironment) throws {
-        try self.init(environment: environment, allocatedCPUCount: System.coreCount)
+        try self.init(environment: environment, allocatedCPUCount: Self.effectiveCPUCount)
+    }
+
+    private static var effectiveCPUCount: Int {
+        let quota = System.coreCount
+        #if os(Linux)
+        // NIO may use the cgroup quota before checking the process's allowed CPUs.
+        if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8),
+           let affinity = linuxAffinityCPUCount(status) {
+            return min(quota, affinity)
+        }
+        #endif
+        return quota
+    }
+
+    static func linuxAffinityCPUCount(_ status: String) -> Int? {
+        let prefix = "Cpus_allowed:"
+        guard let line = status.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        var count = 0
+        for character in line.dropFirst(prefix.count) where character != "," && !character.isWhitespace {
+            guard let digit = character.hexDigitValue else { return nil }
+            count += digit.nonzeroBitCount
+        }
+        return count > 0 ? count : nil
     }
 
     init(environment: any V2RuntimeEnvironment, allocatedCPUCount: Int) throws {
         let cpus = max(1, allocatedCPUCount)
         self.allocatedCPUCount = cpus
         databaseURL = try v2RequiredEnvironmentValue("IM_V2_DATABASE_URL", environment: environment)
+        roomCDCDatabaseURL = Self.optional("IM_V2_ROOM_CDC_DATABASE_URL", environment: environment) ?? databaseURL
         if let raw = Self.optional("IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON", environment: environment) {
             guard let data = raw.data(using: .utf8),
                   let paths = try? JSONDecoder().decode([String: String].self, from: data),
@@ -317,7 +342,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             messageWriteUnixSockets = paths
         } else { messageWriteUnixSockets = [:] }
         messageWriteCrossRoomLimit = try Self.positiveWithDefault(
-            "IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 1,
+            "IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 32,
             maximum: V2SendOperationSchedulingConfiguration.supportedCrossRoomMessageLimit.upperBound, environment: environment)
         if let raw = Self.optional("IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH", environment: environment) {
             guard let depth = Int(raw), (1...2).contains(depth) else {

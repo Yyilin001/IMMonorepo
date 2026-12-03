@@ -14,7 +14,9 @@ RUN apt-get update \
         ca-certificates \
         coreutils \
         ffmpeg \
+        libpq-dev \
         libsqlite3-dev \
+        pkg-config \
         protobuf-compiler \
         ripgrep \
     && rm -rf /var/lib/apt/lists/*

@@ -9,13 +9,16 @@ import Testing
 
 @Suite("Latest visible room snapshots", .serialized)
 struct PostgresV2RoomLatestVisibleStoreTests {
-    @Test("summary restores only authorized content revisions across membership gaps", arguments: ["message_row", "room_event"], [false, true])
-    func contentRevisionMembership(storage: String, invisibleLatest: Bool) async throws {
+    @Test("summary restores only authorized content revisions across membership gaps", arguments: [
+        ("group", "message_row"), ("group", "room_event"), ("direct", "message_row"), ("direct", "room_event")
+    ], [false, true])
+    func contentRevisionMembership(roomStorage: (String, String), invisibleLatest: Bool) async throws {
+        let (kind, storage) = roomStorage
         try await withUserEventDatabase { db, sql, schema in
             let user = UUID(), sender = UUID(), room = UUID(), message = UUID(), accepted = UUID()
             try await sql.raw("""
-                INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id,membership_revision,room_sequence)
-                VALUES (\(bind: room),'room-a','standard',3,3)
+                INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id,membership_revision,room_sequence,room_kind)
+                VALUES (\(bind: room),'room-a','standard',3,3,\(bind: kind))
                 """).run()
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision,left_revision)
@@ -26,9 +29,9 @@ struct PostgresV2RoomLatestVisibleStoreTests {
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).messages
                     (message_id,room_id,room_sequence,timeline_sequence,sender_user_id,client_message_id,
-                     text_body,created_at,accepted_event_storage,accepted_event_id,accepted_membership_revision)
+                     text_body,created_at,accepted_event_storage,accepted_event_id,accepted_membership_revision,is_direct_message_row)
                 VALUES (\(bind: message),\(bind: room),1,1,\(bind: sender),\(bind: UUID()),
-                        'original visible text',now(),\(bind: storage),\(bind: acceptedID),\(bind: acceptedRevision))
+                        'original visible text',now(),\(bind: storage),\(bind: acceptedID),\(bind: acceptedRevision),\(bind: kind == "direct" && storage == "message_row"))
                 """).run()
             if storage == "room_event" {
                 try await sql.raw("""
@@ -42,9 +45,9 @@ struct PostgresV2RoomLatestVisibleStoreTests {
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).messages
                         (message_id,room_id,room_sequence,timeline_sequence,sender_user_id,client_message_id,
-                         text_body,created_at,accepted_event_storage,accepted_event_id,accepted_membership_revision)
+                         text_body,created_at,accepted_event_storage,accepted_event_id,accepted_membership_revision,is_direct_message_row)
                     VALUES (\(bind: UUID()),\(bind: room),2,2,\(bind: sender),\(bind: UUID()),
-                            'invisible new message',now(),'message_row',\(bind: UUID()),2)
+                            'invisible new message',now(),'message_row',\(bind: UUID()),2,\(bind: kind == "direct"))
                     """).run()
             }
             func edit(revision: Int, sequence: Int, membership: Int, text: String) async throws {
@@ -146,19 +149,7 @@ struct PostgresV2RoomLatestVisibleStoreTests {
                 FROM generate_series(1,10000) AS n
                 """).run()
             if storage != "message_row" {
-                try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
-                        jsonb_build_object('message_id',message_id::text),accepted_membership_revision,created_at
-                    FROM \(unsafeRaw: schema).messages
-                    WHERE \(bind: storage) = 'room_event' OR room_sequence % 2 = 0
-                    """).run()
-                try await sql.raw("""
-                    UPDATE \(unsafeRaw: schema).messages SET accepted_event_storage = 'room_event',
-                        accepted_event_id = NULL, accepted_membership_revision = NULL
-                    WHERE \(bind: storage) = 'room_event' OR room_sequence % 2 = 0
-                    """).run()
+                try await useSummaryFixtureRoomEvents(storage: storage, schema: schema, sql: sql)
                 try await sql.raw("ANALYZE \(unsafeRaw: schema).room_events").run()
             }
             for table in ["rooms", "room_memberships", "messages"] {
@@ -214,19 +205,7 @@ struct PostgresV2RoomLatestVisibleStoreTests {
                 FROM generate_series(1,10000) AS n
                 """).run()
             if storage != "message_row" {
-                try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
-                        jsonb_build_object('message_id',message_id::text),accepted_membership_revision,created_at
-                    FROM \(unsafeRaw: schema).messages
-                    WHERE \(bind: storage) = 'room_event' OR room_sequence % 2 = 0
-                    """).run()
-                try await sql.raw("""
-                    UPDATE \(unsafeRaw: schema).messages SET accepted_event_storage = 'room_event',
-                        accepted_event_id = NULL, accepted_membership_revision = NULL
-                    WHERE \(bind: storage) = 'room_event' OR room_sequence % 2 = 0
-                    """).run()
+                try await useSummaryFixtureRoomEvents(storage: storage, schema: schema, sql: sql)
                 try await sql.raw("ANALYZE \(unsafeRaw: schema).room_events").run()
             }
             for table in ["rooms", "room_memberships", "messages"] {
@@ -359,17 +338,7 @@ struct PostgresV2RoomLatestVisibleStoreTests {
                 FROM generate_series(1,10000) AS n
                 """).run()
             if storage == "room_event" {
-                try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
-                        jsonb_build_object('message_id',message_id::text),1,created_at
-                    FROM \(unsafeRaw: schema).messages
-                    """).run()
-                try await sql.raw("""
-                    UPDATE \(unsafeRaw: schema).messages SET accepted_event_storage = 'room_event',
-                        accepted_event_id = NULL, accepted_membership_revision = NULL
-                    """).run()
+                try await useSummaryFixtureRoomEvents(storage: storage, schema: schema, sql: sql)
             }
             for table in ["rooms", "room_memberships", "messages", "room_events"] {
                 try await sql.raw("ANALYZE \(unsafeRaw: schema).\(unsafeRaw: table)").run()
@@ -385,7 +354,7 @@ struct PostgresV2RoomLatestVisibleStoreTests {
             let plan = try await sql.raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) \(query)").all()
                 .map { try $0.decode(column: "QUERY PLAN", as: String.self) }.joined(separator: "\n")
             print("ROOM_RECOVERY_LONG_HISTORY_PLAN storage=\(storage)\n\(plan)")
-            try await sql.raw("CREATE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages (room_id, room_sequence DESC, message_id DESC) WHERE withdrawn_at IS NULL").run()
+            try await sql.raw("CREATE UNIQUE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) WHERE withdrawn_at IS NULL").run()
             try await sql.raw("ANALYZE \(unsafeRaw: schema).messages").run()
             let indexed = try await sql.raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) \(query)").all()
                 .map { try $0.decode(column: "QUERY PLAN", as: String.self) }.joined(separator: "\n")
@@ -393,9 +362,9 @@ struct PostgresV2RoomLatestVisibleStoreTests {
             let messageScan = try #require(indexed.split(separator: "\n").first {
                 $0.contains("Index Scan using messages_latest_visible_idx")
             })
-            #expect(messageScan.contains("rows=1 loops=1"))
-            // An empty room-event join may be sorted independently by PostgreSQL.
-            #expect(!indexed.contains("Sort Key: message.room_sequence"))
+            // Per-band LIMITs visit at most one visible head each; the outer sort merges up to four.
+            #expect(messageScan.contains("rows=1 loops=4") || messageScan.contains("rows=0 loops=4"))
+            #expect(indexed.contains("bands.band") && indexed.contains("Index Cond:"))
             let indexedResult = try await store.latestVisible(roomIDs: [.init(uuid: room)], actorUserID: .init(uuid: user))
             guard case .snapshot(let indexedSnapshot)? = indexedResult[.init(uuid: room)] else {
                 Issue.record("indexed summary missing"); return
@@ -535,4 +504,23 @@ struct PostgresV2RoomLatestVisibleStoreTests {
             #expect(history.latest?.id == .init(uuid: older))
         }
     }
+}
+
+/// Switch fixture sources within one statement so every cursor remains unambiguous.
+func useSummaryFixtureRoomEvents(storage: String, schema: String, sql: any SQLDatabase) async throws {
+    try await sql.raw("""
+        WITH converted AS (
+            UPDATE \(unsafeRaw: schema).messages AS m
+            SET accepted_event_storage='room_event', accepted_event_id=NULL, accepted_membership_revision=NULL
+            FROM \(unsafeRaw: schema).messages AS original
+            WHERE m.message_id=original.message_id AND original.accepted_event_storage='message_row'
+              AND (\(bind: storage)='room_event' OR original.room_sequence%2=0)
+            RETURNING original.*
+        )
+        INSERT INTO \(unsafeRaw: schema).room_events
+            (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+        SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
+               jsonb_build_object('message_id',message_id::text),accepted_membership_revision,created_at
+        FROM converted
+        """).run()
 }

@@ -12,7 +12,8 @@ struct V2GatewayRuntimeConfigurationTests {
     func tcpEventLoopBudget() throws {
         var values = runtimeValues
         let defaults = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
-        #expect(defaults.tcpEventLoopThreads == min(256, max(1, System.coreCount - 1)))
+        #expect(defaults.allocatedCPUCount <= max(1, System.coreCount))
+        #expect(defaults.tcpEventLoopThreads == min(256, max(1, defaults.allocatedCPUCount - 1)))
         values["IM_V2_TCP_EVENT_LOOP_THREADS"] = "2"
         let configured = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
         #expect(configured.tcpEventLoopThreads == 2)
@@ -23,6 +24,14 @@ struct V2GatewayRuntimeConfigurationTests {
             #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_TCP_EVENT_LOOP_THREADS")) {
                 _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
             }
+        }
+    }
+
+    @Test("Linux CPU affinity uses the effective CPU mask")
+    func linuxProcessAffinityCPUs() {
+        #expect(V2GatewayRuntimeConfiguration.linuxAffinityCPUCount("Name:\tcore\nCpus_allowed:\t00000002,00000081\nCpus_allowed_list:\t0,7,33\n") == 3)
+        for status in ["Cpus_allowed_list:\t0-11", "Cpus_allowed:\t0,00000000", "Cpus_allowed:\tbad-g"] {
+            #expect(V2GatewayRuntimeConfiguration.linuxAffinityCPUCount(status) == nil)
         }
     }
 
@@ -1046,7 +1055,7 @@ struct V2GatewayRuntimeConfigurationTests {
     func messagePipelineConfiguration() throws {
         let defaults = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(runtimeValues))
         #expect(defaults.messageWritePipelineDepth == 2)
-        #expect(defaults.durableSendSchedulingConfiguration().maximumCrossRoomMessages == 1)
+        #expect(defaults.durableSendSchedulingConfiguration().maximumCrossRoomMessages == 32)
         for limit in 1...32 {
             var values = runtimeValues
             values["IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT"] = String(limit)

@@ -55,10 +55,10 @@ public struct V2ActorRoomQueryExecutor: Sendable {
         return response
     }
 
-    /// Each subgroup finishes its statement snapshot before callbacks. The borrowed physical loan
+    /// Each subgroup finishes its statement snapshot before delivering its pages together. The physical loan
     /// and collector's actual slot remain owned across all sequential groups.
     package func pullSnapshots(_ items: [V2GrantedRoomLogPull], maximumResponseBytes: Int,
-        onSettled: @escaping @Sendable (UUID, Result<V2RoomLogQueryResult, any Error>) async -> Void
+        onSettled: @escaping @Sendable ([UUID: Result<V2RoomLogQueryResult, any Error>]) async -> Void
     ) async throws {
         guard !items.isEmpty, items.count <= 100, Set(items.map(\.id)).count == items.count,
               maximumResponseBytes > 0 else { throw V2HostRoomRecoveryBatchError.corruptResult }
@@ -83,22 +83,20 @@ public struct V2ActorRoomQueryExecutor: Sendable {
                         let batch = try await self.pullSubgroup(selected, database: borrowed,
                             maximumResponseBytes: maximumResponseBytes)
                         byteHints.merge(batch.byteHints) { _, fresh in fresh }
-                        guard !batch.results.isEmpty,
-                              Set(batch.results.keys).isSubset(of: Set(remaining.map(\.id))) else {
+                        let completed = Set(batch.results.keys)
+                        guard !completed.isEmpty, completed.isSubset(of: Set(remaining.map(\.id))) else {
                             throw V2HostRoomRecoveryBatchError.corruptResult
                         }
-                        // No pages survive the next iteration; the complete
-                        // statement snapshot precedes every callback.
+                        // Publish completed pages before executing the next SQL subgroup.
+                        var outcomes = batch.results
                         for item in remaining {
-                            guard var result = batch.results[item.id] else { continue }
-                            if item.callDeadline <= .now, case .success = result {
-                                result = .failure(V2HostRoomRecoveryBatchError.deadlineExceeded)
+                            if item.callDeadline <= .now, case .success? = outcomes[item.id] {
+                                outcomes[item.id] = .failure(V2HostRoomRecoveryBatchError.deadlineExceeded)
                             }
-                            await onSettled(item.id, result)
                         }
-                        let done = Set(batch.results.keys)
-                        remaining.removeAll { done.contains($0.id) }
-                        for id in done { byteHints.removeValue(forKey: id) }
+                        await onSettled(outcomes)
+                        remaining.removeAll { completed.contains($0.id) }
+                        for id in completed { byteHints.removeValue(forKey: id) }
                     }
                 }
             }

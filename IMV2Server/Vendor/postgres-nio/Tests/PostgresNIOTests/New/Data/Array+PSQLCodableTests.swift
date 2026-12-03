@@ -114,10 +114,22 @@ import NIOCore
         }
     }
 
+    @Test func testDecodeArrayWithNullBitmap() throws {
+        var buffer = ByteBuffer()
+        ["value"].encode(into: &buffer, context: .default)
+        buffer.setInteger(Int32(1), at: 4)
+        var actualNull = buffer
+        actualNull.setInteger(Int32(-1), at: 20)
+        #expect(try [String](from: &buffer, type: .textArray, format: .binary, context: .default) == ["value"])
+        #expect(throws: PostgresDecodingError.Code.failure) {
+            try [String](from: &actualNull, type: .textArray, format: .binary, context: .default)
+        }
+    }
+
     @Test func testDecodeFailureSecondValueIsUnexpected() {
         var buffer = ByteBuffer()
         buffer.writeInteger(Int32(0)) // is empty
-        buffer.writeInteger(Int32(1)) // invalid value, must always be 0
+        buffer.writeInteger(Int32(2)) // invalid null bitmap flag
         buffer.writeInteger(String.psqlType.rawValue)
 
         #expect(throws: PostgresDecodingError.Code.failure) {

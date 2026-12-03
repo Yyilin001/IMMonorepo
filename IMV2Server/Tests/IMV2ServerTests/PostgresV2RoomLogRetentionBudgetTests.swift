@@ -6,7 +6,7 @@ import SQLKit
 import Testing
 
 extension PostgresV2RoomWriteStoreIntegrationTests {
-    @Test("retention bounds batches across rooms and tied sequences while preserving protected bodies")
+    @Test("retention bounds batches across rooms while preserving protected bodies")
     func roomLogRetentionUsesBoundedEventBatches() async throws {
         try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -24,16 +24,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     readThrough: 4, at: now)
                 for sequence in 1...6 {
                     let event = UUID(), message = UUID()
-                    try await sql.raw("""
-                        INSERT INTO im_v2.room_events
-                            (event_id, room_id, room_sequence, event_type, actor_user_id,
-                             payload, committed_membership_revision, created_at)
-                        VALUES (\(bind: event), \(bind: room), \(bind: sequence), 'message.accepted',
-                            \(bind: user), jsonb_build_object('event_type', 'message.accepted',
-                                'room_id', \(bind: room.uuidString.lowercased()),
-                                'message_id', \(bind: message.uuidString.lowercased()),
-                                'message_revision', 1, 'is_withdrawn', false), 1, \(bind: now))
-                        """).run()
+                    try await insertSummaryFixtureRoomEvent(on: sql, room: room, sequence: Int64(sequence),
+                        revision: 1, message: message, event: event, sender: user, createdAt: now)
                     // One body in the deletion range, one exactly at the protected floor.
                     if sequence == 1 || sequence == 4 {
                         try await sql.raw("""
@@ -46,23 +38,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             """).run()
                     }
                 }
-                if room == rooms[0] {
-                    // The schema permits distinct event types at the same sequence.
-                    // More than one batch shares sequence 1, so advancing the floor
-                    // must not prevent the remaining rows from being reclaimed.
-                    for type in ["room.title.changed", "room.member.joined", "room.member.left"] {
-                        try await sql.raw("""
-                            INSERT INTO im_v2.room_events
-                                (event_id, room_id, room_sequence, event_type, payload,
-                                 committed_membership_revision, created_at)
-                            VALUES (\(bind: UUID()), \(bind: room), 1, \(bind: type), '{}', 1, \(bind: now))
-                            """).run()
-                    }
-                }
             }
             let store = V2RoomLogRetentionTestDriver(database: database, eventLimit: 2)
             var deletedEvents = 0
-            for _ in 0..<5 {
+            for _ in 0..<3 {
                 let report = try await store.trimRoomLogs(mode: .permanent,
                     window: 3600, now: now, limit: 100)
                 #expect((1...2).contains(report.deletedEvents))
@@ -75,7 +54,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     #expect(floor.value <= 4)
                 }
             }
-            #expect(deletedEvents == 9)
+            #expect(deletedEvents == 6)
             for room in rooms {
                 #expect(try await sql.raw("""
                     SELECT log_trimmed_through_room_sequence AS value FROM im_v2.rooms

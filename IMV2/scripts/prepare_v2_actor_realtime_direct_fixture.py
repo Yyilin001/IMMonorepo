@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze a private direct-ring fixture for both revisions; never connects to a DB."""
+"""Freeze a private direct-ring fixture, optionally with a hot group; never connects to a DB."""
 import argparse
 import base64
 import hashlib
@@ -20,15 +20,22 @@ def main():
     parser.add_argument('--users', type=int, default=50000)
     parser.add_argument('--foreground-paired', action='store_true',
                         help='adjacent even/odd users share their first foreground target; requires an even population')
+    parser.add_argument('--hot-group-members', type=int, default=0,
+                        help='replace the first target for this many users with one shared large group (33..100000)')
     args = parser.parse_args()
     if not 3 <= args.users <= 100000:
         parser.error('users must be 3..100000')
     if args.foreground_paired and args.users % 2:
         parser.error('foreground-paired requires an even user count')
+    if args.hot_group_members and not 33 <= args.hot_group_members <= args.users:
+        parser.error('hot-group-members must be 33..users')
     os.umask(0o077)
     args.output_dir.mkdir(mode=0o700)
     seed = args.seed
-    fixture = stable_uuid(seed, 'direct-ring-fixture')
+    fixture_key = 'direct-ring-fixture'
+    if args.hot_group_members:
+        fixture_key += f'/hot-group/{args.hot_group_members}'
+    fixture = stable_uuid(seed, fixture_key)
     users = [stable_uuid(seed, f'user/{i}') for i in range(args.users)]
     devices = [stable_uuid(seed, f'device/{i}') for i in range(args.users)]
     rooms = [stable_uuid(seed, f'direct-ring/{i}') for i in range(args.users)]
@@ -68,6 +75,18 @@ def main():
     owner += sql_insert('room_admission','room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation',[
         f"({quoted(r)},2,{limit},{quoted(lease)},1)" for r in rooms])
     owner += sql_insert('direct_room_pairs','lower_user_id,higher_user_id,room_id,created_at,lower_profile_visible_to_higher,higher_profile_visible_to_lower,lower_can_send,higher_can_send,lower_has_replied,higher_has_replied',pairs)
+    hot_group = stable_uuid(seed, 'hot-group-room') if args.hot_group_members else None
+    if hot_group:
+        group = quoted(hot_group)
+        owner += sql_insert('rooms', 'room_id,room_kind,room_shard_id,room_sequence,membership_revision,capacity_profile_id,capacity_class', [
+            f"({group},'group',{quoted(shard)},0,1,{quoted(profile)},'large')"])
+        owner += sql_insert('group_rooms', 'room_id,owner_user_id,title,created_at', [
+            f"({group},{quoted(users[0])},'Benchmark hot group',CURRENT_TIMESTAMP)"])
+        owner += sql_insert('room_admission', 'room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation', [
+            f"({group},{args.hot_group_members},{limit},{quoted(lease)},1)"])
+        for index, user in enumerate(users[:args.hot_group_members]):
+            role = 'owner' if index == 0 else 'member'
+            memberships.append(f"({group},{quoted(user)},'{role}',1)")
     owner += sql_insert('room_memberships','room_id,user_id,role,joined_revision',memberships)
     write('owner.sql',header + owner + 'COMMIT;\n')
     credentials = []
@@ -75,11 +94,25 @@ def main():
         targets = [rooms[i], rooms[(i-1)%args.users]]
         if args.foreground_paired and i % 2:
             targets.reverse()
+        if hot_group and i < args.hot_group_members:
+            targets[0] = hot_group
         credentials.append(dict(userID=u,deviceID=d,accessToken=t,
                                 accessTokenExpiresAtMilliseconds=expiry_ms,targetRoomIDs=targets))
     write('credentials.jsonl',''.join(json.dumps(c,separators=(',',':'))+'\n' for c in credentials))
-    private_write(args.output_dir/'manifest.json',json.dumps(dict(schemaVersion=1,fixtureID=fixture,uuidSeed=str(seed),users=args.users,rooms=args.users,memberships=args.users*2,topology='direct-ring',foregroundTopology='paired-adjacent' if args.foreground_paired else 'forward-ring',activeForegroundRooms=args.users//2 if args.foreground_paired else args.users,foregroundSubscribersPerRoom=2 if args.foreground_paired else 1,targetsPerConnection=2,shardID=shard,userBucket=bucket,capacityProfileID=profile,commandWindowLimit=limit,expiresAt=expiry,filesSHA256=hashes),indent=2)+'\n')
-    print(f'DIRECT_RING_FIXTURE_READY users={args.users} rooms={args.users} output={args.output_dir}')
+    manifest = dict(schemaVersion=1, fixtureID=fixture, uuidSeed=str(seed), users=args.users,
+                    rooms=len(rooms) + int(hot_group is not None), memberships=len(memberships),
+                    topology='direct-ring', foregroundTopology='paired-adjacent' if args.foreground_paired else 'forward-ring',
+                    activeForegroundRooms=len({row['targetRoomIDs'][0] for row in credentials}),
+                    foregroundSubscribersPerRoom=2 if args.foreground_paired else 1, targetsPerConnection=2,
+                    shardID=shard, userBucket=bucket, capacityProfileID=profile, commandWindowLimit=limit,
+                    expiresAt=expiry, filesSHA256=hashes)
+    if hot_group:
+        manifest['topology'] = 'direct-ring-with-hot-group'
+        manifest['foregroundTopology'] += '-with-hot-group'
+        manifest['foregroundSubscribersPerRoom'] = None
+        manifest['hotGroup'] = dict(roomID=hot_group, members=args.hot_group_members)
+    private_write(args.output_dir/'manifest.json', json.dumps(manifest, indent=2)+'\n')
+    print(f'DIRECT_RING_FIXTURE_READY users={args.users} rooms={manifest["rooms"]} output={args.output_dir}')
 
 if __name__ == '__main__':
     main()

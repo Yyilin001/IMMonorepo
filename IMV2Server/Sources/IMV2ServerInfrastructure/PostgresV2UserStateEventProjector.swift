@@ -25,7 +25,7 @@ public struct PostgresV2UserStateEventProjector: V2UserStateEventProjecting {
 
     /// 来源载荷始终用作去重身份。重试会返回首次提交的投影，
     /// 即使调用方此时解析出不同的策略也一样。
-    func projectResolved(_ event: V2UserStateEvent, projectionPayload: Data? = nil, notification: V2RoomDispatchLease? = nil) async throws -> V2UserStateEventProjection {
+    func projectResolved(_ event: V2UserStateEvent, projectionPayload: Data? = nil, notification: V2RoomDispatchFact? = nil) async throws -> V2UserStateEventProjection {
         let payload: String
         if let projectionPayload {
             payload = try V2UserStateEvent(sourceEventID: event.sourceEventID, userID: event.userID,
@@ -36,7 +36,7 @@ public struct PostgresV2UserStateEventProjector: V2UserStateEventProjecting {
         return try await project(event, projectionPayloadJSON: payload, notification: notification)
     }
 
-    private func project(_ event: V2UserStateEvent, projectionPayloadJSON: String, notification: V2RoomDispatchLease?) async throws -> V2UserStateEventProjection {
+    private func project(_ event: V2UserStateEvent, projectionPayloadJSON: String, notification: V2RoomDispatchFact?) async throws -> V2UserStateEventProjection {
         guard let user = event.userID.uuidValue, let source = event.sourceEventID.uuidValue else {
             throw V2UserStateEventError.invalidEvent
         }
@@ -113,21 +113,14 @@ public struct PostgresV2UserStateEventProjector: V2UserStateEventProjecting {
         }
     }
 
-    /// One durable account transaction amortizes commits across independently
-    /// accepted room changes. The original room acceptance transactions and
-    /// sequences remain separate; each source event keeps its own receipt/alert.
-    package func projectRoomChanges(_ leases: [V2RoomDispatchLease], to userID: UserID) async throws {
-        try await appendRoomChanges([.init(userID: userID, leases: leases)])
-    }
-
     /// The account sequence row is already locked by the caller's transaction. Allocate
     /// the account sequence and persist all effects in one statement; this does
     /// not batch room writes or acknowledge before the target transaction commits.
     private func projectAccountRoomHeadUnderLock(_ event: V2UserStateEvent, user: UUID, source: UUID,
-        projectionPayloadJSON: String, notification: V2RoomDispatchLease?, sql: any SQLDatabase
+        projectionPayloadJSON: String, notification: V2RoomDispatchFact?, sql: any SQLDatabase
     ) async throws -> V2UserStateEventProjection {
         if let prior = try await sql.raw("""
-            SELECT user_sync_sequence AS sequence, projection_payload::text AS projection_payload_json,
+            SELECT user_sync_sequence AS sequence, COALESCE(projection_payload, payload)::text AS projection_payload_json,
                    payload = \(bind: event.payloadJSON)::jsonb AS matches
             FROM \(unsafeRaw: table("user_state_event_receipts"))
             WHERE user_id = \(bind: user) AND source_event_id = \(bind: source)
@@ -150,9 +143,11 @@ public struct PostgresV2UserStateEventProjector: V2UserStateEventProjecting {
                     (user_id, source_event_id, projection_kind, payload, projection_payload,
                      source_created_at, user_sync_sequence)
                 SELECT \(bind: user), \(bind: source), \(bind: event.kind.rawValue),
-                       \(bind: event.payloadJSON)::jsonb, \(bind: projectionPayloadJSON)::jsonb,
+                       \(bind: event.payloadJSON)::jsonb,
+                       NULLIF(\(bind: projectionPayloadJSON)::jsonb, \(bind: event.payloadJSON)::jsonb),
                        \(bind: event.createdAtTimestamp), next_sequence FROM allocated
-                RETURNING user_id, source_event_id, projection_kind, projection_payload, user_sync_sequence
+                RETURNING user_id, source_event_id, projection_kind,
+                          COALESCE(projection_payload, payload) AS projection_payload, user_sync_sequence
             ), logged AS (
                 INSERT INTO \(unsafeRaw: table("user_sync_log"))
                     (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)

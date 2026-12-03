@@ -34,19 +34,7 @@ struct PostgresV2RoomLatestVisibleRevisionHeadsTests {
                 FROM generate_series(1,12) n
                 """).run()
             if storage != "message_row" {
-                try await sql.raw("""
-                    INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
-                        jsonb_build_object('message_id',message_id::text),accepted_membership_revision,created_at
-                    FROM \(unsafeRaw: schema).messages
-                    WHERE \(bind: storage)='room_event' OR room_sequence%2=0
-                    """).run()
-                try await sql.raw("""
-                    UPDATE \(unsafeRaw: schema).messages SET accepted_event_storage='room_event',
-                        accepted_event_id=NULL,accepted_membership_revision=NULL
-                    WHERE \(bind: storage)='room_event' OR room_sequence%2=0
-                    """).run()
+                try await useSummaryFixtureRoomEvents(storage: storage, schema: schema, sql: sql)
             }
             let store = try PostgresV2RoomLatestVisibleStore(database: db, schema: schema)
             func latest() async throws -> V2RoomLatestVisible {
