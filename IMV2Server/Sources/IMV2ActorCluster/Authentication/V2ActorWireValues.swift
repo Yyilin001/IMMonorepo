@@ -1,7 +1,6 @@
 import Foundation
 import NIOCore
 import IMActorSystem
-import IMV2ActorContracts
 
 /// The authenticated body remains byte-identical; it is never JSON/base64 wrapped.
 extension V2ActorSignedPacket: IMWireValue {

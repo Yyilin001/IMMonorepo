@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 
 /// 媒体存储错误。
 public enum V2MediaStoreError: Error, Equatable, Sendable {

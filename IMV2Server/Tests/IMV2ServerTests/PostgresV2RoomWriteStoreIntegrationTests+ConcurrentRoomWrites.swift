@@ -864,14 +864,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("forward requires the current content version audience after rejoin", arguments: [V2GroupCapacityClass.standard, .large])
     func forwardChecksEditedVersionAudience(capacityClass: V2GroupCapacityClass) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(capacityClass: capacityClass, on: sql)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: memberThreeUUID)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET eligible_member_count = 2 WHERE room_id = \(bind: roomUUID)").run()
@@ -1032,12 +1025,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 """).all().map { try $0.decode(column: "QUERY PLAN", as: String.self) }.joined(separator: "\n")
             #expect(plan.contains("room_events_message_edit_revision_idx"))
             #expect(plan.contains("message_send_completions_pkey"))
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

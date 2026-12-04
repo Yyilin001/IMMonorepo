@@ -2,8 +2,6 @@ import Foundation
 import Testing
 import IMV2ActorContracts
 import IMV2Core
-import IMV2ServerContracts
-import IMV2ServerApplication
 @testable import IMV2ServerInfrastructure
 
 struct V2DirectRoomSendAcceptanceMemoryTests {

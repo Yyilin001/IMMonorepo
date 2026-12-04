@@ -1,7 +1,5 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
-import IMV2Core
 import SQLKit
 
 /// 在调用方自有的事务内一次性校验全部转发端点的房间归属。

@@ -1,9 +1,6 @@
 import IMV2ServerApplication
-import IMV2ServerContracts
 import HTTPTypes
 import Foundation
-import IMV2Server
-import IMV2ServerInfrastructure
 import IMV2ServerHTTP
 import Testing
 import Vapor

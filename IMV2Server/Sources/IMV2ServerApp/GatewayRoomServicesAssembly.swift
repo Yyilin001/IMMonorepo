@@ -32,10 +32,8 @@ struct GatewayRoomServicesAssembly {
         let roomQueries = V2RoomRefQueryClient(directory: actorDirectory, callTimeout: callTimeout.duration)
         let roomActorServices = V2GatewayRoomActorServices(directory: actorDirectory, callTimeout: callTimeout,
             readReceiptControlStore: PostgresV2ReadReceiptStore(database: topology.database,
-                projectionDelivery: projection.userShardProjectionDelivery), databaseWorkAdmission: frontdoor.databaseWorkAdmission,
-            directRoomLogEventCache: projection.directRoomLogEventCache)
-        let groupEventLog = V2RoomRefGroupEventLogClient(rooms: roomQueries,
-            directRoomLogEventCache: projection.directRoomLogEventCache)
+                projectionDelivery: projection.userShardProjectionDelivery), databaseWorkAdmission: frontdoor.databaseWorkAdmission)
+        let groupEventLog = V2RoomRefGroupEventLogClient(rooms: roomQueries)
         let forwardPort = V2RoomRefForwardPort(directory: actorDirectory)
         let forwardSources = topology.roomShardDatabases.mapValues {
             V2ActorForwardSourceEndpoint(receipts: PostgresV2ForwardReceiptStore(database: $0), jobs: PostgresV2ForwardDeliveryStore(database: $0))

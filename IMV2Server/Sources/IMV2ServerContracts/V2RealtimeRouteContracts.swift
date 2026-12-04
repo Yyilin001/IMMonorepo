@@ -1,5 +1,4 @@
 import Foundation
-import IMV2ActorContracts
 
 /// A publication was rejected by a known bounded capacity gate. This does not
 /// classify transport failures, retired routes, or unknown delivery outcomes.

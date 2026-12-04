@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 
 /// 同步唤醒合并器的即时占用与生命周期累计计数。
 ///

@@ -2,7 +2,6 @@
 @testable import IMV2ServerContracts
 import Foundation
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 @Suite("Device service effective deadlines")

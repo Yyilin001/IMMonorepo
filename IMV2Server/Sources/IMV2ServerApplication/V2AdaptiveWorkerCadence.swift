@@ -1,4 +1,3 @@
-import IMV2ServerContracts
 import Foundation
 
 /// 为持久化后台任务计算有上限的指数退避，并缩小空闲时的探测批次。

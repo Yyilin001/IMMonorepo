@@ -4,7 +4,6 @@ import Foundation
 import IMV2Core
 import IMV2ActorContracts
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 @Suite("Forward routing keeps one authoritative owner per pair")

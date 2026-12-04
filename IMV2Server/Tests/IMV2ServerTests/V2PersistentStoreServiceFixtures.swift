@@ -1,7 +1,6 @@
 // Test-only conveniences for exercising persistent domain stores.
 import Foundation
 import IMV2Core
-import IMV2ActorContracts
 @testable import IMV2ServerApplication
 import IMV2ServerContracts
 

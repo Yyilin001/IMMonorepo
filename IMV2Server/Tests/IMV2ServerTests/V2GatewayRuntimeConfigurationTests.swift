@@ -304,11 +304,6 @@ struct V2GatewayRuntimeConfigurationTests {
         #expect(defaults.roomLogRetentionWindowSeconds == V2GatewayRuntimeConfiguration.defaultRoomLogRetentionWindowSeconds)
         #expect(defaults.roomTurnBatchMaximumDelayMilliseconds == 2)
         #expect(defaults.directSendPolicyCacheMaximumEntries == 50_000)
-        #expect(defaults.directRoomLogEventCacheMaximumEntries == 0)
-        #expect(defaults.directRoomLogEventCacheMaximumBytes == 0)
-        #expect(defaults.directRoomLogEventCacheMaximumEntriesPerRoom == 0)
-        #expect(defaults.directRoomLogEventCacheShardCount == 0)
-        #expect(defaults.directRoomLogEventCacheMaximumPendingWrites == 0)
         #expect(defaults.livePresenceRenewalBatchSize == 256)
         #expect(defaults.livePresenceRenewalMaximumDelayMilliseconds == 2)
         #expect(defaults.groupEventWakePollIntervalMilliseconds == 500)
@@ -359,48 +354,6 @@ struct V2GatewayRuntimeConfigurationTests {
         )) {
             _ = try V2GatewayRuntimeConfiguration(
                 environment: V2DictionaryRuntimeEnvironment(undersizedAppendPending)
-            )
-        }
-
-        var eventCache = roomLog
-        eventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES"] = "4096"
-        eventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_BYTES"] = "16777216"
-        eventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM"] = "32"
-        eventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_SHARDS"] = "8"
-        eventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_PENDING_WRITES"] = "2048"
-        let eventCacheConfiguration = try V2GatewayRuntimeConfiguration(
-            environment: V2DictionaryRuntimeEnvironment(eventCache)
-        )
-        #expect(eventCacheConfiguration.directRoomLogEventCacheMaximumEntries == 4096)
-        #expect(eventCacheConfiguration.directRoomLogEventCacheMaximumBytes == 16_777_216)
-        #expect(eventCacheConfiguration.directRoomLogEventCacheMaximumEntriesPerRoom == 32)
-        #expect(eventCacheConfiguration.directRoomLogEventCacheShardCount == 8)
-        #expect(eventCacheConfiguration.directRoomLogEventCacheMaximumPendingWrites == 2_048)
-
-        var largeEventCache = roomLog
-        largeEventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES"] = "262144"
-        largeEventCache["IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_BYTES"] = "268435456"
-        #expect(try V2GatewayRuntimeConfiguration(
-            environment: V2DictionaryRuntimeEnvironment(largeEventCache)
-        ).directRoomLogEventCacheMaximumEntries == 262_144)
-
-        var deepHotRoomEventCache = largeEventCache
-        deepHotRoomEventCache[
-            "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM"
-        ] = "4096"
-        #expect(try V2GatewayRuntimeConfiguration(
-            environment: V2DictionaryRuntimeEnvironment(deepHotRoomEventCache)
-        ).directRoomLogEventCacheMaximumEntriesPerRoom == 4_096)
-
-        var oversizedHotRoomEventCache = largeEventCache
-        oversizedHotRoomEventCache[
-            "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM"
-        ] = "16385"
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(
-            "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_BYTES/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_SHARDS/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_PENDING_WRITES"
-        )) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(oversizedHotRoomEventCache)
             )
         }
 

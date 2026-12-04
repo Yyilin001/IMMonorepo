@@ -697,10 +697,6 @@ enum LateShardAdmissionRejection: Error, Sendable {
     case unavailable(V2CommandAdmissionUnavailableReason)
 }
 
-struct ShardAdmissionMutationRow: Decodable {
-    let applied: Int
-}
-
 struct ShardAdmissionReservation: Sendable {
     let leaseID: UUID
     let generation: Int64
@@ -715,17 +711,6 @@ struct ShardAdmissionReservation: Sendable {
         self.commandDelta = commandDelta
         self.roomShardID = roomShardID
         self.capacityProfileID = capacityProfileID
-    }
-}
-
-struct CurrentShardLeaseRow: Decodable {
-    let leaseID: UUID
-    let generation: Int64
-    let validUntil: Date
-    enum CodingKeys: String, CodingKey {
-        case leaseID = "lease_id"
-        case generation
-        case validUntil = "valid_until"
     }
 }
 

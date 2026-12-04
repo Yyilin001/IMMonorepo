@@ -298,55 +298,31 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("Room-log read bounds reject invalid requests before SQL or cache lookup", arguments: [false, true])
-    func roomLogReadIntegerBounds(cached: Bool) async throws {
+    @Test("Room-log read bounds reject invalid requests before SQL")
+    func roomLogReadIntegerBounds() async throws {
         try await withForwardOwnerDatabases(mode: .large) { database, _, sql, _, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let cache = V2DirectRoomLogEventCache(configuration: .init(maximumEvents: 16, maximumBytes: 65_536, maximumEventsPerRoom: 16, shardCount: 1))
             let sender = try V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { now })
             for text in ["one", "two"] {
-                guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: text)) else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                if cached { await cache.recordCommittedPlainDirectMessage(message) }
+                guard case .accepted = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: text)) else { throw V2RoomWriteStoreError.corruptPersistenceState }
             }
-            let reader = PostgresV2GroupEventLogStore(database: database, directRoomLogEventCache: cached ? cache : nil)
-            let preparedCache = V2PreparedGroupEventPageCache(configuration: .init(maximumEntries: 8, maximumBytes: 65_536, shardCount: 1))
-            let context = V2PreparedGroupEventPageEncodingContext(requestID: 7, frameVersion: UInt8(IMV2ProtocolVersion.current), compression: nil, maximumUncompressedPayloadBytes: 65_536, compressionThresholdBytes: 1_024, maximumExpansionRatio: 64, maximumGroupEventPagePayloadBytes: 48 * 1_024, cache: preparedCache)
-            let cacheBefore = await cache.snapshot()
+            let reader = PostgresV2GroupEventLogStore(database: database)
             for size in [Int.min, -1, 0, V2GroupEventLogService.maximumPageSize + 1, Int.max] {
                 await #expect(throws: V2GroupEventLogError.invalidRequest) { try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: size) }
-                await #expect(throws: V2GroupEventLogError.invalidRequest) { try await reader.pullPrepared(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: size, context: context) }
             }
             for sequence in [UInt64(Int64.max) + 1, UInt64.max] {
                 await #expect(throws: V2GroupEventLogError.invalidRequest) { try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: sequence, pageSize: 1) }
-                await #expect(throws: V2GroupEventLogError.invalidRequest) { try await reader.pullPrepared(roomID: roomID, actorUserID: senderID, afterRoomSequence: sequence, pageSize: 1, context: context) }
             }
-            let cacheAfter = await cache.snapshot()
-            #expect(cacheBefore.cachedEvents == cacheAfter.cachedEvents && cacheBefore.hits == cacheAfter.hits && cacheBefore.misses == cacheAfter.misses)
             let first = try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: 1)
             #expect(first.events.map(\.roomSequence) == [1] && first.hasMore && first.nextRoomSequence == 1)
             let last = try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: first.nextRoomSequence, pageSize: 1)
             #expect(last.events.map(\.roomSequence) == [2] && !last.hasMore && last.nextRoomSequence == 2)
-            for _ in 0..<2 {
-                let prepared = try await reader.pullPrepared(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: V2GroupEventLogService.maximumPageSize, context: context)
-                switch prepared {
-                case .prepared(let response):
-                    #expect(cached)
-                    let decoded = try V2ServerProtobufFrameCodec.decode(response.frame)
-                    #expect(decoded.requestID == 7)
-                    #expect(decoded.groupEventPage.events.map(\.roomSequence) == [1, 2])
-                    #expect(!decoded.groupEventPage.hasMore_p && decoded.groupEventPage.nextRoomSequence == 2)
-                case .page(let page):
-                    #expect(!cached)
-                    #expect(page.events.map(\.roomSequence) == [1, 2] && !page.hasMore && page.nextRoomSequence == 2)
-                case .eventTooLarge: throw V2GroupEventLogError.corruptPersistenceState
-                }
-            }
-            if cached { #expect(preparedCache.snapshot().hits == 1) }
+            let full = try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 0, pageSize: V2GroupEventLogService.maximumPageSize)
+            #expect(full.events.map(\.roomSequence) == [1, 2] && !full.hasMore && full.nextRoomSequence == 2)
             let exhausted = try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: UInt64(Int64.max), pageSize: 1)
             #expect(exhausted.events.isEmpty && exhausted.nextRoomSequence == UInt64(Int64.max) && !exhausted.hasMore)
             #expect(try await count("im_v2.room_events", on: sql) == 2)
-            await cache.finish()
         }
     }
 
@@ -828,13 +804,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Small control housekeeping budgets reach late cleanup categories", arguments: [0, 60, 600, 3_600])
     func housekeepingSmallBudgetDoesNotStarve(interval: Int) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let user = UUID(), device = UUID()
             let retention = V2IdempotencyPolicy.minimumServerRetention
             let base = Date(timeIntervalSince1970: 1_750_000_000)
@@ -884,24 +854,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(operations == 1)
             #expect(try await count("im_v2.user_live_presence_leases", on: sql) == 0)
             #expect(try await count("im_v2.device_session_operations", on: sql) == 0)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("Housekeeping validates all cutoffs before deletion and recovers after bad clocks", arguments: [Date(timeIntervalSince1970: 1_750_000_000), Date(timeIntervalSince1970: -3_600.5)])
     func housekeepingTimestampBoundaries(now: Date) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let user = UUID(), device = UUID()
             let retention = V2IdempotencyPolicy.minimumServerRetention
             let old = now.addingTimeInterval(-retention - 60)
@@ -952,12 +910,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.device_sync_cursors WHERE state = 'ready' AND acknowledged_sequence = 7", on: sql) == 1)
             #expect(try await control.purgeTerminal(now: now, retention: 60, idempotencyRetention: retention, limit: 1_024).didWork == false)
             #expect(try await sync.purgeExpired(now: now, projectionEffectRetention: retention, limit: 8).didWork == false)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -1146,13 +1098,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Live preferences and presence queries reject invalid clocks and recover without duplicate writes")
     func liveActivityQueryTimestampBoundaries() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // A direct room with two active members and no live leases.
@@ -1191,12 +1137,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             for table in ["user_live_activity_preferences", "account_preference_receipts"] { #expect(try await count("im_v2." + table, on: sql) == 1) }
             #expect(try await count("im_v2.user_sync_log", on: sql) == 1)
             for table in ["user_live_presence_leases", "room_events"] { #expect(try await count("im_v2." + table, on: sql) == 0) }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -1249,13 +1189,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Receipt timestamp failures stay per-item and preserve batch order and valid writes", arguments: ["groups", "owner", "batch"])
     func receiptTimestampBoundaries(kind: String) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("UPDATE im_v2.rooms SET room_sequence = 2 WHERE room_id = \(bind: roomUUID)").run()
@@ -1350,24 +1284,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(try await count("im_v2.read_receipt_preference_propagation_outbox", on: sql) == 1)
                 #expect(try await count("im_v2.user_sync_log", on: sql) == 1)
             }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("Message mutations and moderation reject invalid clocks without durable side effects")
     func messageMutationTimestampBoundaries() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
             try await sql.raw("UPDATE im_v2.room_memberships SET role = 'owner' WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: senderUUID)").run()
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -1470,12 +1392,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(try await count("im_v2.moderation_audit_entries WHERE retain_until = occurred_at + INTERVAL '180 days'", on: sql) == 1)
 
             }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

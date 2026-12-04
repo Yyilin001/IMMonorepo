@@ -2,7 +2,6 @@ import Foundation
 import IMV2Core
 import Testing
 @testable import IMV2ServerApplication
-@testable import IMV2ServerContracts
 
 @Suite(.serialized)
 struct V2AuthorPresentationBatchDispatchTests {

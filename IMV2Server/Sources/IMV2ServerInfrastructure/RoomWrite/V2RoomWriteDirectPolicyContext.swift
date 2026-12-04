@@ -1,7 +1,5 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
-import IMV2Core
 
 /// Immutable control-side facts used to map a locked direct-room policy row.
 struct V2RoomWriteDirectPolicyContext: Sendable {

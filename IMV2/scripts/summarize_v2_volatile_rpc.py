@@ -9,16 +9,23 @@ def describe(values):
     return dict(samples=len(values), **percentiles(values)) if values else dict(samples=0)
 
 
-def summarize(directory):
+def summarize(directory, *, colocated=False):
     summary = json.loads((directory/'volatile-summary.json').read_text())
     phase, = summary['phases']
     start, end = phase['startTime']*1000, phase['endTime']*1000
     stages, counts = defaultdict(list), Counter()
+    gateways, cores = defaultdict(list), defaultdict(list)
     batches, calls = defaultdict(list), []
     for path in [*sorted(directory.glob('gateway-*.log')), directory/'room-core.log']:
         for row in trace_rows(path):
             seg = row['segment']
             admitted = start <= row['startedAtUnixMilliseconds'] < end
+            if colocated and seg in ('gateway_rpc_batch','room_rpc_batch') and start-60_000 <= row['startedAtUnixMilliseconds'] <= end+60_000:
+                key = tuple(row['operations'])
+                boundary = {s['stage']:row['startedAtUnixMilliseconds']+s['startMilliseconds'] for s in row['spans']
+                            if s['stage'] in ('rpc_wire_frame_written','receiver_decoded_frame_to_auth','rpc_wire_frame_enqueued','rpc_wire_terminal_received','rpc_wire_first_part_received',
+                                'receiver_authentication','receiver_batch_first_room_result','receiver_result_ready')}
+                (gateways if seg=='gateway_rpc_batch' else cores)[key].append((admitted,boundary))
             # A batch may start after the window while completing a call from inside it.
             if not admitted and (seg != 'gateway_rpc_batch' or not end <= row['startedAtUnixMilliseconds'] <= end+60_000):
                 continue
@@ -100,6 +107,37 @@ def summarize(directory):
                 for l in (sample.get('body') or '').splitlines():
                     if l.startswith('im_v2_room_actor_cached_locations '):
                         gauges[str(i)] = int(float(l.rsplit(' ',1)[1]))
+    lifecycle = defaultdict(list)
+    gauges_path = directory/'room-core-metrics.jsonl'
+    if gauges_path.is_file():
+        for line in gauges_path.open():
+            row = json.loads(line)
+            if not start <= row['time']*1000 <= end: continue
+            for entry in row.get('body','').splitlines():
+                metric, _, count = entry.partition(' ')
+                if metric in {'im_v2_room_actor_'+name for name in ('active_rooms','executing_rooms','command_rooms',
+                        'idle_subscription_rooms','restoring_rooms','activation_waiters','outstanding_commands','outstanding_bytes')}:
+                    lifecycle[metric.removeprefix('im_v2_room_actor_')].append(int(float(count)))
+    if colocated:
+        for key, entries in gateways.items():
+            for inside, g in entries:
+                if not inside or 'rpc_wire_frame_enqueued' not in g: continue
+                terminal = 'terminal' if 'rpc_wire_terminal_received' in g else 'noTerminal'
+                if len(entries)!=1 or len(cores.get(key,()))!=1:
+                    counts[terminal+'MissingOrAmbiguousCore'] += 1
+                    continue
+                c = cores[key][0][1]
+                for label, v, a, w, b in (
+                    ('localWriteToCoreDecoded',g,'rpc_wire_frame_written',c,'receiver_decoded_frame_to_auth'),
+                    ('frameToCore',g,'rpc_wire_frame_enqueued',c,'receiver_authentication'),
+                    ('coreFirstToGatewayFirst',c,'receiver_batch_first_room_result',g,'rpc_wire_first_part_received'),
+                    ('coreReadyToGatewayTerminal',c,'receiver_result_ready',g,'rpc_wire_terminal_received')):
+                    if a not in v or b not in w: continue
+                    elapsed = w[b] - v[a]
+                    # Wall anchors are truncated to milliseconds. Do not interpret
+                    # larger inversions as latency or use this on separate machines.
+                    if elapsed < -2: counts['inconsistentWallBoundary'] += 1
+                    else: stages[terminal+'_'+label].append(max(0,elapsed))
     return dict(counts=dict(counts),cachedLocationsBeforeLoad=gauges,
                 coreLifecycle={k:dict(min=min(v),max=max(v),samples=len(v)) for k,v in lifecycle.items()},
                 milliseconds={k:describe(v) for k,v in sorted(stages.items())})
@@ -109,4 +147,6 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate',type=Path)
-    print(json.dumps(summarize(parser.parse_args().candidate),indent=2))
+    parser.add_argument('--same-host', action='store_true', help='use a shared host clock for cross-process intervals')
+    args = parser.parse_args()
+    print(json.dumps(summarize(args.candidate, colocated=args.same_host),indent=2))

@@ -1,7 +1,6 @@
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import Foundation
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 import Testing
 

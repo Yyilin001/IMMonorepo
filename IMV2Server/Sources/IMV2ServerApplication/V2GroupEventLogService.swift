@@ -15,20 +15,8 @@ public struct V2GroupEventLogService: Sendable {
     public static let maximumPageSize = 500
 
     let store: any V2GroupEventLogStore
-    private let directRoomLogEventCache: (any V2CommittedRoomLogObserving)?
 
-    /// 组合事件日志存储与可选的私聊日志缓存。
-    ///
-    /// - Parameters:
-    ///   - store: 事件日志的持久化存储。
-    ///   - directRoomLogEventCache: 私聊日志加速缓存，可选。
-    public init(
-        store: any V2GroupEventLogStore,
-        directRoomLogEventCache: (any V2CommittedRoomLogObserving)? = nil
-    ) {
-        self.store = store
-        self.directRoomLogEventCache = directRoomLogEventCache
-    }
+    public init(store: any V2GroupEventLogStore) { self.store = store }
 
     /// 拉取一页房间事件。
     ///
@@ -91,28 +79,4 @@ public struct V2GroupEventLogService: Sendable {
         else { throw V2GroupEventLogError.corruptPersistenceState }
         return subscription
     }
-
-    /// 消息事务提交后的尽力而为本地读加速。
-    ///
-    /// 进程重启、消息由其他网关接受，或事件不符合纯文本私聊缓存契约时，
-    /// 持久化游标日志仍是恢复路径。
-    ///
-    /// - Parameter message: 已接受消息。
-    public func recordCommittedDirectRoomLogMessage(_ message: V2AcceptedMessage) async {
-        await directRoomLogEventCache?.recordCommittedPlainDirectMessage(message)
-    }
-
-    /// 复用前台投递已物化的载荷。
-    ///
-    /// 缓存始终是尽力而为的，绝不会成为授权来源。
-    ///
-    /// - Parameter event: 已提交的实时事件。
-    package func recordCommittedDirectRoomLogEvent(_ event: V2DirectRoomLiveEvent) async {
-        // 不要让接受或前台路径等待缓存 Actor 修改 LRU。
-        // 缓存已有按房间分片的有界邮箱，其写者保持每条通道内的顺序；
-        // 邮箱未命中或溢出只会让后续已授权的拉取转向 PostgreSQL。
-        directRoomLogEventCache?.enqueueCommittedPlainDirectEvent(event)
-    }
-
-
 }

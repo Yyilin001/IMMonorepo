@@ -1,4 +1,3 @@
-import IMV2ServerContracts
 import Foundation
 
 package protocol V2GroupJoinQuotaRecoveryStoring: Sendable {

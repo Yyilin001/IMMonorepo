@@ -6,7 +6,6 @@ import IMV2Core
 @preconcurrency import NIOPosix
 @preconcurrency import NIOSSL
 @preconcurrency import NIOTLS
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 import Testing
 @testable import IMV2ServerGateway

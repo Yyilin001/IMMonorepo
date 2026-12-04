@@ -1,10 +1,8 @@
-@testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import Foundation
 import NIOCore
 import PostgresNIO
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 struct V2PersistenceTimestampTests {

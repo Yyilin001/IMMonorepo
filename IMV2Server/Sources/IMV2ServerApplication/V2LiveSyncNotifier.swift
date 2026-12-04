@@ -1,4 +1,3 @@
-import IMV2ServerContracts
 import IMV2Core
 
 /// 通知在线连接有新的持久化个人同步记录可拉取。

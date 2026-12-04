@@ -14,7 +14,7 @@ def configuration():
     def node(profile, address, dns):
         return dict(profile='imv2-growth-'+profile, host=address, managementHost=address, dns=dns+'.imv2.test')
     infra=node('infra','192.168.5.4','account')
-    processes={name:dict(infra) for name in ('account','placement-a','placement-b','placement-c','edge-0','edge-1')}
+    processes={name:dict(infra) for name in ('account','edge-0','edge-1')}
     for i in range(2):
         processes[f'gateway-{i}']=node(f'node{i}',f'192.168.5.{10+i}',f'gateway-{i}')
         processes[f'load-{i}']=node('loader','192.168.5.20','loader')
@@ -24,8 +24,6 @@ def configuration():
 def dedicated_configuration():
     config = configuration()
     processes = config['processes']
-    for role in ('placement-a', 'placement-b', 'placement-c'):
-        del processes[role]
     processes['room-core'] = dict(profile='imv2-growth-room-core', host='192.168.5.30',
                                   managementHost='192.168.5.30', dns='room-core.imv2.test')
     return config

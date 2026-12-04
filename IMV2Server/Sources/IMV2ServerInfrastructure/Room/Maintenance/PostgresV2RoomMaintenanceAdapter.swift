@@ -3,7 +3,6 @@ import IMV2ServerContracts
 import FluentKit
 import Foundation
 import IMV2ActorContracts
-import IMV2Core
 
 struct PostgresV2RoomMaintenanceAdapter: V2RoomMaintenancePersisting {
     private let retention: PostgresV2RoomLogRetentionStore

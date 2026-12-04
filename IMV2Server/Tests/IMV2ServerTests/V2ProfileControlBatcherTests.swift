@@ -3,7 +3,6 @@
 import Foundation
 import IMV2Core
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 @Suite(.serialized)

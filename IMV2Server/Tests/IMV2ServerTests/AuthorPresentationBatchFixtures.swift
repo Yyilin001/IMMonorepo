@@ -1,7 +1,6 @@
 import Foundation
 import IMV2Core
 @testable import IMV2ServerApplication
-@testable import IMV2ServerContracts
 
 // Adapt existing per-recipient test probes to the batch port. Production has
 // only the batch initializer and calls the multi-recipient service directly.

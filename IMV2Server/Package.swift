@@ -151,6 +151,7 @@ let package = Package(
             dependencies: [
                 "IMV2ServerApplication", "IMV2ServerContracts",
                 "IMV2ActorContracts", "IMV2Core", "IMV2Compression",
+                .product(name: "IMV2RealtimeProtocol", package: "IMV2Core"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),

@@ -13,30 +13,6 @@ extension V2ActorInviteTokenDigestWire {
         return bytes
     }
 }
-extension V2ActorCreateGroupInviteWire {
-    public func toDomain() throws -> V2CreateGroupInviteRequest {
-        guard lifetime.isFinite, lifetime > 0, maximumApprovedUses > 0 else {
-            throw V2GroupInvitationServiceError.invalidRequest
-        }
-        return .init(roomID: roomID, actorUserID: actorUserID, operationID: operationID,
-                     lifetime: lifetime, maximumApprovedUses: maximumApprovedUses)
-    }
-}
-extension V2ActorDecideGroupJoinWire {
-    public func toDomain() -> V2DecideGroupJoinRequest {
-        .init(roomID: roomID, requestID: requestID, reviewerUserID: reviewerUserID,
-              operationID: operationID, decision: decision)
-    }
-}
-extension V2ActorSubmitGroupJoinWire {
-    public func toDomain() throws -> V2SubmitGroupJoinRequest {
-        guard note?.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count ?? 0 <= 500 else {
-            throw V2GroupInvitationServiceError.invalidRequest
-        }
-        return .init(applicantUserID: applicantUserID, operationID: operationID,
-                     secret: try secret.toDomain(), note: note)
-    }
-}
 extension V2ActorPendingGroupJoinsQueryWire {
     public func validatedPageSize() throws -> Int {
         guard (1...100).contains(pageSize), cursor?.utf8.count ?? 0 <= 1024 else {
@@ -278,26 +254,6 @@ extension V2ActorStoredGroupInviteWire {
                      approvedUseCount: approvedUseCount, createdAt: createdAt)
         if let persistedTimes { stored.persistedTimestamps = try persistedTimes.toDomain(createdAt: createdAt, expiresAt: expiresAt) }
         return stored
-    }
-}
-extension V2ActorJoinSubmissionPersistenceWire {
-    public init(domain: V2GroupJoinSubmissionPersistenceRequest) {
-        self.init(requestID: domain.requestID, applicantUserID: domain.applicantUserID,
-                  operationID: domain.operationID, tokenDigest: .init(bytes: domain.tokenDigest),
-                  note: domain.note, createdAt: domain.createdAt,
-                  maximumPendingRequestsPerApplicant: domain.maximumPendingRequestsPerApplicant,
-                  maximumPendingRequestsPerInvite: domain.maximumPendingRequestsPerInvite)
-    }
-    public func toDomain() throws -> V2GroupJoinSubmissionPersistenceRequest {
-        guard note?.utf8.count ?? 0 <= 500, maximumPendingRequestsPerApplicant > 0,
-              maximumPendingRequestsPerInvite > 0, createdAt.timeIntervalSince1970.isFinite else {
-            throw V2GroupInvitationServiceError.invalidRequest
-        }
-        return .init(requestID: requestID, applicantUserID: applicantUserID,
-                     operationID: operationID, tokenDigest: try tokenDigest.validatedBytes(),
-                     note: note, createdAt: createdAt,
-                     maximumPendingRequestsPerApplicant: maximumPendingRequestsPerApplicant,
-                     maximumPendingRequestsPerInvite: maximumPendingRequestsPerInvite)
     }
 }
 extension V2ActorGroupJoinRequestRecordWire {

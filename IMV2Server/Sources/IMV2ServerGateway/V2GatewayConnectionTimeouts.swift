@@ -1,5 +1,3 @@
-import IMV2ServerApplication
-import IMV2ServerContracts
 import NIOCore
 
 /// 网关连接超时配置，在构造 NIO 定时器前完成一次校验。

@@ -4,7 +4,6 @@ import Foundation
 import FluentKit
 import IMV2ActorContracts
 import IMV2Core
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 import SQLKit
 import Synchronization

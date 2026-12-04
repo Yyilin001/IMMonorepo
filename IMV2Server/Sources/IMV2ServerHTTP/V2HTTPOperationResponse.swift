@@ -1,7 +1,6 @@
 import Foundation
 import HTTPTypes
 import IMV2Core
-import IMV2ServerContracts
 import Vapor
 
 /// 操作接口共用的编解码与错误映射；身份、作用域和业务授权由各路由执行。

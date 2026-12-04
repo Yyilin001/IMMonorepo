@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Run a marked disposable PostgreSQL benchmark with one frozen direct-ring fixture.
 
-The same algorithm binary uses a measurement-only wire45 reference adapter and
-current-protocol candidate adapter; production endpoints retain their strict protocols.
-
 This creates new databases only, starts only owned child processes, and retains
 all logs/reports and databases by default. No build, shared-service restart or
-system tuning is performed. Both revisions use the same Release load generator.
+system tuning is performed.
 """
 import argparse
 import base64
@@ -85,14 +82,7 @@ def configure_topology(nodes, loader_partitions, *, automatic_source_ports=False
         raise ValueError('loader source ranges exceed the available TCP ports; use fewer partitions')
     NODES, PARTS, LOADER_LOCAL_PORT_COUNT = nodes, loader_partitions, count
 
-def current_candidate_wire_version():
-    source = (ROOT / 'IMV2Server/Sources/IMV2ServerGateway/Generated/IMV2ProtocolVersion.swift').read_text()
-    match = re.search(r'current: UInt32 = (\d+)', source)
-    if match is None:
-        raise ValueError('generated server protocol version is missing')
-    return int(match.group(1))
-
-CANDIDATE_WIRE_VERSION = current_candidate_wire_version()
+CANDIDATE_WIRE_VERSION = int((ROOT / 'Protocol/im_realtime/v2/protocol_version.txt').read_text())
 
 
 def app_canary_enabled(args):
@@ -262,7 +252,7 @@ def verify_fixture(path):
 def candidate_message_write_socket(args):
     if getattr(args, 'candidate_message_write_transport', 'tcp') == 'tcp':
         return None
-    if args.kind != 'candidate' or args.shared_postgres:
+    if args.shared_postgres:
         raise ValueError('Unix message writes require an owned candidate-only PostgreSQL cluster')
     return owned_postgres_socket_path(args)
 
@@ -284,10 +274,9 @@ def postgres_evidence_environment(args, **settings):
     return environment
 
 
-def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None):
+def gateway_env(args, database, index, actors, manifest, *, node_name=None):
     values = {}
-    defaults_checkout = args.baseline_checkout or ROOT
-    for line in (defaults_checkout/'IMV2Server/.env.example').read_text().splitlines():
+    for line in (ROOT/'IMV2Server/.env.example').read_text().splitlines():
         if line.startswith('IM_V2_') and '=' in line:
             key, value = line.split('=', 1)
             values[key] = value
@@ -316,54 +305,45 @@ def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None
         IM_V2_FOREGROUND_WRITE_DATABASE_WORK_MAX_QUEUED='1152', IM_V2_INTERACTIVE_READ_DATABASE_WORK_MAX_QUEUED='384',
         IM_V2_SYNC_DATABASE_WORK_MAX_QUEUED='1536', IM_V2_DATABASE_WORK_ADMISSION_TIMEOUT_MS='5000',
         IM_V2_LISTEN_BACKLOG='4096', IM_V2_ACCEPT_BATCH_SIZE='256', IM_V2_GATEWAY_REPLICA_COUNT=str(NODES),
-        IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(actor/f'{kind}.json'),
+        IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(actor/'configuration.json'),
         IM_V2_IDLE_TIMEOUT_MS='600000', IM_V2_LOG_LEVEL=getattr(args, 'server_log_level', None) or ('notice' if app_canary_enabled(args) else 'warning'))
-    if kind == 'candidate':
-        tcp_loops = getattr(args, 'candidate_tcp_event_loop_threads', None)
-        if tcp_loops is not None: values['IM_V2_TCP_EVENT_LOOP_THREADS'] = str(tcp_loops)
-        else: values.pop('IM_V2_TCP_EVENT_LOOP_THREADS', None)
-        if getattr(args, 'candidate_heartbeat_diagnostics', False):
-            values['IM_V2_GATEWAY_HEARTBEAT_DIAGNOSTICS'] = 'true'
-        if getattr(args, 'candidate_coverage_diagnostics', False):
-            values['IM_V2_GATEWAY_COVERAGE_DIAGNOSTICS'] = 'true'
-        values['IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION'] = str(getattr(args, 'candidate_message_send_inflight_per_connection', 4))
-        values['IM_V2_SEND_PATH_TRACE_MODE'] = getattr(args, 'candidate_send_path_trace_mode', 'off')
-        if getattr(args, 'candidate_actor_binary_invocations', 'enabled') != 'enabled':
-            raise ValueError('candidate Actor transport requires binary invocations')
-        values['IM_V2_ACTOR_BINARY_INVOCATIONS_ENABLED'] = 'true'
-        values['IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'] = 'true' if getattr(args, 'candidate_message_write_prepared_queries', 'enabled') == 'enabled' else 'false'
-        values['IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'] = str(getattr(args, 'candidate_message_write_pipeline_depth', 2))
-        socket = candidate_message_write_socket(args)
-        values.pop('IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON', None)
-        if socket is not None:
-            values['IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON'] = json.dumps({values['IM_V2_DATABASE_URL']: str(socket)})
-        # Keep non-message workload roles fixed; the dedicated policy pool can vary independently.
-        node_message_connections = getattr(args, 'candidate_message_write_connections', 8)
-        loops = getattr(args, 'candidate_event_loop_threads', 4)
-        message_connections = node_message_connections // loops
-        sync_connections = getattr(args, 'candidate_sync_connections', 1)
-        values.update(IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP=str(getattr(args, 'candidate_policy_control_connections', 4)),
-                      IM_V2_DATABASE_EVENT_LOOP_THREADS=str(loops),
-                      IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS='1',
-                      IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='true',
-                      IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP=str(message_connections),
-                      IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP=str(8 + message_connections + sync_connections),
-                      IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
-                      IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP=str(sync_connections),
-                      IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP='1',
-                      IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='2',
-                      IM_V2_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP='1',
-                      IM_V2_INTERACTIVE_READ_DATABASE_WORK_LIMIT='2',
-                      IM_V2_SYNC_DATABASE_WORK_LIMIT=str(sync_connections),
-                      IM_V2_USER_PROJECTION_CONCURRENCY='1')
-    else:
-        values.pop('IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP', None)
-        values.update(IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
-                      IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='1')
-    if kind == 'baseline':
-        values.update(IM_V2_GROUP_WAKE_NATS_URL=f'nats://localhost:{args.nats_port}',
-                      IM_V2_GROUP_WAKE_NATS_SUBJECT_PREFIX='imv2.actor.baseline',
-                      IM_V2_GROUP_WAKE_ROUTING_KEY_BASE64=base64.b64encode(bytes([9])*32).decode())
+    tcp_loops = getattr(args, 'candidate_tcp_event_loop_threads', None)
+    if tcp_loops is not None: values['IM_V2_TCP_EVENT_LOOP_THREADS'] = str(tcp_loops)
+    else: values.pop('IM_V2_TCP_EVENT_LOOP_THREADS', None)
+    if getattr(args, 'candidate_heartbeat_diagnostics', False):
+        values['IM_V2_GATEWAY_HEARTBEAT_DIAGNOSTICS'] = 'true'
+    if getattr(args, 'candidate_coverage_diagnostics', False):
+        values['IM_V2_GATEWAY_COVERAGE_DIAGNOSTICS'] = 'true'
+    values['IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION'] = str(getattr(args, 'candidate_message_send_inflight_per_connection', 4))
+    values['IM_V2_SEND_PATH_TRACE_MODE'] = getattr(args, 'candidate_send_path_trace_mode', 'off')
+    if getattr(args, 'candidate_actor_binary_invocations', 'enabled') != 'enabled':
+        raise ValueError('candidate Actor transport requires binary invocations')
+    values['IM_V2_ACTOR_BINARY_INVOCATIONS_ENABLED'] = 'true'
+    values['IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'] = 'true' if getattr(args, 'candidate_message_write_prepared_queries', 'enabled') == 'enabled' else 'false'
+    values['IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'] = str(getattr(args, 'candidate_message_write_pipeline_depth', 2))
+    socket = candidate_message_write_socket(args)
+    values.pop('IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON', None)
+    if socket is not None:
+        values['IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON'] = json.dumps({values['IM_V2_DATABASE_URL']: str(socket)})
+    # Keep non-message workload roles fixed; the dedicated policy pool can vary independently.
+    node_message_connections = getattr(args, 'candidate_message_write_connections', 8)
+    loops = getattr(args, 'candidate_event_loop_threads', 4)
+    message_connections = node_message_connections // loops
+    sync_connections = getattr(args, 'candidate_sync_connections', 1)
+    values.update(IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP=str(getattr(args, 'candidate_policy_control_connections', 4)),
+                  IM_V2_DATABASE_EVENT_LOOP_THREADS=str(loops),
+                  IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS='1',
+                  IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='true',
+                  IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP=str(message_connections),
+                  IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP=str(8 + message_connections + sync_connections),
+                  IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
+                  IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP=str(sync_connections),
+                  IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP='1',
+                  IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='2',
+                  IM_V2_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP='1',
+                  IM_V2_INTERACTIVE_READ_DATABASE_WORK_LIMIT='2',
+                  IM_V2_SYNC_DATABASE_WORK_LIMIT=str(sync_connections),
+                  IM_V2_USER_PROJECTION_CONCURRENCY='1')
     if app_canary_enabled(args):
         values.update(IM_V2_TLS_CERTIFICATE_CHAIN_PATH=str(args.app_tls_certificate),
                       IM_V2_TLS_PRIVATE_KEY_PATH=str(args.app_tls_key))
@@ -372,11 +352,11 @@ def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None
 
 
 
-def account_env(args, kind, database, actors, manifest):
+def account_env(args, database, actors, manifest):
     # Match the checked-in native acceptance harness's literal Account policy.
     text=(ROOT/'IMV2/docker-compose.local-account.yml').read_text()
     block=re.split(r'\n  [a-z][\w-]*:\n',text.split('\n  account:\n',1)[1],maxsplit=1)[0]
-    values=gateway_env(args,kind,database,0,actors,manifest)
+    values=gateway_env(args,database,0,actors,manifest)
     for key,raw in re.findall(r'^      (IM_V2_[A-Z0-9_]+): (.+)$',block,re.M):
         if any(part in key for part in ('LOCAL_MEDIA','DATABASE','SHARD','SECRET','HMAC_KEY','ENVELOPE_KEY','CAPACITY','MAX_COMMANDS')):
             continue
@@ -386,14 +366,13 @@ def account_env(args, kind, database, actors, manifest):
         values['IM_V2_'+key+'_BASE64']=base64.b64encode(secrets.token_bytes(32)).decode()
     values.update(IM_V2_DATABASE_EVENT_LOOP_THREADS='1',
                   IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS='1',
-                  IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(actors/'account'/f'{kind}.json'),
+                  IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(actors/'account'/'configuration.json'),
                   IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP='8',
                   IM_V2_ACCOUNT_LISTEN_HOST='127.0.0.1',IM_V2_ACCOUNT_LISTEN_PORT=str(args.account_port),
                   IM_V2_ACCOUNT_CLIENT_RATE_LIMIT_MAX_REQUESTS='10000000',IM_V2_MAX_USER_SHARD_STORES='1')
     values.pop('IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP', None)
-    if kind == 'candidate':
-        # The gateway's sync budget does not change the Account pool.
-        values.update(IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP='1', IM_V2_SYNC_DATABASE_WORK_LIMIT='1')
+    # The gateway's sync budget does not change the Account pool.
+    values.update(IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP='1', IM_V2_SYNC_DATABASE_WORK_LIMIT='1')
     values.update(IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='false',
                   IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
                   IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='1')
@@ -436,8 +415,6 @@ def prepare(args, manifest):
                '--caller',f'account={hostname(args, "account")}:{args.actor_port+NODES}']
     if getattr(args, 'actor_identity_seed', None):
         command += ['--identity-seed', args.actor_identity_seed]
-    # Exercise the redesigned candidate through the real local benchmark
-    # entrypoint. Baseline files below retain their original authorization.
     command += ['--policy-partitions', '16']
     node_names = [f'gateway-{index}' for index in range(NODES)]
     dedicated_core = getattr(args, 'dedicated_room_core', False)
@@ -450,19 +427,6 @@ def prepare(args, manifest):
     ingress.prepare(args, actors)
     if getattr(args, 'colima_loaders', None):
         ingress.create_server_certificate(actors, actors/'loader-https', COLIMA_HOST_ENDPOINT)
-    if dedicated_core:
-        node_names.append('room-core')
-    for name in node_names+['account']:
-        node = actors/name
-        config = json.loads((node/'configuration.json').read_text())
-        private_json(node/'candidate.json',config)
-        # Frozen binaries cannot decode new policy/realtime permissions.
-        config.setdefault('threadPoolSize', 2)
-        config.pop('policyPlacement', None)
-        for service in config['services']:
-            service['permissions'] = [x for x in service['permissions']
-                                      if not x.startswith(('realtime', 'policy', 'placement'))]
-        private_json(node/'baseline.json',config)
     parts = [[] for _ in range(PARTS)]
     lines = (args.fixture/'credentials.jsonl').read_text().splitlines(True)
     if len(lines) != manifest['users']:
@@ -483,10 +447,8 @@ def prepare(args, manifest):
     return actors, [len(p) for p in parts]
 
 
-def verify_candidate_authorization_mode(args, kind, query):
-    mode = 'legacy' if kind == 'baseline' else getattr(args, 'candidate_authorization_mode', 'memory')
-    if kind == 'baseline':
-        return dict(mode=mode, memoryDeploymentChecked=False)
+def verify_candidate_authorization_mode(args, query):
+    mode = getattr(args, 'candidate_authorization_mode', 'memory')
     if mode != 'memory':
         raise ValueError('candidate requires memory policy owners')
     observed = json.loads(query("SELECT json_build_object('activeDeployments',count(*),"
@@ -497,29 +459,21 @@ def verify_candidate_authorization_mode(args, kind, query):
 
 
 def required_benchmark_binaries(args):
-    if args.kind != 'candidate' and any(value is None for value in
-        (args.baseline_checkout, args.baseline_binary, args.baseline_account_binary)):
-        raise ValueError('baseline/both requires baseline checkout, gateway binary and account binary')
-    binaries = [args.candidate_binary, args.candidate_account_binary, args.loader_binary]
-    if args.kind != 'candidate':
-        binaries += [args.baseline_binary, args.baseline_account_binary]
-    return binaries
+    return [args.candidate_binary, args.candidate_account_binary, args.loader_binary]
 
 
-def seed(args, kind, database, directory, manifest):
+def seed(args, database, directory, manifest):
     pg_env = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user)
     log = directory/'seed.log'
     # createdb fails if the name exists; never reuse or truncate an existing DB.
     run_command(['createdb', database],log,pg_env)
-    checkout = args.baseline_checkout if kind == 'baseline' else ROOT
     psql = ['psql','-X','-v','ON_ERROR_STOP=1','-d',database]
-    run_command(psql+['-f',str(checkout/'IMV2/sql/schema.sql')],log,pg_env)
-    if kind == 'candidate':
-        # Runtime's durable source identity/control capture is installed before
-        # fixture writes. Baseline uses its frozen schema and identical inputs.
-        run_command(['bash',str(checkout/'IMV2/scripts/install_v2_realtime_journal.sh'),
-                     '--','-d',database],log,pg_env)
-        run_command(psql+['-f',str(checkout/'IMV2/sql/room-dispatch-cdc.sql')],log,pg_env)
+    run_command(psql+['-f',str(ROOT/'IMV2/sql/schema.sql')],log,pg_env)
+    # Runtime's durable source identity/control capture is installed before
+    # fixture writes.
+    run_command(['bash',str(ROOT/'IMV2/scripts/install_v2_realtime_journal.sh'),
+                 '--','-d',database],log,pg_env)
+    run_command(psql+['-f',str(ROOT/'IMV2/sql/room-dispatch-cdc.sql')],log,pg_env)
     fid = str(uuid.UUID(manifest['fixtureID']))
     run_command(psql+['-c',f"CREATE TABLE public.imv2_disposable_fixture_guard(fixture_id uuid PRIMARY KEY); INSERT INTO public.imv2_disposable_fixture_guard VALUES ('{fid}');"],log,pg_env)
     if getattr(args, 'volatile_send_benchmark', False):
@@ -576,7 +530,7 @@ def room_notification_loss_proof(reports, foreground):
 def room_notification_loss_constraints(args, manifest):
     if not getattr(args, 'room_notification_loss_canary', False):
         return
-    if (args.kind != 'candidate' or not args.allow_small_canary or manifest['users'] > 500
+    if (not args.allow_small_canary or manifest['users'] > 500
             or args.shared_postgres or args.allow_scaled_diagnostic
             or args.planned_reconnect_inflight_canary
             or app_canary_enabled(args) or args.preclose_recovery_witness):
@@ -1340,7 +1294,7 @@ def wait_for_database_client_drain(args, database):
 
 def trim_owned_app_journal(args, database):
     """Retention fault on the run-owned journal; clients must prove recovery independently."""
-    if not re.fullmatch(r'imv2_va_actor_(candidate|baseline)_[0-9a-f]{12}', database):
+    if not re.fullmatch(r'imv2_va_actor_candidate_[0-9a-f]{12}', database):
         raise RuntimeError('app_journal_trim_database_not_owned')
     sql = """
     BEGIN;
@@ -1423,10 +1377,10 @@ def prepared_durable_snapshot(args, database, directory):
     return facts
 
 
-def benchmark_message_send_window(args, kind):
+def benchmark_message_send_window(args):
     if getattr(args, 'planned_reconnect_inflight_canary', False):
         return 1
-    return getattr(args, 'candidate_message_send_inflight_per_connection', 4) if kind == 'candidate' else 8
+    return getattr(args, 'candidate_message_send_inflight_per_connection', 4)
 
 
 def benchmark_targets_per_connection(*, prefill):
@@ -1501,8 +1455,9 @@ def workload_tcp_tuple_count(gateway_port, local_port_base, deployment=None):
     raise ValueError('unsupported TCP inspection platform: ' + system)
 
 
-def run_revision(args, kind, actors, counts, manifest):
-    if kind == 'candidate' and args.shared_postgres and args.dedicated_room_core:
+def run_revision(args, actors, counts, manifest):
+    kind = "candidate"
+    if args.shared_postgres and args.dedicated_room_core:
         # Each revision creates a new database, but PostgreSQL slot names span the cluster.
         occupied = fault_read_query(args, 'postgres', "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_replication_slots "
                                     "WHERE slot_name = 'imv2_room_dispatch')")
@@ -1524,7 +1479,7 @@ def run_revision(args, kind, actors, counts, manifest):
     loader_run_id = uuid.uuid4().hex if colima_loaders else None
     database = 'imv2_va_actor_' + kind + '_' + uuid.uuid4().hex[:12]
     private_json(directory/'database.json',dict(name=database,fixtureID=manifest['fixtureID'],disposable=True))
-    seed(args,kind,database,directory,manifest)
+    seed(args,database,directory,manifest)
     initial_facts_empty = False
     if args.planned_reconnect_inflight_canary:
         initial = json.loads(fault_read_query(args, database,
@@ -1661,10 +1616,8 @@ def run_revision(args, kind, actors, counts, manifest):
                 time.sleep(0.25)
 
     try:
-        if kind=='baseline':
-            start([str(args.nats_binary),'-a','127.0.0.1','-p',str(args.nats_port)],'nats')
-        account_values=account_env(args,kind,database,actors,manifest)
-        account_binary=args.baseline_account_binary if kind=='baseline' else args.candidate_account_binary
+        account_values=account_env(args,database,actors,manifest)
+        account_binary=args.candidate_account_binary
         start([str(account_binary)],'account',account_values)
         edge_tls = actors/('loader-https' if colima_loaders else 'account' if args.server_deployment else 'gateway-0')
         for i in range(NODES):
@@ -1677,9 +1630,9 @@ def run_revision(args, kind, actors, counts, manifest):
                          maximumUpstreamConnections=128))
             start(['python3',str(ROOT/'IMV2/scripts/v2_benchmark_https_edge.py'),
                    '--configuration',str(edge_config),'--metrics',str(directory/f'edge-metrics-{i}.jsonl')],f'edge-{i}')
-        binary = args.baseline_binary if kind=='baseline' else args.candidate_binary
-        gateway_environments = [gateway_env(args,kind,database,i,actors,manifest) for i in range(NODES)]
-        core_environment = (gateway_env(args, kind, database, NODES, actors, manifest, node_name='room-core')
+        binary = args.candidate_binary
+        gateway_environments = [gateway_env(args,database,i,actors,manifest) for i in range(NODES)]
+        core_environment = (gateway_env(args, database, NODES, actors, manifest, node_name='room-core')
                             if dedicated_core else gateway_environments[0])
         if args.volatile_send_benchmark:
             core_environment["IMV2_BENCHMARK_ONLY"] = "volatile-direct-v1"
@@ -1690,7 +1643,7 @@ def run_revision(args, kind, actors, counts, manifest):
                 env["IMV2_VOLATILE_COLD_LOOKUPS"] = str(directory/f"volatile-gateway-{i}-cold-lookups.tsv")
                 env["IMV2_BENCHMARK_ONLY"] = "volatile-direct-v1"
                 env["IMV2_VOLATILE_TIMINGS"] = str(directory/f"volatile-gateway-{i}.hist")
-        if kind == 'candidate' and args.single_core:
+        if args.single_core:
             cross_room_limit = int(core_environment['IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT'])
             print(f'{kind}: Room Core cross-room write limit {cross_room_limit}', flush=True)
         if dedicated_core:
@@ -1740,15 +1693,15 @@ def run_revision(args, kind, actors, counts, manifest):
                     continue
             if time.monotonic()>deadline: raise TimeoutError('Gateway listener/qualification readiness')
             time.sleep(1)
-        authorization_mode = verify_candidate_authorization_mode(args, kind,
+        authorization_mode = verify_candidate_authorization_mode(args,
             lambda sql: fault_read_query(args, database, sql))
         private_json(directory/'authorization-mode.json', authorization_mode)
-        send_environment = gateway_env(args, kind, database, 0, actors, manifest)
+        send_environment = gateway_env(args, database, 0, actors, manifest)
         server_send_window = int(send_environment.get('IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION', '4'))
         private_json(directory/'send-window.json', dict(
             serverBusinessWindowPerConnection=server_send_window,
-            serverRetainedTaskLimitPerConnection=server_send_window * 2 if kind == 'candidate' else None,
-            loaderWindowPerConnection=benchmark_message_send_window(args, kind),
+            serverRetainedTaskLimitPerConnection=server_send_window * 2,
+            loaderWindowPerConnection=benchmark_message_send_window(args),
             connectionReservedByteLimit=int(send_environment.get('IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION', '4194304')),
             processReservedByteLimit=int(send_environment.get('IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PROCESS', '67108864'))))
         if app_canary_enabled(args):
@@ -1783,14 +1736,14 @@ def run_revision(args, kind, actors, counts, manifest):
             client_gateway = i % NODES
             gateway_address = COLIMA_HOST_ENDPOINT if colima_loaders else endpoint(args, f'gateway-{client_gateway}')
             account_dns = COLIMA_HOST_ENDPOINT if colima_loaders else hostname(args, 'account' if args.server_deployment else f'gateway-{client_gateway}')
-            command=[str(args.loader_binary),'--benchmark-wire-version',str(45 if kind=='baseline' else CANDIDATE_WIRE_VERSION),'--host',gateway_address,'--port',str(args.gateway_port+client_gateway),
+            command=[str(args.loader_binary),'--benchmark-wire-version',str(CANDIDATE_WIRE_VERSION),'--host',gateway_address,'--port',str(args.gateway_port+client_gateway),
                      '--account-base-url',f'https://{account_dns}:{args.https_port+client_gateway}',
                      '--server-name',hostname(args, f'gateway-{client_gateway}'),'--ca-path',str(actors/'ca/cert.pem'),
                      '--credentials',str(args.output_dir/f'part-{i}.jsonl'),'--report',str(directory/f'report-{i}.json'),
                      '--revision',kind,'--connections',str(count),'--ramp-per-second',str(args.loader_ramp_per_second),'--ramp-batch-size',str(args.loader_ramp_batch_size),
                      '--workload-ramp-per-second',str(args.loader_workload_ramp_per_second),
                      '--hold-seconds','60','--event-loops','1','--messages-per-second','0',
-                     '--recovery-burst-workers',str(min(128,count)), '--max-inflight-messages-per-connection',str(benchmark_message_send_window(args, kind)),
+                     '--recovery-burst-workers',str(min(128,count)), '--max-inflight-messages-per-connection',str(benchmark_message_send_window(args)),
                      '--message-bytes','128','--targets-per-connection',str(benchmark_targets_per_connection(prefill=False)),'--sync-reads','1','--room-log-reads','1',
                      '--room-log-initial-cursor','tail','--room-log-read-trigger','availability_hint',
                      '--peer-topology','ring','--max-rss-mb','1800','--max-failure-percent',
@@ -1883,7 +1836,7 @@ def run_revision(args, kind, actors, counts, manifest):
         failure_stage = 'report_aggregation'
         loader_report_drain.observe([p.poll() for p in loaders], time.monotonic())
         reports = []
-        expected_wire = 45 if kind == 'baseline' else CANDIDATE_WIRE_VERSION
+        expected_wire = CANDIDATE_WIRE_VERSION
         for index in range(PARTS):
             path = directory / f'report-{index}.json'
             if not path.exists():
@@ -2123,7 +2076,7 @@ def main():
     parser.add_argument('--output-dir',required=True,type=Path,help='must not exist; never overwrite evidence')
     parser.add_argument('--candidate-binary',required=True,type=Path)
     parser.add_argument('--candidate-account-binary',required=True,type=Path)
-    parser.add_argument('--loader-binary',required=True,type=Path,help='one Release binary used for both revisions')
+    parser.add_argument('--loader-binary',required=True,type=Path,help='Release load generator built for the current protocol')
     parser.add_argument('--kind', choices=('candidate',), default='candidate')
     parser.add_argument('--pg-shared-buffers-mib', type=int,
                         help='explicit owned PostgreSQL shared buffer size in MiB; omit to keep initdb default')
@@ -2186,7 +2139,7 @@ def main():
     parser.add_argument('--pg-bin-directory',type=Path,default=Path('/opt/homebrew/opt/postgresql@16/bin'))
     parser.add_argument('--shared-postgres',action='store_true',help='explicit existing cluster, must have at least 320 max_connections; never reconfigured')
     parser.add_argument('--gateway-port',type=int,default=18443);parser.add_argument('--actor-port',type=int,default=18337)
-    parser.add_argument('--metrics-port',type=int,default=20464);parser.add_argument('--nats-port',type=int,default=18422)
+    parser.add_argument('--metrics-port',type=int,default=20464)
     parser.add_argument('--recovery-scheduling-metrics', action='store_true',
                         help='sample fixed synchronous recovery spans separately; does not change load or quality gates')
     parser.add_argument('--account-port',type=int,default=18544);parser.add_argument('--https-port',type=int,default=18643)
@@ -2213,7 +2166,6 @@ def main():
     parser.add_argument('--app-tls-certificate', type=Path)
     parser.add_argument('--app-tls-key', type=Path)
     parser.add_argument('--planned-reconnect-inflight-canary', action='store_true', help='explicit lost-ACK injection; requires small canary <=500 users; never capacity mode')
-    parser.set_defaults(baseline_checkout=None, baseline_binary=None, baseline_account_binary=None, nats_binary=None)
     args=parser.parse_args()
     if args.volatile_active_rooms is not None and (not args.volatile_send_benchmark
             or not args.scenario or json.loads(args.scenario.read_text()).get('precomputePairedSends') is not True):
@@ -2225,14 +2177,14 @@ def main():
             parser.error('prepared durable send requires a precomputed diagnostic without volatile environment')
     if args.volatile_send_benchmark or args.prepared_durable_send:
         if (not args.dedicated_room_core or args.shared_postgres or args.server_deployment or args.nodes != 2
-                or args.online_only or args.kind != 'candidate' or app_canary_enabled(args) or args.process_launcher_config
+                or args.online_only or app_canary_enabled(args) or args.process_launcher_config
                 or args.room_notification_loss_canary or args.planned_reconnect_inflight_canary or args.preclose_recovery_witness):
             parser.error('paired send diagnostics require two local gateways, a dedicated core and an owned disposable database without fault injection')
     if args.volatile_send_benchmark:
         proof = subprocess.run([str(args.candidate_binary.resolve()), '--volatile-send-benchmark-contract'], capture_output=True, text=True, timeout=10)
         if proof.returncode or proof.stdout.strip() != 'volatile-direct-v1':
             parser.error('use a server compiled with --traits VolatileSendBenchmark')
-    if args.kind == 'candidate' and (args.server_deployment is None or args.dedicated_room_core):
+    if args.server_deployment is None or args.dedicated_room_core:
         args.single_core = True
     if not 1 <= args.loader_ramp_per_second <= 1000 or not 1 <= args.loader_ramp_batch_size <= 1000:
         parser.error('invalid per-partition connection admission settings')
@@ -2243,7 +2195,7 @@ def main():
         configure_topology(args.nodes, args.loader_partitions, automatic_source_ports=automatic_source_ports)
     except ValueError as error:
         parser.error(str(error))
-    if args.single_core and (args.kind != 'candidate' or app_canary_enabled(args)
+    if args.single_core and (app_canary_enabled(args)
             or (args.server_deployment is not None and not args.dedicated_room_core)):
         parser.error('single-core requires a candidate without App mode and a dedicated Room Core for remote runs')
     if args.dedicated_room_core and (not args.single_core or args.process_launcher_config):
@@ -2257,7 +2209,7 @@ def main():
         if not re.fullmatch(r'[a-z0-9][a-z0-9-]*', profile) or not image or image.startswith('-'):
             parser.error('invalid Colima loader profile or image')
     diagnostic_topology = args.allow_scaled_diagnostic or (args.single_core and args.allow_small_canary)
-    if args.nodes != 6 and (args.kind != 'candidate' or not diagnostic_topology
+    if args.nodes != 6 and (not diagnostic_topology
             or app_canary_enabled(args)):
         parser.error('variable topology requires candidate scaled simulation without fault/App modes')
     if args.server_deployment is not None:
@@ -2273,7 +2225,7 @@ def main():
             parser.error('invalid server deployment: ' + str(error))
         args.pg_bin_directory = Path(shutil.which('psql')).parent
     if args.visibility_run_id is not None:
-        if args.kind != 'candidate' or args.server_deployment is None or args.online_only:
+        if args.server_deployment is None or args.online_only:
             parser.error('visibility measurement requires remote candidate scenario with room reads')
         roles = json.loads(args.server_deployment.read_text())['processes']
         if len({roles[f'load-{i}']['profile'] for i in range(args.loader_partitions)}) != 1:
@@ -2310,7 +2262,7 @@ def main():
         parser.error('candidate policy control connections must be in 1...64; process ceiling is checked at startup')
     if args.app_journal_trim_canary and not args.app_room_progress_canary:
         parser.error('--app-journal-trim-canary requires --app-room-progress-canary')
-    for name in ('fixture','output_dir','baseline_checkout','baseline_binary','candidate_binary','loader_binary','baseline_account_binary','candidate_account_binary','scenario','nats_binary'):
+    for name in ('fixture','output_dir','candidate_binary','loader_binary','candidate_account_binary','scenario'):
         if getattr(args,name) is not None:
             setattr(args,name,getattr(args,name).resolve())
     if not automatic_source_ports and not 1_024 <= args.loader_local_port_base <= 65_536 - LOADER_LOCAL_PORT_COUNT:
@@ -2322,7 +2274,7 @@ def main():
         owned_postgres_socket_path(args)
     scenario_phases = [] if app_canary_enabled(args) else json.loads(args.scenario.read_text())['phases']
     if args.online_only:
-        if (args.kind != 'candidate' or not args.allow_scaled_diagnostic or app_canary_enabled(args)
+        if (not args.allow_scaled_diagnostic or app_canary_enabled(args)
                 or args.preclose_recovery_witness
                 or args.planned_reconnect_inflight_canary or args.room_notification_loss_canary):
             parser.error('online-only requires candidate scaled diagnostic without fault injection')
@@ -2350,7 +2302,7 @@ def main():
         try: preflight_app_canary(args,manifest)
         except (ValueError, OSError) as error: parser.error(str(error))
     if args.preclose_recovery_witness:
-        if (args.kind != 'candidate' or not (args.allow_small_canary or args.allow_scaled_diagnostic)
+        if (not (args.allow_small_canary or args.allow_scaled_diagnostic)
                 or app_canary_enabled(args)
                 or args.planned_reconnect_inflight_canary):
             parser.error('preclose witness requires candidate-only scaled/small diagnostic without other fault modes')
@@ -2401,8 +2353,8 @@ def main():
                                   messageMaximumAttempts=5)
         if any(loader_contract.get(key) != value for key, value in expected_transport.items()):
             parser.error('loader executable TCP message contract does not match the benchmark')
-        if loader_contract.get('supportedBenchmarkWireVersions') != [45, CANDIDATE_WIRE_VERSION] or loader_contract.get('defaultWireVersion') != CANDIDATE_WIRE_VERSION:
-            parser.error('loader must support reference wire45 and the generated current candidate protocol')
+        if loader_contract.get('supportedBenchmarkWireVersions') != [CANDIDATE_WIRE_VERSION] or loader_contract.get('defaultWireVersion') != CANDIDATE_WIRE_VERSION:
+            parser.error('loader must match the current realtime protocol')
         if not re.fullmatch(r'[0-9a-f]{64}', loader_contract.get('algorithmSourceSHA256', '')):
             parser.error('loader must identify its fixed common algorithm source')
         common_source = (ROOT/'IMV2Server/Sources/IMV2GatewayLoadGenerator/main.swift').read_text()
@@ -2430,14 +2382,14 @@ def main():
                   ownedPostgresConnectivityDiagnostic=args.pg_connectivity_diagnostics,
                   externalIsolatedPostgresStatistics=args.isolated_postgres_statistics,
                   ownedPostgresWALSyncMethod=args.pg_wal_sync_method,
-                  baselineBinarySHA256=sha(args.baseline_binary) if args.kind != 'candidate' else None,candidateBinarySHA256=sha(args.candidate_binary),
+                  candidateBinarySHA256=sha(args.candidate_binary),
                   singleCore=args.single_core, dedicatedRoomCore=args.dedicated_room_core, runnerSHA256=sha(Path(__file__)),
                   capacityProofSHA256=sha(ROOT/'IMV2/scripts/v2_benchmark_capacity_10k.py'),
                   loaderBinarySHA256=sha(args.loader_binary),loaderContract=loader_contract,
                   loaderRampPerSecond=args.loader_ramp_per_second,loaderRampBatchSize=args.loader_ramp_batch_size,
                   loaderWorkloadRampPerSecond=args.loader_workload_ramp_per_second,
-                  benchmarkWireVersions=dict(baseline=45,candidate=CANDIDATE_WIRE_VERSION),
-                  authorizationModes=dict(baseline='legacy', candidate=args.candidate_authorization_mode),
+                  benchmarkWireVersions=dict(candidate=CANDIDATE_WIRE_VERSION),
+                  authorizationModes=dict(candidate=args.candidate_authorization_mode),
                   candidatePolicyControlConnectionsPerNode=args.candidate_policy_control_connections,
                   candidateSyncConnectionsPerNode=args.candidate_sync_connections,
                   candidateMessageWriteConnectionsPerEventLoop=args.candidate_message_write_connections // args.candidate_event_loop_threads,
@@ -2461,8 +2413,8 @@ def main():
                   preparedDurableSend=args.prepared_durable_send,
                   candidateWorkingDiffSHA256=hashlib.sha256(subprocess.check_output(['git','-C',str(ROOT),'diff','--binary','HEAD'])).hexdigest(),
                   receiverVisibilityRunID=str(args.visibility_run_id) if args.visibility_run_id else None,
-                  candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for p in sorted((ROOT/'IMV2Server/Sources').rglob('*')) if p.is_file()},
-                  baselineAccountBinarySHA256=sha(args.baseline_account_binary) if args.kind != 'candidate' else None,
+                  candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for source in ('IMV2Server/Sources', 'IMV2Core/Sources/IMV2RealtimeProtocol')
+                                              for p in sorted((ROOT/source).rglob('*')) if p.is_file()},
                   candidateAccountBinarySHA256=sha(args.candidate_account_binary),
                   edgeSourceSHA256=sha(ROOT/'IMV2/scripts/v2_benchmark_https_edge.py'),canary=args.allow_small_canary,
                   scaledDiagnostic=args.allow_scaled_diagnostic,
@@ -2476,8 +2428,7 @@ def main():
                   appTrustedCASHA256=sha(args.app_trusted_ca) if app_canary_enabled(args) else None,
                   appTLSCertificateSHA256=sha(args.app_tls_certificate) if app_canary_enabled(args) else None,
                   appDeviceID=args.app_device_id if app_canary_enabled(args) else None,
-                  baselineRevision=subprocess.check_output(['git','-C',str(args.baseline_checkout),'rev-parse','HEAD'],text=True).strip() if args.kind != 'candidate' else None,
-                  configurationDefaultsSHA256=sha((args.baseline_checkout or ROOT)/'IMV2Server/.env.example'),
+                  configurationDefaultsSHA256=sha(ROOT/'IMV2Server/.env.example'),
                   candidateRevision=subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip())
     private_json(args.output_dir/'evidence.json',evidence)
     if args.server_deployment:
@@ -2521,18 +2472,10 @@ def main():
             "'wal_sync_method','commit_delay','commit_siblings')"],
             env=dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user), text=True)
         private_json(args.output_dir/'postgres-settings.json', json.loads(settings))
-        results={kind:run_revision(args,kind,actors,counts,manifest) for kind in (('baseline','candidate') if args.kind=='both' else (args.kind,))}
-        if args.kind=='both':
-            baseline=results['baseline']['acknowledgedMessagesPerSecond']
-            candidate=results['candidate']['acknowledgedMessagesPerSecond']
-            ratio=candidate/baseline if candidate is not None and baseline and baseline>0 else None
-            private_json(args.output_dir/'comparison.json',dict(candidateToBaselineThroughputRatio=ratio,
-                         minimumRatio=0.8,accepted=not non_capacity and manifest['users']==50000 and all(r['qualityPassed'] for r in results.values()) and ratio is not None and ratio>=0.8))
+        results['candidate'] = run_revision(args, actors, counts, manifest)
         if not app_canary_enabled(args) and not all(result['qualityPassed'] for result in results.values()):
             raise SystemExit(1)
         if args.capacity_10k and not non_capacity and not all(result['capacity10k']['passed'] for result in results.values()):
-            raise SystemExit(1)
-        if args.kind == 'both' and not non_capacity and (ratio is None or ratio < 0.8):
             raise SystemExit(1)
     finally:
         postgres_cleanup_passed = False

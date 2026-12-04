@@ -27,7 +27,7 @@
 
 使用 [固定的 3,000 档场景](../../load-scenarios/single-room-core-baseline-3000.json) 和同一份 paired direct-ring 快照。运行前记录 fixture manifest 和 Release 二进制摘要。两轮各用一个本机 PostgreSQL 实例、一个 Room Host、一个 Gateway、四个写 EventLoop 和 16 条写连接。比较时以 `steady-3000` 为测量窗口，样本沿用同一连接 ramp。这个单 database 工作负载和上表的历史对照分开记账。
 
-现有 runner 的 `baseline` 分支对应旧 NATS 协议。两版都使用同一份 runner 和 `--kind candidate --nodes 1 --allow-scaled-diagnostic` 参数。把 runner 放到冻结工作树同级的 `IMV2/scripts` 目录，使改造前运行仍读取冻结的 schema；使用 evidence 中的 runner 摘要确认版本一致。新版再添加 `--single-core`。5 万本机客户端用 6 个发压分区和 `--loader-local-port-base 3000` 留出足够的 TCP 源端口。该模式记录短测诊断数据，容量认证仍须另跑持续稳态窗口。
+当时 runner 的 `baseline` 分支对应旧 NATS 协议，这条执行路径现已移除。两版都使用同一份 runner 和 `--kind candidate --nodes 1 --allow-scaled-diagnostic` 参数。把 runner 放到冻结工作树同级的 `IMV2/scripts` 目录，使改造前运行仍读取冻结的 schema；使用 evidence 中的 runner 摘要确认版本一致。新版再添加 `--single-core`。5 万本机客户端用 6 个发压分区和 `--loader-local-port-base 3000` 留出足够的 TCP 源端口。该模式记录短测诊断数据，容量认证仍须另跑持续稳态窗口。
 
 ## 11 月 21 日本机验证
 

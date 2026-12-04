@@ -2847,12 +2847,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
         }
     }
 
-    func roomProfiles() throws -> [V2ClientRoomProfileProjection] {
-        try databasePool.read { db in
-            try Row.fetchAll(db, sql: "SELECT source_event_id, room_id, title, owner_user_id, capacity_class, membership_revision, created_at FROM v2_room_profile_projections ORDER BY created_at DESC, room_id").map(Self.decodeRoomProfileProjection)
-        }
-    }
-
     /// 读取本账号在某房间的已读水位。
     ///
     /// 该值是**有效水位**：同一账号其他设备的已读回执投影，与本设备已经入队（等待发送）
@@ -3131,30 +3125,6 @@ public actor GRDBV2LocalSyncStore: V2LocalSyncStore, V2LocalGroupEventStore, V2C
     static func storageUnsigned(_ value: Int64) throws -> UInt64 {
         guard value >= 0 else { throw V2ClientSyncError.storageRangeExceeded }
         return UInt64(value)
-    }
-
-    static func commandStorageInteger(_ value: UInt64) throws -> Int64 {
-        guard let result = Int64(exactly: value) else {
-            throw V2ClientCommandError.commandConflict
-        }
-        return result
-    }
-
-    static func commandStorageUnsigned(_ value: Int64) throws -> UInt64 {
-        guard let result = UInt64(exactly: value) else { throw V2ClientCommandError.commandConflict }
-        return result
-    }
-
-    static func commandStorageInteger(_ row: Row, column: String) throws -> Int64 {
-        let value: DatabaseValue = row[column]
-        guard case .int64(let integer) = value.storage, integer >= 0 else {
-            throw V2ClientCommandError.commandConflict
-        }
-        return integer
-    }
-
-    static func commandStorageUnsigned(_ row: Row, column: String) throws -> UInt64 {
-        UInt64(try commandStorageInteger(row, column: column))
     }
 
     private static func projectionStorageUnsigned(_ row: Row, column: String) throws -> UInt64 {

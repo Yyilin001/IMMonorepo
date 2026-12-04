@@ -41,8 +41,6 @@ package protocol V2GatewayGroupEventLogHandling: Sendable {
         context: V2PreparedGroupEventPageEncodingContext
     ) async throws -> V2PreparedGroupEventPullResult
     func subscribe(roomID: RoomID, actorUserID: UserID) async throws -> V2GroupEventSubscription
-    func recordCommittedDirectRoomLogMessage(_ message: V2AcceptedMessage) async
-    func recordCommittedDirectRoomLogEvent(_ event: V2DirectRoomLiveEvent) async
 }
 
 extension V2GatewayGroupEventLogHandling {
@@ -61,6 +59,4 @@ extension V2GatewayGroupEventLogHandling {
         ))
     }
 
-    package func recordCommittedDirectRoomLogMessage(_: V2AcceptedMessage) async {}
-    package func recordCommittedDirectRoomLogEvent(_: V2DirectRoomLiveEvent) async {}
 }

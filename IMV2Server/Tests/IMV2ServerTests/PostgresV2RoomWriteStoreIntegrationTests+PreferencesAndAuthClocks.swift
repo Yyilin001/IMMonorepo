@@ -13,7 +13,6 @@ import IMV2Core
 import IMV2ActorContracts
 import IMV2ServerHTTP
 import PostgresNIO
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 import SQLKit
 import Synchronization

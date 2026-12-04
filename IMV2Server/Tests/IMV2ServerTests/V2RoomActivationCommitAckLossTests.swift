@@ -1,4 +1,3 @@
-@testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
 import FluentPostgresDriver

@@ -3,8 +3,6 @@
 import HTTPTypes
 import Foundation
 import IMV2ActorContracts
-@testable import IMV2Server
-@testable import IMV2ServerInfrastructure
 @testable import IMV2ServerHTTP
 import Testing
 import Vapor
@@ -286,11 +284,6 @@ struct V2VaporMetricsRoutesTests {
                 entries: 49_999, hits: 211, misses: 31,
                 insertions: 61_000, evictions: 11_001, expirations: 7
             ),
-            directRoomLogEventCache: .init(
-                cachedEvents: 31, cachedRooms: 7, cachedBytes: 4096,
-                hits: 101, misses: 9, bypassedIneligibleEvents: 3,
-                pendingWrites: 5, droppedWrites: 2
-            ),
             preparedGroupEventPageCache: .init(
                 entries: 23, bytes: 8192, hits: 401,
                 misses: 17, evictions: 4
@@ -552,11 +545,6 @@ struct V2VaporMetricsRoutesTests {
             #expect(body.contains("im_v2_gateway_message_send_rejected_total{reason=\"connection_bytes\"} 0"))
             #expect(body.contains("im_v2_gateway_message_send_rejected_total{reason=\"process_bytes\"} 0"))
             #expect(body.contains("im_v2_gateway_event_loop_lag_milliseconds_max 11"))
-            #expect(body.contains("im_v2_direct_room_log_event_cache_entries 31"))
-            #expect(body.contains("im_v2_direct_room_log_event_cache_lookups_total{outcome=\"hit\"} 101"))
-            #expect(body.contains("im_v2_direct_room_log_event_cache_lookups_total{outcome=\"miss\"} 9"))
-            #expect(body.contains("im_v2_direct_room_log_event_cache_pending_writes 5"))
-            #expect(body.contains("im_v2_direct_room_log_event_cache_dropped_writes_total 2"))
             #expect(body.contains("im_v2_prepared_group_event_page_cache_entries 23"))
             #expect(body.contains("im_v2_prepared_group_event_page_cache_bytes 8192"))
             #expect(body.contains("im_v2_prepared_group_event_page_cache_lookups_total{outcome=\"hit\"} 401"))

@@ -6,7 +6,6 @@ import IMV2ActorContracts
 import IMV2ActorRuntime
 import IMV2Core
 import Synchronization
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 /// Runs a database business operation in the shared native Host's room lane.

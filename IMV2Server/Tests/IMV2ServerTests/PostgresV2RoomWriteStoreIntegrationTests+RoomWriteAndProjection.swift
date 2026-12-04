@@ -696,18 +696,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Push wake retries reclaim expired leases without double-spending admission")
     func pushWakeRetryRecoveryPreservesAdmissionBudget() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let room = UUID(uuidString: "00000000-0000-0000-0000-000000000301")!
@@ -756,30 +745,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(state.admittedAt == now)
             #expect(budget.usedWorkUnits == 1)
             #expect(budget.usedNewKeyOperations == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("muted conversation suppresses a generic Push wake before budget admission")
     func mutedConversationSuppressesPushWake() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let room = UUID(uuidString: "00000000-0000-0000-0000-000000000311")!
@@ -823,13 +794,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(state.suppressionReason == "conversation_muted")
             #expect(budget.usedWorkUnits == 0)
             #expect(budget.usedNewKeyOperations == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -984,18 +948,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Push endpoint encryption is device-bound and late rejection cannot disable a fresh registration")
     func pushEndpointRegistrationUsesGenerationFence() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("""
                 INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at)
@@ -1034,14 +987,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
             try await store.disable(current, now: now.addingTimeInterval(3))
             #expect(try await store.endpoint(for: deviceID) == nil)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

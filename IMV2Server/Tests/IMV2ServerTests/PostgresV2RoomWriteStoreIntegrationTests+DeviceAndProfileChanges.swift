@@ -24,13 +24,7 @@ import VaporTesting
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("registration cancellation serializes before, after and concurrently with issuance", arguments: ["before", "after", "race"])
     func registrationCancellationOrdering(order: String) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             try await V2SchemaReadiness.verify(database: resources.database(.psql))
             let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
             let key = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 0x61, count: 32))
@@ -72,20 +66,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im_v2.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im_v2.device_registration_cancellations WHERE cancelled_at IS NOT NULL", on: sql) == 1)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch { try? await resources.shutdown(); throw error }
+        }
     }
 
     @Test("registration cancellation proof isolates identity, survives issue deadline, and rolls back with revocation")
     func registrationCancellationIsolationAndRollback() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
             let issuer = try V2PostgresDeviceCredentialService(database: resources.database(.psql), tokenHMACKey: .init(rawBytes: Data(repeating: 0x63, count: 32)),
                 replayEnvelopeKey: .init(rawBytes: Data(repeating: 0x64, count: 32)), maximumSessionLifetime: 120, now: { start })
@@ -133,20 +119,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 replayEnvelopeKey: .init(rawBytes: Data(repeating: 0x64, count: 32)), now: { start.addingTimeInterval(90) })
             #expect(try await lateIssuer.register(expiredRequest) == .deviceUnavailable)
             #expect(try await count("im_v2.device_registration_cancellations", on: sql) == 5)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch { try? await resources.shutdown(); throw error }
+        }
     }
 
     @Test("cancellation authority and issued credentials share the same commit")
     func registrationCancellationIssuanceRollback() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
             let issuer = try V2PostgresDeviceCredentialService(database: resources.database(.psql), tokenHMACKey: .init(rawBytes: Data(repeating: 0x65, count: 32)),
                 replayEnvelopeKey: .init(rawBytes: Data(repeating: 0x66, count: 32)), now: { start })
@@ -174,9 +152,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             await #expect(throws: V2SchemaReadinessError.unavailableTable("im_v2.device_registration_cancellations[proof-bound]")) {
                 try await V2SchemaReadiness.verify(database: resources.database(.psql))
             }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch { try? await resources.shutdown(); throw error }
+        }
     }
 
     @Test("revoke-only capability survives rotation, isolates sessions and commits atomically")
@@ -1058,7 +1034,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     }
 
-    @Test("room pulls intersect original and mutation visibility and advance hidden tails", arguments: ["personal", "roomLog", "cachedRoomLog"], ["edit", "withdraw", "reaction"])
+    @Test("room pulls intersect original and mutation visibility and advance hidden tails", arguments: ["personal", "roomLog"], ["edit", "withdraw", "reaction"])
     func roomMutationHistoricalRead(_ kind: String, operation: String) async throws {
         let mode: V2GroupCapacityClass = kind == "personal" ? .standard : .large
         try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
@@ -1068,9 +1044,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let sender = try V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { now })
             guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "original visible text")) else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            let cache = V2DirectRoomLogEventCache(configuration: .init(maximumEvents: 16, maximumBytes: 65_536, maximumEventsPerRoom: 16, shardCount: 1))
-            if kind == "cachedRoomLog" { await cache.recordCommittedPlainDirectMessage(message) }
-            let reader = PostgresV2GroupEventLogStore(database: database, directRoomLogEventCache: kind == "cachedRoomLog" ? cache : nil)
+            let reader = PostgresV2GroupEventLogStore(database: database)
             // User two misses an edit while absent, then rejoins. User three
             // has never had any accepted-time membership interval.
             try await sql.raw("UPDATE im_v2.room_memberships SET left_revision=1 WHERE user_id=\(bind: memberTwoUUID)").run()

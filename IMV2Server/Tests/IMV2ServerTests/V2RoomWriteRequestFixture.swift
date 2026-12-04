@@ -1,4 +1,3 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import IMV2ServerInfrastructure
 

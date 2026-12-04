@@ -1,6 +1,5 @@
 import Foundation
 import IMV2Core
-import IMV2ServerApplication
 import IMV2ServerContracts
 
 // Only concrete spies opt into these scalar compositions. No protocol gets a default implementation.

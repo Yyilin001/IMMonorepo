@@ -1,7 +1,6 @@
 import Foundation
 import Synchronization
 import IMV2ActorContracts
-import IMV2ActorRuntime
 
 /// Published values have no mutable session or RPC lifecycle state.
 package struct V2RoomClusterRoutingSnapshot: Sendable {

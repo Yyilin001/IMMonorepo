@@ -14,28 +14,6 @@ public struct V2ActorInviteTokenDigestWire: Codable, Equatable, Sendable {
     public init(bytes: Data) { self.bytes = bytes }
 }
 
-public struct V2ActorCreateGroupInviteWire: Codable, Equatable, Sendable {
-    public let roomID: RoomID
-    public let actorUserID: UserID
-    public let operationID: GroupInviteOperationID
-    public let lifetime: TimeInterval
-    public let maximumApprovedUses: Int
-    public init(roomID: RoomID, actorUserID: UserID, operationID: GroupInviteOperationID, lifetime: TimeInterval, maximumApprovedUses: Int) {
-        self.roomID = roomID; self.actorUserID = actorUserID; self.operationID = operationID
-        self.lifetime = lifetime; self.maximumApprovedUses = maximumApprovedUses
-    }
-}
-public struct V2ActorDecideGroupJoinWire: Codable, Equatable, Sendable {
-    public let roomID: RoomID
-    public let requestID: GroupJoinRequestID
-    public let reviewerUserID: UserID
-    public let operationID: GroupJoinDecisionOperationID
-    public let decision: V2GroupJoinDecision
-    public init(roomID: RoomID, requestID: GroupJoinRequestID, reviewerUserID: UserID, operationID: GroupJoinDecisionOperationID, decision: V2GroupJoinDecision) {
-        self.roomID = roomID; self.requestID = requestID; self.reviewerUserID = reviewerUserID
-        self.operationID = operationID; self.decision = decision
-    }
-}
 public struct V2ActorActiveGroupInvitesQueryWire: Codable, Equatable, Sendable {
     public let roomID: RoomID
     public let actorUserID: UserID
@@ -96,16 +74,6 @@ public struct V2ActorInvitePreviewBySecretWire: Codable, Equatable, Sendable {
     public let secret: V2ActorInviteSecretWire
     public init(applicantUserID: UserID, secret: V2ActorInviteSecretWire) { self.applicantUserID = applicantUserID; self.secret = secret }
 }
-public struct V2ActorSubmitGroupJoinWire: Codable, Equatable, Sendable {
-    public let applicantUserID: UserID
-    public let operationID: GroupJoinRequestOperationID
-    public let secret: V2ActorInviteSecretWire
-    public let note: String?
-    public init(applicantUserID: UserID, operationID: GroupJoinRequestOperationID, secret: V2ActorInviteSecretWire, note: String?) {
-        self.applicantUserID = applicantUserID; self.operationID = operationID; self.secret = secret; self.note = note
-    }
-}
-
 public struct V2ActorInvitationPublicIdentityWire: Codable, Equatable, Sendable {
     public let userID: UserID
     public let handle: String
@@ -282,23 +250,6 @@ public struct V2ActorStoredGroupInviteWire: Codable, Equatable, Sendable {
         self.inviteID = inviteID; self.roomID = roomID; self.roomTitle = roomTitle; self.createdByUserID = createdByUserID
         self.creationOperationID = creationOperationID; self.state = state; self.expiresAt = expiresAt
         self.maximumApprovedUses = maximumApprovedUses; self.approvedUseCount = approvedUseCount; self.createdAt = createdAt; self.persistedTimes = persistedTimes
-    }
-}
-/// 构造此所有者输入前，已完成配额预留和摘要解析。
-public struct V2ActorJoinSubmissionPersistenceWire: Codable, Equatable, Sendable {
-    public let requestID: GroupJoinRequestID
-    public let applicantUserID: UserID
-    public let operationID: GroupJoinRequestOperationID
-    public let tokenDigest: V2ActorInviteTokenDigestWire
-    public let note: String?
-    public let createdAt: Date
-    public let maximumPendingRequestsPerApplicant: Int
-    public let maximumPendingRequestsPerInvite: Int
-    public init(requestID: GroupJoinRequestID, applicantUserID: UserID, operationID: GroupJoinRequestOperationID, tokenDigest: V2ActorInviteTokenDigestWire, note: String?, createdAt: Date, maximumPendingRequestsPerApplicant: Int, maximumPendingRequestsPerInvite: Int) {
-        self.requestID = requestID; self.applicantUserID = applicantUserID; self.operationID = operationID
-        self.tokenDigest = tokenDigest; self.note = note; self.createdAt = createdAt
-        self.maximumPendingRequestsPerApplicant = maximumPendingRequestsPerApplicant
-        self.maximumPendingRequestsPerInvite = maximumPendingRequestsPerInvite
     }
 }
 public struct V2ActorGroupJoinRequestRecordWire: Codable, Equatable, Sendable {

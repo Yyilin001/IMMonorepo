@@ -4,7 +4,6 @@ import IMV2ActorContracts
 import IMV2Core
 import IMV2ActorRuntime
 import Testing
-@testable import IMV2ActorCluster
 
 @Suite("Committed placement and physical handoff")
 struct V2ActorPlacementCoordinatorTests {

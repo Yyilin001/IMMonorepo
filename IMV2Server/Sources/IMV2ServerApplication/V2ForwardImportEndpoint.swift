@@ -1,6 +1,5 @@
 import IMV2ServerContracts
 import Foundation
-import IMV2Core
 
 /// 按物理归属分发的投递注册表。
 ///

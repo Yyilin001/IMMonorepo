@@ -6,7 +6,7 @@ import IMV2ServerContracts
 /// Publication has independent durable/transient gates. The shard's delivery
 /// gate is another object; a two-hop publish never waits for its own permits.
 public actor V2RealtimeFanoutDispatcher {
-    public enum Failure: Error { case overloaded, rejected, closed, locationUnknown }
+    public enum Failure: Error { case closed, locationUnknown }
     private let transport: any V2RealtimeShardTransport
     private let metrics: V2ActorRealtimeMetrics?
     private var durable = 0
@@ -46,99 +46,6 @@ public actor V2RealtimeFanoutDispatcher {
         case .notInstalled: throw Failure.locationUnknown
         }
     }
-    private struct PreparedPublication: Sendable {
-        let topic: V2RealtimeTopic
-        let payload: V2RealtimePayload
-        let route: V2RealtimeShardDescriptor
-    }
-    private enum BatchEvent: Sendable {
-        case prepared(Int, Result<PreparedPublication, any Error>)
-        case settled(V2GatewayRealtimeIdentity?, Result<Void, any Error>)
-    }
-    /// One owned pass: preparation and publication share eight actual children.
-    /// Only known prepared candidates use ordinal order; unresolved rooms have
-    /// no cross-room FIFO contract. The native gate remains authoritative.
-    func publishBatch(count: Int,
-        prepare: @escaping @Sendable (Int) async throws -> (V2RealtimeTopic, V2RealtimePayload),
-        onSettled: @escaping @Sendable (Int, Result<Void, any Error>) async throws -> Void
-    ) async throws {
-        guard !closed else { throw Failure.closed }
-        let transport = transport
-        let terminal = await withTaskGroup(of: BatchEvent.self) { group in
-            var ready = [PreparedPublication?](repeating: nil, count: count)
-            var next = 0, active = 0
-            var peers: [V2GatewayRealtimeIdentity: Int] = [:]
-            var terminal: (any Error)?
-            while true {
-                if Task.isCancelled, terminal == nil { terminal = CancellationError() }
-                while terminal == nil, active < 8 {
-                    if let index = ready.indices.first(where: { index in
-                        guard let value = ready[index] else { return false }
-                        return peers[value.route.endpoint.identity, default: 0] < 2
-                    }), let value = ready[index] {
-                        ready[index] = nil
-                        let peer = value.route.endpoint.identity
-                        peers[peer, default: 0] += 1; active += 1
-                        group.addTask {
-                            let result: Result<Void, any Error>
-                            do { try Task.checkCancellation(); try await self.publishPrepared(value); result = .success(()) }
-                            catch { result = .failure(error) }
-                            do {
-                                if case .failure(let error) = result, error is CancellationError { throw error }
-                                try await onSettled(index, result)
-                                return .settled(peer, .success(()))
-                            } catch { return .settled(peer, .failure(error)) }
-                        }
-                    } else if next < count {
-                        let index = next; next += 1; active += 1
-                        group.addTask {
-                            do {
-                                try Task.checkCancellation()
-                                let (topic, payload) = try await prepare(index)
-                                let route = try await transport.resolve(partitionID: V2RealtimeTopicKey(topic).partitionID())
-                                return .prepared(index, .success(.init(topic: topic, payload: payload, route: route)))
-                            } catch { return .prepared(index, .failure(error)) }
-                        }
-                    } else { break }
-                }
-                guard active > 0, let event = await group.next() else { break }
-                active -= 1
-                switch event {
-                case .prepared(let index, .success(let value)):
-                    if terminal == nil { ready[index] = value }
-                case .prepared(let index, .failure(let error)):
-                    if error is CancellationError { if terminal == nil { terminal = error } }
-                    else if terminal == nil {
-                        // Persistence callbacks are actual children too, and a
-                        // fatal callback prevents new dispatch without dropping
-                        // already submitted publications or their callbacks.
-                        active += 1
-                        group.addTask {
-                            do { try await onSettled(index, .failure(error)); return .settled(nil, .success(())) }
-                            catch { return .settled(nil, .failure(error)) }
-                        }
-                    }
-                case .settled(let peer, let result):
-                    if let peer { peers[peer, default: 1] -= 1 }
-                    if case .failure(let error) = result, terminal == nil { terminal = error }
-                }
-            }
-            return terminal
-        }
-        if let terminal { throw terminal }
-    }
-    private func publishPrepared(_ value: PreparedPublication) async throws {
-        guard !closed else { throw Failure.closed }
-        guard durable < 8 else { throw V2RealtimePublicationBackpressure.globalRPCs }
-        durable += 1
-        defer {
-            durable -= 1
-            if durable + transient == 0 { let old = drainWaiters; drainWaiters.removeAll(); for waiter in old { waiter.resume() } }
-        }
-        // No resolve here: the original exact descriptor/token is revalidated
-        // by Transport.publish immediately before native admission.
-        try await send(topic: value.topic, payload: value.payload, route: value.route)
-    }
     public func shutdown() async {
         closed = true
         if durable + transient > 0 { await withCheckedContinuation { drainWaiters.append($0) } }
@@ -166,8 +73,7 @@ public protocol V2LifecycleTypingPublishing: Sendable {
     func publishTyping(_ state: V2TypingState, sourceConnectionID: UUID) async
 }
 
-public struct V2ActorRealtimePublisher: V2GroupEventWakePublishing,
-    V2LiveActivityInterestManaging, V2LiveActivityPublishing, V2LifecycleTypingPublishing, V2UserSyncWakePublishing, Sendable {
+public struct V2ActorRealtimePublisher: V2LiveActivityInterestManaging, V2LiveActivityPublishing, V2LifecycleTypingPublishing, V2UserSyncWakePublishing, Sendable {
     public typealias TopicResolver = @Sendable (V2RealtimeTopicKind, String) async throws -> V2RealtimeTopic
     private let interests: V2RealtimeInterestCoordinator
     private let fanout: V2RealtimeFanoutDispatcher
@@ -193,30 +99,6 @@ public struct V2ActorRealtimePublisher: V2GroupEventWakePublishing,
     }
     public func activateUser(userID: UserID) async throws { try await interests.activate(topic(.userSync, userID.rawValue)) }
     public func deactivateUser(userID: UserID) async { if let topic = try? await topic(.userSync, userID.rawValue) { await interests.deactivate(topic) } }
-    /// A relay/commit observer already knows the actual data owner. Avoid a
-    /// second business routing lookup just to construct its signed envelope.
-    public func publish(_ wake: V2GroupEventWake, dataOwner: V2RoomDataOwner) async throws {
-        try await fanout.publish(topic: .init(kind: .roomEvents, id: wake.roomID.rawValue, owner: dataOwner),
-            payload: .roomWake(roomID: wake.roomID, highWatermark: wake.highWatermark))
-    }
-    public func publishBatch(_ wakes: [V2GroupEventWake],
-        onSettled: @escaping @Sendable (Int, Result<Void, any Error>) async throws -> Void
-    ) async throws {
-        let topic = topic
-        try await fanout.publishBatch(count: wakes.count, prepare: { index in
-            let wake = wakes[index]
-            return (try await topic(.roomEvents, wake.roomID.rawValue),
-                .roomWake(roomID: wake.roomID, highWatermark: wake.highWatermark))
-        }, onSettled: onSettled)
-    }
-    public func publish(_ wake: V2UserSyncWake, dataOwner: V2RoomDataOwner) async throws {
-        let user = try UserID(wake.userID)
-        try await fanout.publish(topic: .init(kind: .userSync, id: user.rawValue, owner: dataOwner),
-            payload: .userSync(userID: user, highWatermark: wake.highWatermark))
-    }
-    public func publish(_ wake: V2GroupEventWake) async throws {
-        try await fanout.publish(topic: topic(.roomEvents, wake.roomID.rawValue), payload: .roomWake(roomID: wake.roomID, highWatermark: wake.highWatermark))
-    }
     public func publish(_ wake: V2UserSyncWake) async throws {
         let user = try UserID(wake.userID)
         try await fanout.publish(topic: topic(.userSync, user.rawValue), payload: .userSync(userID: user, highWatermark: wake.highWatermark))

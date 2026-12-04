@@ -19,7 +19,7 @@ class Capacity10kProofTests(unittest.TestCase):
         args = SimpleNamespace(shared_postgres=True, dedicated_room_core=True)
         with patch.object(benchmark, 'fault_read_query', return_value='t'), patch.object(benchmark, 'seed') as seed:
             with self.assertRaisesRegex(RuntimeError, 'imv2_room_dispatch'):
-                benchmark.run_revision(args, 'candidate', None, None, None)
+                benchmark.run_revision(args, None, None, None)
             seed.assert_not_called()
 
     def test_full_proof_requires_window_population_rate_gateway_latency_and_foreground(self):
@@ -287,33 +287,26 @@ class LoaderFailureReportDrainTests(unittest.TestCase):
 
 class CandidateAuthorizationConfigurationTests(unittest.TestCase):
     def test_candidate_only_does_not_require_frozen_baseline_binaries(self):
-        args = SimpleNamespace(kind='candidate', baseline_checkout=None, baseline_binary=None,
-            baseline_account_binary=None, candidate_binary=Path('gateway'),
+        args = SimpleNamespace(candidate_binary=Path('gateway'),
             candidate_account_binary=Path('account'), loader_binary=Path('loader'))
         self.assertEqual(benchmark.required_benchmark_binaries(args), [Path('gateway'), Path('account'), Path('loader')])
-        for kind in ('baseline', 'both'):
-            args.kind = kind
-            with self.subTest(kind=kind), self.assertRaises(ValueError):
-                benchmark.required_benchmark_binaries(args)
-        args.baseline_checkout, args.baseline_binary, args.baseline_account_binary = Path('frozen'), Path('old-gateway'), Path('old-account')
-        self.assertEqual(len(benchmark.required_benchmark_binaries(args)), 5)
 
     def test_two_message_loops_preserve_node_pool_budgets(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             (fixture / 'access-token-hmac-key.base64').write_text('test-fixture')
-            args = SimpleNamespace(baseline_checkout=None, fixture=fixture,
+            args = SimpleNamespace(fixture=fixture,
                 gateway_port=21453, metrics_port=23464, pg_user='test', pg_host='localhost', pg_port=24533)
             manifest = dict(userBucket='user-a', shardID='room-a', capacityProfileID='standard', commandWindowLimit=100)
-            defaults = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            defaults = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertNotIn('IM_V2_GATEWAY_HEARTBEAT_DIAGNOSTICS', defaults)
             self.assertNotIn('IM_V2_GATEWAY_COVERAGE_DIAGNOSTICS', defaults)
             args.candidate_coverage_diagnostics = True
-            diagnostic = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            diagnostic = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(diagnostic['IM_V2_GATEWAY_COVERAGE_DIAGNOSTICS'], 'true')
             args.candidate_coverage_diagnostics = False
             args.candidate_heartbeat_diagnostics = True
-            diagnostic = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            diagnostic = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(diagnostic['IM_V2_GATEWAY_HEARTBEAT_DIAGNOSTICS'], 'true')
             args.candidate_heartbeat_diagnostics = False
             self.assertEqual(defaults['IM_V2_DATABASE_EVENT_LOOP_THREADS'], '4')
@@ -321,17 +314,17 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             self.assertEqual(defaults['IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS'], '1')
             args.candidate_message_write_connections = 4
             args.candidate_event_loop_threads = 1
-            one = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            one = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(one['IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP'], '4')
             args.candidate_event_loop_threads = 2
-            two = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            two = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(two['IM_V2_SEND_PATH_TRACE_MODE'], 'off')
             self.assertEqual(two['IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'], 'true')
             self.assertEqual(two['IM_V2_ACTOR_BINARY_INVOCATIONS_ENABLED'], 'true')
             args.candidate_actor_binary_invocations = 'enabled'
             args.candidate_send_path_trace_mode = 'all'
             args.candidate_message_write_prepared_queries = 'disabled'
-            comparison = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            comparison = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(comparison['IM_V2_SEND_PATH_TRACE_MODE'], 'all')
             self.assertEqual(comparison['IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'], 'false')
             self.assertEqual(comparison['IM_V2_ACTOR_BINARY_INVOCATIONS_ENABLED'], 'true')
@@ -339,7 +332,7 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             self.assertEqual(two['IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS'], '1')
             self.assertEqual(two['IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP'], '2')
             args.candidate_policy_control_connections = 8
-            control = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            control = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(control['IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP'], '8')
             for key, value in comparison.items():
                 if key != 'IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP':
@@ -356,16 +349,16 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             (fixture / 'access-token-hmac-key.base64').write_text('test-fixture')
-            args = SimpleNamespace(baseline_checkout=None, fixture=fixture,
+            args = SimpleNamespace(fixture=fixture,
                 gateway_port=21453, metrics_port=23464, account_port=8444,
                 pg_user='test', pg_host='localhost', pg_port=24533, candidate_sync_connections=2)
             manifest = dict(userBucket='user-a', shardID='room-a', capacityProfileID='standard', commandWindowLimit=100)
-            gateway = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+            gateway = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(gateway['IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP'], '2')
             self.assertEqual(gateway['IM_V2_SYNC_DATABASE_WORK_LIMIT'], '2')
             self.assertEqual(gateway['IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP'], '12')
             self.assertEqual(gateway['IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP'], '2')
-            account = benchmark.account_env(args, 'candidate', 'test_database', fixture, manifest)
+            account = benchmark.account_env(args, 'test_database', fixture, manifest)
             self.assertEqual(account['IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP'], '1')
             self.assertEqual(account['IM_V2_SYNC_DATABASE_WORK_LIMIT'], '1')
 
@@ -373,28 +366,27 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             (fixture / 'access-token-hmac-key.base64').write_text('test-fixture')
-            args = SimpleNamespace(baseline_checkout=None, fixture=fixture,
+            args = SimpleNamespace(fixture=fixture,
                 gateway_port=21453, metrics_port=23464, pg_user='test', pg_host='localhost', pg_port=24533)
             manifest = dict(userBucket='user-a', shardID='room-a', capacityProfileID='standard', commandWindowLimit=100)
             for window in (4, 8):
                 args.candidate_message_send_inflight_per_connection = window
-                env = benchmark.gateway_env(args, 'candidate', 'test_database', 0, fixture, manifest)
+                env = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
                 self.assertEqual(env['IM_V2_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION'], str(window))
-                self.assertEqual(benchmark.benchmark_message_send_window(args, 'candidate'), window)
-                self.assertEqual(benchmark.benchmark_message_send_window(args, 'baseline'), 8)
+                self.assertEqual(benchmark.benchmark_message_send_window(args), window)
             args.planned_reconnect_inflight_canary = True
-            self.assertEqual(benchmark.benchmark_message_send_window(args, 'candidate'), 1)
+            self.assertEqual(benchmark.benchmark_message_send_window(args), 1)
 
     def test_message_transport_and_depth_are_explicit_and_owned(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'access-token-hmac-key.base64').write_text('test-fixture')
-            args = SimpleNamespace(baseline_checkout=None, fixture=root,
+            args = SimpleNamespace(fixture=root,
                 output_dir=Path('/tmp/imv2-socket-test'), kind='candidate', shared_postgres=False,
                 gateway_port=21453, metrics_port=23464, pg_user='test', pg_host='localhost', pg_port=24533,
                 candidate_message_write_transport='unix', candidate_message_write_pipeline_depth=1)
             manifest = dict(userBucket='user-a', shardID='room-a', capacityProfileID='standard', commandWindowLimit=100)
-            values = benchmark.gateway_env(args, 'candidate', 'test_database', 0, root, manifest)
+            values = benchmark.gateway_env(args, 'test_database', 0, root, manifest)
             self.assertEqual(values['IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'], '1')
             mapping = json.loads(values['IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON'])
             self.assertEqual(mapping, {values['IM_V2_DATABASE_URL']: '/tmp/imv2-socket-test/pg-socket/.s.PGSQL.24533'})
@@ -402,26 +394,24 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             with self.assertRaises(ValueError): benchmark.candidate_message_write_socket(args)
             args.candidate_message_write_transport = 'tcp'
             self.assertIsNone(benchmark.candidate_message_write_socket(args))
-            values = benchmark.gateway_env(args, 'candidate', 'test_database', 0, root, manifest)
+            values = benchmark.gateway_env(args, 'test_database', 0, root, manifest)
             self.assertNotIn('IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON', values)
 
     def test_selected_memory_path_requires_durable_startup_evidence(self):
         args = SimpleNamespace()
-        proof = benchmark.verify_candidate_authorization_mode(args, 'candidate',
+        proof = benchmark.verify_candidate_authorization_mode(args,
             lambda _: json.dumps(dict(activeDeployments=1, revision=1)))
         self.assertTrue(proof['memoryDeploymentChecked'])
         for observed in (dict(activeDeployments=0, revision=None), dict(activeDeployments=1, revision=2)):
             with self.subTest(observed=observed), self.assertRaises(RuntimeError):
-                benchmark.verify_candidate_authorization_mode(args, 'candidate', lambda _: json.dumps(observed))
+                benchmark.verify_candidate_authorization_mode(args, lambda _: json.dumps(observed))
         def unexpected_query(_):
-            self.fail('legacy/baseline cannot query a table unavailable in frozen schemas')
-        self.assertFalse(benchmark.verify_candidate_authorization_mode(args, 'baseline',
-            unexpected_query)['memoryDeploymentChecked'])
+            self.fail('unsupported authorization mode should fail before issuing SQL')
         args.candidate_authorization_mode = 'legacy'
         with self.assertRaises(ValueError):
-            benchmark.verify_candidate_authorization_mode(args, 'candidate', unexpected_query)
+            benchmark.verify_candidate_authorization_mode(args, unexpected_query)
 
-    def test_real_generated_configs_enable_memory_only_for_candidate(self):
+    def test_real_generated_configs_enable_memory_for_each_node(self):
         for mode, dedicated_core in ((None, False), ('memory', False), ('memory', True)):
             with self.subTest(mode=mode, dedicated_core=dedicated_core), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -444,15 +434,11 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
                 core_name = 'room-core' if dedicated_core else 'gateway-0'
                 for name in hosts + ['account']:
                     node = actors / name
-                    candidate = json.loads((node / 'candidate.json').read_text())
-                    baseline = json.loads((node / 'baseline.json').read_text())
+                    candidate = json.loads((node / 'configuration.json').read_text())
                     self.assertEqual(candidate['hostID'] is not None, name == core_name)
                     self.assertEqual([peer['serviceID'] for peer in candidate['peers']], [core_name])
                     self.assertEqual(len({peer['port'] for peer in candidate['realtimePeers']}),
                         len(candidate['realtimePeers']))
-                    self.assertNotIn('policyPlacement', baseline)
-                    self.assertFalse(any(permission.startswith(('policy', 'realtime'))
-                        for service in baseline['services'] for permission in service['permissions']))
                     current = candidate['policyPlacement']
                     if placement is None:
                         placement = current
@@ -468,8 +454,6 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
                         if service['hostIDs']:
                             self.assertIn('policyRegistration', service['permissions'])
                             self.assertNotIn('policyRevocation', service['permissions'])
-                self.assertEqual(candidate['hostID'], baseline['hostID'])
-                self.assertEqual(candidate['signingKeyPath'], baseline['signingKeyPath'])
 
 
 class NotificationLossProofTests(unittest.TestCase):
@@ -480,7 +464,7 @@ class NotificationLossProofTests(unittest.TestCase):
                      planned_reconnect_inflight_canary=False, app_outbox_canary=False,
                      app_multi_device_canary=False, preclose_recovery_witness=False)
         benchmark.room_notification_loss_constraints(SimpleNamespace(**valid), dict(users=120))
-        for field, value in [('kind', 'both'), ('allow_small_canary', False), ('shared_postgres', True),
+        for field, value in [('allow_small_canary', False), ('shared_postgres', True),
                              ('planned_reconnect_inflight_canary', True)]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 benchmark.room_notification_loss_constraints(SimpleNamespace(**dict(valid, **{field: value})), dict(users=120))

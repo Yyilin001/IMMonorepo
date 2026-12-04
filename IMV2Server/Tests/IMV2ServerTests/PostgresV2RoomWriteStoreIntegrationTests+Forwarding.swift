@@ -138,20 +138,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("disabled content review creates no job for message acceptance or editing")
     func disabledContentReviewSkipsDurableJobs() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -196,32 +183,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
             #expect(try await count("im_v2.content_review_jobs", on: sql) == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("content review jobs commit with messages, fence expired leases, and persist review decisions")
     func contentReviewJobsAreTransactionalLeaseFencedAndDurablyResolved() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -375,30 +342,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let replayedLease = try #require(try await slowStore.claimPending(now: now.addingTimeInterval(52), leaseDuration: 10, limit: 1).first)
             #expect(replayedLease.input.messageID == slowReview.messageID)
             #expect(replayedLease.attempt == 1)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("a content-review escalation keeps the message visible and opens exactly one review case")
     func contentReviewEscalationDoesNotRedactTheMessage() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -459,30 +408,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.content_review_cases", on: sql) == 1)
             #expect(try await count("im_v2.moderation_operations", on: sql) == 0)
             #expect(try await count("im_v2.moderation_audit_entries", on: sql) == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("a content policy violation resumes its staged finding after a crash following authoritative redaction")
     func contentReviewViolationUsesAuthoritativeRedaction() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -567,13 +498,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.content_review_findings", on: sql) == 1)
             #expect(try await count("im_v2.moderation_operations", on: sql) == 1)
             #expect(try await count("im_v2.moderation_audit_entries", on: sql) == 1)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

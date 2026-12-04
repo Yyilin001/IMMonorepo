@@ -1,7 +1,6 @@
 import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
-import IMV2Core
 import SQLKit
 
 /// Executes policy mutations on the caller's locked transaction connection.

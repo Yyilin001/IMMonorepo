@@ -1,8 +1,6 @@
 import IMV2ServerApplication
-import IMV2ServerContracts
 import FluentKit
 import Foundation
-import IMV2Core
 import SQLKit
 
 /// 单个房间归属所需的媒体数据库与提供方组合。

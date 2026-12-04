@@ -1,6 +1,5 @@
 import Foundation
 import IMV2Core
-import IMV2ServerContracts
 import SQLKit
 
 /// Caller holds the room execution boundary before consulting these

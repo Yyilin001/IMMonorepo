@@ -1,5 +1,4 @@
 import IMV2ServerApplication
-import IMV2ServerContracts
 import AsyncKit
 import FluentKit
 import Foundation

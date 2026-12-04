@@ -1,9 +1,7 @@
 import IMV2RoomPlacementTestSupport
 import Foundation
-import IMV2ActorCluster
 import IMV2ActorContracts
 import IMV2ActorRuntime
-@testable import IMV2ServerInfrastructure
 
 /// In-process placement for business tests that simulate multiple room owners.
 final class V2NativePlacementTestControl: Sendable {

@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 import FluentKit
 import SQLKit
 import PostgresNIO
@@ -368,7 +367,7 @@ private func enqueueJournalSource(_ sql: any SQLDatabase, schema: String, partit
         VALUES(\(bind: source),\(bind: partition),'roomEvents',\(bind: topicID),'room.authorization.changed',\(bind: roomSequence),\(bind: controlVersion),\(bind: createdAt))
         """).run()
 }
-private func withJournalDatabase(_ operation: (any Database, any SQLDatabase, String) async throws -> Void) async throws {
+func withJournalDatabase(_ operation: (any Database, any SQLDatabase, String) async throws -> Void) async throws {
     try await withUserEventDatabase { database, sql, schema in
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

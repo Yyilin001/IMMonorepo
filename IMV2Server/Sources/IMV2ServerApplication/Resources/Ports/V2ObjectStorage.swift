@@ -1,4 +1,3 @@
-import IMV2ServerContracts
 import Foundation
 
 /// Physical identities stay server-side. Changing a default binding never changes this value.

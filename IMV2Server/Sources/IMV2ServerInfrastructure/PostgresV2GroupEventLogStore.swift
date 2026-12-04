@@ -9,22 +9,10 @@ import SQLKit
 ///
 /// 它同时服务群房间与私聊房间：私聊路径只有在用户对与成员策略接受该写入之后才会进入，
 /// 并且每次拉取仍会校验成员修订栅栏，因此陈旧唤醒无法泄漏入群前或退群后的载荷。
-public struct PostgresV2GroupEventLogStore: V2PreparedGroupEventLogStore {
+public struct PostgresV2GroupEventLogStore: V2GroupEventLogStore {
     private let database: any Database
-    private let directRoomLogEventCache: V2DirectRoomLogEventCache?
 
-    /// 组合数据库与可选的私聊日志缓存。
-    ///
-    /// - Parameters:
-    ///   - database: 存放房间事件与成员关系的数据库。
-    ///   - directRoomLogEventCache: 私聊日志加速缓存，可选。
-    public init(
-        database: any Database,
-        directRoomLogEventCache: V2DirectRoomLogEventCache? = nil
-    ) {
-        self.database = database
-        self.directRoomLogEventCache = directRoomLogEventCache
-    }
+    public init(database: any Database) { self.database = database }
 
     /// 按房间序号拉取一页事件。
     ///
@@ -49,110 +37,12 @@ public struct PostgresV2GroupEventLogStore: V2PreparedGroupEventLogStore {
               let actorUUID = UUID(uuidString: actorUserID.rawValue)
         else { throw V2GroupEventLogError.corruptPersistenceState }
 
-        // 在缓存路径花费数据库往返前，只检查本地覆盖情况。
-        // 候选项不含身份信息；未经过与此前相同的最新持久化成员围栏，
-        // 就绝不返回候选项。因此明确的本地未命中会直接进入下方
-        // 包含授权检查的完整查询，避免付出两次 SQL 调用的开销。
-        if let directRoomLogEventCache,
-           let candidate = await directRoomLogEventCache.candidate(
-               roomID: roomID,
-               afterRoomSequence: afterRoomSequence,
-               pageSize: pageSize
-           ) {
-            if let access = try await authorizedRoomCacheAccess(
-                roomID: roomUUID,
-                actorUserID: actorUUID,
-                sql: sql
-            ), // 被保留裁剪过的房间不再走进程内缓存：缓存里可能仍留有已经删除的历史，
-               // 而且只有持久查询能回报"历史不完整"的下界。
-               access.trimmedThroughRoomSequence == 0 {
-                if let cached = await directRoomLogEventCache.page(
-                    candidate: candidate,
-                    actorJoinedRevision: try v2PersistenceUnsigned(access.actorJoinedRevision, invalid: V2GroupEventLogError.corruptPersistenceState),
-                    actorLeftRevision: try access.actorLeftRevision.map { try v2PersistenceUnsigned($0, invalid: V2GroupEventLogError.corruptPersistenceState) },
-                    currentHighWatermark: try v2PersistenceUnsigned(access.roomSequence, invalid: V2GroupEventLogError.corruptPersistenceState)
-                ) {
-                    return cached
-                }
-            } else {
-                await directRoomLogEventCache.recordMiss(roomID: roomID)
-            }
-        }
-
         let rows = try await sql.raw(v2GroupEventPullQuery(room: "\(bind: roomUUID)",
             viewer: "\(bind: actorUUID)", cursor: "\(bind: cursor.signedValue)",
             pageLimit: "\(bind: pageSize)", candidateLimit: "\(bind: pageSize + 1)"))
             .all(decoding: GroupEventLogRow.self)
 
         return try v2DecodeGroupEventPull(rows, roomID: roomID, afterRoomSequence: afterRoomSequence)
-    }
-
-    package func pullPrepared(
-        roomID: RoomID,
-        actorUserID: UserID,
-        afterRoomSequence: UInt64,
-        pageSize: Int,
-        context: V2PreparedGroupEventPageEncodingContext
-    ) async throws -> V2PreparedGroupEventPullResult {
-        guard (try? V2RoomCursor(afterRoomSequence)) != nil,
-              (1 ... V2GroupEventLogService.maximumPageSize).contains(pageSize)
-        else { throw V2GroupEventLogError.invalidRequest }
-        guard let sql = database as? any SQLDatabase,
-              let roomUUID = UUID(uuidString: roomID.rawValue),
-              let actorUUID = UUID(uuidString: actorUserID.rawValue),
-              let directRoomLogEventCache,
-              await directRoomLogEventCache.hasPreparedPageCoverage(
-                  roomID: roomID,
-                  afterRoomSequence: afterRoomSequence,
-                  pageSize: pageSize
-              )
-        else {
-            return .page(try await pull(
-                roomID: roomID,
-                actorUserID: actorUserID,
-                afterRoomSequence: afterRoomSequence,
-                pageSize: pageSize
-            ))
-        }
-
-        guard let access = try await authorizedRoomCacheAccess(
-            roomID: roomUUID,
-            actorUserID: actorUUID,
-            sql: sql
-        ) else {
-            // 保持完整持久查询对外的房间缺失和成员错误映射。
-            // 没有上方的最新记录，就无法访问已准备的载荷。
-            return .page(try await pull(
-                roomID: roomID,
-                actorUserID: actorUserID,
-                afterRoomSequence: afterRoomSequence,
-                pageSize: pageSize
-            ))
-        }
-
-        switch try await directRoomLogEventCache.preparedPage(
-            roomID: roomID,
-            actorJoinedRevision: try v2PersistenceUnsigned(access.actorJoinedRevision, invalid: V2GroupEventLogError.corruptPersistenceState),
-            actorLeftRevision: try access.actorLeftRevision.map { try v2PersistenceUnsigned($0, invalid: V2GroupEventLogError.corruptPersistenceState) },
-            currentHighWatermark: try v2PersistenceUnsigned(access.roomSequence, invalid: V2GroupEventLogError.corruptPersistenceState),
-            afterRoomSequence: afterRoomSequence,
-            pageSize: pageSize,
-            context: context
-        ) {
-        case .prepared(let response):
-            return .prepared(response)
-        case .eventTooLarge:
-            return .eventTooLarge
-        case .miss:
-            // 探测后发生缓存淘汰、缺口或成员纪元不匹配，是正常竞态。
-            // 持久化查询仍是权威。
-            return .page(try await pull(
-                roomID: roomID,
-                actorUserID: actorUserID,
-                afterRoomSequence: afterRoomSequence,
-                pageSize: pageSize
-            ))
-        }
     }
 
     /// 校验订阅资格并返回当前水位与成员修订。
@@ -218,35 +108,7 @@ public struct PostgresV2GroupEventLogStore: V2PreparedGroupEventLogStore {
         return room
     }
 
-    /// 提供本地房间事件缓存所需的最小当前成员栅栏。
-    ///
-    /// 返回 `nil` 与缓存未命中刻意不做区分；房间缺失与未授权仍由持久化拉取保留对外错误映射。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - actorUserID: 发起拉取的用户。
-    ///   - sql: 当前使用的数据库连接。
-    /// - Returns: 缓存访问所需的栅栏信息；不满足条件时为 `nil`。
-    /// - Throws: 查询失败时抛出。
-    private func authorizedRoomCacheAccess(
-        roomID: UUID,
-        actorUserID: UUID,
-        sql: any SQLDatabase
-    ) async throws -> DirectRoomCacheAccessRow? {
-        try await sql.raw("""
-            SELECT room.room_sequence, membership.joined_revision,
-                   membership.left_revision, room.log_trimmed_through_room_sequence
-            FROM im_v2.rooms AS room
-            JOIN im_v2.room_memberships AS membership
-              ON membership.room_id = room.room_id
-             AND membership.user_id = \(bind: actorUserID)
-             AND membership.joined_revision <= room.membership_revision
-             AND (membership.left_revision IS NULL
-                  OR membership.left_revision > room.membership_revision)
-            WHERE room.room_id = \(bind: roomID)
-              AND room.room_kind IN ('direct', 'group')
-            """).first(decoding: DirectRoomCacheAccessRow.self)
-    }
+
 }
 
 private struct GroupEventLogRoomRow: Decodable {
@@ -259,20 +121,6 @@ private struct GroupEventLogRoomRow: Decodable {
         case membershipRevision = "membership_revision"
         case roomKind = "room_kind"
         case actorIsActiveMember = "actor_is_active_member"
-    }
-}
-
-private struct DirectRoomCacheAccessRow: Decodable {
-    let roomSequence: Int64
-    let actorJoinedRevision: Int64
-    let actorLeftRevision: Int64?
-    let trimmedThroughRoomSequence: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case roomSequence = "room_sequence"
-        case actorJoinedRevision = "joined_revision"
-        case actorLeftRevision = "left_revision"
-        case trimmedThroughRoomSequence = "log_trimmed_through_room_sequence"
     }
 }
 

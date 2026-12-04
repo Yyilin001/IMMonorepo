@@ -28,7 +28,6 @@ extension V2AuthorPresentationDelta {
 }
 
 @testable import IMV2ServerApplication
-@testable import IMV2ServerContracts
 
 private actor RegisteredAuthorStreams {
     static let shared = RegisteredAuthorStreams()

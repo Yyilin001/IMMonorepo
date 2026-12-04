@@ -2,7 +2,6 @@ import Foundation
 import IMV2Core
 import Testing
 @testable import IMV2ServerApplication
-@testable import IMV2ServerContracts
 
 @Suite(.timeLimit(.minutes(1)))
 struct V2AuthorPresentationInterestTests {

@@ -5,7 +5,6 @@ import Crypto
 import IMV2ActorContracts
 import IMV2Core
 import Synchronization
-@testable import IMV2ActorCluster
 
 /// One room's admission and physical work lifetime. Draining closes admission
 /// synchronously and waits for body completion, not merely task cancellation.

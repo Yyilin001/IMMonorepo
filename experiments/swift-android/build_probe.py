@@ -60,10 +60,10 @@ def main():
     run([clang, "-O2", "-fPIC", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_SNAPSHOT", "-DSQLITE_THREADSAFE=1",
          "-c", sqlite / "sqlite3.c", "-o", BUILD / "sqlite3.o"])
     run([prebuilt / "bin/llvm-ar", "rcs", BUILD / "libsqlite3.a", BUILD / "sqlite3.o"])
-    generated = ROOT / "IMV2ClientKit/Sources/IMV2ClientKit/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift"
+    generated = ROOT / "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift"
     (BUILD / "Protocol").mkdir(exist_ok=True)
     shutil.copy2(generated, BUILD / "Protocol/im_v2.pb.swift")
-    version = ROOT / "IMV2ClientKit/Sources/IMV2ClientKit/Generated/IMV2ProtocolVersion.swift"
+    version = ROOT / "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/IMV2ProtocolVersion.swift"
     shutil.copy2(version, BUILD / "Protocol/IMV2ProtocolVersion.swift")
     # Compile capability checks independently: expected failures must not prevent
     # testing the portable delegate fallback or be mistaken for successful APIs.

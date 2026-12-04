@@ -233,14 +233,6 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     ///
     /// 该缓存只是加速提示；每次 PostgreSQL 追加仍保留持久的修订围栏。
     public let directSendPolicyCacheMaximumEntries: Int
-    /// 取零会关闭进程本地单聊事件缓存。
-    ///
-    /// 缓存条目永远不是授权状态，在被提供出去之前总会先经 PostgreSQL 校验。
-    public let directRoomLogEventCacheMaximumEntries: Int
-    public let directRoomLogEventCacheMaximumBytes: Int
-    public let directRoomLogEventCacheMaximumEntriesPerRoom: Int
-    public let directRoomLogEventCacheShardCount: Int
-    public let directRoomLogEventCacheMaximumPendingWrites: Int
     /// 未被引用的不可变修订在该宽限期内仍可恢复。
     ///
     /// 默认是七天；部署可以独立于用户投影的 MVCC 保留策略单独延长它。
@@ -780,53 +772,6 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             )
         }
         directSendPolicyCacheMaximumEntries = parsedDirectSendPolicyCacheMaximumEntries
-        let rawDirectRoomLogEventCacheEntries = Self.optional(
-            "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES", environment: environment
-        ) ?? "0"
-        guard let parsedDirectRoomLogEventCacheEntries = Int(rawDirectRoomLogEventCacheEntries),
-              (0 ... 1_048_576).contains(parsedDirectRoomLogEventCacheEntries)
-        else {
-            throw V2GatewayRuntimeConfigurationError.invalid(
-                "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES"
-            )
-        }
-        directRoomLogEventCacheMaximumEntries = parsedDirectRoomLogEventCacheEntries
-        if parsedDirectRoomLogEventCacheEntries == 0 {
-            directRoomLogEventCacheMaximumBytes = 0
-            directRoomLogEventCacheMaximumEntriesPerRoom = 0
-            directRoomLogEventCacheShardCount = 0
-            directRoomLogEventCacheMaximumPendingWrites = 0
-        } else {
-            let rawDirectRoomLogEventCacheBytes = Self.optional(
-                "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_BYTES", environment: environment
-            ) ?? "33554432"
-            let rawDirectRoomLogEventCacheEntriesPerRoom = Self.optional(
-                "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM", environment: environment
-            ) ?? "64"
-            let rawDirectRoomLogEventCacheShardCount = Self.optional(
-                "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_SHARDS", environment: environment
-            ) ?? "16"
-            let rawDirectRoomLogEventCacheMaximumPendingWrites = Self.optional(
-                "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_PENDING_WRITES", environment: environment
-            ) ?? "4096"
-            guard let parsedDirectRoomLogEventCacheBytes = Int(rawDirectRoomLogEventCacheBytes),
-                  let parsedDirectRoomLogEventCacheEntriesPerRoom = Int(rawDirectRoomLogEventCacheEntriesPerRoom),
-                  let parsedDirectRoomLogEventCacheShardCount = Int(rawDirectRoomLogEventCacheShardCount),
-                  let parsedDirectRoomLogEventCacheMaximumPendingWrites = Int(rawDirectRoomLogEventCacheMaximumPendingWrites),
-                  (1_048_576 ... 536_870_912).contains(parsedDirectRoomLogEventCacheBytes),
-                  (1 ... 16_384).contains(parsedDirectRoomLogEventCacheEntriesPerRoom),
-                  (1 ... 64).contains(parsedDirectRoomLogEventCacheShardCount),
-                  (1 ... 131_072).contains(parsedDirectRoomLogEventCacheMaximumPendingWrites)
-            else {
-                throw V2GatewayRuntimeConfigurationError.invalid(
-                    "IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_BYTES/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_ENTRIES_PER_ROOM/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_SHARDS/IM_V2_DIRECT_ROOM_LOG_EVENT_CACHE_MAX_PENDING_WRITES"
-                )
-            }
-            directRoomLogEventCacheMaximumBytes = parsedDirectRoomLogEventCacheBytes
-            directRoomLogEventCacheMaximumEntriesPerRoom = parsedDirectRoomLogEventCacheEntriesPerRoom
-            directRoomLogEventCacheShardCount = parsedDirectRoomLogEventCacheShardCount
-            directRoomLogEventCacheMaximumPendingWrites = parsedDirectRoomLogEventCacheMaximumPendingWrites
-        }
         let rawProjectionStateRetention = Self.optional(
             "IM_V2_MESSAGE_PROJECTION_STATE_RETENTION_SECONDS",
             environment: environment

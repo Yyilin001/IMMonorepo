@@ -15,10 +15,12 @@ from urllib.parse import unquote, urlparse
 
 
 MODULE = "IMV2ClientKit"
-MODULES = {MODULE, "IMV2ClientRuntime", "IMV2ClientNetwork", "IMV2ClientPlatform", "IMV2ClientApple"}
+MODULES = {MODULE, "IMV2ClientRuntime", "IMV2ClientNetwork", "IMV2ClientPlatform", "IMV2ClientApple", "IMV2RealtimeProtocol"}
 SOURCE_ROOT = Path("IMV2ClientKit/Sources")
+PROTOCOL_ROOT = Path("IMV2Core/Sources/IMV2RealtimeProtocol")
 CONTRACT_FILES = ("IMV2ClientKit/Package.swift", "IMV2ClientKit/Package.resolved",
-                  "Protocol/im_realtime/v2/im_v2.proto")
+                  "IMV2Core/Package.swift", "Protocol/im_realtime/v2/im_v2.proto",
+                  "Protocol/im_realtime/v2/protocol_version.txt")
 
 
 def digest(data):
@@ -29,6 +31,7 @@ def source_hashes(repo):
     paths = sorted((repo / SOURCE_ROOT).rglob("*.swift"))
     if not paths:
         raise ValueError("Swift module source directory is empty")
+    paths += sorted((repo / PROTOCOL_ROOT).rglob("*.swift"))
     paths += [repo / name for name in CONTRACT_FILES if (repo / name).is_file()]
     return {str(p.relative_to(repo)): digest(p.read_bytes()) for p in paths}
 
@@ -59,7 +62,7 @@ def normalize_graph(graph, repo):
                 raise ValueError(f"Non-local source: {identity}")
             source = Path(unquote(uri.path)).resolve()
             relative = source.relative_to(repo)
-            relative.relative_to(SOURCE_ROOT)  # Reject dependencies and external paths.
+            relative.relative_to(PROTOCOL_ROOT if graph["module"]["name"] == "IMV2RealtimeProtocol" else SOURCE_ROOT)
             if not source.is_file():
                 raise ValueError(f"Missing source: {relative}")
             record.update(source=str(relative), line=location["position"]["line"] + 1,

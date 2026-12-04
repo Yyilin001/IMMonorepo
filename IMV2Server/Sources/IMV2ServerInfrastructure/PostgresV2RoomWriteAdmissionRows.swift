@@ -1,4 +1,3 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
 import IMV2Core
@@ -16,18 +15,4 @@ struct RoomRow: Decodable {
     /// 权威副本形态。群聊以它为准；单聊由部署开关决定，忽略本列。
     let frozenAt: Date?
     enum CodingKeys: String, CodingKey { case kind = "room_kind", roomShardID = "room_shard_id", roomSequence = "room_sequence", timelineSequence = "timeline_sequence", membershipRevision = "membership_revision", capacityProfileID = "capacity_profile_id", capacityClass = "capacity_class", frozenAt = "frozen_at" }
-}
-
-struct ShardRow: Decodable {
-    let leaseID: UUID
-    let generation: Int64
-    let validUntil: Date
-    let commandWindowLimit: Int
-    let commandWindowUsed: Int
-                            enum CodingKeys: String, CodingKey {
-        case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used"
-    }
-    func admissionState() throws -> ShardAdmissionState {
-        try .init(lease: .init(id: ShardAdmissionLeaseID(uuid: leaseID), generation: try v2PersistenceUnsigned(generation, invalid: V2RoomWriteStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)))
-    }
 }

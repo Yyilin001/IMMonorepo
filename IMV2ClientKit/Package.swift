@@ -39,6 +39,7 @@ let package = Package(
             dependencies: [
                 "IMV2ClientNetwork", "IMV2ClientPlatform",
                 "IMV2Core",
+                .product(name: "IMV2RealtimeProtocol", package: "IMV2Core"),
                 "MessageSubstringSearch",
                 "IMV2Compression",
                 .product(name: "GRDB", package: "GRDB.swift"),

@@ -92,9 +92,6 @@ extension GRDBV2LocalSyncStore {
             return workID
         }
     }
-    func invitationCommand(workID:UUID) throws -> V2GroupInvitationOperationCommand {
-        try databasePool.read { db in guard let row=try Row.fetchOne(db,sql:"SELECT * FROM v2_invitation_operation_intents WHERE work_id=?",arguments:[workID.uuidString]),let command=try Self.decodeInvitation(row,db:db).command else { throw V2OperationWorkError.invalidRecord };return command }
-    }
     func completeInvitation(_ receipt:V2GroupInvitationOperationReceipt,intent:V2GroupInvitationOperationIntent,now:Date=Date()) throws {
         guard receipt.validates(intent:intent) else { throw V2GroupInvitationOperationValidationError.invalidReceipt }
         let state:V2OperationExecutionState

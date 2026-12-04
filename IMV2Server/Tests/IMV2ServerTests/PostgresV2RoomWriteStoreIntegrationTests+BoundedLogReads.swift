@@ -8,7 +8,6 @@ import IMV2ActorRuntime
 import Synchronization
 import SQLKit
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 extension PostgresV2RoomWriteStoreIntegrationTests {

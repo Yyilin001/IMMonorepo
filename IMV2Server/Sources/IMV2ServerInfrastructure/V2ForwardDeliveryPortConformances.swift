@@ -1,4 +1,3 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 
 extension PostgresV2ForwardReceiptStore: V2ForwardReceiptReading {}

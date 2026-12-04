@@ -101,6 +101,22 @@ struct PostgresV2RealtimePartitionLeaseTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
+    func deliveryAndPublisherFenceTheSamePartitionIndependently() async throws {
+        try await withJournalDatabase { database, _, schema in
+            let delivery = try PostgresV2RealtimePartitionLeaseStore(database: database, schema: schema)
+            let journal = try PostgresV2RealtimeChangeJournalStore(database: database, schema: schema)
+            let first = try #require(try await delivery.claim(partitionIDs: [7], identity: identity("gateway-a"),
+                token: UUID(), leaseDuration: 30).first)
+            let second = try #require(try await journal.claim(partitionIDs: [7], identity: identity("gateway-b"),
+                token: UUID(), leaseDuration: 30).first)
+            #expect(try await journal.confirm([first]).isEmpty)
+            #expect(try await delivery.confirm([second]).isEmpty)
+            try await delivery.release([first])
+            #expect(try await journal.confirm([second]).count == 1)
+        }
+    }
+
     private func identity(_ node: String) -> V2GatewayRealtimeIdentity {
         .init(nodeID: node, serviceID: "gateway-service", incarnationID: UUID())
     }

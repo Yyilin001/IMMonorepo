@@ -2,18 +2,15 @@ import IMV2ServerApplication
 import IMV2ServerContracts
 import FluentKit
 import Foundation
-import IMV2ActorContracts
 import IMV2Server
 import IMV2ServerInfrastructure
 import Logging
-import IMV2ServerGateway
 
 /// 后台工作所需的依赖集合，按投递、投影、维护三类组织。
 /// 接入节点只保留本机任务，持久任务由负责写入的节点装配。
 struct GatewayBackgroundWorkers {
     let configuration: V2GatewayRuntimeConfiguration
     let logger: Logger
-    let directRoomLogEventCache: V2DirectRoomLogEventCache?
     let syncWakeCoalescer: V2SyncWakeCoalescer
     let deviceRevocationWorker: V2DeviceRevocationWorker
     let durable: DurableWork?

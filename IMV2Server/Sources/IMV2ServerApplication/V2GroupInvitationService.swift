@@ -118,52 +118,6 @@ public struct V2GroupInviteSecretIssuer: Sendable {
     }
 }
 
-public struct V2CreateGroupInviteRequest: Sendable {
-    public let roomID: RoomID
-    public let actorUserID: UserID
-    public let operationID: GroupInviteOperationID
-    public let lifetime: TimeInterval
-    public let maximumApprovedUses: Int
-
-    public init(roomID: RoomID, actorUserID: UserID, operationID: GroupInviteOperationID, lifetime: TimeInterval, maximumApprovedUses: Int) {
-        self.roomID = roomID
-        self.actorUserID = actorUserID
-        self.operationID = operationID
-        self.lifetime = lifetime
-        self.maximumApprovedUses = maximumApprovedUses
-    }
-}
-
-public struct V2SubmitGroupJoinRequest: Sendable {
-    public let applicantUserID: UserID
-    public let operationID: GroupJoinRequestOperationID
-    public let secret: V2GroupInviteSecret
-    public let note: String?
-
-    public init(applicantUserID: UserID, operationID: GroupJoinRequestOperationID, secret: V2GroupInviteSecret, note: String?) {
-        self.applicantUserID = applicantUserID
-        self.operationID = operationID
-        self.secret = secret
-        self.note = note
-    }
-}
-
-public struct V2DecideGroupJoinRequest: Sendable {
-    public let roomID: RoomID
-    public let requestID: GroupJoinRequestID
-    public let reviewerUserID: UserID
-    public let operationID: GroupJoinDecisionOperationID
-    public let decision: V2GroupJoinDecision
-
-    public init(roomID: RoomID, requestID: GroupJoinRequestID, reviewerUserID: UserID, operationID: GroupJoinDecisionOperationID, decision: V2GroupJoinDecision) {
-        self.roomID = roomID
-        self.requestID = requestID
-        self.reviewerUserID = reviewerUserID
-        self.operationID = operationID
-        self.decision = decision
-    }
-}
-
 public struct V2StoredGroupInvite: Equatable, Sendable {
     public let inviteID: GroupInviteID
     public let roomID: RoomID

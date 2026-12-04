@@ -1,5 +1,4 @@
 import Testing
-@testable import IMV2ServerGateway
 
 struct V2RoomAuthorityLockDiagnosticsTests {
     @Test("authority diagnostic separates waiting from holding and clamps invalid durations")

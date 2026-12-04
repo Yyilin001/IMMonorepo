@@ -2,7 +2,6 @@ import Foundation
 import IMV2Core
 import IMV2ActorContracts
 import IMV2ServerContracts
-import IMV2ServerApplication
 
 // Inputs and identifier factories used by direct-store regression fixtures.
 // Runtime commands use their durable operation contracts.

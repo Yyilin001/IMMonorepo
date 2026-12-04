@@ -3,24 +3,6 @@ import Crypto
 import Foundation
 import IMV2Core
 
-/// 群房间创建成员清单的一页。
-public struct V2GroupRoomCreationManifestSlice: Equatable, Sendable {
-    /// 本页成员用户标识。
-    public let memberUserIDs: [UserID]
-    /// 是否还有后续页。
-    public let hasMore: Bool
-
-    /// 保存成员清单分片。
-    ///
-    /// - Parameters:
-    ///   - memberUserIDs: 本页成员。
-    ///   - hasMore: 是否还有后续页。
-    public init(memberUserIDs: [UserID], hasMore: Bool) {
-        self.memberUserIDs = memberUserIDs
-        self.hasMore = hasMore
-    }
-}
-
 /// 从控制面创建意图复制到房间归属的不可变键集分页。
 ///
 /// 单页规模刻意保持很小，使包含十万成员的分阶段建群在 SQL 与内存上仍然有界。

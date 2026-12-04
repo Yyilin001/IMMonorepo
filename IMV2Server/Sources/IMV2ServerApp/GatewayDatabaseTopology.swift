@@ -1,6 +1,5 @@
 import Foundation
 import IMV2ActorApplication
-import IMV2ServerApplication
 import IMV2ServerContracts
 import FluentKit
 import FluentPostgresDriver

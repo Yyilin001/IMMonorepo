@@ -799,16 +799,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     #expect(projection.acceptedAtUnixMilliseconds == native)
                     if path.hasPrefix("direct") {
                         let payload = try #require(V2DirectRoomLogPayloadCodec.encode(message))
-                        let cached = try JSONDecoder().decode(V2MessageProjectionState.self, from: payload)
-                        #expect(cached.acceptedAtUnixMilliseconds == native)
+                        let decoded = try JSONDecoder().decode(V2MessageProjectionState.self, from: payload)
+                        #expect(decoded.acceptedAtUnixMilliseconds == native)
                         let live = try #require(V2DirectRoomLiveEvent(message))
                         #expect(live.payload == payload)
-                        let cache = V2DirectRoomLogEventCache(configuration: .init(maximumEvents: 4, maximumBytes: 1_048_576, maximumEventsPerRoom: 4))
-                        await cache.recordCommittedPlainDirectMessage(message)
-                        let page = try #require(await cache.page(roomID: message.roomID, actorJoinedRevision: 0, actorLeftRevision: nil,
-                            currentHighWatermark: message.roomSequence, afterRoomSequence: message.roomSequence - 1, pageSize: 1))
-                        #expect(page.events.map(\.payload) == [payload])
-                        await cache.finish()
                     }
                     guard case .idempotent(let receipt) = try await scalar(request) else { Issue.record("Expected canonical replay"); throw CancellationError() }
                     #expect(try v2GatewayMilliseconds(receipt.createdAt) == v2GatewayMilliseconds(message.createdAt))
@@ -822,13 +816,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Scalar and batched presence renewals preserve stored precision under database-clock authority")
     func liveLeaseBatchTimestampPrecision() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), device = UUID(), scalarConnection = UUID(), batchConnection = UUID()
             try await sql.raw("INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: user), \(bind: device), \(bind: base), \(bind: base))").run()
@@ -882,12 +870,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         """).first(decoding: CountRow.self)?.value == 1)
                 }
             }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

@@ -1,8 +1,5 @@
 import IMV2ServerApplication
-import IMV2ServerContracts
 import Foundation
-import IMV2Server
-import IMV2ServerInfrastructure
 import Synchronization
 
 /// 统一登记网关后台任务，使启动集合与关停排空集合保持一致。

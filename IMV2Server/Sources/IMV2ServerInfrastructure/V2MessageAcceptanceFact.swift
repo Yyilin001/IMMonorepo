@@ -1,7 +1,5 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
-import IMV2Core
 import SQLKit
 
 /// 读取指定消息的接受凭据。

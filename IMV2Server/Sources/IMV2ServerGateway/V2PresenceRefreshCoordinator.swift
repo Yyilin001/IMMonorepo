@@ -1,6 +1,5 @@
 import Foundation
 import IMV2Core
-import IMV2ServerApplication
 import IMV2ServerContracts
 
 struct V2PresenceRefreshTargetKey: Hashable, Sendable {

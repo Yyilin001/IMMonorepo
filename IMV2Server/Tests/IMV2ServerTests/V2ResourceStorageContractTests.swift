@@ -3,7 +3,6 @@
 import Crypto
 import Foundation
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 struct V2ResourceStorageContractTests {

@@ -186,7 +186,6 @@ enum GatewayRuntime {
                     } catch {
                         // HTTP 或后续停机失败时，仍保留 worker 对事件循环的依赖直到其退出。
                         workers.cancelAll()
-                        await composition.directRoomLogEventCache?.finish()
                         guard await workers.drain(
                             timeout: .milliseconds(configuration.shutdownGraceMilliseconds)
                         ) else {
@@ -256,7 +255,6 @@ enum GatewayRuntime {
         logger.notice("IM V2 public listener closed")
 
         workers.cancelAll()
-        await composition.directRoomLogEventCache?.finish()
         let drained = await workers.drain(
             timeout: .milliseconds(configuration.shutdownGraceMilliseconds)
         )

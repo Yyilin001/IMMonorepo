@@ -12,12 +12,23 @@ public enum V2RealtimePartitionStoreError: Error, Equatable, Sendable {
 /// Locks are acquired in ascending partition order. Every decision uses a
 /// database clock sampled after those locks, and results escape only on COMMIT.
 public struct PostgresV2RealtimePartitionLeaseStore: V2RealtimePartitionLeaseStore {
+    enum Table: String {
+        case delivery = "realtime_partition_leases"
+        case publisher = "realtime_journal_publisher_leases"
+    }
+
+    private let table: Table
     private let database: any Database
     private let schema: String
     private let operationTimeout: Duration
     private static let partitionCount = 256
 
     public init(database: any Database, schema: String = "im_v2", operationTimeout: Duration = .seconds(5)) throws {
+        try self.init(database: database, schema: schema, table: .delivery, operationTimeout: operationTimeout)
+    }
+
+    init(database: any Database, schema: String, table: Table, operationTimeout: Duration = .seconds(5)) throws {
+        self.table = table
         guard schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
             throw V2RealtimePartitionStoreError.invalidInput
         }
@@ -146,7 +157,7 @@ public struct PostgresV2RealtimePartitionLeaseStore: V2RealtimePartitionLeaseSto
         let rows = try await sql.raw("""
             SELECT partition_id, host_id, service_id, process_incarnation,
                    lease_epoch, lease_token, expires_at
-            FROM \(unsafeRaw: schema).realtime_partition_leases
+            FROM \(ident: schema).\(ident: table.rawValue)
             WHERE partition_id IN (SELECT value::integer
                 FROM jsonb_array_elements_text(\(bind: json)::jsonb))
             ORDER BY partition_id FOR UPDATE
@@ -162,7 +173,7 @@ public struct PostgresV2RealtimePartitionLeaseStore: V2RealtimePartitionLeaseSto
         guard !changes.isEmpty else { return [] }
         let json = try encode(changes.sorted { $0.partitionID < $1.partitionID })
         let rows = try await sql.raw("""
-            UPDATE \(unsafeRaw: schema).realtime_partition_leases AS lease
+            UPDATE \(ident: schema).\(ident: table.rawValue) AS lease
             SET host_id = change.host_id, service_id = change.service_id,
                 process_incarnation = change.process_incarnation,
                 lease_epoch = change.lease_epoch, lease_token = change.lease_token,

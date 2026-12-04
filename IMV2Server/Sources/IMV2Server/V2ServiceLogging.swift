@@ -1,7 +1,5 @@
 import IMV2ServerApplication
-import IMV2ServerContracts
 import Foundation
-import IMV2Core
 import Logging
 
 /// 服务端进程共用的日志配置。仅调整标签以 `imv2.` 开头的本项目日志，避免开启依赖库的调试输出。

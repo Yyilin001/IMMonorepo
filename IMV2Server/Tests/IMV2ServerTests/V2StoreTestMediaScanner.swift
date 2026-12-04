@@ -1,7 +1,6 @@
 import Foundation
 import IMV2Core
 import IMV2ServerContracts
-import IMV2ServerApplication
 @testable import IMV2ServerInfrastructure
 
 /// 基于真实但无害的 EICAR 测试签名的本地扫描器。

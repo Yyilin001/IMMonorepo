@@ -13,6 +13,37 @@ import Vapor
 
 // Shared database topology and canonical room seed for the serialized room-write suite.
 extension PostgresV2RoomWriteStoreIntegrationTests {
+    func withRoomWriteSchema(
+        maxConnectionsPerEventLoop: Int = 1,
+        _ body: (V2DatabaseResources, any SQLDatabase) async throws -> Void
+    ) async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1",
+              let url = environment["IMV2_POSTGRES_TEST_DATABASE_URL"] else { return }
+        let resources = makeV2DatabaseTestResources()
+        do {
+            resources.databases.use(try .postgres(url: url, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: .psql, isDefault: true)
+            let database = resources.database(.psql)
+            let sql = try #require(database as? any SQLDatabase)
+            // CREATE SCHEMA in the bootstrap claims this namespace atomically.
+            // A failed install rolls back without granting this test permission to drop it.
+            try await database.transaction { connection in
+                try await installSchema(on: #require(connection as? any SQLDatabase))
+            }
+            do {
+                try await body(resources, sql)
+            } catch {
+                try? await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
+                throw error
+            }
+            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
+        } catch {
+            try? await resources.shutdown()
+            throw error
+        }
+        try await resources.shutdown()
+    }
+
     /// SQL lifecycle fixture; byte verification belongs to adapter/service tests.
     internal func createResourceUpload(_ input: V2ResourceUploadRequest, device: DeviceID,
         store: PostgresV2ResourceLifecycleStore, expiresAt: Date, now: Date

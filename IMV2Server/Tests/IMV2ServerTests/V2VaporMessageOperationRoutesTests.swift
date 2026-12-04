@@ -1,4 +1,3 @@
-@testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import Foundation
 import HTTPTypes
@@ -8,7 +7,6 @@ import IMV2ServerHTTP
 import Testing
 import Vapor
 import VaporTesting
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 struct V2VaporMessageOperationRoutesTests {

@@ -1,8 +1,6 @@
-import IMV2ServerApplication
 import IMV2ServerContracts
 import FluentKit
 import Foundation
-import IMV2Core
 import SQLKit
 
 /// 用户同步日志压缩报告。

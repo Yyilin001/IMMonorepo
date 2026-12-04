@@ -141,13 +141,6 @@ struct V2RoomWriteDurableOwnerBatchPath: Sendable {
         return appends.count == items.count ? appends : []
     }
 
-    private struct AdmissionKey: Hashable {
-        let shard: String
-        let profile: String
-        let leaseID: UUID
-        let generation: Int64
-    }
-
     // These monotone producer/reply facts are private to this actual SQL
     // transaction. They become externally visible only after its COMMIT.
     private func rollingPolicy(_ policy: DirectMessagePolicySnapshotRow, senderReplied: Bool,

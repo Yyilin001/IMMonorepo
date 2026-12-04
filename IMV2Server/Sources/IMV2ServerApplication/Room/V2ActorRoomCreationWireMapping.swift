@@ -34,15 +34,3 @@ extension V2ActorGroupCreationManifestPageWire {
         return page
     }
 }
-extension V2ActorGroupCreationManifestSliceWire {
-    public init(domain: V2GroupRoomCreationManifestSlice) {
-        self.init(memberUserIDs: domain.memberUserIDs, hasMore: domain.hasMore)
-    }
-    public func toDomain() throws -> V2GroupRoomCreationManifestSlice {
-        guard memberUserIDs.count <= V2GroupRoomCreationManifestPage.maximumMemberCount,
-              Set(memberUserIDs).count == memberUserIDs.count else {
-            throw V2GroupRoomCreationIntentStoreError.invalidIntent
-        }
-        return .init(memberUserIDs: memberUserIDs, hasMore: hasMore)
-    }
-}

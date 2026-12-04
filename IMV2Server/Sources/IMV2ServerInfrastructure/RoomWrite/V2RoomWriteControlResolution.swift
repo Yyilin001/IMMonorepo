@@ -1,5 +1,4 @@
 import Foundation
-import IMV2ServerContracts
 
 /// Message writes carry one runtime-minted policy execution for their activation.
 struct V2RoomWriteControlResolution: Sendable {

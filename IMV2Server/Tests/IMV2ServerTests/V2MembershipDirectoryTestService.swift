@@ -1,7 +1,6 @@
 // Test-only adapter; production requests use RoomRef clients.
 @testable import IMV2ServerContracts
 import Foundation
-import IMV2Core
 
 /// 成员名录服务。
 ///

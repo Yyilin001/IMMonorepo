@@ -7,7 +7,7 @@ import tempfile
 import sys
 from unittest.mock import patch
 import run_v2_actor_realtime_benchmark as benchmark
-from test_v2_benchmark_remote_deployment import configuration
+from test_v2_benchmark_remote_deployment import dedicated_configuration
 import unittest
 import uuid
 from v2_benchmark_visibility import summarize_visibility
@@ -68,28 +68,17 @@ class FixtureValidationReached(RuntimeError):
     pass
 
 
-class GrowthVisibilityPreflightTests(unittest.TestCase):
+class FixedCoreVisibilityPreflightTests(unittest.TestCase):
     def setUp(self):
         self.previous = benchmark.NODES, benchmark.PARTS, benchmark.LOADER_LOCAL_PORT_COUNT
 
     def tearDown(self):
         benchmark.NODES, benchmark.PARTS, benchmark.LOADER_LOCAL_PORT_COUNT = self.previous
 
-    def preflight(self, root, *, mixed_clocks=False, live_growth=True):
-        config = configuration()
-        processes = config['processes']
-        for i in range(2, 8):
-            processes[f'gateway-{i}'] = dict(processes['gateway-0'],
-                profile=f'imv2-growth-node{i}', host=f'192.168.5.{10+i}',
-                managementHost=f'192.168.5.{10+i}', dns=f'gateway-{i}.imv2.test')
-            processes[f'load-{i}'] = dict(processes['load-0'])
-        for role in ['membership-controller', 'placement-controller', 'ingress']:
-            processes[role] = dict(processes['account'])
-        config['ingress'] = dict(enabled=True)
-        if live_growth:
-            config['authorityProfile'] = 'imv2-growth-authority'
+    def preflight(self, root, *, mixed_clocks=False):
+        config = dedicated_configuration()
         if mixed_clocks:
-            processes['load-7']['profile'] = 'imv2-growth-another-loader'
+            config['processes']['load-1']['profile'] = 'imv2-growth-another-loader'
         deployment = root/'deployment.json'
         deployment.write_text(json.dumps(config))
         scenario = root/'scenario.json'
@@ -97,28 +86,20 @@ class GrowthVisibilityPreflightTests(unittest.TestCase):
         argv = ['benchmark', '--kind', 'candidate', '--fixture', str(root/'fixture'),
             '--output-dir', str(root/'output'), '--scenario', str(scenario),
             '--server-deployment', str(deployment), '--shared-postgres',
-            '--allow-scaled-diagnostic', '--nodes', '1', '--loader-partitions', '8',
-            '--dynamic-membership',
+            '--allow-scaled-diagnostic', '--single-core', '--dedicated-room-core', '--nodes', '2', '--loader-partitions', '2',
             '--visibility-run-id', str(uuid.uuid4()), '--candidate-binary', str(root/'gateway'),
             '--candidate-account-binary', str(root/'account'), '--loader-binary', str(root/'loader')]
-        if live_growth:
-            argv += ['--continuous-user-growth', '--live-scale-out-at', '300']
         with patch.object(sys, 'argv', argv), \
              patch.object(benchmark.shutil, 'which', return_value='/usr/bin/psql'), \
              patch.object(benchmark, 'verify_fixture', side_effect=FixtureValidationReached):
             benchmark.main()
 
-    def test_online_growth_accepts_peer_visibility_with_one_shared_loader_clock(self):
+    def test_two_gateways_accept_peer_visibility_with_one_shared_loader_clock(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(FixtureValidationReached):
                 self.preflight(Path(temporary))
 
-    def test_fixed_membership_visibility_does_not_require_an_offline_signer(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaises(FixtureValidationReached):
-                self.preflight(Path(temporary), live_growth=False)
-
-    def test_online_growth_still_rejects_mixed_loader_clocks(self):
+    def test_two_gateways_reject_mixed_loader_clocks(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stderr(io.StringIO()) as errors:
             with self.assertRaises(SystemExit) as stopped:
                 self.preflight(Path(temporary), mixed_clocks=True)

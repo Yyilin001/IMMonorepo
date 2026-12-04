@@ -1,4 +1,3 @@
-import IMV2ServerContracts
 import Foundation
 
 /// 可重放的转发工作类型。

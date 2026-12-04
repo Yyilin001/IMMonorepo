@@ -1,5 +1,4 @@
 import Foundation
-import IMV2ActorContracts
 
 public struct V2RealtimeJournalDeviceKey: Codable, Hashable, Sendable {
     public let userID: UUID

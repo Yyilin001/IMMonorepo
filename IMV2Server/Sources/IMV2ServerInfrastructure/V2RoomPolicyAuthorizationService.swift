@@ -2,7 +2,6 @@ import Foundation
 import FluentKit
 import IMV2ActorContracts
 import IMV2ServerApplication
-import IMV2ActorCluster
 import IMV2Core
 
 private func v2CurrentPolicySnapshot(

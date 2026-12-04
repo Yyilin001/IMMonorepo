@@ -264,32 +264,6 @@ public func v2RenderPrometheusRuntimePressureMetrics(
             "im_v2_direct_send_policy_cache_removals_total{reason=\"expired\"} \(policy.expirations)",
         ])
     }
-    if let eventCache = snapshot.directRoomLogEventCache {
-        lines.append(contentsOf: [
-            "# HELP im_v2_direct_room_log_event_cache_entries Bounded process-local plain direct event cache occupancy.",
-            "# TYPE im_v2_direct_room_log_event_cache_entries gauge",
-            "im_v2_direct_room_log_event_cache_entries \(eventCache.cachedEvents)",
-            "# HELP im_v2_direct_room_log_event_cache_rooms Bounded process-local direct event cache room count.",
-            "# TYPE im_v2_direct_room_log_event_cache_rooms gauge",
-            "im_v2_direct_room_log_event_cache_rooms \(eventCache.cachedRooms)",
-            "# HELP im_v2_direct_room_log_event_cache_bytes Approximate payload bytes retained by the local direct event cache.",
-            "# TYPE im_v2_direct_room_log_event_cache_bytes gauge",
-            "im_v2_direct_room_log_event_cache_bytes \(eventCache.cachedBytes)",
-            "# HELP im_v2_direct_room_log_event_cache_lookups_total Local direct event cache lookup outcomes.",
-            "# TYPE im_v2_direct_room_log_event_cache_lookups_total counter",
-            "im_v2_direct_room_log_event_cache_lookups_total{outcome=\"hit\"} \(eventCache.hits)",
-            "im_v2_direct_room_log_event_cache_lookups_total{outcome=\"miss\"} \(eventCache.misses)",
-            "# HELP im_v2_direct_room_log_event_cache_bypassed_events_total Committed events that do not satisfy the plain direct cache contract.",
-            "# TYPE im_v2_direct_room_log_event_cache_bypassed_events_total counter",
-            "im_v2_direct_room_log_event_cache_bypassed_events_total \(eventCache.bypassedIneligibleEvents)",
-            "# HELP im_v2_direct_room_log_event_cache_pending_writes Committed messages waiting for best-effort cache materialization.",
-            "# TYPE im_v2_direct_room_log_event_cache_pending_writes gauge",
-            "im_v2_direct_room_log_event_cache_pending_writes \(eventCache.pendingWrites)",
-            "# HELP im_v2_direct_room_log_event_cache_dropped_writes_total Cache accelerators dropped at the bounded post-commit mailbox.",
-            "# TYPE im_v2_direct_room_log_event_cache_dropped_writes_total counter",
-            "im_v2_direct_room_log_event_cache_dropped_writes_total \(eventCache.droppedWrites)",
-        ])
-    }
     if let prepared = snapshot.preparedGroupEventPageCache {
         lines.append(contentsOf: [
             "# HELP im_v2_prepared_group_event_page_cache_entries Bounded shared encoded group-event page entries.",

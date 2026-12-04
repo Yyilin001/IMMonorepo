@@ -1,6 +1,5 @@
 import Distributed
 import IMActorSystem
-import IMV2ActorContracts
 import IMV2ActorCluster
 import Testing
 

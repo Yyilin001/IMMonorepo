@@ -15,15 +15,6 @@ public struct V2RealtimeJournalPublisherSource: Sendable {
 /// append outcome leaves the old checkpoint intact, so the next attempt first
 /// replays the durable journal. The callback must apply an entire batch before
 /// returning, and use the supplied lease to reject stale projection generations.
-public struct V2RealtimeJournalPublisherLease: Sendable {
-    public let sourceID: String
-    public let lease: V2RealtimePartitionLease
-    public let deadline: ContinuousClock.Instant
-    public init(sourceID: String, lease: V2RealtimePartitionLease, deadline: ContinuousClock.Instant) {
-        self.sourceID = sourceID; self.lease = lease; self.deadline = deadline
-    }
-}
-
 public actor V2RealtimeJournalPublisher {
     public typealias Apply = @Sendable (String, V2RealtimePartitionLease, V2RealtimeJournalBatch) async throws -> V2RealtimeJournalApplyResult
     private struct Key: Hashable, Sendable { let sourceID: String; let partitionID: Int }
@@ -75,14 +66,6 @@ public actor V2RealtimeJournalPublisher {
         }
         self.sources = sources; self.apply = apply; self.idlePollInterval = idlePollInterval; self.monotonicNow = monotonicNow
         self.logger = logger
-    }
-
-    /// Actual source-local claims, not the routing candidates supplied by runtime.
-    public func currentSourceLeases() -> [V2RealtimeJournalPublisherLease] {
-        guard !isClosed else { return [] }
-        return states.compactMap { key, state in
-            state.deadline > monotonicNow() ? .init(sourceID: key.sourceID, lease: state.lease, deadline: state.deadline) : nil
-        }
     }
 
     public func start() {

@@ -2,9 +2,7 @@ import Foundation
 import Testing
 import IMV2Core
 import IMV2ActorContracts
-import IMV2ServerContracts
 import IMV2ServerGateway
-@testable import IMV2ServerApp
 
 @Suite("Trusted Journal control catch-up")
 struct GatewayJournalControlCatchUpTests {

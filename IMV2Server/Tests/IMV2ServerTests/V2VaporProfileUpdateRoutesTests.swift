@@ -3,7 +3,6 @@ import IMV2ServerContracts
 import Foundation
 import HTTPTypes
 import IMV2Core
-import IMV2Server
 import IMV2ServerInfrastructure
 @testable import IMV2ServerHTTP
 import Testing

@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 import IMV2ActorContracts
 import IMV2ServerContracts
 import Synchronization

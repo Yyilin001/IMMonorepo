@@ -4,7 +4,6 @@ import Foundation
 import Synchronization
 import IMV2Core
 import IMV2ActorContracts
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 import Testing
 @testable import IMV2ServerGateway

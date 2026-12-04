@@ -223,7 +223,7 @@ private struct LoadConfiguration: Sendable {
 
         // Measurement-only reference adapter; production endpoints remain version-strict.
         let wire = try Self.integer(values["--benchmark-wire-version"] ?? String(IMV2ProtocolVersion.current), range: 1...255)
-        guard wire == 45 || wire == Int(IMV2ProtocolVersion.current) else { throw LoadError.invalidArguments }
+        guard wire == Int(IMV2ProtocolVersion.current) else { throw LoadError.invalidArguments }
         benchmarkWireVersion = UInt32(wire)
         self.host = host
         revision = values["--revision"] ?? "unknown"
@@ -377,7 +377,7 @@ private struct LoadConfiguration: Sendable {
                 let attributes = try FileManager.default.attributesOfItem(atPath: path)
                 guard attributes[.type] as? FileAttributeType == .typeRegular else { throw LoadError.invalidArguments }
             }
-            guard benchmarkWireVersion >= 46, scenario != nil,
+            guard scenario != nil,
                   request.hasPrefix("/"), response.hasPrefix("/"), directory != "/",
                   requestURL.path.hasPrefix(ownedPrefix), responseURL.path.hasPrefix(ownedPrefix),
                   requestURL != responseURL, requestURL.path != reportURL.path,
@@ -1704,8 +1704,7 @@ private struct LoadRun: Sendable {
                 terminalError = LoadError.clientMeasurementFailure
             } else if let receiverDrain, !receiverDrain.drained {
                 terminalError = LoadError.receiverCompletionTimedOut
-            } else if configuration.benchmarkWireVersion >= 46,
-                      connectionCoverageSnapshots.count != configuration.connections
+            } else if connectionCoverageSnapshots.count != configuration.connections
                         || !connectionCoverageSnapshots.allSatisfy(\.passed) {
                 terminalError = LoadError.requiredCoverageMissing
             }
@@ -2213,8 +2212,7 @@ private struct LoadRun: Sendable {
             let state = statistics.snapshot()
             let observed = statistics.visibilityReport().cohorts.values.reduce(0) { $0 + $1.count }
             let snapshots = await snapshotConnectionCursors(channels: channels)
-            let covered = configuration.benchmarkWireVersion < 46 || (
-                snapshots.count == configuration.connections && snapshots.allSatisfy { $0.coverage.passed })
+            let covered = snapshots.count == configuration.connections && snapshots.allSatisfy { $0.coverage.passed }
             let complete = (configuration.visibilityRunID == nil || V2LoadCompletionPolicy.receiverComplete(
                 sent: state.messagesSent, acknowledged: state.messagesAcknowledged, observed: observed)) && covered
             if complete || NIODeadline.now() >= deadline {
@@ -3021,7 +3019,7 @@ private struct ScenarioRandom {
 
 private final class LoadConnectionHandler: ChannelInboundHandler {
     // SHA256 of this exact common algorithm source with the hash literal normalized.
-    static let algorithmSourceSHA256 = "8f5a6b3781438d20eee2b0cc0d2811bc6a553af9a3cc374151e589176bf22841"
+    static let algorithmSourceSHA256 = "b937b39eb159555236e04061b0a4a1f13095472af1bd4eda9ea53204d7ed97ed"
     static let messageAttemptTimeoutSeconds: Int64 = 20
     static let messageOperationTimeoutSeconds: Int64 = 60
     // Keep the load operation inside the server's 24-hour admission ceiling even
@@ -3030,7 +3028,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     static let maximumMessageWireAttempts = 5
     static var messageTransportDescription: String {
         """
-        {"contractVersion":3,"supportedBenchmarkWireVersions":[45,\(IMV2ProtocolVersion.current)],"defaultWireVersion":\(IMV2ProtocolVersion.current),"algorithmSourceSHA256":"\(algorithmSourceSHA256)","plannedReconnectHandoff":true,"messageTransport":"tcp","messageRecoveryTransport":"tcp_query","messageAttemptTimeoutSeconds":\(messageAttemptTimeoutSeconds),"messageOperationTimeoutSeconds":\(messageOperationTimeoutSeconds),"messageMaximumAttempts":\(maximumMessageWireAttempts)}
+        {"contractVersion":3,"supportedBenchmarkWireVersions":[\(IMV2ProtocolVersion.current)],"defaultWireVersion":\(IMV2ProtocolVersion.current),"algorithmSourceSHA256":"\(algorithmSourceSHA256)","plannedReconnectHandoff":true,"messageTransport":"tcp","messageRecoveryTransport":"tcp_query","messageAttemptTimeoutSeconds":\(messageAttemptTimeoutSeconds),"messageOperationTimeoutSeconds":\(messageOperationTimeoutSeconds),"messageMaximumAttempts":\(maximumMessageWireAttempts)}
         """
     }
     typealias InboundIn = ByteBuffer
@@ -3881,7 +3879,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 state: value.state.rawValue, reason: value.reason.rawValue,
                 observedAtUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000))
         }
-        guard benchmarkWireVersion >= 46, value.scopeGeneration > 0 else { reject("unsupported_version_or_generation"); return }
+        guard value.scopeGeneration > 0 else { reject("invalid_scope_generation"); return }
         let scope: String
         let expectedID: String
         switch value.scope {
@@ -5248,9 +5246,8 @@ private struct LoadReport: Encodable {
         self.receiverVisibility = receiverVisibility
         self.recoveryBurst = recoveryBurst
         self.connectionCoverageSnapshots = connectionCoverageSnapshots
-        let requiresCoverageProof = configuration.benchmarkWireVersion >= 46
-        coverageProofRequired = requiresCoverageProof
-        coverageProofPassed = !requiresCoverageProof || (
+        coverageProofRequired = true
+        coverageProofPassed = (
             connectionCoverageSnapshots.count == configuration.connections &&
             Set(connectionCoverageSnapshots.map(\.connectionIndex)).count == configuration.connections &&
             Set(connectionCoverageSnapshots.map(\.physicalConnectionID)).count == configuration.connections &&

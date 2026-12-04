@@ -2,7 +2,6 @@ import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import Testing
-@testable import IMV2ActorCluster
 
 @Suite("Host registration survives transfer of its last partition")
 struct V2ActorPlacementHostRegistrationTests {

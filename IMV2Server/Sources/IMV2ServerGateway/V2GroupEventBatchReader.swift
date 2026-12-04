@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 import IMV2ServerContracts
 
 /// Only aggregates authorized reads; the injected single-room handler owns

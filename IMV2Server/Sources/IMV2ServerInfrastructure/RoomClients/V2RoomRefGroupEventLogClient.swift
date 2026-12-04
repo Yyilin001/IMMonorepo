@@ -3,15 +3,12 @@ import IMV2ServerContracts
 import Foundation
 import IMV2Core
 
-/// 网关通过 RoomRef 进入房间读取事件日志。可选缓存只接收提交后提示；
-/// 它既不能授权，也不能直接满足这些读取。
+/// 网关通过 RoomRef 读取房间事件，成员权限由房间查询路径校验。
 public struct V2RoomRefGroupEventLogClient: Sendable, V2GatewayGroupEventLogHandling {
     private let service: V2GroupEventLogService
 
-    public init(rooms: V2RoomRefQueryClient,
-                directRoomLogEventCache: V2DirectRoomLogEventCache? = nil) {
-        service = .init(store: RoomRefEventLogStore(rooms: rooms),
-                        directRoomLogEventCache: directRoomLogEventCache)
+    public init(rooms: V2RoomRefQueryClient) {
+        service = .init(store: RoomRefEventLogStore(rooms: rooms))
     }
 
     public func pull(roomID: RoomID, actorUserID: UserID,
@@ -24,13 +21,6 @@ public struct V2RoomRefGroupEventLogClient: Sendable, V2GatewayGroupEventLogHand
         try await service.subscribe(roomID: roomID, actorUserID: actorUserID)
     }
 
-    public func recordCommittedDirectRoomLogMessage(_ message: V2AcceptedMessage) async {
-        await service.recordCommittedDirectRoomLogMessage(message)
-    }
-
-    package func recordCommittedDirectRoomLogEvent(_ event: V2DirectRoomLiveEvent) async {
-        await service.recordCommittedDirectRoomLogEvent(event)
-    }
 }
 
 private struct RoomRefEventLogStore: V2GroupEventLogStore {

@@ -6,7 +6,6 @@ import IMV2ActorContracts
 import IMV2Core
 import SQLKit
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 /// Test fixture for existing domain assertions. Every member effect uses the new

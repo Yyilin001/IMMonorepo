@@ -1,6 +1,5 @@
 import Foundation
 import IMV2ActorContracts
-import IMV2Core
 import IMV2ServerApplication
 
 /// Owned by one room activation. Direct rooms bind exactly two durable

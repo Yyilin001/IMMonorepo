@@ -25,11 +25,6 @@ public struct V2ActorGroupCreationIntentWire: Codable, Equatable, Sendable {
 }
 public enum V2ActorGroupCreationIntentStateWire: String, Codable, Equatable, Sendable { case prepared, committed }
 
-public struct V2ActorGroupCreationManifestSliceWire: Codable, Equatable, Sendable {
-    public let memberUserIDs: [UserID]
-    public let hasMore: Bool
-    public init(memberUserIDs: [UserID], hasMore: Bool) { self.memberUserIDs = memberUserIDs; self.hasMore = hasMore }
-}
 public struct V2ActorGroupCreationManifestPageWire: Codable, Equatable, Sendable {
     public let pageNumber: Int
     public let memberUserIDs: [UserID]
@@ -39,13 +34,6 @@ public struct V2ActorGroupCreationManifestPageWire: Codable, Equatable, Sendable
         self.pageNumber = pageNumber; self.memberUserIDs = memberUserIDs; self.isFinal = isFinal; self.digest = digest
     }
 }
-public enum V2ActorRoomCreationErrorWire: String, Codable, Error, Equatable, Sendable {
-    case selfTargetingNotAllowed, invalidTitle, invalidInitialMembers, invalidMemberCount
-    case invalidInput, missingDraft, draftFrozen, memberLimitReached, activeDraftLimitReached
-    case idempotencyConflict, invalidIntent, routeConflict, corruptPersistenceState
-    case invalidRoomShard, invalidInitialMembership
-}
-
 public enum V2ActorRoomBootstrapCommand: Codable, Equatable, Sendable {
     case provenDirect(V2ProvenDirectBootstrap)
     case provenDirectRecovery(V2ProvenDirectRecovery)

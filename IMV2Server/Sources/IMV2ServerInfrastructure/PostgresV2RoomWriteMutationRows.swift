@@ -1,5 +1,3 @@
-import IMV2ServerApplication
-import IMV2ServerContracts
 // 供 Store 借用事务上的逐条追加和私聊房间日志批量追加共用。
 // 结果数量检查仍由各自的写入路径负责。
 struct RoomLogMessageMutationRow: Decodable {

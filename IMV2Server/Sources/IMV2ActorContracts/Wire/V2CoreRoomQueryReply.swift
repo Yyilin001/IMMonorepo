@@ -1,4 +1,3 @@
-import IMV2Core
 
 /// Network reply carries only the authenticated query and its outcome. The
 /// storage epoch and execution pin are checked together inside the Core.

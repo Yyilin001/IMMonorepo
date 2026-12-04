@@ -14,7 +14,7 @@ bash IMV2/scripts/run_v2_local_account_stack.sh
 bash IMV2/scripts/verify_v2_local_account_stack.sh
 ```
 
-4. 在目标环境按其部署清单发布对应镜像和配置。核对数据库 readiness、三个 Placement 投票节点的已提交归属及 Host 注册，再通过该环境的账户和 Gateway 验证私聊收发、断线查询原回执和接收方追平。记录镜像摘要与实际结果。
+4. 在目标环境按其部署清单发布对应镜像和配置。核对数据库 readiness、单活 Core 的启动状态及各 Gateway 到 Core 的连通性，再通过该环境的账户和 Gateway 验证私聊收发、断线查询原回执和接收方追平。记录镜像摘要与实际结果。
 
 ## 单项配置变更
 
@@ -30,8 +30,8 @@ bash IMV2/scripts/capture_v2_postgres_profile.sh report /tmp/imv2-profile-after 
 ## 回滚与故障分流
 
 - **配置回退。** 恢复刚才变更前的配置值，按原部署方式重新加载或重启受影响服务。以相同负载复核错误率、前台追平和积压排空。
-- **应用版本回退。** 先确认上一版可读取现有数据库结构、协议与 Placement 持久状态。按[有序停机流程](room-host-supervision.md#停机顺序与异常退出)排空受影响的 Host，再用原部署清单恢复之前保存的镜像摘要与配套配置。重启后重复归属检查与业务冒烟。固定单 Gateway 测试栈有专用停机脚本；多 Host 使用监督流程。
-- **Host 异常退出。** 若排空失败，保留 Placement 多数派及监督记录，按[Host 恢复与代次替换](room-host-supervision.md#显式替换-host-代次)排除旧实例、结清 SQL 会话并确认接管。未收到 ACK 的发送按原操作身份查询。
+- **应用版本回退。** 核对旧版支持的协议和数据库结构，按[Core 停机和异常恢复](../../../IMV2Server/README.md#core-停机和异常恢复)排空写入、确认旧进程退出，再恢复之前保存的镜像和配置。启动后验证客户端登录、发送确认和历史同步。
+- **Core 异常退出。** 保留数据库围栏和运行日志，按[异常恢复流程](../../../IMV2Server/README.md#core-停机和异常恢复)确认旧实例已被隔离，再启动替代实例。
 - **数据库损坏或版本不兼容。** 停止版本回退，保留故障库与备份。项目提供[PostgreSQL 16 隔离 PITR 演练](../09-capacity/ADR-010-capacity-and-disaster-recovery.md#当前可重复的恢复证据)，可在独立实例核对恢复点及读写。恢复旧库会影响切换后的写入，应先对账并明确恢复点，再决定业务切换。
 
 ## 验证范围

@@ -24,12 +24,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("media authorization refuses content from a membership gap even with a stale projection")
     func mediaAuthorizationFollowsTheMembershipGap() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"], ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let requester = UUID()
             let peer = UUID()
             let device = UUID()
@@ -137,13 +132,6 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
             #expect(summary.latest?.id == MessageID(uuid: visibleMessage))
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -253,13 +241,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("room activity time tracks sequence advances and ignores unrelated updates")
     func roomActivityTimestampTracksSequenceAdvances() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { _, sql in
             let room = UUID()
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("""
@@ -282,12 +264,6 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
                 SELECT (last_event_at > \(bind: base)) AS exists
                 FROM im_v2.rooms WHERE room_id = \(bind: room)
                 """).first(decoding: ExistsRow.self)?.exists == true)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run(); try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown(); throw error
         }
     }
 

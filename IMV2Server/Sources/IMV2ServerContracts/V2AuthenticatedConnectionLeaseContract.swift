@@ -1,5 +1,4 @@
 import Foundation
-import IMV2Core
 
 /// 已认证连接准入策略。
 public struct V2AuthenticatedConnectionAdmissionPolicy: Equatable, Sendable {

@@ -1,6 +1,5 @@
 import IMV2ServerInfrastructure
 import IMV2ServerApplication
-import IMV2Core
 import IMV2ServerContracts
 import Foundation
 import IMV2ActorContracts
@@ -18,7 +17,6 @@ public struct V2GatewayRoomActorServices: Sendable {
     public init(directory: V2RoomCoreCommands, callTimeout: V2ActorMilliseconds,
                 readReceiptControlStore: any V2ReadReceiptControlStore,
                 databaseWorkAdmission: V2DatabaseWorkAdmissionController? = nil,
-                directRoomLogEventCache: V2DirectRoomLogEventCache? = nil,
                 maximumConcurrentRecoveryRooms: Int = 8,
                 now: @escaping @Sendable () -> Date = Date.init) {
         messaging = .init(directory: directory, callTimeout: callTimeout)
@@ -29,6 +27,6 @@ public struct V2GatewayRoomActorServices: Sendable {
         self.queries = queries
         receipts = .init(rooms: queries, control: readReceiptControlStore,
             databaseWorkAdmission: databaseWorkAdmission, now: now)
-        eventLog = .init(rooms: queries, directRoomLogEventCache: directRoomLogEventCache)
+        eventLog = .init(rooms: queries)
     }
 }

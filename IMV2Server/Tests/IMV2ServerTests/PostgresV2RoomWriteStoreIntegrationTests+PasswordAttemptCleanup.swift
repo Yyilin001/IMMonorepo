@@ -3,7 +3,6 @@
 import FluentKit
 import FluentPostgresDriver
 import Foundation
-import IMV2Core
 import SQLKit
 import Testing
 

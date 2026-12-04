@@ -3,7 +3,6 @@ import FluentKit
 import IMV2ActorContracts
 import IMV2Core
 import IMV2ServerApplication
-import IMV2ServerContracts
 import SQLKit
 
 enum V2RoomPolicyExecutionFailure: Error, Equatable, Sendable {

@@ -1025,20 +1025,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(artifacts.messageStates == 2)
             #expect(artifacts.readableMessageStates == 2)
 
-            let roomLogCache = V2DirectRoomLogEventCache(configuration: .init(
-                maximumEvents: 16,
-                maximumBytes: 1_048_576,
-                maximumEventsPerRoom: 8
-            ))
-            for outcome in outcomes {
-                if case .accepted(let message) = outcome {
-                    await roomLogCache.recordCommittedPlainDirectMessage(message)
-                }
-            }
-            let eventLog = PostgresV2GroupEventLogStore(
-                database: resources.database(.psql),
-                directRoomLogEventCache: roomLogCache
-            )
+            let eventLog = PostgresV2GroupEventLogStore(database: resources.database(.psql))
             for (index, room) in roomIDs.enumerated() {
                 let page = try await eventLog.pull(
                     roomID: .init(room.uuidString),
@@ -1094,7 +1081,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(scalarMessage.groupCapacityClass == .large)
 
             #expect(scalarMessage.roomSequence == 2)
-            await roomLogCache.recordCommittedPlainDirectMessage(scalarMessage)
             let scalarPage = try await eventLog.pull(
                 roomID: .init(roomUUID.uuidString),
                 actorUserID: senderID,

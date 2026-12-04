@@ -5,7 +5,6 @@ import FluentKit
 import FluentPostgresDriver
 import Foundation
 import IMV2ActorContracts
-import IMV2ActorCluster
 import IMV2ActorRuntime
 import IMV2Core
 @testable import IMV2Server

@@ -1,6 +1,5 @@
 import Foundation
 import IMV2Core
-import IMV2ActorContracts
 import NIOCore
 import NIOEmbedded
 import Testing

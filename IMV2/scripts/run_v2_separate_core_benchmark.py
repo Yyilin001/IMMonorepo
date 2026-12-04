@@ -237,7 +237,6 @@ class Run:
             pg_user=USER,
             single_core=True,
             server_deployment=None,
-            baseline_checkout=None,
             gateway_port=7443,
             metrics_port=9660,
             account_port=8444,
@@ -337,7 +336,7 @@ class Run:
             )
         services["postgres"]["ports"] = [f"127.0.0.1:{self.pg_port}:5432"]
 
-        env = account_env(self.args, "candidate", self.database, actors, self.manifest)
+        env = account_env(self.args, self.database, actors, self.manifest)
         a = self.envfile("account", env, dburl)
         save(
             self.dir / "https.json",
@@ -361,7 +360,7 @@ class Run:
                     node_args.candidate_message_write_pipeline_depth = 1
             else:
                 node_args.candidate_sync_connections = self.sync_connections
-            app = gateway_env(node_args, "candidate", self.database, i, actors, self.manifest)
+            app = gateway_env(node_args, self.database, i, actors, self.manifest)
             app.update(
                 IM_V2_GATEWAY_NODE_ID=node,
                 IM_V2_TLS_HOST="127.0.0.1" if node == "room-core" else "0.0.0.0",
@@ -510,7 +509,7 @@ class Run:
         self("config", "--services")
         self("up", "-d", "--wait", "postgres")
         os.environ["PGPASSWORD"] = self.password
-        seed(self.args, "candidate", self.database, self.dir, self.manifest)
+        seed(self.args, self.database, self.dir, self.manifest)
         if self.trace_sends:
             schema_sql(self, "CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
         pg = schema_sql(

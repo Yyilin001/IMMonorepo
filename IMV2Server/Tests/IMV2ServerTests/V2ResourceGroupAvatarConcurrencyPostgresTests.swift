@@ -7,7 +7,6 @@ import IMV2Core
 import PostgresNIO
 import SQLKit
 import Testing
-@testable import IMV2Server
 @testable import IMV2ServerInfrastructure
 
 extension V2ResourceGroupAvatarPostgresTests {

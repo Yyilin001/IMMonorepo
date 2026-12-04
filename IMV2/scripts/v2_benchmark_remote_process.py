@@ -50,7 +50,7 @@ def stop_colima_loaders(configuration, run_id):
 
 def validate_deployment(configuration, nodes, parts, *, dedicated_room_core=False):
     processes = configuration['processes']
-    names = ['account', 'room-core'] if dedicated_room_core else ['account', 'placement-a', 'placement-b', 'placement-c']
+    names = ['account', 'room-core'] if dedicated_room_core else ['account']
     names += [f'{role}-{i}' for role, count in [('gateway', nodes), ('edge', nodes), ('load', parts)] for i in range(count)]
     if configuration.get('ingress'):
         names.append('ingress')

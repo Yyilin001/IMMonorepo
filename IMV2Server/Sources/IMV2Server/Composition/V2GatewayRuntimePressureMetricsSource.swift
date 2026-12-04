@@ -3,7 +3,6 @@ import IMV2ActorContracts
 import IMV2ServerApplication
 import IMV2ServerContracts
 import Foundation
-import IMV2ActorRuntime
 import IMV2ServerGateway
 
 /// 将网关实际运行组件适配为统一运行压力指标来源。
@@ -21,7 +20,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
     private let directRoomLogAppendStageMetrics: V2DirectRoomLogAppendStageMetrics?
     private let gatewayEventLoopLagMetrics: V2EventLoopLagMetrics?
     private let directSendPolicyCache: V2DirectSendPolicyCache?
-    private let directRoomLogEventCache: V2DirectRoomLogEventCache?
     private let preparedGroupEventPageCache: V2PreparedGroupEventPageCache?
     private let connectionRegistry: V2DeviceConnectionRegistry?
     private let roomActors: (any V2RoomRuntimeMetricsReading)?
@@ -40,7 +38,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
     ///   - directRoomLogAppendStageMetrics: 私聊追加阶段耗时收集器。
     ///   - gatewayEventLoopLagMetrics: 网关事件循环延迟收集器。
     ///   - directSendPolicyCache: 私聊发送策略提示缓存。
-    ///   - directRoomLogEventCache: 本地私聊事件缓存。
     ///   - preparedGroupEventPageCache: 共享群事件编码页缓存。
     ///   - connectionRegistry: 设备连接注册表，用于取得在线租约续期批处理指标。
     public init(
@@ -51,7 +48,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
         directRoomLogAppendStageMetrics: V2DirectRoomLogAppendStageMetrics? = nil,
         gatewayEventLoopLagMetrics: V2EventLoopLagMetrics? = nil,
         directSendPolicyCache: V2DirectSendPolicyCache? = nil,
-        directRoomLogEventCache: V2DirectRoomLogEventCache? = nil,
         preparedGroupEventPageCache: V2PreparedGroupEventPageCache? = nil,
         connectionRegistry: V2DeviceConnectionRegistry? = nil,
         roomActors: (any V2RoomRuntimeMetricsReading)? = nil,
@@ -72,7 +68,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
         self.directRoomLogAppendStageMetrics = directRoomLogAppendStageMetrics
         self.gatewayEventLoopLagMetrics = gatewayEventLoopLagMetrics
         self.directSendPolicyCache = directSendPolicyCache
-        self.directRoomLogEventCache = directRoomLogEventCache
         self.preparedGroupEventPageCache = preparedGroupEventPageCache
         self.connectionRegistry = connectionRegistry
         self.roomActors = roomActors
@@ -93,7 +88,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
         let appendStages = directRoomLogAppendStageMetrics?.snapshot()
         let eventLoopLag = gatewayEventLoopLagMetrics?.snapshot()
         let directSendPolicy = await directSendPolicyCache?.snapshot()
-        let eventCache = await directRoomLogEventCache?.snapshot()
         let preparedPageCache = preparedGroupEventPageCache?.snapshot()
         let livePresenceRenewals = await connectionRegistry?.livePresenceRenewalMetrics()
         let actorMetrics = await roomActors?.roomRuntimeMetricsSnapshot()
@@ -105,7 +99,6 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
             directRoomLogAppendStages: appendStages,
             gatewayEventLoopLag: eventLoopLag,
             directSendPolicy: directSendPolicy,
-            directRoomLogEventCache: eventCache,
             preparedGroupEventPageCache: preparedPageCache,
             livePresenceRenewals: livePresenceRenewals,
             roomActors: actorMetrics,

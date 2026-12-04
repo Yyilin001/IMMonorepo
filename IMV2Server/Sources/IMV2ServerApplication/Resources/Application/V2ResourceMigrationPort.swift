@@ -1,6 +1,4 @@
-import IMV2ServerContracts
 import Foundation
-import IMV2Core
 
 /// Trusted maintenance input, never an end-user upload or a change of logical home.
 public struct V2ResourceMigrationRequest: Equatable, Codable, Sendable {

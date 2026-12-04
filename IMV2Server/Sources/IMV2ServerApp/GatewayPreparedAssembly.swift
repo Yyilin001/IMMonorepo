@@ -128,7 +128,6 @@ struct GatewayPreparedAssembly {
                 directRoomLogAppendStageMetrics: frontdoor.directRoomLogAppendStageMetrics,
                 gatewayEventLoopLagMetrics: frontdoor.gatewayEventLoopLagMetrics,
                 directSendPolicyCache: frontdoor.directSendPolicyCache,
-                directRoomLogEventCache: projection.directRoomLogEventCache,
                 preparedGroupEventPageCache: projection.preparedGroupEventPageCache,
                 connectionRegistry: frontdoor.connectionRegistry, roomActors: actors,
                 sendOperationMetrics: sendOperationMetrics,

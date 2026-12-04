@@ -25,7 +25,6 @@ struct GatewayComposition {
     let actors: V2RoomActorApplication
     let actorConfiguration: V2RoomActorApplicationConfiguration
     let connectionRegistry: V2DeviceConnectionRegistry
-    let directRoomLogEventCache: V2DirectRoomLogEventCache?
     let backgroundWorkers: GatewayBackgroundWorkers
     let accountRoomChangeService: V2AccountRoomChangeService
     let actorRealtime: GatewayActorRealtimeRuntime
@@ -235,7 +234,6 @@ struct GatewayComposition {
             }
             let backgroundWorkers = GatewayBackgroundWorkers(
                 configuration: configuration, logger: logger,
-                directRoomLogEventCache: prepared.projection.directRoomLogEventCache,
                 syncWakeCoalescer: prepared.frontdoor.syncWakeCoalescer,
                 deviceRevocationWorker: deviceRevocationWorker, durable: durable
             )
@@ -244,7 +242,6 @@ struct GatewayComposition {
                 actors: actors,
                 actorConfiguration: prepared.roomOwners.actorConfiguration,
                 connectionRegistry: prepared.frontdoor.connectionRegistry,
-                directRoomLogEventCache: prepared.projection.directRoomLogEventCache,
                 backgroundWorkers: backgroundWorkers,
                 accountRoomChangeService: accountChanges,
                 actorRealtime: realtime,

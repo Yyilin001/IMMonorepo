@@ -137,10 +137,3 @@ public protocol V2GroupEventLogStore: Sendable {
     /// - Throws: 无资格、房间不存在或持久化失败时抛出。
     func subscribe(roomID: RoomID, actorUserID: UserID) async throws -> V2GroupEventSubscription
 }
-
-/// Receives committed log facts for optional local acceleration.
-public protocol V2CommittedRoomLogObserving: Sendable {
-    func recordCommittedPlainDirectMessage(_ message: V2AcceptedMessage) async
-    func enqueueCommittedPlainDirectEvent(_ event: V2DirectRoomLiveEvent)
-    func enqueueCommittedPlainDirectEvents(_ events: [V2DirectRoomLiveEvent])
-}

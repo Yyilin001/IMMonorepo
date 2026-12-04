@@ -1,5 +1,3 @@
-import IMV2ServerApplication
-import IMV2ServerContracts
 import Foundation
 import IMV2Server
 import IMV2ServerInfrastructure
@@ -12,7 +10,6 @@ struct GatewayProjectionAssembly {
     let maintenanceUserShardRouter: V2PostgresUserShardRouter
     let userShardProjectionDelivery: V2PostgresUserShardProjectionDelivery
     let maintenanceUserShardProjectionDelivery: V2PostgresUserShardProjectionDelivery
-    let directRoomLogEventCache: V2DirectRoomLogEventCache?
     let preparedGroupEventPageCache: V2PreparedGroupEventPageCache?
     let roomShardRouter: V2PostgresRoomShardRouter
 
@@ -49,16 +46,6 @@ struct GatewayProjectionAssembly {
                 batchRouteFence: maintenanceUserShardRouter,
                 coLocatedControlBuckets: coLocatedControlBuckets
             )
-        let directRoomLogEventCache: V2DirectRoomLogEventCache? =
-            configuration.directRoomLogEventCacheMaximumEntries > 0
-            ? .init(configuration: .init(
-                maximumEvents: configuration.directRoomLogEventCacheMaximumEntries,
-                maximumBytes: configuration.directRoomLogEventCacheMaximumBytes,
-                maximumEventsPerRoom: configuration.directRoomLogEventCacheMaximumEntriesPerRoom,
-                shardCount: configuration.directRoomLogEventCacheShardCount,
-                maximumPendingWrites: configuration.directRoomLogEventCacheMaximumPendingWrites
-            ))
-            : nil
         let preparedGroupEventPageCache: V2PreparedGroupEventPageCache? =
             configuration.preparedGroupEventPageCacheMaximumEntries > 0
             ? .init(configuration: .init(
@@ -73,7 +60,6 @@ struct GatewayProjectionAssembly {
             maintenanceUserShardRouter: maintenanceUserShardRouter,
             userShardProjectionDelivery: userShardProjectionDelivery,
             maintenanceUserShardProjectionDelivery: maintenanceUserShardProjectionDelivery,
-            directRoomLogEventCache: directRoomLogEventCache,
             preparedGroupEventPageCache: preparedGroupEventPageCache,
             roomShardRouter: roomShardRouter
         )
