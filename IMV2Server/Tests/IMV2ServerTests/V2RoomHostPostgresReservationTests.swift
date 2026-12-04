@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -20,8 +19,8 @@ struct V2RoomHostPostgresReservationTests {
     func grantedReadDoesNotWaitForUnadmittedRoom() async throws {
         try await withPairDatabase { database, sql, seed, policies in
             let identity = V2ActorHostIdentity(hostID: try .init("pair-pg-host"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-a") { control in
-                let placement = try await control.register(identity, shard: "room-a")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-a") { control in
+                let placement = try await control.acquire(identity, shard: "room-a")
                 let hosted = try makePairHost(database: database, profile: seed.profile, identity: identity, placement: placement, policies: policies)
                 let host = hosted.host
                 let trace = PairReservationTrace()
@@ -88,12 +87,12 @@ struct V2RoomHostPostgresReservationTests {
                     let reads = await hosted.admission.snapshot().interactiveRead
                     #expect(reads.admittedRequests == 2 && reads.inFlight == 0)
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["room-a"])
+                    try await placement.release(after: proof)
                 } catch {
                     await rowLock.open()
                     _ = try? await locker.value
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["room-a"])
+                    try await placement.release(after: proof)
                     throw error
                 }
             }
@@ -105,8 +104,8 @@ struct V2RoomHostPostgresReservationTests {
     func opposingPairCancellationAndUnknown() async throws {
         try await withPairDatabase { database, sql, seed, policies in
             let identity = V2ActorHostIdentity(hostID: try .init("pair-pg-host"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-a") { control in
-                let placement = try await control.register(identity, shard: "room-a")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-a") { control in
+                let placement = try await control.acquire(identity, shard: "room-a")
                 let hosted = try makePairHost(database: database, profile: seed.profile, identity: identity, placement: placement, policies: policies)
                 let host = hosted.host
                 let trace = PairReservationTrace()
@@ -220,11 +219,11 @@ struct V2RoomHostPostgresReservationTests {
                         operation: unknownWire.operationID.uuidValue!) == 1)
                     #expect(await hosted.budget.snapshot().commandCount == 0)
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["room-a"])
+                    try await placement.release(after: proof)
                 } catch {
                     await firstSQLGate.open()
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["room-a"])
+                    try await placement.release(after: proof)
                     throw error
                 }
             }
@@ -257,7 +256,7 @@ private actor PairTokenRegistry {
 }
 
 private func makePairHost(database: any Database, profile: V2CapacityProfile,
-    identity: V2ActorHostIdentity, placement: V2RoomActorPlacementRuntime,
+    identity: V2ActorHostIdentity, placement: TestRoomCoreLease,
     policies: V2RoomPolicyAuthorizationService) throws -> PairHosted {
     // Four reservation permits allow one pair to hold two barriers while an
     // opposing pair queues on A; only two rooms are actually activated.
@@ -281,7 +280,7 @@ private func makePairHost(database: any Database, profile: V2CapacityProfile,
         databaseWorkAdmission: admission)
     let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingPolicyAuthorizations(policies)],
         safetyActorUserID: senderID).runtimeFactory()
-    return .init(host: .init(identity: identity, placement: placement,
+    return .init(host: .init(identity: identity, placement: placement.routing,
         configuration: config, budget: budget,
         classify: { _ in .barrier }, factory: factory),
         budget: budget, admission: admission, configuration: config,

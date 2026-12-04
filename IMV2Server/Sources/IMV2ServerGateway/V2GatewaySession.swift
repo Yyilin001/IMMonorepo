@@ -12,7 +12,7 @@ public enum V2GatewaySessionError: Error, Equatable, Sendable {
     case invalidAuthenticatePayload
     /// 客户端不支持服务器要求的能力配置。
     case unsupportedCapabilityProfile
-    /// 当前阶段不支持命令，或预制响应与请求合同不匹配。
+    /// 当前阶段不支持命令，或响应与请求不匹配。
     case unsupportedCommand
     /// 认证会话已到期，到期瞬间也视为无效。
     case sessionExpired
@@ -63,25 +63,6 @@ extension V2GatewayCommandHandler {
     }
 }
 
-/// 群事件拉取预制响应所需的连接编码合同和共享缓存。
-struct V2PreparedGroupEventCommandContext: Sendable {
-    /// 待关联的原请求号。
-    let requestID: UInt64
-    /// 本连接协商的帧版本。
-    let frameVersion: UInt8
-    /// 本连接允许的压缩算法。
-    let compression: V2NegotiatedFrameCompression?
-    /// 响应未压缩载荷预算。
-    let maximumUncompressedPayloadBytes: Int
-    /// 响应压缩大小阈值。
-    let compressionThresholdBytes: Int
-    /// 允许的压缩扩展比。
-    let maximumExpansionRatio: Int
-    /// 可复用编码页面的共享缓存。
-    let cache: V2PreparedGroupEventPageCache
-    var captureAuthorSample: Bool = false
-}
-
 /// 当前有效认证连接的版本与压缩协商快照。
 struct V2AuthenticatedGatewayFrameContract: Sendable {
     /// 当前认证会话协商的协议版本。
@@ -90,41 +71,13 @@ struct V2AuthenticatedGatewayFrameContract: Sendable {
     let compression: V2NegotiatedFrameCompression?
 }
 
-/// 群事件拉取的普通 envelope 或已完成编码的共享页面响应。
-enum V2PreparedGroupEventGatewayResponse: Sendable {
-    /// 普通业务 envelope，仍需由会话层编码。
-    case envelope(IMV2Envelope)
-    /// 已按请求号、版本和编码合同构造的帧及页面摘要。
-    case prepared(V2PreparedGroupEventPageResponse)
-}
-
-/// 可使用预制群事件页面缓存的可选业务处理能力。
-protocol V2PreparedGroupEventCommandHandling: Sendable {
-    /// 按当前连接编码合同处理群事件拉取。
-    ///
-    /// - Parameters:
-    ///   - request: 已解码的拉取请求。
-    ///   - identity: 已认证连接身份，具体房间读取权限仍需处理器检查。
-    ///   - originatingConnectionID: 可选的请求来源连接提示。
-    ///   - context: 当前请求号、编码限制与共享页面缓存。
-    /// - Returns: 普通响应或预制帧；后者必须匹配当前版本、请求号和群页面命令。
-    /// - Throws: 读取、授权或编码错误。
-    func handlePreparedGroupEventPull(
-        _ request: IMV2GroupEventPull,
-        identity: V2AuthenticatedConnection,
-        originatingConnectionID: UUID?,
-        context: V2PreparedGroupEventCommandContext
-    ) async throws -> V2PreparedGroupEventGatewayResponse
-}
-
 /// 一次完成会话校验与业务处理的请求响应交换。
 ///
-/// 请求只解码一次，传输层可复用它做订阅和生命周期记账。预制页面路径的响应 envelope 只保留游标摘要，
-/// 完整客户端数据位于响应帧中。
+/// 传输层复用已解码的请求和业务响应做订阅和生命周期记账。
 struct V2GatewaySessionExchange: Sendable {
     /// 仅解码一次且已完成会话处理的请求。
     let request: IMV2Envelope
-    /// 响应内容；预制页面路径仅含页面游标摘要。
+    /// 已完成业务处理的响应。
     let responseEnvelope: IMV2Envelope
     /// 实际向客户端发送的完整响应帧。
     let wireResponse: V2GatewayOutboundFrame
@@ -706,8 +659,6 @@ public actor V2GatewaySession {
         let (version, identity, clock) = try beginAuthenticatedRequest(frame, envelope: envelope)
         do {
             var response: IMV2Envelope
-            var preparedFrame: V2Frame?
-            var authorSample: V2AuthorPresentationPageSample?
             if case .authorPresentationInterests(let request) = envelope.body, request.keys.isEmpty {
                 // Removing interest is connection-local cleanup. New interests
                 // below consume admission because they may trigger a read.
@@ -745,42 +696,6 @@ public actor V2GatewaySession {
             } else if case .authorPresentationInterests(let request) = envelope.body {
                 response = IMV2Envelope()
                 response.authorPresentationInterestsReceived = request
-            } else if case .groupEventPull(let request) = envelope.body,
-                      let preparedGroupEventPageCache,
-                      let preparedHandler = handler as? any V2PreparedGroupEventCommandHandling {
-                guard terminalGate.isActive() else { throw V2GatewaySessionError.unsupportedCommand }
-                switch try await preparedHandler.handlePreparedGroupEventPull(
-                    request,
-                    identity: identity,
-                    originatingConnectionID: originatingConnectionID,
-                    context: .init(
-                        requestID: envelope.requestID,
-                        frameVersion: version,
-                        compression: negotiatedFrameCompression,
-                        maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
-                        compressionThresholdBytes: compressionThresholdBytes,
-                        maximumExpansionRatio: maximumCompressionExpansionRatio,
-                        cache: preparedGroupEventPageCache,
-                        captureAuthorSample: captureAuthorSample && authorPresentationStreamID != nil
-                    )
-                ) {
-                case .envelope(let ordinary):
-                    response = ordinary
-                case .prepared(let prepared):
-                    guard prepared.frame.version == version,
-                          prepared.frame.requestID == envelope.requestID,
-                          prepared.frame.command == .groupEventPage
-                    else { throw V2GatewaySessionError.unsupportedCommand }
-                    preparedFrame = prepared.frame
-                    authorSample = prepared.authorSample
-                    // 生命周期簿记不会检查拉取响应。此处只保留公开的游标摘要；
-                    // 实际客户端帧包含完整的共享事件页面。
-                    response = IMV2Envelope()
-                    response.groupEventPage = .init()
-                    response.groupEventPage.roomID = prepared.roomID.rawValue
-                    response.groupEventPage.nextRoomSequence = prepared.nextRoomSequence
-                    response.groupEventPage.hasMore_p = prepared.hasMore
-                }
             } else {
                 guard terminalGate.isActive() else { throw V2GatewaySessionError.unsupportedCommand }
                 response = try await handler.handle(
@@ -790,7 +705,7 @@ public actor V2GatewaySession {
                 )
             }
             return try completeAuthenticatedResponse(response, request: envelope, version: version,
-                preparedFrame: preparedFrame, authorSample: authorSample, captureAuthorSample: captureAuthorSample)
+                captureAuthorSample: captureAuthorSample)
         } catch {
             // 处理器尚未生成响应；在连接决定重试或关闭前，
             // 先释放请求关联信息。
@@ -803,11 +718,10 @@ public actor V2GatewaySession {
     /// temporary storage must not become part of every suspended request frame.
     @inline(never)
     private func completeAuthenticatedResponse(_ value: IMV2Envelope, request envelope: IMV2Envelope,
-        version: UInt8, preparedFrame: V2Frame? = nil,
-        authorSample initialAuthorSample: V2AuthorPresentationPageSample? = nil,
+        version: UInt8,
         captureAuthorSample: Bool = false) throws -> V2GatewaySessionResponse {
         var response = value
-        var authorSample = initialAuthorSample
+        var authorSample: V2AuthorPresentationPageSample?
         if case .groupEventSubscribe(let request) = envelope.body,
            case .groupEventSubscribed(let subscribed) = response.body {
             guard let requestedRoom = try? RoomID(request.roomID),
@@ -823,7 +737,7 @@ public actor V2GatewaySession {
         case .groupEventPage?, .groupEventPageBatch?: negotiatedFrameCompression
         default: nil
         }
-        let cached = try preparedFrame ?? preparedGroupEventPageCache?.frame(
+        let cached = try preparedGroupEventPageCache?.frame(
             for: response,
             frameVersion: version,
             compression: responseCompression,
@@ -840,7 +754,7 @@ public actor V2GatewaySession {
             maximumExpansionRatio: maximumCompressionExpansionRatio
         )
         try state.completeResponse(requestID: envelope.requestID)
-        if captureAuthorSample, authorPresentationStreamID != nil, preparedFrame == nil,
+        if captureAuthorSample, authorPresentationStreamID != nil,
            case .groupEventPull = envelope.body, case .groupEventPage(let page) = response.body {
             authorSample = .init(page: page)
         }

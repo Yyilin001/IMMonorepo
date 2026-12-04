@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -32,15 +31,15 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let moderationDeadline = UInt64(try v2GatewayMilliseconds(confirmedAt)) + 120_000
             let profile = try forwardImportTestProfile(), eventID = EventID(uuid: UUID())
             let a = V2ActorHostIdentity(hostID: try .init("d2-host-a"), incarnationID: UUID())
-            let b = V2ActorHostIdentity(hostID: try .init("d2-host-b"), incarnationID: UUID())
-            try await withNativePlacementTestControl(hosts: [a, b], initialHost: a, shardID: "room-a") { control in
+            let b = V2ActorHostIdentity(hostID: a.hostID, incarnationID: UUID())
+            try await withTestRoomCoreAdmission(host: a, shardID: "room-a") { control in
                 let first = try await d2Host(identity: a, control: control)
-                let next = try await d2Host(identity: b, control: control)
-                await first.host.start(); await next.host.start()
+                var successorForCleanup: D2Hosted?
+                await first.host.start()
                 let gate = D2NicknameOperationGate()
                 var holder: Task<Void, any Error>?
                 var writing: Task<V2GroupNicknameUpdateReceipt, any Error>?
-                var transfer: Task<Void, any Error>?
+                var shutdown: Task<Void, any Error>?
                 do {
                     let old = try await first.activate(room)
                     let initialCommand = try V2GroupNicknameUpdateCommand(actorUserID: actor, roomID: room,
@@ -76,17 +75,17 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         try await sql.raw("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND cardinality(pg_blocking_pids(pid))>0) AS value")
                             .first(decoding: D2ExistsRow.self)?.value == true
                     }
-                    transfer = Task { try await control.transfer(from: first.host, placement: first.placement,
-                        to: b, deadline: .now + .seconds(15)) }
+                    shutdown = Task { try await first.stop() }
                     try await d2Wait { await first.host.snapshot().retiringRooms == 1 }
-                    let withdrawn = try await control.snapshot()
-                    #expect(withdrawn.slots[0].owner.host == a && withdrawn.slots[0].transfer != nil)
-                    #expect(await next.host.readyTokens().isEmpty)
+                    #expect(await control.currentHost == a)
+                    await #expect(throws: TestRoomCoreAdmission.Failure.alreadyRunning) { try await control.acquire(b, shard: "room-a") }
                     await gate.release(); try await holder!.value
                     let drained = try await writing!.value
                     #expect(try drained.committedValue.groupNickname == "Draining")
-                    try await transfer!.value
-                    try await next.placement.refresh()
+                    try await shutdown!.value
+                    let next = try await d2Host(identity: b, control: control)
+                    successorForCleanup = next
+                    await next.host.start()
                     let current = try await next.activate(room)
                     #expect(current.host == b && current != old)
                     await #expect(throws: V2RoomCallFailure.notAccepted(.staleActivation)) {
@@ -155,8 +154,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 } catch {
                     await gate.release()
                     _ = await holder?.result; _ = await writing?.result
-                    transfer?.cancel(); _ = await transfer?.result
-                    try await first.stop(); try await next.stop()
+                    shutdown?.cancel(); _ = await shutdown?.result
+                    try await first.stop(); try await successorForCleanup?.stop()
                     throw error
                 }
             }
@@ -175,7 +174,7 @@ private struct D2AdministrationCall: Sendable {
 }
 private struct D2Hosted: Sendable {
     let host: V2RoomActivationHost<D2AdministrationCall, V2RoomAdministrationResult>
-    let placement: V2RoomActorPlacementRuntime
+    let placement: TestRoomCoreLease
     func activate(_ room: RoomID) async throws -> V2RoomActivationToken {
         guard case .ready(let token) = try await host.activate(roomID: room, owner: .init(shardID: "room-a", epoch: 0),
             deadline: .now + .seconds(5)) else { throw V2RoomActorStateError.activationChanged }
@@ -183,13 +182,13 @@ private struct D2Hosted: Sendable {
     }
     func stop() async throws {
         let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-        try await placement.retireAfterDrain(proof, shards: ["room-a"])
+        try await placement.release(after: proof)
     }
 }
-private func d2Host(identity: V2ActorHostIdentity, control: V2NativePlacementTestControl) async throws -> D2Hosted {
-    let placement = try await control.register(identity, shard: "room-a")
+private func d2Host(identity: V2ActorHostIdentity, control: TestRoomCoreAdmission) async throws -> D2Hosted {
+    let placement = try await control.acquire(identity, shard: "room-a")
     let configuration = try V2RoomRuntimeConfiguration()
-    let host = V2RoomActivationHost<D2AdministrationCall, V2RoomAdministrationResult>(identity: identity, placement: placement,
+    let host = V2RoomActivationHost<D2AdministrationCall, V2RoomAdministrationResult>(identity: identity, placement: placement.routing,
         configuration: configuration, budget: .init(configuration: configuration), classify: { _ in .barrier },
         factory: .init { token in
             .init(restore: { try await $0.validate() }, execute: { turn in
@@ -205,7 +204,7 @@ private func d2Host(identity: V2ActorHostIdentity, control: V2NativePlacementTes
 private func d2Wait(_ predicate: () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
     while !(try await predicate()) {
-        guard .now < deadline else { throw V2ActorPlacementError.unavailable }
+        guard .now < deadline else { throw V2RoomCallFailure.notAccepted(.unavailable) }
         try await Task.sleep(for: .milliseconds(5))
     }
 }

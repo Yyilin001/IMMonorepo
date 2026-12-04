@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -37,8 +36,8 @@ struct V2RoomHostPostgresLifecycleTests {
                 #expect(!stoppedEarly.completed && stoppedEarly.proof == nil)
                 #expect(stoppedEarly.remainingRooms == 1)
                 let successor = V2ActorHostIdentity(hostID: identity.hostID, incarnationID: UUID())
-                await #expect(throws: V2ActorPlacementError.staleOwner) {
-                    _ = try await control.register(successor, shard: "room-a")
+                await #expect(throws: TestRoomCoreAdmission.Failure.alreadyRunning) {
+                    _ = try await control.acquire(successor, shard: "room-a")
                 }
                 await g2ExpectFailure(.notAccepted(.retired), first)
                 await barrier.open()
@@ -46,7 +45,7 @@ struct V2RoomHostPostgresLifecycleTests {
                 #expect(await host.readyTokens().isEmpty)
                 #expect(await hosted.budget.snapshot().commandCount == 0)
 
-                let nextPlacement = try await control.register(successor, shard: "room-a")
+                let nextPlacement = try await control.acquire(successor, shard: "room-a")
                 let recoveredHost = try g2Host(database: database, fixture: fixture,
                     identity: successor, placement: nextPlacement, configuration: config,
                     restoreBarrier: barrier)
@@ -104,7 +103,7 @@ struct V2RoomHostPostgresLifecycleTests {
                 #expect(await host.snapshot().activationWaiters == 0)
                 #expect(await hosted.budget.snapshot().commandCount == 0)
                 #expect(try await g2StopAndRetire(hosted, placement: placement))
-                #expect(try await control.snapshot().registration(for: identity.hostID) == .init(host: identity, retired: true))
+                #expect(await control.currentHost == nil)
             } catch {
                 await barrier.open()
                 _ = try? await g2StopAndRetire(hosted, placement: placement)
@@ -197,10 +196,10 @@ private struct G2HostedRoom {
 }
 
 private func g2StopAndRetire(_ hosted: G2HostedRoom,
-                             placement: V2RoomActorPlacementRuntime) async throws -> Bool {
+                             placement: TestRoomCoreLease) async throws -> Bool {
     let drained = await hosted.host.stop(deadline: .now + .seconds(5))
     guard drained.completed, let proof = drained.proof else { return false }
-    try await placement.retireAfterDrain(proof, shards: ["room-a"])
+    try await placement.release(after: proof)
     return true
 }
 
@@ -212,7 +211,7 @@ private func g2RuntimeConfiguration(idleMilliseconds: Int64 = 300_000) throws ->
 }
 
 private func g2Host(database: any Database, fixture: PostgresV2RoomWriteStoreIntegrationTests,
-    identity: V2ActorHostIdentity, placement: V2RoomActorPlacementRuntime, configuration: V2RoomRuntimeConfiguration,
+    identity: V2ActorHostIdentity, placement: TestRoomCoreLease, configuration: V2RoomRuntimeConfiguration,
     restoreBarrier: G2PhaseBarrier, closeBarrier: G2PhaseBarrier? = nil) throws -> G2HostedRoom {
     let writes = PostgresV2RoomWriteStore(database: database)
     let ownerResources = try V2RoomServerOwnerResources(database: database, initializationDatabase: database, sendDatabase: try v2FixtureMessageWriteDatabase(database, capacity: 1), writes: writes,
@@ -237,7 +236,7 @@ private func g2Host(database: any Database, fixture: PostgresV2RoomWriteStoreInt
         })
     }
     let budget = V2RoomCommandBudget(configuration: configuration)
-    return .init(host: .init(identity: identity, placement: placement,
+    return .init(host: .init(identity: identity, placement: placement.routing,
         configuration: configuration, budget: budget,
         classify: { _ in .barrier }, factory: wrapped), budget: budget)
 }
@@ -309,8 +308,8 @@ private enum G2TestFailure: Error {
 }
 
 private func withG2HostDatabase(_ operation: (any Database, any SQLDatabase,
-    PostgresV2RoomWriteStoreIntegrationTests, V2ActorHostIdentity, V2RoomActorPlacementRuntime,
-    V2NativePlacementTestControl) async throws -> Void) async throws {
+    PostgresV2RoomWriteStoreIntegrationTests, V2ActorHostIdentity, TestRoomCoreLease,
+    TestRoomCoreAdmission) async throws -> Void) async throws {
     guard ProcessInfo.processInfo.environment["IMV2_ACTOR_HOST_G2_DATABASE_IS_DISPOSABLE"] == "1" else {
         throw G2TestFailure.disposableDatabaseRequired
     }
@@ -333,8 +332,8 @@ private func withG2HostDatabase(_ operation: (any Database, any SQLDatabase,
         try await sql.raw("UPDATE im_v2.rooms SET membership_revision = 1").run()
         try await sql.raw("UPDATE im_v2.room_memberships SET joined_revision = 1").run()
         let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-        try await withNativePlacementTestControl(host: identity, shardID: "room-a") { control in
-            let placement = try await control.register(identity, shard: "room-a")
+        try await withTestRoomCoreAdmission(host: identity, shardID: "room-a") { control in
+            let placement = try await control.acquire(identity, shard: "room-a")
             try await operation(database, sql, fixture, identity, placement, control)
         }
         try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()

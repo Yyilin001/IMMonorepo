@@ -14,7 +14,7 @@ public struct V2GroupEventLogService: Sendable {
     /// 单页允许的最大事件数。
     public static let maximumPageSize = 500
 
-    let store: any V2GroupEventLogStore
+    private let store: any V2GroupEventLogStore
 
     public init(store: any V2GroupEventLogStore) { self.store = store }
 
@@ -36,22 +36,13 @@ public struct V2GroupEventLogService: Sendable {
               pageSize > 0,
               pageSize <= Self.maximumPageSize
         else { throw V2GroupEventLogError.invalidRequest }
-        return try validatePage(await store.pull(roomID: roomID, actorUserID: actorUserID, afterRoomSequence: afterRoomSequence, pageSize: pageSize), after: afterRoomSequence)
-    }
-
-    /// 校验分页的单调性与边界。
-    ///
-    /// - Parameters:
-    ///   - page: 待校验分页。
-    ///   - after: 本次请求的起始序号。
-    /// - Returns: 通过校验的原分页。
-    /// - Throws: 下一页序号小于起始值、事件序号不严格递增或超出下一页序号时抛出
-    ///   ``V2GroupEventLogError/corruptPersistenceState``。
-    func validatePage(_ page: V2GroupEventLogPage, after: UInt64) throws -> V2GroupEventLogPage {
-        guard page.nextRoomSequence <= UInt64(Int64.max), page.nextRoomSequence >= after,
-              !page.hasMore || page.nextRoomSequence > after
+        let page = try await store.pull(roomID: roomID, actorUserID: actorUserID,
+            afterRoomSequence: afterRoomSequence, pageSize: pageSize)
+        guard page.roomID == roomID, page.events.count <= pageSize,
+              page.nextRoomSequence <= UInt64(Int64.max), page.nextRoomSequence >= afterRoomSequence,
+              !page.hasMore || page.nextRoomSequence > afterRoomSequence
         else { throw V2GroupEventLogError.corruptPersistenceState }
-        var previous = after
+        var previous = afterRoomSequence
         for event in page.events {
             guard event.roomSequence > previous, event.roomSequence <= page.nextRoomSequence else {
                 throw V2GroupEventLogError.corruptPersistenceState

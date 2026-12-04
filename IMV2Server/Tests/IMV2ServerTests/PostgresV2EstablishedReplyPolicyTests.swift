@@ -49,17 +49,17 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
                 contentReviewMode: .disabled, queryBatchConfiguration: .init()).usingPolicyAuthorizations(policies)
             let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-b") { nativeControl in
-            let placement = try await nativeControl.register(identity, shard: "room-b")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-b") { nativeControl in
+            let placement = try await nativeControl.acquire(identity, shard: "room-b")
             let configuration = try V2RoomRuntimeConfiguration()
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(
-                identity: identity, placement: placement,
+                identity: identity, placement: placement.routing,
                 configuration: configuration, budget: .init(configuration: configuration), classify: { $0.turnSchedulingClass },
                 factory: try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory())
             await host.start()
             @Sendable func stopHost() async throws {
                 let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                try await placement.retireAfterDrain(proof, shards: ["room-b"])
+                try await placement.release(after: proof)
             }
             var hidden = false
             do {

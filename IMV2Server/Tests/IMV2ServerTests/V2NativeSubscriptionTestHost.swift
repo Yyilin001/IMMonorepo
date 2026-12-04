@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 import Foundation
 import Synchronization
 import IMV2Core
@@ -15,12 +14,12 @@ final class V2NativeSubscriptionLifetimes: Sendable {
 
 final class V2NativeSubscriptionTestHost: Sendable {
     private let host: V2RoomActivationHost<Int, Int>
-    private let placement: V2RoomActorPlacementRuntime
+    private let placement: TestRoomCoreLease
     private let shardID: String
     private let lifetimes: V2NativeSubscriptionLifetimes
     private let subscriptions = Mutex<[V2RoomSubscriptionHost]>([])
 
-    init(host: V2RoomActivationHost<Int, Int>, placement: V2RoomActorPlacementRuntime,
+    init(host: V2RoomActivationHost<Int, Int>, placement: TestRoomCoreLease,
          lifetimes: V2NativeSubscriptionLifetimes, shardID: String) {
         self.host = host; self.placement = placement; self.lifetimes = lifetimes; self.shardID = shardID
     }
@@ -43,7 +42,7 @@ final class V2NativeSubscriptionTestHost: Sendable {
     func stop() async throws {
         for subscription in subscriptions.withLock({ $0 }) { await subscription.close() }
         let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-        try await placement.retireAfterDrain(proof, shards: [shardID])
+        try await placement.release(after: proof)
     }
 }
 
@@ -52,11 +51,11 @@ func withNativeSubscriptionTestHost<Value: Sendable>(
     _ body: @escaping @Sendable (V2NativeSubscriptionTestHost) async throws -> Value
 ) async throws -> Value {
     let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-    return try await withNativePlacementTestControl(host: identity, shardID: shardID) { control in
-        let placement = try await control.register(identity, shard: shardID)
+    return try await withTestRoomCoreAdmission(host: identity, shardID: shardID) { control in
+        let placement = try await control.acquire(identity, shard: shardID)
         let lifetimes = V2NativeSubscriptionLifetimes()
         let configuration = try V2RoomRuntimeConfiguration()
-        let host = V2RoomActivationHost<Int, Int>(identity: identity, placement: placement,
+        let host = V2RoomActivationHost<Int, Int>(identity: identity, placement: placement.routing,
             configuration: configuration, budget: .init(configuration: configuration), classify: { _ in .barrier },
             factory: .init { token in
                 .init(restore: { context in

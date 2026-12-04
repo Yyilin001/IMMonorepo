@@ -72,9 +72,7 @@ private enum V2GatewayAdmissionOwner: Equatable {
 }
 
 /// 把已校验的已认证 protobuf 命令路由到 V2 领域服务。
-public struct V2GatewayDomainCommandHandler:
-    V2GatewayCommandHandler,
-    V2PreparedGroupEventCommandHandling {
+public struct V2GatewayDomainCommandHandler: V2GatewayCommandHandler {
     private let receiptCommands: V2GatewayReceiptCommands
     private let messageCommands: V2GatewayMessageCommands
     private let liveActivityCommands: V2GatewayLiveActivityCommands
@@ -195,138 +193,6 @@ public struct V2GatewayDomainCommandHandler:
                 response, traceID: traceID, command: command, startedAt: startedAt
             )
         } catch {
-            await telemetry.record(.gatewayCommand(
-                traceID: traceID,
-                command: command,
-                outcome: .failed,
-                rejection: nil,
-                elapsedMilliseconds: v2ElapsedMilliseconds(since: startedAt, now: monotonicNow())
-            ))
-            throw error
-        }
-    }
-
-    func handlePreparedGroupEventPull(
-        _ request: IMV2GroupEventPull,
-        identity: V2AuthenticatedConnection,
-        originatingConnectionID _: UUID?,
-        context: V2PreparedGroupEventCommandContext
-    ) async throws -> V2PreparedGroupEventGatewayResponse {
-        let traceID = V2SecureProcessUUIDGenerator.shared.makeOne()
-        var telemetryEnvelope = IMV2Envelope()
-        telemetryEnvelope.groupEventPull = request
-        let command = v2TelemetryCommand(for: telemetryEnvelope)
-        let startedAt = monotonicNow()
-        do {
-            let result: V2PreparedGroupEventPullResult
-            if let databaseWorkAdmission, admissionOwner(for: telemetryEnvelope) == .gateway {
-                switch await databaseWorkAdmission.acquire(.interactiveRead) {
-                case .admitted:
-                    break
-                case .rejected:
-                    let response = errorEnvelope(code: "SERVER_BUSY", retryable: true)
-                    return .envelope(await recordAndReturn(
-                        response,
-                        traceID: traceID,
-                        command: command,
-                        startedAt: startedAt
-                    ))
-                case .cancelled:
-                    throw CancellationError()
-                }
-                guard !Task.isCancelled else {
-                    await databaseWorkAdmission.release(.interactiveRead)
-                    throw CancellationError()
-                }
-                do {
-                    result = try await groupEventCommands.pullPreparedGroupEventPage(
-                        request,
-                        identity: identity,
-                        context: context
-                    )
-                    await databaseWorkAdmission.release(.interactiveRead)
-                } catch {
-                    await databaseWorkAdmission.release(.interactiveRead)
-                    throw error
-                }
-            } else {
-                result = try await groupEventCommands.pullPreparedGroupEventPage(
-                    request,
-                    identity: identity,
-                    context: context
-                )
-            }
-
-            switch result {
-            case .prepared(let prepared):
-                await telemetry.record(.gatewayCommand(
-                    traceID: traceID,
-                    command: command,
-                    outcome: .accepted,
-                    rejection: nil,
-                    elapsedMilliseconds:
-                        v2ElapsedMilliseconds(since: startedAt, now: monotonicNow())
-                ))
-                return .prepared(prepared)
-            case .page(let page):
-                return .envelope(await recordAndReturn(
-                    groupEventCommands.groupEventPageEnvelope(page),
-                    traceID: traceID,
-                    command: command,
-                    startedAt: startedAt
-                ))
-            case .eventTooLarge:
-                return .envelope(await recordAndReturn(
-                    errorEnvelope(code: "GROUP_EVENT_TOO_LARGE", retryable: false),
-                    traceID: traceID,
-                    command: command,
-                    startedAt: startedAt
-                ))
-            }
-        } catch V2RevisionValidationError.outOfRange, V2CoreError.invalidIdentifier, V2CoreError.invalidPositiveValue,
-                V2GroupEventLogError.invalidRequest {
-            return .envelope(await recordAndReturn(
-                errorEnvelope(code: "INVALID_ARGUMENT", retryable: false),
-                traceID: traceID,
-                command: command,
-                startedAt: startedAt
-            ))
-        } catch V2GroupEventLogError.actorNotMember {
-            return .envelope(await recordAndReturn(
-                errorEnvelope(code: "FORBIDDEN", retryable: false),
-                traceID: traceID,
-                command: command,
-                startedAt: startedAt
-            ))
-        } catch V2GroupEventLogError.roomNotFound {
-            return .envelope(await recordAndReturn(
-                errorEnvelope(code: "NOT_FOUND", retryable: false),
-                traceID: traceID,
-                command: command,
-                startedAt: startedAt
-            ))
-        } catch V2GroupEventLogError.corruptPersistenceState {
-            return .envelope(await recordAndReturn(
-                errorEnvelope(code: "UNAVAILABLE", retryable: true),
-                traceID: traceID,
-                command: command,
-                startedAt: startedAt
-            ))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error where databaseFailureIsTransient(error) {
-            return .envelope(await recordAndReturn(
-                errorEnvelope(code: "UNAVAILABLE", retryable: true),
-                traceID: traceID,
-                command: command,
-                startedAt: startedAt
-            ))
-        } catch {
-            if let failure = error as? V2RoomCallFailure,
-               let response = groupEventPullBackpressure(failure) {
-                return .envelope(await recordAndReturn(response, traceID: traceID,
-                    command: command, startedAt: startedAt))
-            }
             await telemetry.record(.gatewayCommand(
                 traceID: traceID,
                 command: command,

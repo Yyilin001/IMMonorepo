@@ -33,30 +33,5 @@ public protocol V2GatewayConversationCapabilitiesHandling: Sendable {
 
 package protocol V2GatewayGroupEventLogHandling: Sendable {
     func pull(roomID: RoomID, actorUserID: UserID, afterRoomSequence: UInt64, pageSize: Int) async throws -> V2GroupEventLogPage
-    func pullPrepared(
-        roomID: RoomID,
-        actorUserID: UserID,
-        afterRoomSequence: UInt64,
-        pageSize: Int,
-        context: V2PreparedGroupEventPageEncodingContext
-    ) async throws -> V2PreparedGroupEventPullResult
     func subscribe(roomID: RoomID, actorUserID: UserID) async throws -> V2GroupEventSubscription
-}
-
-extension V2GatewayGroupEventLogHandling {
-    package func pullPrepared(
-        roomID: RoomID,
-        actorUserID: UserID,
-        afterRoomSequence: UInt64,
-        pageSize: Int,
-        context _: V2PreparedGroupEventPageEncodingContext
-    ) async throws -> V2PreparedGroupEventPullResult {
-        .page(try await pull(
-            roomID: roomID,
-            actorUserID: actorUserID,
-            afterRoomSequence: afterRoomSequence,
-            pageSize: pageSize
-        ))
-    }
-
 }

@@ -109,7 +109,7 @@ struct V2AuthorPresentationGatewayTests {
         try await f.stream.finish(); await f.registry.shutdownRealtimeRecovery(); await f.ingress?.close(); await f.dispatcher.close()
     }
 
-    @Test("authorized ordinary and prepared attachment pages write their body before a bounded author supplement", arguments: [false, true])
+    @Test("authorized uncached and cached attachment pages write their body before a bounded author supplement", arguments: [false, true])
     func pageAuthorsFollowBody(prepared: Bool) async throws {
         let users = (0..<80).map { _ in UserID(uuid: UUID()) }, output = Mutex<[Data]>([])
         let f = try Fixture(withIngress: true, preparedPages: prepared, page: { request in
@@ -133,7 +133,7 @@ struct V2AuthorPresentationGatewayTests {
         try await f.stream.finish(); await f.ingress?.close(); await f.dispatcher.close()
     }
 
-    @Test("ordinary and prepared recovery pages supplement a full edit without its original accepted event", arguments: [false, true])
+    @Test("uncached and cached recovery pages supplement a full edit without its original accepted event", arguments: [false, true])
     func editedPageAuthorsFollowBody(prepared: Bool) async throws {
         let author = UserID(uuid: UUID()), output = Mutex<[Data]>([])
         let f = try Fixture(withIngress: true, preparedPages: prepared, page: { request in
@@ -975,7 +975,7 @@ private struct Auth: V2GatewayAuthenticator {
     let user: UserID
     func authenticateSession(accessToken: String, deviceID: DeviceID) async throws -> V2GatewayAuthentication { .init(userID: user, expiresAt: nil) }
 }
-private final class Handler: V2GatewayCommandHandler, V2PreparedGroupEventCommandHandling, Sendable {
+private final class Handler: V2GatewayCommandHandler, Sendable {
     let deny: Bool
     let commands: ReadCounter
     let page: (@Sendable (IMV2GroupEventPull) async throws -> IMV2Envelope)?
@@ -1013,18 +1013,7 @@ private final class Handler: V2GatewayCommandHandler, V2PreparedGroupEventComman
         }
         return response
     }
-    func handlePreparedGroupEventPull(_ request: IMV2GroupEventPull, identity: V2AuthenticatedConnection,
-        originatingConnectionID: UUID?, context: V2PreparedGroupEventCommandContext) async throws -> V2PreparedGroupEventGatewayResponse {
-        guard let page else { throw WaitExpired() }
-        var response = try await page(request)
-        response.requestID = context.requestID; response.protocolVersion = UInt32(context.frameVersion)
-        guard case .groupEventPage(let value) = response.body else { return .envelope(response) }
-        let frame = try #require(try context.cache.frame(for: response, frameVersion: context.frameVersion,
-            compression: context.compression, maximumUncompressedPayloadBytes: context.maximumUncompressedPayloadBytes,
-            compressionThresholdBytes: context.compressionThresholdBytes, maximumExpansionRatio: context.maximumExpansionRatio))
-        return .prepared(.init(frame: frame, roomID: try RoomID(value.roomID), nextRoomSequence: value.nextRoomSequence,
-            hasMore: value.hasMore_p, authorSample: context.captureAuthorSample ? .init(page: value) : nil))
-    }
+
 }
 private func authorLatestPage(rooms: [String], author: UserID) -> IMV2Envelope {
     var response = IMV2Envelope()

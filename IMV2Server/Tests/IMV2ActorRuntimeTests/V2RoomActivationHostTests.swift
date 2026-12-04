@@ -507,8 +507,8 @@ struct V2RoomActivationHostTests {
         #expect((await fixture.host.drain(deadline: .now + .seconds(1))).completed)
     }
 
-    @Test("partition withdrawal drains physical work without closing other rooms")
-    func partitionWithdrawalDrainsProductionHost() async throws {
+    @Test("whole-Core drain closes idle rooms and waits for physical work in active rooms")
+    func wholeCoreDrainWaitsForAllRooms() async throws {
         let gate = Gate(), fixture = try Fixture(executeGate: gate)
         await fixture.host.start()
         guard case .ready(let token) = try await fixture.activate().value else {
@@ -521,31 +521,17 @@ struct V2RoomActivationHostTests {
         }
         let executing = fixture.invoke(token: token)
         try await gate.waitForEntries(1)
-        let room = fixture.room
-        let withdrawal = V2RoomPlacementWithdrawal(host: token.host, clusterID: UUID(),
-            shardID: token.owner.shardID, partition: 0, epoch: 1, transferID: UUID(),
-            isCurrent: { true }, contains: { $0 == room }, admits: { $0 != room })
-        await #expect(throws: V2RoomCallFailure.notAccepted(.deadlineExceeded)) {
-            try await fixture.host.drainPlacement(withdrawal, deadline: .now + .milliseconds(40))
-        }
-        #expect(await fixture.probe.closeCount == 0)
-        #expect(await fixture.host.isReady(token: otherToken))
-        await expectFailure(.notAccepted(.staleActivation), fixture.activate())
-        let cancelledDrain = Task {
-            try await fixture.host.drainPlacement(withdrawal, deadline: .now + .seconds(1))
-        }
-        cancelledDrain.cancel()
-        await #expect(throws: CancellationError.self) { try await cancelledDrain.value }
-        await expectFailure(.notAccepted(.staleActivation), fixture.activate())
-        #expect(await fixture.probe.closeCount == 0)
+        let timedOut = await fixture.host.drain(deadline: .now + .milliseconds(40))
+        #expect(!timedOut.completed && timedOut.proof == nil)
+        #expect(!(await fixture.host.isReady(token: otherToken)))
+        await expectFailure(.notAccepted(.retired), fixture.activate())
+        let cancelled = Task { await fixture.host.drain(deadline: .now + .seconds(1)) }
+        cancelled.cancel()
+        #expect(await cancelled.value.proof == nil)
         await gate.open()
         #expect(try await executing.value == 1)
-        let proof = try await fixture.host.drainPlacement(withdrawal, deadline: .now + .seconds(1))
-        #expect(proof == .init(host: token.host, clusterID: withdrawal.clusterID,
-            shardID: token.owner.shardID, partition: 0, epoch: 1, transferID: withdrawal.transferID))
-        #expect(await fixture.probe.closeCount == 1)
-        #expect(await fixture.host.isReady(token: otherToken))
-        #expect((await fixture.host.drain(deadline: .now + .seconds(1))).completed)
+        let drained = await fixture.host.stop(deadline: .now + .seconds(2))
+        #expect(drained.completed && drained.proof?.host == token.host)
         #expect(await fixture.probe.closeCount == 2)
     }
 

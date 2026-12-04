@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 import Foundation
 import IMV2ActorContracts
 import IMV2ActorRuntime
@@ -19,18 +18,17 @@ private struct DatabaseRoomTestResult: Sendable {
 /// final physical stop are owned tasks; a cancelled caller cannot abandon them.
 actor V2DatabaseRoomActorTestRuntime {
     static let shared = V2DatabaseRoomActorTestRuntime()
-    private let retainedPlacement: (control: V2NativePlacementTestControl, hostID: V2ActorHostID)?
+    private let retainedPlacement: (control: TestRoomCoreAdmission, hostID: V2ActorHostID)?
 
-    private init(retainedPlacement: (V2NativePlacementTestControl, V2ActorHostID)? = nil) {
+    private init(retainedPlacement: (TestRoomCoreAdmission, V2ActorHostID)? = nil) {
         self.retainedPlacement = retainedPlacement
     }
 
-    /// Each completed call drains its physical Host. Successive calls register
-    /// a new incarnation against the same durable placement quorum.
+    /// Each completed call drains its Host before the next incarnation acquires the same Core.
     static func withReplacementHosts<Value: Sendable>(shardID: String,
         _ body: (V2DatabaseRoomActorTestRuntime) async throws -> Value) async throws -> Value {
         let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-        return try await withNativePlacementTestControl(host: identity, shardID: shardID) { control in
+        return try await withTestRoomCoreAdmission(host: identity, shardID: shardID) { control in
             try await body(V2DatabaseRoomActorTestRuntime(retainedPlacement: (control, identity.hostID)))
         }
     }
@@ -39,56 +37,49 @@ actor V2DatabaseRoomActorTestRuntime {
         let shardID: String
         let host: V2RoomActivationHost<DatabaseRoomTestCall, DatabaseRoomTestResult>
         let budget: V2RoomCommandBudget
-        let placement: V2RoomActorPlacementRuntime
-        let control: V2NativePlacementTestControl
-        let ownsControl: Bool
+        let placement: TestRoomCoreLease
 
         static func open(shardID: String,
-            retainedPlacement: (control: V2NativePlacementTestControl, hostID: V2ActorHostID)?) async throws -> Self {
+            retainedPlacement: (control: TestRoomCoreAdmission, hostID: V2ActorHostID)?) async throws -> Self {
             let identity = V2ActorHostIdentity(hostID: retainedPlacement?.hostID ?? .init(uuid: UUID()), incarnationID: UUID())
-            let control: V2NativePlacementTestControl
+            let control: TestRoomCoreAdmission
             if let retainedPlacement { control = retainedPlacement.control }
-            else { control = try await V2NativePlacementTestControl.open(host: identity, shardID: shardID) }
-            do {
-                let placement = try await control.register(identity, shard: shardID)
-                let configuration = try V2RoomRuntimeConfiguration()
-                let budget = V2RoomCommandBudget(configuration: configuration)
-                let host = V2RoomActivationHost<DatabaseRoomTestCall, DatabaseRoomTestResult>(identity: identity,
-                    placement: placement, configuration: configuration, budget: budget,
-                    classify: { _ in .barrier }, factory: .init { token in
-                        let lifetime = Mutex<V2RoomActivationLifetime?>(nil)
-                        return .init(restore: { context in
-                            try await context.validate()
-                            lifetime.withLock { $0 = context.lifetime }
-                        }, execute: { turn in
-                            guard let lifetime = lifetime.withLock({ $0 }) else {
-                                return .rolledBack(.notReady)
-                            }
-                            var results: [DatabaseRoomTestResult] = []
-                            for item in turn.items {
-                                do { results.append(.init(result: .success(try await item.request.execute(token, lifetime)))) }
-                                catch {
-                                    if error is V2RoomTransactionOutcomeUnknown ||
-                                        (error as? V2RoomCallFailure) == .outcomeUnknown ||
-                                        (error as? V2RoomActorStateError) == .outcomeUnknown {
-                                        item.request.recordUnknown(error)
-                                        return .outcomeUnknown
-                                    }
-                                    results.append(.init(result: .failure(error)))
+            else { control = TestRoomCoreAdmission(hostID: identity.hostID, shardID: shardID) }
+            let placement = try await control.acquire(identity, shard: shardID)
+            let configuration = try V2RoomRuntimeConfiguration()
+            let budget = V2RoomCommandBudget(configuration: configuration)
+            let host = V2RoomActivationHost<DatabaseRoomTestCall, DatabaseRoomTestResult>(identity: identity,
+                placement: placement.routing, configuration: configuration, budget: budget,
+                classify: { _ in .barrier }, factory: .init { token in
+                    let lifetime = Mutex<V2RoomActivationLifetime?>(nil)
+                    return .init(restore: { context in
+                        try await context.validate()
+                        lifetime.withLock { $0 = context.lifetime }
+                    }, execute: { turn in
+                        guard let lifetime = lifetime.withLock({ $0 }) else {
+                            return .rolledBack(.notReady)
+                        }
+                        var results: [DatabaseRoomTestResult] = []
+                        for item in turn.items {
+                            do { results.append(.init(result: .success(try await item.request.execute(token, lifetime)))) }
+                            catch {
+                                if error is V2RoomTransactionOutcomeUnknown ||
+                                    (error as? V2RoomCallFailure) == .outcomeUnknown ||
+                                    (error as? V2RoomActorStateError) == .outcomeUnknown {
+                                    item.request.recordUnknown(error)
+                                    return .outcomeUnknown
                                 }
+                                results.append(.init(result: .failure(error)))
                             }
-                            // The closure's actual SQL has settled before its
-                            // result (including business errors) leaves the lane.
-                            return .committed(results)
-                        }, invalidateReservation: { _ in }, close: {})
-                    })
-                await host.start()
-                return .init(id: UUID(), shardID: shardID, host: host, budget: budget,
-                    placement: placement, control: control, ownsControl: retainedPlacement == nil)
-            } catch {
-                if retainedPlacement == nil { try? await control.close() }
-                throw error
-            }
+                        }
+                        // The closure's actual SQL has settled before its
+                        // result (including business errors) leaves the lane.
+                        return .committed(results)
+                    }, invalidateReservation: { _ in }, close: {})
+                })
+            await host.start()
+            return .init(id: UUID(), shardID: shardID, host: host, budget: budget,
+                placement: placement)
         }
 
         func close() async throws {
@@ -98,8 +89,7 @@ actor V2DatabaseRoomActorTestRuntime {
                 // while physical SQL or executor shutdown is still unsettled.
                 throw V2RoomCallFailure.notAccepted(.unavailable)
             }
-            try await placement.retireAfterDrain(proof, shards: [shardID])
-            if ownsControl { try await control.close() }
+            try await placement.release(after: proof)
         }
     }
     private enum Entry {

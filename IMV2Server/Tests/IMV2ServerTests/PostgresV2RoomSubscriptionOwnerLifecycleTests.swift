@@ -25,8 +25,8 @@ struct PostgresV2RoomSubscriptionOwnerLifecycleTests {
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id) VALUES(\(bind: roomUUID),'source','standard')").run()
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision) VALUES(\(bind: roomUUID),\(bind: userUUID),0)").run()
             let identity = V2ActorHostIdentity(hostID: try .init("subscription-lifecycle"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "source") { control in
-                let placement = try await control.register(identity, shard: "source")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "source") { control in
+                let placement = try await control.acquire(identity, shard: "source")
                 let instances = Mutex([SubscriptionLifecycleInstance]())
                 let configuration = try V2RoomRuntimeConfiguration(maximumActiveRooms: 2, maximumConcurrentRestores: 1,
                     maximumActivationWaitersPerRoom: 2, maximumPendingActivations: 1,
@@ -38,7 +38,7 @@ struct PostgresV2RoomSubscriptionOwnerLifecycleTests {
                         execute: { await instance.execute($0) }, invalidateReservation: { _ in }, close: { await instance.close() })
                 }
                 let host = V2RoomActivationHost(identity: identity,
-                    placement: placement, configuration: configuration, budget: .init(configuration: configuration),
+                    placement: placement.routing, configuration: configuration, budget: .init(configuration: configuration),
                     classify: { _ in .barrier }, factory: factory)
                 await host.start()
                 do {
@@ -85,10 +85,10 @@ struct PostgresV2RoomSubscriptionOwnerLifecycleTests {
                             deadline: .now + .seconds(5))
                     }
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["source"])
+                    try await placement.release(after: proof)
                 } catch {
                     let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                    try await placement.retireAfterDrain(proof, shards: ["source"])
+                    try await placement.release(after: proof)
                     throw error
                 }
             }

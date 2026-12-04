@@ -269,7 +269,7 @@ public func v2RenderPrometheusRuntimePressureMetrics(
             "# HELP im_v2_prepared_group_event_page_cache_entries Bounded shared encoded group-event page entries.",
             "# TYPE im_v2_prepared_group_event_page_cache_entries gauge",
             "im_v2_prepared_group_event_page_cache_entries \(prepared.entries)",
-            "# HELP im_v2_prepared_group_event_page_cache_bytes Encoded payload bytes retained by the shared group-event page cache.",
+            "# HELP im_v2_prepared_group_event_page_cache_bytes Accounted bytes for retained group-event pages and their encoded payloads.",
             "# TYPE im_v2_prepared_group_event_page_cache_bytes gauge",
             "im_v2_prepared_group_event_page_cache_bytes \(prepared.bytes)",
             "# HELP im_v2_prepared_group_event_page_cache_lookups_total Shared encoded group-event page lookup outcomes.",

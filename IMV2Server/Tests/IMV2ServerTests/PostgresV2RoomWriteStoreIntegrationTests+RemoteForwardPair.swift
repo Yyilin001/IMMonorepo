@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 import Crypto
 import IMActorSystem
 import FluentKit
@@ -42,13 +41,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     permissions: [.roomCoordination, .policyMutation])
             ])
             let runtime = try V2RoomRuntimeConfiguration(), authentication = try V2ActorAuthenticationLimits()
-            let control = try await V2NativePlacementTestControl.open(host: identity, shardID: "room-a")
-            let placement = try await control.register(identity, shard: "room-a")
+            let control = TestRoomCoreAdmission(hostID: identity.hostID, shardID: "room-a")
+            let placement = try await control.acquire(identity, shard: "room-a")
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let policies = V2RoomPolicyAuthorizationService(roomDatabase: database,
                 policyOwners: owners, endpoint: "room-a", maximumRooms: 2)
-            let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity, placement: placement,
+            let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity, placement: placement.routing,
                 configuration: runtime, budget: .init(configuration: runtime), classify: { $0.turnSchedulingClass },
                 factory: .init { token in .init(restore: { context in try await context.validate() }, execute: { _ in .rolledBack(.invalidRequest) },
                     invalidateReservation: { _ in }, close: {
@@ -78,7 +77,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 await addressing.stop()
                 let stopped = await host.stop(deadline: .now + .seconds(30))
                 guard let proof = stopped.proof else { throw V2RoomCallFailure.notAccepted(.unavailable) }
-                try await placement.retireAfterDrain(proof, shards: ["room-a"])
+                try await placement.release(after: proof)
             }
             var phase = "activation"
             do {
@@ -172,7 +171,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 await inbound.stop()
                 try await stopHosts()
                 #expect(await client.quiesce(deadline: .now + .seconds(10)))
-                await policies.shutdown(); await owners.shutdown(); try await control.close()
+                await policies.shutdown(); await owners.shutdown()
                 try await callerSystem.shutdown(); try await system.shutdown()
             } catch {
                 Issue.record("Remote forward pair failed during \(phase)")
@@ -180,7 +179,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 await pairs.close(); await inbound.stop()
                 try await stopHosts()
                 _ = await client.quiesce(deadline: .now + .seconds(10))
-                await policies.shutdown(); await owners.shutdown(); try await control.close()
+                await policies.shutdown(); await owners.shutdown()
                 try? await callerSystem.shutdown(); try? await system.shutdown(); throw error
             }
         }

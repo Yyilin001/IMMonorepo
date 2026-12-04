@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -67,9 +66,9 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 #expect(await hosted.budget.snapshot().commandCount == 1)
                 #expect((await admission.snapshot()).foregroundWrite.inFlight == 0)
                 #expect((await hosted.resources.sendOperationOwnerMetricsSnapshot()).inFlightBatches == 1)
-                #expect(try await control.snapshot().slots[0].owner.host == firstIdentity)
+                #expect(await control.currentHost == firstIdentity)
                 #expect(!(await host.drain(deadline: .now + .milliseconds(40))).completed)
-                #expect(try await control.snapshot().slots[0].owner.host == firstIdentity)
+                #expect(await control.currentHost == firstIdentity)
 
                 await gate.open()
                 try await locker.value
@@ -86,16 +85,13 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                       AND client_message_id = \(bind: firstID)
                     """).first(decoding: CancelMaintenanceUUIDRow.self)).value
                 try await hosted.stop()
-                #expect(try await control.snapshot().slots[0].retired)
+                #expect(await control.currentHost == nil)
 
                 // Replaying on a fresh activation resolves the detached caller's
                 // unknown result to the exact durable operation, not a second write.
                 let successor = try await cancelMaintenanceHost(database: database, fixture: fixture,
                     control: control, identity: nextIdentity, admission: admission)
                 await successor.host.start()
-                try await control.transfer(from: host, placement: hosted.placement, to: nextIdentity,
-                    deadline: .now + .seconds(15))
-                try await successor.placement.refresh()
                 let fresh = try await cancelMaintenanceActivate(host: successor.host)
                 #expect(fresh.activationEpoch.rawValue > token.activationEpoch.rawValue)
                 let replay = try await successor.host.invoke(token: fresh,
@@ -168,11 +164,8 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
             let first = try await cancelMaintenanceHost(database: database, fixture: fixture,
                 control: control, identity: firstIdentity, admission: cancelMaintenanceAdmission(),
                 now: { oldDate })
-            let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
-                control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(),
-                now: { oldDate })
+            var successorForCleanup: CancelMaintenanceHosted?
             await first.host.start()
-            await next.host.start()
             do {
                 try await gate.waitUntilHeld()
                 let old = try await cancelMaintenanceActivate(host: first.host)
@@ -186,14 +179,9 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 }
                 #expect(try await cancelMaintenanceFloor(sql: sql) == 0)
                 #expect(try await cancelMaintenanceRoomEventCount(sql: sql) == 3)
-                let takeover = Task {
-                    try await control.transfer(from: first.host, placement: first.placement, to: nextIdentity,
-                        deadline: .now + .seconds(15))
-                    try await next.placement.refresh()
-                    return try await cancelMaintenanceActivate(host: next.host)
-                }
+                let shutdown = Task { try await first.stop() }
                 try await cancelMaintenanceWaitUntil { await first.host.snapshot().retiringRooms == 1 }
-                #expect(try await control.snapshot().slots[0].owner.host == firstIdentity)
+                #expect(await control.currentHost == firstIdentity)
                 #expect(try await cancelMaintenanceFloor(sql: sql) == 0)
                 #expect(try await cancelMaintenanceRoomEventCount(sql: sql) == 3)
                 await gate.open()
@@ -202,11 +190,16 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     throw CancelMaintenanceFailure.unexpectedResult
                 }
                 #expect(report.advancedFloor && report.deletedEvents == 2)
-                let transferred = try await takeover.value
+                try await shutdown.value
+                let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
+                    control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(),
+                    now: { oldDate })
+                successorForCleanup = next
+                await next.host.start()
+                let transferred = try await cancelMaintenanceActivate(host: next.host)
                 #expect(transferred.host == nextIdentity && transferred != old)
                 #expect(try await cancelMaintenanceFloor(sql: sql) == 3)
                 #expect(try await cancelMaintenanceRoomEventCount(sql: sql) == 1)
-                try await first.stop()
                 let fresh = try await cancelMaintenanceActivate(host: next.host)
                 #expect(fresh.activationEpoch.rawValue > old.activationEpoch.rawValue)
                 await cancelMaintenanceExpectFailure(.notAccepted(.staleActivation), Task {
@@ -224,7 +217,7 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 await gate.open()
                 _ = try? await locker.value
                 try await first.stop()
-                try await next.stop()
+                try await successorForCleanup?.stop()
                 throw error
             }
         }
@@ -267,10 +260,8 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
             }
             let first = try await cancelMaintenanceHost(database: database, fixture: fixture,
                 control: control, identity: firstIdentity, admission: cancelMaintenanceAdmission(), contentReviewMode: .enabled, now: { now })
-            let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
-                control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(), contentReviewMode: .enabled, now: { now })
+            var successorForCleanup: CancelMaintenanceHosted?
             await first.host.start()
-            await next.host.start()
             do {
                 try await gate.waitUntilHeld()
                 let old = try await cancelMaintenanceActivate(host: first.host)
@@ -291,14 +282,9 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     table: "im_v2.content_review_jobs WHERE completed_at IS NOT NULL") == 0)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.content_review_decisions") == 0)
-                let takeover = Task {
-                    try await control.transfer(from: first.host, placement: first.placement, to: nextIdentity,
-                        deadline: .now + .seconds(15))
-                    try await next.placement.refresh()
-                    return try await cancelMaintenanceActivate(host: next.host)
-                }
+                let shutdown = Task { try await first.stop() }
                 try await cancelMaintenanceWaitUntil { await first.host.snapshot().retiringRooms == 1 }
-                #expect(try await control.snapshot().slots[0].owner.host == firstIdentity)
+                #expect(await control.currentHost == firstIdentity)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.content_review_jobs WHERE completed_at IS NOT NULL") == 0)
 
@@ -306,7 +292,12 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 try await locker.value
                 let report = try await review.value
                 #expect(report.claimedCount == 1 && report.resolvedCount == 1 && report.redactedCount == 1)
-                let transferred = try await takeover.value
+                try await shutdown.value
+                let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
+                    control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(), contentReviewMode: .enabled, now: { now })
+                successorForCleanup = next
+                await next.host.start()
+                let transferred = try await cancelMaintenanceActivate(host: next.host)
                 #expect(transferred.host == nextIdentity && transferred != old)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.content_review_jobs WHERE state = 'completed' AND decision = 'violation'") == 1)
@@ -314,7 +305,6 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     table: "im_v2.moderation_operations") == 1)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.room_events WHERE event_type = 'message.redacted'") == 1)
-                try await first.stop()
                 let fresh = try await cancelMaintenanceActivate(host: next.host)
                 #expect(fresh.activationEpoch.rawValue > old.activationEpoch.rawValue)
                 let safety = V2RoomRequest.administration(.trustedSafety(.init(roomID: roomID,
@@ -378,7 +368,7 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 await gate.open()
                 _ = try? await locker.value
                 try await first.stop()
-                try await next.stop()
+                try await successorForCleanup?.stop()
                 throw error
             }
         }
@@ -431,10 +421,8 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
             }
             let first = try await cancelMaintenanceHost(database: database, fixture: fixture,
                 control: control, identity: firstIdentity, admission: cancelMaintenanceAdmission(), now: { now })
-            let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
-                control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(), now: { now })
+            var successorForCleanup: CancelMaintenanceHosted?
             await first.host.start()
-            await next.host.start()
             do {
                 try await gate.waitUntilHeld()
                 let old = try await cancelMaintenanceActivate(host: first.host)
@@ -447,14 +435,9 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     table: "im_v2.message_forward_inbox") == 0)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.messages") == 1)
-                let takeover = Task {
-                    try await control.transfer(from: first.host, placement: first.placement, to: nextIdentity,
-                        deadline: .now + .seconds(15))
-                    try await next.placement.refresh()
-                    return try await cancelMaintenanceActivate(host: next.host)
-                }
+                let shutdown = Task { try await first.stop() }
                 try await cancelMaintenanceWaitUntil { await first.host.snapshot().retiringRooms == 1 }
-                #expect(try await control.snapshot().slots[0].owner.host == firstIdentity)
+                #expect(await control.currentHost == firstIdentity)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.message_forward_inbox") == 0)
 
@@ -464,7 +447,12 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     try await importing.value else {
                     throw CancelMaintenanceFailure.unexpectedResult
                 }
-                let transferred = try await takeover.value
+                try await shutdown.value
+                let next = try await cancelMaintenanceHost(database: database, fixture: fixture,
+                    control: control, identity: nextIdentity, admission: cancelMaintenanceAdmission(), now: { now })
+                successorForCleanup = next
+                await next.host.start()
+                let transferred = try await cancelMaintenanceActivate(host: next.host)
                 #expect(transferred.host == nextIdentity && transferred != old)
                 #expect(try await cancelMaintenanceImportRow(sql: sql, export: export.intent.exportID,
                     message: try #require(messageID.uuidValue), sequence: Int64(sequence)))
@@ -472,7 +460,6 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                     table: "im_v2.message_forward_inbox") == 1)
                 #expect(try await cancelMaintenanceCount(sql: sql,
                     table: "im_v2.messages") == 2)
-                try await first.stop()
                 let fresh = try await cancelMaintenanceActivate(host: next.host)
                 #expect(fresh.activationEpoch.rawValue > old.activationEpoch.rawValue)
                 await cancelMaintenanceExpectFailure(.notAccepted(.staleActivation), Task {
@@ -494,7 +481,7 @@ struct V2RoomHostPostgresCancellationMaintenanceTests {
                 await gate.open()
                 _ = try? await locker.value
                 try await first.stop()
-                try await next.stop()
+                try await successorForCleanup?.stop()
                 throw error
             }
         }
@@ -505,17 +492,17 @@ private struct CancelMaintenanceHosted: Sendable {
     let host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>
     let budget: V2RoomCommandBudget
     let resources: V2RoomServerOwnerResources
-    let placement: V2RoomActorPlacementRuntime
+    let placement: TestRoomCoreLease
 
     func stop() async throws {
         let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-        try await placement.retireAfterDrain(proof, shards: ["room-a"])
+        try await placement.release(after: proof)
         await resources.shutdownDurableSendOperations()
     }
 }
 
 private func cancelMaintenanceHost(database: any Database,
-    fixture: PostgresV2RoomWriteStoreIntegrationTests, control: V2NativePlacementTestControl,
+    fixture: PostgresV2RoomWriteStoreIntegrationTests, control: TestRoomCoreAdmission,
     identity: V2ActorHostIdentity, admission: V2DatabaseWorkAdmissionController,
     contentReviewMode: V2ContentReviewMode = .disabled,
     now: @escaping @Sendable () -> Date = Date.init) async throws -> CancelMaintenanceHosted {
@@ -535,8 +522,8 @@ private func cancelMaintenanceHost(database: any Database,
         databaseWorkAdmission: admission)
     let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
         safetyActorUserID: senderID, now: now).runtimeFactory()
-    let placement = try await control.register(identity, shard: "room-a")
-    return .init(host: .init(identity: identity, placement: placement,
+    let placement = try await control.acquire(identity, shard: "room-a")
+    return .init(host: .init(identity: identity, placement: placement.routing,
         configuration: configuration, budget: budget,
         classify: { _ in .barrier }, factory: factory),
         budget: budget, resources: resources, placement: placement)
@@ -703,7 +690,7 @@ private func cancelMaintenanceRoomEventCount(sql: any SQLDatabase) async throws 
 }
 
 private func withCancelMaintenanceDatabase(_ operation: (any Database, any SQLDatabase,
-    PostgresV2RoomWriteStoreIntegrationTests, V2NativePlacementTestControl, V2ActorHostIdentity, V2ActorHostIdentity) async throws -> Void) async throws {
+    PostgresV2RoomWriteStoreIntegrationTests, TestRoomCoreAdmission, V2ActorHostIdentity, V2ActorHostIdentity) async throws -> Void) async throws {
     let url = try #require(ProcessInfo.processInfo.environment["IMV2_ACTOR_CANCEL_MAINT_DATABASE_URL"])
     let resources = makeV2DatabaseTestResources()
     var installed = false
@@ -722,8 +709,8 @@ private func withCancelMaintenanceDatabase(_ operation: (any Database, any SQLDa
         try await fixture.seedRoom(on: sql)
         try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until = clock_timestamp() + INTERVAL '1 hour'").run()
         let first = V2ActorHostIdentity(hostID: try .init("maintenance-first"), incarnationID: UUID())
-        let next = V2ActorHostIdentity(hostID: try .init("maintenance-next"), incarnationID: UUID())
-        try await withNativePlacementTestControl(hosts: [first, next], initialHost: first, shardID: "room-a") { control in
+        let next = V2ActorHostIdentity(hostID: first.hostID, incarnationID: UUID())
+        try await withTestRoomCoreAdmission(host: first, shardID: "room-a") { control in
             try await operation(database, sql, fixture, control, first, next)
         }
         try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()

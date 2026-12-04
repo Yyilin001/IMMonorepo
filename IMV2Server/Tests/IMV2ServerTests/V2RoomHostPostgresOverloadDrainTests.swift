@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 @testable import IMV2ServerContracts
 import FluentKit
@@ -23,8 +22,8 @@ struct V2RoomHostPostgresOverloadDrainTests {
             try await overloadSeedRoom(healthy, sql: sql)
             try await overloadSeedRoom(excess, sql: sql)
             let identity = V2ActorHostIdentity(hostID: try .init("overload-drain-host"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-a") { control in
-            let placement = try await control.register(identity, shard: "room-a")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-a") { control in
+            let placement = try await control.acquire(identity, shard: "room-a")
             let hosted = try overloadHost(database: database, fixture: fixture, identity: identity, placement: placement,
                 configuration: overloadConfiguration())
             let host = hosted.host
@@ -153,8 +152,8 @@ struct V2RoomHostPostgresOverloadDrainTests {
             let secondRoom = RoomID(uuid: UUID())
             try await overloadSeedRoom(secondRoom, capacityClass: .large, sql: sql)
             let identity = V2ActorHostIdentity(hostID: try .init("overload-drain-host"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-a") { control in
-            let placement = try await control.register(identity, shard: "room-a")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-a") { control in
+            let placement = try await control.acquire(identity, shard: "room-a")
             let hosted = try overloadHost(database: database, fixture: fixture, identity: identity, placement: placement,
                 configuration: overloadConfiguration(), writeCapacity: 2)
             let host = hosted.host
@@ -227,11 +226,11 @@ private struct OverloadHosted: Sendable {
     let host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>
     let budget: V2RoomCommandBudget
     let resources: V2RoomServerOwnerResources
-    let placement: V2RoomActorPlacementRuntime
+    let placement: TestRoomCoreLease
 
     func stop() async throws {
         let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-        try await placement.retireAfterDrain(proof, shards: ["room-a"])
+        try await placement.release(after: proof)
         await resources.shutdownDurableSendOperations()
     }
 }
@@ -245,7 +244,7 @@ private func overloadConfiguration(batchWaitMilliseconds: Int64 = 2) throws -> V
 
 private func overloadHost(database: any Database,
     fixture: PostgresV2RoomWriteStoreIntegrationTests,
-    identity: V2ActorHostIdentity, placement: V2RoomActorPlacementRuntime,
+    identity: V2ActorHostIdentity, placement: TestRoomCoreLease,
     configuration: V2RoomRuntimeConfiguration, writeCapacity: Int = 1) throws -> OverloadHosted {
     let writes = PostgresV2RoomWriteStore(database: database,
         strangerMessagePolicy: try .init(maximumMessagesPerWindow: 10, window: 86_400),
@@ -261,7 +260,7 @@ private func overloadHost(database: any Database,
     let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
         safetyActorUserID: senderID).runtimeFactory()
     let budget = V2RoomCommandBudget(configuration: configuration)
-    return .init(host: .init(identity: identity, placement: placement,
+    return .init(host: .init(identity: identity, placement: placement.routing,
         configuration: configuration, budget: budget,
         classify: { _ in .barrier }, factory: factory),
         budget: budget, resources: resources, placement: placement)
@@ -324,10 +323,9 @@ private func overloadCompletionCount(_ sql: any SQLDatabase, room: RoomID,
         """).first(decoding: OverloadCountRow.self)).value
 }
 
-private func overloadCommittedOwner(_ control: V2NativePlacementTestControl,
+private func overloadCommittedOwner(_ control: TestRoomCoreAdmission,
     token: V2RoomActivationToken) async throws -> Bool {
-    let snapshot = try await control.snapshot()
-    return snapshot.slots[0].owner.host == token.host && !snapshot.slots[0].retired
+    await control.currentHost == token.host
 }
 
 private func overloadAssertReleased(_ hosted: OverloadHosted) async throws {

@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 @testable import IMV2ServerApplication
 import FluentKit
 import Foundation
@@ -31,8 +30,8 @@ struct V2RoomHostPostgresDrainTests {
                 incarnationID: UUID())
             let nextIdentity = V2ActorHostIdentity(hostID: firstIdentity.hostID,
                 incarnationID: UUID())
-            try await withNativePlacementTestControl(host: firstIdentity, shardID: owner.shardID) { control in
-            let placement = try await control.register(firstIdentity, shard: owner.shardID)
+            try await withTestRoomCoreAdmission(host: firstIdentity, shardID: owner.shardID) { control in
+            let placement = try await control.acquire(firstIdentity, shard: owner.shardID)
             let configuration = try V2RoomRuntimeConfiguration()
             let budget = V2RoomCommandBudget(configuration: configuration)
             let transactionGate = DrainPhaseGate()
@@ -72,7 +71,7 @@ struct V2RoomHostPostgresDrainTests {
                     close: { await closeGate.enterAndWait() })
                 }
             let host = V2RoomActivationHost<DrainCommand, Int>(identity: firstIdentity,
-                placement: placement, configuration: configuration, budget: budget,
+                placement: placement.routing, configuration: configuration, budget: budget,
                 classify: { _ in .barrier }, factory: factory)
             var activeCall: Task<Int, any Error>?
             var successorHost: V2RoomActivationHost<DrainCommand, Int>?
@@ -96,15 +95,15 @@ struct V2RoomHostPostgresDrainTests {
             #expect(await host.readyTokens().isEmpty)
             #expect(await closeGate.entryCount == 0)
             #expect(timedOutDrain.proof == nil)
-            await #expect(throws: V2ActorPlacementError.staleOwner) {
-                _ = try await control.register(nextIdentity, shard: owner.shardID)
+            await #expect(throws: TestRoomCoreAdmission.Failure.alreadyRunning) {
+                _ = try await control.acquire(nextIdentity, shard: owner.shardID)
             }
 
             await transactionGate.open()
             #expect(try await call.value == 1)
             try await closeGate.waitForEntry()
-            await #expect(throws: V2ActorPlacementError.staleOwner) {
-                _ = try await control.register(nextIdentity, shard: owner.shardID)
+            await #expect(throws: TestRoomCoreAdmission.Failure.alreadyRunning) {
+                _ = try await control.acquire(nextIdentity, shard: owner.shardID)
             }
             await closeGate.open()
             #expect(try await sql.raw("""
@@ -113,10 +112,10 @@ struct V2RoomHostPostgresDrainTests {
                 """).first(decoding: DrainCountRow.self)?.value == 1)
             let drained = await host.stop(deadline: .now + .seconds(5))
             try #require(drained.completed)
-            try await placement.retireAfterDrain(try #require(drained.proof), shards: [owner.shardID])
-            let successorPlacement = try await control.register(nextIdentity, shard: owner.shardID)
+            try await placement.release(after: try #require(drained.proof))
+            let successorPlacement = try await control.acquire(nextIdentity, shard: owner.shardID)
             let next = V2RoomActivationHost<DrainCommand, Int>(identity: nextIdentity,
-                placement: successorPlacement, configuration: configuration,
+                placement: successorPlacement.routing, configuration: configuration,
                 budget: .init(configuration: configuration), classify: { _ in .barrier }, factory: factory)
             successorHost = next
             await next.start()
@@ -129,7 +128,7 @@ struct V2RoomHostPostgresDrainTests {
             }
             let nextDrained = await next.stop(deadline: .now + .seconds(5))
             try #require(nextDrained.completed)
-            try await successorPlacement.retireAfterDrain(try #require(nextDrained.proof), shards: [owner.shardID])
+            try await successorPlacement.release(after: try #require(nextDrained.proof))
             #expect(await budget.snapshot().commandCount == 0)
             } catch {
                 await transactionGate.open()

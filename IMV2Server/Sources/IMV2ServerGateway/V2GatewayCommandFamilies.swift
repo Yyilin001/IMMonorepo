@@ -313,32 +313,6 @@ struct V2GatewayGroupEventCommands: Sendable {
     let groupEventLog: any V2GatewayGroupEventLogHandling
     let maximumGroupEventPagePayloadBytes: Int
 
-    func pullPreparedGroupEventPage(
-        _ request: IMV2GroupEventPull,
-        identity: V2AuthenticatedConnection,
-        context: V2PreparedGroupEventCommandContext
-    ) async throws -> V2PreparedGroupEventPullResult {
-        try await groupEventLog.pullPrepared(
-            roomID: try .init(request.roomID),
-            actorUserID: identity.userID,
-            afterRoomSequence: request.afterRoomSequence,
-            pageSize: Int(request.pageSize),
-            context: .init(
-                requestID: context.requestID,
-                frameVersion: context.frameVersion,
-                compression: context.compression,
-                maximumUncompressedPayloadBytes:
-                    context.maximumUncompressedPayloadBytes,
-                compressionThresholdBytes: context.compressionThresholdBytes,
-                maximumExpansionRatio: context.maximumExpansionRatio,
-                maximumGroupEventPagePayloadBytes:
-                    maximumGroupEventPagePayloadBytes,
-                cache: context.cache,
-                captureAuthorSample: context.captureAuthorSample
-            )
-        )
-    }
-
     func handleGroupEventPull(_ request: IMV2GroupEventPull, identity: V2AuthenticatedConnection) async throws -> IMV2Envelope {
         let page = try await groupEventLog.pull(
             roomID: try .init(request.roomID),

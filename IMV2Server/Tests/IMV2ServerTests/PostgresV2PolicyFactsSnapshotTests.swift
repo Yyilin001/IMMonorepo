@@ -1,4 +1,3 @@
-import IMV2RoomPlacementTestSupport
 import Crypto
 import IMActorSystem
 import Foundation
@@ -113,8 +112,7 @@ struct PostgresV2PolicyFactsSnapshotTests {
                     snapshotPublisher: index == 0 ? publisher : nil, leaseSeconds: 0.05,
                     ownsScope: { _ in index == 0 })
             }
-            var controls: [V2NativePlacementTestControl] = []
-            var placements: [V2RoomActorPlacementRuntime] = []
+            var placements: [TestRoomCoreLease] = []
             var hosts: [V2RoomActivationHost<V2RoomRequest, V2RoomResponse>] = []
             var inbounds: [V2RoomClusterInboundService] = []
             var endpoints: [V2RoomHostEndpoint] = []
@@ -126,23 +124,20 @@ struct PostgresV2PolicyFactsSnapshotTests {
                 for (index, host) in hosts.enumerated() {
                     let drained = await host.stop(deadline: .now + .seconds(10))
                     if let proof = drained.proof {
-                        try? await placements[index].retireAfterDrain(proof, shards: [names[index]])
+                        try? await placements[index].release(after: proof)
                     }
                 }
-                for control in controls { try? await control.close() }
                 for directory in directories { await directory.shutdown() }
                 for cache in caches { await cache.shutdown() }
                 for system in systems { try? await system.shutdown() }
             }
             do {
                 for index in 0..<2 {
-                    // Each endpoint serves a distinct shard; competing owners
-                    // never receive separate logs for the same placement group.
-                    let control = try await V2NativePlacementTestControl.open(host: identities[index], shardID: names[index])
-                    controls.append(control)
-                    let placement = try await control.register(identities[index], shard: names[index])
+                    // Each test endpoint owns a distinct database shard.
+                    let control = TestRoomCoreAdmission(hostID: identities[index].hostID, shardID: names[index])
+                    let placement = try await control.acquire(identities[index], shard: names[index])
                     placements.append(placement)
-                    let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identities[index], placement: placement,
+                    let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identities[index], placement: placement.routing,
                         configuration: configuration, budget: .init(configuration: configuration), classify: { $0.turnSchedulingClass },
                         factory: .init { _ in .init(restore: { _ in }, execute: { _ in .rolledBack(.invalidRequest) }, invalidateReservation: { _ in }, close: {}) })
                     hosts.append(host); await host.start()

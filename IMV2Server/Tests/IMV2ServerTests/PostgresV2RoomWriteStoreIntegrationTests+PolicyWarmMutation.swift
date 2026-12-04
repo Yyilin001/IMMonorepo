@@ -70,11 +70,11 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
                 contentReviewMode: .disabled, queryBatchConfiguration: .init()).usingPolicyAuthorizations(policies)
             let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-b") { placementControl in
-                let placement = try await placementControl.register(identity, shard: "room-b")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-b") { placementControl in
+                let placement = try await placementControl.acquire(identity, shard: "room-b")
                 let configuration = try V2RoomRuntimeConfiguration()
                 let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(
-                    identity: identity, placement: placement,
+                    identity: identity, placement: placement.routing,
                     configuration: configuration, budget: .init(configuration: configuration), classify: { $0.turnSchedulingClass },
                     factory: try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory())
                 await host.start()
@@ -287,7 +287,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     let drained = await host.stop(deadline: .now + .seconds(10))
                     #expect(drained.completed)
                     let proof = try #require(drained.proof)
-                    try await placement.retireAfterDrain(proof, shards: ["room-b"])
+                    try await placement.release(after: proof)
                     await resources.shutdownDurableSendOperations()
                     #expect(sendDatabase.loanMetricsSnapshot().classes.values.allSatisfy {
                         $0.inFlight == 0 && $0.queued == 0
@@ -307,7 +307,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         try? await sql.raw("ALTER TABLE im_v2.\(unsafeRaw: table + "_warm_mutation_hidden") RENAME TO \(unsafeRaw: table)").run()
                     }
                     let drained = await host.stop(deadline: .now + .seconds(10))
-                    if let proof = drained.proof { try? await placement.retireAfterDrain(proof, shards: ["room-b"]) }
+                    if let proof = drained.proof { try? await placement.release(after: proof) }
                     await resources.shutdownDurableSendOperations()
                     try? await policies.shutdown(); await owners.shutdown()
                     throw error

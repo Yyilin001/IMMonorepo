@@ -49,10 +49,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let owner = try V2RoomDataOwner(shardID: "room-a", epoch: 0)
             let firstIdentity = V2ActorHostIdentity(hostID: try .init("factory-host"), incarnationID: UUID())
             let nextIdentity = V2ActorHostIdentity(hostID: firstIdentity.hostID, incarnationID: UUID())
-            try await withNativePlacementTestControl(host: firstIdentity, shardID: owner.shardID) { control in
-            let firstPlacement = try await control.register(firstIdentity, shard: owner.shardID)
+            try await withTestRoomCoreAdmission(host: firstIdentity, shardID: owner.shardID) { control in
+            let firstPlacement = try await control.acquire(firstIdentity, shard: owner.shardID)
             let first = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: firstIdentity,
-                placement: firstPlacement, configuration: configuration, budget: .init(configuration: configuration),
+                placement: firstPlacement.routing, configuration: configuration, budget: .init(configuration: configuration),
                 classify: { $0.turnSchedulingClass }, factory: factory)
             var next: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>?
             await first.start()
@@ -120,10 +120,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(admissionSnapshot.interactiveRead.inFlight == 0)
                 let drained = await first.stop(deadline: .now + .seconds(10))
                 #expect(drained.completed)
-                try await firstPlacement.retireAfterDrain(try #require(drained.proof), shards: [owner.shardID])
-                let nextPlacement = try await control.register(nextIdentity, shard: owner.shardID)
+                try await firstPlacement.release(after: try #require(drained.proof))
+                let nextPlacement = try await control.acquire(nextIdentity, shard: owner.shardID)
                 let successor = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: nextIdentity,
-                    placement: nextPlacement, configuration: configuration, budget: .init(configuration: configuration),
+                    placement: nextPlacement.routing, configuration: configuration, budget: .init(configuration: configuration),
                     classify: { $0.turnSchedulingClass }, factory: factory)
                 next = successor
                 await successor.start()
@@ -201,11 +201,20 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) {
             control, ownerDatabase, controlSQL, ownerSQL, room in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
+            // The router reads rooms in the control database. This two-database
+            // fixture has already provisioned the actual group on its owner.
+            let roomUUID = try #require(room.uuidValue)
+            try await controlSQL.raw("""
+                INSERT INTO im_v2.rooms (room_id, room_shard_id, capacity_profile_id, capacity_class)
+                VALUES (\(bind: roomUUID), 'room-b', 'standard', 'standard')
+                """).run()
+            try await ownerSQL.raw("UPDATE im_v2.rooms SET membership_revision = 1 WHERE room_id = \(bind: roomUUID)").run()
+            try await ownerSQL.raw("UPDATE im_v2.room_memberships SET joined_revision = 1 WHERE room_id = \(bind: roomUUID)").run()
             let route = try await V2PostgresRoomShardRouter(database: control).route(for: room)
             let selectedOwner = try V2RoomDataOwner(shardID: route.shardID, epoch: route.epoch)
             #expect(selectedOwner.shardID == "room-b")
 
-            let writes = PostgresV2RoomWriteStore(database: ownerDatabase)
+            let writes = PostgresV2RoomWriteStore(database: ownerDatabase, contentReviewMode: .disabled)
                 .usingControlDatabase(control)
             let admission = V2DatabaseWorkAdmissionController(policy: .init(
                 maximumForegroundWriteInFlight: 1, maximumInteractiveReadInFlight: 1,
@@ -226,10 +235,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             ).runtimeFactory()
             let configuration = try V2RoomRuntimeConfiguration()
             let identity = V2ActorHostIdentity(hostID: try .init("remote-send-host"), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: selectedOwner.shardID) { placementControl in
-            let placement = try await placementControl.register(identity, shard: selectedOwner.shardID)
+            try await withTestRoomCoreAdmission(host: identity, shardID: selectedOwner.shardID) { placementControl in
+            let placement = try await placementControl.acquire(identity, shard: selectedOwner.shardID)
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(
-                identity: identity, placement: placement, configuration: configuration,
+                identity: identity, placement: placement.routing, configuration: configuration,
                 budget: .init(configuration: configuration),
                 classify: { _ in .barrier }, factory: factory
             )

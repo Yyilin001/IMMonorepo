@@ -73,7 +73,7 @@ public enum V2ServerProtobufFrameCodec {
             compression: compression, maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
             maximumMessageSendUncompressedPayloadBytes: maximumMessageSendUncompressedPayloadBytes,
             compressionThresholdBytes: compressionThresholdBytes, maximumExpansionRatio: maximumExpansionRatio,
-            bindRequestIDToHeader: bindRequestIDToHeader, bytes: Data.self) { header, payload in
+            bindRequestIDToHeader: bindRequestIDToHeader, bytes: Data.self) { header, payload, _ in
             V2Frame(version: header.version, flags: header.flags, command: header.command,
                 requestID: header.requestID, payload: payload)
         }
@@ -94,7 +94,7 @@ public enum V2ServerProtobufFrameCodec {
             compression: compression, maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes,
             maximumMessageSendUncompressedPayloadBytes: maximumMessageSendUncompressedPayloadBytes,
             compressionThresholdBytes: compressionThresholdBytes, maximumExpansionRatio: maximumExpansionRatio,
-            bindRequestIDToHeader: bindRequestIDToHeader, bytes: V2ProtobufOutputBytes.self) { header, payload in
+            bindRequestIDToHeader: bindRequestIDToHeader, bytes: V2ProtobufOutputBytes.self) { header, payload, _ in
             #if VolatileSendBenchmark
             var frame = V2GatewayOutboundFrame(header: header, payload: payload)
             if case .messageSendOperationResult(let result)? = envelope.body,
@@ -105,6 +105,16 @@ public enum V2ServerProtobufFrameCodec {
             #else
             return V2GatewayOutboundFrame(header: header, payload: payload)
             #endif
+        }
+    }
+
+    static func encodeGroupPageForCache(_ envelope: IMV2Envelope, frameVersion: UInt8,
+        compression: V2NegotiatedFrameCompression?, maximumUncompressedPayloadBytes: Int,
+        compressionThresholdBytes: Int, maximumExpansionRatio: Int) throws -> (V2Frame, Int) {
+        try encodePayload(envelope, frameVersion: frameVersion, compression: compression,
+            maximumUncompressedPayloadBytes: maximumUncompressedPayloadBytes, compressionThresholdBytes: compressionThresholdBytes,
+            maximumExpansionRatio: maximumExpansionRatio, bindRequestIDToHeader: true, bytes: Data.self) { header, payload, rawSize in
+            (V2Frame(version: header.version, flags: header.flags, command: header.command, requestID: header.requestID, payload: payload), rawSize)
         }
     }
 
@@ -119,7 +129,7 @@ public enum V2ServerProtobufFrameCodec {
         maximumExpansionRatio: Int = V2ZlibFrameCompression.defaultMaximumExpansionRatio,
         bindRequestIDToHeader: Bool = false,
         bytes: Bytes.Type,
-        finish: (V2Frame, consuming Bytes) -> Result
+        finish: (V2Frame, consuming Bytes, Int) -> Result
     ) throws -> Result {
         guard flags.isEmpty else { throw V2ServerProtobufFrameCodecError.unsupportedFrameFlags }
         guard maximumUncompressedPayloadBytes > 0,
@@ -145,11 +155,12 @@ public enum V2ServerProtobufFrameCodec {
             outputFlags.insert(.headerBoundRequestID)
         }
         let uncompressed: Bytes = try wireEnvelope.serializedBytes()
-        guard uncompressed.count <= payloadLimit else {
+        let rawSize = uncompressed.count
+        guard rawSize <= payloadLimit else {
             throw V2ServerProtobufFrameCodecError.uncompressedPayloadTooLarge
         }
         guard compression != nil, uncompressed.count >= compressionThresholdBytes else {
-            return finish(.init(version: frameVersion, flags: outputFlags, command: command, requestID: envelope.requestID, payload: Data()), consume uncompressed)
+            return finish(.init(version: frameVersion, flags: outputFlags, command: command, requestID: envelope.requestID, payload: Data()), consume uncompressed, rawSize)
         }
         let compressed: Data
         do {
@@ -163,12 +174,12 @@ public enum V2ServerProtobufFrameCodec {
               compressed.count <= Int.max / maximumExpansionRatio,
               uncompressed.count <= compressed.count * maximumExpansionRatio
         else {
-            return finish(.init(version: frameVersion, flags: outputFlags, command: command, requestID: envelope.requestID, payload: Data()), consume uncompressed)
+            return finish(.init(version: frameVersion, flags: outputFlags, command: command, requestID: envelope.requestID, payload: Data()), consume uncompressed, rawSize)
         }
         outputFlags.insert(.compressed)
         let encodedCompressed = (compressed as? Bytes) ?? Bytes(compressed)
         return finish(.init(version: frameVersion, flags: outputFlags, command: command,
-            requestID: envelope.requestID, payload: Data()), consume encodedCompressed)
+            requestID: envelope.requestID, payload: Data()), consume encodedCompressed, rawSize)
     }
 
     /// 按当前连接编码合同还原 envelope，并核对帧头与载荷的一致性。

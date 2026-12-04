@@ -5,52 +5,6 @@ import Testing
 @testable import IMV2ServerGateway
 
 struct V2PreparedGroupEventPageCacheTests {
-    @Test("early page-key hits never invoke the envelope producer")
-    func earlyKeySkipsMaterializationOnHit() throws {
-        let cache = V2PreparedGroupEventPageCache(configuration: .init(
-            maximumEntries: 8,
-            maximumBytes: 1_048_576,
-            shardCount: 4
-        ))
-        let key = V2PreparedGroupEventPageKey(
-            protocolVersion: UInt8(IMV2ProtocolVersion.current),
-            roomID: "group-early-key",
-            firstEventID: "event-1",
-            lastEventID: "event-2",
-            firstRoomSequence: 1,
-            lastRoomSequence: 2,
-            eventCount: 2,
-            nextRoomSequence: 2,
-            hasMore: true
-        )
-        var producerCalls = 0
-        func frame(requestID: UInt64) throws -> V2Frame {
-            try cache.frame(
-                for: key,
-                requestID: requestID,
-                compression: nil,
-                maximumUncompressedPayloadBytes: 65_536,
-                compressionThresholdBytes: 1_024,
-                maximumExpansionRatio: 64
-            ) {
-                producerCalls += 1
-                return pageEnvelope(requestID: requestID, lastSequence: 2)
-            }
-        }
-
-        let first = try frame(requestID: 101)
-        let second = try frame(requestID: 202)
-
-        #expect(producerCalls == 1)
-        #expect(first.payload == second.payload)
-        #expect(first.requestID == 101)
-        #expect(second.requestID == 202)
-        #expect(try V2ServerProtobufFrameCodec.decode(first).requestID == 101)
-        #expect(try V2ServerProtobufFrameCodec.decode(second).requestID == 202)
-        #expect(cache.snapshot().hits == 1)
-        #expect(cache.snapshot().misses == 1)
-    }
-
     @Test("a cold group page has one shard-local producer under concurrent fan-out")
     func singleFlightsColdPage() async throws {
         let cache = V2PreparedGroupEventPageCache(configuration: .init(
@@ -111,7 +65,7 @@ struct V2PreparedGroupEventPageCacheTests {
         #expect(first.flags == [.headerBoundRequestID])
         #expect(try V2ServerProtobufFrameCodec.decode(first).requestID == 101)
         #expect(try V2ServerProtobufFrameCodec.decode(second).requestID == 202)
-        #expect(cache.snapshot() == .init(entries: 1, bytes: first.payload.count, hits: 1, misses: 1, evictions: 0))
+        #expect(cache.snapshot() == .init(entries: 1, bytes: 2 * first.payload.count, hits: 1, misses: 1, evictions: 0))
     }
 
     @Test("prepared cache keys immutable event-page identity and keeps compression representations separate")
@@ -156,7 +110,7 @@ struct V2PreparedGroupEventPageCacheTests {
             maximumExpansionRatio: 1_024
         ).requestID == 2)
         let snapshot = cache.snapshot()
-        #expect(snapshot.entries == 2)
+        #expect(snapshot.entries == 3)
         #expect(snapshot.misses == 3)
     }
 
@@ -206,6 +160,49 @@ struct V2PreparedGroupEventPageCacheTests {
             compressionThresholdBytes: 1_024,
             maximumExpansionRatio: 64
         ) == nil)
+    }
+
+    @Test("the decoded page always matches the authorized page, including interior event contents")
+    func preservesEveryAuthorizedEvent() throws {
+        let cache = V2PreparedGroupEventPageCache(configuration: .init(maximumEntries: 4, maximumBytes: 65_536, shardCount: 1))
+        let first = pageEnvelope(requestID: 1, lastSequence: 3)
+        var edited = first
+        edited.requestID = 2
+        edited.groupEventPage.events[1].payload = Data("updated projection".utf8)
+        var filtered = first
+        filtered.requestID = 3
+        filtered.groupEventPage.events[1].sourceEventID = "alternate visible event"
+        for page in [first, edited, filtered, first] {
+            let encoded = try #require(try cache.frame(for: page, frameVersion: UInt8(IMV2ProtocolVersion.current),
+                compression: nil, maximumUncompressedPayloadBytes: 65_536, compressionThresholdBytes: 1_024, maximumExpansionRatio: 64))
+            #expect(try V2ServerProtobufFrameCodec.decode(encoded) == page)
+        }
+        #expect(cache.snapshot().hits == 1)
+    }
+
+    @Test("each connection's size, compression threshold and expansion limits hold on a warm page")
+    func honorsEncodingLimits() throws {
+        let cache = V2PreparedGroupEventPageCache(configuration: .init(maximumEntries: 8, maximumBytes: 131_072, shardCount: 1))
+        let page = pageEnvelope(requestID: 1, lastSequence: 8)
+        func frame(limit: Int = 65_536, threshold: Int = 1, ratio: Int = 1_024) throws -> V2Frame {
+            try #require(try cache.frame(for: page, frameVersion: UInt8(IMV2ProtocolVersion.current),
+                compression: .zlib, maximumUncompressedPayloadBytes: limit, compressionThresholdBytes: threshold, maximumExpansionRatio: ratio))
+        }
+        #expect(try frame().flags.contains(.compressed))
+        #expect(throws: V2ServerProtobufFrameCodecError.uncompressedPayloadTooLarge) { try frame(limit: 100) }
+        #expect(try !frame(threshold: 65_536).flags.contains(.compressed))
+        #expect(try !frame(ratio: 1).flags.contains(.compressed))
+    }
+
+    @Test("compressed entries must fit both the original page and the encoded payload")
+    func boundsRetainedPageContents() throws {
+        let cache = V2PreparedGroupEventPageCache(configuration: .init(maximumEntries: 4, maximumBytes: 512, shardCount: 1))
+        let page = pageEnvelope(requestID: 7, lastSequence: 8)
+        let frame = try #require(try cache.frame(for: page, frameVersion: UInt8(IMV2ProtocolVersion.current),
+            compression: .zlib, maximumUncompressedPayloadBytes: 65_536, compressionThresholdBytes: 1, maximumExpansionRatio: 1_024))
+        #expect(frame.flags.contains(.compressed))
+        #expect(frame.payload.count < 512)
+        #expect(cache.snapshot().entries == 0)
     }
 
     private func pageEnvelope(requestID: UInt64, lastSequence: UInt64) -> IMV2Envelope {

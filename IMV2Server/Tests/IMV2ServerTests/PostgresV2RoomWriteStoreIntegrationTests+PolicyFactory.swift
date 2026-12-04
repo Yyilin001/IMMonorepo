@@ -238,12 +238,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 try V2RoomServerActivationFactory(owners: ["room-b": resources, "room-alias": baseResources], safetyActorUserID: senderID)
             }
             let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
-            try await withNativePlacementTestControl(host: identity, shardID: "room-b") { nativeControl in
-            let placement = try await nativeControl.register(identity, shard: "room-b")
+            try await withTestRoomCoreAdmission(host: identity, shardID: "room-b") { nativeControl in
+            let placement = try await nativeControl.acquire(identity, shard: "room-b")
             let factory = try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory()
             let configuration = try V2RoomRuntimeConfiguration()
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity,
-                placement: placement, configuration: configuration, budget: .init(configuration: configuration),
+                placement: placement.routing, configuration: configuration, budget: .init(configuration: configuration),
                 classify: { $0.turnSchedulingClass }, factory: factory)
             await host.start()
             do {
@@ -351,13 +351,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let sample = try #require(coldMetrics.sendOperationBatchMetricsSnapshot().stages[.policyOwnerState])
                 #expect(sample.count > 0 && sample.inFlight == 0 && sample.totalMilliseconds > 0)
                 let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                try await placement.retireAfterDrain(proof, shards: ["room-b"])
+                try await placement.release(after: proof)
                 #expect(try await ownerSQL.raw("SELECT count(*)::bigint AS value FROM pg_catalog.pg_class WHERE oid=to_regclass('im_v2.room_policy_authorization_leases')").first(decoding: PolicyFactoryCount.self)?.value == 0)
                 await resources.shutdownDurableSendOperations()
                 await policyOwners.shutdown()
             } catch {
                 let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
-                try await placement.retireAfterDrain(proof, shards: ["room-b"])
+                try await placement.release(after: proof)
                 await resources.shutdownDurableSendOperations()
                 await policyOwners.shutdown(); throw error
             }

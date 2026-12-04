@@ -96,15 +96,9 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
             ]
         ),
-        .target(
-            name: "IMV2RoomPlacementTestSupport",
-            dependencies: ["IMV2ActorCluster", "IMV2ActorContracts", "IMV2ActorRuntime", "IMV2Core",
-                           .product(name: "Crypto", package: "swift-crypto")],
-            path: "Tests/Support/RoomPlacement"
-        ),
         .testTarget(
             name: "IMV2ActorClusterTests",
-            dependencies: ["IMV2RoomPlacementTestSupport", "IMV2ActorCluster", "IMV2ActorContracts", "IMV2Core", "IMV2ServerGateway",
+            dependencies: ["IMV2ActorCluster", "IMV2ActorContracts", "IMV2Core", "IMV2ServerGateway",
                            .product(name: "Crypto", package: "swift-crypto"),
                            .product(name: "NIOEmbedded", package: "swift-nio")]
         ),
@@ -365,7 +359,7 @@ let package = Package(
         ),
         .testTarget(
             name: "IMV2ServerTests",
-            dependencies: ["IMV2RoomPlacementTestSupport", "IMV2ServerInfrastructure",
+            dependencies: ["IMV2ServerInfrastructure",
                 "IMV2ActorCluster", "IMV2ActorApplication",
                 "IMV2ActorContracts",
                 "IMV2ServerContracts",

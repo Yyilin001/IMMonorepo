@@ -41,7 +41,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     public nonisolated var authorityInvalidations: AsyncStream<Void> { authorityChanges.stream }
     private var accepting = false
     private var entries: [RoomID: Entry] = [:]
-    private var placementAdmissions: [String: @Sendable (RoomID) -> Bool] = [:]
     private var activationQueue: [RoomID] = []
     private var runningActivations = 0
     private let hasSharedAdmission: Bool
@@ -210,9 +209,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         deadline: ContinuousClock.Instant
     ) async throws -> V2RoomActivationResolution {
         guard started, accepting else { throw V2RoomCallFailure.notAccepted(.retired) }
-        guard placementAdmissions[owner.shardID]?(roomID) != false else {
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
         guard let proof = liveQualification() else { throw V2RoomCallFailure.notAccepted(.unavailable) }
         guard !Task.isCancelled else { throw V2RoomCallFailure.notAccepted(.cancelled) }
         guard clock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
@@ -509,32 +505,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                      proof: entries.isEmpty ? .init(host: identity) : nil)
     }
 
-    /// Called only with a capability bound to a committed withdrawal. Close
-    /// all matching admission synchronously before suspending; retirement owns
-    /// each physical executor until actual work and close have settled.
-    package func drainPlacement(_ withdrawal: V2RoomPlacementWithdrawal,
-                                deadline: ContinuousClock.Instant) async throws -> V2RoomPlacementDrainProof {
-        guard withdrawal.host == identity, withdrawal.isCurrent() else {
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
-        placementAdmissions[withdrawal.shardID] = withdrawal.admits
-        func matches(_ entry: Entry) -> Bool {
-            entry.owner.shardID == withdrawal.shardID && withdrawal.contains(entry.roomID)
-        }
-        for entry in Array(entries.values) where matches(entry) {
-            beginRetirement(entry, uncertain: false)
-        }
-        while entries.values.contains(where: matches) {
-            guard withdrawal.isCurrent() else { throw V2RoomCallFailure.notAccepted(.staleActivation) }
-            try Task.checkCancellation()
-            guard clock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-            try await clock.sleep(until: min(deadline, clock.now + .milliseconds(10)))
-        }
-        guard withdrawal.isCurrent() else { throw V2RoomCallFailure.notAccepted(.staleActivation) }
-        return .init(host: identity, clusterID: withdrawal.clusterID, shardID: withdrawal.shardID,
-            partition: withdrawal.partition, epoch: withdrawal.epoch, transferID: withdrawal.transferID)
-    }
-
     public func stop(deadline: ContinuousClock.Instant) async -> V2RoomActivationDrainResult {
         await drain(deadline: deadline)
     }
@@ -719,9 +689,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
             throw V2RoomCallFailure.notAccepted(.staleActivation)
         }
         guard isSafe(entry) else { throw V2RoomCallFailure.notAccepted(.authorityLost) }
-        guard placementAdmissions[token.owner.shardID]?(token.roomID) != false else {
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
     }
 
     private func restoreTimedOut(roomID: RoomID, generation: UUID, token: V2RoomActivationToken) {

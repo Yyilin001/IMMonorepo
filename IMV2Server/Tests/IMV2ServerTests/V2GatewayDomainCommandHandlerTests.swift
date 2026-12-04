@@ -551,7 +551,7 @@ struct V2GatewayDomainCommandHandlerTests {
         await admission.release(.interactiveRead)
     }
 
-    @Test("both room-pull entries preserve proven overload without relabeling unknown reads")
+    @Test("room pulls preserve proven overload without relabeling unknown reads")
     func groupEventPullPreservesTypedBackpressure() async throws {
         let fixture = try GatewayDomainFixture()
         let failures: [(V2RoomCallFailure, Bool)] = [
@@ -571,34 +571,12 @@ struct V2GatewayDomainCommandHandlerTests {
             #expect(ordinary.error.retryable)
             #expect(ordinary.error.retryAfterSeconds == (isOverload ? 1 : 0))
 
-            let context = V2PreparedGroupEventCommandContext(requestID: 7,
-                frameVersion: UInt8(IMV2ProtocolVersion.current), compression: nil,
-                maximumUncompressedPayloadBytes: 64 * 1_024, compressionThresholdBytes: 1_024,
-                maximumExpansionRatio: 16,
-                cache: .init(configuration: .init(maximumEntries: 1, maximumBytes: 64 * 1_024, shardCount: 1)))
-            do {
-                let prepared = try await handler.handlePreparedGroupEventPull(request.groupEventPull,
-                    identity: fixture.identity, originatingConnectionID: nil, context: context)
-                guard isOverload, case .envelope(let response) = prepared else {
-                    Issue.record("prepared entry changed its non-overload failure contract")
-                    continue
-                }
-                #expect(response.error.code == "SERVER_BUSY" && response.error.retryable)
-                #expect(response.error.retryAfterSeconds == 1)
-                guard case .gatewayCommand(_, .groupEventPull, .rejected, .serverBusy, _) =
-                    await telemetry.events().last else {
-                    Issue.record("prepared overload must record rejected read telemetry")
-                    continue
-                }
-            } catch let actual as V2RoomCallFailure {
-                #expect(!isOverload && actual == failure)
-                guard case .gatewayCommand(_, .groupEventPull, .failed, nil, _) =
-                    await telemetry.events().last else {
-                    Issue.record("prepared unknown/unavailable keeps failed telemetry")
-                    continue
-                }
+            guard case .gatewayCommand(_, .groupEventPull, .rejected, let rejection, _) = await telemetry.events().last else {
+                Issue.record("expected rejected read telemetry")
+                continue
             }
-            #expect(await store.calls == 2)
+            #expect(rejection == (isOverload ? .serverBusy : .unavailable))
+            #expect(await store.calls == 1)
         }
     }
 
