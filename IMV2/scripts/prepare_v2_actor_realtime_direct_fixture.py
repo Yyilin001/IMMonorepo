@@ -22,6 +22,8 @@ def main():
                         help='adjacent even/odd users share their first foreground target; requires an even population')
     parser.add_argument('--hot-group-members', type=int, default=0,
                         help='replace the first target for this many users with one shared large group (33..100000)')
+    parser.add_argument('--archived-group-rooms', type=int, default=0,
+                        help='seed dissolved historical groups without assigning them to any client or active membership')
     args = parser.parse_args()
     if not 3 <= args.users <= 100000:
         parser.error('users must be 3..100000')
@@ -29,12 +31,16 @@ def main():
         parser.error('foreground-paired requires an even user count')
     if args.hot_group_members and not 33 <= args.hot_group_members <= args.users:
         parser.error('hot-group-members must be 33..users')
+    if not 0 <= args.archived_group_rooms <= 2_147_483_647:
+        parser.error('archived-group-rooms must fit a nonnegative PostgreSQL integer')
     os.umask(0o077)
     args.output_dir.mkdir(mode=0o700)
     seed = args.seed
     fixture_key = 'direct-ring-fixture'
     if args.hot_group_members:
         fixture_key += f'/hot-group/{args.hot_group_members}'
+    if args.archived_group_rooms:
+        fixture_key += f'/archived/{args.archived_group_rooms}'
     fixture = stable_uuid(seed, fixture_key)
     users = [stable_uuid(seed, f'user/{i}') for i in range(args.users)]
     devices = [stable_uuid(seed, f'device/{i}') for i in range(args.users)]
@@ -88,6 +94,16 @@ def main():
             role = 'owner' if index == 0 else 'member'
             memberships.append(f"({group},{quoted(user)},'{role}',1)")
     owner += sql_insert('room_memberships','room_id,user_id,role,joined_revision',memberships)
+    if args.archived_group_rooms:
+        owner += f"""
+CREATE TEMP TABLE idle_history_rooms ON COMMIT DROP AS
+    SELECT md5({quoted(str(seed) + '/idle-history/')} || n::text)::uuid AS id
+    FROM generate_series(1, {args.archived_group_rooms}) g(n);
+INSERT INTO im_v2.rooms(room_id,room_kind,room_shard_id,room_sequence,membership_revision,capacity_profile_id,capacity_class,dissolved_at,frozen_at,frozen_by_user_id)
+    SELECT id,'group',{quoted(shard)},0,1,{quoted(profile)},'standard',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,{quoted(users[0])} FROM idle_history_rooms;
+INSERT INTO im_v2.group_rooms(room_id,owner_user_id,title,created_at)
+    SELECT id,{quoted(users[0])},'Archived fixture',CURRENT_TIMESTAMP FROM idle_history_rooms;
+"""
     write('owner.sql',header + owner + 'COMMIT;\n')
     credentials = []
     for i, (u, d, t) in enumerate(zip(users, devices, tokens)):
@@ -100,7 +116,8 @@ def main():
                                 accessTokenExpiresAtMilliseconds=expiry_ms,targetRoomIDs=targets))
     write('credentials.jsonl',''.join(json.dumps(c,separators=(',',':'))+'\n' for c in credentials))
     manifest = dict(schemaVersion=1, fixtureID=fixture, uuidSeed=str(seed), users=args.users,
-                    rooms=len(rooms) + int(hot_group is not None), memberships=len(memberships),
+                    rooms=len(rooms) + int(hot_group is not None) + args.archived_group_rooms,
+                    memberships=len(memberships), idleHistoricalGroupRooms=args.archived_group_rooms,
                     topology='direct-ring', foregroundTopology='paired-adjacent' if args.foreground_paired else 'forward-ring',
                     activeForegroundRooms=len({row['targetRoomIDs'][0] for row in credentials}),
                     foregroundSubscribersPerRoom=2 if args.foreground_paired else 1, targetsPerConnection=2,

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -74,6 +75,37 @@ def verify(ledgers, services, psql):
             "passed": not missing_rooms and not duplicate_rooms and totals["rows"] == rows
                       and totals["ack"] > 0 and totals["ack_mismatch"] == 0
                       and totals["stored_receipt_mismatch"] == 0 and totals["failed_committed"] == 0}
+
+
+def verify_owned_run(ledgers, expected_sent, expected_ack, psql, environment):
+    """After writers stop, reconcile both directions on the owned, initially empty fixture."""
+    coverage = """
+        SELECT json_build_object(
+            'ledgerRows',(SELECT count(*) FROM load_message_audit),
+            'committedWithoutClientResult',count(*) FILTER (WHERE a.outcome IS NULL),
+            'committedWithoutClientACK',count(*) FILTER (WHERE a.outcome IS DISTINCT FROM 'accepted'))
+        FROM im_v2.messages m LEFT JOIN load_message_audit a USING (room_id,sender_user_id,client_message_id)
+    """
+    with tempfile.TemporaryFile() as combined:
+        for ledger in ledgers:
+            with ledger.open("rb") as source:
+                if source.readline().rstrip(b"\r\n") != HEADER:
+                    raise ValueError("invalid ledger header")
+                shutil.copyfileobj(source, combined)
+        combined.seek(0)
+        command = [str(psql), "-XqAt", "-v", "ON_ERROR_STOP=1", "--single-transaction",
+                   "-c", "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                   "-c", CREATE, "-c", "COPY load_message_audit FROM STDIN WITH (FORMAT csv)",
+                   "-c", "ANALYZE load_message_audit", "-c", CHECK, "-c", coverage]
+        # Do not emit a failing COPY row or any operation identifier into aggregate reports.
+        result = subprocess.run(command, stdin=combined, capture_output=True, env=environment,
+                                check=True, timeout=120)
+    totals, stored = map(json.loads, result.stdout.splitlines())
+    complete = (stored["ledgerRows"] == totals["rows"] == expected_sent and totals["ack"] == expected_ack)
+    return dict(complete=complete, expectedSent=expected_sent, observedClientACK=expected_ack,
+                **stored, **totals, passed=complete and expected_ack == expected_sent > 0
+                and all(n == 0 for n in (totals["ack_mismatch"], totals["stored_receipt_mismatch"],
+                                          totals["failed_committed"], stored["committedWithoutClientACK"])))
 
 
 def main():

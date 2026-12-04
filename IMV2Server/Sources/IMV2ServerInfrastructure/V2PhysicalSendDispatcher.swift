@@ -5,10 +5,10 @@ import IMV2ServerApplication
 import IMV2ServerContracts
 import Synchronization
 
-/// One bounded, fair room buffer per physical message-write pool. Fixed workers
+/// A bounded, fair partition of the physical message-write pool. Fixed workers
 /// hold real connections and execute independent room turns on those connections'
 /// EventLoops. No per-turn connection request or settlement task is created.
-package final class V2PhysicalSendDispatcher: Sendable {
+package final class V2PhysicalSendDispatcher: V2SendOperationOwnerMetricsReading, Sendable {
     private typealias MessageResult = Result<[V2RoomMessagingResult], any Error>
     private enum Reply: Sendable {
         case settled(MessageResult)
@@ -52,13 +52,13 @@ package final class V2PhysicalSendDispatcher: Sendable {
     private let preparationStore: PostgresV2MessageSendOperationStore
     init(store: PostgresV2MessageSendOperationStore,
         configuration: V2SendOperationSchedulingConfiguration,
-        maximumRetainedBytes: Int, capacity: Int,
+        maximumRetainedBytes: Int, capacity: Int, maximumRoomItems: Int, maximumRoomBytes: Int,
         borrow: @escaping V2ScheduledSendConnection,
         executeGroup: V2ScheduledGroupExecution? = nil,
         execute: @escaping V2ScheduledSendExecution) {
         preparationStore = store
         state = Mutex(State(configuration: configuration,
-            maximumRetainedBytes: maximumRetainedBytes, capacity: capacity,
+            maximumRetainedBytes: maximumRetainedBytes, capacity: capacity, maximumRoomItems: maximumRoomItems, maximumRoomBytes: maximumRoomBytes,
             borrow: borrow, executeGroup: executeGroup, execute: execute))
         state.withLock { $0.owner = self }
     }
@@ -121,7 +121,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
         await withCheckedContinuation { continuation in update { $0.close(continuation) } }
     }
     func requestShutdown() { update { $0.close(nil) } }
-    func metrics() -> V2SendOperationOwnerMetricsSnapshot { update { $0.snapshot() } }
+    package func sendOperationOwnerMetricsSnapshot() async -> V2SendOperationOwnerMetricsSnapshot { update { $0.snapshot() } }
     func pressureSnapshot() -> (retainedItems: Int, retainedBytes: Int, queuedTurns: Int,
         inFlightBatches: Int, occupiedRooms: Int, closed: Bool, drainingWaiters: Int) {
         update { ($0.retainedItems, $0.retainedBytes, $0.queuedTurns,
@@ -168,11 +168,11 @@ package final class V2PhysicalSendDispatcher: Sendable {
                 }
                 if let outcomes {
                     reusable = executor.independentlySettledTurns ? executor.isUsable() : await executor.confirmIdle()
+                    let resultReadyAt = ContinuousClock.now
                     precondition(outcomes.count == group.count)
                     if let first = outcomes.first, case .success = first.result {
-                        let committed = ContinuousClock.now
-                        timelines[0].record(.ownerCrossRoomHeadToCommit, from: group[0].pending.enqueuedAt, to: committed)
-                        timelines[0].record(.ownerCrossRoomExecute, from: selectedAt, to: committed)
+                        timelines[0].record(.ownerCrossRoomHeadToCommit, from: group[0].pending.enqueuedAt, to: resultReadyAt)
+                        timelines[0].record(.ownerCrossRoomExecute, from: selectedAt, to: resultReadyAt)
                     }
                     update { state in
                         for (index, selection) in group.enumerated() {
@@ -183,7 +183,10 @@ package final class V2PhysicalSendDispatcher: Sendable {
                                 finalize: outcome.finalize)
                             state.finishedWrite(workerID: workerID, id: pending.id, timeline: timelines[index])
                             // The room remains occupied until its own committed state is published.
-                            state.effects.append { pending.continuation.resume(returning: .finishCommittedRoom(reply)) }
+                            state.effects.append {
+                                pending.trace?.record("owner_write_ready_to_resume", from: resultReadyAt)
+                                pending.continuation.resume(returning: .finishCommittedRoom(reply))
+                            }
                         }
                     }
                 } else {
@@ -239,10 +242,14 @@ package final class V2PhysicalSendDispatcher: Sendable {
             })
         } catch { result = .failure(error) }
         let reusable = executor.independentlySettledTurns ? executor.isUsable() : await executor.confirmIdle()
+        let resultReadyAt = pending.trace.map { _ in ContinuousClock.now }
         self.update { value in
             value.finishedWrite(workerID: workerID, id: pending.id, timeline: timeline)
             let checked = Self.checked(result, items: pending.items)
-            value.effects.append { pending.continuation.resume(returning: .finishRoom(checked, turn.finalize)) }
+            value.effects.append {
+                if let resultReadyAt { pending.trace?.record("owner_write_ready_to_resume", from: resultReadyAt) }
+                pending.continuation.resume(returning: .finishRoom(checked, turn.finalize))
+            }
         }
         return reusable
     }
@@ -317,6 +324,7 @@ package final class V2PhysicalSendDispatcher: Sendable {
         weak var owner: V2PhysicalSendDispatcher?
         var effects: [@Sendable () -> Void] = []
         let configuration: V2SendOperationSchedulingConfiguration
+        let maximumRoomItems, maximumRoomBytes: Int
         let maximumRetainedBytes: Int
         let capacity: Int
         let borrow: V2ScheduledSendConnection
@@ -350,11 +358,12 @@ package final class V2PhysicalSendDispatcher: Sendable {
         var closed = false
         var drainWaiters: [CheckedContinuation<Void, Never>] = []
         init(configuration: V2SendOperationSchedulingConfiguration,
-            maximumRetainedBytes: Int, capacity: Int,
+            maximumRetainedBytes: Int, capacity: Int, maximumRoomItems: Int, maximumRoomBytes: Int,
             borrow: @escaping V2ScheduledSendConnection, executeGroup: V2ScheduledGroupExecution?,
             execute: @escaping V2ScheduledSendExecution) {
             self.configuration = configuration
             self.maximumRetainedBytes = maximumRetainedBytes
+            self.maximumRoomItems = maximumRoomItems; self.maximumRoomBytes = maximumRoomBytes
             self.capacity = max(1, min(configuration.maximumPendingRequests, capacity))
             self.borrow = borrow; self.execute = execute
             self.executeGroup = configuration.maximumCrossRoomMessages > 1 ? executeGroup : nil
@@ -374,9 +383,8 @@ package final class V2PhysicalSendDispatcher: Sendable {
             guard items > 0, items <= 256 else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
             guard items <= configuration.maximumPendingRequests - retainedItems,
                 bytes <= maximumRetainedBytes - retainedBytes,
-                items <= max(256, configuration.maximumPendingRequests / 4) - usage.items,
-                bytes <= max(1, max(maximumRetainedBytes / 4,
-                    maximumRetainedBytes / configuration.maximumPendingRequests)) - usage.bytes
+                items <= maximumRoomItems - usage.items,
+                bytes <= maximumRoomBytes - usage.bytes
             else { throw V2RoomCallFailure.notAccepted(.overloaded) }
             let empty = queues[roomID, default: .init()].isEmpty
             queues[roomID, default: .init()].append(.init(id: id, roomID: roomID, prepared: prepared,
@@ -665,6 +673,8 @@ package final class V2PhysicalSendDispatcher: Sendable {
             return result
         }
         func close(_ continuation: CheckedContinuation<Void, Never>?) {
+            if let continuation { drainWaiters.append(continuation) }
+            guard !closed else { finishDrainIfSettled(); return }
             closed = true
             cancelTimer(); flushTask = nil; flushGeneration = nil; flushWake = nil
             for queue in queues.values {
@@ -683,7 +693,6 @@ package final class V2PhysicalSendDispatcher: Sendable {
                 // interrupt a transaction whose durable outcome is being settled.
                 if worker.phase == .acquiring { let root = worker.root; effects.append { root.cancel() } }
             }
-            if let continuation { drainWaiters.append(continuation) }
             finishDrainIfSettled()
         }
     }

@@ -48,6 +48,12 @@ def logical_ids(names, role, seed=None):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core-send-window-requests", type=int, metavar="COUNT",
+                        help="maximum message writes shared by all Gateways on the Core")
+    parser.add_argument("--core-send-window-bytes", type=int, metavar="BYTES",
+                        help="maximum charged bytes shared by all Gateways on the Core")
+    parser.add_argument("--actor-threads", type=int, choices=range(1,65), metavar="1...64",
+                        help="Explicit RPC event loops; omitted uses the CPU allocation of each running service")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--host", action="append", type=node, required=True, dest="hosts")
     parser.add_argument("--single-core", action="store_true", help=argparse.SUPPRESS)
@@ -68,6 +74,10 @@ def main() -> None:
                         help="Test-only namespace for repeatable logical Core ID; keys stay fresh")
     parser.add_argument("--extend-from", type=Path, help="Existing private deployment to extend without rotating identities or CA")
     args = parser.parse_args()
+    if args.core_send_window_requests is not None and not 1 <= args.core_send_window_requests <= 1_000_000:
+        parser.error("invalid Core send window request limit")
+    if args.core_send_window_bytes is not None and not 1 <= args.core_send_window_bytes <= 1 << 40:
+        parser.error("invalid Core send window byte limit")
     if len(args.hosts) != 1:
         parser.error("exactly one Room Core is required")
     if not 128 <= args.maximum_rooms_per_host <= 65536:
@@ -218,10 +228,15 @@ def main() -> None:
         for obsolete in ("serviceMembershipShard", "trustAdmissionAuthorityServiceID", "trustAdmissionDirectory"):
             document.pop(obsolete, None)
         document.update(dict(name="imv2-room-actors", address=address,
-            port=port, threadPoolSize=2, serviceID=name, hostID=host_ids.get(name),
+            port=port, serviceID=name, hostID=host_ids.get(name),
             signingKeyPath=str(visible / "signing.key"), certificatePath=str(visible / "tls.pem"),
             privateKeyPath=str(visible / "tls.key"), trustRootPath=str(visible / "ca.pem"),
             services=services, peers=peers, realtimePeers=local_realtime_peers))
+        if name in host_ids:
+            if args.core_send_window_requests is not None: document["maximumSendWindowRequests"] = args.core_send_window_requests
+            if args.core_send_window_bytes is not None: document["maximumSendWindowBytes"] = args.core_send_window_bytes
+        if args.actor_threads is not None:
+            document["threadPoolSize"] = args.actor_threads
         document.update(singleCore=True, policyPlacement=placement)
         write_json(directory / "configuration.json", document)
     write_json(root / "topology.json", dict(hosts=args.hosts, gateways=args.gateways, callers=args.callers,

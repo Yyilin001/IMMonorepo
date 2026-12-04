@@ -61,7 +61,7 @@ struct IMRuntimeLifecycleTests {
             #expect(host.transportMetrics?.executingCalls == 1)
             do { _ = try await remote.run(false); Issue.record("cancel returned execution credit early") }
             catch { #expect(error as? IMActorError == .overloaded) }
-            await #expect(throws: IMRPCAdmission.Refusal(reason: .messageCreditWaitTimeout)) {
+            await #expect(throws: IMRPCAdmission.Refusal(beforeWrite: .messageCreditWaitTimeout)) {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.run(false) }
             }
             #expect(caller.transportMetrics?.rpcRejections[.sendCallCredit] == 1)
@@ -76,7 +76,7 @@ struct IMRuntimeLifecycleTests {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.run(false) }
             }
             try await waitForEnqueue(2)
-            await #expect(throws: IMRPCAdmission.Refusal(reason: .sendCallCredit)) {
+            await #expect(throws: IMRPCAdmission.Refusal(beforeWrite: .sendCallCredit)) {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.run(false) }
             }
             abandoned.cancel()
@@ -137,7 +137,7 @@ struct IMRuntimeLifecycleTests {
         var failure: (any Error)?
         var held: [Task<Int, any Error>] = []
         do {
-            await #expect(throws: IMRPCAdmission.Refusal(reason: .peerFrame)) {
+            await #expect(throws: IMRPCAdmission.Refusal(beforeWrite: .peerFrame)) {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) {
                     try await remote.textLength(String(repeating: "a", count: 2048))
                 }
@@ -148,7 +148,7 @@ struct IMRuntimeLifecycleTests {
                 guard .now < deadline else { throw IMActorError.deadlineExceeded }
                 try await Task.sleep(for: .milliseconds(1))
             }
-            await #expect(throws: IMRPCAdmission.Refusal(reason: .pendingBudget)) {
+            await #expect(throws: IMRPCAdmission.Refusal(beforeWrite: .pendingBudget)) {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.run(false) }
             }
             await #expect(throws: IMActorError.overloaded) { try await remote.run(false) }
@@ -183,7 +183,7 @@ struct IMRuntimeLifecycleTests {
                 guard .now < deadline else { throw IMActorError.deadlineExceeded }
                 try await Task.sleep(for: .milliseconds(1))
             }
-            await #expect(throws: IMRPCAdmission.Refusal(reason: .messageCreditWaitTimeout)) {
+            await #expect(throws: IMRPCAdmission.Refusal(beforeWrite: .messageCreditWaitTimeout)) {
                 try await IMRPCAdmission.$usesMessageWindow.withValue(true) { try await remote.run(false) }
             }
             #expect(try await remote.run(false) == 42)

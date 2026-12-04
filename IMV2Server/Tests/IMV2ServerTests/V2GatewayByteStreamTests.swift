@@ -15,22 +15,27 @@ import Testing
 struct V2GatewayByteStreamTests {
     @Test("small concurrent requests share a process count budget and rejected calls own no bytes", arguments: [1, 64])
     func processRequestCountAdmissionIsAtomic(maximum: Int) async {
-        let budget = V2GatewayMessageSendBudget(maximumBytes: 1_048_576, maximumRequests: maximum)
-        let accepted = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
-            for _ in 0..<128 { group.addTask { budget.reserve(1) } }
-            var count = 0
-            for await result in group { if result { count += 1 } }
-            return count
+        let budget = V2GatewaySendCapacity(maximumBytes: 1_048_576, maximumRequests: maximum)
+        let loop = V2GatewaySendCapacity.directLoop
+        let account = V2GatewaySendAccount(lane: budget.lane(on: loop), maximumExecuting: 256, maximumBytes: 1_048_576)
+        let tickets = await withTaskGroup(of: V2GatewaySendTicket?.self) { group in
+            for _ in 0..<128 {
+                group.addTask {
+                    if case .admitted(let ticket) = try? await loop.submit({ account.admit(bytes: 1) }).get() { return ticket }
+                    return nil
+                }
+            }
+            var tickets: [V2GatewaySendTicket] = []
+            for await result in group { if let result { tickets.append(result) } }
+            return tickets
         }
-        #expect(accepted == maximum)
+        #expect(tickets.count == maximum)
         let held = budget.metricsSnapshot()
         #expect(held.inFlightRequests == maximum && held.reservedBytes == maximum)
         #expect(held.peakInFlightRequests == maximum && held.maximumInFlightRequests == maximum)
         #expect(held.rejections[.processCount] == UInt64(128 - maximum))
         #expect(held.rejections[.processBytes] == 0)
-        for _ in 0..<accepted { budget.release(1) }
-        #expect(budget.reserve(1))
-        budget.release(1)
+        for ticket in tickets { await ticket.finish() }
         let released = budget.metricsSnapshot()
         #expect(released.inFlightRequests == 0 && released.reservedBytes == 0)
     }
@@ -56,7 +61,7 @@ struct V2GatewayByteStreamTests {
         send.protocolVersion = UInt32(version)
         send.messageSendOperation = try V2MessageSendOperationWireCodec.encode(command: operation)
         let payloadBytes = try V2ServerProtobufFrameCodec.encode(send, frameVersion: version).payload.count
-        let budget = V2GatewayMessageSendBudget(maximumBytes: reason == .processBytes ? payloadBytes + 1 : 4_194_304,
+        let budget = V2GatewaySendCapacity(maximumBytes: reason == .processBytes ? payloadBytes + 1 : 4_194_304,
             maximumRequests: reason == .processCount ? 1 : 1_024)
         let stream = V2GatewayByteStream(
             frameLimits: limits,
@@ -64,7 +69,7 @@ struct V2GatewayByteStreamTests {
                            authenticator: ByteStreamAuthFake(), capabilityProfile: "base",
                            commandAdmission: V2AllowingGatewayCommandAdmission()),
             handler: slow, registry: V2DeviceConnectionRegistry(foregroundFrameLimits: v2FixtureForegroundFrameLimits),
-            messageSendBudget: budget, maximumConcurrentMessageSends: reason == .connectionCount ? 1 : 4,
+            sendCapacity: budget, maximumConcurrentMessageSends: reason == .connectionCount ? 1 : 4,
             maximumConcurrentMessageSendBytes: reason == .connectionBytes ? payloadBytes + 1 : 4_194_304)
         let recorder = ConcurrentGatewayResponseRecorder()
         var hello = IMV2Envelope()
@@ -135,7 +140,7 @@ struct V2GatewayByteStreamTests {
         } else {
             await slow.release()
             for _ in 0..<10_000 {
-                if budget.inFlightBytes() == 0 { break }
+                if budget.metricsSnapshot().reservedBytes == 0 { break }
                 await Task.yield()
             }
             #expect(await recorder.count == 2)
@@ -149,14 +154,14 @@ struct V2GatewayByteStreamTests {
     func sendWindowReleasesBeforeACK(cancel: Bool) async throws {
         let version = UInt8(IMV2ProtocolVersion.current)
         let limits = try V2FrameLimits(maximumPayloadBytes: 4_096, acceptedVersions: [0, version])
-        let budget = V2GatewayMessageSendBudget(maximumBytes: 4_194_304)
+        let budget = V2GatewaySendCapacity(maximumBytes: 4_194_304)
         let stream = V2GatewayByteStream(frameLimits: limits,
             session: .init(limits: try .init(maximumInFlightRequests: 4),
                 authenticator: ByteStreamAuthFake(), capabilityProfile: "base",
                 commandAdmission: V2AllowingGatewayCommandAdmission()),
             handler: ImmediateMessageSendHandler(),
             registry: V2DeviceConnectionRegistry(foregroundFrameLimits: v2FixtureForegroundFrameLimits),
-            messageSendBudget: budget, maximumConcurrentMessageSends: 1)
+            sendCapacity: budget, maximumConcurrentMessageSends: 1)
         let writes = HeldMessageACKWriter()
         defer { Task { await writes.release() } }
         var hello = IMV2Envelope(); hello.requestID = 1
@@ -210,7 +215,7 @@ struct V2GatewayByteStreamTests {
         } else {
             await writes.release()
             for _ in 0..<10_000 {
-                if budget.inFlightBytes() == 0 { break }
+                if budget.metricsSnapshot().reservedBytes == 0 { break }
                 await Task.yield()
             }
             try await stream.finish()

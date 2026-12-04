@@ -25,6 +25,12 @@ public final class V2SendOperationStageTimer: Sendable {
 public final class V2SendOperationBatchMetrics: V2SendOperationBatchMetricsReading, Sendable {
     public enum Outcome: Sendable { case committed, rolledBack, outcomeUnknown }
     private let state = Mutex(V2SendOperationBatchMetricsSnapshot())
+    // Independent stages have no cross-stage admission invariant. A timer keeps
+    // its original cell across suspension, so start and finish always agree.
+    private final class StageCell: Sendable {
+        let value = Mutex(V2SendOperationStageMetricsSnapshot())
+    }
+    private let stageCells = Dictionary(uniqueKeysWithValues: V2SendOperationStage.allCases.map { ($0, StageCell()) })
     public init() {}
 
     public func recordPolicyMemoryEvent(_ event: V2PolicyMemoryEvent) {
@@ -34,30 +40,26 @@ public final class V2SendOperationBatchMetrics: V2SendOperationBatchMetricsReadi
     /// A completed diagnostic interval; does not acquire or release resources.
     package func recordCompletedStage(_ stage: V2SendOperationStage, duration: Duration) {
         let elapsed = Self.milliseconds(duration)
-        state.withLock {
-            var item = $0.stages[stage, default: .init()]
+        stageCells[stage]!.value.withLock { item in
             item.count = Self.add(item.count, 1)
             item.totalMilliseconds += elapsed
             item.maxMilliseconds = max(item.maxMilliseconds, elapsed)
-            $0.stages[stage] = item
         }
     }
 
     public func startStage(_ stage: V2SendOperationStage) -> V2SendOperationStageTimer {
-        state.withLock { $0.stages[stage, default: .init()].inFlight += 1 }
+        let cell = stageCells[stage]!
+        cell.value.withLock { $0.inFlight += 1 }
         let trace = V2SendPathTrace.current, startedAt = ContinuousClock.now
-        return V2SendOperationStageTimer { [self] duration in
+        return V2SendOperationStageTimer { duration in
             trace?.record(stage.rawValue, from: startedAt)
-            let parts = duration.components
-            let elapsed = max(0, Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15)
-            state.withLock {
-                var item = $0.stages[stage, default: .init()]
+            let elapsed = Self.milliseconds(duration)
+            cell.value.withLock { item in
                 precondition(item.inFlight > 0)
                 item.inFlight -= 1
                 item.count = Self.add(item.count, 1)
                 item.totalMilliseconds += elapsed
                 item.maxMilliseconds = max(item.maxMilliseconds, elapsed)
-                $0.stages[stage] = item
             }
         }
     }
@@ -201,7 +203,9 @@ public final class V2SendOperationBatchMetrics: V2SendOperationBatchMetricsReadi
     }
 
     public func sendOperationBatchMetricsSnapshot() -> V2SendOperationBatchMetricsSnapshot {
-        state.withLock { $0 }
+        var snapshot = state.withLock { $0 }
+        for (stage, cell) in stageCells { snapshot.stages[stage] = cell.value.withLock { $0 } }
+        return snapshot
     }
 
     fileprivate static func add(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {

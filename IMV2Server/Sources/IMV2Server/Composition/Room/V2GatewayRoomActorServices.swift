@@ -6,7 +6,7 @@ import Foundation
 import IMV2ActorContracts
 import IMV2ActorRuntime
 
-/// 面向网关的现有房间能力组合。所有成员共用同一目录和有限的调用预算；
+/// 面向网关的现有房间能力组合。所有成员共用固定 Core 端点和有限的调用预算；
 /// 创建操作交由独立的控制域协调者处理，因为此时房间尚不存在。
 public struct V2GatewayRoomActorServices: Sendable {
     let messaging: V2RoomRefMessagingClient
@@ -15,14 +15,13 @@ public struct V2GatewayRoomActorServices: Sendable {
     let receipts: V2RoomRefReadReceiptClient
     let eventLog: V2RoomRefGroupEventLogClient
 
-    public init(directory: V2RoomDirectory, callTimeout: V2ActorMilliseconds,
+    public init(directory: V2RoomCoreCommands, callTimeout: V2ActorMilliseconds,
                 readReceiptControlStore: any V2ReadReceiptControlStore,
                 databaseWorkAdmission: V2DatabaseWorkAdmissionController? = nil,
                 directRoomLogEventCache: V2DirectRoomLogEventCache? = nil,
-                sendRecoveryQuery: (@Sendable (V2MessageSendOperationRecoveryRequest) async throws -> V2MessageSendOperationRecoveryResult)? = nil,
                 maximumConcurrentRecoveryRooms: Int = 8,
                 now: @escaping @Sendable () -> Date = Date.init) {
-        messaging = .init(directory: directory, callTimeout: callTimeout, recoveryQuery: sendRecoveryQuery)
+        messaging = .init(directory: directory, callTimeout: callTimeout)
         administration = .init(directory: directory, callTimeout: callTimeout.duration)
         let queries = V2RoomRefQueryClient(directory: directory,
             callTimeout: callTimeout.duration,

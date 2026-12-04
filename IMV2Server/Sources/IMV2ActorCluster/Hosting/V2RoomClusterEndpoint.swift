@@ -46,11 +46,38 @@ public protocol V2RoomForwardPairServing: Sendable {
 public protocol V2ActorHostInboundServing: Sendable {
     func closeSession(_ packet: V2ActorSignedPacket) async throws
     func openSession(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket
-    func exchange(_ packet: V2ActorSignedPacket, boundToken: V2RoomActivationToken?) async throws -> V2ActorSignedPacket
+    func exchange(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket
+}
+
+private enum V2CoreEndpointTrace {
+    @TaskLocal static var enteredAt: ContinuousClock.Instant?
 }
 
 protocol V2MessageBatchInboundServing: V2ActorHostInboundServing {
+    func updateSendWindow(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket
+    func exchangeMessage(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket
     func exchangeMessageBatch(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket
+}
+
+/// Retained by its local endpoint. The runtime holds only a weak capture.
+private final class V2RoomHostUnaryReceiver: Sendable {
+    let service: any V2ActorHostInboundServing
+    init(_ service: any V2ActorHostInboundServing) { self.service = service }
+
+    nonisolated(nonsending) func receiveWindow(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        guard let room = service as? any V2MessageBatchInboundServing else { throw V2ActorAuthenticationError.forbidden }
+        return try await room.updateSendWindow(packet)
+    }
+
+    nonisolated(nonsending) func receiveBatch(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        guard let roomService = service as? any V2MessageBatchInboundServing else {
+            throw V2ActorAuthenticationError.forbidden
+        }
+        guard V2SendPathTrace.enabled else { return try await roomService.exchangeMessageBatch(packet) }
+        return try await V2CoreEndpointTrace.$enteredAt.withValue(.now) {
+            try await roomService.exchangeMessageBatch(packet)
+        }
+    }
 }
 
 /// 已认证的控制／房间 RPC 入口。ActorID 通过可信发现或配置分发。
@@ -58,9 +85,28 @@ public distributed actor V2RoomHostEndpoint {
     public typealias ActorSystem = IMActorSystem
     private let service: any V2ActorHostInboundServing
 
-    public init(actorSystem: IMActorSystem, service: any V2ActorHostInboundServing) {
+    private let unaryReceiver: V2RoomHostUnaryReceiver
+
+    private init(actorSystem: IMActorSystem, receiver: V2RoomHostUnaryReceiver) {
         self.actorSystem = actorSystem
-        self.service = service
+        self.service = receiver.service
+        self.unaryReceiver = receiver
+    }
+
+    public static func hosted(actorSystem: IMActorSystem, service: any V2ActorHostInboundServing) throws -> V2RoomHostEndpoint {
+        let receiver = V2RoomHostUnaryReceiver(service)
+        let endpoint = V2RoomHostEndpoint(actorSystem: actorSystem, receiver: receiver)
+        try actorSystem.bindConcurrentUnary(on: endpoint, id: V2ActorRPCManifest.submitMessageBatchID, traffic: .message) {
+            [weak receiver] (packet: V2ActorSignedPacket) -> V2ActorSignedPacket in
+            guard let receiver else { throw IMActorError.unknownActor }
+            return try await receiver.receiveBatch(packet)
+        }
+        try actorSystem.bindConcurrentUnary(on: endpoint, id: V2ActorRPCManifest.updateSendWindowID, traffic: .control) {
+            [weak receiver] (packet: V2ActorSignedPacket) -> V2ActorSignedPacket in
+            guard let receiver else { throw IMActorError.unknownActor }
+            return try await receiver.receiveWindow(packet)
+        }
+        return endpoint
     }
 
     public distributed func closeSession(_ packet: V2ActorSignedPacket) async throws {
@@ -71,49 +117,26 @@ public distributed actor V2RoomHostEndpoint {
     }
 
     public distributed func exchange(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await service.exchange(packet, boundToken: nil)
-    }
-    public distributed func control(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await service.exchange(packet, boundToken: nil)
+        try await service.exchange(packet)
     }
     public distributed func transfer(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await service.exchange(packet, boundToken: nil)
+        try await service.exchange(packet)
+    }
+    public distributed func updateSendWindow(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        try await unaryReceiver.receiveWindow(packet)
+    }
+    public distributed func submitMessage(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        guard let roomService = service as? any V2MessageBatchInboundServing else { throw V2ActorAuthenticationError.forbidden }
+        return try await roomService.exchangeMessage(packet)
     }
     public distributed func submitMessageBatch(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        guard let roomService = service as? any V2MessageBatchInboundServing else {
-            throw V2ActorAuthenticationError.forbidden
-        }
-        return try await roomService.exchangeMessageBatch(packet)
-    }
-}
-
-/// 每个本地就绪的激活对应一个物理分布式 Actor。
-/// 精确令牌退役后，其身份不再拥有权限，
-/// 即使远程进程仍保留该 ActorID。
-public distributed actor V2RoomClusterActor {
-    public typealias ActorSystem = IMActorSystem
-    private let token: V2RoomActivationToken
-    private let service: V2RoomClusterInboundService
-
-    public init(actorSystem: IMActorSystem, token: V2RoomActivationToken,
-                service: V2RoomClusterInboundService) {
-        self.actorSystem = actorSystem
-        self.token = token
-        self.service = service
-    }
-
-    public distributed func exchange(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await service.exchange(packet, boundToken: token)
-    }
-
-    public distributed func submitMessage(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await service.exchange(packet, boundToken: token, onlyMessageSubmit: true)
+        try await unaryReceiver.receiveBatch(packet)
     }
 }
 
 extension V2ActorRPCRequest {
     var isMessageSubmit: Bool {
-        if case .invoke(_, .messaging(.sendOperation)) = self { return true }
+        if case .roomCommand(.messaging(.sendOperation)) = self { return true }
         return false
     }
     var isMessageBatch: Bool {
@@ -127,6 +150,7 @@ extension V2ActorRPCRequest {
 /// Cluster 成员关系绝不构成授权事实。
 public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     private let identity: V2ActorHostIdentity
+    private let addressing: V2RoomCoreAddressing
     private let host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>
     private let authenticator: V2ActorSessionAuthenticator
     private let signer: V2ActorSigningIdentity
@@ -138,35 +162,29 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     private let forwardPairs: (any V2RoomForwardPairServing)?
     private let maximumInboundRequests: Int
     private let localGeneration: UUID
-    private let actorSystem: IMActorSystem
-    private struct RoomActorEntry {
-        let token: V2RoomActivationToken
-        let actor: V2RoomClusterActor
-    }
-    private var roomActors: [RoomID: RoomActorEntry] = [:]
-    private var changeFeed: V2RoomActivationChangeFeed?
-    private var watcherStarting = false
-    private var watcherStartWaiters: [CheckedContinuation<Void, Never>] = []
-    private var watcher: Task<Void, Never>?
     private var accepting = true
     private struct RequestAdmission: Sendable {
         var accepting = true
         var active = 0
+        var windowControls = 0
     }
     private nonisolated let requestAdmission = Mutex(RequestAdmission())
-    private nonisolated let batchAdmission: Mutex<V2RoomBatchAdmission>
-    nonisolated var messageBatchAdmissionRejections: UInt64 { batchAdmission.withLock { $0.messageRejections } }
+    private nonisolated let recoveryAdmission = Mutex(V2RoomRecoveryAdmission())
+    private nonisolated let sendCapacity: V2CoreSendCapacity
+    private nonisolated let rejectedClaims = Atomic<UInt64>(0)
+    nonisolated var sendWindowOccupancy: [String: UInt64] { sendCapacity.snapshot() }
+    nonisolated var sendWindowClaimRejections: UInt64 { rejectedClaims.load(ordering: .relaxed) }
 
     public init(identity: V2ActorHostIdentity,
                 host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>,
-                authenticator: V2ActorSessionAuthenticator,
+                addressing: V2RoomCoreAddressing, authenticator: V2ActorSessionAuthenticator,
                 signer: V2ActorSigningIdentity,
                 limits: V2ActorAuthenticationLimits,
                 allowedShards: Set<String>,
                 serviceShardAccess: [V2ActorServiceID: Set<String>],
                 maximumInboundRequests: Int,
+                maximumSendWindowRequests: Int? = nil, maximumSendWindowBytes: Int? = nil,
                 localGeneration: UUID = UUID(),
-                actorSystem: IMActorSystem,
                 policyOwnership: (any V2PolicyOwnershipServing)? = nil,
                 policyMutations: (any V2PolicyMutationServing)? = nil,
                 forwardPairs: (any V2RoomForwardPairServing)? = nil) throws {
@@ -175,6 +193,7 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
               serviceShardAccess.values.allSatisfy({ !$0.isEmpty && $0.isSubset(of: allowedShards) })
         else { throw V2ActorAuthenticationError.invalidConfiguration }
         self.identity = identity
+        self.addressing = addressing
         self.host = host
         self.authenticator = authenticator
         self.signer = signer
@@ -185,45 +204,17 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
         self.policyMutations = policyMutations
         self.forwardPairs = forwardPairs
         self.maximumInboundRequests = maximumInboundRequests
-        self.batchAdmission = Mutex(.init(maximumInboundRequests: maximumInboundRequests))
+        let slots = maximumSendWindowRequests ?? maximumInboundRequests
+        let bytes = maximumSendWindowBytes ?? max(limits.maximumRequestBytes * 2, min(slots, 65536) * 4096)
+        guard slots > 0, bytes > 0 else { throw V2ActorAuthenticationError.invalidConfiguration }
+        self.sendCapacity = .init(maximum: .init(requests: UInt64(slots), bytes: UInt64(bytes)))
         self.localGeneration = localGeneration
-        self.actorSystem = actorSystem
-    }
-
-    public func startWatching() async {
-        guard accepting else { return }
-        if watcherStarting {
-            await withCheckedContinuation { watcherStartWaiters.append($0) }
-            return
-        }
-        guard watcher == nil else { return }
-        watcherStarting = true
-        defer {
-            watcherStarting = false
-            let waiters = watcherStartWaiters; watcherStartWaiters = []
-            for waiter in waiters { waiter.resume() }
-        }
-        let changes = await host.changes()
-        guard accepting, watcher == nil else {
-            await host.stopObservingChanges(observerID: changes.id)
-            return
-        }
-        changeFeed = changes
-        watcher = Task { [weak self] in
-            for await _ in changes.wakes { await self?.reconcileChanges(changes) }
-        }
     }
 
     public func stop() async {
         accepting = false
         requestAdmission.withLock { $0.accepting = false }
-        if watcherStarting { await withCheckedContinuation { watcherStartWaiters.append($0) } }
-        let actual = watcher, feed = changeFeed
-        actual?.cancel()
-        if let feed { await host.stopObservingChanges(observerID: feed.id) }
-        await actual?.value
-        watcher = nil; changeFeed = nil
-        roomActors.removeAll()
+        await addressing.stop()
     }
 
     public func quiesce(deadline: ContinuousClock.Instant) async -> Bool {
@@ -233,7 +224,8 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
             do { try await Task.sleep(for: .milliseconds(5)) }
             catch { break }
         }
-        return inFlightRequestCount() == 0
+        guard inFlightRequestCount() == 0 else { return false }
+        return await addressing.quiesce(deadline: deadline)
     }
 
     public func closeSession(_ packet: V2ActorSignedPacket) async throws {
@@ -245,7 +237,7 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     public func openSession(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
         try beginRequest()
         defer { endRequest() }
-        let grant = try authenticator.openSession(packet)
+        let grant = try authenticator.openSession(packet, sendCapacity: sendCapacity)
         guard accepting else { throw V2ActorAuthenticationError.overloaded }
         return try signer.sign(grant, maximumBytes: limits.maximumReplyBytes)
     }
@@ -255,25 +247,59 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
         try beginRequest()
         defer { endRequest() }
         guard generation == localGeneration else { throw V2ActorAuthenticationError.wrongRecipient }
-        let (grant, capability) = try authenticator.openLocalSession(packet, generation: generation)
+        let (grant, capability) = try authenticator.openLocalSession(packet, generation: generation, sendCapacity: sendCapacity)
         guard accepting else { throw V2ActorAuthenticationError.overloaded }
         return (try signer.sign(grant, maximumBytes: limits.maximumReplyBytes), capability)
     }
 
-    public nonisolated(nonsending) func exchange(_ packet: V2ActorSignedPacket,
-                         boundToken: V2RoomActivationToken?) async throws -> V2ActorSignedPacket {
-        try await exchange(packet, boundToken: boundToken, onlyMessageSubmit: false)
+    public nonisolated(nonsending) func exchange(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        try await exchange(packet, onlyMessageBatch: false)
     }
 
     // Every Gateway addresses the same distributed host endpoint. Keep packet
     // authentication and receipt encoding off that endpoint's serial executor.
+    @concurrent nonisolated func exchangeMessage(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        try await exchange(packet, onlyMessageBatch: false, onlyMessage: true)
+    }
+
     @concurrent nonisolated func exchangeMessageBatch(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
-        try await exchange(packet, boundToken: nil, onlyMessageSubmit: false, onlyMessageBatch: true)
+        try await exchange(packet, onlyMessageBatch: true)
+    }
+
+    nonisolated func updateSendWindow(_ packet: V2ActorSignedPacket) async throws -> V2ActorSignedPacket {
+        let entered = V2SendPathTrace.enabled ? ContinuousClock.now : nil
+        guard packet.body.count <= 4096 else { throw V2ActorAuthenticationError.oversized }
+        try beginRequest(control: true)
+        defer { endRequest(control: true) }
+        let verified = try authenticator.accept(packet)
+        let trace: V2SendPathTrace?
+        if let entered, V2SendPathTrace.shouldCollect(operations: [verified.call.attemptID.uuidString]) {
+            trace = V2SendPathTrace(operations: [verified.call.attemptID.uuidString], segment: "core_window_control")
+            if let timing = IMRPCAdmission.inboundTiming {
+                trace?.record("control_frame_to_task", from: timing.frameDecoded, to: timing.taskStarted)
+                trace?.record("control_task_to_service", from: timing.taskStarted, to: entered)
+            }
+            trace?.record("control_admission_and_authentication", from: entered)
+        } else { trace = nil }
+        defer { trace?.finish() }
+        let start = trace.map { _ in ContinuousClock.now }
+        let result = try windowReply(verified)
+        if let start { trace?.record("control_reclaim_and_grant", from: start) }
+        return try sealReply(result, mac: verified.sessionMAC, maximumBytes: min(4096, limits.maximumReplyBytes))
+    }
+
+    private nonisolated func windowReply(_ verified: V2ActorVerifiedCall) throws -> V2ActorAuthenticatedReply {
+        guard case .sendWindow(let demand, let returned) = verified.call.request, let account = verified.sendAccount,
+              verified.call.sendClaim == nil else { throw V2ActorAuthenticationError.forbidden }
+        do {
+            let granted = try sendCapacity.update(account, demand: demand, returned: returned)
+            return .init(call: verified.call, response: .sendWindow(granted))
+        } catch V2RoomSendWindowError.staleSession { throw V2ActorAuthenticationError.sessionExpired }
+        catch { throw V2ActorAuthenticationError.invalidRequest }
     }
 
     nonisolated(nonsending) func exchange(_ packet: V2ActorSignedPacket,
-                         boundToken: V2RoomActivationToken?, onlyMessageSubmit: Bool,
-                         onlyMessageBatch: Bool = false) async throws -> V2ActorSignedPacket {
+                         onlyMessageBatch: Bool, onlyMessage: Bool = false) async throws -> V2ActorSignedPacket {
         let receivedAt = ContinuousClock.now
         try beginRequest()
         defer { endRequest() }
@@ -281,14 +307,13 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
             throw V2ActorAuthenticationError.oversized
         }
         let verified = try authenticator.accept(packet)
-        guard verified.call.request.isMessageBatch == onlyMessageBatch,
-              !onlyMessageSubmit || verified.call.request.isMessageSubmit else {
+        guard !verified.call.request.isSendWindowControl, verified.call.request.isMessageBatch == onlyMessageBatch, verified.call.request.isMessageSubmit == onlyMessage else {
             throw V2ActorAuthenticationError.invalidRequest
         }
         if isBoundedBatch(verified.call.request), packet.body.count > 65_536 {
             throw V2ActorAuthenticationError.oversized
         }
-        let reply = try await exchangeTracedVerified(verified, boundToken: boundToken, receivedAt: receivedAt)
+        let reply = try await exchangeTracedVerified(verified, receivedAt: receivedAt)
         let maximumBytes: Int
         if isBoundedBatch(verified.call.request) { maximumBytes = min(262_144, limits.maximumReplyBytes) }
         else { maximumBytes = limits.maximumReplyBytes }
@@ -302,19 +327,23 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     }
 
     nonisolated(nonsending) func exchangeLocal(_ payload: V2ActorLocalPayload<V2ActorAuthenticatedCall>,
-                       capability: V2ActorLocalCapability, generation: UUID,
-                       boundToken: V2RoomActivationToken?) async throws
+                       capability: V2ActorLocalCapability, generation: UUID) async throws
         -> V2ActorLocalPayload<V2ActorAuthenticatedReply> {
         let receivedAt = ContinuousClock.now
-        try beginRequest()
-        defer { endRequest() }
+        let control = payload.body.request.isSendWindowControl
+        if control, payload.byteCount > 4096 { throw V2ActorAuthenticationError.oversized }
+        try beginRequest(control: control)
+        defer { endRequest(control: control) }
         guard generation == localGeneration else { throw V2ActorAuthenticationError.wrongRecipient }
         let verified = try authenticator.acceptLocal(payload, capability: capability,
                                                            generation: generation)
+        if control { return try V2ActorLocalPayload(windowReply(verified)) }
         if isBoundedBatch(verified.call.request), payload.byteCount > 65_536 {
             throw V2ActorAuthenticationError.oversized
         }
-        let reply = try await exchangeTracedVerified(verified, boundToken: boundToken, receivedAt: receivedAt)
+        let reply = try await IMReplyChannelState.$current.withValue(nil) {
+            try await exchangeTracedVerified(verified, receivedAt: receivedAt)
+        }
         let encoded = try V2ActorLocalPayload(reply)
         let maximumBytes: Int
         if isBoundedBatch(verified.call.request) { maximumBytes = min(262_144, limits.maximumReplyBytes) }
@@ -324,24 +353,24 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     }
 
     private nonisolated(nonsending) func exchangeTracedVerified(_ verified: V2ActorVerifiedCall,
-        boundToken: V2RoomActivationToken?, receivedAt: ContinuousClock.Instant) async throws -> V2ActorAuthenticatedReply {
+        receivedAt: ContinuousClock.Instant) async throws -> V2ActorAuthenticatedReply {
         guard V2SendPathTrace.enabled else {
-            return try await exchangeVerified(verified, boundToken: boundToken)
+            return try await exchangeVerified(verified)
         }
         let trace: V2SendPathTrace
         switch verified.call.request {
-        case .invoke(_, .messaging(.sendOperation(let command))):
+        case .roomCommand(.messaging(.sendOperation(let command))):
             guard let operation = try? command.identity.operation.rawOperationID else {
-                return try await exchangeVerified(verified, boundToken: boundToken)
+                return try await exchangeVerified(verified)
             }
             guard V2SendPathTrace.shouldCollect(operations: [operation]) else {
-                return try await exchangeVerified(verified, boundToken: boundToken)
+                return try await exchangeVerified(verified)
             }
             trace = V2SendPathTrace(operations: [operation], segment: "room_rpc")
         case .messageBatch(let items):
             let operations = items.compactMap { try? $0.operation.identity.operation.rawOperationID }
             guard V2SendPathTrace.shouldCollect(operations: operations) else {
-                return try await exchangeVerified(verified, boundToken: boundToken)
+                return try await exchangeVerified(verified)
             }
             trace = V2SendPathTrace(operations: operations, segment: "room_rpc_batch")
         case .policySnapshots:
@@ -349,9 +378,29 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
             // authenticated trace ID; no account or scope identifier is logged.
             trace = V2SendPathTrace(operations: [verified.call.traceID.uuidString], segment: "policy_rpc")
         default:
-            return try await exchangeVerified(verified, boundToken: boundToken)
+            return try await exchangeVerified(verified)
+        }
+        if let timing = IMRPCAdmission.inboundTiming {
+            trace.record("receiver_decoded_frame_to_auth", from: timing.frameDecoded, to: receivedAt)
+            trace.record("receiver_frame_to_task", from: timing.frameDecoded, to: timing.taskStarted)
+            if let entered = V2CoreEndpointTrace.enteredAt {
+                let stages = timing.stages.withLock { $0 }
+                if let checked = stages.envelopeChecked, let invoking = stages.invoking,
+                   let start = stages.argumentStart, let end = stages.argumentEnd {
+                    trace.record("receiver_task_to_envelope", from: timing.taskStarted, to: checked)
+                    trace.record("receiver_envelope_to_invocation", from: checked, to: invoking)
+                    trace.record("receiver_invocation_to_argument", from: invoking, to: start)
+                    trace.record("receiver_argument_decode", from: start, to: end)
+                    trace.record("receiver_argument_to_endpoint", from: end, to: entered)
+                }
+                trace.record("receiver_task_to_endpoint", from: timing.taskStarted, to: entered)
+                trace.record("receiver_endpoint_to_auth", from: entered, to: receivedAt)
+            }
         }
         trace.record("receiver_authentication", from: receivedAt)
+        if let timing = IMRPCAdmission.inboundTiming, timing.onMessageWorkers {
+            trace.record("receiver_message_worker_wait", from: timing.frameDecoded, to: timing.taskStarted)
+        }
         if let enteredAt = verified.authenticationEnteredAt,
            let returnedAt = verified.authenticationReturnedAt {
             trace.record("receiver_auth_entry_wait", from: receivedAt, to: enteredAt)
@@ -365,68 +414,93 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
         let roomTrace = isMessageBatch ? nil : trace
         return try await V2SendPathTrace.$current.withValue(roomTrace) {
             trace.mark("receiver_dispatch")
-            let reply = try await exchangeVerified(verified, boundToken: boundToken, batchTrace: isMessageBatch ? trace : nil)
+            let reply = try await exchangeVerified(verified, batchTrace: isMessageBatch ? trace : nil)
             trace.mark("receiver_result_ready")
             return reply
         }
     }
 
     private nonisolated(nonsending) func exchangeVerified(_ verified: V2ActorVerifiedCall,
-        boundToken: V2RoomActivationToken?, batchTrace: V2SendPathTrace? = nil) async throws -> V2ActorAuthenticatedReply {
+        batchTrace: V2SendPathTrace? = nil) async throws -> V2ActorAuthenticatedReply {
         guard requestAdmission.withLock({ $0.accepting }) else { throw V2ActorAuthenticationError.overloaded }
         let request = verified.call.request
-        let token = requestToken(request)
-        if let boundToken {
-            guard token == boundToken, !isHostOnly(request) else {
-                throw V2ActorAuthenticationError.wrongRecipient
-            }
-        } else {
-            guard isHostOnly(request) else { throw V2ActorAuthenticationError.wrongRecipient }
-        }
         let shards: Set<String>
         switch request {
-        case .recoveryBatch(let items): shards = Set(items.map { $0.token.owner.shardID })
-        case .messageBatch(let items): shards = Set(items.map { $0.token.owner.shardID })
+        case .recoveryBatch, .forwardPair: shards = []
+        case .messageBatch, .roomCommand: shards = [] // Checked against the Core-resolved owner for each item.
         default: shards = [requestShard(request)]
         }
-        guard shards.isSubset(of: allowedShards),
-              shards.isSubset(of: authenticator.authorizedSources(for: verified.call.serviceID, configured: serviceShardAccess[verified.call.serviceID])) else {
+        let authorizedShards = allowedShards.intersection(authenticator.authorizedSources(for: verified.call.serviceID, configured: serviceShardAccess[verified.call.serviceID]))
+        guard !authorizedShards.isEmpty, shards.isSubset(of: authorizedShards) else {
             throw V2ActorAuthenticationError.forbidden
         }
-        let batchKind: V2RoomBatchAdmission.Kind?
-        switch request {
-        case .recoveryBatch: batchKind = .recovery
-        case .messageBatch: batchKind = .message
-        default: batchKind = nil
-        }
-        if let batchKind {
-            guard batchAdmission.withLock({ $0.acquire(batchKind, peer: verified.call.serviceID) }) else {
+        let recovered: Bool
+        if case .recoveryBatch = request {
+            guard recoveryAdmission.withLock({ $0.acquire(verified.call.serviceID) }) else {
                 return .init(call: verified.call, response: .failure(.notAccepted(.overloaded)))
             }
+            recovered = true
+        } else { recovered = false }
+        defer { if recovered { recoveryAdmission.withLock { $0.release(verified.call.serviceID) } } }
+        let settled: (@Sendable (Int) -> Void)?
+        if let costs = request.measuredSendBytes {
+            guard let account = verified.sendAccount, let claim = verified.call.sendClaim else {
+                throw V2ActorAuthenticationError.invalidRequest
+            }
+            do { try account.accept(claim, measured: costs, replyPath: IMReplyChannelState.current) } catch {
+                rejectedClaims.wrappingAdd(1, ordering: .relaxed)
+                throw V2ActorAuthenticationError.invalidRequest
+            }
+            settled = { index in account.finish(claim.batch, item: index) }
+        } else {
+            guard verified.call.sendClaim == nil else { throw V2ActorAuthenticationError.invalidRequest }
+            settled = nil
         }
-        defer {
-            if let batchKind { batchAdmission.withLock { $0.release(batchKind, peer: verified.call.serviceID) } }
-        }
+        defer { if !request.isMessageBatch { settled?(0) } }
         let response: V2ActorRPCResponse
         do {
-            if case .invoke(let token, let invocation) = request {
-                response = try await invokeRoom(token: token, request: invocation, deadline: verified.deadline)
+            if case .roomCommand(.messaging(.recoverSendOperation(let recovery))) = request, recovery.action == .query {
+                response = .result(.messaging(.sendOperation(try await addressing.queryReceipt(recovery,
+                    authorizedShards: authorizedShards, deadline: verified.deadline))))
+            } else if case .roomCommand(let invocation) = request {
+                let token = try await addressing.token(for: invocation.roomID, authorizedShards: authorizedShards, deadline: verified.deadline)
+                if case .roomSubscription(.activate(let value)) = invocation, value.fence.activation != token {
+                    throw V2RoomCallFailure.notAccepted(.staleActivation)
+                }
+                if case .roomSubscription(.reset(let value)) = invocation, value.expectedFence.activation != token {
+                    throw V2RoomCallFailure.notAccepted(.staleActivation)
+                }
+                if case .roomSubscription(.unsubscribe(let value)) = invocation, value.expectedFence.activation != token {
+                    throw V2RoomCallFailure.notAccepted(.staleActivation)
+                }
+                response = try await invokeRoom(token: token, request: invocation, deadline: verified.deadline, joinDispatchedWork: settled != nil)
             } else {
                 let sendPart: MessageBatchPartSender?
                 if request.isMessageBatch, let send = IMReplyParts.send {
+                    let sample: IMReplyParts.Sample? = batchTrace.map { trace in
+                        { @Sendable stage, start, end in trace.record(stage, from: start, to: end) }
+                    }
                     sendPart = { [self] results in
+                        let began = sample.map { _ in ContinuousClock.now }
                         let reply = V2ActorAuthenticatedReply(call: verified.call, response: .messageBatch(results))
                         let packet = try sealReply(reply, mac: verified.sessionMAC,
                             maximumBytes: min(V2RoomMessageBatchItem.maximumReplyBytes, limits.maximumReplyBytes))
                         var bytes = ByteBuffer()
                         bytes.reserveCapacity(packet.wireByteCount)
                         try packet.encodeWire(into: &bytes)
-                        try await send(bytes)
+                        if let began { sample?("receiver_part_encode", began, .now) }
+                        try await send.write(bytes, sample)
                     }
                 } else {
                     sendPart = nil
                 }
-                response = try await dispatch(request, deadline: verified.deadline, sendPart: sendPart, batchTrace: batchTrace)
+                if case .messageBatch(let items) = request {
+                    response = .messageBatch(await invokeMessageBatch(items, authorizedShards: authorizedShards,
+                        deadline: verified.deadline, sendPart: sendPart,
+                        replyExecutor: verified.sessionMAC != nil ? IMReplyParts.send?.executor : nil, trace: batchTrace, settled: settled))
+                } else {
+                    response = try await dispatch(request, authorizedShards: authorizedShards, deadline: verified.deadline, sendPart: sendPart, batchTrace: batchTrace)
+                }
                 batchTrace?.mark("receiver_batch_caller_resumed")
             }
         }
@@ -436,104 +510,41 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
         } catch {
             // 调用可能已进入 SQL。不能依据此处捕获的错误
             // 虚构回滚或确定未被接受的结果。
-            if case .lookup = request { response = .failure(.notAccepted(.unavailable)) }
-            else { response = .failure(.outcomeUnknown) }
+            response = .failure(.outcomeUnknown)
         }
         return V2ActorAuthenticatedReply(call: verified.call, response: response)
     }
 
-    private func reconcileChanges(_ feed: V2RoomActivationChangeFeed) async {
-        guard accepting, changeFeed?.id == feed.id,
-              let changes = await host.takeChanges(observerID: feed.id),
-              accepting, changeFeed?.id == feed.id else { return }
-        switch changes {
-        case .rooms(let roomIDs): await reconcileActors(roomIDs: roomIDs)
-        case .rescan: await reconcileActors(roomIDs: Set(roomActors.keys))
-        }
-    }
+    public nonisolated func inFlightRequestCount() -> Int { requestAdmission.withLock { $0.active + $0.windowControls } }
 
-    public func reconcileActors(roomIDs: Set<RoomID>) async {
-        // Capture installations before yielding. A stale observer must not
-        // remove an actor installed for the same token during this await.
-        let installed = roomIDs.compactMap { roomActors[$0] }.map { (token: $0.token, actorID: $0.actor.id) }
-        guard accepting, !installed.isEmpty else { return }
-        let ready = await host.readyTokens(among: installed.map(\.token))
-        guard accepting else { return }
-        for installation in installed where !ready.contains(installation.token) {
-            removePhysicalReference(for: installation.token, actorID: installation.actorID)
-        }
-        // References are created on demand. Reconciliation owns retirement,
-        // not business activation or eager recreation from an old snapshot.
-    }
-
-    @discardableResult
-    func removePhysicalReference(for token: V2RoomActivationToken,
-                                 actorID: IMActorSystem.ActorID) -> Bool {
-        guard let current = roomActors[token.roomID], current.token == token,
-              current.actor.id == actorID else { return false }
-        roomActors.removeValue(forKey: token.roomID)
-        return true
-    }
-
-    public func actorCount() -> Int { roomActors.count }
-
-    public nonisolated func inFlightRequestCount() -> Int { requestAdmission.withLock { $0.active } }
-
-    private nonisolated func beginRequest() throws {
+    private nonisolated func beginRequest(control: Bool = false) throws {
         try requestAdmission.withLock { value in
+            if control {
+                guard value.accepting, value.windowControls < min(64, maximumInboundRequests) else { throw V2ActorAuthenticationError.overloaded }
+                value.windowControls += 1
+                return
+            }
             guard value.accepting, value.active < maximumInboundRequests else {
                 throw V2ActorAuthenticationError.overloaded
             }
             value.active += 1
         }
     }
-    private nonisolated func endRequest() {
+    private nonisolated func endRequest(control: Bool = false) {
         requestAdmission.withLock { value in
+            if control { value.windowControls -= 1; return }
             precondition(value.active > 0)
             value.active -= 1
         }
     }
 
-    func physicalReference(for token: V2RoomActivationToken) async throws -> Data {
-        guard accepting, token.host == identity, await host.isReady(token: token), accepting else {
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
-        if roomActors[token.roomID]?.token != token {
-            // Derive the transient cache ceiling from the actual room budget;
-            // a slow observer cannot grow an unbounded retired-reference cache.
-            let capacity = host.roomCapacity <= Int.max / 2 ? host.roomCapacity * 2 : Int.max
-            guard roomActors[token.roomID] != nil || roomActors.count < capacity else {
-                throw V2RoomCallFailure.notAccepted(.overloaded)
-            }
-            roomActors[token.roomID] = .init(token: token,
-                actor: V2RoomClusterActor(actorSystem: actorSystem, token: token, service: self))
-        }
-        guard let entry = roomActors[token.roomID], entry.token == token else {
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
-        let actor = entry.actor
-        // Retain this precise installation across readiness's actor hop. Even
-        // same-token reconstruction must not be deleted by this old attempt.
-        let ready = await host.isReady(token: token)
-        guard ready, accepting, roomActors[token.roomID]?.token == token,
-              roomActors[token.roomID]?.actor.id == actor.id else {
-            removePhysicalReference(for: token, actorID: actor.id)
-            throw V2RoomCallFailure.notAccepted(.staleActivation)
-        }
-        return try V2ActorProtobuf.encode(actor.id)
-    }
-
     private typealias MessageBatchPartSender = @Sendable ([V2RoomMessageBatchReplyItem]) async throws -> Void
-    private enum MessageBatchCompletion: Sendable {
-        case item(Int, V2RoomMessageBatchOutcome)
-        case flushDue
-        case partSettled(unsent: [V2RoomMessageBatchReplyItem])
-    }
-
-    private func dispatch(_ request: V2ActorRPCRequest, deadline: ContinuousClock.Instant,
+    private func dispatch(_ request: V2ActorRPCRequest, authorizedShards: Set<String>, deadline: ContinuousClock.Instant,
         sendPart: MessageBatchPartSender?, batchTrace: V2SendPathTrace?) async throws -> V2ActorRPCResponse {
         switch request {
-        case .forwardPair(let token, let pair):
+        case .forwardPair(let pair):
+            let token = try await addressing.token(for: pair.targetRoomID, authorizedShards: authorizedShards, deadline: deadline)
+            _ = try await addressing.token(for: pair.source.roomID, authorizedShards: authorizedShards, deadline: deadline)
             guard let forwardPairs else { throw V2RoomCallFailure.notAccepted(.unavailable) }
             guard await host.isReady(token: token) else { throw V2RoomCallFailure.notAccepted(.staleActivation) }
             let result = try await forwardPairs.forwardPair(pair, token: token, deadline: deadline)
@@ -569,133 +580,91 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
             guard let policyOwnership else { throw V2RoomCallFailure.notAccepted(.unavailable) }
             try await policyOwnership.updatePolicySnapshot(request, deadline: deadline)
             return .acknowledged
-        case .activate(let roomID, let owner):
-            let resolution = try await host.activate(roomID: roomID, owner: owner, deadline: deadline)
-            switch resolution {
-            case .ready(let token):
-                guard token.roomID == roomID, token.owner == owner, token.host == identity else {
-                    throw V2RoomCallFailure.notAccepted(.staleActivation)
-                }
-                return .ready(token: token, physicalReference: try await physicalReference(for: token))
+        case .roomCommand: throw V2RoomCallFailure.notAccepted(.invalidRequest) // dispatched before the control actor hop
+        case .sendWindow, .messageBatch: throw V2ActorAuthenticationError.invalidRequest
+        case .recoveryBatch(let queries):
+            return .recoveryBatch(await addressing.recover(queries, authorizedShards: authorizedShards, deadline: deadline))
 
-            }
-        case .lookup(let token):
-            return .ready(token: token, physicalReference: try await physicalReference(for: token))
-        case .invoke(let token, let request):
-            return try await invokeRoom(token: token, request: request, deadline: deadline)
-        case .messageBatch(let items):
-            let results = await invokeMessageBatch(items, deadline: deadline, sendPart: sendPart, trace: batchTrace)
-            batchTrace?.mark("receiver_batch_control_resumed")
-            return .messageBatch(results)
-        case .recoveryBatch(let items):
-            let local = items.map { V2RoomRecoveryBatchCallItem(token: $0.token, query: $0.query, deadline: deadline) }
-            return .recoveryBatch(await host.invokeRecoveryBatch(items: local, deadline: deadline))
-        case .reserve(let token, let requestID):
-            return .reserved(try await host.reserve(token: token, requestID: requestID, deadline: deadline))
-        case .markDispatched(let grant):
-            try await host.markReservationDispatched(grant)
-            return .acknowledged
-        case .abortReservation(let grant):
-            return .completed(await host.abortReservation(grant))
-        case .finishReservation(let grant, let completion):
-            return .completed(await host.finishReservation(grant, completion: completion))
         }
     }
 
-    private nonisolated func invokeMessageBatch(_ items: [V2RoomMessageBatchItem],
-        deadline: ContinuousClock.Instant, sendPart: MessageBatchPartSender?,
-        trace: V2SendPathTrace?) async -> [V2RoomMessageBatchReplyItem] {
-        let results = await withTaskGroup(of: MessageBatchCompletion.self) { group in
-            for (index, item) in items.enumerated() {
-                group.addTask { [host] in
-                    guard deadline > .now, !Task.isCancelled else {
-                        return .item(index, .failure(.notAccepted(Task.isCancelled ? .cancelled : .deadlineExceeded)))
+    private nonisolated func invokeMessageBatch(_ items: [V2RoomMessageBatchItem], authorizedShards: Set<String>,
+        deadline: ContinuousClock.Instant, sendPart: MessageBatchPartSender?, replyExecutor: (any TaskExecutor)?,
+        trace: V2SendPathTrace?, settled: (@Sendable (Int) -> Void)?) async -> [V2RoomMessageBatchReplyItem] {
+        let replies = V2RoomBatchReplies(count: items.count, settled: settled, trace: trace)
+        let results = await withTaskCancellationHandler {
+            await withTaskGroup(of: Void.self) { registrations in
+                var sampleItem = trace != nil
+                for (index, item) in items.enumerated() {
+                    var selected: V2SendPathTrace?
+                    if sampleItem, let id = try? item.operation.identity.operation.rawOperationID,
+                       V2SendPathTrace.shouldCollect(operations: [id]) {
+                        selected = V2SendPathTrace(operations: [id], segment: "room_rpc_item")
+                        selected?.mark("item_task_queued")
+                        sampleItem = false
                     }
-                    do {
-                        let response = try await host.invoke(token: item.token, request: item.request, deadline: deadline)
-                        return .item(index, .result(response))
-                    } catch let failure as V2RoomCallFailure {
-                        return .item(index, .failure(failure))
-                    } catch {
-                        return .item(index, .failure(.outcomeUnknown))
-                    }
-                }
-            }
-            var pending: [V2RoomMessageBatchReplyItem] = []
-            pending.reserveCapacity(items.count)
-            var sender = sendPart
-            var completed = 0
-            var nextPartSize = 1
-            var flushScheduled = false
-            var flushRequested = false
-            var writingPart = false
-            while let event = await group.next() {
-                switch event {
-                case .item(let index, let outcome):
-                    pending.append(.init(index: index, outcome: outcome))
-                    completed += 1
-                    if completed == 1 { trace?.mark("receiver_batch_first_room_result") }
-                    if completed == items.count { trace?.mark("receiver_batch_last_room_result") }
-                case .flushDue:
-                    flushScheduled = false
-                    flushRequested = !pending.isEmpty
-                case .partSettled(let unsent):
-                    if unsent.isEmpty {
-                        nextPartSize = 4
-                    } else {
-                        // A failed part still owns these results. Include them
-                        // once in the terminal reply and stop emitting parts.
-                        pending.insert(contentsOf: unsent, at: 0)
-                        sender = nil
-                    }
-                    writingPart = false
-                }
-                let allRoomsSettled = completed == items.count
-                if allRoomsSettled && !writingPart && (sender == nil || pending.isEmpty) {
-                    group.cancelAll() // Only an optional flush timer can still be running.
-                    break
-                }
-                guard let emit = sender, !writingPart, !pending.isEmpty else { continue }
-                // Flush the batch tail immediately. The terminal carries only results
-                // that could not be handed off to the ordered part writer.
-                guard allRoomsSettled || flushRequested || pending.count >= nextPartSize else {
-                    if !flushScheduled {
-                        flushScheduled = true
-                        // One timer per call caps receipt collection without polling idle batches.
-                        let flushAt = min(deadline, ContinuousClock.now + .milliseconds(1))
-                        group.addTask {
-                            try? await Task.sleep(until: flushAt)
-                            return .flushDue
+                    registrations.addImmediateTask { [addressing, selected] in
+                        selected?.mark("item_task_started")
+                        do {
+                            let handle = try await addressing.handle(for: item.request.roomID,
+                                authorizedShards: authorizedShards, deadline: deadline)
+                            selected?.mark("item_room_resolved")
+                            let completion: @Sendable (Result<V2RoomResponse, V2RoomCallFailure>) -> Void = { result in
+                                switch result {
+                                case .success(let response): replies.publish(index, .result(response), trace: selected)
+                                case .failure(let error): replies.publish(index, .failure(error), trace: selected)
+                                }
+                            }
+                            let withdrawal: (@Sendable () -> Void)?
+                            if let selected {
+                                withdrawal = try await V2SendPathTrace.$current.withValue(selected) {
+                                    try await handle.enqueueJoined(request: item.request, deadline: deadline, completion: completion)
+                                }
+                            } else {
+                                withdrawal = try await handle.enqueueJoined(request: item.request, deadline: deadline, completion: completion)
+                            }
+                            if let withdrawal { replies.registerWithdrawal(withdrawal, for: index) }
+                        } catch {
+                            replies.publish(index, .failure(error as? V2RoomCallFailure ?? .outcomeUnknown), trace: selected)
                         }
                     }
-                    continue
                 }
-                // Keep collecting completed rooms while one ordered part writes.
-                // The terminal frame waits for that write to settle.
-                let part = pending
-                writingPart = true
-                flushRequested = false
-                pending = []
-                let queuedAt = trace.map { _ in ContinuousClock.now }
-                group.addTask {
-                    let startedAt = queuedAt.map { _ in ContinuousClock.now }
-                    if let queuedAt, let startedAt {
-                        trace?.record("receiver_batch_part_start_wait", from: queuedAt, to: startedAt)
+                // Room registration and the join stay off the socket loop. Only
+                // ready receipt pages (up to 32 small send-operation outcomes)
+                // encode with the established session MAC and enqueue there.
+                let drain = await withTaskExecutorPreference(replyExecutor) {
+                    var sender = sendPart
+                    var unsent: [V2RoomMessageBatchReplyItem] = []
+                    var collectedSample: (V2SendPathTrace, ContinuousClock.Instant)?
+                    while true {
+                        let page = await replies.next()
+                        let part = page.items.map { item in
+                            if let sample = item.trace {
+                                sample.mark("item_collected")
+                                collectedSample = (sample, .now)
+                            }
+                            return item.reply
+                        }
+                        if let emit = sender {
+                            let began = trace.map { _ in ContinuousClock.now }
+                            do { try await emit(part) }
+                            catch {
+                                unsent.append(contentsOf: part)
+                                sender = nil
+                            }
+                            if let began { trace?.record("receiver_batch_part_write", from: began) }
+                        } else { unsent.append(contentsOf: part) }
+                        if page.finished { break }
                     }
-                    defer {
-                        if let startedAt { trace?.record("receiver_batch_part_write", from: startedAt) }
-                    }
-                    do {
-                        try await emit(part)
-                        return .partSettled(unsent: [])
-                    } catch {
-                        return .partSettled(unsent: part)
-                    }
+                    trace?.mark("receiver_batch_collector_settled")
+                    return (unsent, collectedSample)
                 }
+                // Formatting and emitting sampled logs can involve synchronous I/O.
+                // Preserve the observed collection time and finish outside the writer.
+                if let (sample, stamp) = drain.1 { sample.finish(at: stamp) }
+                return drain.0
             }
-            trace?.mark("receiver_batch_collector_settled")
-            return pending
-        }
+        } onCancel: { replies.cancelQueued() }
         trace?.mark("receiver_batch_group_joined")
         return results
     }
@@ -703,10 +672,10 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
     /// A physical room actor keeps its request across authentication and room
     /// execution. It never rejoins the node-wide control actor's mailbox.
     private nonisolated(nonsending) func invokeRoom(token: V2RoomActivationToken, request: V2RoomRequest,
-        deadline: ContinuousClock.Instant) async throws -> V2ActorRPCResponse {
+        deadline: ContinuousClock.Instant, joinDispatchedWork: Bool) async throws -> V2ActorRPCResponse {
         V2SendPathTrace.current?.mark("receiver_invoke_enter")
         V2SendPathTrace.current?.mark("receiver_host_dispatch")
-        let result = try await host.invoke(token: token, request: request, deadline: deadline)
+        let result = try await host.invoke(token: token, request: request, deadline: deadline, joinDispatchedWork: joinDispatchedWork)
         V2SendPathTrace.current?.mark("receiver_host_return")
         return .result(result)
     }
@@ -715,69 +684,40 @@ public actor V2RoomClusterInboundService: V2MessageBatchInboundServing {
         switch request { case .recoveryBatch, .messageBatch: true; default: false }
     }
 
-    private nonisolated func requestToken(_ request: V2ActorRPCRequest) -> V2RoomActivationToken? {
-        switch request {
-        case .activate, .recoveryBatch, .messageBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests: nil
-        case .lookup(let token), .invoke(let token, _), .reserve(let token, _): token
-        case .forwardPair(let token, _): token
-        case .markDispatched(let grant), .abortReservation(let grant), .finishReservation(let grant, _): grant.token
-        }
-    }
-
     private nonisolated func requestShard(_ request: V2ActorRPCRequest) -> String {
         switch request {
         case .policySnapshots(let request): request.endpoint
         case .updatePolicySnapshot(let request): request.endpoint
         case .releasePolicyInterests(let request): request.endpoint
-        case .forwardPair(let token, _): token.owner.shardID
+        case .forwardPair: ""
         case .policyPressure(let endpoint): endpoint
         case .mutatePolicy(let mutation): mutation.endpoint
-        case .activate(_, let owner): owner.shardID
-        case .recoveryBatch, .messageBatch: "" // Handled as the complete shard set before dispatch.
-        case .lookup(let token), .invoke(let token, _), .reserve(let token, _): token.owner.shardID
-        case .markDispatched(let grant), .abortReservation(let grant), .finishReservation(let grant, _):
-            grant.token.owner.shardID
+        case .roomCommand, .recoveryBatch, .messageBatch, .sendWindow: ""
+
         }
     }
 
-    private nonisolated func isHostOnly(_ request: V2ActorRPCRequest) -> Bool {
-        switch request {
-        case .activate, .lookup, .recoveryBatch, .messageBatch, .policyPressure, .mutatePolicy, .policySnapshots, .updatePolicySnapshot, .releasePolicyInterests, .forwardPair: true
-        default: false
-        }
-    }
+
 }
 
 /// Actor-owned admission. SQL recovery cannot consume lease-maintenance slots.
 /// Recovery capacity is bounded by authenticated peers and the outer
 /// request limit; each peer can hold at most two batches of at most 64 rooms.
-struct V2RoomBatchAdmission {
+struct V2RoomRecoveryAdmission {
+    private var active = 0
+    private var peers: [V2ActorServiceID: Int] = [:]
 
-    enum Kind: Hashable { case recovery, message }
-    private struct Key: Hashable { let kind: Kind; let peer: V2ActorServiceID }
-    private var active: [Kind: Int] = [:]
-    private var peers: [Key: Int] = [:]
-    private(set) var messageRejections: UInt64 = 0
-    private let messageLimit: Int
-    init(maximumInboundRequests: Int = 1_024) {
-        messageLimit = max(1, min(128, maximumInboundRequests / V2RoomMessageBatchItem.maximumCount))
-    }
-    mutating func acquire(_ kind: Kind, peer: V2ActorServiceID) -> Bool {
-        let key = Key(kind: kind, peer: peer)
-        let limit = kind == .message ? messageLimit : 4
-        let peerLimit = kind == .message ? min(limit, 32) : 2
-        guard active[kind, default: 0] < limit, peers[key, default: 0] < peerLimit else {
-            if kind == .message { messageRejections &+= 1 }
-            return false
-        }
-        active[kind, default: 0] += 1; peers[key, default: 0] += 1
+    mutating func acquire(_ peer: V2ActorServiceID) -> Bool {
+        guard active < 4, peers[peer, default: 0] < 2 else { return false }
+        active += 1
+        peers[peer, default: 0] += 1
         return true
     }
-    mutating func release(_ kind: Kind, peer: V2ActorServiceID) {
-        let key = Key(kind: kind, peer: peer)
-        precondition(peers[key, default: 0] > 0)
-        active[kind, default: 0] -= 1
-        let remaining = peers[key, default: 1] - 1
-        if remaining == 0 { peers.removeValue(forKey: key) } else { peers[key] = remaining }
+
+    mutating func release(_ peer: V2ActorServiceID) {
+        precondition(peers[peer, default: 0] > 0)
+        active -= 1
+        peers[peer]! -= 1
+        if peers[peer] == 0 { peers.removeValue(forKey: peer) }
     }
 }

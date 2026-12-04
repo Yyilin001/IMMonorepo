@@ -188,6 +188,22 @@ package nonisolated struct Im_Actor_V1_HostIdentity: Sendable {
   package init() {}
 }
 
+package nonisolated struct Im_Actor_V1_SendClaim: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  package var batch: UInt64 = 0
+
+  package var requests: UInt64 = 0
+
+  package var chargedBytes: UInt64 = 0
+
+  package var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  package init() {}
+}
+
 package nonisolated struct Im_Actor_V1_AuthenticatedCall: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -239,6 +255,15 @@ package nonisolated struct Im_Actor_V1_AuthenticatedCall: Sendable {
   /// One encoded HotRPCRequest body. Header serialization never walks the body.
   package var requestBody: Data = Data()
 
+  package var sendClaim: Im_Actor_V1_SendClaim {
+    get {_sendClaim ?? Im_Actor_V1_SendClaim()}
+    set {_sendClaim = newValue}
+  }
+  /// Returns true if `sendClaim` has been explicitly set.
+  package var hasSendClaim: Bool {self._sendClaim != nil}
+  /// Clears the value of `sendClaim`. Subsequent reads from it will return its default value.
+  package mutating func clearSendClaim() {self._sendClaim = nil}
+
   package var unknownFields = SwiftProtobuf.UnknownStorage()
 
   package nonisolated enum OneOf_Principal: Equatable, Sendable {
@@ -250,6 +275,7 @@ package nonisolated struct Im_Actor_V1_AuthenticatedCall: Sendable {
   package init() {}
 
   fileprivate var _recipient: Im_Actor_V1_HostIdentity? = nil
+  fileprivate var _sendClaim: Im_Actor_V1_SendClaim? = nil
 }
 
 package nonisolated struct Im_Actor_V1_AuthenticatedReply: Sendable {
@@ -1282,43 +1308,12 @@ package nonisolated struct Im_Actor_V1_HotRoomResponse: Sendable {
   package init() {}
 }
 
-package nonisolated struct Im_Actor_V1_HotInvoke: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  package var token: Im_Actor_V1_HotActivation {
-    get {_token ?? Im_Actor_V1_HotActivation()}
-    set {_token = newValue}
-  }
-  /// Returns true if `token` has been explicitly set.
-  package var hasToken: Bool {self._token != nil}
-  /// Clears the value of `token`. Subsequent reads from it will return its default value.
-  package mutating func clearToken() {self._token = nil}
-
-  package var request: Im_Actor_V1_HotRoomRequest {
-    get {_request ?? Im_Actor_V1_HotRoomRequest()}
-    set {_request = newValue}
-  }
-  /// Returns true if `request` has been explicitly set.
-  package var hasRequest: Bool {self._request != nil}
-  /// Clears the value of `request`. Subsequent reads from it will return its default value.
-  package mutating func clearRequest() {self._request = nil}
-
-  package var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  package init() {}
-
-  fileprivate var _token: Im_Actor_V1_HotActivation? = nil
-  fileprivate var _request: Im_Actor_V1_HotRoomRequest? = nil
-}
-
 package nonisolated struct Im_Actor_V1_HotMessageBatch: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  package var items: [Im_Actor_V1_HotInvoke] = []
+  package var items: [Im_Actor_V1_HotRoomRequest] = []
 
   package var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1385,29 +1380,6 @@ package nonisolated struct Im_Actor_V1_HotMessageBatchResult: Sendable {
   package init() {}
 }
 
-package nonisolated struct Im_Actor_V1_HotReady: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  package var token: Im_Actor_V1_HotActivation {
-    get {_token ?? Im_Actor_V1_HotActivation()}
-    set {_token = newValue}
-  }
-  /// Returns true if `token` has been explicitly set.
-  package var hasToken: Bool {self._token != nil}
-  /// Clears the value of `token`. Subsequent reads from it will return its default value.
-  package mutating func clearToken() {self._token = nil}
-
-  package var physicalReference: Data = Data()
-
-  package var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  package init() {}
-
-  fileprivate var _token: Im_Actor_V1_HotActivation? = nil
-}
-
 package nonisolated struct Im_Actor_V1_HotRPCRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1415,28 +1387,20 @@ package nonisolated struct Im_Actor_V1_HotRPCRequest: Sendable {
 
   package var operation: Im_Actor_V1_HotRPCRequest.OneOf_Operation? = nil
 
-  package var invoke: Im_Actor_V1_HotInvoke {
-    get {
-      if case .invoke(let v)? = operation {return v}
-      return Im_Actor_V1_HotInvoke()
-    }
-    set {operation = .invoke(newValue)}
-  }
-
-  package var lookup: Im_Actor_V1_HotActivation {
-    get {
-      if case .lookup(let v)? = operation {return v}
-      return Im_Actor_V1_HotActivation()
-    }
-    set {operation = .lookup(newValue)}
-  }
-
   package var messageBatch: Im_Actor_V1_HotMessageBatch {
     get {
       if case .messageBatch(let v)? = operation {return v}
       return Im_Actor_V1_HotMessageBatch()
     }
     set {operation = .messageBatch(newValue)}
+  }
+
+  package var roomCommand: Im_Actor_V1_HotRoomRequest {
+    get {
+      if case .roomCommand(let v)? = operation {return v}
+      return Im_Actor_V1_HotRoomRequest()
+    }
+    set {operation = .roomCommand(newValue)}
   }
 
   package var coldValue: Data {
@@ -1450,9 +1414,8 @@ package nonisolated struct Im_Actor_V1_HotRPCRequest: Sendable {
   package var unknownFields = SwiftProtobuf.UnknownStorage()
 
   package nonisolated enum OneOf_Operation: Equatable, Sendable {
-    case invoke(Im_Actor_V1_HotInvoke)
-    case lookup(Im_Actor_V1_HotActivation)
     case messageBatch(Im_Actor_V1_HotMessageBatch)
+    case roomCommand(Im_Actor_V1_HotRoomRequest)
     case coldValue(Data)
 
   }
@@ -1473,22 +1436,6 @@ package nonisolated struct Im_Actor_V1_HotRPCResponse: Sendable {
       return Im_Actor_V1_HotRoomResponse()
     }
     set {result = .response(newValue)}
-  }
-
-  package var ready: Im_Actor_V1_HotReady {
-    get {
-      if case .ready(let v)? = result {return v}
-      return Im_Actor_V1_HotReady()
-    }
-    set {result = .ready(newValue)}
-  }
-
-  package var completed: Bool {
-    get {
-      if case .completed(let v)? = result {return v}
-      return false
-    }
-    set {result = .completed(newValue)}
   }
 
   package var acknowledged: Im_Actor_V1_HotEmpty {
@@ -1519,8 +1466,6 @@ package nonisolated struct Im_Actor_V1_HotRPCResponse: Sendable {
 
   package nonisolated enum OneOf_Result: Equatable, Sendable {
     case response(Im_Actor_V1_HotRoomResponse)
-    case ready(Im_Actor_V1_HotReady)
-    case completed(Bool)
     case acknowledged(Im_Actor_V1_HotEmpty)
     case messageBatch(Im_Actor_V1_HotMessageBatchResult)
     case coldValue(Data)
@@ -3274,9 +3219,49 @@ nonisolated extension Im_Actor_V1_HostIdentity: SwiftProtobuf.Message, SwiftProt
   }
 }
 
+nonisolated extension Im_Actor_V1_SendClaim: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  package static let protoMessageName: String = _protobuf_package + ".SendClaim"
+  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}batch\0\u{1}requests\0\u{3}charged_bytes\0")
+
+  package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.batch) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.requests) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.chargedBytes) }()
+      default: break
+      }
+    }
+  }
+
+  package func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.batch != 0 {
+      try visitor.visitSingularUInt64Field(value: self.batch, fieldNumber: 1)
+    }
+    if self.requests != 0 {
+      try visitor.visitSingularUInt64Field(value: self.requests, fieldNumber: 2)
+    }
+    if self.chargedBytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.chargedBytes, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  package static func ==(lhs: Im_Actor_V1_SendClaim, rhs: Im_Actor_V1_SendClaim) -> Bool {
+    if lhs.batch != rhs.batch {return false}
+    if lhs.requests != rhs.requests {return false}
+    if lhs.chargedBytes != rhs.chargedBytes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Im_Actor_V1_AuthenticatedCall: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   package static let protoMessageName: String = _protobuf_package + ".AuthenticatedCall"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}service_id\0\u{3}caller_incarnation\0\u{1}recipient\0\u{3}session_id\0\u{1}sequence\0\u{3}attempt_id\0\u{3}trace_id\0\u{3}remaining_budget_ms\0\u{3}user_id\0\u{1}service\0\u{3}request_body\0")
+  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}service_id\0\u{3}caller_incarnation\0\u{1}recipient\0\u{3}session_id\0\u{1}sequence\0\u{3}attempt_id\0\u{3}trace_id\0\u{3}remaining_budget_ms\0\u{3}user_id\0\u{1}service\0\u{3}request_body\0\u{3}send_claim\0")
 
   package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3310,6 +3295,7 @@ nonisolated extension Im_Actor_V1_AuthenticatedCall: SwiftProtobuf.Message, Swif
         }
       }()
       case 12: try { try decoder.decodeSingularBytesField(value: &self.requestBody) }()
+      case 13: try { try decoder.decodeSingularMessageField(value: &self._sendClaim) }()
       default: break
       }
     }
@@ -3361,6 +3347,9 @@ nonisolated extension Im_Actor_V1_AuthenticatedCall: SwiftProtobuf.Message, Swif
     if !self.requestBody.isEmpty {
       try visitor.visitSingularBytesField(value: self.requestBody, fieldNumber: 12)
     }
+    try { if let v = self._sendClaim {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3376,6 +3365,7 @@ nonisolated extension Im_Actor_V1_AuthenticatedCall: SwiftProtobuf.Message, Swif
     if lhs.remainingBudgetMs != rhs.remainingBudgetMs {return false}
     if lhs.principal != rhs.principal {return false}
     if lhs.requestBody != rhs.requestBody {return false}
+    if lhs._sendClaim != rhs._sendClaim {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -5318,45 +5308,6 @@ nonisolated extension Im_Actor_V1_HotRoomResponse: SwiftProtobuf.Message, SwiftP
   }
 }
 
-nonisolated extension Im_Actor_V1_HotInvoke: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  package static let protoMessageName: String = _protobuf_package + ".HotInvoke"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}token\0\u{1}request\0")
-
-  package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._token) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._request) }()
-      default: break
-      }
-    }
-  }
-
-  package func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._token {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    try { if let v = self._request {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  package static func ==(lhs: Im_Actor_V1_HotInvoke, rhs: Im_Actor_V1_HotInvoke) -> Bool {
-    if lhs._token != rhs._token {return false}
-    if lhs._request != rhs._request {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
 nonisolated extension Im_Actor_V1_HotMessageBatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   package static let protoMessageName: String = _protobuf_package + ".HotMessageBatch"
   package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}items\0")
@@ -5522,48 +5473,9 @@ nonisolated extension Im_Actor_V1_HotMessageBatchResult: SwiftProtobuf.Message, 
   }
 }
 
-nonisolated extension Im_Actor_V1_HotReady: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  package static let protoMessageName: String = _protobuf_package + ".HotReady"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}token\0\u{3}physical_reference\0")
-
-  package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._token) }()
-      case 2: try { try decoder.decodeSingularBytesField(value: &self.physicalReference) }()
-      default: break
-      }
-    }
-  }
-
-  package func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._token {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    if !self.physicalReference.isEmpty {
-      try visitor.visitSingularBytesField(value: self.physicalReference, fieldNumber: 2)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  package static func ==(lhs: Im_Actor_V1_HotReady, rhs: Im_Actor_V1_HotReady) -> Bool {
-    if lhs._token != rhs._token {return false}
-    if lhs.physicalReference != rhs.physicalReference {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
 nonisolated extension Im_Actor_V1_HotRPCRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   package static let protoMessageName: String = _protobuf_package + ".HotRPCRequest"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}invoke\0\u{1}lookup\0\u{3}message_batch\0\u{4}a\u{1}cold_value\0")
+  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{4}\u{3}message_batch\0\u{3}room_command\0\u{4}`\u{1}cold_value\0")
 
   package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5571,32 +5483,6 @@ nonisolated extension Im_Actor_V1_HotRPCRequest: SwiftProtobuf.Message, SwiftPro
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try {
-        var v: Im_Actor_V1_HotInvoke?
-        var hadOneofValue = false
-        if let current = self.operation {
-          hadOneofValue = true
-          if case .invoke(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.operation = .invoke(v)
-        }
-      }()
-      case 2: try {
-        var v: Im_Actor_V1_HotActivation?
-        var hadOneofValue = false
-        if let current = self.operation {
-          hadOneofValue = true
-          if case .lookup(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.operation = .lookup(v)
-        }
-      }()
       case 3: try {
         var v: Im_Actor_V1_HotMessageBatch?
         var hadOneofValue = false
@@ -5608,6 +5494,19 @@ nonisolated extension Im_Actor_V1_HotRPCRequest: SwiftProtobuf.Message, SwiftPro
         if let v = v {
           if hadOneofValue {try decoder.handleConflictingOneOf()}
           self.operation = .messageBatch(v)
+        }
+      }()
+      case 4: try {
+        var v: Im_Actor_V1_HotRoomRequest?
+        var hadOneofValue = false
+        if let current = self.operation {
+          hadOneofValue = true
+          if case .roomCommand(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.operation = .roomCommand(v)
         }
       }()
       case 100: try {
@@ -5629,17 +5528,13 @@ nonisolated extension Im_Actor_V1_HotRPCRequest: SwiftProtobuf.Message, SwiftPro
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
     switch self.operation {
-    case .invoke?: try {
-      guard case .invoke(let v)? = self.operation else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    }()
-    case .lookup?: try {
-      guard case .lookup(let v)? = self.operation else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    }()
     case .messageBatch?: try {
       guard case .messageBatch(let v)? = self.operation else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .roomCommand?: try {
+      guard case .roomCommand(let v)? = self.operation else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     }()
     case .coldValue?: try {
       guard case .coldValue(let v)? = self.operation else { preconditionFailure() }
@@ -5659,7 +5554,7 @@ nonisolated extension Im_Actor_V1_HotRPCRequest: SwiftProtobuf.Message, SwiftPro
 
 nonisolated extension Im_Actor_V1_HotRPCResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   package static let protoMessageName: String = _protobuf_package + ".HotRPCResponse"
-  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}response\0\u{1}ready\0\u{2}\u{2}completed\0\u{1}acknowledged\0\u{3}message_batch\0\u{4}^\u{1}cold_value\0")
+  package static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}response\0\u{2}\u{4}acknowledged\0\u{3}message_batch\0\u{4}^\u{1}cold_value\0")
 
   package mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5678,27 +5573,6 @@ nonisolated extension Im_Actor_V1_HotRPCResponse: SwiftProtobuf.Message, SwiftPr
         if let v = v {
           if hadOneofValue {try decoder.handleConflictingOneOf()}
           self.result = .response(v)
-        }
-      }()
-      case 2: try {
-        var v: Im_Actor_V1_HotReady?
-        var hadOneofValue = false
-        if let current = self.result {
-          hadOneofValue = true
-          if case .ready(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.result = .ready(v)
-        }
-      }()
-      case 4: try {
-        var v: Bool?
-        try decoder.decodeSingularBoolField(value: &v)
-        if let v = v {
-          if self.result != nil {try decoder.handleConflictingOneOf()}
-          self.result = .completed(v)
         }
       }()
       case 5: try {
@@ -5749,14 +5623,6 @@ nonisolated extension Im_Actor_V1_HotRPCResponse: SwiftProtobuf.Message, SwiftPr
     case .response?: try {
       guard case .response(let v)? = self.result else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    }()
-    case .ready?: try {
-      guard case .ready(let v)? = self.result else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    }()
-    case .completed?: try {
-      guard case .completed(let v)? = self.result else { preconditionFailure() }
-      try visitor.visitSingularBoolField(value: v, fieldNumber: 4)
     }()
     case .acknowledged?: try {
       guard case .acknowledged(let v)? = self.result else { preconditionFailure() }

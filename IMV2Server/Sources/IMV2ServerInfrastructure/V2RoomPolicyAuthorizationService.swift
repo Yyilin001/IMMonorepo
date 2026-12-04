@@ -107,12 +107,10 @@ package final class V2RoomPolicyAuthorizationService: Sendable {
             }))
     }
 
-    package func prepareOwnerBatches(store: PostgresV2MessageSendOperationStore,
-        requests: [V2MessageSendPreparationRequest],
-        now: @escaping @Sendable () -> Date) async throws
-        -> [Result<V2PreparedMessageSendBatch, any Error>] {
-        try await store.prepareOwnerBatches(requests, policyDirectory: directory,
-            now: now)
+    package func prepareRoomTurn(store: PostgresV2MessageSendOperationStore,
+        request: V2MessageSendPreparationRequest, now: @Sendable () -> Date) async throws -> V2PreparedMessageSendBatch {
+        let input = try store.readRoomPreparationInput(request, now: now)
+        return try await store.prepareOwnerPolicyInput(input, policyDirectory: directory)
     }
 
     package func prepareOwnerPolicyInput(store: PostgresV2MessageSendOperationStore,

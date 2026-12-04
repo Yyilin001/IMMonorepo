@@ -149,7 +149,7 @@ struct GatewayPreparedAssembly {
                         sync: .init(inFlight: sync.inFlight, queued: sync.queued,
                                     granted: sync.granted, rejected: sync.rejected),
                         observations: v2LoanObservationMetrics(snapshot.observations), pools: topology.loanMetricsByPool())
-                }, gatewayMessageSendBudget: frontdoor.messageSendBudget,
+                }, gatewaySendCapacity: frontdoor.sendCapacity,
                 roomRecoveryBatches: roomRecoveryBatches,
                 additionalDatabaseWorkAdmissions: roomOwners.databaseWorkAdmissions.controllers),
             actorRealtimeMetrics: actorRealtimeMetrics,

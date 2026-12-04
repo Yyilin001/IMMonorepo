@@ -1,7 +1,9 @@
 """Real HAProxy TCP ingress for the owned multi-VM benchmark."""
 import json
 import csv
+import ipaddress
 from pathlib import Path
+import re
 import subprocess
 import uuid
 
@@ -19,10 +21,16 @@ def prepare(args, actors):
 
 
 def create_server_certificate(actors, directory, name):
+    try:
+        san = 'IP:' + str(ipaddress.ip_address(name))
+    except ValueError:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', name):
+            raise ValueError('invalid benchmark TLS DNS name')
+        san = 'DNS:' + name
     directory.mkdir(mode=0o700)
     extensions = directory/'extensions.cnf'
     extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
-                          'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:'+name+'\n')
+                          'extendedKeyUsage=serverAuth\nsubjectAltName='+san+'\n')
     commands = [
         ['openssl','req','-new','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes',
          '-keyout',str(directory/'tls.key'),'-out',str(directory/'tls.csr'),'-subj','/CN='+name],

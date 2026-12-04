@@ -1,0 +1,3177 @@
+{
+  "scenario": "two Gateways, fixed Core, six colocated load processes, 128-byte paired direct messages; 40-second offered-rate phase",
+  "runs": {
+    "first30": {
+      "target": 30000,
+      "scheduled": 1194352,
+      "windowSent": 280348,
+      "windowAcked": 113854,
+      "ackPerSecond": 2846.0,
+      "commonWindowSeconds": 40.005,
+      "cohortAcked": 134658,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 113854,
+        "p50": 236,
+        "p95": 2758,
+        "p99": 5068,
+        "p99UpperBoundExclusiveMilliseconds": 5069,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 21528.88
+      },
+      "cohortLatency": {
+        "count": 134658,
+        "p50": 259,
+        "p95": 10000,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 128550.86
+      },
+      "minimumOnline": 50000,
+      "minimumClientOnline": 49784,
+      "onlineSamples": 1,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 589083,
+          "p50": 2,
+          "p99": 276,
+          "overflow": 3448
+        },
+        "chunkToExecution": {
+          "count": 589083,
+          "p50": 1,
+          "p99": 5,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 589083,
+          "p50": 1,
+          "p99": 264,
+          "overflow": 3448
+        },
+        "resultToAck": {
+          "count": 589083,
+          "p50": 1,
+          "p99": 40,
+          "overflow": 0
+        }
+      },
+      "worstFiveSecondServerP99Ms": 277,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": false,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": true,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 29
+      },
+      "passed": false,
+      "overflow": 807342,
+      "endQueue": 106529,
+      "heartbeatsMissed": 137,
+      "sendWireSubmissions": 660414,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 418754
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_INVALID_ARGUMENT": 12,
+        "SERVER_REJECTED_SERVER_BUSY": 1971
+      },
+      "loaderProcessCPUSeconds": 38.486,
+      "prepared": {
+        "messages": 1212000,
+        "loaderProcessCPUSeconds": 2.471
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": null,
+      "gatewayColdRouteRefusals": null,
+      "rpc": {
+        "counts": {
+          "gateway": 9262,
+          "gateway_rpc_batch": 1462,
+          "gatewayNoBatchQueue": 4896,
+          "frameEnqueuedNoTerminal": 71,
+          "room_actor": 1812,
+          "room_rpc_batch": 1446,
+          "room_rpc": 1,
+          "noMatchingPhysicalBatch": 2535,
+          "noTerminalMissingOrAmbiguousCore": 16
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {
+          "executing_rooms": {
+            "min": 288,
+            "max": 288,
+            "samples": 1
+          },
+          "idle_subscription_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "active_rooms": {
+            "min": 25251,
+            "max": 25251,
+            "samples": 1
+          },
+          "restoring_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "activation_waiters": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "outstanding_commands": {
+            "min": 306,
+            "max": 306,
+            "samples": 1
+          },
+          "outstanding_bytes": {
+            "min": 555696,
+            "max": 555696,
+            "samples": 1
+          },
+          "command_rooms": {
+            "min": 295,
+            "max": 295,
+            "samples": 1
+          }
+        },
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 1831,
+            "p50": 0.85,
+            "p95": 11.8,
+            "p99": 17.34,
+            "max": 24.58
+          },
+          "beforeNIOQueue": {
+            "samples": 1462,
+            "p50": 0.02,
+            "p95": 0.1,
+            "p99": 0.64,
+            "max": 2.15
+          },
+          "callerResumeToResultReady": {
+            "samples": 1446,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.57
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 1446,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.04,
+            "max": 5.35
+          },
+          "controlToCallerResume": {
+            "samples": 1446,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.03
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 1462,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.04,
+            "max": 9.96
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 1446,
+            "p50": 20.19,
+            "p95": 50.36,
+            "p99": 66.13,
+            "max": 126.12
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 1446,
+            "p50": 48.35,
+            "p95": 93.07,
+            "p99": 108.44,
+            "max": 133.51
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 1430,
+            "p50": 143.71,
+            "p95": 193.25,
+            "p99": 223.63,
+            "max": 1125.96
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 1391,
+            "p50": 302.54,
+            "p95": 385.49,
+            "p99": 425.91,
+            "max": 1327.13
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 1831,
+            "p50": 175.38,
+            "p95": 253.14,
+            "p99": 29995.43,
+            "max": 30041.12
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 71,
+            "p50": 29989.73,
+            "p95": 30000.69,
+            "p99": 30040.98,
+            "max": 30040.98
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 4366,
+            "p50": 0.1,
+            "p95": 6.04,
+            "p99": 10.64,
+            "max": 20.44
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 9262,
+            "p50": 0.01,
+            "p95": 206.41,
+            "p99": 263.74,
+            "max": 30053.18
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 4896,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.16
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 1831,
+            "p50": 1.72,
+            "p95": 10.31,
+            "p99": 13.84,
+            "max": 33.52
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 4366,
+            "p50": 15.82,
+            "p95": 229.76,
+            "p99": 29995.07,
+            "max": 30048.02
+          },
+          "groupJoinToCallerResume": {
+            "samples": 1446,
+            "p50": 3.47,
+            "p95": 34.39,
+            "p99": 42.55,
+            "max": 58.5
+          },
+          "groupJoinToControlResume": {
+            "samples": 1446,
+            "p50": 3.47,
+            "p95": 34.39,
+            "p99": 42.55,
+            "max": 58.5
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 4366,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 1.35
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 1446,
+            "p50": 20.14,
+            "p95": 44.5,
+            "p99": 53.29,
+            "max": 75.84
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 1446,
+            "p50": 31.39,
+            "p95": 61.42,
+            "p99": 77.06,
+            "max": 80.0
+          },
+          "nioQueue": {
+            "samples": 1462,
+            "p50": 0.03,
+            "p95": 11.27,
+            "p99": 12.54,
+            "max": 23.78
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 39,
+            "p50": 43.88,
+            "p95": 987.51,
+            "p99": 987.77,
+            "max": 987.77
+          },
+          "noTerminal_frameToCore": {
+            "samples": 55,
+            "p50": 123.68,
+            "p95": 157.64,
+            "p99": 14600.91,
+            "max": 14600.91
+          },
+          "owner_cross_room_execute": {
+            "samples": 211,
+            "p50": 4.86,
+            "p95": 29.29,
+            "p99": 57.12,
+            "max": 76.33
+          },
+          "owner_ready_wait": {
+            "samples": 1812,
+            "p50": 0.15,
+            "p95": 2.58,
+            "p99": 8.54,
+            "max": 25.8
+          },
+          "owner_worker_busy": {
+            "samples": 92,
+            "p50": 1.36,
+            "p95": 12.49,
+            "p99": 26.15,
+            "max": 26.15
+          },
+          "receiver_authentication": {
+            "samples": 1446,
+            "p50": 0.21,
+            "p95": 0.4,
+            "p99": 0.88,
+            "max": 11.38
+          },
+          "receiver_batch_part_write": {
+            "samples": 5322,
+            "p50": 8.39,
+            "p95": 21.89,
+            "p99": 26.49,
+            "max": 45.75
+          },
+          "result_ready_to_ack_write": {
+            "samples": 9262,
+            "p50": 0.18,
+            "p95": 14.67,
+            "p99": 39.83,
+            "max": 157.89
+          },
+          "room_queue_wait": {
+            "samples": 1812,
+            "p50": 1.68,
+            "p95": 16.73,
+            "p99": 33.0,
+            "max": 79.26
+          },
+          "terminalToSwiftReturn": {
+            "samples": 1391,
+            "p50": 0.81,
+            "p95": 4.92,
+            "p99": 8.34,
+            "max": 12.71
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 1391,
+            "p50": 11.58,
+            "p95": 30.03,
+            "p99": 38.05,
+            "max": 48.28
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 1391,
+            "p50": 112.95,
+            "p95": 166.38,
+            "p99": 188.12,
+            "max": 1111.36
+          },
+          "terminal_frameToCore": {
+            "samples": 1391,
+            "p50": 106.84,
+            "p95": 160.98,
+            "p99": 172.89,
+            "max": 183.67
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "gateways": {
+          "send": {
+            "observations": 474,
+            "maximum": 286884,
+            "p99": 247038,
+            "atLeast64KiB": 141
+          },
+          "receive": {
+            "observations": 474,
+            "maximum": 14194,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        },
+        "core": {
+          "send": {
+            "observations": 560,
+            "maximum": 269164,
+            "p99": 266882,
+            "atLeast64KiB": 139
+          },
+          "receive": {
+            "observations": 560,
+            "maximum": 17092,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 29.1,
+        "snapshots": 4,
+        "groups": {
+          "core": {
+            "averageCores": 0.34,
+            "maxSampledRSSMiB": 1071.7
+          },
+          "gateways": {
+            "averageCores": 1.91,
+            "maxSampledRSSMiB": 3982.9
+          },
+          "loaders": {
+            "averageCores": 1.02,
+            "maxSampledRSSMiB": 3478.7
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 2547
+    },
+    "after30": {
+      "target": 30000,
+      "scheduled": 1194793,
+      "windowSent": 342859,
+      "windowAcked": 178075,
+      "ackPerSecond": 4450.92,
+      "commonWindowSeconds": 40.008,
+      "cohortAcked": 181378,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 178075,
+        "p50": 261,
+        "p95": 5028,
+        "p99": 6909,
+        "p99UpperBoundExclusiveMilliseconds": 6910,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 24296.68
+      },
+      "cohortLatency": {
+        "count": 181378,
+        "p50": 264,
+        "p95": 5319,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 127641.12
+      },
+      "minimumOnline": 50000,
+      "minimumClientOnline": 49819,
+      "onlineSamples": 2,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 682448,
+          "p50": 6,
+          "p99": 266,
+          "overflow": 0
+        },
+        "chunkToExecution": {
+          "count": 682448,
+          "p50": 1,
+          "p99": 8,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 682448,
+          "p50": 1,
+          "p99": 254,
+          "overflow": 0
+        },
+        "resultToAck": {
+          "count": 682448,
+          "p50": 1,
+          "p99": 37,
+          "overflow": 0
+        },
+        "successfulOriginalSendToAck": {
+          "count": 167195,
+          "p50": 195,
+          "p99": 308,
+          "overflow": 0
+        }
+      },
+      "worstFiveSecondServerP99Ms": 293,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": false,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": true,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "successfulSendCoverage": false,
+        "successfulSendLatency": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 127
+      },
+      "passed": false,
+      "overflow": 746408,
+      "endQueue": 105402,
+      "heartbeatsMissed": 0,
+      "sendWireSubmissions": 769924,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 465174
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_INVALID_ARGUMENT": 60,
+        "SERVER_REJECTED_SERVER_BUSY": 1551
+      },
+      "loaderProcessCPUSeconds": 41.337,
+      "prepared": {
+        "messages": 1212000,
+        "loaderProcessCPUSeconds": 2.387
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true,
+        "requireSuccessfulOriginalSendTiming": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": null,
+      "gatewayColdRouteRefusals": null,
+      "rpc": {
+        "counts": {
+          "gateway": 11051,
+          "gateway_rpc_batch": 2256,
+          "gatewayNoBatchQueue": 4778,
+          "frameEnqueuedNoTerminal": 61,
+          "room_actor": 2780,
+          "room_rpc_batch": 2238,
+          "noMatchingPhysicalBatch": 3475,
+          "inconsistentWallBoundary": 2,
+          "noTerminalMissingOrAmbiguousCore": 18
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {
+          "executing_rooms": {
+            "min": 275,
+            "max": 389,
+            "samples": 2
+          },
+          "idle_subscription_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 2
+          },
+          "active_rooms": {
+            "min": 25251,
+            "max": 25251,
+            "samples": 2
+          },
+          "restoring_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 2
+          },
+          "activation_waiters": {
+            "min": 0,
+            "max": 0,
+            "samples": 2
+          },
+          "outstanding_commands": {
+            "min": 369,
+            "max": 458,
+            "samples": 2
+          },
+          "outstanding_bytes": {
+            "min": 670104,
+            "max": 830304,
+            "samples": 2
+          },
+          "command_rooms": {
+            "min": 326,
+            "max": 415,
+            "samples": 2
+          }
+        },
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 2798,
+            "p50": 1.1,
+            "p95": 12.27,
+            "p99": 17.34,
+            "max": 28.53
+          },
+          "beforeNIOQueue": {
+            "samples": 2256,
+            "p50": 0.02,
+            "p95": 0.12,
+            "p99": 0.55,
+            "max": 2.42
+          },
+          "callerResumeToResultReady": {
+            "samples": 2238,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.37
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 2238,
+            "p50": 0.0,
+            "p95": 0.23,
+            "p99": 4.29,
+            "max": 11.54
+          },
+          "controlToCallerResume": {
+            "samples": 2238,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.12
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 2256,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 2.75
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 2238,
+            "p50": 17.24,
+            "p95": 48.68,
+            "p99": 65.69,
+            "max": 97.65
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 2238,
+            "p50": 49.02,
+            "p95": 103.57,
+            "p99": 140.69,
+            "max": 204.26
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 2213,
+            "p50": 160.12,
+            "p95": 207.71,
+            "p99": 244.82,
+            "max": 334.96
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 2195,
+            "p50": 322.07,
+            "p95": 389.58,
+            "p99": 444.14,
+            "max": 538.63
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 2798,
+            "p50": 179.26,
+            "p95": 248.5,
+            "p99": 29993.36,
+            "max": 30034.56
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 61,
+            "p50": 29991.13,
+            "p95": 30010.4,
+            "p99": 30034.3,
+            "max": 30034.3
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 6273,
+            "p50": 0.43,
+            "p95": 5.67,
+            "p99": 9.79,
+            "max": 15.79
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 11051,
+            "p50": 0.12,
+            "p95": 216.26,
+            "p99": 268.22,
+            "max": 30036.47
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 4778,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.22
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 2798,
+            "p50": 1.91,
+            "p95": 9.73,
+            "p99": 12.64,
+            "max": 32.66
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 6273,
+            "p50": 19.1,
+            "p95": 231.45,
+            "p99": 339.52,
+            "max": 30036.46
+          },
+          "groupJoinToCallerResume": {
+            "samples": 2238,
+            "p50": 0.0,
+            "p95": 30.79,
+            "p99": 46.37,
+            "max": 60.08
+          },
+          "groupJoinToControlResume": {
+            "samples": 2238,
+            "p50": 0.0,
+            "p95": 30.79,
+            "p99": 46.37,
+            "max": 60.08
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 6273,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.61
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 2238,
+            "p50": 14.43,
+            "p95": 37.17,
+            "p99": 45.05,
+            "max": 71.99
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 2238,
+            "p50": 20.71,
+            "p95": 46.79,
+            "p99": 65.55,
+            "max": 97.34
+          },
+          "nioQueue": {
+            "samples": 2256,
+            "p50": 0.05,
+            "p95": 11.57,
+            "p99": 13.31,
+            "max": 25.01
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 18,
+            "p50": 136.83,
+            "p95": 148.7,
+            "p99": 148.7,
+            "max": 148.7
+          },
+          "noTerminal_frameToCore": {
+            "samples": 43,
+            "p50": 84.06,
+            "p95": 102.95,
+            "p99": 157.67,
+            "max": 157.67
+          },
+          "noTerminal_localWriteToCoreDecoded": {
+            "samples": 43,
+            "p50": 26.75,
+            "p95": 41.25,
+            "p99": 156.86,
+            "max": 156.86
+          },
+          "owner_cross_room_execute": {
+            "samples": 350,
+            "p50": 5.08,
+            "p95": 33.36,
+            "p99": 53.23,
+            "max": 86.42
+          },
+          "owner_ready_wait": {
+            "samples": 2772,
+            "p50": 0.16,
+            "p95": 4.26,
+            "p99": 9.56,
+            "max": 23.35
+          },
+          "owner_worker_busy": {
+            "samples": 119,
+            "p50": 1.31,
+            "p95": 20.73,
+            "p99": 37.72,
+            "max": 48.63
+          },
+          "receiver_authentication": {
+            "samples": 2238,
+            "p50": 0.21,
+            "p95": 0.39,
+            "p99": 1.18,
+            "max": 8.7
+          },
+          "receiver_batch_part_write": {
+            "samples": 7101,
+            "p50": 7.35,
+            "p95": 20.93,
+            "p99": 26.67,
+            "max": 52.64
+          },
+          "receiver_decoded_frame_to_auth": {
+            "samples": 2238,
+            "p50": 111.27,
+            "p95": 148.69,
+            "p99": 196.36,
+            "max": 213.3
+          },
+          "result_ready_to_ack_write": {
+            "samples": 11051,
+            "p50": 0.19,
+            "p95": 15.8,
+            "p99": 40.45,
+            "max": 160.75
+          },
+          "room_queue_wait": {
+            "samples": 2780,
+            "p50": 1.57,
+            "p95": 18.36,
+            "p99": 45.23,
+            "max": 85.34
+          },
+          "rpcLocalWrite": {
+            "samples": 2256,
+            "p50": 0.03,
+            "p95": 11.45,
+            "p99": 12.48,
+            "max": 17.39
+          },
+          "terminalToSwiftReturn": {
+            "samples": 2195,
+            "p50": 1.02,
+            "p95": 5.19,
+            "p99": 10.64,
+            "max": 17.63
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 2195,
+            "p50": 16.22,
+            "p95": 39.24,
+            "p99": 56.36,
+            "max": 119.59
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 2195,
+            "p50": 121.95,
+            "p95": 164.29,
+            "p99": 236.39,
+            "max": 306.04
+          },
+          "terminal_frameToCore": {
+            "samples": 2195,
+            "p50": 121.32,
+            "p95": 157.12,
+            "p99": 202.72,
+            "max": 217.67
+          },
+          "terminal_localWriteToCoreDecoded": {
+            "samples": 2193,
+            "p50": 5.22,
+            "p95": 21.81,
+            "p99": 29.58,
+            "max": 55.55
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "gateways": {
+          "send": {
+            "observations": 474,
+            "maximum": 234050,
+            "p99": 234050,
+            "atLeast64KiB": 124
+          },
+          "receive": {
+            "observations": 474,
+            "maximum": 34665,
+            "p99": 1531,
+            "atLeast64KiB": 0
+          }
+        },
+        "core": {
+          "send": {
+            "observations": 553,
+            "maximum": 325497,
+            "p99": 306378,
+            "atLeast64KiB": 123
+          },
+          "receive": {
+            "observations": 553,
+            "maximum": 42730,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 32.73,
+        "snapshots": 5,
+        "groups": {
+          "core": {
+            "averageCores": 1.15,
+            "maxSampledRSSMiB": 1357.7
+          },
+          "gateways": {
+            "averageCores": 2.35,
+            "maxSampledRSSMiB": 4191.0
+          },
+          "loaders": {
+            "averageCores": 1.1,
+            "maxSampledRSSMiB": 3693.5
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 1865
+    },
+    "isolated30": {
+      "target": 30000,
+      "scheduled": 1190787,
+      "windowSent": 270049,
+      "windowAcked": 107639,
+      "ackPerSecond": 2690.66,
+      "commonWindowSeconds": 40.005,
+      "cohortAcked": 118900,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 107639,
+        "p50": 222,
+        "p95": 2690,
+        "p99": 3932,
+        "p99UpperBoundExclusiveMilliseconds": 3933,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 22525.49
+      },
+      "cohortLatency": {
+        "count": 118900,
+        "p50": 234,
+        "p95": 10000,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 129074.21
+      },
+      "minimumOnline": 50000,
+      "minimumClientOnline": 49625,
+      "onlineSamples": 1,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 559785,
+          "p50": 1,
+          "p99": 331,
+          "overflow": 3577
+        },
+        "chunkToExecution": {
+          "count": 559785,
+          "p50": 1,
+          "p99": 4,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 559785,
+          "p50": 1,
+          "p99": 290,
+          "overflow": 3577
+        },
+        "resultToAck": {
+          "count": 559785,
+          "p50": 1,
+          "p99": 62,
+          "overflow": 0
+        },
+        "successfulOriginalSendToAck": {
+          "count": 107708,
+          "p50": 177,
+          "p99": 396,
+          "overflow": 63
+        }
+      },
+      "worstFiveSecondServerP99Ms": 1001,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "noRefusedColdOwnerReads": true,
+        "successfulSendCoverage": false,
+        "successfulSendLatency": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 0
+      },
+      "passed": false,
+      "overflow": 813686,
+      "endQueue": 106854,
+      "heartbeatsMissed": 192,
+      "sendWireSubmissions": 622614,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 386328
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_INVALID_ARGUMENT": 22,
+        "SERVER_REJECTED_SERVER_BUSY": 1907
+      },
+      "loaderProcessCPUSeconds": 36.526,
+      "prepared": {
+        "messages": 1212000,
+        "loaderProcessCPUSeconds": 2.414
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true,
+        "requireSuccessfulOriginalSendTiming": true,
+        "requirePreparedOwnerRoutes": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": 0,
+      "gatewayColdRouteRefusals": 0,
+      "rpc": {
+        "counts": {
+          "gateway": 8620,
+          "gateway_rpc_batch": 1377,
+          "gatewayNoBatchQueue": 5146,
+          "frameEnqueuedNoTerminal": 46,
+          "room_actor": 1671,
+          "room_rpc_batch": 1343,
+          "room_rpc": 1,
+          "noMatchingPhysicalBatch": 1764,
+          "noTerminalMissingOrAmbiguousCore": 25
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {
+          "executing_rooms": {
+            "min": 415,
+            "max": 415,
+            "samples": 1
+          },
+          "idle_subscription_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "active_rooms": {
+            "min": 25251,
+            "max": 25251,
+            "samples": 1
+          },
+          "restoring_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "activation_waiters": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "outstanding_commands": {
+            "min": 504,
+            "max": 504,
+            "samples": 1
+          },
+          "outstanding_bytes": {
+            "min": 915264,
+            "max": 915264,
+            "samples": 1
+          },
+          "command_rooms": {
+            "min": 448,
+            "max": 448,
+            "samples": 1
+          }
+        },
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 1710,
+            "p50": 0.88,
+            "p95": 11.8,
+            "p99": 14.81,
+            "max": 29.94
+          },
+          "beforeNIOQueue": {
+            "samples": 1377,
+            "p50": 0.02,
+            "p95": 0.11,
+            "p99": 0.52,
+            "max": 1.78
+          },
+          "callerResumeToResultReady": {
+            "samples": 1343,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.25
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 1343,
+            "p50": 0.0,
+            "p95": 0.08,
+            "p99": 3.68,
+            "max": 11.02
+          },
+          "controlToCallerResume": {
+            "samples": 1343,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.01
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 1377,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.49
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 1343,
+            "p50": 17.09,
+            "p95": 47.42,
+            "p99": 74.12,
+            "max": 118.99
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 1343,
+            "p50": 45.32,
+            "p95": 100.49,
+            "p99": 158.26,
+            "max": 231.08
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 1333,
+            "p50": 146.8,
+            "p95": 221.41,
+            "p99": 261.55,
+            "max": 21989.38
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 1331,
+            "p50": 291.69,
+            "p95": 391.27,
+            "p99": 449.74,
+            "max": 490.13
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 1710,
+            "p50": 166.95,
+            "p95": 286.37,
+            "p99": 29998.34,
+            "max": 30000.72
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 46,
+            "p50": 29997.06,
+            "p95": 29999.78,
+            "p99": 30000.29,
+            "max": 30000.29
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 3474,
+            "p50": 0.11,
+            "p95": 4.75,
+            "p99": 7.05,
+            "max": 12.75
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 8620,
+            "p50": 0.0,
+            "p95": 202.98,
+            "p99": 295.31,
+            "max": 30002.01
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 5146,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.16
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 1710,
+            "p50": 1.68,
+            "p95": 10.15,
+            "p99": 14.23,
+            "max": 27.06
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 3474,
+            "p50": 21.75,
+            "p95": 249.98,
+            "p99": 29999.44,
+            "max": 30001.9
+          },
+          "groupJoinToCallerResume": {
+            "samples": 1343,
+            "p50": 3.43,
+            "p95": 32.9,
+            "p99": 40.49,
+            "max": 76.36
+          },
+          "groupJoinToControlResume": {
+            "samples": 1343,
+            "p50": 3.43,
+            "p95": 32.9,
+            "p99": 40.49,
+            "max": 76.36
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 3474,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 1.24
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 1343,
+            "p50": 13.82,
+            "p95": 33.09,
+            "p99": 55.87,
+            "max": 80.13
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 1343,
+            "p50": 21.46,
+            "p95": 53.72,
+            "p99": 71.74,
+            "max": 100.67
+          },
+          "nioQueue": {
+            "samples": 1377,
+            "p50": 0.07,
+            "p95": 11.2,
+            "p99": 13.29,
+            "max": 28.41
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 2,
+            "p50": 21905.76,
+            "p95": 21906.66,
+            "p99": 21906.66,
+            "max": 21906.66
+          },
+          "noTerminal_frameToCore": {
+            "samples": 21,
+            "p50": 151.66,
+            "p95": 51820.07,
+            "p99": 51820.58,
+            "max": 51820.58
+          },
+          "noTerminal_localWriteToCoreDecoded": {
+            "samples": 21,
+            "p50": 151.17,
+            "p95": 51807.09,
+            "p99": 51820.5,
+            "max": 51820.5
+          },
+          "owner_cross_room_execute": {
+            "samples": 180,
+            "p50": 4.17,
+            "p95": 24.22,
+            "p99": 43.82,
+            "max": 56.68
+          },
+          "owner_ready_wait": {
+            "samples": 1671,
+            "p50": 0.15,
+            "p95": 3.23,
+            "p99": 8.42,
+            "max": 19.27
+          },
+          "owner_worker_busy": {
+            "samples": 94,
+            "p50": 0.93,
+            "p95": 18.68,
+            "p99": 30.12,
+            "max": 30.12
+          },
+          "receiver_authentication": {
+            "samples": 1343,
+            "p50": 0.21,
+            "p95": 0.39,
+            "p99": 1.0,
+            "max": 7.49
+          },
+          "receiver_batch_part_write": {
+            "samples": 4150,
+            "p50": 6.82,
+            "p95": 19.01,
+            "p99": 26.72,
+            "max": 53.43
+          },
+          "receiver_decoded_frame_to_auth": {
+            "samples": 1343,
+            "p50": 96.39,
+            "p95": 153.66,
+            "p99": 211.99,
+            "max": 221.84
+          },
+          "result_ready_to_ack_write": {
+            "samples": 8620,
+            "p50": 0.18,
+            "p95": 16.21,
+            "p99": 66.18,
+            "max": 317.42
+          },
+          "room_queue_wait": {
+            "samples": 1671,
+            "p50": 1.6,
+            "p95": 19.22,
+            "p99": 46.0,
+            "max": 117.46
+          },
+          "rpcLocalWrite": {
+            "samples": 1377,
+            "p50": 0.03,
+            "p95": 11.59,
+            "p99": 13.51,
+            "max": 16.72
+          },
+          "terminalToSwiftReturn": {
+            "samples": 1331,
+            "p50": 0.85,
+            "p95": 4.7,
+            "p99": 9.56,
+            "max": 21.89
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 1331,
+            "p50": 18.22,
+            "p95": 48.46,
+            "p99": 87.6,
+            "max": 140.66
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 1331,
+            "p50": 107.8,
+            "p95": 171.4,
+            "p99": 202.17,
+            "max": 234.75
+          },
+          "terminal_frameToCore": {
+            "samples": 1331,
+            "p50": 105.87,
+            "p95": 162.25,
+            "p99": 219.2,
+            "max": 226.75
+          },
+          "terminal_localWriteToCoreDecoded": {
+            "samples": 1331,
+            "p50": 6.39,
+            "p95": 25.6,
+            "p99": 47.17,
+            "max": 95.24
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "core": {
+          "send": {
+            "observations": 559,
+            "maximum": 225075,
+            "p99": 111312,
+            "atLeast64KiB": 118
+          },
+          "receive": {
+            "observations": 559,
+            "maximum": 90942,
+            "p99": 0,
+            "atLeast64KiB": 1
+          }
+        },
+        "gateways": {
+          "send": {
+            "observations": 480,
+            "maximum": 415926,
+            "p99": 413051,
+            "atLeast64KiB": 145
+          },
+          "receive": {
+            "observations": 480,
+            "maximum": 52713,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 31.39,
+        "snapshots": 5,
+        "groups": {
+          "core": {
+            "averageCores": 0.36,
+            "maxSampledRSSMiB": 1213.4
+          },
+          "gateways": {
+            "averageCores": 1.83,
+            "maxSampledRSSMiB": 4475.4
+          },
+          "loaders": {
+            "averageCores": 0.96,
+            "maxSampledRSSMiB": 3790.9
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 0
+    },
+    "after50": {
+      "target": 50000,
+      "scheduled": 1938446,
+      "windowSent": 191651,
+      "windowAcked": 7179,
+      "ackPerSecond": 179.42,
+      "commonWindowSeconds": 40.011,
+      "cohortAcked": 12516,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 7179,
+        "p50": 198,
+        "p95": 400,
+        "p99": 1728,
+        "p99UpperBoundExclusiveMilliseconds": 1729,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 19374.11
+      },
+      "cohortLatency": {
+        "count": 12516,
+        "p50": 339,
+        "p95": 10000,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 128977.89
+      },
+      "minimumOnline": 0,
+      "minimumClientOnline": 49469,
+      "onlineSamples": 0,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 459589,
+          "p50": 1,
+          "p99": 68,
+          "overflow": 3681
+        },
+        "chunkToExecution": {
+          "count": 459589,
+          "p50": 1,
+          "p99": 1,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 459589,
+          "p50": 1,
+          "p99": 17,
+          "overflow": 3681
+        },
+        "resultToAck": {
+          "count": 459589,
+          "p50": 1,
+          "p99": 39,
+          "overflow": 0
+        },
+        "successfulOriginalSendToAck": {
+          "count": 142,
+          "p50": 1001,
+          "p99": 1001,
+          "overflow": 142
+        }
+      },
+      "worstFiveSecondServerP99Ms": 1001,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": true,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "noRefusedColdOwnerReads": true,
+        "successfulSendCoverage": false,
+        "successfulSendLatency": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 0
+      },
+      "passed": false,
+      "overflow": 1635357,
+      "endQueue": 110688,
+      "heartbeatsMissed": 1111,
+      "sendWireSubmissions": 549263,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 399904
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_SERVER_BUSY": 2876
+      },
+      "loaderProcessCPUSeconds": 36.362,
+      "prepared": {
+        "messages": 2012000,
+        "loaderProcessCPUSeconds": 3.981
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true,
+        "requireSuccessfulOriginalSendTiming": true,
+        "requirePreparedOwnerRoutes": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": 0,
+      "gatewayColdRouteRefusals": 0,
+      "rpc": {
+        "counts": {
+          "gateway": 7830,
+          "gateway_rpc_batch": 129,
+          "gatewayNoBatchQueue": 6650,
+          "frameEnqueuedNoTerminal": 75,
+          "room_actor": 158,
+          "room_rpc_batch": 126,
+          "noMatchingPhysicalBatch": 1019,
+          "noTerminalMissingOrAmbiguousCore": 3
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {},
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 161,
+            "p50": 2.26,
+            "p95": 12.74,
+            "p99": 24.82,
+            "max": 24.82
+          },
+          "beforeNIOQueue": {
+            "samples": 129,
+            "p50": 0.03,
+            "p95": 0.25,
+            "p99": 0.3,
+            "max": 0.37
+          },
+          "callerResumeToResultReady": {
+            "samples": 126,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.01
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 126,
+            "p50": 0.0,
+            "p95": 0.43,
+            "p99": 2.84,
+            "max": 6.24
+          },
+          "controlToCallerResume": {
+            "samples": 126,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.0
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 129,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.01,
+            "max": 0.01
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 126,
+            "p50": 14.39,
+            "p95": 53.02,
+            "p99": 56.07,
+            "max": 69.82
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 126,
+            "p50": 44.31,
+            "p95": 92.54,
+            "p99": 113.01,
+            "max": 118.88
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 85,
+            "p50": 128.36,
+            "p95": 218.74,
+            "p99": 999.5,
+            "max": 999.5
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 54,
+            "p50": 212.39,
+            "p95": 326.36,
+            "p99": 352.13,
+            "max": 352.13
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 161,
+            "p50": 206.83,
+            "p95": 29999.09,
+            "p99": 30000.56,
+            "max": 30000.99
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 75,
+            "p50": 29987.58,
+            "p95": 29999.56,
+            "p99": 30000.79,
+            "max": 30000.79
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 1180,
+            "p50": 0.0,
+            "p95": 5.81,
+            "p99": 8.56,
+            "max": 13.92
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 7830,
+            "p50": 0.0,
+            "p95": 14.65,
+            "p99": 227.88,
+            "max": 30002.82
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 6650,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.34
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 161,
+            "p50": 2.04,
+            "p95": 13.57,
+            "p99": 19.25,
+            "max": 46.88
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 1180,
+            "p50": 0.0,
+            "p95": 29988.81,
+            "p99": 30000.92,
+            "max": 30002.15
+          },
+          "groupJoinToCallerResume": {
+            "samples": 126,
+            "p50": 7.18,
+            "p95": 44.25,
+            "p99": 52.95,
+            "max": 54.79
+          },
+          "groupJoinToControlResume": {
+            "samples": 126,
+            "p50": 7.18,
+            "p95": 44.25,
+            "p99": 52.95,
+            "max": 54.79
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 1180,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.13
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 126,
+            "p50": 6.46,
+            "p95": 17.91,
+            "p99": 23.97,
+            "max": 23.99
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 126,
+            "p50": 17.91,
+            "p95": 56.08,
+            "p99": 62.46,
+            "max": 62.5
+          },
+          "nioQueue": {
+            "samples": 129,
+            "p50": 0.19,
+            "p95": 11.4,
+            "p99": 12.53,
+            "max": 12.53
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 31,
+            "p50": 44.44,
+            "p95": 850.0,
+            "p99": 866.59,
+            "max": 866.59
+          },
+          "noTerminal_frameToCore": {
+            "samples": 72,
+            "p50": 110.85,
+            "p95": 147.89,
+            "p99": 14716.75,
+            "max": 14716.75
+          },
+          "noTerminal_localWriteToCoreDecoded": {
+            "samples": 72,
+            "p50": 39.81,
+            "p95": 116.4,
+            "p99": 14716.62,
+            "max": 14716.62
+          },
+          "owner_cross_room_execute": {
+            "samples": 15,
+            "p50": 2.69,
+            "p95": 16.02,
+            "p99": 16.02,
+            "max": 16.02
+          },
+          "owner_ready_wait": {
+            "samples": 158,
+            "p50": 0.12,
+            "p95": 1.7,
+            "p99": 4.32,
+            "max": 5.8
+          },
+          "owner_worker_busy": {
+            "samples": 17,
+            "p50": 0.83,
+            "p95": 11.69,
+            "p99": 11.69,
+            "max": 11.69
+          },
+          "receiver_authentication": {
+            "samples": 126,
+            "p50": 0.22,
+            "p95": 0.39,
+            "p99": 0.43,
+            "max": 2.41
+          },
+          "receiver_batch_part_write": {
+            "samples": 382,
+            "p50": 2.69,
+            "p95": 14.05,
+            "p99": 16.77,
+            "max": 17.77
+          },
+          "receiver_decoded_frame_to_auth": {
+            "samples": 126,
+            "p50": 60.27,
+            "p95": 100.43,
+            "p99": 103.57,
+            "max": 124.55
+          },
+          "result_ready_to_ack_write": {
+            "samples": 7828,
+            "p50": 0.19,
+            "p95": 12.88,
+            "p99": 37.85,
+            "max": 309.25
+          },
+          "room_queue_wait": {
+            "samples": 158,
+            "p50": 1.46,
+            "p95": 11.9,
+            "p99": 18.84,
+            "max": 20.34
+          },
+          "rpcLocalWrite": {
+            "samples": 129,
+            "p50": 0.03,
+            "p95": 11.38,
+            "p99": 12.24,
+            "max": 12.82
+          },
+          "terminalToSwiftReturn": {
+            "samples": 54,
+            "p50": 1.36,
+            "p95": 4.01,
+            "p99": 9.73,
+            "max": 9.73
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 54,
+            "p50": 26.14,
+            "p95": 41.32,
+            "p99": 47.02,
+            "max": 47.02
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 54,
+            "p50": 121.8,
+            "p95": 166.12,
+            "p99": 166.51,
+            "max": 166.51
+          },
+          "terminal_frameToCore": {
+            "samples": 54,
+            "p50": 35.44,
+            "p95": 104.19,
+            "p99": 105.08,
+            "max": 105.08
+          },
+          "terminal_localWriteToCoreDecoded": {
+            "samples": 54,
+            "p50": 9.04,
+            "p95": 20.08,
+            "p99": 21.52,
+            "max": 21.52
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "core": {
+          "send": {
+            "observations": 558,
+            "maximum": 448776,
+            "p99": 432444,
+            "atLeast64KiB": 156
+          },
+          "receive": {
+            "observations": 558,
+            "maximum": 0,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        },
+        "gateways": {
+          "send": {
+            "observations": 473,
+            "maximum": 224356,
+            "p99": 53209,
+            "atLeast64KiB": 3
+          },
+          "receive": {
+            "observations": 473,
+            "maximum": 0,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 35.31,
+        "snapshots": 5,
+        "groups": {
+          "core": {
+            "averageCores": 0.01,
+            "maxSampledRSSMiB": 1128.6
+          },
+          "gateways": {
+            "averageCores": 1.55,
+            "maxSampledRSSMiB": 4080.3
+          },
+          "loaders": {
+            "averageCores": 0.88,
+            "maxSampledRSSMiB": 4229.4
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 0
+    },
+    "final30": {
+      "target": 30000,
+      "scheduled": 1187374,
+      "windowSent": 229294,
+      "windowAcked": 65335,
+      "ackPerSecond": 1632.87,
+      "commonWindowSeconds": 40.013,
+      "cohortAcked": 77867,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 65335,
+        "p50": 189,
+        "p95": 606,
+        "p99": 2843,
+        "p99UpperBoundExclusiveMilliseconds": 2844,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 20161.57
+      },
+      "cohortLatency": {
+        "count": 77867,
+        "p50": 197,
+        "p95": 10000,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 126920.17
+      },
+      "minimumOnline": 50000,
+      "minimumClientOnline": 49609,
+      "onlineSamples": 1,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 501145,
+          "p50": 1,
+          "p99": 291,
+          "overflow": 3578
+        },
+        "chunkToExecution": {
+          "count": 501145,
+          "p50": 1,
+          "p99": 3,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 501145,
+          "p50": 1,
+          "p99": 274,
+          "overflow": 3578
+        },
+        "resultToAck": {
+          "count": 501145,
+          "p50": 1,
+          "p99": 33,
+          "overflow": 0
+        },
+        "successfulOriginalSendToAck": {
+          "count": 61839,
+          "p50": 164,
+          "p99": 322,
+          "overflow": 65
+        }
+      },
+      "worstFiveSecondServerP99Ms": 1001,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "noRefusedColdOwnerReads": true,
+        "successfulSendCoverage": false,
+        "successfulSendLatency": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 0
+      },
+      "passed": false,
+      "overflow": 851549,
+      "endQueue": 106148,
+      "heartbeatsMissed": 463,
+      "sendWireSubmissions": 566238,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 378946
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_SERVER_BUSY": 2400
+      },
+      "loaderProcessCPUSeconds": 35.007,
+      "prepared": {
+        "messages": 1212000,
+        "loaderProcessCPUSeconds": 2.362
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true,
+        "requireSuccessfulOriginalSendTiming": true,
+        "requirePreparedOwnerRoutes": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": 0,
+      "gatewayColdRouteRefusals": 0,
+      "rpc": {
+        "counts": {
+          "gateway": 8209,
+          "gateway_rpc_batch": 894,
+          "gatewayNoBatchQueue": 5201,
+          "frameEnqueuedNoTerminal": 70,
+          "room_actor": 1093,
+          "room_rpc_batch": 879,
+          "room_rpc": 1,
+          "noMatchingPhysicalBatch": 1901,
+          "noTerminalMissingOrAmbiguousCore": 11
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {
+          "executing_rooms": {
+            "min": 251,
+            "max": 251,
+            "samples": 1
+          },
+          "idle_subscription_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "active_rooms": {
+            "min": 25000,
+            "max": 25000,
+            "samples": 1
+          },
+          "restoring_rooms": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "activation_waiters": {
+            "min": 0,
+            "max": 0,
+            "samples": 1
+          },
+          "outstanding_commands": {
+            "min": 301,
+            "max": 301,
+            "samples": 1
+          },
+          "outstanding_bytes": {
+            "min": 546616,
+            "max": 546616,
+            "samples": 1
+          },
+          "command_rooms": {
+            "min": 255,
+            "max": 255,
+            "samples": 1
+          }
+        },
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 1107,
+            "p50": 0.91,
+            "p95": 11.78,
+            "p99": 14.07,
+            "max": 22.38
+          },
+          "beforeNIOQueue": {
+            "samples": 890,
+            "p50": 0.02,
+            "p95": 0.09,
+            "p99": 0.43,
+            "max": 0.89
+          },
+          "callerResumeToResultReady": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 2.46
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 1.12,
+            "p99": 3.87,
+            "max": 7.8
+          },
+          "controlToCallerResume": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.01
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 890,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.05
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 879,
+            "p50": 13.12,
+            "p95": 40.03,
+            "p99": 51.85,
+            "max": 73.23
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 879,
+            "p50": 41.71,
+            "p95": 80.64,
+            "p99": 102.05,
+            "max": 132.76
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 848,
+            "p50": 135.46,
+            "p95": 199.68,
+            "p99": 255.91,
+            "max": 12152.21
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 820,
+            "p50": 269.39,
+            "p95": 398.56,
+            "p99": 447.96,
+            "max": 3183.61
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 1107,
+            "p50": 152.76,
+            "p95": 6812.04,
+            "p99": 29998.02,
+            "max": 30001.18
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 70,
+            "p50": 29995.57,
+            "p95": 29999.42,
+            "p99": 30001.04,
+            "max": 30001.04
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 3008,
+            "p50": 0.01,
+            "p95": 4.27,
+            "p99": 6.87,
+            "max": 13.77
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 8209,
+            "p50": 0.0,
+            "p95": 172.65,
+            "p99": 280.19,
+            "max": 30010.66
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 5201,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.01,
+            "max": 0.21
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 1107,
+            "p50": 1.19,
+            "p95": 9.55,
+            "p99": 12.66,
+            "max": 22.33
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 3008,
+            "p50": 14.24,
+            "p95": 204.88,
+            "p99": 29999.09,
+            "max": 30009.56
+          },
+          "groupJoinToCallerResume": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 27.7,
+            "p99": 37.83,
+            "max": 41.65
+          },
+          "groupJoinToControlResume": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 27.7,
+            "p99": 37.83,
+            "max": 41.65
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 3008,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.01,
+            "max": 0.2
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 879,
+            "p50": 13.7,
+            "p95": 33.63,
+            "p99": 45.88,
+            "max": 57.6
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 879,
+            "p50": 17.11,
+            "p95": 51.95,
+            "p99": 65.75,
+            "max": 69.42
+          },
+          "nioQueue": {
+            "samples": 890,
+            "p50": 0.07,
+            "p95": 11.3,
+            "p99": 12.88,
+            "max": 13.92
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 28,
+            "p50": 96.74,
+            "p95": 132.1,
+            "p99": 12047.84,
+            "max": 12047.84
+          },
+          "noTerminal_frameToCore": {
+            "samples": 59,
+            "p50": 134.68,
+            "p95": 3071.05,
+            "p99": 28342.16,
+            "max": 28342.16
+          },
+          "noTerminal_localWriteToCoreDecoded": {
+            "samples": 59,
+            "p50": 21.07,
+            "p95": 3070.8,
+            "p99": 28341.83,
+            "max": 28341.83
+          },
+          "owner_cross_room_execute": {
+            "samples": 141,
+            "p50": 4.5,
+            "p95": 23.55,
+            "p99": 33.64,
+            "max": 50.22
+          },
+          "owner_ready_wait": {
+            "samples": 1093,
+            "p50": 0.13,
+            "p95": 1.7,
+            "p99": 4.31,
+            "max": 11.98
+          },
+          "owner_worker_busy": {
+            "samples": 48,
+            "p50": 0.88,
+            "p95": 11.44,
+            "p99": 22.68,
+            "max": 22.68
+          },
+          "receiver_authentication": {
+            "samples": 879,
+            "p50": 0.22,
+            "p95": 0.39,
+            "p99": 0.89,
+            "max": 9.09
+          },
+          "receiver_batch_part_write": {
+            "samples": 2737,
+            "p50": 7.58,
+            "p95": 19.69,
+            "p99": 24.99,
+            "max": 32.84
+          },
+          "receiver_decoded_frame_to_auth": {
+            "samples": 879,
+            "p50": 91.61,
+            "p95": 134.56,
+            "p99": 182.42,
+            "max": 185.71
+          },
+          "receiver_endpoint_to_auth": {
+            "samples": 879,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0,
+            "max": 0.01
+          },
+          "receiver_frame_to_task": {
+            "samples": 879,
+            "p50": 2.67,
+            "p95": 8.9,
+            "p99": 11.78,
+            "max": 12.61
+          },
+          "receiver_task_to_endpoint": {
+            "samples": 879,
+            "p50": 87.63,
+            "p95": 132.65,
+            "p99": 177.33,
+            "max": 182.15
+          },
+          "result_ready_to_ack_write": {
+            "samples": 8208,
+            "p50": 0.19,
+            "p95": 13.13,
+            "p99": 32.14,
+            "max": 135.85
+          },
+          "room_queue_wait": {
+            "samples": 1093,
+            "p50": 1.71,
+            "p95": 20.04,
+            "p99": 40.84,
+            "max": 72.71
+          },
+          "rpcLocalWrite": {
+            "samples": 890,
+            "p50": 0.03,
+            "p95": 11.04,
+            "p99": 11.89,
+            "max": 13.71
+          },
+          "terminalToSwiftReturn": {
+            "samples": 820,
+            "p50": 0.89,
+            "p95": 4.36,
+            "p99": 6.41,
+            "max": 12.25
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 820,
+            "p50": 15.22,
+            "p95": 33.58,
+            "p99": 40.91,
+            "max": 52.29
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 820,
+            "p50": 105.04,
+            "p95": 176.34,
+            "p99": 210.19,
+            "max": 2929.61
+          },
+          "terminal_frameToCore": {
+            "samples": 820,
+            "p50": 99.15,
+            "p95": 136.57,
+            "p99": 180.7,
+            "max": 186.87
+          },
+          "terminal_localWriteToCoreDecoded": {
+            "samples": 820,
+            "p50": 2.5,
+            "p95": 18.53,
+            "p99": 26.92,
+            "max": 32.87
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "gateways": {
+          "send": {
+            "observations": 477,
+            "maximum": 258146,
+            "p99": 258088,
+            "atLeast64KiB": 80
+          },
+          "receive": {
+            "observations": 477,
+            "maximum": 24524,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        },
+        "core": {
+          "send": {
+            "observations": 553,
+            "maximum": 245692,
+            "p99": 245634,
+            "atLeast64KiB": 146
+          },
+          "receive": {
+            "observations": 553,
+            "maximum": 57242,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 32.78,
+        "snapshots": 5,
+        "groups": {
+          "core": {
+            "averageCores": 0.39,
+            "maxSampledRSSMiB": 1156.8
+          },
+          "gateways": {
+            "averageCores": 1.81,
+            "maxSampledRSSMiB": 4211.6
+          },
+          "loaders": {
+            "averageCores": 0.94,
+            "maxSampledRSSMiB": 3738.4
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 0
+    },
+    "final50": {
+      "target": 50000,
+      "scheduled": 1795301,
+      "windowSent": 177243,
+      "windowAcked": 3090,
+      "ackPerSecond": 77.23,
+      "commonWindowSeconds": 40.009,
+      "cohortAcked": 7033,
+      "cohortComplete": false,
+      "windowLatency": {
+        "count": 3090,
+        "p50": 200,
+        "p95": 920,
+        "p99": 5758,
+        "p99UpperBoundExclusiveMilliseconds": 5759,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 18811.97
+      },
+      "cohortLatency": {
+        "count": 7033,
+        "p50": 10000,
+        "p95": 10000,
+        "p99": 10000,
+        "p99UpperBoundExclusiveMilliseconds": null,
+        "bucketWidthMilliseconds": 1,
+        "overflowLowerBoundMilliseconds": 10000,
+        "maximum": 126381.41
+      },
+      "minimumOnline": 0,
+      "minimumClientOnline": 49574,
+      "onlineSamples": 0,
+      "clientOnlineSampleSeconds": 40,
+      "serverMs": {
+        "chunkToAck": {
+          "count": 438329,
+          "p50": 1,
+          "p99": 158,
+          "overflow": 3670
+        },
+        "chunkToExecution": {
+          "count": 438329,
+          "p50": 1,
+          "p99": 2,
+          "overflow": 0
+        },
+        "executionToResult": {
+          "count": 438329,
+          "p50": 1,
+          "p99": 20,
+          "overflow": 3670
+        },
+        "resultToAck": {
+          "count": 438329,
+          "p50": 1,
+          "p99": 63,
+          "overflow": 0
+        },
+        "successfulOriginalSendToAck": {
+          "count": 128,
+          "p50": 1001,
+          "p99": 1001,
+          "overflow": 128
+        }
+      },
+      "worstFiveSecondServerP99Ms": 1001,
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "noRefusedColdOwnerReads": true,
+        "successfulSendCoverage": false,
+        "successfulSendLatency": false,
+        "preparedBeforeBarrier": true
+      },
+      "preparationSQLDelta": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0,
+        "ownerRouteReads": 0
+      },
+      "passed": false,
+      "overflow": 1507046,
+      "endQueue": 110607,
+      "heartbeatsMissed": 1289,
+      "sendWireSubmissions": 503378,
+      "sendDeferrals": {
+        "DEFERRED_admissionUnavailable": 350092
+      },
+      "sendServerRejections": {
+        "SERVER_REJECTED_SERVER_BUSY": 3423
+      },
+      "loaderProcessCPUSeconds": 34.283,
+      "prepared": {
+        "messages": 2012000,
+        "loaderProcessCPUSeconds": 4.046
+      },
+      "databaseProof": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true,
+        "requireRoomLookupReadProof": true,
+        "requireSuccessfulOriginalSendTiming": true,
+        "requirePreparedOwnerRoutes": true
+      },
+      "workingSet": {
+        "online": 50000,
+        "eligibleSenders": 50000,
+        "activeRooms": 25000,
+        "fixtureRooms": 25000
+      },
+      "initializedConnections": 50000,
+      "clearedAfterRun": true,
+      "coreColdRouteRefusals": 0,
+      "gatewayColdRouteRefusals": 0,
+      "rpc": {
+        "counts": {
+          "gateway_rpc_batch": 83,
+          "gateway": 7214,
+          "gatewayNoBatchQueue": 5652,
+          "frameEnqueuedNoTerminal": 63,
+          "room_actor": 86,
+          "room_rpc_batch": 72,
+          "noMatchingPhysicalBatch": 1464,
+          "noTerminalMissingOrAmbiguousCore": 11
+        },
+        "cachedLocationsBeforeLoad": {},
+        "coreLifecycle": {},
+        "milliseconds": {
+          "batchStartToFrameEnqueued": {
+            "samples": 98,
+            "p50": 3.31,
+            "p95": 27.98,
+            "p99": 32.64,
+            "max": 32.64
+          },
+          "beforeNIOQueue": {
+            "samples": 83,
+            "p50": 0.03,
+            "p95": 0.53,
+            "p99": 0.55,
+            "max": 0.55
+          },
+          "callerResumeToResultReady": {
+            "samples": 72,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.01
+          },
+          "collectorSettleToGroupJoin": {
+            "samples": 72,
+            "p50": 0.0,
+            "p95": 2.52,
+            "p99": 2.77,
+            "max": 2.77
+          },
+          "controlToCallerResume": {
+            "samples": 72,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.09,
+            "max": 0.09
+          },
+          "creditAndFrameEnqueue": {
+            "samples": 83,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "dispatchToFirstRoomResult": {
+            "samples": 72,
+            "p50": 21.09,
+            "p95": 54.61,
+            "p99": 57.99,
+            "max": 57.99
+          },
+          "dispatchToLastRoomResult": {
+            "samples": 72,
+            "p50": 40.23,
+            "p95": 97.67,
+            "p99": 105.71,
+            "max": 105.71
+          },
+          "frameEnqueueToFirstPartial": {
+            "samples": 35,
+            "p50": 87.43,
+            "p95": 143.56,
+            "p99": 2717.13,
+            "max": 2717.13
+          },
+          "frameEnqueueToTerminal": {
+            "samples": 20,
+            "p50": 82.78,
+            "p95": 109.82,
+            "p99": 199.65,
+            "max": 199.65
+          },
+          "frameEnqueuedToItemResult": {
+            "samples": 98,
+            "p50": 29945.93,
+            "p95": 30001.27,
+            "p99": 30049.34,
+            "max": 30049.34
+          },
+          "frameEnqueuedToTraceEndWithoutTerminal": {
+            "samples": 63,
+            "p50": 29993.68,
+            "p95": 30000.74,
+            "p99": 30048.72,
+            "max": 30048.72
+          },
+          "gatewayDispatchToQueue": {
+            "samples": 1562,
+            "p50": 0.0,
+            "p95": 4.57,
+            "p99": 16.79,
+            "max": 35.25
+          },
+          "gatewayDispatchToReturn": {
+            "samples": 7214,
+            "p50": 0.0,
+            "p95": 14.39,
+            "p99": 131.16,
+            "max": 30049.94
+          },
+          "gatewayDispatchToReturnWithoutBatchQueue": {
+            "samples": 5652,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.02,
+            "max": 0.06
+          },
+          "gatewayQueueToBatchStart": {
+            "samples": 98,
+            "p50": 0.73,
+            "p95": 26.65,
+            "p99": 43.13,
+            "max": 43.13
+          },
+          "gatewayQueueToItemResult": {
+            "samples": 1562,
+            "p50": 0.0,
+            "p95": 109.02,
+            "p99": 30000.57,
+            "max": 30049.93
+          },
+          "groupJoinToCallerResume": {
+            "samples": 72,
+            "p50": 6.46,
+            "p95": 38.52,
+            "p99": 49.1,
+            "max": 49.1
+          },
+          "groupJoinToControlResume": {
+            "samples": 72,
+            "p50": 6.46,
+            "p95": 38.52,
+            "p99": 49.1,
+            "max": 49.1
+          },
+          "itemResultToGatewayReturn": {
+            "samples": 1562,
+            "p50": 0.0,
+            "p95": 0.01,
+            "p99": 0.01,
+            "max": 0.06
+          },
+          "lastRoomToCollectorSettled": {
+            "samples": 72,
+            "p50": 2.55,
+            "p95": 12.42,
+            "p99": 17.55,
+            "max": 17.55
+          },
+          "lastRoomToTerminalReady": {
+            "samples": 72,
+            "p50": 12.16,
+            "p95": 50.1,
+            "p99": 60.12,
+            "max": 60.12
+          },
+          "nioQueue": {
+            "samples": 83,
+            "p50": 0.38,
+            "p95": 11.73,
+            "p99": 13.97,
+            "max": 13.97
+          },
+          "noTerminal_coreFirstToGatewayFirst": {
+            "samples": 15,
+            "p50": 33.71,
+            "p95": 2587.99,
+            "p99": 2587.99,
+            "max": 2587.99
+          },
+          "noTerminal_frameToCore": {
+            "samples": 52,
+            "p50": 94.63,
+            "p95": 116.72,
+            "p99": 118.97,
+            "max": 118.97
+          },
+          "noTerminal_localWriteToCoreDecoded": {
+            "samples": 52,
+            "p50": 24.31,
+            "p95": 38.47,
+            "p99": 44.9,
+            "max": 44.9
+          },
+          "owner_cross_room_execute": {
+            "samples": 11,
+            "p50": 3.86,
+            "p95": 8.47,
+            "p99": 8.47,
+            "max": 8.47
+          },
+          "owner_ready_wait": {
+            "samples": 86,
+            "p50": 0.17,
+            "p95": 3.34,
+            "p99": 5.92,
+            "max": 5.92
+          },
+          "owner_worker_busy": {
+            "samples": 9,
+            "p50": 0.79,
+            "p95": 13.49,
+            "p99": 13.49,
+            "max": 13.49
+          },
+          "receiver_authentication": {
+            "samples": 72,
+            "p50": 0.21,
+            "p95": 0.4,
+            "p99": 0.51,
+            "max": 0.51
+          },
+          "receiver_batch_part_write": {
+            "samples": 225,
+            "p50": 2.02,
+            "p95": 12.23,
+            "p99": 14.68,
+            "max": 14.75
+          },
+          "receiver_decoded_frame_to_auth": {
+            "samples": 72,
+            "p50": 62.91,
+            "p95": 84.24,
+            "p99": 88.47,
+            "max": 88.47
+          },
+          "receiver_endpoint_to_auth": {
+            "samples": 72,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.01,
+            "max": 0.01
+          },
+          "receiver_frame_to_task": {
+            "samples": 72,
+            "p50": 2.86,
+            "p95": 7.97,
+            "p99": 8.93,
+            "max": 8.93
+          },
+          "receiver_task_to_endpoint": {
+            "samples": 72,
+            "p50": 59.65,
+            "p95": 82.23,
+            "p99": 84.54,
+            "max": 84.54
+          },
+          "result_ready_to_ack_write": {
+            "samples": 7214,
+            "p50": 0.21,
+            "p95": 17.78,
+            "p99": 63.43,
+            "max": 230.02
+          },
+          "room_queue_wait": {
+            "samples": 86,
+            "p50": 1.83,
+            "p95": 6.4,
+            "p99": 20.67,
+            "max": 20.67
+          },
+          "rpcLocalWrite": {
+            "samples": 83,
+            "p50": 0.04,
+            "p95": 11.54,
+            "p99": 14.21,
+            "max": 14.21
+          },
+          "terminalToSwiftReturn": {
+            "samples": 20,
+            "p50": 1.85,
+            "p95": 19.82,
+            "p99": 19.83,
+            "max": 19.83
+          },
+          "terminal_coreFirstToGatewayFirst": {
+            "samples": 20,
+            "p50": 30.6,
+            "p95": 46.98,
+            "p99": 47.57,
+            "max": 47.57
+          },
+          "terminal_coreReadyToGatewayTerminal": {
+            "samples": 20,
+            "p50": 27.19,
+            "p95": 43.94,
+            "p99": 101.8,
+            "max": 101.8
+          },
+          "terminal_frameToCore": {
+            "samples": 20,
+            "p50": 38.69,
+            "p95": 48.2,
+            "p99": 55.6,
+            "max": 55.6
+          },
+          "terminal_localWriteToCoreDecoded": {
+            "samples": 20,
+            "p50": 32.03,
+            "p95": 42.95,
+            "p99": 44.7,
+            "max": 44.7
+          }
+        }
+      },
+      "rpcSocketQueuesBytes": {
+        "core": {
+          "send": {
+            "observations": 549,
+            "maximum": 343596,
+            "p99": 343596,
+            "atLeast64KiB": 147
+          },
+          "receive": {
+            "observations": 549,
+            "maximum": 0,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        },
+        "gateways": {
+          "send": {
+            "observations": 470,
+            "maximum": 289466,
+            "p99": 224814,
+            "atLeast64KiB": 81
+          },
+          "receive": {
+            "observations": 470,
+            "maximum": 0,
+            "p99": 0,
+            "atLeast64KiB": 0
+          }
+        }
+      },
+      "cpuAndMemory": {
+        "sampleSeconds": 37.37,
+        "snapshots": 5,
+        "groups": {
+          "core": {
+            "averageCores": 0.03,
+            "maxSampledRSSMiB": 957.9
+          },
+          "gateways": {
+            "averageCores": 1.61,
+            "maxSampledRSSMiB": 4576.3
+          },
+          "loaders": {
+            "averageCores": 0.89,
+            "maxSampledRSSMiB": 4132.1
+          }
+        }
+      },
+      "hostNetworkBufferDenialsBetweenSamples": 0
+    }
+  },
+  "idleHistory": {
+    "roomRows": 250001,
+    "dissolvedGroupRows": 200001,
+    "loaders": 6,
+    "gateways": 2,
+    "duration": 310.004,
+    "ready": 50000,
+    "onlineOnlyVerified": true,
+    "qualityPassed": true,
+    "heartbeatAcknowledged": 516577,
+    "heartbeatMissed": 0,
+    "roomAttempts": 0,
+    "messagesSent": 0,
+    "activeGatewayConnections": {
+      "min": 50000,
+      "max": 50000,
+      "samples": 60
+    },
+    "core": {
+      "startup": {
+        "active_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        },
+        "executing_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        },
+        "idle_subscription_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        },
+        "restoring_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        },
+        "peak_outstanding_commands": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        },
+        "completed_idle_retirements_total": {
+          "min": 0,
+          "max": 0,
+          "samples": 11,
+          "firstSeconds": -57.1,
+          "lastSeconds": -2.5
+        }
+      },
+      "idle": {
+        "active_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        },
+        "executing_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        },
+        "idle_subscription_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        },
+        "restoring_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        },
+        "peak_outstanding_commands": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        },
+        "completed_idle_retirements_total": {
+          "min": 0,
+          "max": 0,
+          "samples": 60,
+          "firstSeconds": 3.4,
+          "lastSeconds": 308.3
+        }
+      },
+      "after300Seconds": {
+        "active_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        },
+        "executing_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        },
+        "idle_subscription_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        },
+        "restoring_rooms": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        },
+        "peak_outstanding_commands": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        },
+        "completed_idle_retirements_total": {
+          "min": 0,
+          "max": 0,
+          "samples": 5,
+          "firstSeconds": 303.2,
+          "lastSeconds": 323.8
+        }
+      }
+    },
+    "build": "normal debug build, without volatile sink; idle functional regression only"
+  },
+  "functionalVerification": {
+    "targetedSwiftTestDiscoveryCounts": [
+      725,
+      76,
+      28,
+      73,
+      6
+    ],
+    "generatedDeploymentTests": 6,
+    "realPostgreSQL16Tests": [
+      "activationFencedBookkeeping",
+      "policyRemoteForwardPair"
+    ]
+  }
+}

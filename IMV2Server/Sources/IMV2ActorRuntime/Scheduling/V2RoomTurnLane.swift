@@ -122,50 +122,76 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         try await submit(decodedInvocation: V2RoomInvocation(request), deadline: deadline)
     }
     func submit(decodedInvocation: V2RoomInvocation<Request>,
-                deadline: ContinuousClock.Instant) async throws -> Response {
-        V2SendPathTrace.current?.mark("lane_submit_enter")
+                deadline: ContinuousClock.Instant, joinDispatchedWork: Bool = false) async throws -> Response {
         let requestID = UUID()
-        return try await withTaskCancellationHandler {
-            guard phase == .ready else { throw rejection() }
-            guard !Task.isCancelled else { throw V2RoomCallFailure.notAccepted(.cancelled) }
-            guard clock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-            pendingAdmissions += 1
-            defer { pendingAdmissions -= 1 }
-            let permit = try budget.acquire(roomID: token.roomID, byteCount: decodedInvocation.byteCount)
-            // Synchronous admission still consumes time; recheck cancellation and deadline.
-            guard phase == .ready, !Task.isCancelled, clock.now < deadline else {
-                let failure = phase != .ready ? rejection() : V2RoomCallFailure.notAccepted(
-                    Task.isCancelled ? .cancelled : .deadlineExceeded
-                )
-                budget.release(permit)
-                throw failure
-            }
-            let request = decodedInvocation.request
-            if case .profileVisibility = classify(request), permit.byteCount > 64 * 1_024 {
-                budget.release(permit)
-                throw V2RoomCallFailure.notAccepted(.invalidRequest)
-            }
-            guard nextOrdinal < UInt64.max else {
-                budget.release(permit)
-                throw V2RoomCallFailure.notAccepted(.overloaded)
-            }
-            nextOrdinal += 1
-            let ordinal = nextOrdinal
-            let admittedAt = clock.now
-            V2SendPathTrace.current?.mark("lane_admitted")
-            return try await withCheckedThrowingContinuation { continuation in
-                queue.append(Entry(
-                    id: requestID, permit: permit, request: request, ordinal: ordinal,
-                    admittedAt: admittedAt, deadline: deadline, continuation: continuation,
-                    reservationGrant: nil, reservationContinuation: nil
-                ))
-                trackDeadline(queueEntryID: requestID, deadline: deadline)
-                lastActivity = admittedAt
-                startConsumerIfNeeded()
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Response, any Error>) in
+                do {
+                    _ = try enqueue(decodedInvocation, id: requestID, deadline: deadline,
+                                    reply: .waiter(continuation), joinDispatchedWork: joinDispatchedWork)
+                } catch { continuation.resume(throwing: error) }
             }
         } onCancel: {
             Task { await self.withdraw(requestID, reason: .cancelled) }
         }
+        V2SendPathTrace.current?.mark("lane_submit_resumed")
+        return result
+    }
+
+    /// Returns only the ability to withdraw *queued* work. Once dispatched,
+    /// the room itself publishes the physical outcome, even after caller cancellation.
+    func enqueueJoined(_ invocation: V2RoomInvocation<Request>, deadline: ContinuousClock.Instant,
+        completion: @escaping @Sendable (Result<Response, V2RoomCallFailure>) -> Void
+    ) throws -> (@Sendable () -> Void)? {
+        let id = UUID()
+        guard try enqueue(invocation, id: id, deadline: deadline, reply: .callback(completion),
+                          joinDispatchedWork: true) else { return nil }
+        return { Task { await self.withdraw(id, reason: .cancelled) } }
+    }
+
+    private func enqueue(_ decodedInvocation: V2RoomInvocation<Request>, id requestID: UUID,
+        deadline: ContinuousClock.Instant, reply: ReplySink, joinDispatchedWork: Bool) throws -> Bool {
+        V2SendPathTrace.current?.mark("lane_submit_enter")
+        guard phase == .ready else { throw rejection() }
+        guard !Task.isCancelled else { throw V2RoomCallFailure.notAccepted(.cancelled) }
+        guard clock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
+        pendingAdmissions += 1
+        defer { pendingAdmissions -= 1 }
+        let permit = try budget.acquire(roomID: token.roomID, byteCount: decodedInvocation.byteCount)
+        // Synchronous admission still consumes time; recheck cancellation and deadline.
+        guard phase == .ready, !Task.isCancelled, clock.now < deadline else {
+            let failure = phase != .ready ? rejection() : V2RoomCallFailure.notAccepted(
+                Task.isCancelled ? .cancelled : .deadlineExceeded
+            )
+            budget.release(permit)
+            throw failure
+        }
+        let request = decodedInvocation.request
+        if case .profileVisibility = classify(request), permit.byteCount > 64 * 1_024 {
+            budget.release(permit)
+            throw V2RoomCallFailure.notAccepted(.invalidRequest)
+        }
+        guard nextOrdinal < UInt64.max else {
+            budget.release(permit)
+            throw V2RoomCallFailure.notAccepted(.overloaded)
+        }
+        nextOrdinal += 1
+        let ordinal = nextOrdinal
+        let admittedAt = clock.now
+        V2SendPathTrace.current?.mark("lane_admitted")
+        queue.append(Entry(
+            id: requestID, permit: permit, request: request, ordinal: ordinal,
+            admittedAt: admittedAt, deadline: deadline, continuation: reply,
+            reservationGrant: nil, reservationContinuation: nil, joinDispatchedWork: joinDispatchedWork
+        ))
+        if !joinDispatchedWork { trackDeadline(queueEntryID: requestID, deadline: deadline) }
+        lastActivity = admittedAt
+        startConsumerIfNeeded()
+        if joinDispatchedWork && queue.contains(requestID) {
+            trackDeadline(queueEntryID: requestID, deadline: deadline)
+            return true
+        }
+        return false
     }
 
     /// 原子地关闭准入。已接受的请求保留位置和租约直至完成；
@@ -350,11 +376,19 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
     }
 
     private func startConsumerIfNeeded() {
-        guard consumer == nil, reservation == nil, !queue.isEmpty,
+        guard consumerRequestedAt == nil, reservation == nil, let head = queue.first,
               phase == .ready || phase == .draining else { return }
         consumerRequestedAt = clock.now
         consumerStartedAt = nil
-        consumer = Task { await self.consume() }
+        if queue.count == 1, !configuration.durableSendCollectionWindowEnabled, schedulingClass(head) == .sendOperation {
+            // The room already owns the executor. Start its independent consumer here,
+            // so caller cancellation still cannot cancel a dispatched transaction.
+            let task = Task.immediate { await self.consume() }
+            // An executor can return synchronously and clear the ownership marker.
+            if consumerRequestedAt != nil { consumer = task }
+        } else {
+            consumer = Task { await self.consume() }
+        }
     }
 
     private func consume() async {
@@ -420,7 +454,10 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
             }
             executing = []
             for _ in 0..<count {
-                if let entry = queue.removeFirst() { executing.append(entry) }
+                if let entry = queue.removeFirst() {
+                    executing.append(entry)
+                    if entry.joinDispatchedWork && deadlines.count > 0 { forgetDeadline(entry.id) }
+                }
             }
             let turn = V2RoomTurn(
                 context: V2RoomTurnContext(
@@ -468,46 +505,56 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         let entries = executing
         executing.removeAll()
         lastActivity = clock.now
-        var uncertain = false
+        let failed: V2RoomCallFailure?
+        let uncertain: Bool
         switch completion {
         case .committed(let values) where values.count == entries.count:
+            failed = nil; uncertain = false
+        case .rolledBack(let reason):
+            failed = .rolledBack(reason); uncertain = reason == .authorityLost || reason == .staleActivation
+        case .outcomeUnknown, .committed:
+            failed = .outcomeUnknown; uncertain = true
+        }
+        // Before any callback can hand a result to the transport, release its
+        // physical permit or retain it under the uncertain activation's fence.
+        if uncertain {
+            phase = .uncertain
+            unresolved.append(contentsOf: entries.map(\.permit))
+        } else {
+            for entry in entries { budget.release(entry.permit) }
+        }
+        if let failed {
+            for entry in entries {
+                forgetDeadline(entry.id)
+                entry.continuation?.resume(throwing: failed)
+            }
+        } else if case .committed(let values) = completion {
             for (entry, value) in zip(entries, values) {
                 forgetDeadline(entry.id)
                 entry.continuation?.resume(returning: value)
             }
-        case .rolledBack(let reason):
-            for entry in entries {
-                forgetDeadline(entry.id)
-                entry.continuation?.resume(throwing: V2RoomCallFailure.rolledBack(reason))
-            }
-            if reason == .authorityLost || reason == .staleActivation { uncertain = true }
-        case .outcomeUnknown, .committed:
-            // 格式错误的执行器结果无法安全地与调用方逐一对应。
-            uncertain = true
-            for entry in entries {
-                forgetDeadline(entry.id)
-                entry.continuation?.resume(throwing: V2RoomCallFailure.outcomeUnknown)
-            }
         }
         if uncertain {
-            phase = .uncertain
-            unresolved.append(contentsOf: entries.map(\.permit))
             await rejectQueued(reason: .authorityLost)
             await onUncertain(token)
-        } else {
-            for entry in entries { budget.release(entry.permit) }
         }
     }
 
     private func withdraw(_ id: UUID, reason: V2RoomFailureReason) async {
         if let entry = queue.remove(id) {
             forgetDeadline(entry.id)
+            budget.release(entry.permit)
             entry.continuation?.resume(throwing: V2RoomCallFailure.notAccepted(reason))
             entry.reservationContinuation?.resume(throwing: V2RoomCallFailure.notAccepted(reason))
-            budget.release(entry.permit)
         } else if let index = executing.firstIndex(where: { $0.id == id }) {
             // 只让调用方退出，不中断 SQL。保留许可和独占轮次，
             // 直到执行器报告实际事务结果。
+            if executing[index].joinDispatchedWork {
+                // The outer RPC may already have timed out. Its Core window
+                // still belongs to the actual room turn through completion.
+                forgetDeadline(id)
+                return
+            }
             let continuation = executing[index].continuation
             executing[index].continuation = nil
             forgetDeadline(id)
@@ -527,9 +574,9 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         queue.removeAll()
         for entry in rejected {
             forgetDeadline(entry.id)
+            budget.release(entry.permit)
             entry.continuation?.resume(throwing: V2RoomCallFailure.notAccepted(reason))
             entry.reservationContinuation?.resume(throwing: V2RoomCallFailure.notAccepted(reason))
-            budget.release(entry.permit)
         }
     }
 
@@ -560,6 +607,7 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         var count: Int { nodes.count }
         var isEmpty: Bool { nodes.isEmpty }
         var first: Entry? { head.flatMap { nodes[$0]?.entry } }
+        func contains(_ id: UUID) -> Bool { nodes[id] != nil }
 
         mutating func append(_ entry: Entry) {
             precondition(nodes[entry.id] == nil)
@@ -602,6 +650,24 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         var dispatched: Bool
     }
 
+    private enum ReplySink: Sendable {
+        case waiter(CheckedContinuation<Response, any Error>)
+        case callback(@Sendable (Result<Response, V2RoomCallFailure>) -> Void)
+
+        func resume(returning value: Response) {
+            switch self {
+            case .waiter(let caller): caller.resume(returning: value)
+            case .callback(let publish): publish(.success(value))
+            }
+        }
+        func resume(throwing failure: V2RoomCallFailure) {
+            switch self {
+            case .waiter(let caller): caller.resume(throwing: failure)
+            case .callback(let publish): publish(.failure(failure))
+            }
+        }
+    }
+
     private struct Entry: Sendable {
         let id: UUID
         let permit: V2RoomCommandPermit
@@ -609,8 +675,9 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         let ordinal: UInt64
         let admittedAt: ContinuousClock.Instant
         let deadline: ContinuousClock.Instant
-        var continuation: CheckedContinuation<Response, any Error>?
+        var continuation: ReplySink?
         let reservationGrant: V2RoomReservation?
         var reservationContinuation: CheckedContinuation<V2RoomReservation, any Error>?
+        var joinDispatchedWork = false
     }
 }

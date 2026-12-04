@@ -228,9 +228,9 @@ public struct V2RoomServerActivationFactory: Sendable {
                     throw V2ActorContractError.invalidConfiguration("room policy authorization required")
                 }
                 let directPreparation: V2RoomSendPreparation = { commands, token, deadline in
-                    try await policies.prepareOwnerBatches(store: store,
-                        requests: [.init(commands: commands, token: token, deadline: deadline)],
-                        now: now)[0].get()
+                    try await policies.prepareRoomTurn(store: store,
+                        request: .init(commands: commands, token: token, deadline: deadline),
+                        now: now)
                 }
                 return .init(store: store, batcher: batcher, directPreparation: directPreparation)
             }
@@ -307,10 +307,6 @@ public struct V2RoomServerActivationFactory: Sendable {
                 try await V2RoomSQLContinuationObservation.$metrics.withValue(recorder) {
                     try await instance.restore(context: context)
                 }
-            }, execute: { turn in
-                await V2RoomSQLContinuationObservation.$metrics.withValue(recorder) {
-                    await instance.execute(turn)
-                }
             },
                 invalidateReservation: { await instance.invalidate($0) },
                 hasLiveSubscriptions: { await deliverySessions.hasLiveSubscription(for: token) },
@@ -334,7 +330,8 @@ private actor V2RoomServerActivation {
     private var subscriptionRestoreWaiters: [CheckedContinuation<Void, Never>] = []
     private var lifetime: V2RoomActivationLifetime?
     private var handlers: Handlers?
-    private var closed = false
+    private nonisolated let didClose = Atomic<Bool>(false)
+    private nonisolated var closed: Bool { didClose.load(ordering: .acquiring) }
 
     init(token: V2RoomActivationToken, resources: V2RoomServerOwnerResourceReference?,
          safetyActorUserID: UserID?, now: @escaping @Sendable () -> Date, deliverySessions: V2RoomDeliverySessionHost) {
@@ -345,7 +342,7 @@ private actor V2RoomServerActivation {
         self.now = now
     }
 
-    func restore(context: V2RoomActivationRestorationContext) async throws {
+    func restore(context: V2RoomActivationRestorationContext) async throws -> V2RoomTurnLane<V2RoomRequest,V2RoomResponse>.Execute {
         guard context.token == token else { throw V2RoomCallFailure.notAccepted(.staleActivation) }
         try await context.validate()
         let deadline = context.deadline
@@ -378,9 +375,61 @@ private actor V2RoomServerActivation {
             throw error
         }
         handlers = created
+        let messages = created.messages, metrics = resources.sendOperationMetrics
+        // The host installs this capability in exactly one lane after restoration
+        // and rechecks the authority before each turn. Sends need no mutable
+        // subscription state; control and mutations remain on the activation actor.
+        return { [self] turn in
+            await V2RoomSQLContinuationObservation.$metrics.withValue(metrics) {
+                if let first = turn.items.first, case .messaging(.sendOperation) = first.request {
+                    guard !closed else { return .rolledBack(.notReady) }
+                    return await Self.executeSends(turn, token: token, messages: messages, metrics: metrics)
+                }
+                return await executeControl(turn)
+            }
+        }
     }
 
-    func execute(_ turn: V2RoomTurn<V2RoomRequest>) async -> V2RoomTransactionCompletion<[V2RoomResponse]> {
+    private nonisolated static func executeSends(_ turn: V2RoomTurn<V2RoomRequest>, token: V2RoomActivationToken,
+        messages: any V2RoomMessagingExecuting, metrics: V2SendOperationBatchMetrics
+    ) async -> V2RoomTransactionCompletion<[V2RoomResponse]> {
+        V2SendPathTrace.current?.mark("turn_executor_enter")
+        defer { V2SendPathTrace.current?.mark("turn_executor_return") }
+        guard turn.context.token == token, let first = turn.items.first else { return .rolledBack(.invalidRequest) }
+        var prior: UInt64?, deadline = first.deadline
+        var commands: [V2MessageSendOperationCommand] = []
+        commands.reserveCapacity(turn.items.count)
+        for item in turn.items {
+            guard case .messaging(.sendOperation(let command)) = item.request, command.command.roomID == token.roomID,
+                  prior.map({ $0 < item.ordinal }) ?? true else { return .rolledBack(.invalidRequest) }
+            prior = item.ordinal
+            deadline = min(deadline, item.deadline)
+            commands.append(command)
+        }
+        guard ContinuousClock.now < deadline else { return .rolledBack(.deadlineExceeded) }
+        let started = ContinuousClock.now, callDeadline = deadline, batch = commands
+        metrics.recordCompletedStage(.roomQueueWait, duration: turn.context.queueWaitDuration)
+        metrics.begin(commandCount: batch.count)
+        var outcome = V2SendOperationBatchMetrics.Outcome.outcomeUnknown
+        defer { metrics.finish(commandCount: batch.count, outcome: outcome, duration: started.duration(to: .now)) }
+        do {
+            let results = try await V2RoomSQLDeadline.withDeadline(callDeadline) {
+                try await v2ExecutePreparedRoomSendOperationBatch {
+                    V2SendPathTrace.current?.mark("turn_prepare_closure_enter")
+                    return try await messages.prepareSendOperationBatch(batch, deadline: callDeadline)
+                }
+            }
+            guard results.count == batch.count else { return .outcomeUnknown }
+            outcome = .committed
+            return .committed(results.map(V2RoomResponse.messaging))
+        } catch {
+            let completion: V2RoomTransactionCompletion<[V2RoomResponse]> = v2RoomDomainCompletion(error)
+            if case .rolledBack = completion { outcome = .rolledBack }
+            return completion
+        }
+    }
+
+    private func executeControl(_ turn: V2RoomTurn<V2RoomRequest>) async -> V2RoomTransactionCompletion<[V2RoomResponse]> {
         V2SendPathTrace.current?.mark("turn_executor_enter")
         defer { V2SendPathTrace.current?.mark("turn_executor_return") }
         guard !closed, let handlers, let resources = ownerResources?.value else { return .rolledBack(.notReady) }
@@ -394,28 +443,13 @@ private actor V2RoomServerActivation {
         let profileCounts = turn.items.compactMap { $0.request.profileVisibilityTargetCount }
         let isProfileTurn = profileCounts.count == turn.items.count
             && profileCounts.reduce(0, +) <= 100
-        let isOperationSendTurn = turn.items.allSatisfy({
-            if case .messaging(.sendOperation(_)) = $0.request { return true }; return false
-        })
-        guard turn.items.count == 1 || isProfileTurn || isOperationSendTurn else {
+        guard turn.items.count == 1 || isProfileTurn else {
             return .rolledBack(.invalidRequest)
         }
         guard turn.items.allSatisfy({ ContinuousClock.now < $0.deadline }) else {
             return .rolledBack(.deadlineExceeded)
         }
         let callDeadline = turn.items.map(\.deadline).min()!
-        let operationStartedAt: ContinuousClock.Instant? = isOperationSendTurn ? .now : nil
-        var operationOutcome: V2SendOperationBatchMetrics.Outcome = .outcomeUnknown
-        if isOperationSendTurn {
-            resources.sendOperationMetrics.recordCompletedStage(.roomQueueWait, duration: turn.context.queueWaitDuration)
-            resources.sendOperationMetrics.begin(commandCount: turn.items.count)
-        }
-        defer {
-            if let operationStartedAt {
-                resources.sendOperationMetrics.finish(commandCount: turn.items.count,
-                    outcome: operationOutcome, duration: operationStartedAt.duration(to: .now))
-            }
-        }
         do {
             let completion: V2RoomTransactionCompletion<[V2RoomResponse]> = try await V2RoomSQLDeadline.withDeadline(callDeadline) {
                 if isProfileTurn {
@@ -454,24 +488,6 @@ private actor V2RoomServerActivation {
                         }
                     }
                     return .committed(responses)
-                }
-                if isOperationSendTurn {
-                    let commands = turn.items.compactMap { item -> V2MessageSendOperationCommand? in
-                        if case .messaging(.sendOperation(let command)) = item.request { return command }
-                        return nil
-                    }
-                    guard commands.count == turn.items.count else { return .rolledBack(.invalidRequest) }
-                    // Preparation uses read/control connections. The ready room turn
-                    // then waits only at the physical write-connection dispatcher.
-                    let results = try await v2ExecutePreparedRoomSendOperationBatch {
-                        V2SendPathTrace.current?.mark("turn_prepare_closure_enter")
-                        return try await handlers.messages.prepareSendOperationBatch(commands, deadline: callDeadline)
-                    }
-                    guard results.count == turn.items.count else { return .outcomeUnknown }
-                    // Durable acceptance publishes exact-token facts itself.
-                    // A second generic wake could arrive after their take and
-                    // accidentally turn every normal body back into a SQL read.
-                    return .committed(results.map(V2RoomResponse.messaging))
                 }
                 // Only mutations invalidate room-side acceptance state. Read,
                 // receipt and subscription progress must retain the warm state.
@@ -515,14 +531,8 @@ private actor V2RoomServerActivation {
                 if item.request.needsSubscriptionReadSignal { resources.subscriptionHost.signal(room: token.roomID) }
                 return .committed([response])
             }
-            if case .committed = completion { operationOutcome = .committed }
-            if case .rolledBack = completion { operationOutcome = .rolledBack }
             return completion
-        } catch {
-            let completion: V2RoomTransactionCompletion<[V2RoomResponse]> = v2RoomDomainCompletion(error)
-            if case .rolledBack = completion { operationOutcome = .rolledBack }
-            return completion
-        }
+        } catch { return v2RoomDomainCompletion(error) }
     }
 
     private func dispatch(_ request: V2RoomRequest, handlers: Handlers,
@@ -566,7 +576,7 @@ private actor V2RoomServerActivation {
                     if !bound { V2RoomSubscriptionOwnerFailureMetrics.shared.record(.pumpBindRefused) }
                     return .roomSubscription(bound ? .activated : .failure(.overloaded))
                 case .unsubscribe(let value):
-                    try await owner.unsubscribe(gateway: value.gatewayDescriptor.identity, userID: value.actorUserID, memberRevision: value.memberRevision, token: token, deadline: callDeadline)
+                    try await owner.unsubscribe(gateway: value.gatewayDescriptor.identity, userID: value.actorUserID, memberRevision: value.memberRevision, expectedFence: value.expectedFence, token: token, deadline: callDeadline)
                     return .roomSubscription(.unsubscribed)
                 }
             } catch {
@@ -702,7 +712,7 @@ private actor V2RoomServerActivation {
 
     func close() async {
         guard !closed else { return }
-        closed = true
+        didClose.store(true, ordering: .releasing)
         if restoringSubscription { await withCheckedContinuation { subscriptionRestoreWaiters.append($0) } }
         if let subscriptionOwner { try? await subscriptionOwner.close() }
         // Keep session responsibility until the room terminal is acknowledged

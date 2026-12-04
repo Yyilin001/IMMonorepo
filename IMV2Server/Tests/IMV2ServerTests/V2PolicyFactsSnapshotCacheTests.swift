@@ -7,6 +7,37 @@ import Testing
 
 @Suite("versioned memory policy snapshots", .timeLimit(.minutes(1)))
 struct V2PolicyFactsSnapshotCacheTests {
+    @Test("concurrent multi-scope reads preserve capacity and exact LRU order")
+    func sharedCapacityAndOrderedTouches() async throws {
+        let source = SnapshotCacheSource(), memory = V2PolicySnapshotMemory(maximumEntries: 4)
+        let hot = (0..<4).map { _ in V2PolicyAuthorizationScope.account(UUID()) }
+        let others = (0..<2).map { _ in V2PolicyAuthorizationScope.account(UUID()) }
+        for key in hot {
+            #expect(memory.evictIfNeeded(for: key) == nil)
+            memory.publish(try source.snapshot(key, version: 1, active: true), session: nil)
+        }
+        // A partial miss cannot move the first key past another potential victim.
+        #expect(try memory.cached(scopes: [hot[0], others[0]], at: .now) == nil)
+        #expect(memory.evictIfNeeded(for: others[0]) == hot[0])
+        memory.publish(try source.snapshot(others[0], version: 1, active: true), session: nil)
+        let ordered = [others[0], hot[1], hot[2], hot[3]]
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for keys in [ordered, Array(ordered.reversed())] {
+                group.addTask { () async throws -> Void in
+                    for _ in 0..<32 {
+                        let values = try memory.cached(scopes: keys, at: .now)
+                        #expect(values?.map(\.scope) == keys)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(try memory.cached(scopes: ordered, at: .now)?.map(\.scope) == ordered)
+        #expect(memory.evictIfNeeded(for: others[1]) == ordered[0])
+        memory.close()
+        #expect(throws: V2PolicyAuthorizationLifecycleError.closed) { try memory.cached(scopes: [hot[1]], at: .now) }
+    }
+
     @Test("room-sized capacity retains a working set larger than the former fixed node threshold")
     func roomSizedWorkingSet() async throws {
         let capacity = try V2NodePolicyStateCache.capacityForActiveRooms(7_000)

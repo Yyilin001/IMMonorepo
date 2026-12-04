@@ -7,7 +7,6 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
     public let maximumPendingActivations: Int
     public let maximumActivationWaitersPerHost: Int
     public let maximumConcurrentResolutions: Int
-    public let maximumCachedLocations: Int
     public let maximumQueuedCommandsPerRoom: Int
     public let maximumQueuedBytesPerRoom: Int
     public let maximumQueuedCommandsPerHost: Int
@@ -16,7 +15,7 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
     public let maximumCommandsPerTurn: Int
     public let maximumBytesPerTurn: Int
     public let maximumConcurrentReservations: Int
-    public let maximumResolveAttempts: Int
+    public let maximumSessionOpenAttempts: Int
     public let transactionTimeout: V2ActorMilliseconds
     public let callTimeout: V2ActorMilliseconds
     public let batchWait: V2ActorMilliseconds
@@ -34,7 +33,6 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
         maximumPendingActivations: Int = 1_024,
         maximumActivationWaitersPerHost: Int = 4_096,
         maximumConcurrentResolutions: Int = 128,
-        maximumCachedLocations: Int = 20_000,
         maximumQueuedCommandsPerRoom: Int = 256,
         maximumQueuedBytesPerRoom: Int = 4 * 1_024 * 1_024,
         maximumQueuedCommandsPerHost: Int = 32_768,
@@ -43,7 +41,7 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
         maximumCommandsPerTurn: Int = 64,
         maximumBytesPerTurn: Int = 4 * 1_024 * 1_024,
         maximumConcurrentReservations: Int = 128,
-        maximumResolveAttempts: Int = 3,
+        maximumSessionOpenAttempts: Int = 3,
         transactionTimeoutMilliseconds: Int64 = 10_000,
         callTimeoutMilliseconds: Int64 = 30_000,
         batchWaitMilliseconds: Int64 = 2,
@@ -59,7 +57,6 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
             ("maximumPendingActivations", maximumPendingActivations),
             ("maximumActivationWaitersPerHost", maximumActivationWaitersPerHost),
             ("maximumConcurrentResolutions", maximumConcurrentResolutions),
-            ("maximumCachedLocations", maximumCachedLocations),
             ("maximumQueuedCommandsPerRoom", maximumQueuedCommandsPerRoom),
             ("maximumQueuedBytesPerRoom", maximumQueuedBytesPerRoom),
             ("maximumQueuedCommandsPerHost", maximumQueuedCommandsPerHost),
@@ -68,7 +65,7 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
             ("maximumCommandsPerTurn", maximumCommandsPerTurn),
             ("maximumBytesPerTurn", maximumBytesPerTurn),
             ("maximumConcurrentReservations", maximumConcurrentReservations),
-            ("maximumResolveAttempts", maximumResolveAttempts),
+            ("maximumSessionOpenAttempts", maximumSessionOpenAttempts),
         ]
         for (name, value) in limits where value <= 0 {
             throw V2ActorContractError.invalidConfiguration(name)
@@ -85,7 +82,7 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
               maximumCommandsPerTurn <= maximumQueuedCommandsPerRoom,
               maximumBytesPerTurn <= maximumQueuedBytesPerRoom,
               maximumConcurrentReservations <= maximumActiveRooms,
-              maximumResolveAttempts <= 16
+              maximumSessionOpenAttempts <= 16
         else { throw V2ActorContractError.invalidConfiguration("capacityRelationships") }
 
         let transaction = try V2ActorMilliseconds(transactionTimeoutMilliseconds)
@@ -104,7 +101,6 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
         self.maximumPendingActivations = maximumPendingActivations
         self.maximumActivationWaitersPerHost = maximumActivationWaitersPerHost
         self.maximumConcurrentResolutions = maximumConcurrentResolutions
-        self.maximumCachedLocations = maximumCachedLocations
         self.maximumQueuedCommandsPerRoom = maximumQueuedCommandsPerRoom
         self.maximumQueuedBytesPerRoom = maximumQueuedBytesPerRoom
         self.maximumQueuedCommandsPerHost = maximumQueuedCommandsPerHost
@@ -113,7 +109,7 @@ public struct V2RoomRuntimeConfiguration: Equatable, Sendable {
         self.maximumCommandsPerTurn = maximumCommandsPerTurn
         self.maximumBytesPerTurn = maximumBytesPerTurn
         self.maximumConcurrentReservations = maximumConcurrentReservations
-        self.maximumResolveAttempts = maximumResolveAttempts
+        self.maximumSessionOpenAttempts = maximumSessionOpenAttempts
         self.transactionTimeout = transaction
         self.callTimeout = call
         self.batchWait = batch

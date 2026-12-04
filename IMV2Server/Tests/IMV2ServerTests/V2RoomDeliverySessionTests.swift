@@ -177,7 +177,7 @@ struct V2RoomDeliverySessionTests {
         while await authority.authorizedMemberRevision(roomID: token.roomID, userID: user) == nil {
             try #require(.now < deadline); try await Task.sleep(for: .milliseconds(1))
         }
-        try await owner.unsubscribe(gateway: gateway.identity, userID: user, memberRevision: grant.memberRevision,
+        try await owner.unsubscribe(gateway: gateway.identity, userID: user, memberRevision: grant.memberRevision, expectedFence: grant.fence,
             token: token, deadline: .now + .seconds(5))
         await owner.signalDelivery(); await gate.waitUntilEntered()
         try #require(await authority.retire(fence: grant.fence))
@@ -527,7 +527,7 @@ struct V2RoomDeliverySessionTests {
         await pump.start()
         try #require(try await owner.activate(to: pump, descriptor: gateway, userID: user, fence: grant.fence,
             token: token, deadline: .now + .seconds(5)))
-        try await owner.unsubscribe(gateway: gateway.identity, userID: user, memberRevision: grant.memberRevision,
+        try await owner.unsubscribe(gateway: gateway.identity, userID: user, memberRevision: grant.memberRevision, expectedFence: grant.fence,
             token: token, deadline: .now + .seconds(5))
         await owner.signalDelivery()
         await gate.waitUntilEntered()

@@ -43,9 +43,11 @@ public struct V2RoomSubscriptionUnsubscribeCommand: Codable, Equatable, Sendable
     public let roomID: RoomID
     public let actorUserID: UserID
     public let gatewayDescriptor: V2GatewayRealtimeDescriptor
+    public let expectedFence: V2RoomSubscriptionFence
     public let memberRevision: UInt64
     public init(roomID: RoomID, actorUserID: UserID, gatewayDescriptor: V2GatewayRealtimeDescriptor,
-                memberRevision: UInt64) {
+                memberRevision: UInt64, expectedFence: V2RoomSubscriptionFence) {
+        self.expectedFence = expectedFence
         self.roomID = roomID; self.actorUserID = actorUserID; self.gatewayDescriptor = gatewayDescriptor
         self.memberRevision = memberRevision
     }
@@ -71,6 +73,10 @@ public enum V2RoomSubscriptionCommand: Codable, Equatable, Sendable {
             throw V2ActorContractError.invalidConfiguration("room subscription identifiers")
         }
 
+        if case .unsubscribe(let value) = self {
+            try value.expectedFence.validate()
+            guard value.expectedFence.roomID == roomID else { throw V2ActorContractError.invalidConfiguration("subscription cleanup fence") }
+        }
         if case .activate(let value) = self {
             guard value.fence.roomID == roomID, value.fence.generation > 0,
                   value.fence.baselineSequence <= UInt64(Int64.max) else {

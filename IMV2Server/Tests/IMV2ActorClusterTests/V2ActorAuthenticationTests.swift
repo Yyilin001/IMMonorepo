@@ -8,14 +8,14 @@ import Testing
 
 @Suite("Signed actor sessions bind authority and reject replay")
 struct V2ActorAuthenticationTests {
-    @Test("message batches require user-call authority and distinct exact room tokens", arguments: [false, true])
+    @Test("message batches require user-call authority and distinct room IDs", arguments: [false, true])
     func messageBatchAuthority(allowed: Bool) async throws {
         let fixture = try Fixture(clientPermissions: allowed ? [.userRoomCalls] : [.roomCoordination])
         let grant = try await fixture.open()
         let operation = try V2MessageSendOperationCommand(command: .init(roomID: fixture.token.roomID,
             senderUserID: fixture.user, clientMessageID: .init(uuid: UUID()), text: "batch",
             limits: .init(maxUTF8Bytes: 32)), firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
-        let item = V2RoomMessageBatchItem(token: fixture.token, operation: operation)
+        let item = V2RoomMessageBatchItem(operation: operation)
         func packet(_ items: [V2RoomMessageBatchItem], principal: V2ActorCallPrincipal,
                     sequence: UInt64) throws -> V2ActorSignedPacket {
             try fixture.client.sign(V2ActorAuthenticatedCall(serviceID: grant.serviceID,
@@ -31,12 +31,6 @@ struct V2ActorAuthenticationTests {
             #expect(call.call.request == .messageBatch([item]))
             await failure(.invalidRequest) {
                 _ = try fixture.auth.accept(packet([item, item], principal: .service, sequence: 3))
-            }
-            let other = try V2RoomActivationToken(roomID: .init(uuid: UUID()), owner: fixture.token.owner,
-                activationEpoch: fixture.token.activationEpoch, host: fixture.token.host)
-            await failure(.invalidRequest) {
-                _ = try fixture.auth.accept(packet([.init(token: other, operation: operation)],
-                    principal: .service, sequence: 4))
             }
         } else {
             await failure(.forbidden) {
@@ -180,16 +174,16 @@ struct V2ActorAuthenticationTests {
                 callerIncarnation: grant.callerIncarnation, recipient: fixture.token.host,
                 sessionID: grant.sessionID, sequence: sequence, attemptID: UUID(), traceID: UUID(),
                 remainingBudget: .init(5_000), principal: principal,
-                request: .forwardPair(token: fixture.token, pair: pair)), maximumBytes: 10_000)
+                request: .forwardPair(pair)), maximumBytes: 10_000)
         }
         await failure(.forbidden) { _ = try fixture.auth.accept(packet(pair, principal: .user(fixture.user), sequence: 1)) }
         let valid = try packet(pair, principal: .service, sequence: 2)
         if allowed {
-            #expect(try fixture.auth.accept(valid).call.request == .forwardPair(token: fixture.token, pair: pair))
+            #expect(try fixture.auth.accept(valid).call.request == .forwardPair(pair))
             await failure(.replay) { _ = try fixture.auth.accept(valid) }
-            let wrongTarget = V2ActorForwardPairWire(actorUserID: pair.actorUserID, operationID: pair.operationID,
+            let otherTarget = V2ActorForwardPairWire(actorUserID: pair.actorUserID, operationID: pair.operationID,
                 source: pair.source, targetRoomID: .init(uuid: UUID()))
-            await failure(.wrongRecipient) { _ = try fixture.auth.accept(packet(wrongTarget, principal: .service, sequence: 3)) }
+            #expect(try fixture.auth.accept(packet(otherTarget, principal: .service, sequence: 3)).call.request == .forwardPair(otherTarget))
         } else { await failure(.forbidden) { _ = try fixture.auth.accept(valid) } }
     }
     @Test("room policy endpoint pins stable host and preserves exact physical alias")
@@ -261,7 +255,7 @@ struct V2ActorAuthenticationTests {
             let activation = V2ActorAuthenticatedCall(serviceID: grant.serviceID, callerIncarnation: grant.callerIncarnation,
                 recipient: fixture.token.host, sessionID: grant.sessionID, sequence: 3, attemptID: UUID(), traceID: UUID(),
                 remainingBudget: try .init(5_000), principal: .service,
-                request: .activate(roomID: fixture.token.roomID, owner: fixture.token.owner))
+                request: .roomCommand(.recovery(.init(roomID: fixture.token.roomID, actorUserID: fixture.user, kind: .state))))
             await failure(.forbidden) {
                 _ = try fixture.auth.accept(fixture.client.sign(activation, maximumBytes: 10_000))
             }
@@ -289,7 +283,7 @@ struct V2ActorAuthenticationTests {
             let activation = V2ActorAuthenticatedCall(serviceID: grant.serviceID, callerIncarnation: grant.callerIncarnation,
                 recipient: fixture.token.host, sessionID: grant.sessionID, sequence: 3, attemptID: UUID(), traceID: UUID(),
                 remainingBudget: try .init(5_000), principal: .service,
-                request: .activate(roomID: fixture.token.roomID, owner: fixture.token.owner))
+                request: .roomCommand(.recovery(.init(roomID: fixture.token.roomID, actorUserID: fixture.user, kind: .state))))
             await failure(.forbidden) {
                 _ = try fixture.auth.accept(fixture.client.sign(activation, maximumBytes: 10_000))
             }
@@ -408,7 +402,7 @@ struct V2ActorAuthenticationTests {
         _ = try fixture.auth.accept(fixture.client.sign(fixture.call(grant: grant, sequence: 2,
             request: activation), maximumBytes: 16_384))
         let otherToken = V2RoomActivationToken(roomID: fixture.token.roomID, owner: fixture.token.owner,
-            activationEpoch: try .init(2), host: fixture.token.host)
+            activationEpoch: try .init(2), host: .init(hostID: fixture.token.host.hostID, incarnationID: UUID()))
         let otherFence = V2RoomSubscriptionFence(activation: otherToken, subscriptionID: UUID(), generation: 1, baselineSequence: 5)
         await failure(.wrongRecipient) {
             let wrong = V2RoomRequest.roomSubscription(.activate(.init(roomID: fixture.token.roomID,
@@ -432,7 +426,7 @@ struct V2ActorAuthenticationTests {
         }
         #expect(try V2ActorProtobuf.decode(V2RoomRequest.self, from: V2ActorProtobuf.encode(reset)) == reset)
         let unsubscribe = V2RoomRequest.roomSubscription(.unsubscribe(.init(roomID: fixture.token.roomID,
-            actorUserID: fixture.user, gatewayDescriptor: descriptor(), memberRevision: 0)))
+            actorUserID: fixture.user, gatewayDescriptor: descriptor(), memberRevision: 0, expectedFence: fence)))
         _ = try fixture.auth.accept(fixture.client.sign(fixture.call(grant: grant, sequence: 4,
             request: unsubscribe), maximumBytes: 16_384))
         let response = V2RoomResponse.roomSubscription(.granted(.init(fence: fence, memberRevision: 0,
@@ -953,7 +947,7 @@ struct V2ActorAuthenticationTests {
             .init(serviceID: grant.serviceID, callerIncarnation: grant.callerIncarnation, recipient: token.host,
                   sessionID: grant.sessionID, sequence: sequence, attemptID: attempt, traceID: UUID(),
                   remainingBudget: try .init(5_000), principal: principal ?? .user(user),
-                  request: .invoke(token: token, request: try request ?? .messaging(.sendOperation(try .init(command: try .init(
+                  request: .roomCommand(try request ?? .messaging(.sendOperation(try .init(command: try .init(
                     roomID: token.roomID, senderUserID: user, clientMessageID: ClientMessageID(uuid: UUID()),
                     text: "signed", media: [], mentions: [], entities: [], replyTo: nil, limits: .init(maxUTF8Bytes: 65_536)), firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)))))
         }

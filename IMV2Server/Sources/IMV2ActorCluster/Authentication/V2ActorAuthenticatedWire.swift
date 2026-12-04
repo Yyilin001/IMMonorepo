@@ -1,4 +1,5 @@
 import Foundation
+import IMActorSystem
 import IMV2ActorContracts
 import IMV2Core
 
@@ -40,9 +41,8 @@ public struct V2ActorSignedPacket: Codable, Equatable, Sendable {
 }
 
 public struct V2ActorSessionHello: Codable, Equatable, Sendable {
-    // Version 2 adds service-authorized, bounded multi-viewer profile reads.
-    // Hosts and callers move together; version 1 sessions are not accepted.
-    public static let protocolVersion = 2
+    // Version 4 requires a Core-issued execution window for all message writes.
+    public static let protocolVersion = 4
     public let version: Int
     public let serviceID: V2ActorServiceID
     public let callerIncarnation: UUID
@@ -70,6 +70,8 @@ public struct V2ActorSessionGrant: Codable, Equatable, Sendable {
     public let sessionID: UUID
     public let remainingLifetime: V2ActorMilliseconds
     public var agreementKey: Data? = nil
+    /// Hard ceiling for a single claim. This signed limit is not spendable credit.
+    var maximumSendClaim = V2RoomSendCost.zero
 }
 
 public struct V2PolicyDirectoryPressure: Codable, Equatable, Sendable {
@@ -82,31 +84,23 @@ public struct V2PolicyDirectoryPressure: Codable, Equatable, Sendable {
 }
 
 public enum V2ActorRPCRequest: Codable, Equatable, Sendable {
-    case activate(roomID: RoomID, owner: V2RoomDataOwner)
-    case lookup(V2RoomActivationToken)
+    case sendWindow(demand: V2RoomSendCost, returned: V2RoomSendCost)
     case policyPressure(endpoint: String)
     case mutatePolicy(V2PolicyMutationWire)
     case policySnapshots(V2PolicySnapshotRequestWire)
     case updatePolicySnapshot(V2PolicySnapshotUpdateWire)
     case releasePolicyInterests(V2PolicyInterestReleaseWire)
-    case forwardPair(token: V2RoomActivationToken, pair: V2ActorForwardPairWire)
-    case invoke(token: V2RoomActivationToken, request: V2RoomRequest)
+    case forwardPair(V2ActorForwardPairWire)
+    case roomCommand(V2RoomRequest)
     case messageBatch([V2RoomMessageBatchItem])
-    case recoveryBatch([V2RoomRecoveryBatchWireItem])
-    case reserve(token: V2RoomActivationToken, requestID: UUID)
-    case markDispatched(V2RoomReservation)
-    case abortReservation(V2RoomReservation)
-    case finishReservation(V2RoomReservation, V2RoomReservationCompletion)
+    case recoveryBatch([V2ActorRoomRecoveryItemQuery])
 }
 
 public enum V2ActorRPCResponse: Codable, Equatable, Sendable {
-    /// 物理引用只保留在 Cluster 内；Runtime 的 RoomRef 只接触令牌。
-    case ready(token: V2RoomActivationToken, physicalReference: Data)
+    case sendWindow(V2RoomSendCost)
     case result(V2RoomResponse)
     case messageBatch([V2RoomMessageBatchReplyItem])
-    case recoveryBatch([V2RoomRecoveryBatchWireOutcome])
-    case reserved(V2RoomReservation)
-    case completed(Bool)
+    case recoveryBatch([V2CoreRoomQueryReply])
     case acknowledged
     case policyMutationIdentityConflict(V2PolicyMutationWire)
     case policyPressure(V2PolicyDirectoryPressure)
@@ -117,18 +111,18 @@ public enum V2ActorRPCResponse: Codable, Equatable, Sendable {
 }
 
 public struct V2RoomMessageBatchItem: Codable, Equatable, Sendable {
-    static let maximumCount = 16
+    static let maximumCount = IMReplyParts.maximumCount
+    static let maximumPlainTextBytes = 512
     static let maximumRequestBytes = 65_536
     static let maximumReplyBytes = 262_144
 
-    let token: V2RoomActivationToken
     let operation: V2MessageSendOperationCommand
 
     var request: V2RoomRequest { .messaging(.sendOperation(operation)) }
 
     static func allows(_ operation: V2MessageSendOperationCommand) -> Bool {
         let command = operation.command
-        return command.text.utf8.count <= 512 && command.media.isEmpty && command.mentions.isEmpty
+        return command.text.utf8.count <= maximumPlainTextBytes && command.media.isEmpty && command.mentions.isEmpty
             && command.entities.isEmpty && command.replyTo == nil && command.forwardedFrom == nil
     }
 }
@@ -154,13 +148,15 @@ public struct V2ActorAuthenticatedCall: Codable, Equatable, Sendable {
     public let traceID: UUID
     public let remainingBudget: V2ActorMilliseconds
     public let principal: V2ActorCallPrincipal
+    public let sendClaim: V2RoomSendClaim?
     public let request: V2ActorRPCRequest
 
     public init(version: Int = V2ActorSessionHello.protocolVersion,
                 serviceID: V2ActorServiceID, callerIncarnation: UUID, recipient: V2ActorHostIdentity,
                 sessionID: UUID, sequence: UInt64, attemptID: UUID, traceID: UUID,
                 remainingBudget: V2ActorMilliseconds, principal: V2ActorCallPrincipal,
-                request: V2ActorRPCRequest) {
+                sendClaim: V2RoomSendClaim? = nil, request: V2ActorRPCRequest) {
+        self.sendClaim = sendClaim
         self.version = version
         self.serviceID = serviceID
         self.callerIncarnation = callerIncarnation

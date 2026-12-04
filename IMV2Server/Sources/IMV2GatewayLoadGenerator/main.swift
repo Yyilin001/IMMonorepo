@@ -85,6 +85,9 @@ private enum RoomLogInitialCursor: String, Sendable {
 private enum RoomLogReadTrigger: String, Sendable {
     case messageAcknowledgement = "message_ack"
     case availabilityHint = "availability_hint"
+    #if VolatileSendBenchmark
+    case volatilePaired = "volatile_paired"
+    #endif
 }
 
 /// 场景中的对等端可以组成沿历史邻接关系构成的环，也可以组成互不相交的配对。
@@ -520,6 +523,7 @@ private struct LoadScenario: Decodable, Sendable {
     /// 较旧的场景默认 10 Hz 以保证报告可复现。
     /// 真实用户容量场景选择 100 Hz，使五个分区工作者不会制造同步的 100 ms 突发。
     let schedulerTicksPerSecond: Int?
+    let precomputePairedSends: Bool?
     let sendDispatch: ScenarioSendDispatch?
     let maximumQueuedMessagesPerConnection: Int?
     let personas: [Persona]
@@ -585,6 +589,7 @@ private struct LoadCredential: Decodable, Sendable {
     /// 提供它们可以让被测运行专注在稳态消息上，
     /// 而不必为每个模拟设备重复执行开房授权。
     let targetRoomIDs: [String]?
+    let benchmarkSendEligible: Bool?
 
     static func load(from path: String) throws -> [Self] {
         let content = try String(contentsOfFile: path, encoding: .utf8)
@@ -608,7 +613,7 @@ private struct LoadCredential: Decodable, Sendable {
                 deviceID: deviceID.uuidString,
                 accessToken: decoded.accessToken,
                 accessTokenExpiresAtMilliseconds: decoded.accessTokenExpiresAtMilliseconds,
-                targetRoomIDs: targetRoomIDs
+                targetRoomIDs: targetRoomIDs, benchmarkSendEligible: decoded.benchmarkSendEligible
             )
             guard devices.insert(credential.deviceID).inserted else {
                 throw LoadError.invalidCredentialFile
@@ -1559,6 +1564,29 @@ private struct LoadRun: Sendable {
             }
             if let scenario = configuration.scenario {
                 if !configuration.onlineOnly { try await waitForRoomWarmup(scenario: scenario, statistics: statistics) }
+                #if VolatileSendBenchmark
+                if configuration.roomLogReadTrigger == .volatilePaired {
+                    let channels = slots.filter { $0.credential.benchmarkSendEligible != false }.compactMap(\.channel)
+                    let start = statistics.snapshot()
+                    var issued = 0
+                    let deadline = ContinuousClock.now + .seconds(300)
+                    while true {
+                        let sample = statistics.snapshot()
+                        guard sample.active == slots.count, sample.workloadFailed == start.workloadFailed,
+                              ContinuousClock.now < deadline else {
+                            throw LoadError.scenarioStartBarrierFailure("volatile paired send warmup failed")
+                        }
+                        let received = sample.messagesAcknowledged - start.messagesAcknowledged
+                        if received == channels.count { break }
+                        let end = min(channels.count, issued + 16, received + 64)
+                        for channel in channels[issued..<end] {
+                            channel.pipeline.fireUserInboundEventTriggered(ScenarioSendEvent())
+                        }
+                        issued = end
+                        try await Task.sleep(for: .milliseconds(40))
+                    }
+                }
+                #endif
                 if configuration.recoveryBurst {
                     recoveryBurstReport = try await runRecoveryBurst(slots: slots, group: group,
                         sslContext: sslContext, statistics: statistics)
@@ -1598,6 +1626,8 @@ private struct LoadRun: Sendable {
                         try await Task.sleep(nanoseconds: 20_000_000)
                     }
                 }
+                let assignments = ScenarioAssignments(scenario: scenario, slots: slots, totalConnections: configuration.connections)
+                let plan = try preparePairedSends(scenario, slots: slots, assignments: assignments)
                 try await awaitScenarioStartBarrier(scenario: scenario, statistics: statistics)
                 try await runScenario(
                     scenario,
@@ -1605,7 +1635,7 @@ private struct LoadRun: Sendable {
                     group: group,
                     sslContext: sslContext,
                     statistics: statistics,
-                    reports: scenarioPhaseReports
+                    reports: scenarioPhaseReports, assignments: assignments, prepared: plan
                 )
                 scenarioPhases = scenarioPhaseReports.snapshot()
                 scenarioDrain = await drainScenarioMessages(
@@ -1914,6 +1944,16 @@ private struct LoadRun: Sendable {
             guard release > 0, release <= nowMilliseconds + 600_000 else {
                 throw LoadError.scenarioStartBarrierFailure("release timestamp outside bounded wait")
             }
+            if let window = barrier.capacityWindow {
+                let anchorUptime = NIODeadline.now().uptimeNanoseconds
+                let anchorWall = Int64(Date().timeIntervalSince1970 * 1_000)
+                guard scenario.phases.contains(where: { $0.name == window.phase }),
+                      let counter = V2LoadCapacityWindowCounter(window: window,
+                          anchorUnixMilliseconds: anchorWall, anchorUptimeNanoseconds: anchorUptime) else {
+                    throw LoadError.scenarioStartBarrierFailure("invalid capacity window")
+                }
+                statistics.registerCapacityWindow(counter)
+            }
             while true {
                 try Task.checkCancellation()
                 try enforceGuards(statistics: statistics)
@@ -1928,20 +1968,71 @@ private struct LoadRun: Sendable {
                 guard ContinuousClock.now < deadline else { throw LoadError.scenarioStartBarrierFailure("release wait timed out") }
                 try await Task.sleep(for: .milliseconds(min(50, remaining)))
             }
-            if let window = barrier.capacityWindow {
-                let anchorUptime = NIODeadline.now().uptimeNanoseconds
-                let anchorWall = Int64(Date().timeIntervalSince1970 * 1_000)
-                guard scenario.phases.contains(where: { $0.name == window.phase }),
-                      let counter = V2LoadCapacityWindowCounter(window: window,
-                          anchorUnixMilliseconds: anchorWall, anchorUptimeNanoseconds: anchorUptime) else {
-                    throw LoadError.scenarioStartBarrierFailure("invalid capacity window")
-                }
-                statistics.registerCapacityWindow(counter)
-            }
         } catch {
             if publishedReady { try? FileManager.default.removeItem(at: readyURL) }
             throw error
         }
+    }
+
+    private func sendSchedule(rate: Double, ticksPerSecond: Int) -> V2LoadMessageSchedule {
+        let shard = configuration.scenarioMessageShard
+        return V2LoadMessageSchedule(messagesPerSecond: shard == nil ? rate * configuration.scenarioRateScale : rate,
+            ticksPerSecond: ticksPerSecond, shardIndex: shard?.index ?? 0, shardCount: shard?.count ?? 1)
+    }
+
+    private func preparePairedSends(_ scenario: LoadScenario, slots: [LoadConnectionSlot],
+                                    assignments: ScenarioAssignments) throws -> [PreparedPairedSend]? {
+        guard scenario.precomputePairedSends == true else { return nil }
+        #if VolatileSendBenchmark
+        guard configuration.roomLogReadTrigger == .volatilePaired, configuration.visibilityRunID == nil,
+              !slots.isEmpty, slots.count == configuration.connections,
+              scenario.phases.allSatisfy({ $0.roomLogReadsPerSecond == 0 && $0.syncPullsPerSecond == 0 &&
+                  $0.effectiveReadReceiptsPerSecond == 0 && $0.effectiveRoomSyncStateBatchesPerSecond == 0 &&
+                  $0.effectiveRoomLatestVisibleBatchesPerSecond == 0 && $0.reconnectPercentPerMinute == 0 })
+        else { throw LoadError.invalidScenario("precomputePairedSends needs a send-only, fixed paired fixture") }
+        let started = ContinuousClock.now, cpuStart = clock()
+        let eligible = slots.filter { $0.credential.benchmarkSendEligible != false }
+        guard !eligible.isEmpty else { throw LoadError.invalidScenario("no eligible senders for this partition") }
+        let targets = try slots.enumerated().map { index, slot -> (UserID, RoomID) in
+            guard slot.connectionIndex == index, let key = slot.credential.targetRoomIDs?.first, slot.channel != nil
+            else { throw LoadError.invalidScenario("precomputed send target is missing") }
+            return try (UserID(slot.credential.userID), RoomID(UUID(uuidString: key)?.uuidString ?? key))
+        }
+        let hz = scenario.schedulerTicksPerSecond ?? 10
+        let schedules = scenario.phases.map { sendSchedule(rate: $0.messagesPerSecond, ticksPerSecond: hz) }
+        var count = 0
+        for (phase, schedule) in zip(scenario.phases, schedules) {
+            for tick in 0..<(phase.durationSeconds * hz) {
+                let n = schedule.count(atTick: tick)
+                guard n <= 500_000 - count else { throw LoadError.invalidScenario("precomputed plan exceeds 500,000 messages per loader") }
+                count += n
+            }
+        }
+        let text = String(repeating: "x", count: configuration.messageBytes)
+        let limits = try V2MessageCommandLimits(maxUTF8Bytes: 65_536)
+        var plan: [PreparedPairedSend] = []
+        plan.reserveCapacity(count)
+        var random = ScenarioRandom(seed: scenario.seed)
+        for (phase, schedule) in zip(scenario.phases, schedules) {
+            var next = 0
+            for tick in 0..<(phase.durationSeconds * hz) {
+                for _ in 0..<schedule.count(atTick: tick) {
+                    let index: Int
+                    if phase.sendSelection == .roundRobin { index = eligible[next % eligible.count].connectionIndex; next += 1 }
+                    else if let slot = assignments.pickTarget(kind: .send, random: &random) { index = slot.connectionIndex }
+                    else { throw LoadError.invalidScenario("precomputed plan has no eligible sender") }
+                    let (sender, room) = targets[index]
+                    let command = try V2SendMessageCommand(roomID: room, senderUserID: sender,
+                        clientMessageID: .init(uuid: UUID()), text: text, limits: limits)
+                    plan.append(.init(slotIndex: index, command: command))
+                }
+            }
+        }
+        print("prepared_paired_sends count=\(plan.count) wall=\(started.duration(to: .now)) cpu_seconds=\(Double(clock()-cpuStart)/Double(CLOCKS_PER_SEC))")
+        return plan
+        #else
+        throw LoadError.invalidScenario("precomputePairedSends requires VolatileSendBenchmark")
+        #endif
     }
 
     private func runScenario(
@@ -1950,13 +2041,9 @@ private struct LoadRun: Sendable {
         group: MultiThreadedEventLoopGroup,
         sslContext: NIOSSLContext,
         statistics: LoadStatistics,
-        reports: ScenarioPhaseReportCollector
+        reports: ScenarioPhaseReportCollector, assignments: ScenarioAssignments, prepared: [PreparedPairedSend]?
     ) async throws {
-        let assignments = ScenarioAssignments(
-            scenario: scenario,
-            slots: slots,
-            totalConnections: configuration.connections
-        )
+        var planIndex = 0
         var random = ScenarioRandom(seed: scenario.seed)
         let ticksPerSecond = scenario.schedulerTicksPerSecond ?? 10
         let tickNanoseconds = Int64(1_000_000_000 / ticksPerSecond)
@@ -1978,9 +2065,8 @@ private struct LoadRun: Sendable {
             let messageShard = configuration.scenarioMessageShard
             let messageRate = phase.messagesPerSecond
                 * (messageShard.map { 1 / Double($0.count) } ?? configuration.scenarioRateScale)
-            let messageSchedule = V2LoadMessageSchedule(
-                messagesPerSecond: messageShard == nil ? messageRate : phase.messagesPerSecond,
-                ticksPerSecond: ticksPerSecond, shardIndex: messageShard?.index ?? 0, shardCount: messageShard?.count ?? 1)
+            let messageSchedule = sendSchedule(rate: phase.messagesPerSecond, ticksPerSecond: ticksPerSecond)
+            let phaseCPUStart = clock()
             let roomLogRate = phase.roomLogReadsPerSecond * configuration.scenarioRateScale
             let syncRate = phase.syncPullsPerSecond * configuration.scenarioRateScale
             let readReceiptRate = phase.effectiveReadReceiptsPerSecond
@@ -2012,7 +2098,14 @@ private struct LoadRun: Sendable {
                     roomSyncStateCarry -= Double(roomSyncStateCount)
                     roomLatestVisibleCarry -= Double(roomLatestVisibleCount)
                     reconnectCarry -= Double(reconnectCount)
+                    let scheduledAt = phaseStarted + .nanoseconds(Int64(tick) * tickNanoseconds)
                     for _ in 0..<messageCount {
+                        if let prepared {
+                            let entry = prepared[planIndex]
+                            planIndex += 1
+                            slots[entry.slotIndex].channel?.pipeline.fireUserInboundEventTriggered(ScenarioSendEvent(scheduledAt: scheduledAt, prepared: entry))
+                            continue
+                        }
                         let channel: Channel?
                         if phase.sendSelection == .roundRobin, !slots.isEmpty {
                             channel = slots[roundRobinSendIndex % slots.count].channel
@@ -2021,7 +2114,7 @@ private struct LoadRun: Sendable {
                             channel = assignments.pick(kind: .send, random: &random)
                         }
                         channel?.pipeline.fireUserInboundEventTriggered(ScenarioSendEvent(
-                            scheduledAt: phaseStarted + .nanoseconds(Int64(tick) * tickNanoseconds)))
+                            scheduledAt: scheduledAt))
                     }
                     for _ in 0..<roomLogCount { assignments.pick(kind: .roomLogRead, random: &random)?.pipeline.fireUserInboundEventTriggered(ScenarioRoomLogReadEvent()) }
                     for _ in 0..<syncCount { assignments.pick(kind: .syncPull, random: &random)?.pipeline.fireUserInboundEventTriggered(ScenarioSyncPullEvent()) }
@@ -2069,6 +2162,7 @@ private struct LoadRun: Sendable {
                 ))
                 throw error
             }
+            print("scenario_cpu phase=\(phase.name) process_cpu_seconds=\(Double(clock()-phaseCPUStart)/Double(CLOCKS_PER_SEC))")
             let ended = statistics.snapshot()
             let elapsed = phaseClockStarted.duration(to: .now).components
             let endedAtUnixMilliseconds = Int64(Date().timeIntervalSince1970 * 1_000)
@@ -2458,9 +2552,14 @@ private struct LoadRun: Sendable {
 
 private struct StartWorkloadEvent: Sendable {}
 private struct StopHeartbeatEvent: Sendable { let completion: EventLoopPromise<Void> }
+private final class PreparedPairedSend: Sendable {
+    let slotIndex: Int
+    let command: V2SendMessageCommand
+    init(slotIndex: Int, command: V2SendMessageCommand) { self.slotIndex = slotIndex; self.command = command }
+}
 private struct ScenarioSendEvent: Sendable {
-    let scheduledAt: NIODeadline
-    init(scheduledAt: NIODeadline = .now()) { self.scheduledAt = scheduledAt }
+    var scheduledAt: NIODeadline = .now()
+    var prepared: PreparedPairedSend? = nil
 }
 private struct ScenarioRoomLogReadEvent: Sendable {}
 private struct ScenarioSyncPullEvent: Sendable {}
@@ -2603,7 +2702,7 @@ private struct LoadMessageSnapshot: Sendable {
 }
 private struct LoadReconnectSnapshot: Sendable {
     let operations: [LoadMessageSnapshot]
-    let queuedStarts: [NIODeadline]
+    let queuedStarts: [ScenarioSendEvent]
     var queued: Int { queuedStarts.count }
     let cursors: [String: UInt64]
     let foregroundRoom: String?
@@ -2808,7 +2907,7 @@ private struct ScenarioAssignments {
         let personas = Self.shuffledPersonas(total: totalConnections, scenario: scenario, random: &random)
         for (index, slot) in slots.enumerated() {
             let persona = personas[index]
-            if persona.sendWeight > 0 { sendEntries.append((persona.sendWeight, slot)) }
+            if persona.sendWeight > 0, slot.credential.benchmarkSendEligible != false { sendEntries.append((persona.sendWeight, slot)) }
             if persona.roomLogReadWeight > 0 { roomLogEntries.append((persona.roomLogReadWeight, slot)) }
             if persona.syncPullWeight > 0 { syncEntries.append((persona.syncPullWeight, slot)) }
             if persona.effectiveReadReceiptWeight > 0 {
@@ -2831,6 +2930,10 @@ private struct ScenarioAssignments {
     }
 
     func pick(kind: ScenarioAction, random: inout ScenarioRandom) -> Channel? {
+        pickTarget(kind: kind, random: &random)?.channel
+    }
+
+    func pickTarget(kind: ScenarioAction, random: inout ScenarioRandom) -> LoadConnectionSlot? {
         let entries: [Entry]
         switch kind {
         case .send: entries = sends
@@ -2849,7 +2952,7 @@ private struct ScenarioAssignments {
             if entries[middle].cumulativeWeight < target { lower = middle + 1 }
             else { upper = middle }
         }
-        return entries[lower].slot.channel
+        return entries[lower].slot
     }
 
     func pickSlot(random: inout ScenarioRandom) -> LoadConnectionSlot? {
@@ -2918,7 +3021,7 @@ private struct ScenarioRandom {
 
 private final class LoadConnectionHandler: ChannelInboundHandler {
     // SHA256 of this exact common algorithm source with the hash literal normalized.
-    static let algorithmSourceSHA256 = "cfc52c0987fcc9a72d939b93a19c74a5741d85e1003d3f1fd3a201fa419cf6bb"
+    static let algorithmSourceSHA256 = "943b9dfad15be75e3d280bca316cc83ca31d4ec309275d38265862ca0642a445"
     static let messageAttemptTimeoutSeconds: Int64 = 20
     static let messageOperationTimeoutSeconds: Int64 = 60
     // Keep the load operation inside the server's 24-hour admission ceiling even
@@ -3013,7 +3116,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     private var pendingRequests: [UInt64: PendingRequest] = [:]
     private var heartbeatRequestID: UInt64?
     private var messageRequestIDs: Set<UInt64> = []
-    private var queuedScenarioMessageStarts = CircularBuffer<NIODeadline>()
+    private var queuedScenarioMessageStarts = CircularBuffer<ScenarioSendEvent>()
     private var queuedScenarioMessages: Int { queuedScenarioMessageStarts.count }
     private var directRoomIDs: [String] = []
     private var nextRoomIndex = 0
@@ -3645,9 +3748,9 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             do {
                 switch scenarioSendDispatch {
                 case .strictPerDevice:
-                    try sendMessage(context: context, scheduledAt: scheduled.scheduledAt)
+                    try sendMessage(context: context, scheduledAt: scheduled.scheduledAt, prepared: scheduled.prepared?.command)
                 case .boundedClientQueue:
-                    try enqueueScenarioMessage(context: context, scheduledAt: scheduled.scheduledAt)
+                    try enqueueScenarioMessage(context: context, event: scheduled)
                 }
             }
             catch {
@@ -4095,6 +4198,10 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 roomEventCursorSubscriptionPendingRooms = directRoomIDs.sorted()
             }
         } else { switch roomLogReadTrigger {
+        #if VolatileSendBenchmark
+        case .volatilePaired:
+            roomEventCursorSubscriptionPendingRooms = []
+        #endif
         case .messageAcknowledgement:
             // Preserve the original synthetic stress mode, which exercises
             // every opened room independently.
@@ -4191,7 +4298,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         }
     }
 
-    private func sendMessage(context: ChannelHandlerContext, scheduledAt: NIODeadline? = nil) throws {
+    private func sendMessage(context: ChannelHandlerContext, scheduledAt: NIODeadline? = nil, prepared: V2SendMessageCommand? = nil) throws {
         guard !directRoomIDs.isEmpty else { return }
         guard messageRequestIDs.count < maximumInFlightMessagesPerConnection else {
             statistics.recordMessageSkipped(); return
@@ -4199,7 +4306,14 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         guard negotiatedMessagePayloadBytes != nil else { throw LoadError.messageSendNegotiationFailed }
         let roomID: String
         if roomLogReadTrigger == .availabilityHint, let activeRoomLogRoomID { roomID = activeRoomLogRoomID }
-        else { roomID = directRoomIDs[nextRoomIndex % directRoomIDs.count]; nextRoomIndex += 1 }
+        else {
+            #if VolatileSendBenchmark
+            if roomLogReadTrigger == .volatilePaired { roomID = directRoomIDs[0] }
+            else { roomID = directRoomIDs[nextRoomIndex % directRoomIDs.count]; nextRoomIndex += 1 }
+            #else
+            roomID = directRoomIDs[nextRoomIndex % directRoomIDs.count]; nextRoomIndex += 1
+            #endif
+        }
         let sent = NIODeadline.now()
         let originalSchedule = scheduledAt ?? sent
         var text = messageText
@@ -4210,7 +4324,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             text = stamped
         }
         // An immutable identity and fingerprint survive every query/retry.
-        let command = try V2MessageSendOperationCommand(command: .init(roomID: .init(roomID),
+        let command = try V2MessageSendOperationCommand(command: prepared ?? .init(roomID: .init(roomID),
             senderUserID: .init(credential.userID), clientMessageID: .init(UUID().uuidString),
             text: text, limits: .init(maxUTF8Bytes: 65_536)),
             firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000) + Self.firstSubmissionWindowMilliseconds)
@@ -4381,17 +4495,17 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     ///
     /// - Parameter context: 目标通道上下文。
     /// - Throws: 发送或写入失败时抛出。
-    private func enqueueScenarioMessage(context: ChannelHandlerContext, scheduledAt: NIODeadline) throws {
+    private func enqueueScenarioMessage(context: ChannelHandlerContext, event: ScenarioSendEvent) throws {
         guard !directRoomIDs.isEmpty else { return }
         if messageRequestIDs.count < maximumInFlightMessagesPerConnection {
-            try sendMessage(context: context, scheduledAt: scheduledAt)
+            try sendMessage(context: context, scheduledAt: event.scheduledAt, prepared: event.prepared?.command)
             return
         }
         guard queuedScenarioMessages < maximumQueuedScenarioMessages else {
             statistics.recordScenarioMessageQueueOverflow()
             return
         }
-        queuedScenarioMessageStarts.append(scheduledAt)
+        queuedScenarioMessageStarts.append(event)
         statistics.recordScenarioMessageDeferred()
     }
 
@@ -4406,9 +4520,9 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         while queuedScenarioMessages > 0,
               messageRequestIDs.count < maximumInFlightMessagesPerConnection,
               context.channel.isActive {
-            let scheduledAt = queuedScenarioMessageStarts.removeFirst()
+            let event = queuedScenarioMessageStarts.removeFirst()
             statistics.recordScenarioMessageDequeued()
-            try sendMessage(context: context, scheduledAt: scheduledAt)
+            try sendMessage(context: context, scheduledAt: event.scheduledAt, prepared: event.prepared?.command)
         }
     }
 

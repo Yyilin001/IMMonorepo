@@ -109,7 +109,37 @@ struct IMRuntimeIsolationTests {
 
         #expect(ordinaryEntered && messagesEntered)
         guard case .failure(let error) = refused else { Issue.record("expected receiver admission refusal"); return }
-        #expect(error as? IMRPCAdmission.Refusal == .init(reason: .receiverAdmission))
+        let refusal = try #require(error as? IMRPCAdmission.Refusal)
+        #expect(refusal.reason == .receiverAdmission && !refusal.beforeLocalWrite)
+    }
+
+    @Test func streamingWorkerSurvivesHostDrainTimeout() async throws {
+        let methods = try await self.methods() + [IMActorSystem.register(id: 4, traffic: .message,
+            actor: IsolationEndpoint.self) { _ = try await $0.submit(false) }]
+        let host = try await makeSystem("worker-drain", methods: methods, shutdownTimeout: .milliseconds(50),
+                                        streamingMethod: 4)
+        let caller = try await makeSystem("worker-caller", methods: methods, caller: true)
+        let gate = IsolationGate(), local = IsolationEndpoint(actorSystem: host, gate: gate)
+        let remote = try IsolationEndpoint.resolve(id: local.id, using: caller)
+        let work = Task {
+            try await IMReplyParts.withReceiver({ _ in Issue.record("unexpected partial response") }) {
+                try await remote.submit(true)
+            }
+        }
+        let entered = await waitFor { await gate.enteredCount == 1 }
+        #expect(entered)
+        if entered {
+            #expect(try await remote.control() == 7)
+            do { try await host.shutdown(); Issue.record("shutdown completed before admitted work") }
+            catch { #expect(error as? IMActorError == .deadlineExceeded) }
+            #expect(host.transportMetrics?.executingCalls == 1)
+        }
+        await gate.release()
+        let result = await work.result
+        try await host.shutdown()
+        try await caller.shutdown()
+        #expect((try? result.get()) == 42)
+        #expect(host.transportMetrics?.executingCalls == 0)
     }
 
     private func methods() async throws -> [IMMethod] {
@@ -119,10 +149,11 @@ struct IMRuntimeIsolationTests {
     }
 
     private func makeSystem(_ name: String, methods: [IMMethod], calls: Int = 128,
-                            caller: Bool = false, shutdownTimeout: Duration = .seconds(3)) async throws -> IMActorSystem {
+                            caller: Bool = false, shutdownTimeout: Duration = .seconds(3), streamingMethod: UInt32? = nil) async throws -> IMActorSystem {
         var settings = IMActorSystemSettings(name: name, host: "127.0.0.1",
             port: Int.random(in: caller ? 45_000...59_999 : 30_000...44_999))
         settings.threadPoolSize = 1; settings.methods = methods
+        settings.inboundStreamingMethod = streamingMethod
         settings.maximumExecutingCalls = calls; settings.shutdownTimeout = shutdownTimeout
         return try await IMActorSystem(name, settings: settings)
     }

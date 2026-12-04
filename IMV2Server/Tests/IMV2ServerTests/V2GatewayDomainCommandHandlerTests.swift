@@ -72,7 +72,7 @@ struct V2GatewayDomainCommandHandlerTests {
         }
     }
 
-    @Test("Actor-independent send queries use read admission; explicit close uses write admission",
+    @Test("Queries and explicit closes are admitted by the Core",
           arguments: [V2OperationRecoveryRequest.Action.query, .closeIfAbsent])
     func messageRecoveryAdmission(action: V2OperationRecoveryRequest.Action) async throws {
         let fixture = try GatewayDomainFixture()
@@ -80,13 +80,11 @@ struct V2GatewayDomainCommandHandlerTests {
             senderUserID: fixture.userID, clientMessageID: fixture.clientMessageID,
             text: "query", limits: .init(maxUTF8Bytes: 64)),
             firstSubmissionDeadlineMilliseconds: 1_750_000_600_000)
-        let client = V2RoomRefMessagingClient(callTimeout: try .init(1_000), recoveryQuery: { request in
-            #expect(request.identity.accountID == fixture.userID)
+        let client = V2RoomRefMessagingClient(callTimeout: try .init(1_000)) { command, actor, _ in
+            guard case .messaging(.recoverSendOperation(let request)) = command else { throw V2RoomCallFailure.outcomeUnknown }
+            #expect(request.identity.accountID == fixture.userID && actor == fixture.userID)
             #expect(request.action == action)
-            return .unresolved
-        }) { _, _, _ in
-            Issue.record("Recovery must not call the room actor")
-            throw V2RoomCallFailure.notAccepted(.unavailable)
+            return .messaging(.sendOperation(.unresolved))
         }
         let admission = V2DatabaseWorkAdmissionController(policy: .init(
             maximumForegroundWriteInFlight: 1, maximumInteractiveReadInFlight: 1,
@@ -101,8 +99,8 @@ struct V2GatewayDomainCommandHandlerTests {
         let response = try await handler.handle(envelope: query, identity: fixture.identity)
         #expect(try V2MessageSendOperationWireCodec.decode(result: response.messageSendOperationResult) == .unresolved)
         let snapshot = await admission.snapshot()
-        #expect(snapshot.interactiveRead.admittedRequests == (action == .query ? 1 : 0))
-        #expect(snapshot.foregroundWrite.admittedRequests == (action == .closeIfAbsent ? 1 : 0))
+        #expect(snapshot.interactiveRead.admittedRequests == 0)
+        #expect(snapshot.foregroundWrite.admittedRequests == 0)
         #expect(snapshot.interactiveRead.inFlight == 0)
         #expect(snapshot.foregroundWrite.inFlight == 0)
         let other = V2AuthenticatedConnection(userID: .init(uuid: UUID()),

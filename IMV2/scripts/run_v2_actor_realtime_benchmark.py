@@ -9,6 +9,7 @@ all logs/reports and databases by default. No build, shared-service restart or
 system tuning is performed. Both revisions use the same Release load generator.
 """
 import argparse
+from contextlib import ExitStack
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
@@ -31,6 +32,7 @@ import time
 import uuid
 import urllib.request
 import v2_benchmark_ingress as ingress
+from v2_benchmark_external_loaders import CLOCK_BOUND_MS, ExternalLoaders
 from v2_benchmark_capacity_10k import (capacity_10k_report, capacity_window_offset,
                                        CONNECTIONS, MESSAGES_PER_SECOND, ROOM_CDC_DRAIN_SQL, WINDOW_SECONDS)
 from v2_benchmark_remote_process import (COLIMA_HOST_ENDPOINT, colima_loader_command, endpoint, gateway_metrics,
@@ -276,11 +278,21 @@ def owned_postgres_socket_path(args):
 
 def postgres_evidence_environment(args, **settings):
     environment = dict(os.environ, PGHOST=args.pg_host, PGPORT=str(args.pg_port), PGUSER=args.pg_user, **settings)
-    if getattr(args, 'pg_connectivity_diagnostics', False):
+    if (getattr(args, 'pg_connectivity_diagnostics', False) or getattr(args, 'prepared_durable_send', False)
+            or (getattr(args, 'volatile_send_benchmark', False) and not getattr(args, 'shared_postgres', False))):
         environment['PGHOST'] = str(owned_postgres_socket_path(args).parent)
         environment.pop('PGHOSTADDR', None)
         environment.pop('PGSERVICE', None)
     return environment
+
+
+def external_address(args):
+    target = getattr(args, 'external_loaders', None)
+    return target[2] if target else None
+
+
+def client_listener(args, name):
+    return external_address(args) or management_endpoint(args, name)
 
 
 def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None):
@@ -297,7 +309,9 @@ def gateway_env(args, kind, database, index, actors, manifest, *, node_name=None
     database_host = json.loads(args.server_deployment.read_text())['postgresHost'] if getattr(args, 'server_deployment', None) else args.pg_host
     values.update(
         IM_V2_DATABASE_URL=f'postgresql://{args.pg_user}@{database_host}:{args.pg_port}/{database}?sslmode=disable',
-        IM_V2_TLS_HOST='0.0.0.0' if getattr(args, 'server_deployment', None) else '127.0.0.1', IM_V2_TLS_PORT=str(args.gateway_port+index),
+        IM_V2_TLS_HOST=('0.0.0.0' if getattr(args, 'server_deployment', None) else
+                        external_address(args) if external_address(args) and node_name.startswith('gateway-') else '127.0.0.1'),
+        IM_V2_TLS_PORT=str(args.gateway_port+index),
         IM_V2_TLS_CERTIFICATE_CHAIN_PATH=str(public_tls/'tls.pem'), IM_V2_TLS_PRIVATE_KEY_PATH=str(public_tls/'tls.key'),
         IM_V2_ACCESS_TOKEN_HMAC_KEY_BASE64=(args.fixture/'access-token-hmac-key.base64').read_text().strip(),
         IM_V2_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64=base64.b64encode(bytes([7])*32).decode(),
@@ -402,12 +416,36 @@ def account_env(args, kind, database, actors, manifest):
     return values
 
 
+def select_paired_senders(lines, requested_rooms, partitions):
+    """Preserve the verified fixture's user-room pairings and every connection."""
+    rows = [json.loads(line) for line in lines]
+    try:
+        targets = [str(uuid.UUID(row['targetRoomIDs'][0])) for row in rows]
+        users = {uuid.UUID(row['userID']) for row in rows}
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        raise ValueError('invalid paired credential or foreground room') from error
+    counts = {}
+    for target in targets:
+        counts[target] = counts.get(target, 0) + 1
+    if len(users) != len(rows) or any(n != 2 for n in counts.values()):
+        raise ValueError('paired foreground rooms require exactly two distinct fixture users')
+    if not 1 <= requested_rooms <= len(counts) or not 1 <= partitions <= len(rows):
+        raise ValueError('active room count or loader partition count exceeds the paired fixture')
+    selected = set(sorted(counts)[:requested_rooms])
+    for row, target in zip(rows, targets):
+        row['benchmarkSendEligible'] = target in selected
+    if not all(any(r['benchmarkSendEligible'] for r in rows[i::partitions]) for i in range(partitions)):
+        raise ValueError('too few active pairs for every load partition to drive its assigned rate')
+    return [json.dumps(row, separators=(',', ':')) + '\n' for row in rows], dict(
+        online=len(rows), eligibleSenders=2 * len(selected), activeRooms=len(selected), fixtureRooms=len(counts))
+
+
 def prepare(args, manifest):
     actors = args.output_dir/f'actors{NODES}'
     command = ['python3',str(ROOT/'IMV2/scripts/prepare_v2_room_actor_configuration.py'),
                '--output-dir',str(actors),'--shards',manifest['shardID'],'--user-buckets',manifest['userBucket'],
                '--maximum-rooms-per-host',str(getattr(args, 'maximum_rooms_per_host', None)
-                   or max(10000, (manifest['rooms'] * 5 + 3) // 4)),
+                   or 62_500),
                '--caller',f'account={hostname(args, "account")}:{args.actor_port+NODES}']
     if getattr(args, 'actor_identity_seed', None):
         command += ['--identity-seed', args.actor_identity_seed]
@@ -425,6 +463,8 @@ def prepare(args, manifest):
     ingress.prepare(args, actors)
     if getattr(args, 'colima_loaders', None):
         ingress.create_server_certificate(actors, actors/'loader-https', COLIMA_HOST_ENDPOINT)
+    elif external_address(args):
+        ingress.create_server_certificate(actors, actors/'loader-https', external_address(args))
     if dedicated_core:
         node_names.append('room-core')
     for name in node_names+['account']:
@@ -432,6 +472,7 @@ def prepare(args, manifest):
         config = json.loads((node/'configuration.json').read_text())
         private_json(node/'candidate.json',config)
         # Frozen binaries cannot decode new policy/realtime permissions.
+        config.setdefault('threadPoolSize', 2)
         config.pop('policyPlacement', None)
         for service in config['services']:
             service['permissions'] = [x for x in service['permissions']
@@ -441,6 +482,12 @@ def prepare(args, manifest):
     lines = (args.fixture/'credentials.jsonl').read_text().splitlines(True)
     if len(lines) != manifest['users']:
         raise ValueError('fixture credential cardinality mismatch')
+    requested_rooms = getattr(args, 'volatile_active_rooms', None)
+    if requested_rooms is not None:
+        if not getattr(args, 'volatile_send_benchmark', False):
+            raise ValueError('volatile-active-rooms requires the prepared volatile benchmark')
+        lines, working_set = select_paired_senders(lines, requested_rooms, PARTS)
+        private_json(args.output_dir/'working-set.json', working_set)
     for index, line in enumerate(lines):
         parts[index % PARTS].append(line)
     for index, part in enumerate(parts):
@@ -490,6 +537,8 @@ def seed(args, kind, database, directory, manifest):
         run_command(psql+['-f',str(checkout/'IMV2/sql/room-dispatch-cdc.sql')],log,pg_env)
     fid = str(uuid.UUID(manifest['fixtureID']))
     run_command(psql+['-c',f"CREATE TABLE public.imv2_disposable_fixture_guard(fixture_id uuid PRIMARY KEY); INSERT INTO public.imv2_disposable_fixture_guard VALUES ('{fid}');"],log,pg_env)
+    if getattr(args, 'volatile_send_benchmark', False):
+        run_command(psql+['-c', 'CREATE ROLE imv2_volatile_sink NOLOGIN; CREATE EXTENSION pg_stat_statements; CREATE TABLE public.imv2_volatile_send_benchmark AS TABLE public.imv2_disposable_fixture_guard'],log,pg_env)
     for name in ('common.sql','auth-control.sql','control.sql','owner.sql'):
         run_command(psql+['-f',str(args.fixture/name)],log,pg_env)
     run_command(psql+['-c','ANALYZE'],log,pg_env)
@@ -1374,6 +1423,41 @@ def verify_room_cdc_drain(args, database, directory):
     return proof
 
 
+def prepared_durable_snapshot(args, database, directory):
+    """A coherent table snapshot. This diagnostic does not assert which requests a client saw."""
+    path = directory/'durable-send-facts.json'
+    if path.exists():
+        return json.loads(path.read_text())
+    from v2_actor_realtime_fact_proof import FACT_PROOF_SQL
+    try:
+        facts = json.loads(fault_read_query(args, database, FACT_PROOF_SQL,
+                                            statement_timeout_ms=30000, process_timeout=35))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        facts = dict(failureCode='durable_fact_read_failed')
+    private_json(path, facts)
+    return facts
+
+
+def prepared_durable_client_audit(args, database, directory, partitions):
+    from verify_v2_load_message_audit import verify_owned_run
+    try:
+        ledgers = [directory / f'report-{i}.json.messages.csv' for i in range(partitions)]
+        sent = acknowledged = 0
+        for i in range(partitions):
+            report = json.loads((directory / f'report-{i}.json').read_text())
+            if (report.get('scenarioMessageShardIndex') != i or report.get('scenarioMessageShardCount') != partitions
+                    or report.get('benchmarkWireVersion') != CANDIDATE_WIRE_VERSION
+                    or report.get('algorithmSourceSHA256') != args.loader_algorithm_source_sha256):
+                raise ValueError('incomplete loader identity')
+            sent += report['messagesSent']
+            acknowledged += report['messagesAcknowledged']
+        return verify_owned_run(ledgers, sent, acknowledged, args.pg_bin_directory/'psql',
+            postgres_evidence_environment(args, PGDATABASE=database, PGCONNECT_TIMEOUT='2',
+                                          PGOPTIONS='-c statement_timeout=45000'))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return dict(complete=False, passed=False, failureCode='client_identity_evidence_unavailable')
+
+
 def benchmark_message_send_window(args, kind):
     if getattr(args, 'planned_reconnect_inflight_canary', False):
         return 1
@@ -1464,7 +1548,9 @@ def run_revision(args, kind, actors, counts, manifest):
     # A previous revision's local TIME_WAIT tuples cannot be reused immediately.
     # Observe only this workload's source range and Gateway destination ports.
     colima_loaders = getattr(args, 'colima_loaders', None)
-    if colima_loaders is None:
+    external = getattr(args, 'external_worker', None)
+    reports_collected = False
+    if colima_loaders is None and external is None:
         origin=time.monotonic()
         while True:
             lingering=workload_tcp_tuple_count(args.gateway_port, args.loader_local_port_base, getattr(args, 'server_deployment', None))
@@ -1487,6 +1573,7 @@ def run_revision(args, kind, actors, counts, manifest):
         if not initial_facts_empty:
             raise RuntimeError('planned_reconnect_fixture_not_empty')
     processes, streams, loaders, gateways = [], [], [], []
+    process_roles = {}
     failure_context = None
     result = None
     failure_stage = 'startup'
@@ -1502,8 +1589,31 @@ def run_revision(args, kind, actors, counts, manifest):
         if getattr(args, 'process_launcher_config', None) is not None:
             command = ['python3', str(ROOT/'IMV2/scripts/v2_benchmark_container_process.py'),
                        '--configuration', str(args.process_launcher_config), '--name', name, '--'] + command
-        proc=subprocess.Popen(command,env=environment,stdout=stream,stderr=stream); processes.append(proc)
+        proc=subprocess.Popen(command,env=environment,stdout=stream,stderr=stream)
+        process_roles[str(proc.pid)] = ("docker-control-" + name if external and name.startswith("load-") else name)
+        processes.append(proc)
         return proc
+    def monitor_volatile_sql():
+        # Keep PG timing independent of slow HTTP metrics or a busy Swift executor.
+        # Use the result timestamp following the read, and retain the start boundary.
+        while not stop_monitor.wait(1):
+            sampled_at = time.time()
+            try:
+                sample_sql = """SELECT json_build_object('policyReads',coalesce(sum(calls) FILTER
+                  (WHERE query ILIKE '%scope.scope_key=input.scope_key%'),0),
+                  'roomStateReads',coalesce(sum(calls) FILTER
+                  (WHERE query ILIKE '%r.room_kind, r.membership_revision, r.frozen_at, r.room_sequence%'),0),
+                  'ownerRouteReads',coalesce(sum(calls) FILTER
+                  (WHERE query ILIKE '%owner_epoch AS route_epoch%FROM im_v2.rooms%'),0),
+                  'recoveryReads',coalesce(sum(calls) FILTER
+                  (WHERE query ILIKE '%request_fingerprint AS domain_fingerprint%FROM im_v2.message_send_completions%'),0))
+                  FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND query NOT ILIKE '%pg_stat_statements%'"""
+                with (directory/'volatile-pg-reads.jsonl').open('a') as f:
+                    values = json.loads(fault_read_query(args, database, sample_sql))
+                    f.write(json.dumps(dict(t=time.time(), startedAt=sampled_at, **values))+'\n')
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+                pass
     def monitor():
         previous_postgres = None
         previous_host = None
@@ -1516,7 +1626,7 @@ def run_revision(args, kind, actors, counts, manifest):
                 pids=[str(p.pid) for p in processes if p.poll() is None]
                 if pids:
                     output=subprocess.run(['ps','-o','pid=,rss=,time=,command=','-p',','.join(pids)],capture_output=True,text=True).stdout
-                    stream.write(json.dumps(dict(time=time.time(),ps=output))+'\n');stream.flush()
+                    stream.write(json.dumps(dict(time=time.time(), ps=output, roles={pid: process_roles[pid] for pid in pids}))+'\n');stream.flush()
                 samples=[]
                 sampling_started = time.time()
                 for index in range(len(gateways)):
@@ -1547,6 +1657,7 @@ def run_revision(args, kind, actors, counts, manifest):
                     previous_postgres = current_postgres
                     with (directory/'postgres-metrics.jsonl').open('a') as metrics:
                         metrics.write(json.dumps(current_postgres)+'\n')
+    sql_monitor = threading.Thread(target=monitor_volatile_sql, daemon=True) if args.volatile_send_benchmark else None
     thread=threading.Thread(target=monitor,daemon=True)
     connectivity_thread = threading.Thread(target=probe_postgres_connectivity, daemon=True,
         args=(args, database, stop_monitor, directory/'postgres-connectivity.jsonl')) \
@@ -1592,11 +1703,11 @@ def run_revision(args, kind, actors, counts, manifest):
         account_values=account_env(args,kind,database,actors,manifest)
         account_binary=args.baseline_account_binary if kind=='baseline' else args.candidate_account_binary
         start([str(account_binary)],'account',account_values)
-        edge_tls = actors/('loader-https' if colima_loaders else 'account' if args.server_deployment else 'gateway-0')
+        edge_tls = actors/('loader-https' if colima_loaders or external else 'account' if args.server_deployment else 'gateway-0')
         for i in range(NODES):
             edge_config=directory/f'edge-configuration-{i}.json'
             private_json(edge_config,dict(listenPort=args.https_port+i,upstreamPort=args.account_port,
-                         listenHost='0.0.0.0' if args.server_deployment else '127.0.0.1',upstreamHost='127.0.0.1',
+                         listenHost='0.0.0.0' if args.server_deployment else (external_address(args) or '127.0.0.1'),upstreamHost='127.0.0.1',
                          certificate=str(args.app_tls_certificate if app_canary_enabled(args) else edge_tls/'tls.pem'),
                          key=str(args.app_tls_key if app_canary_enabled(args) else edge_tls/'tls.key'),
                          edgeAuthorizationSecret=account_values['IM_V2_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64'],
@@ -1607,6 +1718,15 @@ def run_revision(args, kind, actors, counts, manifest):
         gateway_environments = [gateway_env(args,kind,database,i,actors,manifest) for i in range(NODES)]
         core_environment = (gateway_env(args, kind, database, NODES, actors, manifest, node_name='room-core')
                             if dedicated_core else gateway_environments[0])
+        if args.volatile_send_benchmark:
+            core_environment["IMV2_BENCHMARK_ONLY"] = "volatile-direct-v1"
+            core_environment["IMV2_VOLATILE_BARRIER_PATH"] = str(directory/"scenario-start-barrier.json")
+            core_environment["IMV2_VOLATILE_COLD_LOOKUPS"] = str(directory/"volatile-core-cold-lookups.tsv")
+            for i, env in enumerate(gateway_environments):
+                env["IMV2_VOLATILE_BARRIER_PATH"] = core_environment["IMV2_VOLATILE_BARRIER_PATH"]
+                env["IMV2_VOLATILE_COLD_LOOKUPS"] = str(directory/f"volatile-gateway-{i}-cold-lookups.tsv")
+                env["IMV2_BENCHMARK_ONLY"] = "volatile-direct-v1"
+                env["IMV2_VOLATILE_TIMINGS"] = str(directory/f"volatile-gateway-{i}.hist")
         if kind == 'candidate' and args.single_core:
             cross_room_limit = int(core_environment['IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT'])
             print(f'{kind}: Room Core cross-room write limit {cross_room_limit}', flush=True)
@@ -1625,6 +1745,7 @@ def run_revision(args, kind, actors, counts, manifest):
         ingress.start(args, directory, NODES, start)
         service_processes=list(processes)
         thread.start()
+        if sql_monitor is not None: sql_monitor.start()
         if connectivity_thread is not None: connectivity_thread.start()
         if scheduling_thread is not None: scheduling_thread.start()
         deadline=time.monotonic()+120
@@ -1632,7 +1753,7 @@ def run_revision(args, kind, actors, counts, manifest):
             if any(p.poll() is not None for p in processes):
                 raise RuntimeError('Gateway/broker startup failed; logs retained')
             ready=0
-            ports=[(management_endpoint(args, f'gateway-{i}'), args.gateway_port+i) for i in range(NODES)]+([] if args.server_deployment else [(endpoint(args, 'account'), args.account_port)])+[(management_endpoint(args, f'edge-{i}'), args.https_port+i) for i in range(NODES)]
+            ports=[(client_listener(args, f'gateway-{i}'), args.gateway_port+i) for i in range(NODES)]+([] if args.server_deployment else [(endpoint(args, 'account'), args.account_port)])+[(client_listener(args, f'edge-{i}'), args.https_port+i) for i in range(NODES)]
             for address, number in ports:
                 try:
                     socket.create_connection((address,number),.2).close();ready+=1
@@ -1697,8 +1818,8 @@ def run_revision(args, kind, actors, counts, manifest):
         failure_stage = 'workload'
         def loader_command(i, count):
             client_gateway = i % NODES
-            gateway_address = COLIMA_HOST_ENDPOINT if colima_loaders else endpoint(args, f'gateway-{client_gateway}')
-            account_dns = COLIMA_HOST_ENDPOINT if colima_loaders else hostname(args, 'account' if args.server_deployment else f'gateway-{client_gateway}')
+            gateway_address = COLIMA_HOST_ENDPOINT if colima_loaders else (external_address(args) or endpoint(args, f'gateway-{client_gateway}'))
+            account_dns = COLIMA_HOST_ENDPOINT if colima_loaders else (external_address(args) or hostname(args, 'account' if args.server_deployment else f'gateway-{client_gateway}'))
             command=[str(args.loader_binary),'--benchmark-wire-version',str(45 if kind=='baseline' else CANDIDATE_WIRE_VERSION),'--host',gateway_address,'--port',str(args.gateway_port+client_gateway),
                      '--account-base-url',f'https://{account_dns}:{args.https_port+client_gateway}',
                      '--server-name',hostname(args, f'gateway-{client_gateway}'),'--ca-path',str(actors/'ca/cert.pem'),
@@ -1721,6 +1842,13 @@ def run_revision(args, kind, actors, counts, manifest):
                 command[command.index('--server-name')+1] = hostname(args, 'ingress')
             if args.visibility_run_id is not None:
                 command += ['--visibility-run-id', str(args.visibility_run_id)]
+            if args.volatile_send_benchmark or args.prepared_durable_send:
+                for option, value in {'--sync-reads':'0','--room-log-reads':'0','--room-log-initial-cursor':'zero','--room-log-read-trigger':'volatile_paired'}.items():
+                    command[command.index(option)+1] = value
+            if args.prepared_durable_send and args.durable_client_audit:
+                # Include the pre-barrier room warmup, which also produces real ACKs.
+                rows = 500_000 + count * benchmark_targets_per_connection(prefill=False)
+                command += ['--message-audit-max-rows', str(rows)]
             if args.online_only:
                 for option, value in {'--sync-reads': '0', '--room-log-reads': '0',
                                       '--room-log-initial-cursor': 'zero',
@@ -1728,7 +1856,7 @@ def run_revision(args, kind, actors, counts, manifest):
                                       '--max-failure-percent': '0'}.items():
                     command[command.index(option) + 1] = value
                 command += ['--online-only', '1']
-            if not args.server_deployment and not colima_loaders:
+            if not args.server_deployment and not colima_loaders and not external:
                 at = command.index('--hold-seconds')
                 command[at:at] = ['--local-port-base', str(
                     args.loader_local_port_base + (i // NODES) * LOADER_LOCAL_PORT_SPAN)]
@@ -1743,6 +1871,8 @@ def run_revision(args, kind, actors, counts, manifest):
                             '--checkpoint-response-path', str(directory/f'checkpoint-response-{i}.json')]
             return command
 
+        if external:
+            external.prepare(args.output_dir, directory, actors/'ca/cert.pem', args.scenario, PARTS)
         for i in initial_indices:
             command = loader_command(i, counts[i])
             private_json(directory/f'command-{i}.json', command)
@@ -1750,6 +1880,8 @@ def run_revision(args, kind, actors, counts, manifest):
                 command = colima_loader_command(colima_loaders, command,
                     inputs=(args.output_dir/f'part-{i}.jsonl', actors/'ca/cert.pem', args.scenario),
                     output=directory, run_id=loader_run_id)
+            elif external:
+                command = external.launch(command, i)
             loaders.append(start(command, f'load-{i}'))
         deadline=time.monotonic()+args.timeout_seconds
         barrier_released=False
@@ -1765,19 +1897,24 @@ def run_revision(args, kind, actors, counts, manifest):
             if first_failure and loader_report_drain.started is not None:
                 print(f'{kind}: loader failed; collecting peer reports for at most {loader_report_drain.seconds}s; run remains failed', flush=True)
             if time.monotonic()>deadline: raise TimeoutError('workload timeout; evidence retained')
-            if not barrier_released and all((directory/f'part-{i}-ready.json').exists() for i in initial_indices):
+            if not barrier_released and (external.ready(PARTS) if external else
+                    all((directory/f'part-{i}-ready.json').exists() for i in initial_indices)):
                 ready_parts=[json.loads((directory/f'part-{i}-ready.json').read_text()) for i in initial_indices]
                 if any(r['activeConnections']!=count or r['requestedConnections']!=count for r,count in zip(ready_parts,[counts[i] for i in initial_indices])):
                     raise RuntimeError('scenario barrier requires every requested connection active')
+                if external: external.clock_check('beforeReleaseClock')
                 release=int(time.time()*1000)+3000
                 temporary=directory/'scenario-start-barrier.tmp'
                 barrier = dict(releaseAtUnixMilliseconds=release)
-                if args.capacity_10k:
+                if args.capacity_window_offset is not None:
                     start = release + args.capacity_window_offset * 1000
                     barrier['capacityWindow'] = dict(phase=args.measurement_phase, startUnixMilliseconds=start,
-                                                     endUnixMilliseconds=start + WINDOW_SECONDS * 1000)
+                                                     endUnixMilliseconds=start + args.capacity_window_seconds * 1000)
                 private_json(temporary, barrier)
+                if external: external.put(temporary, barrier_path.name)
                 temporary.rename(barrier_path)
+                if external and time.time_ns() // 1_000_000 + CLOCK_BOUND_MS >= release:
+                    raise TimeoutError('common barrier delivered too late to both hosts')
                 barrier_released=True
                 print(f'{kind}: all {sum(counts[i] for i in initial_indices)} initial connections warm; common scenario barrier released',flush=True)
             if args.preclose_recovery_witness and barrier_released and not preclose_terminal:
@@ -1794,6 +1931,10 @@ def run_revision(args, kind, actors, counts, manifest):
         if args.preclose_recovery_witness:
             finish_preclose_witness(directory, 'loader_exited_or_response_missing_before_capture')
         failure_stage = 'report_aggregation'
+        if external:
+            external.collect(PARTS, args.durable_client_audit)
+            reports_collected = True
+            external.clock_check('afterLoadClock')
         loader_report_drain.observe([p.poll() for p in loaders], time.monotonic())
         reports = []
         expected_wire = 45 if kind == 'baseline' else CANDIDATE_WIRE_VERSION
@@ -1815,6 +1956,7 @@ def run_revision(args, kind, actors, counts, manifest):
             # snapshot. This is the original 90s cleanup budget, not a second wait.
             stop_monitor.set()
             if thread.is_alive(): thread.join(timeout=10)
+            if sql_monitor is not None and sql_monitor.is_alive(): sql_monitor.join(timeout=10)
             if scheduling_thread is not None and scheduling_thread.is_alive(): scheduling_thread.join(timeout=10)
             service_stop_deadline = time.monotonic() + 90
             business_processes = service_processes
@@ -1835,7 +1977,35 @@ def run_revision(args, kind, actors, counts, manifest):
             result['qualityPassed'] = result['qualityPassed'] and facts.get('passed') is True
         ingress.capture(args, directory)
         failure_stage = 'delivery_proof'
-        if args.online_only:
+        if args.volatile_send_benchmark:
+            from v2_benchmark_volatile_send import summarize_volatile
+            facts = json.loads(fault_read_query(args, database, """SELECT json_build_object(
+                'messages',(SELECT count(*) FROM im_v2.messages),
+                'receipts',(SELECT count(*) FROM im_v2.message_send_completions),
+                'sqlCallsAsSinkRole',(SELECT coalesce(sum(calls),0) FROM pg_stat_statements
+                    WHERE userid='imv2_volatile_sink'::regrole AND query NOT LIKE '%imv2_volatile_send_benchmark%'),
+                'markedWriterSessions',(SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='imv2-prewrite-sink'),
+                'writerSessionsExecutingOtherSQL',(SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='imv2-prewrite-sink' AND query NOT LIKE '%imv2_volatile_send_benchmark%'))"""))
+            scenario = json.loads(args.scenario.read_text())
+            facts['requireRecoveryReadProof'] = True
+            facts['requireRoomLookupReadProof'] = True
+            facts['requireSuccessfulOriginalSendTiming'] = True
+            facts['requirePreparedOwnerRoutes'] = True
+            result['volatileSend'] = summarize_volatile(directory, reports, scenario['phases'], manifest['users'], NODES,
+                PARTS, facts, require_prepared=scenario.get('precomputePairedSends') is True)
+            result['workloadKind'] = 'volatile_send_without_durable_commit'
+            result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+            private_json(directory/'volatile-summary.json', result['volatileSend'])
+            result['qualityPassed'] = (result['volatileSend']['valid'] and result['messageTransportVerified'] and result['drained']
+                and all(x['passed'] for x in result['volatileSend']['phases']))
+        elif args.prepared_durable_send:
+            result['workloadKind'] = 'prepared_send_with_durable_commit'
+            result['durableSendFacts'] = prepared_durable_snapshot(args, database, directory)
+            result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
+            result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+            # Diagnostic only. A snapshot cannot prove individual client ACKs.
+            result['qualityPassed'] = False
+        elif args.online_only:
             result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True,
                 status='not_applicable_no_room_subscriptions')
         else:
@@ -1870,6 +2040,7 @@ def run_revision(args, kind, actors, counts, manifest):
             except OSError: pass
         stop_monitor.set()
         if thread.is_alive(): thread.join(timeout=10)
+        if sql_monitor is not None and sql_monitor.is_alive(): sql_monitor.join(timeout=10)
         if connectivity_thread is not None and connectivity_thread.is_alive(): connectivity_thread.join(timeout=4)
         if scheduling_thread is not None and scheduling_thread.is_alive(): scheduling_thread.join(timeout=10)
         app_forced_kills = 0
@@ -1886,6 +2057,11 @@ def run_revision(args, kind, actors, counts, manifest):
                 proc.kill();proc.wait()
                 service_forced_kills += 1
                 if app_canary_enabled(args): app_forced_kills += 1
+        if external and external.output and not reports_collected:
+            try:
+                external.collect(PARTS, args.durable_client_audit)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                external.evidence['incompleteCollection'] = type(error).__name__
         if colima_loaders:
             try:
                 stopped = stop_colima_loaders(colima_loaders, loader_run_id)
@@ -1941,10 +2117,22 @@ def run_revision(args, kind, actors, counts, manifest):
                     failed_result = dict(reportCount=len(reports), exitCodes=[p.poll() for p in loaders])
                 failed_result.update(failure_context, qualityPassed=False, failedRun=True)
                 try:
-                    if not wait_for_database_client_drain(args, database):
+                    if args.volatile_send_benchmark:
+                        # Loaders return failure on overload. Keep the live SQL proof
+                        # captured before teardown; delivery is outside this benchmark.
+                        failed_result['workloadKind'] = 'volatile_send_without_durable_commit'
+                        failed_result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+                        if (directory/'volatile-summary.json').is_file():
+                            failed_result['volatileSend'] = json.loads((directory/'volatile-summary.json').read_text())
+                    elif not wait_for_database_client_drain(args, database):
                         diagnostics['databaseDrainCode'] = 'database_clients_not_drained'
                         raise RuntimeError('database_clients_not_drained')
-                    if args.online_only:
+                    elif args.prepared_durable_send:
+                        failed_result['workloadKind'] = 'prepared_send_with_durable_commit'
+                        failed_result['durableSendFacts'] = prepared_durable_snapshot(args, database, directory)
+                        failed_result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
+                        failed_result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+                    elif args.online_only:
                         failed_result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True, status='not_applicable_no_room_subscriptions')
                     elif not (directory/'foreground-delivery-proof.json').exists():
                         failed_result['foregroundDelivery'] = verify_foreground_cursors(args, database, directory, manifest.get('hotGroup'))
@@ -1964,23 +2152,41 @@ def run_revision(args, kind, actors, counts, manifest):
                 except Exception:
                     # Do not print exception text, or replace the original failure.
                     print('failed_run_evidence_write_failed', flush=True)
+        if args.prepared_durable_send and args.durable_client_audit:
+            # Owned and private. This runs after all writer processes exit, including on workload failure.
+            proof = prepared_durable_client_audit(args, database, directory, PARTS)
+            private_json_snapshot(directory/'durable-client-audit.json', proof)
         if args.drop_disposable_databases:
             pg_env=postgres_evidence_environment(args)
             run_command(['dropdb',database],directory/'cleanup.log',pg_env)
 
 
 def main():
+    with ExitStack() as lifetime:
+        return run_benchmark(lifetime)
+
+
+def run_benchmark(lifetime):
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--volatile-active-rooms', type=int, help='restrict prepared sends and preflight warmup to this many distinct real paired rooms while keeping all TLS connections online')
+    parser.add_argument('--prepared-durable-send', action='store_true',
+                        help='diagnostic: same precomputed send-only workload against real PG and CDC; no receiver capacity claim')
+    parser.add_argument('--durable-client-audit', action='store_true',
+                        help='record each original client outcome and reconcile its key after the prepared durable run')
+    parser.add_argument('--volatile-send-benchmark', action='store_true',
+                        help='Dedicated benchmark binary, private database, plain direct sends and volatile ACKs only')
     parser.add_argument('--single-core', action='store_true', help='single local Room Core, without Placement services')
     parser.add_argument('--dedicated-room-core', action='store_true',
                         help='start a separate Room Core and send all client traffic to the configured Gateways')
     parser.add_argument('--nodes', type=int, choices=(1, 2, 4, 6, 8), default=6)
     parser.add_argument('--loader-partitions', type=int, default=12)
-    parser.add_argument('--maximum-rooms-per-host', type=int, metavar='128...65536')
+    parser.add_argument('--maximum-rooms-per-host', type=int, metavar='128...65536', help='fixed per-Core benchmark resident-room limit (default 62500), independent of historical room and connection counts')
     parser.add_argument('--actor-identity-seed', help='Test namespace UUID fixing logical Host/voter IDs across repeats')
     parser.add_argument('--server-deployment', type=Path, help='explicit independent VM endpoints and owned process placement')
     parser.add_argument('--colima-loaders', nargs=2, metavar=('PROFILE', 'IMAGE'),
                         help='diagnostic: run Linux loaders in Colima while the services run natively')
+    parser.add_argument('--external-loaders', nargs=3, metavar=('DOCKER_CONTEXT', 'IMAGE', 'SERVICE_IPV4'),
+                        help='run paired-send clients on a designated Linux Docker host with no shared filesystem')
     parser.add_argument('--server-log-level', choices=('trace','debug','info','notice','warning','error','critical'),
                         help='explicit diagnostic log level; omitted preserves the workload default')
     parser.add_argument('--process-launcher-config', type=Path,
@@ -2081,6 +2287,36 @@ def main():
     parser.add_argument('--planned-reconnect-inflight-canary', action='store_true', help='explicit lost-ACK injection; requires small canary <=500 users; never capacity mode')
     parser.set_defaults(baseline_checkout=None, baseline_binary=None, baseline_account_binary=None, nats_binary=None)
     args=parser.parse_args()
+    args.external_worker = None
+    if args.external_loaders:
+        if (not (args.volatile_send_benchmark or args.prepared_durable_send) or args.colima_loaders
+                or args.server_deployment or args.process_launcher_config or args.loader_excluded_local_ports):
+            parser.error('external clients require the paired-send runner and automatic source ports')
+        try:
+            args.external_worker = ExternalLoaders(*args.external_loaders, args.timeout_seconds)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind((args.external_worker.address, 0))
+        except (ValueError, OSError) as error:
+            parser.error(f'invalid external test network: {error}')
+    if args.durable_client_audit and not args.prepared_durable_send:
+        parser.error('--durable-client-audit requires --prepared-durable-send')
+    if args.volatile_active_rooms is not None and (not args.volatile_send_benchmark
+            or not args.scenario or json.loads(args.scenario.read_text()).get('precomputePairedSends') is not True):
+        parser.error('active room subsets require the precomputed volatile workload')
+    if args.prepared_durable_send:
+        if (args.volatile_send_benchmark or not args.allow_scaled_diagnostic or not args.scenario
+                or json.loads(args.scenario.read_text()).get('precomputePairedSends') is not True
+                or os.environ.get("IMV2_BENCHMARK_ONLY")):
+            parser.error('prepared durable send requires a precomputed diagnostic without volatile environment')
+    if args.volatile_send_benchmark or args.prepared_durable_send:
+        if (not args.dedicated_room_core or args.shared_postgres or args.server_deployment or args.nodes != 2
+                or args.online_only or args.kind != 'candidate' or app_canary_enabled(args) or args.process_launcher_config
+                or args.room_notification_loss_canary or args.planned_reconnect_inflight_canary or args.preclose_recovery_witness):
+            parser.error('paired send diagnostics require two local gateways, a dedicated core and an owned disposable database without fault injection')
+    if args.volatile_send_benchmark:
+        proof = subprocess.run([str(args.candidate_binary.resolve()), '--volatile-send-benchmark-contract'], capture_output=True, text=True, timeout=10)
+        if proof.returncode or proof.stdout.strip() != 'volatile-direct-v1':
+            parser.error('use a server compiled with --traits VolatileSendBenchmark')
     if args.kind == 'candidate' and (args.server_deployment is None or args.dedicated_room_core):
         args.single_core = True
     if not 1 <= args.loader_ramp_per_second <= 1000 or not 1 <= args.loader_ramp_batch_size <= 1000:
@@ -2088,7 +2324,7 @@ def main():
     if args.maximum_rooms_per_host is not None and not 128 <= args.maximum_rooms_per_host <= 65536:
         parser.error('maximum rooms per host must be 128...65536')
     try:
-        automatic_source_ports = bool(args.server_deployment or args.colima_loaders)
+        automatic_source_ports = bool(args.server_deployment or args.colima_loaders or args.external_loaders)
         configure_topology(args.nodes, args.loader_partitions, automatic_source_ports=automatic_source_ports)
     except ValueError as error:
         parser.error(str(error))
@@ -2186,7 +2422,11 @@ def main():
         if len(measured)!=1:parser.error('multiple message phases require --measurement-phase')
         args.measurement_phase = measured[0]
     if not app_canary_enabled(args) and measured.count(args.measurement_phase)!=1:parser.error('measurement phase must uniquely name a message phase in the scenario')
+    if (args.volatile_send_benchmark or args.prepared_durable_send) and any(p.get(k,0) for p in scenario_phases for k in ('roomLogReadsPerSecond','syncPullsPerSecond','reconnectPercentPerMinute','readReceiptsPerSecond','roomSyncStateBatchesPerSecond','roomLatestVisibleBatchesPerSecond')):
+        parser.error('paired send diagnostics exclude reads, receipts and reconnects')
     manifest=verify_fixture(args.fixture)
+    if (args.volatile_send_benchmark or args.prepared_durable_send) and (manifest.get('foregroundTopology') != 'paired-adjacent' or manifest.get('topology') != 'direct-ring'):
+        parser.error('paired send diagnostics require a paired-adjacent private-room fixture')
     try:
         room_notification_loss_constraints(args, manifest)
     except ValueError as error:
@@ -2207,14 +2447,24 @@ def main():
                     or args.diagnostic_observe_through_failures or args.colima_loaders is not None
                     or args.pg_connectivity_diagnostics)
     args.diagnostic_run = non_capacity
-    args.capacity_10k = manifest['users'] == CONNECTIONS and any(
+    args.capacity_10k = not args.volatile_send_benchmark and manifest['users'] == CONNECTIONS and any(
         phase['name'] == args.measurement_phase and phase.get('messagesPerSecond', 0) >= MESSAGES_PER_SECOND
         and phase['durationSeconds'] >= WINDOW_SECONDS for phase in scenario_phases)
+    args.capacity_window_offset = None
+    args.capacity_window_seconds = WINDOW_SECONDS
     if args.capacity_10k:
         try:
             args.capacity_window_offset = capacity_window_offset(scenario_phases, args.measurement_phase)
         except ValueError as error:
             parser.error(str(error))
+    elif args.volatile_send_benchmark or args.prepared_durable_send:
+        elapsed = 0
+        for phase in scenario_phases:
+            if phase['name'] == args.measurement_phase:
+                args.capacity_window_offset = elapsed
+                args.capacity_window_seconds = phase['durationSeconds']
+                break
+            elapsed += phase['durationSeconds']
     if manifest['users']!=50000 and not non_capacity:parser.error('capacity acceptance requires exactly 50000 users; use an explicit diagnostic mode for smaller workloads')
     if manifest['users']<PARTS:parser.error(f'fixture needs at least {PARTS} users')
     if args.planned_reconnect_inflight_canary and (not args.allow_small_canary or manifest['users'] > 500):
@@ -2236,10 +2486,14 @@ def main():
         if args.colima_loaders:
             command = colima_loader_command(args.colima_loaders, command)
         try:
-            loader_contract = json.loads(subprocess.check_output(command, text=True,
-                stderr=subprocess.DEVNULL, timeout=10))
-        except (subprocess.SubprocessError, ValueError):
-            parser.error('loader executable does not describe its TCP message contract; check actual build output path')
+            if args.external_worker:
+                lifetime.callback(args.external_worker.close)
+                loader_contract = args.external_worker.start(sha(args.loader_binary))
+            else:
+                loader_contract = json.loads(subprocess.check_output(command, text=True,
+                    stderr=subprocess.DEVNULL, timeout=10))
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            parser.error(f'could not validate loader TCP contract: {error}')
         expected_transport = dict(contractVersion=3, plannedReconnectHandoff=True,
                                   messageTransport='tcp', messageRecoveryTransport='tcp_query',
                                   messageAttemptTimeoutSeconds=20, messageOperationTimeoutSeconds=60,
@@ -2267,6 +2521,7 @@ def main():
                   capacity10kRequested=args.capacity_10k,diagnosticRun=args.diagnostic_run,
                   fdLimitBefore=soft,fdLimit=hard,nodes=NODES,loaderPartitions=0 if app_canary_enabled(args) else PARTS,
                   processLauncherConfigurationSHA256=sha(args.process_launcher_config) if args.process_launcher_config else None,
+                  externalLoaders=args.external_worker.evidence if args.external_worker else None,
                   colimaLoaders=dict(zip(('profile','image'), args.colima_loaders)) if args.colima_loaders else None,
                   ownedPostgresSharedBuffersMiB=args.pg_shared_buffers_mib,
                   ownedPostgresMaxWALSizeMiB=args.pg_max_wal_size_mib,
@@ -2303,6 +2558,7 @@ def main():
                   localSourcePortRange=[args.loader_local_port_base,
                       args.loader_local_port_base + LOADER_LOCAL_PORT_COUNT - 1]
                       if not app_canary_enabled(args) and not automatic_source_ports else None,
+                  preparedDurableSend=args.prepared_durable_send,
                   candidateWorkingDiffSHA256=hashlib.sha256(subprocess.check_output(['git','-C',str(ROOT),'diff','--binary','HEAD'])).hexdigest(),
                   receiverVisibilityRunID=str(args.visibility_run_id) if args.visibility_run_id else None,
                   candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for p in sorted((ROOT/'IMV2Server/Sources').rglob('*')) if p.is_file()},
@@ -2334,14 +2590,15 @@ def main():
         pg_directory=args.output_dir/'postgres'
         run_command([str(args.pg_bin_directory/'initdb'),'-D',str(pg_directory),'--auth=trust',
                      '--username',args.pg_user,'--no-locale'],args.output_dir/'postgres-init.log')
-        socket = candidate_message_write_socket(args)
-        if args.pg_connectivity_diagnostics:
-            socket = owned_postgres_socket_path(args)
-        if socket is not None:
-            socket.parent.mkdir(mode=0o700)
-        socket_directory = str(socket.parent).replace("'", "''") if socket is not None else ''
+        pg_socket = candidate_message_write_socket(args)
+        if args.pg_connectivity_diagnostics or args.volatile_send_benchmark or args.prepared_durable_send:
+            pg_socket = owned_postgres_socket_path(args)
+        if pg_socket is not None:
+            pg_socket.parent.mkdir(mode=0o700)
+        socket_directory = str(pg_socket.parent).replace("'", "''") if pg_socket is not None else ''
         (pg_directory/'postgresql.auto.conf').write_text("listen_addresses = '127.0.0.1'\n"
                      +f"port = {args.pg_port}\nmax_connections = 320\nwal_level = logical\nunix_socket_directories = '{socket_directory}'\n"
+                     +("shared_preload_libraries = 'pg_stat_statements'\n" if args.volatile_send_benchmark else '')
                      +(f"shared_buffers = '{args.pg_shared_buffers_mib}MB'\n" if args.pg_shared_buffers_mib is not None else '')
                      +(f"max_wal_size = '{args.pg_max_wal_size_mib}MB'\n" if args.pg_max_wal_size_mib is not None else '')
                      +(f"wal_compression = '{args.pg_wal_compression}'\n" if args.pg_wal_compression is not None else '')

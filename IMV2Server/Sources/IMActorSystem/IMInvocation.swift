@@ -45,9 +45,13 @@ public struct IMInvocationDecoder: DistributedTargetInvocationDecoder {
     var resultType: (any IMWireValue.Type)?
     public mutating func decodeGenericSubstitutions() throws -> [Any.Type] { [] }
     public mutating func decodeNextArgument<Argument: IMWireValue>() throws -> Argument {
+        let timing = IMRPCAdmission.inboundTiming
+        if let timing { timing.stages.withLock { if $0.argumentStart == nil { $0.argumentStart = .now } } }
         guard try bytes.imRead(UInt32.self) == Argument.wireTypeID else { throw IMActorError.malformed }
         var argument = try bytes.imReadBytes(maximum: 16_777_216)
-        let value = try Argument.decodeWire(from: &argument); try argument.imRequireEnd(); return value
+        let value = try Argument.decodeWire(from: &argument); try argument.imRequireEnd()
+        if let timing { timing.stages.withLock { $0.argumentEnd = .now } }
+        return value
     }
     public mutating func decodeErrorType() throws -> Any.Type? { (any Error).self }
     public mutating func decodeReturnType() throws -> Any.Type? { resultType }

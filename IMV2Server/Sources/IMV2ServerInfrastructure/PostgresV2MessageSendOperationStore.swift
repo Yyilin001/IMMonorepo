@@ -88,9 +88,8 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         guard let policies = writes.currentPolicyAuthorizations else {
             throw V2ActorContractError.invalidConfiguration("message policy preparation required")
         }
-        let prepared = try await policies.prepareOwnerBatches(store: self, requests: [
-            .init(commands: commands, token: token, deadline: V2RoomSQLDeadline.boundedTransactionDeadline())
-        ], now: now)[0].get()
+        let prepared = try await policies.prepareRoomTurn(store: self, request:
+            .init(commands: commands, token: token, deadline: V2RoomSQLDeadline.boundedTransactionDeadline()), now: now)
         return try await executePreparedSendBatch(prepared, capacityProfile: capacityProfile,
             identifiers: identifiers, now: now)
     }
@@ -126,94 +125,38 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         }
     }
 
-    /// Prepares current Policy Owner permissions independently for each room.
-    /// No durable authorization reservation is created during preparation.
-    func prepareOwnerBatches(_ requests: [V2MessageSendPreparationRequest],
-        policyDirectory: PostgresV2RoomPolicyAuthorizationDirectory,
-        now: @escaping @Sendable () -> Date) async throws
-        -> [Result<V2PreparedMessageSendBatch, any Error>] {
-        let inputs = try await readOwnerPreparationInputs(requests, now: now)
-        // One Room Actor turn supplies one request. Keep preparation on its
-        // calling task and reserve the group for truly independent requests.
-        if inputs.count == 1, let input = inputs.first {
-            do {
-                let prepared = try await prepareOwnerPolicyInput(input.get(), policyDirectory: policyDirectory)
-                return [.success(prepared)]
-            } catch {
-                return [.failure(error)]
-            }
-        }
-        var results = Array<Result<V2PreparedMessageSendBatch, any Error>?>(repeating: nil, count: inputs.count)
-        await withTaskGroup(of: (Int, Result<V2PreparedMessageSendBatch, any Error>).self) { group in
-            var next = 0
-            func enqueue(_ index: Int) {
-                group.addTask {
-                    do {
-                        return (index, .success(try await prepareOwnerPolicyInput(inputs[index].get(),
-                            policyDirectory: policyDirectory)))
-                    } catch { return (index, .failure(error)) }
-                }
-            }
-            while next < min(8, inputs.count) { enqueue(next); next += 1 }
-            for await (index, result) in group {
-                results[index] = result
-                if next < inputs.count { enqueue(next); next += 1 }
-            }
-        }
-        return try results.map { guard let result = $0 else { throw V2MessageOperationValidationError.invalidReceipt }; return result }
-    }
-
-    /// Current policy preparation reads only bounded recent results in memory.
-    /// The opaque input can be retained through policy demand; it never grants
-    /// execution authority; the accepted Actor turn owns the execution lifetime.
-    package func readOwnerPreparationInputs(_ requests: [V2MessageSendPreparationRequest],
-        now: @escaping @Sendable () -> Date) async throws
-        -> [Result<V2OwnerMessageSendPreparationInput, any Error>] {
+    /// Reads only this turn's bounded in-memory replay cache. It grants no write authority.
+    package func readRoomPreparationInput(_ request: V2MessageSendPreparationRequest,
+        now: @Sendable () -> Date) throws -> V2OwnerMessageSendPreparationInput {
         guard writes.currentPolicyAuthorizations != nil else {
             throw V2ActorContractError.invalidConfiguration("message policy preparation required")
         }
-        let preparationReadStartedAt = ContinuousClock.now
-        defer { V2SendPathTrace.current?.record("prepare_inputs", from: preparationReadStartedAt) }
-        guard !requests.isEmpty, requests.count <= 128,
-              requests.reduce(0, { $0 + $1.commands.count }) <= 256 else {
+        let startedAt = ContinuousClock.now
+        defer { V2SendPathTrace.current?.record("prepare_inputs", from: startedAt) }
+        try Task.checkCancellation()
+        guard (1...256).contains(request.commands.count), let room = request.token.roomID.uuidValue else {
             throw V2RoomCallFailure.notAccepted(.invalidRequest)
         }
-        try Task.checkCancellation()
-        let inherited = V2RoomSQLDeadline.current
-        var results = Array<Result<V2OwnerMessageSendPreparationInput, any Error>?>(repeating: nil, count: requests.count)
-        var selected: [(Int, ContinuousClock.Instant)] = []
-        for (index, request) in requests.enumerated() {
-            do {
-                guard !request.commands.isEmpty,
-                      request.commands.allSatisfy({ $0.command.roomID == request.token.roomID }) else {
-                    throw V2RoomCallFailure.notAccepted(.invalidRequest)
-                }
-                for command in request.commands { _ = try PostgresV2MessageSendResults.Key(command.identity); _ = try command.fingerprint }
-                let deadline = inherited.map { min($0, request.deadline) } ?? request.deadline
-                guard deadline > .now else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-                selected.append((index, deadline))
-            } catch { results[index] = .failure(error) }
-        }
-        if !selected.isEmpty {
-            let commands = selected.flatMap { requests[$0.0].commands }
-            let snapshot = preparationMemory.snapshot(commands)
-            let current = try timestamp(now())
-            for (index, deadline) in selected {
-                do {
-                    guard deadline > .now else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-                    let request = requests[index]
-                    let pending = try request.commands.filter {
-                        snapshot[try PreparedSendKey($0)] == nil
-                            && $0.firstSubmissionDeadlineMilliseconds > current
-                            && $0.firstSubmissionDeadlineMilliseconds - current <= 86_400_000
-                    }
-                    results[index] = .success(.init(owner: preparationOwner,
-                        request: .init(commands: request.commands, token: request.token, deadline: deadline),
-                        pending: pending, preparationSnapshot: snapshot))
-                } catch { results[index] = .failure(error) }
+        let keys = try request.commands.map { command in
+            let identity = try PostgresV2MessageSendResults.Key(command.identity)
+            guard command.command.roomID == request.token.roomID, identity.room == room else {
+                throw V2RoomCallFailure.notAccepted(.invalidRequest)
             }
+            _ = try command.fingerprint
+            return PreparedSendKey(room: room, sender: identity.actor, message: identity.operation)
         }
-        return try results.map { guard let result = $0 else { throw V2MessageOperationValidationError.invalidReceipt }; return result }
+        let deadline = min(V2RoomSQLDeadline.current ?? request.deadline, request.deadline)
+        guard deadline > .now else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
+        let snapshot = preparationMemory.snapshot(room: room, keys: keys)
+        let current = try timestamp(now())
+        guard deadline > .now else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
+        let pending = zip(request.commands, keys).compactMap { command, key in
+            snapshot[key] == nil && command.firstSubmissionDeadlineMilliseconds > current
+                && command.firstSubmissionDeadlineMilliseconds - current <= 86_400_000 ? command : nil
+        }
+        return .init(owner: preparationOwner,
+            request: .init(commands: request.commands, token: request.token, deadline: deadline),
+            pending: pending, preparationSnapshot: snapshot)
     }
 
     /// Resumes the original immutable input. A different store, expired input
@@ -545,6 +488,37 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
             guard let connection = V2BorrowedRoomConnectionScope.current else {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
+            #if VolatileSendBenchmark
+            // A benchmark build cannot acknowledge a durable send. Only the scenario runner
+            // creates both markers in its freshly seeded, randomly named disposable database.
+            guard let sql = borrowed as? any SQLDatabase,
+                try await sql.raw("""
+                    SELECT set_config('application_name','imv2-prewrite-sink',false),
+                           set_config('role','imv2_volatile_sink',false),
+                           set_config('default_transaction_read_only','on',false) WHERE current_database() ~ '^imv2_va_actor_candidate_[0-9a-f]{12}$'
+                    AND EXISTS (SELECT FROM public.imv2_volatile_send_benchmark b
+                      JOIN public.imv2_disposable_fixture_guard g USING (fixture_id))
+                    """).first() != nil else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+            // Detached policy promotion must keep the identical executor preference
+            // used by the persistent path, even when no SQL is issued.
+            var copy = self
+            copy.database = borrowed
+            copy.pinnedOwnerConnection = connection
+            copy.pinnedOwnerConnectionIsUsable = isUsable
+            let pinned = copy
+            return try await body(.init(isUsable: isUsable, observeClose: { _ in {} },
+                confirmIdle: { isUsable() }, makeTurn: {
+                    let finalization = V2OwnerPostCommitWork()
+                    return .init(executeGroup: { handles, capacity, identifiers, now in
+                        try await pinned.volatileBenchmarkOutcomes(handles, capacity, identifiers, now)
+                    }, finalize: { await finalization.finish() }, execute: { prepared, capacity, identifiers, now in
+                        let outcomes = try await pinned.volatileBenchmarkOutcomes([prepared], capacity, identifiers, now)
+                        let one = outcomes[0]
+                        await finalization.append { one.finalize() }
+                        return try one.result.get()
+                    })
+                }, independentlySettledTurns: pipelineDepth > 1, taskExecutor: connection.taskExecutor))
+            #else
             let source = self
             let gate = pipelineDepth > 1 ? V2MessageWriteConnectionGate() : nil
             return try await body(.init(isUsable: isUsable, observeClose: { callback in
@@ -576,6 +550,7 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
                         capacityProfile: capacity, identifiers: identifiers, now: now)
                 })
             }, independentlySettledTurns: pipelineDepth > 1, taskExecutor: connection.taskExecutor))
+            #endif
         }
     }
 
@@ -704,6 +679,37 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         let metadata = try prepared.commands.indices.map { try V2SendSuccessMetadata.Entry(plan.successMetadata[$0], now: resolvedAt) }
         return PlainWrite(appends: appends, receipts: receipts, values: values, metadata: metadata)
     }
+
+    #if VolatileSendBenchmark
+    /// Executes the ordinary direct-room policy promotion, sequence reduction, ID/receipt
+    /// construction and bounded cache finalization. Unsupported input cannot fall through to SQL.
+    private func volatileBenchmarkOutcomes(_ handles: [V2PreparedMessageSendBatch], _ capacity: V2CapacityProfile,
+        _ identifiers: V2AcceptanceIDFactory, _ now: @escaping @Sendable () -> Date) async throws -> [V2ScheduledSendOutcome] {
+        guard !handles.isEmpty, !writes.contentReviewMode.enqueuesJobs else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+        @Sendable func promote(_ plans: [PlainWrite]) async throws -> [V2ScheduledSendOutcome] {
+            guard plans.count < handles.count else {
+                let count = plans.reduce(0) { $0 + $1.values.count }
+                sendOperationMetrics?.recordOwnerCohortStarted(handleCount: plans.count, commandCount: count)
+                sendOperationMetrics?.recordOwnerCohortCommitted(acceptedCommandCount: count, replayedCommandCount: 0, roomCount: plans.count)
+                return zip(handles, plans).map { handle, plan in
+                    .init(result: .success(plan.values), finalize: { [preparationMemory, roomAcceptance] in
+                        preparationMemory.remember(commands: handle.commands, results: plan.values)
+                        roomAcceptance.committed(commands: handle.commands, results: plan.values, token: handle.token)
+                        // This receipt is volatile. Never publish a durable commit or wake CDC.
+                    })
+                }
+            }
+            let handle = handles[plans.count]
+            guard ownsPreparedBatch(handle), .now < handle.originalDeadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
+            return try await withPreparedPolicies(handle) { upgraded in
+                guard let plan = try await self.preparePlainWrite(upgraded, capacityProfile: capacity, identifiers: identifiers, now: now)
+                else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+                return try await promote(plans + [plan])
+            }
+        }
+        return try await promote([])
+    }
+    #endif
 
     /// All promoted policy lifetimes surround the same physical transaction. A
     /// nil result is safe to isolate by room; uncertain commits always throw.
@@ -1209,6 +1215,13 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
 
     public static func queryRecovery(_ request: V2MessageSendOperationRecoveryRequest,
                                      database: any Database) async throws -> V2MessageSendOperationRecoveryResult {
+        #if VolatileSendBenchmark
+        // A volatile ACK has no durable proof to look up. The normal client retry path
+        // still runs; a genuinely unknown outcome must not be converted into success.
+        _ = try PostgresV2MessageSendResults.Key(request.identity)
+        guard request.action != .closeIfAbsent else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+        return .unresolved
+        #else
         let key = try PostgresV2MessageSendResults.Key(request.identity)
         guard database is any SQLDatabase else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
         if request.action == .closeIfAbsent {
@@ -1227,6 +1240,7 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
             return try await PostgresV2MessageSendResults.read(key: key,
                 fingerprint: request.fingerprint, domain: request.domainFingerprint, sql: borrowedSQL) ?? .unresolved
         }
+        #endif
     }
     private func makeReceipt(identity: V2OperationIdentity, fingerprint: V2OperationFingerprint,
         outcome: V2MessageSendOperationTerminalOutcome, now: Date) throws -> V2MessageSendOperationReceipt {
@@ -1353,19 +1367,19 @@ private final class V2SendPreparationResultMemory: Sendable {
     // node-wide result Actor before SQL or after COMMIT. Fingerprinting and
     // response construction happen outside the short per-partition lock.
     private let partitions = (0..<32).map { _ in Partition() }
-    private func partition(_ key: Key) -> Partition {
-        partitions[key.room.hashValue & (partitions.count - 1)]
+    private func partition(for room: UUID) -> Partition {
+        partitions[room.hashValue & (partitions.count - 1)]
     }
-    func snapshot(_ commands: [V2MessageSendOperationCommand]) -> [PreparedSendKey: V2SendResultRow] {
+    func snapshot(room: UUID, keys: [PreparedSendKey]) -> [PreparedSendKey: V2SendResultRow] {
         let startedAt = ContinuousClock.now
         defer { V2SendPathTrace.current?.record("prepare_result_memory", from: startedAt) }
-        var result: [PreparedSendKey: V2SendResultRow] = [:]
-        for command in commands {
-            guard let key = try? Key(command),
-                  let row = partition(key).rows.withLock({ $0.value(for: key) }) else { continue }
-            result[key] = row
+        return partition(for: room).rows.withLock { rows in
+            var result: [Key: V2SendResultRow] = [:]
+            for key in keys {
+                if let row = rows.value(for: key) { result[key] = row }
+            }
+            return result
         }
-        return result
     }
     func remember(commands: [V2MessageSendOperationCommand], results: [V2RoomMessagingResult]) {
         let startedAt = ContinuousClock.now
@@ -1381,7 +1395,7 @@ private final class V2SendPreparationResultMemory: Sendable {
             let row = V2SendResultRow(messageID: message, roomSequence: Int64(accepted.roomSequence),
                     domainFingerprint: command.command.fingerprint.digest, fingerprintVersion: 3,
                     operationFingerprint: fingerprint.digest, resolvedAt: resolved)
-            partition(key).rows.withLock { $0.insert(row, for: key) }
+            partition(for: key.room).rows.withLock { $0.insert(row, for: key) }
         }
     }
 }

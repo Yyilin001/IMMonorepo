@@ -13,7 +13,22 @@ public struct V2RoomRecoveryBatchCallItem: Sendable {
     }
 }
 
-public typealias V2RoomRecoveryBatchCallOutcome = V2RoomRecoveryBatchWireOutcome
+struct V2RoomRecoveryRetainedItem: Encodable, Sendable {
+    let token: V2RoomActivationToken
+    let query: V2ActorRoomRecoveryItemQuery
+}
+
+public struct V2RoomRecoveryBatchCallOutcome: Codable, Equatable, Sendable {
+    public let token: V2RoomActivationToken
+    public let query: V2ActorRoomRecoveryItemQuery
+    public let outcome: V2CoreRoomQueryReply.Outcome
+    public init(token: V2RoomActivationToken, query: V2ActorRoomRecoveryItemQuery,
+                outcome: V2CoreRoomQueryReply.Outcome) {
+        self.token = token
+        self.query = query
+        self.outcome = outcome
+    }
+}
 
 /// Includes resolution failures without inventing a physical activation token.
 public struct V2RoomRecoveryQueryOutcome: Sendable {

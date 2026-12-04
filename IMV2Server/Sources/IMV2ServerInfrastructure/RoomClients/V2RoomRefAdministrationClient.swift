@@ -11,11 +11,11 @@ struct V2RoomRefUserCaller: Sendable {
     let invoke: @Sendable (V2RoomRequest, UserID, ContinuousClock.Instant) async throws -> V2RoomResponse
     let timeout: Duration
 
-    init(directory: V2RoomDirectory, timeout: Duration) {
+    init(directory: V2RoomCoreCommands, timeout: Duration) {
         precondition(timeout > .zero)
         self.timeout = timeout
         self.invoke = { request, actor, deadline in
-            try await directory.room(request.roomID).call(request, principal: .user(actor), deadline: deadline)
+            try await directory.call(request, principal: .user(actor), deadline: deadline)
         }
     }
 
@@ -45,7 +45,7 @@ public struct V2RoomRefAdministrationClient: Sendable,
     V2GatewayConversationCapabilitiesHandling {
     let caller: V2RoomRefUserCaller
 
-    public init(directory: V2RoomDirectory, callTimeout: Duration = .seconds(10)) {
+    public init(directory: V2RoomCoreCommands, callTimeout: Duration = .seconds(10)) {
         self.caller = .init(directory: directory, timeout: callTimeout)
     }
 

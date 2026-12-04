@@ -318,12 +318,14 @@ public struct V2GatewayMessageSendMetricsSnapshot: Equatable, Sendable {
     public let peakInFlightRequests: Int
     public let peakReservedBytes: Int
     public let maximumInFlightRequests: Int
+    public let capacity: [String: Int]
     public let rejections: [V2GatewayMessageSendRejectionReason: UInt64]
 
     public init(inFlightRequests: Int = 0, reservedBytes: Int = 0,
                 peakInFlightRequests: Int = 0, peakReservedBytes: Int = 0,
                 rejections: [V2GatewayMessageSendRejectionReason: UInt64] = [:],
-                maximumInFlightRequests: Int = 0) {
+                maximumInFlightRequests: Int = 0, capacity: [String: Int] = [:]) {
+        self.capacity = capacity
         self.inFlightRequests = inFlightRequests
         self.reservedBytes = reservedBytes
         self.peakInFlightRequests = peakInFlightRequests

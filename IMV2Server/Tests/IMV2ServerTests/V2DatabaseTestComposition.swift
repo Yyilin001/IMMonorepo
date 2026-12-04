@@ -51,12 +51,24 @@ func v2FixtureRoomPolicyAuthorizations(database: any Database, controlDatabase: 
 }
 
 extension V2RoomPolicyAuthorizationService {
+    /// A test can build a physical batch from several independently prepared rooms.
+    func prepareFixtureRoomTurns(store: PostgresV2MessageSendOperationStore, requests: [V2MessageSendPreparationRequest],
+        now: @Sendable () -> Date) async throws -> [Result<V2PreparedMessageSendBatch, any Error>] {
+        var results: [Result<V2PreparedMessageSendBatch, any Error>] = []
+        for request in requests {
+            try Task.checkCancellation()
+            do { results.append(.success(try await prepareRoomTurn(store: store, request: request, now: now))) }
+            catch { results.append(.failure(error)) }
+        }
+        return results
+    }
+
     func fixtureSendPreparation(store: PostgresV2MessageSendOperationStore,
         now: @escaping @Sendable () -> Date) -> V2RoomSendPreparation {
         { commands, token, deadline in
-            try await self.prepareOwnerBatches(store: store,
-                requests: [.init(commands: commands, token: token, deadline: deadline)],
-                now: now)[0].get()
+            try await self.prepareRoomTurn(store: store,
+                request: .init(commands: commands, token: token, deadline: deadline),
+                now: now)
         }
     }
 }

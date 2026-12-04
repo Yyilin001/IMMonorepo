@@ -29,6 +29,25 @@ public struct V2RoomSubscriptionInput: Equatable, Sendable {
     }
 }
 
+/// Number of gateways retaining a grant for each user in one room.
+struct V2RoomSubscriptionUserReferences {
+    private var counts: [UserID: Int] = [:]
+
+    func contains(_ user: UserID) -> Bool { counts[user] != nil }
+    mutating func attach(_ user: UserID) { counts[user, default: 0] += 1 }
+
+    /// Returns true only when the last gateway releases the user.
+    @discardableResult mutating func detach(_ user: UserID) -> Bool {
+        guard let count = counts[user] else { preconditionFailure("Unbalanced subscription reference") }
+        if count == 1 {
+            counts.removeValue(forKey: user)
+            return true
+        }
+        counts[user] = count - 1
+        return false
+    }
+}
+
 /// A bounded online relay. No suspension occurs while advancing its authoritative
 /// state, so a baseline and its following events are one ordered transition.
 /// The transport inspects `status`, replaces a fence when needsBaseline is set,
@@ -75,6 +94,11 @@ public actor V2RoomSubscriptionRelay {
         var pending: [V2RoomSubscriptionDelivery] {
             (authorizationOutbox + messageOutbox).sorted { $0.deliverySequence < $1.deliverySequence }
         }
+        // Invalidation is the final authorization entry on this fence. A message
+        // ACK cannot consume it, and no new grant may be appended after it.
+        var hasPendingInvalidation: Bool {
+            controlInvalidated && authorizationOutbox.last?.payload == .authorizationInvalidated
+        }
         var pendingBodyBytes: Int = 0
         var latestHighWatermark: UInt64 = 0
         var needsBaseline = false
@@ -98,6 +122,7 @@ public actor V2RoomSubscriptionRelay {
     private var roomSequence: UInt64
     private var nextInput: UInt64
     private var membership: [UserID: Membership] = [:]
+    private var userReferences = V2RoomSubscriptionUserReferences()
     private var subscriptions: [V2GatewayRealtimeIdentity: Subscription] = [:]
     private var buffered: [UInt64: BufferedInput] = [:]
     private var bufferedInputBytes = 0
@@ -175,15 +200,14 @@ public actor V2RoomSubscriptionRelay {
         for gateway in candidates {
             guard let subscription = subscriptions[gateway], subscription.members.isEmpty,
                   !subscription.needsBaseline,
-                  subscription.pending.isEmpty else { continue }
+                  subscription.authorizationOutbox.isEmpty, subscription.messageOutbox.isEmpty else { continue }
             subscriptions.removeValue(forKey: gateway); retired.insert(gateway)
         }
         return retired
     }
 
     public func forgetAuthorizations(_ candidates: Set<UserID>) -> Set<UserID> {
-        let referenced = Set(subscriptions.values.flatMap { $0.members.keys })
-        let forgotten = candidates.subtracting(referenced)
+        let forgotten = candidates.filter { !userReferences.contains($0) }
         for user in forgotten { membership.removeValue(forKey: user) }
         return forgotten
     }
@@ -480,10 +504,8 @@ public actor V2RoomSubscriptionRelay {
         }
     }
     package func controlInvalidationPending(gateway: V2GatewayRealtimeIdentity? = nil) -> Bool {
-        let selected = gateway.map { subscriptions[$0].map { [$0] } ?? [] } ?? Array(subscriptions.values)
-        return selected.contains { subscription in
-            subscription.controlInvalidated && subscription.pending.contains { $0.payload == .authorizationInvalidated }
-        }
+        if let gateway { return subscriptions[gateway]?.hasPendingInvalidation == true }
+        return subscriptions.values.contains(where: \.hasPendingInvalidation)
     }
 
     public func status(for gateway: V2GatewayRealtimeIdentity) -> Status? {
@@ -625,10 +647,13 @@ public actor V2RoomSubscriptionRelay {
             membership[user] = .init(revision: revision, authorized: authorized)
             // Changing a membership incarnation invalidates just this user's
             // grant, including a remove/re-add with the same UserID.
-            for gateway in Array(subscriptions.keys) {
-                guard var subscription = subscriptions[gateway], !subscription.controlInvalidated, subscription.members.removeValue(forKey: user) != nil else { continue }
-                append(.revoke(userID: user, memberRevision: revision), to: &subscription)
-                subscriptions[gateway] = subscription
+            var index = subscriptions.startIndex
+            while index != subscriptions.endIndex {
+                defer { subscriptions.formIndex(after: &index) }
+                guard !subscriptions.values[index].controlInvalidated,
+                      subscriptions.values[index].members.removeValue(forKey: user) != nil else { continue }
+                userReferences.detach(user)
+                append(.revoke(userID: user, memberRevision: revision), to: &subscriptions.values[index])
             }
         case .subscribe(let gateway, let user, let revision, let id, let generation):
             guard let permission = membership[user], permission.authorized, permission.revision == revision else {
@@ -638,29 +663,31 @@ public actor V2RoomSubscriptionRelay {
                 throw V2RoomSubscriptionRelayError.invalidInput
             }
             let member = V2RoomSubscriptionMember(userID: user, memberRevision: revision)
-            if var subscription = subscriptions[gateway] {
-                guard subscription.fence.subscriptionID == id, subscription.fence.generation == generation else {
+            if let index = subscriptions.index(forKey: gateway) {
+                guard subscriptions.values[index].fence.subscriptionID == id, subscriptions.values[index].fence.generation == generation else {
                     throw V2RoomSubscriptionRelayError.stale
                 }
-                if subscription.members[user] == revision { return }
-                guard subscription.members.count < maximumMembers else { throw V2RoomSubscriptionRelayError.overloaded }
-                subscription.members[user] = revision
-                append(.grant(member: member, baselineSequence: roomSequence), to: &subscription)
-                subscriptions[gateway] = subscription
+                if subscriptions.values[index].members[user] == revision { return }
+                guard subscriptions.values[index].members.count < maximumMembers else { throw V2RoomSubscriptionRelayError.overloaded }
+                if subscriptions.values[index].members.updateValue(revision, forKey: user) == nil {
+                    userReferences.attach(user)
+                }
+                append(.grant(member: member, baselineSequence: roomSequence), to: &subscriptions.values[index])
             } else {
                 guard subscriptions.count < maximumGateways else { throw V2RoomSubscriptionRelayError.overloaded }
                 var subscription = Subscription(gateway: gateway, fence: .init(activation: activation, subscriptionID: id,
                     generation: generation, baselineSequence: roomSequence), members: [user: revision], latestHighWatermark: roomSequence)
+                userReferences.attach(user)
                 append(.baseline(members: [member]), to: &subscription)
                 subscriptions[gateway] = subscription
             }
         case .unsubscribe(let gateway, let user, let revision):
-            guard var subscription = subscriptions[gateway] else { return }
-            guard subscription.members[user] == revision else { throw V2RoomSubscriptionRelayError.stale }
-            subscription.members.removeValue(forKey: user)
-            if subscription.members.isEmpty { subscription.deferredHighWatermark = nil }
-            append(.revoke(userID: user, memberRevision: revision), to: &subscription)
-            subscriptions[gateway] = subscription
+            guard let index = subscriptions.index(forKey: gateway) else { return }
+            guard subscriptions.values[index].members[user] == revision else { throw V2RoomSubscriptionRelayError.stale }
+            subscriptions.values[index].members.removeValue(forKey: user)
+            userReferences.detach(user)
+            if subscriptions.values[index].members.isEmpty { subscriptions.values[index].deferredHighWatermark = nil }
+            append(.revoke(userID: user, memberRevision: revision), to: &subscriptions.values[index])
         case .reset(let gateway, let id, let generation):
             guard let previous = subscriptions[gateway], generation > previous.fence.generation else {
                 throw V2RoomSubscriptionRelayError.stale
@@ -674,6 +701,7 @@ public actor V2RoomSubscriptionRelay {
                 members: Dictionary(uniqueKeysWithValues: members.map { ($0.userID, $0.memberRevision) }),
                 latestHighWatermark: max(previous.latestHighWatermark, roomSequence),
                 transmissionStarted: previous.transmissionStarted)
+            for user in previous.members.keys where subscription.members[user] == nil { userReferences.detach(user) }
             let pageSize = V2RoomSubscriptionPayload.maximumBaselinePageMembers
             if members.count <= pageSize {
                 append(.baseline(members: members), to: &subscription)

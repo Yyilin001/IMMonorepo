@@ -252,7 +252,7 @@ enum IMV2AccountServerApp {
             V2VaporFavoriteRoutes(authenticator: authenticator, store: PostgresV2AccountFavoriteStore(database: database)).register(on: authenticatedAccountRoutes)
             V2VaporAccountPreferenceOperationRoutes(authenticator: authenticator, store: accountPreferenceOperations).register(on: authenticatedAccountRoutes)
             let forwardPlans=V2ForwardPlanService(store:.init(database:database),
-                port:.init(router:roomRouter,rooms:.init(directory:actor.directory)))
+                port:.init(router:roomRouter,rooms:.init(directory:actor.commands)))
             V2VaporForwardPlanRoutes(authenticator:authenticator,service:forwardPlans).register(on:authenticatedAccountRoutes)
             await runtimeTasks.start("forward_plan_recovery") {
                 while !Task.isCancelled {
@@ -326,7 +326,7 @@ enum IMV2AccountServerApp {
                         provider: try V2BoundMediaProvider(database: owner, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports))
                 }
                 let resourceRouter = V2ResourceHomeRouter(controlDatabase: database, rooms: roomRouter,
-                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.directory))
+                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands))
                 let imageWorkerPath = ProcessInfo.processInfo.environment["IMV2_RESOURCE_IMAGE_WORKER"]
                     ?? URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
                         .appendingPathComponent("IMV2ResourceImageWorker").path
@@ -352,22 +352,22 @@ enum IMV2AccountServerApp {
                     })
                 V2VaporResourceRoutes(authenticator: authenticator, service: resourceService).register(on: authenticatedAccountRoutes)
                 V2VaporRoomResourceDirectoryRoutes(authenticator: authenticator,
-                    service: try .init(authorization: .init(directory: actor.directory),
+                    service: try .init(authorization: .init(directory: actor.commands),
                         signingKey: resourceConfiguration.signingKey)).register(on: authenticatedAccountRoutes)
                 let resourceProfiles = V2ResourceProfilePresentationService(controlDatabase: database,
-                    authorization: .init(directory: actor.directory), avatars: .init(delivery: resourceDelivery))
+                    authorization: .init(directory: actor.commands), avatars: .init(delivery: resourceDelivery))
                 resourceProfileRuntime = resourceProfiles
                 V2VaporProfilePresentationBatchRoutes(authenticator: authenticator, service: resourceProfiles).register(on: authenticatedAccountRoutes)
                 let groupAvatars = V2ResourceGroupAvatarPresentationService(controlDatabase: database,
-                    rooms: roomRouter, ownerDatabases: roomDatabases, authorization: .init(directory: actor.directory),
+                    rooms: roomRouter, ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands),
                     avatars: .init(delivery: resourceDelivery))
                 V2VaporGroupAvatarPresentationRoutes(authenticator: authenticator, service: groupAvatars).register(on: authenticatedAccountRoutes)
                 let groupAvatarCommands = V2ResourceGroupAvatarCommandService(controlDatabase: database,
-                    administration: .init(directory: actor.directory))
+                    administration: .init(directory: actor.commands))
                 V2VaporGroupAvatarCommandRoutes(authenticator: authenticator, service: groupAvatarCommands).register(on: authenticatedAccountRoutes)
                 V2VaporGroupAvatarRecoveryRoutes(authenticator: authenticator, service: groupAvatarCommands).register(on: authenticatedAccountRoutes)
                 let importSources = V2ResourceImportSourceResolver(controlDatabase: database, rooms: roomRouter,
-                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.directory),
+                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands),
                     avatarAuthorization: { key, media, variant, user, device in
                         _ = try await resourceProfiles.authorizeAvatarImport(key: key, mediaID: media, variantID: variant,
                             actorUserID: user, deviceID: device)
@@ -385,7 +385,7 @@ enum IMV2AccountServerApp {
                         store: PostgresV2MediaDownloadSessionStore(database: database),
                         provider: V2BoundMediaProvider(database: database, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports))),
                     rooms: roomRouter, owners: mediaOwners, controlDatabase: database,
-                    authorization: .init(directory: actor.directory)
+                    authorization: .init(directory: actor.commands)
                 )
                 V2VaporMediaEdgeRoutes(
                     authenticator: authenticator,
@@ -453,13 +453,13 @@ enum IMV2AccountServerApp {
                 )
             ).register(on: authenticatedAccountRoutes)
             let profileUpdateStore = PostgresV2ProfileUpdateStore(database: database)
-            V2VaporPersonalPreferenceRecoveryRoutes(authenticator:authenticator,administration:V2RoomRefAdministrationClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
-            V2VaporMessageMutationOperationRoutes(authenticator:authenticator,messages:V2RoomRefMessagingClient(directory:actor.directory,callTimeout:try .init(10_000))).register(on:authenticatedAccountRoutes)
-            V2VaporGroupCapabilityRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
-            V2VaporMembershipOperationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
-            V2VaporMemberAdministrationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
-            V2VaporMessageModerationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
-            V2VaporReadReceiptRecoveryRoutes(authenticator:authenticator,queries:V2RoomRefQueryClient(directory:actor.directory)).register(on:authenticatedAccountRoutes)
+            V2VaporPersonalPreferenceRecoveryRoutes(authenticator:authenticator,administration:V2RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            V2VaporMessageMutationOperationRoutes(authenticator:authenticator,messages:V2RoomRefMessagingClient(directory:actor.commands,callTimeout:try .init(10_000))).register(on:authenticatedAccountRoutes)
+            V2VaporGroupCapabilityRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            V2VaporMembershipOperationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            V2VaporMemberAdministrationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            V2VaporMessageModerationRoutes(authenticator:authenticator,rooms:V2RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            V2VaporReadReceiptRecoveryRoutes(authenticator:authenticator,queries:V2RoomRefQueryClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
             V2VaporProfileUpdateRoutes(
                 authenticator: authenticator,
                 profiles: .init(store: profileUpdateStore, reader: profileUpdateStore)
@@ -468,13 +468,13 @@ enum IMV2AccountServerApp {
                 authenticator: authenticator,
                 presentations: V2RoomRefProfilePresentationClient(
                     aliases: PostgresV2ProfilePresentationStore(database: database),
-                    directory: actor.directory
+                    directory: actor.commands
                 ), authorizedProfiles: resourceProfileRuntime
             ).register(on: authenticatedAccountRoutes)
-            let invitationOperations=V2RoomRefAdministrationClient(directory:actor.directory)
+            let invitationOperations=V2RoomRefAdministrationClient(directory:actor.commands)
             let invitationCoordinator = V2ActorInvitationCoordinator(
                 controlDatabase: database,
-                room: .init(directory: actor.directory),
+                room: .init(directory: actor.commands),
                 operations:.init(baseline:{ input,deadline in try await invitationOperations.groupInvitationBaseline(input,deadline:deadline) },
                     admit:{ input,deadline in try await invitationOperations.admitGroupInvitation(input,deadline:deadline) },
                     submit:{ input,deadline in try await invitationOperations.submitGroupInvitation(input,deadline:deadline) },

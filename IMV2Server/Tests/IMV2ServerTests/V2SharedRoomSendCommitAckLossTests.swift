@@ -70,7 +70,7 @@ struct V2SharedRoomSendCommitAckLossTests {
                 firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
             let secondCommand = try V2MessageSendOperationCommand(command: second.request.command,
                 firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
-            let prepared = try await policies.prepareOwnerBatches(store: operations, requests: [
+            let prepared = try await policies.prepareFixtureRoomTurns(store: operations, requests: [
                 .init(commands: [firstCommand], token: firstToken, deadline: deadline),
                 .init(commands: [secondCommand], token: secondToken, deadline: deadline)
             ], now: { now })

@@ -214,8 +214,9 @@ struct V2AccountDeliveryTCPTests {
             }
             ownerPumps.append(pump)
             try await registry.configureRoomSubscriptionPorts(.init(gateway: gateway,
-                resolve: { room, _ in .init(activation: automaticFences[room]!.activation, authenticatedServiceID: "owner") },
-                subscribe: { command, token, deadline in
+                publisher: { .init(host: automaticOwner?.activation.host ?? fixtureHost, authenticatedServiceID: "owner") },
+                subscribe: { command, deadline in
+                    let token = automaticFences[command.roomID]!.activation
                     subscriptions.withLock { $0 += 1 }
                     subscribedAccounts.withLock { $0.append(command.actorUserID) }
                     if let automaticOwner {
@@ -231,8 +232,9 @@ struct V2AccountDeliveryTCPTests {
                     installedFences.withLock { $0["\(gatewayIndex):\(command.roomID.rawValue)"] = fence }
                     return .granted(.init(fence: fence, memberRevision: 1,
                         userBaselineSequence: 0, deliverySession: testDeliverySession(fence: fence, gateway: gateway.identity, authority: ingress.authority)))
-                }, reset: { _, _, _ in .failure(.unavailable) },
-                activate: { command, token, deadline in
+                }, reset: { _, _ in .failure(.unavailable) },
+                activate: { command, deadline in
+                    let token = automaticFences[command.roomID]!.activation
                     if let automaticOwner {
                         try #require(try await automaticOwner.owner.activate(to: pump, descriptor: gateway, userID: user,
                             fence: command.fence, token: token, deadline: deadline))
@@ -243,7 +245,7 @@ struct V2AccountDeliveryTCPTests {
                         authenticatedServiceID: "owner", sourceShardID: "tcp-rooms")
                     #expect(result == .appliedThrough(1))
                     return .activated
-                }, unsubscribe: { _, _, _ in .unsubscribed }), ingress: ingress)
+                }, unsubscribe: { _, _ in .unsubscribed }), ingress: ingress)
             let service = V2AccountRoomChangeService()
             await registry.configureAccountRoomChanges(service)
             }

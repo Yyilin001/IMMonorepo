@@ -64,7 +64,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         } else {
                             let operation = try V2MessageSendOperationCommand(command: command,
                                 firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000) + 60_000)
-                            let prepared = try await policies.prepareOwnerBatches(store: store,
+                            let prepared = try await policies.prepareFixtureRoomTurns(store: store,
                                 requests: [.init(commands: [operation], token: token, deadline: .now + .seconds(5))], now: Date.init)
                             let results: [Result<[V2RoomMessagingResult], any Error>]
                             if mode == "preborrow" {
@@ -144,7 +144,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             text: "current group", limits: .init(maxUTF8Bytes: 64)),
                             firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000) + 60_000)
                     }
-                    let prepared = try await policies.prepareOwnerBatches(store: store,
+                    let prepared = try await policies.prepareFixtureRoomTurns(store: store,
                         requests: [.init(commands: [command()], token: token, deadline: .now + .seconds(5))], now: Date.init)
                     let result = try await store.executeIndependentRoomTurns(prepared.map { try $0.get() },
                         capacityProfile: profile, identifiers: .init(), now: Date.init)
@@ -158,7 +158,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     _ = try await directory.changeExecution(disable)
                     try await sql.raw("ALTER TABLE im_v2.public_user_profiles RENAME TO current_group_hidden_profiles").run()
                     hidden.withLock { $0 = true }
-                    let denied = try await policies.prepareOwnerBatches(store: store,
+                    let denied = try await policies.prepareFixtureRoomTurns(store: store,
                         requests: [.init(commands: [command()], token: token, deadline: .now + .seconds(5))], now: Date.init)
                     let deniedResult = try await store.executeIndependentRoomTurns(denied.map { try $0.get() },
                         capacityProfile: profile, identifiers: .init(), now: Date.init)
@@ -233,11 +233,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         let request = V2MessageSendPreparationRequest(commands: commands,
                             token: token, deadline: .now + .seconds(5))
                         if directPipeline {
-                            return try await policies.prepareOwnerBatches(store: store,
-                                requests: [request], now: Date.init)[0].get()
+                            return try await policies.prepareRoomTurn(store: store, request: request, now: Date.init)
                         }
-                        let result = try await store.readOwnerPreparationInputs([request], now: Date.init)
-                        let input = try #require(result.first).get()
+                        let input = try store.readRoomPreparationInput(request, now: Date.init)
                         #expect(input.request.commands == commands && input.request.token == token)
                         #expect(input.request.deadline <= request.deadline)
                         let unrelatedStore = PostgresV2MessageSendOperationStore(database: owner, writes: writes)
@@ -419,7 +417,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     for (repeated, expected) in [(first, Array(accepted.prefix(1))), (blockedCommand, retriedBlocked)] {
                         let request = V2MessageSendPreparationRequest(commands: [repeated], token: token,
                             deadline: .now + .seconds(5))
-                        let freshPrepared = try await policies.prepareOwnerBatches(store: restarted, requests: [request], now: Date.init)[0].get()
+                        let freshPrepared = try await policies.prepareRoomTurn(store: restarted, request: request, now: Date.init)
                         let recovered = try await restarted.executeIndependentRoomTurns([freshPrepared], capacityProfile: profile,
                             identifiers: .init(), now: Date.init)[0].get()
                         #expect(recovered == expected)

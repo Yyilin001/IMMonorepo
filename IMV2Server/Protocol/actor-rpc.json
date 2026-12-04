@@ -26,14 +26,6 @@
       "void": false
     },
     {
-      "id": 1004,
-      "actor": "V2RoomClusterActor",
-      "method": "exchange",
-      "traffic": "rpc",
-      "argument": "packet",
-      "void": false
-    },
-    {
       "id": 1005,
       "actor": "V2RoomDiscoveryBeacon",
       "method": "advertise",
@@ -114,14 +106,6 @@
       "void": false
     },
     {
-      "id": 1015,
-      "actor": "V2RoomHostEndpoint",
-      "method": "control",
-      "traffic": "control",
-      "argument": "packet",
-      "void": false
-    },
-    {
       "id": 1016,
       "actor": "V2RoomHostEndpoint",
       "method": "transfer",
@@ -131,7 +115,7 @@
     },
     {
       "id": 1017,
-      "actor": "V2RoomClusterActor",
+      "actor": "V2RoomHostEndpoint",
       "method": "submitMessage",
       "traffic": "message",
       "argument": "packet",
@@ -141,7 +125,17 @@
       "id": 1018,
       "actor": "V2RoomHostEndpoint",
       "method": "submitMessageBatch",
+      "concurrentUnary": true,
       "traffic": "message",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1019,
+      "actor": "V2RoomHostEndpoint",
+      "method": "updateSendWindow",
+      "concurrentUnary": true,
+      "traffic": "control",
       "argument": "packet",
       "void": false
     }

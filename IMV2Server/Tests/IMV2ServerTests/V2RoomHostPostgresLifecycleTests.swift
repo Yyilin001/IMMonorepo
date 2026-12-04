@@ -230,8 +230,8 @@ private func g2Host(database: any Database, fixture: PostgresV2RoomWriteStoreInt
         let actual = concrete.make(token)
         return .init(restore: { deadline in
             await restoreBarrier.enterIfTarget(token)
-            try await actual.restore(deadline)
-        }, execute: actual.execute, invalidateReservation: actual.invalidateReservation,
+            return try await actual.restore(deadline)
+        }, invalidateReservation: actual.invalidateReservation,
         close: {
             if let closeBarrier { await closeBarrier.enterIfTarget(token) }
             await actual.close()

@@ -34,7 +34,7 @@ struct GatewayCommandAssembly {
             )
             let trustedModeration = V2RoomContentReviewSafetyApplicator(callTimeout: roomServices.callTimeout.duration) {
                 request, deadline in
-                try await actors.directory.room(request.roomID).call(request, principal: .service, deadline: deadline)
+                try await actors.commands.call(request, principal: .service, deadline: deadline)
             }
             let reviewWorkers = try ownerMaintenance.roomOwnerMaintenanceDatabases.map { ownerMaintenanceDatabase in
                 try V2ContentReviewWorker(

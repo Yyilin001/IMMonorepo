@@ -23,14 +23,7 @@ package struct V2RoomClusterRoutingSnapshot: Sendable {
         }
         return descriptor.identity
     }
-    func candidates() throws -> [V2RoomHostCandidate] {
-        guard accepting else { throw V2RoomCallFailure.notAccepted(.retired) }
-        return descriptors.values.map {
-            .init(identity: $0.identity, accessibleShardIDs: $0.accessibleShardIDs,
-                availableRooms: $0.availableRooms,
-                isHealthy: $0.isHealthy && !suspended.contains($0.identity))
-        }
-    }
+
 }
 
 /// Lock scopes only capture/publish values; never run callbacks or suspend.

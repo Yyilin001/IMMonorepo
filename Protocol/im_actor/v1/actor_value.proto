@@ -24,6 +24,7 @@ message Array { repeated Value values = 1; }
 // The hot authenticated envelopes use fixed field numbers instead of named
 // Codable fields. Domain bodies use HotRPCRequest/HotRPCResponse, decoded once.
 message HostIdentity { string host_id = 1; bytes incarnation_id = 2; }
+message SendClaim { uint64 batch = 1; uint64 requests = 2; uint64 charged_bytes = 3; }
 message AuthenticatedCall {
   sint64 version = 1;
   string service_id = 2;
@@ -37,6 +38,7 @@ message AuthenticatedCall {
   oneof principal { string user_id = 10; bool service = 11; }
   // One encoded HotRPCRequest body. Header serialization never walks the body.
   bytes request_body = 12;
+  SendClaim send_claim = 13;
 }
 message AuthenticatedReply {
   sint64 version = 1;
@@ -97,16 +99,14 @@ message HotProfileSnapshot {
 message HotProfileSnapshots { repeated HotProfileSnapshot snapshots = 1; }
 message HotRoomRequest { oneof operation { HotSend send = 1; HotSubscriptionCommand subscription = 2; HotLogPull log_pull = 3; HotLogSubscribe log_subscribe = 4; HotProfileRead profile_read = 5; HotProfileCohort profile_cohort = 6; bytes cold_value = 100; } }
 message HotRoomResponse { oneof result { HotSendResult send = 1; HotSubscriptionResult subscription = 2; HotLogPage log_page = 3; HotLogSubscription log_subscription = 4; string log_failure = 5; HotProfileSnapshot profile_snapshot = 6; HotProfileSnapshots profile_snapshots = 7; bytes cold_value = 100; } }
-message HotInvoke { HotActivation token = 1; HotRoomRequest request = 2; }
-message HotMessageBatch { repeated HotInvoke items = 1; }
+message HotMessageBatch { repeated HotRoomRequest items = 1; }
 message HotMessageBatchItemResult {
   oneof outcome { HotRoomResponse response = 1; bytes failure = 2; }
   optional uint32 index = 3;
 }
 message HotMessageBatchResult { repeated HotMessageBatchItemResult items = 1; }
-message HotReady { HotActivation token = 1; bytes physical_reference = 2; }
-message HotRPCRequest { oneof operation { HotInvoke invoke = 1; HotActivation lookup = 2; HotMessageBatch message_batch = 3; bytes cold_value = 100; } }
-message HotRPCResponse { oneof result { HotRoomResponse response = 1; HotReady ready = 2; bool completed = 4; HotEmpty acknowledged = 5; HotMessageBatchResult message_batch = 6; bytes cold_value = 100; } }
+message HotRPCRequest { oneof operation { HotMessageBatch message_batch = 3; HotRoomRequest room_command = 4; bytes cold_value = 100; } }
+message HotRPCResponse { oneof result { HotRoomResponse response = 1; HotEmpty acknowledged = 5; HotMessageBatchResult message_batch = 6; bytes cold_value = 100; } }
 
 message HotEvent {
   string room_id = 1; uint64 high_watermark = 2; string event_id = 3; uint64 sequence = 4;

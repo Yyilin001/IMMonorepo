@@ -279,8 +279,20 @@ interactiveRead 聚合指标的分区，两目的计数之和应与聚合一致�
 包含这些已离队请求，不能只按业务成功数作分母。客户端不能指定purpose。
 
 旧 route-store 查询门及其 `im_v2_actor_realtime_route_query_*` 指标已经移除。
-热路径验证须观察 `route_lookup`/`realtime_owner_snapshot` 实际SQL Future
-以及ShardTransport缓存miss、前台/后台Receptionist lookup；后台发现仍计数。
+Gateway 的 `im_v2_gateway_message_send_*` 可区分本进程剩余、worker 剩余、转移中的额度和实际在途。各 worker 的观测不完全同时，诊断守恒优先取排空后的快照。Core 的 `im_v2_room_core_send_window_*` 以请求数和字节分别计量。先看 `free`（分配器空闲）、`unclaimed`（已授予、尚未收件）、`executing`（尚未结束）、`pending_return`（已结束待汇总）及 `fenced`（旧会话仍在执行）。Core 剩余较多而 Gateway 的 `gateway_core_window_wait_expired` 持续增加时，查看补窗 RPC、Peer 调度和物理回复通道是否可写。只有执行占用与房间或 SQL 排队同时增长时，才将排查重心移至执行端。参见[流控实施方案](../09-capacity/fixed-core-room-lifecycle-plan.md#gateway-core-send-flow-control)。
+
+对 Gateway 的等窗到期批次，`im_v2_actor_transport_rpc_message_credit_waits_total` 的四个事件按该批自己的入队至截止区间互斥计数。晚执行的定时器不会把到期后才看到的授予算进来。
+
+| 事件 | 在该批截止前观察到的最远进展 |
+| --- | --- |
+| `gateway_core_wait_expired_before_control` | 没有补窗调用与此等待区间重叠。 |
+| `gateway_core_wait_expired_control_pending` | Gateway 开始了控制调用，尚未观察到有效回复或明确失败。开始调用不等于已写到网络。 |
+| `gateway_core_wait_expired_control_failed` | 至少一次调用明确失败，期间没有观察到有效回复。 |
+| `gateway_core_wait_expired_after_verified_control` | 至少一次回复通过验证，批次仍到期。授予可能没有增加，或余额不满足双维成本或队首顺序。 |
+
+四类之和应与同节点同采样区间的 `gateway_core_window_wait_expired` 增量相等。`gateway_core_window_demand_expanded` 单位是控制调用，统计提交前看到的队列需求超过最初目标的次数。启用抽样时，`gateway_window_control` 与 `core_window_control` 以同一次认证调用的随机标识配对，分别测 Gateway 控制任务排队、退避与准备、发起至观察有效授予，以及 Core 入帧至服务、认证、回收分配。两端耗时各用本地单调时钟，不相减。只在日志中配对，不使用会话或调用标识作指标标签。
+
+普通发送使用固定 Core。Gateway 启动无需读取全部房间。检查隔离 PG 的发送窗口时，分别核对房间路由、策略、状态恢复及回执查询的实际 SQL 计数增量。冷房间恢复和其他读取业务应单独标注。
 `max` 均为进程生命周期高水位，不能冒充测量窗口内百分位。
 
 压测分析必须披露计数基线与尾部采样缺口。缺报告、缺节点、缺基线不能补零，
@@ -443,3 +455,5 @@ Unsupported providers omit this family rather than claiming zero stages.
 Aggregates emit it only if every provider supplies stage ownership.
 Preparation-owner snapshots do not acquire send-owner pipeline semantics.
 Standby roots remain inside existing root/item/byte/deadline budgets.
+
+发送窗口的 `gateway_core_local_prewrite_reclaimed` 按物理批计数。它表示本地传输明确证实数据帧尚未写出，该次预留已撤销。对端拒绝、超时未知及已提交消息不计入。将它与 `message_credit_wait_timeout`、`gateway_core_window_wait_expired` 和带发送命令、结果、原因的业务失败计数分开看。压测中的发送次数含重试，不能直接与完整窗口内的成功原始操作相除。

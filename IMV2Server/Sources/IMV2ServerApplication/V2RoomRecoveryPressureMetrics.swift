@@ -5,18 +5,6 @@ import IMV2ServerContracts
 /// durations exclude active work; oldest exposes the work still holding capacity.
 func v2RoomRecoveryStageMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String] {
     var lines: [String] = []
-    for stage in V2RoomDirectoryRecoveryStage.allCases {
-        let value = snapshot.directoryCalls.recoveryStages[stage, default: .init()]
-        lines += v2RecoveryMetricFamily("im_v2_room_directory_recovery", label: "stage", value: stage.rawValue,
-            samples: [("active", "gauge", String(value.active)),
-                      ("oldest_milliseconds", "gauge", String(value.oldestMilliseconds)),
-                      ("started_total", "counter", String(value.started)),
-                      ("completed_total", "counter", String(value.completed)),
-                      ("items_started_total", "counter", String(value.itemsStarted)),
-                      ("duration_milliseconds_sum", "counter", String(value.totalMilliseconds)),
-                      ("duration_milliseconds_max", "gauge", String(value.maxMilliseconds))],
-            includeDeclarations: stage == V2RoomDirectoryRecoveryStage.allCases.first)
-    }
     for stage in V2RoomTransportRecoveryStage.allCases {
         let value = snapshot.transportCalls.recoveryStages[stage, default: .init()]
         lines += v2RecoveryMetricFamily("im_v2_room_transport_recovery", label: "stage", value: stage.rawValue,

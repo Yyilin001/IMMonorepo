@@ -6,14 +6,14 @@ import IMV2ActorRuntime
 public extension V2ActorInvitationRoomPort {
 /// 服务能力携带持久化控制授权许可。普通用户操作仍须确认
 /// 已认证的操作者身份，并执行房间检查。
-    init(directory: V2RoomDirectory) {
+    init(directory: V2RoomCoreCommands) {
         self.init(query: { query, deadline in
             let principal: V2RoomClientPrincipal
             switch query {
             case .preflightCreation, .reservedObservation, .reservedSubmissionResponse: principal = .service
             case .active, .pending, .resolvedPreview: principal = .user(query.actorUserID)
             }
-            return try await v2InvitationResponse(directory.room(query.roomID).call(
+            return try await v2InvitationResponse(directory.call(
                 .invitationQuery(query), principal: principal, deadline: deadline))
         })
     }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// An indexed min-heap: removal does not leave stale deadline records behind.
-/// One entry follows a command from queued through actual execution/holding.
+/// Tracks waiting commands, interruptible callers and held reservations.
 struct V2RoomTurnDeadlines: Sendable {
     struct Entry: Sendable {
         let id: UUID

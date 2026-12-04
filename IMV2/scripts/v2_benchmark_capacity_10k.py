@@ -35,6 +35,16 @@ ROOM_CDC_DRAIN_SQL = """
 """
 
 
+def fixed_window_totals(window, reports, partitions):
+    counters = [report.get('capacityWindow') for report in reports]
+    if window is None or len(counters) != partitions or not all(
+            isinstance(counter, dict) and counter.get('window') == window
+            and all(type(counter.get(field)) is int and counter[field] >= 0 for field in ('scheduled', 'acknowledged'))
+            for counter in counters):
+        return None, None
+    return sum(counter['scheduled'] for counter in counters), sum(counter['acknowledged'] for counter in counters)
+
+
 def capacity_window_offset(phases, measurement_phase):
     elapsed = 0
     for phase in phases:
@@ -122,13 +132,7 @@ def capacity_10k_report(directory, result, reports, partitions, gateways, *, dia
     online = active_connections(directory, phase, windows, start, end) if common == WINDOW_SECONDS else dict(
         complete=False, minimumObservedConnections=None)
     latency = gateway_ack_samples(directory, gateways, start, end) if window is not None else None
-    counters = [report.get('capacityWindow') for report in reports]
-    counters_match = window is not None and len(counters) == partitions and all(
-        isinstance(counter, dict) and counter.get('window') == window
-        and all(type(counter.get(field)) is int and counter[field] >= 0 for field in ('scheduled', 'acknowledged'))
-        for counter in counters)
-    offered = sum(counter['scheduled'] for counter in counters) if counters_match else None
-    acknowledged = sum(counter['acknowledged'] for counter in counters) if counters_match else None
+    offered, acknowledged = fixed_window_totals(window, reports, partitions)
     rate = acknowledged / WINDOW_SECONDS if acknowledged is not None else None
     checks = dict(
         fullWindow=common >= WINDOW_SECONDS and result.get('steadyStateCompleted') is True,

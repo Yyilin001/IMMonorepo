@@ -15,6 +15,9 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
         guard let sql = database as? any SQLDatabase,
               let roomUUID = UUID(uuidString: roomID.rawValue)
         else { throw V2RoomShardRouteError.corruptPersistenceState }
+        #if VolatileSendBenchmark
+        try V2VolatileBenchmarkFixture.requirePreparedRoute()
+        #endif
         if let row = try await sql.raw("""
             SELECT room_shard_id, owner_epoch AS route_epoch
             FROM im_v2.rooms
@@ -35,6 +38,9 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
     ///   路由校验及查询错误按实际失败路径传播。
     public func routes(for roomIDs: [RoomID]) async throws -> [RoomID: V2RoomShardRoute] {
         guard !roomIDs.isEmpty else { return [:] }
+        #if VolatileSendBenchmark
+        try V2VolatileBenchmarkFixture.requirePreparedRoute()
+        #endif
         let uniqueRoomIDs = Array(Set(roomIDs))
         let requestedRoomIDs: [(roomID: RoomID, uuid: UUID)] = try uniqueRoomIDs.map { roomID in
             guard let uuid = UUID(uuidString: roomID.rawValue) else {

@@ -2,7 +2,7 @@ import Foundation
 import IMV2ActorContracts
 import IMV2Core
 
-/// Immutable room turn submitted to a physical-owner preparation collector.
+/// Immutable commands from one room turn.
 /// Construction conveys no authority; each turn is validated independently by
 /// its store, with the absolute original deadline retained in the handle.
 public struct V2MessageSendPreparationRequest: Sendable {

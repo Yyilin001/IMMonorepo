@@ -9,7 +9,10 @@ public struct IMTransportConfiguration: Sendable {
     public var node: IMNode
     public var tls: TLSConfiguration?
     public var protocolDigest: [UInt8]
+    package var inboundStreamingMethod: UInt32?
+    package var tracedControlMethod: UInt32?
     public var threadCount = 2
+    public var traceInboundDispatch: @Sendable () -> Bool = { false }
     public var maximumFrameBytes = 2 * 1_048_576
     public var maximumConnections = 256
     public var maximumCallsPerConnection = 256
@@ -52,6 +55,7 @@ public final class IMTransport: Sendable {
     public typealias Receiver = @Sendable (IMNode, IMTrafficClass, IMFrame) async throws -> IMTransportReply
     public let configuration: IMTransportConfiguration
     public var eventLoop: any EventLoop { group.next() }
+    let messageExecutor: IMInboundMessageExecutor?
     let group: MultiThreadedEventLoopGroup
     let receive: Receiver
     let peerChanged: @Sendable (IMNode, Bool) -> Void
@@ -130,6 +134,11 @@ public final class IMTransport: Sendable {
             tls.certificateVerification = .noHostnameVerification
             return try NIOSSLContext(configuration: tls)
         }
+        // Only the process that serves this RPC owns message workers. Gateways
+        // making outgoing calls do not allocate another group of threads.
+        messageExecutor = configuration.inboundStreamingMethod.map { _ in
+            IMInboundMessageExecutor(threads: configuration.threadCount)
+        }
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: configuration.threadCount)
     }
     static func isLoopback(_ host: String) -> Bool { host == "127.0.0.1" || host == "::1" || host == "localhost" }
@@ -152,6 +161,7 @@ public final class IMTransport: Sendable {
                 }.bind(host: configuration.node.endpoint.host, port: configuration.node.endpoint.port).get()
             state.withLock { $0.server = channel }
         } catch {
+            try? await messageExecutor?.shutdown()
             try? await group.shutdownGracefully(); throw error
         }
     }
@@ -323,7 +333,7 @@ public final class IMTransport: Sendable {
                 if lane == .rpc || lane == .message {
                     state.rpcRejections[.pendingBudget, default: 0] &+= 1
                     if IMRPCAdmission.usesMessageWindow {
-                        throw IMRPCAdmission.Refusal(reason: .pendingBudget)
+                        throw IMRPCAdmission.Refusal(beforeWrite: .pendingBudget)
                     }
                 }
                 throw IMActorError.overloaded
@@ -449,6 +459,7 @@ public final class IMTransport: Sendable {
         // Include inbound connections which raced the initial shutdown snapshot.
         let remaining = state.withLock { Array($0.connections.values) }
         for connection in remaining { try? await connection.channel.close() }
+        try await messageExecutor?.shutdown()
         try await group.shutdownGracefully()
         state.withLock { $0.stopped = true; $0.connections.removeAll(); $0.established.removeAll(); $0.connecting.removeAll() }
     }

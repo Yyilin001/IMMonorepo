@@ -234,6 +234,7 @@ public final class V2TLSGatewayServer {
     private let authenticationTimeoutMilliseconds: Int
     private let idleTimeoutMilliseconds: Int
     private let transportMetrics: any V2GatewayTransportMetricsRecorder
+    private let sendCapacity: V2GatewaySendCapacity?
     private let eventLoopLagMetrics: V2EventLoopLagMetrics?
     private let childChannels = V2GatewayChildChannelRegistry()
     private let foregroundWriteScheduler = V2NIOForegroundWriteScheduler()
@@ -277,6 +278,7 @@ public final class V2TLSGatewayServer {
         idleTimeoutMilliseconds: Int,
         transportMetrics: any V2GatewayTransportMetricsRecorder,
         eventLoopLagMetrics: V2EventLoopLagMetrics? = nil,
+        sendCapacity: V2GatewaySendCapacity? = nil,
         eventLoopThreads: Int = System.coreCount
     ) throws {
         _ = try V2GatewayConnectionTimeouts(authenticationMilliseconds: authenticationTimeoutMilliseconds,
@@ -302,9 +304,11 @@ public final class V2TLSGatewayServer {
         self.authenticationTimeoutMilliseconds = authenticationTimeoutMilliseconds
         self.idleTimeoutMilliseconds = idleTimeoutMilliseconds
         self.transportMetrics = transportMetrics
+        self.sendCapacity = sendCapacity
         self.eventLoopLagMetrics = eventLoopLagMetrics
         self.acceptorGroup = .init(numberOfThreads: 1)
         self.group = .init(numberOfThreads: eventLoopThreads)
+        if let sendCapacity { for loop in self.group.makeIterator() { _ = sendCapacity.lane(on: loop) } }
         eventLoopLagMetrics?.start(on: self.group)
     }
 
@@ -412,6 +416,7 @@ public final class V2TLSGatewayServer {
     public func shutdown(drainTimeout: Duration = .seconds(30)) async throws {
         try await closeConnectionsAndDrain(timeout: drainTimeout)
         eventLoopLagMetrics?.stop()
+        try await sendCapacity?.retireWorkers(on: group, deadline: .now + drainTimeout)
         try await group.shutdownGracefully()
         try await acceptorGroup.shutdownGracefully()
     }

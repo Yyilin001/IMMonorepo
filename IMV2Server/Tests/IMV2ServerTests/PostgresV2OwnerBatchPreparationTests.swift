@@ -37,7 +37,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             try await withRoomActivation(database: database, roomID: roomIDs[0]) { firstToken in
                 try await withRoomActivation(database: database, roomID: roomIDs[1]) { secondToken in
                     let deadline = ContinuousClock.now + .seconds(30)
-                    let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                    let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                         .init(commands: [first], token: firstToken, deadline: deadline),
                         .init(commands: [second], token: secondToken, deadline: deadline)
                     ], now: { now })
@@ -52,7 +52,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     let original = try command(room: roomIDs[1], operation: conflictOperation, text: "committed immutable original")
                     // The durable success identity is authoritative across rooms.
                     // Preparation itself must not persist an authorization obligation.
-                    let originalPrepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                    let originalPrepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                         .init(commands: [original], token: secondToken, deadline: deadline)
                     ], now: { now })
                     let originalResults = try await store.executeIndependentRoomTurns(
@@ -64,7 +64,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     }
                     let changed = try command(room: roomIDs[1], operation: conflictOperation, text: "conflicting immutable content")
                     let healthy = try command(room: roomIDs[1], operation: .init(uuid: UUID()), text: "healthy fresh neighbour")
-                    let mixed = try await policies.prepareOwnerBatches(store: store, requests: [
+                    let mixed = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                         .init(commands: [first], token: firstToken, deadline: deadline),
                         .init(commands: [healthy], token: secondToken, deadline: deadline),
                         .init(commands: [changed], token: secondToken, deadline: deadline),

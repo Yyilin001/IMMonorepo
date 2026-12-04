@@ -9,6 +9,24 @@ import FluentPostgresDriver
 import Synchronization
 import Testing
 
+struct V2PhysicalSendPartitionTests {
+    @Test("connection, item and byte shares preserve pool totals and the original per-room admission")
+    func physicalSendPartitionLimits() {
+        let layout = V2DurableSendOperationOwnerBatcher.partitions
+        for (cores, expected) in [(1, 1), (2, 2), (4, 4), (32, 4)] {
+            let parts = layout(1_027, 65_539, 17, cores)
+            #expect(parts.count == expected)
+            #expect(parts.map(\.items).reduce(0, +) == 1_027)
+            #expect(parts.map(\.bytes).reduce(0, +) == 65_539)
+            #expect(parts.map(\.connections).reduce(0, +) == 17)
+            #expect(parts.allSatisfy { $0.roomItems == 256 && $0.roomItems <= $0.items &&
+                $0.roomBytes == 16_384 && $0.roomBytes <= $0.bytes })
+        }
+        #expect(layout(1_027, 65_539, 1, 12).count == 1)
+        #expect(layout(4, 16_384, 16, 12).count == 1)
+    }
+}
+
 // Reuse the existing serialized disposable-database suite: preparation handles
 // are real, immutable and store-bound. Only owner execution is held at a
 // deterministic boundary; Store SQL correctness has separate integration tests.
@@ -468,6 +486,38 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 await gate.releaseAll()
                 await batcher.shutdown()
                 for worker in workers { _ = await worker.result }
+                throw error
+            }
+        }
+    }
+
+    @Test("partitioned pool keeps room FIFO and drains every accepted turn before both shutdown callers return")
+    func partitionedOwnerDrain() async throws {
+        try await withDurableCoordinatorHandles(includeDisjoint: true) { store, handles, _ in
+            let gate = DurableCoordinatorExecutionGate()
+            let batcher = V2DurableSendOperationOwnerBatcher(store: store,
+                connectionCapacity: 8, configuration: .init(maximumPendingRequests: 1_024),
+                maximumRetainedBytes: 1_048_576, executeOwnerBatch: { try await gate.execute($0) })
+            let a = Task { try await batcher.execute(handles[0]) }
+            let b = Task { try await batcher.execute(handles[2]) }
+            do {
+                try await durableCoordinatorObserve { await gate.entries.count == 2 }
+                let a2 = Task { try await batcher.execute(handles[1]) }
+                try await durableCoordinatorObserve { batcher.pressureSnapshot().queuedTurns == 1 }
+                let first = Task { await batcher.shutdown() }, second = Task { await batcher.shutdown() }
+                try await durableCoordinatorObserve { batcher.pressureSnapshot().closed }
+                await #expect(throws: V2RoomCallFailure.notAccepted(.retired)) { try await a2.value }
+                await #expect(throws: V2RoomCallFailure.notAccepted(.retired)) { try await batcher.execute(handles[4]) }
+                #expect(batcher.pressureSnapshot().inFlightBatches == 2)
+                await gate.releaseAll()
+                _ = try await a.value; _ = try await b.value
+                await first.value; await second.value
+                let settled = batcher.pressureSnapshot()
+                #expect(settled.retainedItems == 0 && settled.occupiedRooms == 0 && settled.drainingWaiters == 0)
+            } catch {
+                await gate.releaseAll()
+                _ = await a.result; _ = await b.result
+                await batcher.shutdown()
                 throw error
             }
         }

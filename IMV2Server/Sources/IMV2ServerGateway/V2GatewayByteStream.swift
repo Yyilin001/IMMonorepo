@@ -432,13 +432,34 @@ public actor V2GatewayByteStream {
     /// 它同时为 handlerAdded/channelInactive 之间的竞态建立围栏。
     var roomSubscriptionSocketGate: V2RoomSubscriptionSocketGate?
     private var transportClosed = false
-    private let messageSendBudget: V2GatewayMessageSendBudget
+    private let sendCapacity: V2GatewaySendCapacity
     private let maximumConcurrentMessageSends: Int
     private let maximumConcurrentMessageSendBytes: Int
     // 业务执行名额在响应发布前归还；任务句柄和字节预算保留到实际写出结束。
-    private var messageSendExecutingRequests = 0
+    private var directSendAccount: V2GatewaySendAccount?
+    private var serialMessageSends: Set<UInt64> = []
     private var messageSendTasks: [UInt64: Task<Void, Never>] = [:]
-    private var messageSendReservedBytes = 0
+    nonisolated func makeSendAccount(on loop: any EventLoop) -> V2GatewaySendAccount {
+        .init(lane: sendCapacity.lane(on: loop), maximumExecuting: maximumConcurrentMessageSends,
+              maximumBytes: maximumConcurrentMessageSendBytes)
+    }
+
+    private func directAdmission(bytes: Int) async throws -> V2GatewaySendAdmission {
+        let loop = V2GatewaySendCapacity.directLoop
+        let account = directSendAccount ?? makeSendAccount(on: loop)
+        directSendAccount = account
+        return try await loop.submit { account.admit(bytes: bytes) }.get()
+    }
+
+    private func busyReply(_ frame: V2GatewayInboundFrame) throws -> V2GatewayOutboundFrame {
+        var busy = IMV2Envelope()
+        busy.requestID = frame.requestID
+        busy.protocolVersion = UInt32(frame.version)
+        busy.error.code = "SERVER_BUSY"
+        busy.error.retryable = true
+        busy.error.retryAfterSeconds = frame.command == .messageSendOperation ? 2 : 1
+        return try V2ServerProtobufFrameCodec.encodeBuffered(busy, frameVersion: frame.version)
+    }
     private struct ControlBatch: Sendable {
         let frames: [V2GatewayInboundFrame]
         let bytes: Int
@@ -503,7 +524,7 @@ public actor V2GatewayByteStream {
         registry: V2DeviceConnectionRegistry,
         authorPresentationDispatcher: V2AuthorPresentationDispatcher? = nil,
         authorPresentationIngress: V2AuthorPresentationIngress? = nil,
-        messageSendBudget: V2GatewayMessageSendBudget = .init(maximumBytes: 67_108_864),
+        sendCapacity: V2GatewaySendCapacity = .init(maximumBytes: 67_108_864),
         maximumConcurrentMessageSends: Int = 4,
         maximumConcurrentMessageSendBytes: Int = 4_194_304
     ) {
@@ -518,7 +539,7 @@ public actor V2GatewayByteStream {
         self.registry = registry
         self.authorPresentationDispatcher = authorPresentationDispatcher
         self.authorPresentationIngress = authorPresentationIngress
-        self.messageSendBudget = messageSendBudget
+        self.sendCapacity = sendCapacity
         self.maximumConcurrentMessageSends = maximumConcurrentMessageSends
         self.maximumConcurrentMessageSendBytes = maximumConcurrentMessageSendBytes
     }
@@ -707,65 +728,85 @@ public actor V2GatewayByteStream {
                 frame.sendTrace?.mark("gateway_stream_entered")
 
                 guard !transportClosed else { throw V2ConnectionStateError.unexpectedCommand }
-                if let concurrentMessageSendRespond,
-                   frame.command == .messageSendOperation || frame.command == .messageSendOperationRecover {
+                if frame.command == .messageSendOperation || frame.command == .messageSendOperationRecover,
+                   concurrentMessageSendRespond != nil || messageSendFrameVersion != nil {
                     guard !transportClosed, let identity = registeredIdentity,
                           let version = messageSendFrameVersion,
                           session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version),
-                          messageSendTasks[frame.requestID] == nil else {
+                          messageSendTasks[frame.requestID] == nil, !serialMessageSends.contains(frame.requestID) else {
                         throw V2GatewaySessionError.unsupportedCommand
                     }
                     let bytes = frame.flags.contains(.compressed)
                         ? frameLimits.maximumMessageSendPayloadBytes : frame.payloadCount
-                    var hasProcessCapacity = false
-                    if messageSendExecutingRequests >= maximumConcurrentMessageSends
-                        || messageSendTasks.count >= maximumConcurrentMessageSends * 2 {
-                        messageSendBudget.recordRejection(.connectionCount)
-                    } else if bytes > maximumConcurrentMessageSendBytes - messageSendReservedBytes {
-                        messageSendBudget.recordRejection(.connectionBytes)
-                    } else {
-                        hasProcessCapacity = messageSendBudget.reserve(bytes)
-                    }
-                    if !hasProcessCapacity {
-                        var busy = IMV2Envelope()
-                        busy.requestID = frame.requestID
-                        busy.protocolVersion = UInt32(frame.version)
-                        busy.error.code = "SERVER_BUSY"
-                        busy.error.retryable = true
-                        busy.error.retryAfterSeconds = frame.command == .messageSendOperation ? 2 : 1
-                        try await respond(V2ServerProtobufFrameCodec.encodeBuffered(busy, frameVersion: frame.version))
+                    let inChannel = frame.sendAdmission != nil
+                    let admission: V2GatewaySendAdmission
+                    if let prepared = frame.sendAdmission { admission = prepared }
+                    else { admission = try await directAdmission(bytes: bytes) }
+                    guard case .admitted(let ticket) = admission else {
+                        try await respond(busyReply(frame))
                         continue
                     }
-                    // Own the credit and decoding task together through ACK or shutdown.
-                    messageSendReservedBytes += bytes
-                    messageSendExecutingRequests += 1
+                    // The direct transport suspended to enter its owner. Recheck identity,
+                    // lifetime and request ID before assigning any work to this ticket.
+                    guard !transportClosed, registeredIdentity == identity, messageSendTasks[frame.requestID] == nil,
+                          !serialMessageSends.contains(frame.requestID),
+                          session.allowsMessageSendDispatchHeader(frame, negotiatedVersion: version) else {
+                        await ticket.finish()
+                        throw V2GatewaySessionError.unsupportedCommand
+                    }
+                    var preparedFrame = frame
+                    preparedFrame.sendAdmission = admission
+                    let frame = preparedFrame
+                    if concurrentMessageSendRespond == nil {
+                        serialMessageSends.insert(frame.requestID)
+                        defer { serialMessageSends.remove(frame.requestID) }
+                        do {
+                            let send = try await session.validateMessageSendDispatch(frame, identity: identity)
+                            let response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
+                            guard canRespondToMessageSend() else { throw CancellationError() }
+                            try response.validate(limits: frameLimits)
+                            await ticket.ready()
+                            try await respond(response)
+                        } catch {
+                            await ticket.finish()
+                            throw error
+                        }
+                        await ticket.finish()
+                        continue
+                    }
+                    guard let concurrentMessageSendRespond else { preconditionFailure() }
                     let sendTrace = frame.sendTrace ?? (V2SendPathTrace.enabled && frame.command == .messageSendOperation
                         ? V2SendPathTrace(operations: [], segment: "gateway") : nil)
                     sendTrace?.mark("gateway_send_admitted")
                     messageSendTasks[frame.requestID] = Task { [self] in
                         await V2SendPathTrace.$current.withValue(sendTrace) {
                         defer { sendTrace?.finish() }
-                        var hasExecutionSlot = true
                         do {
                             try Task.checkCancellation()
                             let send = try await session.validateMessageSendDispatch(frame, identity: identity)
                             sendTrace?.mark("gateway_send_validated")
                             let startedAt = ContinuousClock.now
-                            let response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
+                            var response = try await send.execute(handler: handler, originatingConnectionID: connectionID)
                             sendTrace?.record("gateway_to_result_ready", from: startedAt)
                             guard canRespondToMessageSend() else { throw CancellationError() }
                             let writeStartedAt = ContinuousClock.now
                             try response.validate(limits: frameLimits)
                             // 先释放业务名额，再让 ACK 对客户端可见。慢写仍受总任务和字节预算约束。
-                            messageSendExecutingRequests -= 1
-                            hasExecutionSlot = false
+                            if inChannel { response.sendTicket = ticket }
+                            else { await ticket.ready() }
                             try await concurrentMessageSendRespond(response)
+                            #if VolatileSendBenchmark
+                            if let start = frame.benchmarkReceivedAt {
+                                V2VolatileSendTiming.record(start, admission: startedAt, result: writeStartedAt, end: .now,
+                                    successfulOriginalSend: frame.command == .messageSendOperation && response.benchmarkSendAccepted)
+                            }
+                            #endif
                             sendTrace?.record("result_ready_to_ack_write", from: writeStartedAt)
                         } catch {
                             closeAfterMessageSendFailure()
                         }
-                        finishMessageSend(requestID: frame.requestID, bytes: bytes,
-                            hasExecutionSlot: hasExecutionSlot, budget: messageSendBudget)
+                        await ticket.finish()
+                        messageSendTasks.removeValue(forKey: frame.requestID)
                         }
                     }
                     continue
@@ -1805,13 +1846,6 @@ public actor V2GatewayByteStream {
         let close = requiredNotificationClose
         beginClosing()
         if let close { Task { await close() } }
-    }
-
-    private func finishMessageSend(requestID: UInt64, bytes: Int, hasExecutionSlot: Bool, budget: V2GatewayMessageSendBudget) {
-        if hasExecutionSlot { messageSendExecutingRequests -= 1 }
-        messageSendTasks.removeValue(forKey: requestID)
-        messageSendReservedBytes -= bytes
-        budget.release(bytes)
     }
 
     private func drainMessageSends() async {

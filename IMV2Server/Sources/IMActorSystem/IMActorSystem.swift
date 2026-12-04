@@ -11,7 +11,10 @@ public struct IMActorSystemSettings: Sendable {
     public let host: String
     public let port: Int
     public var tls: TLSConfiguration?
+    package var inboundStreamingMethod: UInt32?
+    package var tracedControlMethod: UInt32?
     public var threadPoolSize = 2
+    public var traceInboundDispatch: @Sendable () -> Bool = { false }
     public var maximumInboundFrameBytes = 2 * 1_048_576
     public var maximumCallsPerConnection = 256
     public var maximumBytesPerConnection = 8 * 1_048_576
@@ -50,10 +53,13 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
         var value: (any DistributedActor)? { reference.withLock { $0.value } }
         init(_ actor: any DistributedActor) { reference = Mutex(Reference(value: actor)) }
     }
+    private typealias Invoke = @Sendable (IMMethod, ByteBuffer) async throws -> IMTransportReply
     private struct Entry: Sendable {
         let actor: WeakActor
         let type: ObjectIdentifier
-        let invoke: @Sendable (IMMethod, ByteBuffer) async throws -> IMTransportReply
+        let invoke: Invoke
+        var concurrentMessage: (id: UInt32, invoke: Invoke)?
+        var concurrentControl: (id: UInt32, invoke: Invoke)?
     }
     private struct State {
         var nextID: UInt64 = 1
@@ -107,7 +113,16 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
         for type in errors.keys.sorted() { manifest.writeInteger(type) }
         var configuration = IMTransportConfiguration(node: node, tls: settings.tls,
             protocolDigest: Array(SHA256.hash(data: Data(manifest.readableBytesView))))
+        if let id = settings.inboundStreamingMethod {
+            guard methods[id]?.traffic == .message else { throw IMActorError.invalidConfiguration }
+            configuration.inboundStreamingMethod = id
+        }
+        if let id = settings.tracedControlMethod {
+            guard methods[id]?.traffic == .control else { throw IMActorError.invalidConfiguration }
+            configuration.tracedControlMethod = id
+        }
         configuration.threadCount = settings.threadPoolSize
+        configuration.traceInboundDispatch = settings.traceInboundDispatch
         configuration.maximumFrameBytes = settings.maximumInboundFrameBytes
         configuration.maximumCallsPerConnection = settings.maximumCallsPerConnection
         configuration.maximumBytesPerConnection = max(settings.maximumBytesPerConnection, settings.maximumInboundFrameBytes)
@@ -148,16 +163,62 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
             let id = state.nextID; state.nextID += 1; return .init(node: node, localID: id)
         }
     }
+    private func resultHandler(_ box: IMResultBox, method: IMMethod) -> IMInvocationResultHandler {
+        .init(box: box, allowedErrors: Set(errors.keys), reserveReply: { [self] bytes in
+            guard let transport = transport.withLock({ $0 }) else { throw IMActorError.shuttingDown }
+            return try transport.reserveReply(bytes: bytes, lane: method.traffic)
+        })
+    }
+
+    /// A hosted endpoint can bind one stateless unary handler per selected lane prior to publication.
+    /// Actor address/type, lane, registered signature, execution and reply budgets remain verified.
+    package func bindConcurrentUnary<Act: DistributedActor, Argument: IMWireValue, Result: IMWireValue>(
+        on actor: Act, id: UInt32, traffic: IMTrafficClass, handle: @escaping @Sendable (Argument) async throws -> Result
+    ) throws where Act.ActorSystem == IMActorSystem {
+        guard actor.id.node == node, let method = methods[id], method.traffic == traffic, traffic == .message || traffic == .control,
+              method.actorType == ObjectIdentifier(Act.self), method.arguments == [Argument.wireTypeID],
+              let result = method.result, ObjectIdentifier(result) == ObjectIdentifier(Result.self)
+        else { throw IMActorError.invalidConfiguration }
+        let invoke: Invoke = { [weak self, weak actor] method, bytes in
+            guard let self, let actor else { throw IMActorError.unknownActor }
+            defer { withExtendedLifetime(actor) {} }
+            var decoder = IMInvocationDecoder(bytes: bytes, resultType: method.result)
+            if let timing = IMRPCAdmission.inboundTiming { timing.stages.withLock { $0.invoking = .now } }
+            let argument: Argument = try decoder.decodeNextArgument()
+            try decoder.bytes.imRequireEnd()
+            let box = IMResultBox(), output = self.resultHandler(box, method: method)
+            let reply: Result
+            do { reply = try await handle(argument) }
+            catch {
+                try await output.onThrow(error: error)
+                guard let failure = box.result.withLock({ $0 }) else { throw IMActorError.remoteFailure }
+                return failure
+            }
+            try await output.onReturn(value: reply)
+            guard let encoded = box.result.withLock({ $0 }) else { throw IMActorError.remoteFailure }
+            return encoded
+        }
+        try state.withLock { state in
+            guard !state.stopping, let entry = state.actors[actor.id.localID],
+                  entry.actor.value === actor else { throw IMActorError.invalidConfiguration }
+            if traffic == .control {
+                guard entry.concurrentControl == nil else { throw IMActorError.invalidConfiguration }
+                state.actors[actor.id.localID]?.concurrentControl = (id, invoke)
+            } else {
+                guard entry.concurrentMessage == nil else { throw IMActorError.invalidConfiguration }
+                state.actors[actor.id.localID]?.concurrentMessage = (id, invoke)
+            }
+        }
+    }
+
     public func actorReady<Act: DistributedActor>(_ actor: Act) where Act.ID == IMActorID {
         let entry = Entry(actor: WeakActor(actor), type: ObjectIdentifier(Act.self), invoke: { [weak self, weak actor] method, bytes in
             guard let self, let actor else { throw IMActorError.unknownActor }
             var decoder = IMInvocationDecoder(bytes: bytes, resultType: method.result)
             let box = IMResultBox()
+            if let timing = IMRPCAdmission.inboundTiming { timing.stages.withLock { $0.invoking = .now } }
             try await self.executeDistributedTarget(on: actor, target: .init(method.target), invocationDecoder: &decoder,
-                handler: .init(box: box, allowedErrors: Set(self.errors.keys), reserveReply: { [self] bytes in
-                    guard let transport = transport.withLock({ $0 }) else { throw IMActorError.shuttingDown }
-                    return try transport.reserveReply(bytes: bytes, lane: method.traffic)
-                }))
+                handler: resultHandler(box, method: method))
             try decoder.bytes.imRequireEnd()
             guard let reply = box.result.withLock({ $0 }) else { throw IMActorError.remoteFailure }
             return reply
@@ -245,6 +306,7 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
         let entry = try state.withLock { state in
             guard !state.stopping else { throw IMActorError.shuttingDown }
             guard let entry = state.actors[frame.actorID], entry.type == method.actorType else { throw IMActorError.unknownActor }
+            if let bound = (lane == .control ? entry.concurrentControl : entry.concurrentMessage), bound.id == method.id { return bound.invoke }
             return entry.invoke
         }
         // Validate the entire envelope before executing a side-effecting method.
@@ -254,6 +316,7 @@ public final class IMActorSystem: DistributedActorSystem, Sendable {
             _ = try check.imReadBytes(maximum: settings.maximumInboundFrameBytes)
         }
         try check.imRequireEnd()
+        if let timing = IMRPCAdmission.inboundTiming { timing.stages.withLock { $0.envelopeChecked = .now } }
         return try await IMRemoteCall.with(timeout: .milliseconds(Int64(frame.budgetMilliseconds))) {
             try await entry(method, frame.body)
         }

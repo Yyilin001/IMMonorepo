@@ -109,7 +109,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         try await withRoomActivation(database: owner, roomID: rooms[3], shardID: "room-b") { token3 in
                             let tokens = [token0, token1, token2, token3]
                             let deadline = ContinuousClock.now + .seconds(30)
-                            let prepared = try await policies.prepareOwnerBatches(store: store, requests: rooms.indices.map {
+                            let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: rooms.indices.map {
                                 .init(commands: commands[$0], token: tokens[$0], deadline: deadline)
                             }, now: { now })
                             let handles = try prepared.map { try $0.get() }
@@ -208,7 +208,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 sendOperationMetrics: metrics)
             try await withRoomActivation(database: owner, roomID: rooms[0], shardID: "room-b") { firstToken in
                 try await withRoomActivation(database: owner, roomID: rooms[1], shardID: "room-b") { secondToken in
-                    let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                    let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                         .init(commands: firstCommands, token: firstToken, deadline: .now + .seconds(30)),
                         .init(commands: secondCommands, token: secondToken, deadline: .now + .seconds(30))
                     ], now: { now })
@@ -479,7 +479,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let before = try await sql.raw("SELECT room_shard_id,command_window_used AS value FROM im_v2.shard_admission_pools WHERE room_shard_id IN ('room-b','room-wave-b') ORDER BY room_shard_id").all(decoding: DurableWaveAdmission.self)
             try await withRoomActivation(database: owner, roomID: rooms[0], shardID: "room-b") { firstToken in
                 try await withRoomActivation(database: owner, roomID: rooms[1], shardID: "room-wave-b") { secondToken in
-                    let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                    let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                         .init(commands: firstCommands, token: firstToken, deadline: .now + .seconds(30)),
                         .init(commands: secondCommands, token: secondToken, deadline: .now + .seconds(30))
                     ], now: { now })
@@ -510,7 +510,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         #expect(try await waveStatementCount("messages", sql: sql) == 2)
                         let freshFirst = try command(rooms[0], "wave A three")
                         let freshSecond = try command(rooms[1], "wave B three")
-                        let mixed = try await policies.prepareOwnerBatches(store: store, requests: [
+                        let mixed = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                             .init(commands: [firstCommands[0], freshFirst], token: firstToken, deadline: .now + .seconds(30)),
                             .init(commands: [secondCommands[0], freshSecond], token: secondToken, deadline: .now + .seconds(30))
                         ], now: { now })

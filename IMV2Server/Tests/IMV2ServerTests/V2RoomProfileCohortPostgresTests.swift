@@ -202,7 +202,7 @@ struct V2RoomProfileCohortPostgresTests {
             let factory = try V2RoomServerActivationFactory(owners: [token.owner.shardID: owner.usingFixturePolicyAuthorizations(endpoint: token.owner.shardID)], safetyActorUserID: nil)
             let executor = factory.runtimeFactory().make(token)
             let restorationDeadline = ContinuousClock.now + .seconds(10)
-            try await executor.restore(.init(token: token, deadline: restorationDeadline,
+            let executeTurn = try await executor.restore(.init(token: token, deadline: restorationDeadline,
                                              lifetime: lifetime, check: {
                 try await lifetime.withPin(deadline: restorationDeadline) { _ in }
             }))
@@ -210,7 +210,7 @@ struct V2RoomProfileCohortPostgresTests {
             let budget = V2RoomCommandBudget(configuration: configuration)
             let lane = V2RoomTurnLane<V2RoomRequest, V2RoomResponse>(token: token,
                 configuration: configuration, budget: budget, classify: { $0.turnSchedulingClass },
-                execute: executor.execute, onUncertain: { _ in })
+                execute: executeTurn, onUncertain: { _ in })
             let reservation = try await lane.reserve(requestID: UUID(), deadline: .now + .seconds(10))
             var tasks: [Task<V2RoomResponse, any Error>] = []
             do {

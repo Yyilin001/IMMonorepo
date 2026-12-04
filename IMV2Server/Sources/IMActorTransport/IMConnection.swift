@@ -7,17 +7,37 @@ import IMActorWire
 package enum IMRPCAdmission {
     package struct Refusal: Error, Equatable {
         package let reason: IMRPCRejection
-        package init(reason: IMRPCRejection) { self.reason = reason }
+        package let beforeLocalWrite: Bool
+        package init(beforeWrite reason: IMRPCRejection) { self.reason = reason; beforeLocalWrite = true }
+        fileprivate init(receiver reason: IMRPCRejection) { self.reason = reason; beforeLocalWrite = false }
     }
     package enum WireStage: String, Sendable {
         case requestQueued = "rpc_wire_request_queued"
         case eventLoopEntered = "rpc_wire_event_loop_entered"
         case frameEnqueued = "rpc_wire_frame_enqueued"
+        case frameWritten = "rpc_wire_frame_written"
         case firstPartReceived = "rpc_wire_first_part_received"
         case terminalReceived = "rpc_wire_terminal_received"
     }
     package typealias WireTrace = @Sendable (WireStage) -> Void
     @TaskLocal package static var usesMessageWindow = false
+    package final class InboundTiming: Sendable {
+        package struct Stages: Sendable {
+            package var envelopeChecked: ContinuousClock.Instant?
+            package var invoking: ContinuousClock.Instant?
+            package var argumentStart: ContinuousClock.Instant?
+            package var argumentEnd: ContinuousClock.Instant?
+        }
+        package let stages = Mutex(Stages())
+        package let onMessageWorkers: Bool
+        init(frameDecoded: ContinuousClock.Instant, taskStarted: ContinuousClock.Instant, onMessageWorkers: Bool) {
+            self.onMessageWorkers = onMessageWorkers
+            self.frameDecoded = frameDecoded; self.taskStarted = taskStarted
+        }
+        package let frameDecoded: ContinuousClock.Instant
+        package let taskStarted: ContinuousClock.Instant
+    }
+    @TaskLocal package static var inboundTiming: InboundTiming?
     @TaskLocal package static var wireTrace: WireTrace?
 }
 
@@ -68,6 +88,9 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     }
     private var sendingParts: [UInt64: PartBudget] = [:]
     private var executingBytes = 0
+    private let replyChannel = IMReplyChannelState()
+    private let replyExecutor: IMReplyParts.LoopExecutor
+    private var replyStalledSince: NIODeadline?
     private var writingBytes = 0
     private struct Pending {
         let continuation: CheckedContinuation<IMTransportReply, any Error>
@@ -110,6 +133,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     private var flushBytes = 0
 
     init(transport: IMTransport, channel: any Channel, expected: IMEndpoint?, lane: IMTrafficClass?) {
+        self.replyExecutor = .init(channel.eventLoop)
         self.transport = transport; self.channel = channel; self.expected = expected; self.lane = lane
         self.ready = channel.eventLoop.makePromise(of: Void.self)
     }
@@ -121,6 +145,15 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         if let lane { do { try sendHello(lane) } catch { fail(error) } }
         context.fireChannelActive()
     }
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        if !closed {
+            let writable = context.channel.isWritable
+            replyChannel.setWritable(writable)
+            replyStalledSince = writable ? nil : (replyStalledSince ?? .now())
+        }
+        context.fireChannelWritabilityChanged()
+    }
+
     private func sendHello(_ lane: IMTrafficClass) throws {
         var bytes = ByteBuffer()
         try transport.configuration.node.encodeWire(into: &bytes)
@@ -161,7 +194,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
                 if let call = pending.removeValue(forKey: frame.callID) {
                     transport.recordRejection(.peerAdmissionRefusal, lane: lane)
                     if call.messageAdmission {
-                        call.continuation.resume(throwing: IMRPCAdmission.Refusal(reason: .receiverAdmission))
+                        call.continuation.resume(throwing: IMRPCAdmission.Refusal(receiver: .receiverAdmission))
                     } else {
                         call.continuation.resume(throwing: IMActorError.overloaded)
                     }
@@ -207,6 +240,10 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         transport.becameReady(self, node: node, lane: peerLane)
         heartbeat = channel.eventLoop.scheduleRepeatedTask(initialDelay: .seconds(5), delay: .seconds(5)) { [weak self] _ in
             guard let self, !self.closed else { return }
+            if let since = self.replyStalledSince, self.lane == .message || self.lane == .rpc,
+               NIODeadline.now() - since >= .seconds(30) {
+                self.fail(IMActorError.deadlineExceeded); return
+            }
             if NIODeadline.now() - self.lastRead > .seconds(30) { self.fail(IMActorError.connectionLost); return }
             do { try self.write(.init(kind: .ping), immediate: true) } catch { self.fail(error) }
         }
@@ -260,7 +297,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
                     if mayWait, reason == .sendCallCredit || reason == .messageCreditReserve,
                        enqueueForCredit(call, remainingMilliseconds: ms) { return }
                     transport.recordRejection(reason, lane: lane)
-                    throw IMRPCAdmission.Refusal(reason: reason)
+                    throw IMRPCAdmission.Refusal(beforeWrite: reason)
                 }
                 transport.recordRejection(reason, lane: lane)
                 throw IMActorError.overloaded
@@ -275,8 +312,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             deadlines.push(.init(id: id, deadline: expires)); sendCredits -= 1; sendBytes -= bytes
             if !mayWait { transport.recordMessageCreditWait(.dispatched) }
             do {
-                try write(frame)
-                call.wireTrace?(.frameEnqueued)
+                try write(frame, wireTrace: call.wireTrace)
                 scheduleDeadline()
             } catch { fail(error) }
         } catch { call.result.resume(throwing: error) }
@@ -324,7 +360,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     private func expireCreditWaiter(_ waiter: CreditWaiter) {
         transport.recordMessageCreditWait(.expired)
         transport.recordRejection(.messageCreditWaitTimeout, lane: lane)
-        waiter.call.result.resume(throwing: IMRPCAdmission.Refusal(reason: .messageCreditWaitTimeout))
+        waiter.call.result.resume(throwing: IMRPCAdmission.Refusal(beforeWrite: .messageCreditWaitTimeout))
     }
 
     private func dispatchCreditWaiters() {
@@ -383,22 +419,46 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             try write(.init(kind: .refused, callID: frame.callID)); try returnCredit(bytes: bytes); return
         }
         executingBytes += bytes
-        let partSender: (@Sendable (ByteBuffer) async throws -> Void)?
+        let partSender: IMReplyParts.Sender?
         if frame.kind == .streamingRequest {
             sendingParts[frame.callID] = PartBudget()
-            partSender = { [self] body in try await writePart(body, id: frame.callID) }
+            partSender = .init(executor: replyExecutor) { [self] body, sample in
+                try await writePart(body, id: frame.callID, sample: sample)
+            }
         } else {
             partSender = nil
         }
-        let task = Task { [self] in
+        let traceable = partSender != nil || (lane == .control && frame.kind == .request && frame.methodID == transport.configuration.tracedControlMethod)
+        let receivedFrameAt: ContinuousClock.Instant? = traceable && transport.configuration.traceInboundDispatch() ? .now : nil
+        let executor = partSender != nil && frame.methodID == transport.configuration.inboundStreamingMethod
+            ? transport.messageExecutor : nil
+        let task = Task(executorPreference: executor) { [self] in
             let reply: IMTransportReply
             do {
                 if let partSender {
+                    let timing = receivedFrameAt.map { stamp in
+                        assert(executor == nil || !channel.eventLoop.inEventLoop)
+                        return IMRPCAdmission.InboundTiming(frameDecoded: stamp, taskStarted: .now,
+                                                            onMessageWorkers: executor != nil)
+                    }
                     reply = try await IMReplyParts.$send.withValue(partSender) {
-                        try await transport.receive(remote, .message, frame)
+                        try await IMRPCAdmission.$inboundTiming.withValue(timing) {
+                            try await IMReplyChannelState.$current.withValue(replyChannel) {
+                                try await transport.receive(remote, .message, frame)
+                            }
+                        }
+                    }
+                } else if let stamp = receivedFrameAt {
+                    let timing = IMRPCAdmission.InboundTiming(frameDecoded: stamp, taskStarted: .now, onMessageWorkers: false)
+                    reply = try await IMRPCAdmission.$inboundTiming.withValue(timing) {
+                        try await IMReplyChannelState.$current.withValue(replyChannel) {
+                            try await transport.receive(remote, lane ?? .rpc, frame)
+                        }
                     }
                 } else {
-                    reply = try await transport.receive(remote, lane ?? .rpc, frame)
+                    reply = try await IMReplyChannelState.$current.withValue(replyChannel) {
+                        try await transport.receive(remote, lane ?? .rpc, frame)
+                    }
                 }
             }
             catch { reply = .failure(error as? IMActorError ?? .remoteFailure) }
@@ -418,19 +478,37 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             task.cancel()
         }
     }
-    private func writePart(_ body: ByteBuffer, id: UInt64) async throws {
+    private func writePart(_ body: ByteBuffer, id: UInt64, sample: IMReplyParts.Sample?) async throws {
         try Task.checkCancellation()
+        let started = sample.map { _ in ContinuousClock.now }
         let reservation = try transport.reserveReply(bytes: body.readableBytes, lane: .message)
-        try await channel.eventLoop.submit { [self] in
-            defer { withExtendedLifetime(reservation) {} }
-            guard !closed, var budget = sendingParts[id], executing[id]?.isCancelled == false else {
-                throw IMActorError.cancelled
+        defer { withExtendedLifetime(reservation) {} }
+        if channel.eventLoop.inEventLoop {
+            try enqueuePart(body, id: id, sample: sample, started: started, inline: true)
+        } else {
+            try await channel.eventLoop.submit { [self] in
+                try enqueuePart(body, id: id, sample: sample, started: started, inline: false)
+            }.get()
+        }
+    }
+    private func enqueuePart(_ body: ByteBuffer, id: UInt64, sample: IMReplyParts.Sample?,
+                             started: ContinuousClock.Instant?, inline: Bool) throws {
+        channel.eventLoop.preconditionInEventLoop()
+        if let started { sample?(inline ? "receiver_part_inline_admission" : "receiver_part_submit_to_loop", started, .now) }
+        let entered = sample.map { _ in ContinuousClock.now }
+        guard !closed, var budget = sendingParts[id], executing[id]?.isCancelled == false else {
+            throw IMActorError.cancelled
+        }
+        guard body.readableBytes + IMFrame.headerBytes <= peerMaximumFrame,
+              budget.consume(body.readableBytes) else { throw IMActorError.overloaded }
+        let wire: IMRPCAdmission.WireTrace? = sample.map { sample in
+            { @Sendable stage in
+                if stage == .frameWritten, let entered { sample("receiver_part_loop_to_write_complete", entered, .now) }
             }
-            guard body.readableBytes + IMFrame.headerBytes <= peerMaximumFrame,
-                  budget.consume(body.readableBytes) else { throw IMActorError.overloaded }
-            try write(.init(kind: .responsePart, callID: id, body: body))
-            sendingParts[id] = budget
-        }.get()
+        }
+        try write(.init(kind: .responsePart, callID: id, body: body), wireTrace: wire)
+        sendingParts[id] = budget
+        if let entered { sample?("receiver_part_loop_enqueue", entered, .now) }
     }
     private func sendReply(_ reply: IMTransportReply, id: UInt64) throws {
         defer { withExtendedLifetime(reply) {} }
@@ -445,7 +523,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         var body = ByteBuffer(); body.writeInteger(UInt32(1)); body.writeInteger(UInt32(bytes))
         try write(.init(kind: .credit, body: body))
     }
-    private func write(_ frame: IMFrame, immediate: Bool = false) throws {
+    private func write(_ frame: IMFrame, immediate: Bool = false, wireTrace: IMRPCAdmission.WireTrace? = nil) throws {
         guard !closed, let context else { throw IMActorError.connectionLost }
         let bytes = try frame.encode(maximumBytes: transport.configuration.maximumFrameBytes)
         // Even replies/control are bounded; a stalled peer cannot accumulate an unbounded writer queue.
@@ -457,7 +535,9 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         promise.futureResult.whenComplete { [self] result in
             writingBytes -= count; transport.releaseWrite(bytes: count, lane: lane ?? .control)
             if case .failure(let error) = result { fail(error) }
+            else { wireTrace?(.frameWritten) }
         }
+        wireTrace?(.frameEnqueued)
         context.write(NIOAny(bytes), promise: promise)
         flushFrames += 1; flushBytes += bytes.readableBytes
         if immediate || flushFrames >= 32 || flushBytes >= 65_536 { flush(); return }
@@ -495,6 +575,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     }
     private func finish(_ error: any Error) {
         guard !closed else { return }; closed = true
+        replyChannel.close()
         failCreditWaiters(error)
         handshakeTimer?.cancel(); deadlineTimer?.cancel(); heartbeat?.cancel()
         if !authenticated { ready.fail(error) }

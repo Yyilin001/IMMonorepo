@@ -103,10 +103,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 senderUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "explicit policy binding",
                 limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
             try await withRoomActivation(database: database, roomID: roomID) { token async throws in
-                await #expect(throws: V2ActorContractError.invalidConfiguration("message policy preparation required")) {
-                    try await store.readOwnerPreparationInputs([
-                        .init(commands: [command], token: token, deadline: .now + .seconds(5))
-                    ], now: { now })
+                #expect(throws: V2ActorContractError.invalidConfiguration("message policy preparation required")) {
+                    try store.readRoomPreparationInput(
+                        .init(commands: [command], token: token, deadline: .now + .seconds(5)), now: { now })
                 }
                 #expect(try await count("im_v2.messages", on: sql) == 0)
                 #expect(try await count("im_v2.message_send_completions", on: sql) == 0)

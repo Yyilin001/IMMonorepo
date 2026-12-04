@@ -9,11 +9,6 @@ package protocol V2GatewayReadReceiptHandling: Sendable {
 
 package protocol V2GatewayMessageSendOperationHandling: V2MessageSendOperationHandling {
     var managesForegroundWriteAdmission: Bool { get }
-    var usesDirectSendRecovery: Bool { get }
-}
-
-extension V2GatewayMessageSendOperationHandling {
-    package var usesDirectSendRecovery: Bool { false }
 }
 
 extension V2GatewayReadReceiptHandling {

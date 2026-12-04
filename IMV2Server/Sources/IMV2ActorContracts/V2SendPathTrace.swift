@@ -48,6 +48,7 @@ public final class V2SendPathTrace: Sendable {
     private static let processClock = (id: UUID(), origin: ContinuousClock.now)
     @TaskLocal public static var current: V2SendPathTrace?
     private let segment: String
+    private let maximumSpans: Int
     private let collection: Collection
     private let startedAt = ContinuousClock.now
     private let wallStartedAt = Date()
@@ -68,6 +69,9 @@ public final class V2SendPathTrace: Sendable {
     public static var enabled: Bool { sinkEnabled.load(ordering: .acquiring) }
     public init(operations: [String], segment: String) {
         self.segment = segment
+        // A Core batch can return 32 separate signed parts. Allow the five
+        // observations per part plus the fixed arrival and terminal stages.
+        maximumSpans = segment == "room_rpc_batch" ? 256 : 128
         collection = Self.sink.withLock { $0?.collection ?? .all }
         state.withLock {
             $0.operations = Array(operations.prefix(128))
@@ -97,13 +101,13 @@ public final class V2SendPathTrace: Sendable {
     public func record(_ stage: String, from start: ContinuousClock.Instant,
                        to end: ContinuousClock.Instant = .now) {
         state.withLock {
-            guard $0.collecting, !$0.finished, $0.spans.count < 128 else { return }
+            guard $0.collecting, !$0.finished, $0.spans.count < maximumSpans else { return }
             $0.spans.append(Span(stage: stage,
                 startMilliseconds: Self.milliseconds(startedAt.duration(to: start)),
                 durationMilliseconds: Self.milliseconds(start.duration(to: end))))
         }
     }
-    public func finish() {
+    public func finish(at end: ContinuousClock.Instant = .now) {
         let snapshot = state.withLock { value -> Snapshot? in
             guard !value.finished else { return nil }; value.finished = true
             guard value.collecting else { return nil }
@@ -117,7 +121,7 @@ public final class V2SendPathTrace: Sendable {
                 startedAtUnixMilliseconds: Int64(wallStartedAt.timeIntervalSince1970 * 1_000 + offset),
                 processID: Self.processClock.id,
                 startedAtProcessMilliseconds: Self.milliseconds(Self.processClock.origin.duration(to: startedAt)) + offset,
-                durationMilliseconds: Self.milliseconds(startedAt.duration(to: .now)) - offset, spans: spans)
+                durationMilliseconds: Self.milliseconds(startedAt.duration(to: end)) - offset, spans: spans)
         }
         if let snapshot { Self.sink.withLock { $0 }?.emit(snapshot) }
     }

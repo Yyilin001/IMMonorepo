@@ -40,7 +40,7 @@ struct GatewayMaintenanceAssembly {
         let maintenanceUserShardRouter = prepared.projection.maintenanceUserShardRouter
         let coLocatedControlBuckets = prepared.coLocatedControlBuckets
         let roomOwnerMaintenanceDatabases = ownerMaintenance.roomOwnerMaintenanceDatabases
-        let actorDirectory = actors.directory
+        let actorDirectory = actors.commands
         let callTimeout = roomServices.callTimeout
         let profileSecurityInvalidationWorker = V2ProfileSecurityInvalidationWorker(
             database: maintenanceDatabase,

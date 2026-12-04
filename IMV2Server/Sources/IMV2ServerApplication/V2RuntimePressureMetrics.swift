@@ -220,7 +220,7 @@ public func v2RenderPrometheusRuntimePressureMetrics(
             ("peak_in_flight_requests_lifetime", send.peakInFlightRequests),
             ("peak_reserved_bytes_lifetime", send.peakReservedBytes),
         ]
-        for (name, value) in gauges {
+        for (name, value) in gauges + send.capacity.sorted(by: { $0.key < $1.key }).map({ ($0.key, $0.value) }) {
             lines.append("# TYPE im_v2_gateway_message_send_\(name) gauge")
             lines.append("im_v2_gateway_message_send_\(name) \(value)")
         }

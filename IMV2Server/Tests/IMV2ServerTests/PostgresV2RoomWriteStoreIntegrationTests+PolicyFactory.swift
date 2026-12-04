@@ -56,7 +56,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 try await withRoomActivation(database: database, roomID: rooms[0]) { firstToken in
                     try await withRoomActivation(database: database, roomID: rooms[1]) { secondToken in
                         @Sendable func sendWarm() async throws {
-                            let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                            let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                                 .init(commands: [command(warmRoom)], token: firstToken, deadline: .now + .seconds(10))
                             ], now: Date.init)
                             let results = try await store.executeIndependentRoomTurns(prepared.map { try $0.get() },
@@ -88,7 +88,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         }
                         let coldCommand = try command(rooms[1])
                         let cold = Task {
-                            try await policies.prepareOwnerBatches(store: store, requests: [
+                            try await policies.prepareFixtureRoomTurns(store: store, requests: [
                                 .init(commands: [coldCommand], token: secondToken, deadline: .now + .seconds(10))
                             ], now: Date.init)
                         }
@@ -104,7 +104,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                                 #expect(value == 1)
                             }
                             try await sendWarm()
-                            let fresh = try await freshPolicies.prepareOwnerBatches(store: store, requests: [
+                            let fresh = try await freshPolicies.prepareFixtureRoomTurns(store: store, requests: [
                                 .init(commands: [command(rooms[0])], token: firstToken, deadline: .now + .seconds(10))
                             ], now: Date.init)
                             let freshResults = try await store.executeIndependentRoomTurns(fresh.map { try $0.get() },
@@ -156,7 +156,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 try await withRoomActivation(database: database, roomID: rooms[0]) { firstToken in
                     try await withRoomActivation(database: database, roomID: rooms[1]) { secondToken in
                         let first = try command(rooms[0], operation, "first room"), second = try command(rooms[1], operation, "second room")
-                        let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
+                        let prepared = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                             .init(commands: [first], token: firstToken, deadline: .now + .seconds(5)),
                             .init(commands: [second], token: secondToken, deadline: .now + .seconds(5))
                         ], now: Date.init)
@@ -168,7 +168,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         }
                         let changed = try command(rooms[1], operation, "changed content")
                         let fresh = try command(rooms[1], .init(uuid: UUID()), "healthy neighbour")
-                        let mixed = try await policies.prepareOwnerBatches(store: store, requests: [
+                        let mixed = try await policies.prepareFixtureRoomTurns(store: store, requests: [
                             .init(commands: [first], token: firstToken, deadline: .now + .seconds(5)),
                             .init(commands: [changed, fresh], token: secondToken, deadline: .now + .seconds(5)),
                             .init(commands: [first], token: secondToken, deadline: .now + .seconds(5))

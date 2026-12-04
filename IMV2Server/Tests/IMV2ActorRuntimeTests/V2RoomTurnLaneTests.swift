@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import IMV2ActorContracts
 import IMV2Core
 import Testing
@@ -324,6 +325,71 @@ struct V2RoomTurnLaneTests {
         #expect(try await first.value == 1)
         #expect(await fixture.executor.starts == [[1]])
         try await fixture.waitForBudget(0)
+    }
+
+    @Test("an idle room can immediately execute consecutive sends after a synchronous completion")
+    func consecutiveImmediateSends() async throws {
+        let fixture = try Fixture()
+        let lane = V2RoomTurnLane<Command, Int>(
+            token: await fixture.lane.token, configuration: try .init(), budget: fixture.budget,
+            classify: { _ in .sendOperation }, execute: { .committed($0.items.map(\.request.id)) },
+            onUncertain: { _ in })
+        for id in 1...2 {
+            let value = try await lane.submit(request: .init(id: id, send: false, operationSend: true),
+                                              deadline: .now + .seconds(2))
+            #expect(value == id)
+        }
+        #expect(await lane.snapshot().isIdle)
+        try await fixture.waitForBudget(0)
+    }
+
+    @Test("a joined write keeps its deadline only while queued and holds its permit until completion")
+    func joinedWriteDeadlineOwnership() async throws {
+        let fixture = try Fixture()
+        func submit(_ id: Int, hold: Bool, deadline: ContinuousClock.Instant) -> Task<Int, any Error> {
+            Task {
+                try await fixture.lane.submit(decodedInvocation: V2RoomInvocation(
+                    Command(id: id, send: false, operationSend: true, hold: hold)),
+                    deadline: deadline, joinDispatchedWork: true)
+            }
+        }
+        let running = submit(1, hold: true, deadline: .now + .seconds(5))
+        await fixture.executor.waitForStarts(1)
+        let tracking = await fixture.lane.deadlineTrackingSnapshot()
+        #expect(tracking.entries == 0 && !tracking.hasWake)
+        let queued = submit(2, hold: false, deadline: .now + .milliseconds(50))
+        await expectFailure(.notAccepted(.deadlineExceeded), from: queued)
+        running.cancel()
+        await fixture.executor.release()
+        #expect(try await running.value == 1)
+        #expect(await fixture.executor.starts == [[1]])
+        try await fixture.waitForBudget(0)
+    }
+
+    @Test("room publishes one result per registered write and withdraws only the queued item")
+    func directRoomReplyOwnership() async throws {
+        let fixture = try Fixture(), observed = Mutex<[Int: [Result<Int, V2RoomCallFailure>]]>([:])
+        func register(_ id: Int, hold: Bool) async throws -> (@Sendable () -> Void)? {
+            try await fixture.lane.enqueueJoined(V2RoomInvocation(
+                Command(id: id, send: false, operationSend: true, hold: hold)), deadline: .now + .seconds(5)) { value in
+                observed.withLock { $0[id, default: []].append(value) }
+            }
+        }
+        let dispatched = try await register(1, hold: true)
+        await fixture.executor.waitForStarts(1)
+        do {
+            let queued = try #require(try await register(2, hold: false))
+            queued(); queued(); dispatched?()
+            try await fixture.waitForBudget(1)
+            _ = await fixture.lane.snapshot()
+            #expect(observed.withLock { $0[2] } == [.failure(.notAccepted(.cancelled))])
+            #expect(observed.withLock { $0[1] } == nil)
+            await fixture.executor.release()
+            try await fixture.waitForBudget(0)
+            _ = await fixture.lane.snapshot()
+            #expect(observed.withLock { $0[1] } == [.success(1)])
+            #expect(await fixture.executor.starts == [[1]])
+        } catch { await fixture.executor.release(); throw error }
     }
 
     @Test("a fresh send leaves its collection window to the shared owner batcher")

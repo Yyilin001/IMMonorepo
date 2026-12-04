@@ -12,7 +12,7 @@ enum GatewayAuthorPresentationAssembly {
     static func build(controlDatabase: any Database, actors: V2RoomActorApplication,
                       delivery: any V2ResourceDelivery) async throws -> V2AuthorPresentationRuntime {
         let profiles = V2ResourceProfilePresentationService(controlDatabase: controlDatabase,
-            authorization: .init(directory: actors.directory), avatars: .init(delivery: delivery))
+            authorization: .init(directory: actors.commands), avatars: .init(delivery: delivery))
         let runtime = V2AuthorPresentationRuntime(configuration: try .init(), ingressConfiguration: try .init(), readBatch: { requests in
             try await profiles.readMany(requests)
         }, readDiagnostics: { profiles.readDiagnostics.snapshot() }, closeReader: { await profiles.close() })
