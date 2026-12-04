@@ -4,107 +4,86 @@ import IMV2ServerContracts
 
 @Suite("Durable send operation metrics")
 struct V2SendOperationBatchMetricsTests {
-    @Test("worker occupancy aggregates separately from retained room turns")
-    func persistentWorkerOccupancy() async {
-        var first = V2SendOperationOwnerMetricsSnapshot()
-        first.connectionWorkers = 3; first.idleConnectionWorkers = 2; first.executingConnectionWorkers = 1
-        first.workerConnectionsOpened = 5; first.workerConnectionFailures = 2
-        first.inFlightBatches = 2; first.stages = [.executing: 1, .finalizing: 1]
-        var second = V2SendOperationOwnerMetricsSnapshot()
-        second.connectionWorkers = 2; second.acquiringConnectionWorkers = 1; second.idleConnectionWorkers = 1
-        second.workerConnectionsOpened = 4; second.workerConnectionFailures = 1
-        second.stages = [.executing: 0, .finalizing: 0]
-        let result = await V2AggregatedSendOperationOwnerMetrics(owners: [
-            FixedOwnerMetrics(value: first), FixedOwnerMetrics(value: second)
-        ]).sendOperationOwnerMetricsSnapshot()
-        #expect(result.connectionWorkers == 5 && result.idleConnectionWorkers == 3)
-        #expect(result.executingConnectionWorkers == 1 && result.acquiringConnectionWorkers == 1)
-        #expect(result.workerConnectionsOpened == 9 && result.workerConnectionFailures == 3)
-        #expect(result.inFlightBatches == 2 && result.stages?[.finalizing] == 1)
-    }
-
-    @Test("SQL continuation segments retain independent pending ownership across physical owners")
-    func sqlContinuationTransitionsAggregate() {
-        let first = V2SendOperationBatchMetrics(), second = V2SendOperationBatchMetrics()
-        let aggregate = V2AggregatedSendOperationBatchMetrics(owners: [first, second])
-        #expect(Set(aggregate.sendOperationBatchMetricsSnapshot().sqlContinuations.keys)
+    @Test("SQL continuation segments count pending, resumed and dispatched work")
+    func sqlContinuationTransitions() {
+        let recorder = V2SendOperationBatchMetrics()
+        #expect(Set(recorder.sendOperationBatchMetricsSnapshot().sqlContinuations.keys)
             == Set(V2RoomSQLContinuationSource.allCases))
-        first.recordSQLResultSettled(source: .scalarFenceRooms)
-        first.recordSQLResultSettled(source: .scalarFenceRooms)
-        first.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(2))
-        second.recordSQLResultSettled(source: .scalarFenceRooms)
-        second.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(3))
-        let pending = aggregate.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
+        recorder.recordSQLResultSettled(source: .scalarFenceRooms)
+        recorder.recordSQLResultSettled(source: .scalarFenceRooms)
+        recorder.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(2))
+        recorder.recordSQLResultSettled(source: .scalarFenceRooms)
+        recorder.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(3))
+        let pending = recorder.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
         #expect(pending.settledNotResumed == 1 && pending.resumedNotDispatched == 2)
         #expect(pending.settledToResumedCount == 2 && pending.resumedToDispatchCount == 0)
-        first.recordSQLNextDispatch(source: .scalarFenceRooms, duration: .milliseconds(5))
-        second.recordSQLNoNextDispatch(source: .scalarFenceRooms)
-        let ended = aggregate.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
+        recorder.recordSQLNextDispatch(source: .scalarFenceRooms, duration: .milliseconds(5))
+        recorder.recordSQLNoNextDispatch(source: .scalarFenceRooms)
+        let ended = recorder.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
         #expect(ended.settledNotResumed == 1 && ended.resumedNotDispatched == 0)
         #expect(ended.settledToResumedCount == 2 && ended.settledToResumedTotalMilliseconds == 5)
         #expect(ended.settledToResumedMaxMilliseconds == 3)
         #expect(ended.resumedToDispatchCount == 1 && ended.resumedToDispatchTotalMilliseconds == 5)
         #expect(ended.resumedToDispatchMaxMilliseconds == 5 && ended.noNextDispatch == 1)
-        first.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(-1))
-        first.recordSQLNextDispatch(source: .scalarFenceRooms, duration: .milliseconds(-2))
-        let complete = aggregate.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
+        recorder.recordSQLTaskResumed(source: .scalarFenceRooms, duration: .milliseconds(-1))
+        recorder.recordSQLNextDispatch(source: .scalarFenceRooms, duration: .milliseconds(-2))
+        let complete = recorder.sendOperationBatchMetricsSnapshot().sqlContinuations[.scalarFenceRooms]!
         #expect(complete.settledNotResumed == 0 && complete.resumedNotDispatched == 0)
         #expect(complete.settledToResumedCount == 3 && complete.resumedToDispatchCount == 2)
         #expect(complete.settledToResumedTotalMilliseconds == 5 && complete.resumedToDispatchTotalMilliseconds == 5)
         for source in V2RoomSQLContinuationSource.allCases where source != .scalarFenceRooms {
-            #expect(aggregate.sendOperationBatchMetricsSnapshot().sqlContinuations[source] == V2RoomSQLContinuationSnapshot())
+            #expect(recorder.sendOperationBatchMetricsSnapshot().sqlContinuations[source] == V2RoomSQLContinuationSnapshot())
         }
     }
 
     @Test("stage completion is concurrent-safe, monotonic and retains actual in-flight ownership")
     func stageCompletionIsOnce() async {
-        let first = V2SendOperationBatchMetrics(), second = V2SendOperationBatchMetrics()
-        let aggregate = V2AggregatedSendOperationBatchMetrics(owners: [first, second])
-        let timer = first.startStage(.ownerBody)
-        let remaining = second.startStage(.ownerBody)
-        #expect(aggregate.sendOperationBatchMetricsSnapshot().stages.count == V2SendOperationStage.allCases.count)
-        #expect(aggregate.sendOperationBatchMetricsSnapshot().stages[.ownerBody]?.inFlight == 2)
+        let recorder = V2SendOperationBatchMetrics()
+        #expect(recorder.sendOperationBatchMetricsSnapshot().policyMemoryEvents == Dictionary(uniqueKeysWithValues: V2PolicyMemoryEvent.allCases.map { ($0, UInt64(0)) }))
+        let timer = recorder.startStage(.ownerBody)
+        let remaining = recorder.startStage(.ownerBody)
+        #expect(recorder.sendOperationBatchMetricsSnapshot().stages.count == V2SendOperationStage.allCases.count)
+        #expect(recorder.sendOperationBatchMetricsSnapshot().stages[.ownerBody]?.inFlight == 2)
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<16 { group.addTask { timer.finish() } }
         }
-        let partial = aggregate.sendOperationBatchMetricsSnapshot().stages[.ownerBody]!
+        let partial = recorder.sendOperationBatchMetricsSnapshot().stages[.ownerBody]!
         #expect(partial.inFlight == 1 && partial.count == 1)
         #expect(partial.totalMilliseconds >= 0 && partial.maxMilliseconds == partial.totalMilliseconds)
         remaining.finish()
-        let complete = aggregate.sendOperationBatchMetricsSnapshot().stages[.ownerBody]!
+        let complete = recorder.sendOperationBatchMetricsSnapshot().stages[.ownerBody]!
         #expect(complete.inFlight == 0 && complete.count == 2)
         #expect(complete.totalMilliseconds >= partial.totalMilliseconds)
         #expect(complete.maxMilliseconds >= partial.maxMilliseconds)
         for stage in V2SendOperationStage.allCases where stage != .ownerBody {
-            #expect(aggregate.sendOperationBatchMetricsSnapshot().stages[stage] == V2SendOperationStageMetricsSnapshot())
+            #expect(recorder.sendOperationBatchMetricsSnapshot().stages[stage] == V2SendOperationStageMetricsSnapshot())
         }
     }
 
-    @Test("physical owners aggregate actual durable turn sizes and completion outcomes")
+    @Test("the owner records each durable turn size and completion outcome")
     func durableTurnMetrics() {
-        let first = V2SendOperationBatchMetrics(), second = V2SendOperationBatchMetrics()
-        first.recordOwnerAdmissionHandoff(path: .singleSuccess,
+        let recorder = V2SendOperationBatchMetrics()
+        recorder.recordOwnerAdmissionHandoff(path: .singleSuccess,
             resultReadyToValidated: .milliseconds(2), validatedToCommitDispatch: .milliseconds(5))
-        second.recordOwnerAdmissionHandoff(path: .singleSuccess,
+        recorder.recordOwnerAdmissionHandoff(path: .singleSuccess,
             resultReadyToValidated: .milliseconds(3), validatedToCommitDispatch: .milliseconds(4))
-        first.recordOwnerAdmissionHandoff(path: .singleFallback,
+        recorder.recordOwnerAdmissionHandoff(path: .singleFallback,
             resultReadyToValidated: .milliseconds(-1), validatedToCommitDispatch: .milliseconds(-2))
-        first.recordOwnerCohortStarted(handleCount: 2, commandCount: 4)
-        second.recordOwnerCohortStarted(handleCount: 3, commandCount: 3)
-        first.recordOwnerCohortCommitted(acceptedCommandCount: 3, replayedCommandCount: 1)
-        second.recordOwnerCohortCommitted(acceptedCommandCount: 0, replayedCommandCount: 3)
-        first.recordOwnerScalarFallback(handleCount: 1, commandCount: 2, reason: .optimizationNotApplicable)
-        second.recordOwnerScalarFallback(handleCount: 1, commandCount: 3, reason: .optimizationNotApplicable)
-        second.recordOwnerCohortIsolation()
-        first.begin(commandCount: 3)
-        second.begin(commandCount: 1)
-        let aggregate = V2AggregatedSendOperationBatchMetrics(owners: [first, second])
-        #expect(aggregate.sendOperationBatchMetricsSnapshot().inFlightBatches == 2)
-        first.finish(commandCount: 3, outcome: .committed, duration: .milliseconds(12))
-        second.finish(commandCount: 1, outcome: .outcomeUnknown, duration: .milliseconds(5))
-        first.begin(commandCount: 2)
-        first.finish(commandCount: 2, outcome: .rolledBack, duration: .milliseconds(2))
-        let result = aggregate.sendOperationBatchMetricsSnapshot()
+        recorder.recordOwnerCohortStarted(handleCount: 2, commandCount: 4)
+        recorder.recordOwnerCohortStarted(handleCount: 3, commandCount: 3)
+        recorder.recordOwnerCohortCommitted(acceptedCommandCount: 3, replayedCommandCount: 1)
+        recorder.recordOwnerCohortCommitted(acceptedCommandCount: 0, replayedCommandCount: 3)
+        recorder.recordOwnerScalarFallback(handleCount: 1, commandCount: 2, reason: .optimizationNotApplicable)
+        recorder.recordOwnerScalarFallback(handleCount: 1, commandCount: 3, reason: .optimizationNotApplicable)
+        recorder.recordOwnerCohortIsolation()
+        recorder.begin(commandCount: 3)
+        recorder.begin(commandCount: 1)
+        #expect(recorder.sendOperationBatchMetricsSnapshot().inFlightBatches == 2)
+        recorder.finish(commandCount: 3, outcome: .committed, duration: .milliseconds(12))
+        recorder.finish(commandCount: 1, outcome: .outcomeUnknown, duration: .milliseconds(5))
+        recorder.begin(commandCount: 2)
+        recorder.finish(commandCount: 2, outcome: .rolledBack, duration: .milliseconds(2))
+        let result = recorder.sendOperationBatchMetricsSnapshot()
         #expect(result.ownerAdmissionHandoffs.count == V2SendOperationAdmissionPath.allCases.count)
         let handoff = result.ownerAdmissionHandoffs[.singleSuccess]!
         #expect(handoff.count == 2)
@@ -133,9 +112,4 @@ struct V2SendOperationBatchMetricsTests {
             #expect(result.ownerScalarFallbacks[reason] == V2SendOperationOwnerScalarFallbackSnapshot())
         }
     }
-}
-
-private struct FixedOwnerMetrics: V2SendOperationOwnerMetricsReading {
-    let value: V2SendOperationOwnerMetricsSnapshot
-    func sendOperationOwnerMetricsSnapshot() async -> V2SendOperationOwnerMetricsSnapshot { value }
 }

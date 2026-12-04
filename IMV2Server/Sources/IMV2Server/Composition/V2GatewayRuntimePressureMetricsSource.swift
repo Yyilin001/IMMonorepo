@@ -10,7 +10,7 @@ import IMV2ServerGateway
 /// 持有调用方注入的组件和固定连接池拓扑，每次调用时重新读取组件快照。
 /// 采集不访问数据库验证持久化状态，也不启动后台轮询；跨组件的读取期间运行状态可继续变化。
 public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSource {
-    private let databaseWorkAdmission: V2DatabaseWorkAdmissionMetricsGroup
+    private let databaseWorkAdmission: V2DatabaseWorkAdmissionController
     private let roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)?
     private let databaseLoans: (@Sendable () -> V2DatabaseLoanMetricsSnapshot)?
     private let gatewaySendCapacity: V2GatewaySendCapacity?
@@ -55,13 +55,12 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
         sendOperationOwnerMetrics: (any V2SendOperationOwnerMetricsReading)? = nil,
         databaseLoans: (@Sendable () -> V2DatabaseLoanMetricsSnapshot)? = nil,
         gatewaySendCapacity: V2GatewaySendCapacity? = nil,
-        roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)? = nil,
-        additionalDatabaseWorkAdmissions: [V2DatabaseWorkAdmissionController] = []
+        roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)? = nil
     ) {
         self.roomRecoveryBatches = roomRecoveryBatches
         self.gatewaySendCapacity = gatewaySendCapacity
         self.databaseLoans = databaseLoans
-        self.databaseWorkAdmission = .init([databaseWorkAdmission] + additionalDatabaseWorkAdmissions)
+        self.databaseWorkAdmission = databaseWorkAdmission
         self.databasePools = databasePools
         self.syncWakeCoalescer = syncWakeCoalescer
         self.readReceiptBatcher = readReceiptBatcher

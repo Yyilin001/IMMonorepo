@@ -18,8 +18,8 @@ struct V2OperatorReplayRuntimeConfigurationTests {
         #expect(!configuration.accountDisableAuthenticator.isAuthorized(bearerToken: values["IM_V2_OPERATOR_REPLAY_BEARER_TOKEN_BASE64"]))
         #expect(configuration.accountDisableOperatorPrincipal == "account-safety-primary")
         #expect(configuration.capabilityProfile == "base")
-        #expect(configuration.roomShardStorage.isEmpty)
-        #expect(configuration.userShardStorage.map(\.bucket) == ["users-primary", "users-next"])
+        #expect(configuration.fixedStorage.room.shardID == "room-a")
+        #expect(configuration.fixedStorage.user.bucket == "users-primary")
     }
 
     @Test("operator replay configuration rejects public listener and weak credential")
@@ -41,36 +41,26 @@ struct V2OperatorReplayRuntimeConfigurationTests {
         }
     }
 
-    @Test("forward replay owners are explicit and included in pool budgets")
-    func forwardOwners() throws {
+    @Test("operator requires exactly one room source on its primary database", arguments: [
+        "[]", #"[{"shard_id":"room-a","database_url":"postgres://other/db"}]"#,
+        #"[{"shard_id":"room-a","database_url":"postgres://v2:password@db/im_v2"},{"shard_id":"room-b","database_url":"postgres://v2:password@db/im_v2"}]"#
+    ])
+    func rejectsInvalidOwners(raw: String) {
         var configured = values
-        configured["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"room-a","database_url":"postgres://v2:password@db/im_v2"},
-         {"shard_id":"room-b","database_url":"postgres://v2:password@db-third/im_v2"}]
-        """
-        #expect(try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured)).roomShardStorage.map(\.shardID) == ["room-a", "room-b"])
-        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "16"
-        #expect(throws: (any Error).self) { try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured)) }
-        configured["IM_V2_ROOM_SHARD_STORES_JSON"] = "[]"
-        #expect(throws: (any Error).self) { try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured)) }
+        configured["IM_V2_ROOM_SHARD_STORES_JSON"] = raw
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")) {
+            try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
+        }
     }
 
-    @Test("operator workload pools count physical owners once", arguments: [false, true])
-    func workloadPhysicalOwnerBudget(separateOwner: Bool) throws {
+    @Test("one operator pool fits exactly two loops of four connections")
+    func workloadBudget() throws {
         var configured = values
-        let controlURL = try #require(configured["IM_V2_DATABASE_URL"])
-        let ownerURL = separateOwner ? "postgres://v2:password@db-third/im_v2" : controlURL
-        configured["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"room-a","database_url":"\(ownerURL)"},
-         {"shard_id":"room-b","database_url":"\(ownerURL)"}]
-        """
-        // Two loops; only configured workload pools contribute to the connection budget.
-        let total = separateOwner ? 24 : 16
-        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = String(total - 1)
+        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "7"
         #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")) {
-            _ = try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
+            try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
         }
-        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = String(total)
+        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "8"
         _ = try V2OperatorReplayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
     }
 
@@ -80,7 +70,6 @@ struct V2OperatorReplayRuntimeConfigurationTests {
             "IM_V2_DATABASE_EVENT_LOOP_THREADS": "2",
             "IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP": "4",
             "IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS": "32",
-            "IM_V2_MAX_USER_SHARD_STORES": "16",
             "IM_V2_DATABASE_CONNECT_TIMEOUT_MS": "5000",
             "IM_V2_DATABASE_POOL_TIMEOUT_MS": "3000",
             "IM_V2_DATABASE_STATEMENT_TIMEOUT_MS": "30000",
@@ -93,10 +82,8 @@ struct V2OperatorReplayRuntimeConfigurationTests {
             "IM_V2_OPERATOR_ACCOUNT_DISABLE_BEARER_TOKEN_BASE64": Data(repeating: 13, count: 32).base64EncodedString(),
             "IM_V2_OPERATOR_ACCOUNT_DISABLE_PRINCIPAL": "account-safety-primary",
             "IM_V2_CAPABILITY_PROFILE": "base",
-            "IM_V2_USER_SHARD_STORES_JSON": """
-            [{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"},
-             {"bucket":"users-next","database_url":"postgres://v2:password@db-next/im_v2","schema":"im_v2"}]
-            """,
+            "IM_V2_ROOM_SHARD_STORES_JSON": #"[{"shard_id":"room-a","database_url":"postgres://v2:password@db/im_v2"}]"#,
+            "IM_V2_USER_SHARD_STORES_JSON": #"[{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"}]"#
         ]
     }
 }

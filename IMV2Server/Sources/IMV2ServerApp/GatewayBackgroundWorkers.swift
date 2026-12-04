@@ -67,7 +67,7 @@ struct GatewayBackgroundWorkers {
     ) -> DurableWork {
         let userShardWork = ownerMaintenance.userShardWork
         let frontdoor = prepared.frontdoor
-        let messageOwners = Array(prepared.roomOwners.physicalResources.values)
+        let messageOwner = prepared.roomOwners.hosted?.resources
         return .init(
             delivery: .init(
                 forwardRuntime: forwardDelivery.runtime,
@@ -84,12 +84,10 @@ struct GatewayBackgroundWorkers {
                 userProjectionWorkers: userShardWork.userProjectionWorkers,
                 databaseWorkAdmission: frontdoor.databaseWorkAdmission,
                 messageWritesAreBusy: {
-                    for owner in messageOwners {
-                        let pressure = await owner.sendOperationOwnerMetricsSnapshot()
-                        if pressure.queuedTurns > 0 || (pressure.connectionWorkers > 0
-                            && pressure.executingConnectionWorkers >= pressure.connectionWorkers) { return true }
-                    }
-                    return false
+                    guard let messageOwner else { return false }
+                    let pressure = await messageOwner.sendOperationOwnerMetricsSnapshot()
+                    return pressure.queuedTurns > 0 || (pressure.connectionWorkers > 0
+                        && pressure.executingConnectionWorkers >= pressure.connectionWorkers)
                 },
                 snapshotArtifactBuilders: userShardWork.snapshotArtifactBuilders,
                 messageProjectionStateBodyCompactionWorkers: ownerMaintenance.messageProjectionStateBodyCompactionWorkers

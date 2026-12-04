@@ -114,8 +114,7 @@ public struct V2PostgresWorkloadPoolBudget: Equatable, Sendable {
 
 /// 进程级统一的 PostgreSQL 资源与超时策略。
 ///
-/// 每个物理连接池都依据该值创建，因此新增用户分片库不会悄悄放大连接数，
-/// 也不会产生无界的查询或锁等待。
+/// 各工作负载连接池共享同一个进程连接上限。
 public struct V2PostgresRuntimePolicy: Equatable, Sendable {
     /// 事件循环线程数上限。
     public let eventLoopThreads: Int
@@ -123,8 +122,6 @@ public struct V2PostgresRuntimePolicy: Equatable, Sendable {
     public let maximumConnectionsPerEventLoop: Int
     /// 进程最大连接总数。
     public let maximumTotalConnections: Int
-    /// 允许配置的用户分片库数量上限。
-    public let maximumUserShardStores: Int
     /// 建连超时毫秒数。
     public let connectTimeoutMilliseconds: Int
     /// 连接池等待超时毫秒数。
@@ -158,9 +155,6 @@ public struct V2PostgresRuntimePolicy: Equatable, Sendable {
         )
         maximumTotalConnections = try Self.boundedPositive(
             "IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS", maximum: 100_000, environment: environment
-        )
-        maximumUserShardStores = try Self.boundedPositive(
-            "IM_V2_MAX_USER_SHARD_STORES", maximum: 64, environment: environment
         )
         connectTimeoutMilliseconds = try Self.boundedPositive(
             "IM_V2_DATABASE_CONNECT_TIMEOUT_MS", maximum: 60_000, environment: environment
@@ -196,70 +190,20 @@ public struct V2PostgresRuntimePolicy: Equatable, Sendable {
         ].joined(separator: " "))]
     }
 
-    /// 校验主库与用户分片库是否满足资源上限。
-    ///
-    /// - Parameters:
-    ///   - primaryDatabaseURL: 主库连接地址。
-    ///   - userShardStorage: 用户分片存储配置。
-    /// - Throws: 分片数量超过上限，或连接总量超出进程预算时抛出
-    ///   ``V2GatewayRuntimeConfigurationError/invalid(_:)``。
-    public func validate(primaryDatabaseURL: String, userShardStorage: [V2UserShardStorageConfiguration]) throws {
-        guard userShardStorage.count <= maximumUserShardStores else {
-            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_MAX_USER_SHARD_STORES")
-        }
-        try validate(databaseURLs: [primaryDatabaseURL] + userShardStorage.map(\.databaseURL))
-    }
-
-    /// 按默认的单池策略校验一组数据库地址。
-    ///
-    /// - Parameter databaseURLs: 待校验的连接地址。
-    /// - Throws: 地址列表为空、连接数非法或总量超出预算时抛出
-    ///   ``V2GatewayRuntimeConfigurationError/invalid(_:)``。
-    public func validate(databaseURLs: [String]) throws {
-        try validate(
-            databaseURLs: databaseURLs,
-            connectionsPerEventLoopPerPhysicalStore: maximumConnectionsPerEventLoop
-        )
-    }
-
-    /// 校验网关按工作类别划分的多池总预算，同时不改变账号与运维进程使用的旧单池策略。
-    ///
-    /// 去重后的物理库数量乘以事件循环线程数再乘以单池连接数，必须不超过进程总连接上限；
-    /// 两次乘法均使用溢出检测。
-    ///
-    /// - Parameters:
-    ///   - databaseURLs: 涉及的数据库地址。
-    ///   - connectionsPerEventLoopPerPhysicalStore: 每个物理库每事件循环的连接数。
-    ///   - additionalConnections: 控制面专用池的额外连接数，同样计入进程总上限。
-    /// - Throws: 物理库数量为零、单池连接数非法或超过上限，或总连接数越界时抛出
-    ///   ``V2GatewayRuntimeConfigurationError/invalid(_:)``。
-    public func validate(
-        databaseURLs: [String],
-        connectionsPerEventLoopPerPhysicalStore: Int,
-        additionalConnections: Int = 0,
-        workloadConnectionsPerPhysicalStore: Int? = nil
-    ) throws {
-        let physicalPoolCount = Set(databaseURLs).count
-        guard physicalPoolCount > 0, additionalConnections >= 0, connectionsPerEventLoopPerPhysicalStore > 0,
-              connectionsPerEventLoopPerPhysicalStore <= maximumConnectionsPerEventLoop
-        else {
-            if physicalPoolCount == 0 {
-                throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_URL")
-            }
-            throw V2GatewayRuntimeConfigurationError.invalid(
-                "IM_V2_DATABASE_WORKLOAD_POOL_BUDGET"
-            )
-        }
-        let (perPool, perPoolOverflow) = eventLoopThreads.multipliedReportingOverflow(
-            by: connectionsPerEventLoopPerPhysicalStore
-        )
-        let effectivePerPool = workloadConnectionsPerPhysicalStore ?? perPool
-        guard !perPoolOverflow, effectivePerPool > 0, effectivePerPool <= perPool else {
+    /// Workload pools and dedicated pools share the process connection ceiling.
+    public func validateConnectionBudget(connectionsPerEventLoop: Int? = nil, additionalConnections: Int = 0,
+                                         workloadConnections: Int? = nil) throws {
+        let perLoop = connectionsPerEventLoop ?? maximumConnectionsPerEventLoop
+        guard (1...maximumConnectionsPerEventLoop).contains(perLoop), additionalConnections >= 0 else {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_WORKLOAD_POOL_BUDGET")
         }
-        let (total, totalOverflow) = effectivePerPool.multipliedReportingOverflow(by: physicalPoolCount)
-        let (combinedTotal, additionalOverflow) = total.addingReportingOverflow(additionalConnections)
-        guard !perPoolOverflow, !totalOverflow, !additionalOverflow, combinedTotal <= maximumTotalConnections else {
+        let (capacity, overflow) = eventLoopThreads.multipliedReportingOverflow(by: perLoop)
+        let workload = workloadConnections ?? capacity
+        guard !overflow, workload > 0, workload <= capacity else {
+            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_WORKLOAD_POOL_BUDGET")
+        }
+        let (total, totalOverflow) = workload.addingReportingOverflow(additionalConnections)
+        guard !totalOverflow, total <= maximumTotalConnections else {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")
         }
     }

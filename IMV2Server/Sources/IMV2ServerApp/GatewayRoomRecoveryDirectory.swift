@@ -12,9 +12,7 @@ enum GatewayRoomRecoveryDirectory {
         topology: GatewayDatabaseTopology,
         initialization: Bool = false
     ) throws -> V2UserRoomDirectoryService {
-        guard let room = configuration.roomShardStorage.first,
-              configuration.roomShardStorage.count == 1, room.databaseURL == configuration.databaseURL,
-              room.schema == "im_v2" else { throw V2RoomRecoveryReadError.invalidRequest }
+        let room = configuration.fixedStorage.room
         let database = initialization ? topology.initializationControlDatabase : topology.syncControlDatabase
         let identity = try JSONEncoder().encode([room.databaseURL + "\u{0}" + room.schema, room.shardID]).base64EncodedString()
         let recoveryTopology = try PostgresV2RoomRecoveryTopology(database: database, schema: room.schema,

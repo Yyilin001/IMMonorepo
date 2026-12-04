@@ -20,8 +20,7 @@ enum GatewayJournalAuthorityAssembly {
                          coordinator: V2RealtimeInterestCoordinator,
                          registry: V2DeviceConnectionRegistry,
                          receiver: V2GatewayJournalProjectionReceiver) -> GatewayJournalRecoveryCoordinator {
-        let sourceCount = Set(catalog.logicalAliases.compactMap { try? catalog.entry(logicalAlias: $0).identity.sourceID }).count
-        return GatewayJournalRecoveryCoordinator(maximumSources: max(1, sourceCount) * 256,
+        return GatewayJournalRecoveryCoordinator(maximumSources: 256,
             isCurrent: { work, _ in
                 if GatewayJournalDiagnostics.enabled {
                     switch receiver.assessedRecoveryCheckpoint(source: work.batch.source, fence: work.batch.fence,
@@ -43,10 +42,7 @@ enum GatewayJournalAuthorityAssembly {
                       registry: V2DeviceConnectionRegistry,
                       receiver: V2GatewayJournalProjectionReceiver,
                       recovery: GatewayJournalRecoveryCoordinator) -> V2GatewayJournalAuthorityIngress {
-        let sourceCount = Set(catalog.logicalAliases.compactMap {
-            try? catalog.entry(logicalAlias: $0).identity.sourceID
-        }).count
-        return V2GatewayJournalAuthorityIngress(receiver: receiver, maximumSources: max(1, sourceCount) * 256,
+        return V2GatewayJournalAuthorityIngress(receiver: receiver, maximumSources: 256,
         recoverControls: { request, serviceID, minimumCut, controls in
             _ = try await recovery.run(.init(batch: request, service: serviceID, minimumCut: minimumCut,
                 interestRevision: await registry.journalUserControlInterestRevision(partitionID: request.source.partitionID),

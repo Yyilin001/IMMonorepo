@@ -30,7 +30,7 @@ struct GatewayComposition {
     let actorRealtime: GatewayActorRealtimeRuntime
     let authorPresentations: V2AuthorPresentationRuntime?
     let shutdownGrace: Duration
-    let durableOwnerResources: [V2RoomServerOwnerResources]
+    let durableOwnerResources: V2RoomServerOwnerResources?
     private let policies: GatewayPolicyAssembly?
     private let roomCoreAuthority: GatewaySingleRoomCoreAuthority?
     private let databaseTopology: GatewayDatabaseTopology
@@ -58,7 +58,7 @@ struct GatewayComposition {
         var roomActorApplication: V2RoomActorApplication?
         var authorPresentations: V2AuthorPresentationRuntime?
         var constructedServer: V2TLSGatewayServer?
-        var durableOwnerResources: [V2RoomServerOwnerResources] = []
+        var durableOwnerResources: V2RoomServerOwnerResources?
         var databaseTopology: GatewayDatabaseTopology?
         var preparedConnectionRegistry: V2DeviceConnectionRegistry?
         var policies: GatewayPolicyAssembly?
@@ -77,7 +77,7 @@ struct GatewayComposition {
                 app: app,
                 logger: logger
             )
-            durableOwnerResources = Array(prepared.roomOwners.physicalResources.values)
+            durableOwnerResources = prepared.roomOwners.hosted?.resources
             preparedConnectionRegistry = prepared.frontdoor.connectionRegistry
             databaseTopology = prepared.topology
             let deployment = PostgresV2PolicyDeploymentPlacementStore(database: prepared.topology.roomIdentityControlDatabase)
@@ -91,11 +91,12 @@ struct GatewayComposition {
                 try await deployment.require(policyPlacement)
             }
             policies = try GatewayPolicyAssembly.build(prepared: prepared, logger: logger)
-            if let policies { durableOwnerResources = policies.physicalResources }
+            if let policies { durableOwnerResources = policies.resources }
 
             let actorFactory = try actorConfiguration.hostIdentity.map { _ in
-                try V2RoomServerActivationFactory(
-                    owners: policies?.ownerResources ?? prepared.roomOwners.ownerResources,
+                guard let resources = durableOwnerResources else { throw V2RoomActorApplicationError.invalidRole }
+                return try V2RoomServerActivationFactory(
+                    owners: [prepared.roomOwners.shard: resources],
                     safetyActorUserID: configuration.contentReviewSafetyActorUserID)
             }
             let nodeID = configuration.gatewayNodeID
@@ -125,7 +126,7 @@ struct GatewayComposition {
                 qualification: serviceQualification, policyServices: policies?.hosted,
                 singleCoreEpoch: roomCoreAuthority?.epoch,
                 recoveryAdmission: prepared.frontdoor.databaseWorkAdmission,
-                localForwardExecutors: actorFactory == nil ? [:] : prepared.roomOwners.forwardPairs
+                localForwardExecutors: prepared.roomOwners.hosted.map { [prepared.roomOwners.shard: $0.forwardPair] } ?? [:]
             )
             // 从这里开始，后续任何抛错都必须先排空已启动的房间 Actor。
             roomActorApplication = actors
@@ -145,11 +146,9 @@ struct GatewayComposition {
                 let authors = try await GatewayAuthorPresentationAssembly.build(controlDatabase: prepared.topology.deliveryDatabase,
                     actors: actors, delivery: delivery)
                 authorPresentations = authors
-                // Physical resources, not logical shard aliases: a shared
-                // recorder must contribute only once to this node's scrape.
-                let roomReadDiagnostics = prepared.roomOwners.physicalResources.values.map(\.profileReadDiagnostics)
+                let diagnostics = prepared.roomOwners.hosted?.resources.profileReadDiagnostics
                 V2VaporMetricsRoutes.registerAuthorPresentations(on: app, runtime: authors, roomReads: {
-                    roomReadDiagnostics.reduce(.init()) { $0.merging($1.snapshot()) }
+                    diagnostics?.snapshot() ?? .init()
                 })
                 try await prepared.frontdoor.connectionRegistry.installAuthorPresentationIngress(authors.ingress)
             }
@@ -345,8 +344,9 @@ struct GatewayComposition {
         }
     }
 
-    private static func drainRoomReads(_ resources: [V2RoomServerOwnerResources], logger: Logger) async {
-        let tasks = resources.map { resource in Task { await resource.shutdownRoomReadQueries() } }
+    private static func drainRoomReads(_ resource: V2RoomServerOwnerResources?, logger: Logger) async {
+        guard let resource else { return }
+        let tasks = [Task { await resource.shutdownRoomReadQueries() }]
         guard await v2WaitForTaskDrain(tasks, timeout: .seconds(60)) else {
             logger.critical("IM V2 room read SQL drain exceeded its shutdown deadline",
                 metadata: V2SafeLogMetadata.drainTimeout(stage: "gateway_room_read_shutdown"))
@@ -379,9 +379,10 @@ struct GatewayComposition {
         }
     }
 
-    private static func drainDurableOwners(_ resources: [V2RoomServerOwnerResources], logger: Logger?) async {
-        for resource in resources { await resource.shutdownRoomSubscriptionDelivery() }
-        let tasks = resources.map { resource in Task { await resource.shutdownDurableSendOperations() } }
+    private static func drainDurableOwners(_ resource: V2RoomServerOwnerResources?, logger: Logger?) async {
+        guard let resource else { return }
+        await resource.shutdownRoomSubscriptionDelivery()
+        let tasks = [Task { await resource.shutdownDurableSendOperations() }]
         guard await v2WaitForTaskDrain(tasks, timeout: .seconds(60)) else {
             logger?.critical("IM V2 durable owner SQL drain exceeded its shutdown deadline",
                 metadata: V2SafeLogMetadata.drainTimeout(stage: "gateway_durable_owner_shutdown"))

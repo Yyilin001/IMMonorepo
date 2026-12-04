@@ -18,7 +18,6 @@ final class GatewayJournalRuntime: Sendable {
     private let authority: V2GatewayJournalAuthorityIngress
     private let publisher: V2RealtimeJournalPublisher
     private let fanout: V2RealtimeJournalFanout
-    private let aliases: [String]
     private let coordinator: V2RealtimeInterestCoordinator
     private let registry: V2DeviceConnectionRegistry
     private let identity: V2GatewayRealtimeIdentity
@@ -36,7 +35,7 @@ final class GatewayJournalRuntime: Sendable {
         var requested: Set<Int>
         var values: [Int: GatewayJournalSourceCatalog.SourceProof]
     }
-    private let proofCache = Mutex<[String: CachedProofs]>([:])
+    private let proofCache = Mutex<CachedProofs?>(nil)
     private let repairWakes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let reconciliationWork = Mutex(GatewayJournalReconciliationWork())
     private let wakes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -50,11 +49,8 @@ final class GatewayJournalRuntime: Sendable {
         else if let catalog = error as? GatewayJournalSourceCatalog.CatalogError {
             switch catalog {
             case .sourceNotReady: reason = "sourceNotReady"
-            case .invalidSnapshot: reason = "invalidSnapshot"
             case .identityChanged: reason = "identityChanged"
             case .invalidConfiguration: reason = "catalogInvalidConfiguration"
-            case .conflictingAlias: reason = "catalogConflictingAlias"
-            case .conflictingIdentity: reason = "catalogConflictingIdentity"
             case .unknownSource: reason = "catalogUnknownSource"
             }
         } else if let journal = error as? V2RealtimeJournalError {
@@ -76,12 +72,12 @@ final class GatewayJournalRuntime: Sendable {
     private init(catalog: GatewayJournalSourceCatalog, receiver: V2GatewayJournalProjectionReceiver,
                  projection: V2RealtimeJournalSharedProjection, authority: V2GatewayJournalAuthorityIngress,
                  publisher: V2RealtimeJournalPublisher,
-                 fanout: V2RealtimeJournalFanout, aliases: [String], coordinator: V2RealtimeInterestCoordinator,
+                 fanout: V2RealtimeJournalFanout, coordinator: V2RealtimeInterestCoordinator,
                  registry: V2DeviceConnectionRegistry,
                  recovery: GatewayJournalRecoveryCoordinator,
                  identity: V2GatewayRealtimeIdentity) {
         self.catalog = catalog; self.receiver = receiver; self.projection = projection; self.authority = authority
-        self.publisher = publisher; self.fanout = fanout; self.aliases = aliases
+        self.publisher = publisher; self.fanout = fanout
         self.coordinator = coordinator; self.registry = registry; self.identity = identity
         self.recovery = recovery
     }
@@ -90,11 +86,12 @@ final class GatewayJournalRuntime: Sendable {
                       service: V2RealtimeShardService, coordinator: V2RealtimeInterestCoordinator,
                       registry: V2DeviceConnectionRegistry,
                       identity: V2GatewayRealtimeIdentity) async throws -> GatewayJournalRuntime {
-        let aliases = try Set(catalog.logicalAliases.map { try catalog.canonicalAlias(for: catalog.entry(logicalAlias: $0).identity) }).sorted()
-        let bindingCapacity = aliases.count * 256
+        let alias = catalog.canonicalAlias
+        let entry = try catalog.entry(logicalAlias: alias)
+        let bindingCapacity = 256
         let projection = V2RealtimeJournalSharedProjection(limits: .init(partitions: bindingCapacity))
         let receiver = V2GatewayJournalProjectionReceiver(projection: projection, maximumBindings: bindingCapacity)
-        let authenticationAliases = try Set(catalog.logicalAliases.filter { try catalog.entry(logicalAlias: $0).isAuthenticationSource })
+        let authenticationAliases: Set<String> = entry.isAuthenticationSource ? catalog.logicalAliases : []
         guard receiver.configureAuthenticationSources(authenticationAliases) else { throw V2RealtimeJournalError.invalidInput }
         let recovery = GatewayJournalAuthorityAssembly.recovery(catalog: catalog, coordinator: coordinator,
             registry: registry, receiver: receiver)
@@ -108,18 +105,14 @@ final class GatewayJournalRuntime: Sendable {
                       receipt.snapshotInstalled, receipt.appliedThrough >= cut else { throw V2RealtimeJournalError.authorityLost }
                 return receipt
             }, send: { try await handle.sendJournalProjection(Self.userControlProjection($1), to: $0) })
-        let sources = try aliases.map { alias in
-            let store = try catalog.entry(logicalAlias: alias).store
-            return V2RealtimeJournalPublisherSource(id: alias, store: store)
-        }
-        let publisher = try V2RealtimeJournalPublisher(sources: sources,
+        let publisher = try V2RealtimeJournalPublisher(sources: [.init(id: alias, store: entry.store)],
             apply: { try await fanout.apply(sourceID: $0, lease: $1, batch: $2) })
         do { try await handle.configureJournalProjection(authority) }
         catch { await recovery.close(); await publisher.close(); await fanout.close(); await authority.shutdown(); throw error }
         await registry.configureJournalUserControlReceiver(receiver)
         let runtime = GatewayJournalRuntime(catalog: catalog, receiver: receiver, projection: projection,
             authority: authority, publisher: publisher, fanout: fanout,
-            aliases: aliases, coordinator: coordinator, registry: registry, recovery: recovery, identity: identity)
+            coordinator: coordinator, registry: registry, recovery: recovery, identity: identity)
         coordinator.configureJournalCoverageObserver { [weak runtime] change in
             guard let runtime else { return }
             // Coverage withdrawal already makes the captured current() gate deny.
@@ -153,7 +146,7 @@ final class GatewayJournalRuntime: Sendable {
     }
 
     func install(_ values: [GatewayRealtimePartitionControl.Installed]) async throws {
-        for alias in aliases { try await publisher.setLeases(sourceID: alias, leases: values.map(\.lease)) }
+        try await publisher.setLeases(sourceID: catalog.canonicalAlias, leases: values.map(\.lease))
     }
     func start(publishes: Bool = true) async {
         authority.start()
@@ -210,8 +203,6 @@ final class GatewayJournalRuntime: Sendable {
     private func reconcile() async {
         let span = GatewayJournalDiagnostics.begin()
         defer { GatewayJournalDiagnostics.end(span, stage: .reconcile) }
-        // Include room-DB user partitions: membership triggers are physically
-        // local and must not be mistaken for the authentication source.
         let work = reconciliationWork.withLock { $0.take() }
         let partitions: [Int]
         switch work {
@@ -221,47 +212,46 @@ final class GatewayJournalRuntime: Sendable {
             partitions = changed.filter { coordinator.journalCoverage(partitionID: $0).map { !$0.interests.isEmpty } ?? false }.sorted()
         }
         guard !partitions.isEmpty else { return }
-        for alias in aliases {
-            if Task.isCancelled { return }
-            var captured: [Int: V2RealtimeJournalProjectionFence] = [:]
-            for partition in partitions {
-                if let source = try? catalog.source(logicalAlias: alias, partitionID: partition),
-                   let binding = receiver.recoveryBindingSnapshot(source: source) { captured[partition] = binding.fence }
-            }
+        let alias = catalog.canonicalAlias
+        if Task.isCancelled { return }
+        var captured: [Int: V2RealtimeJournalProjectionFence] = [:]
+        for partition in partitions {
+            if let source = try? catalog.source(logicalAlias: alias, partitionID: partition),
+               let binding = receiver.recoveryBindingSnapshot(source: source) { captured[partition] = binding.fence }
+        }
+        do {
+            let proofSpan = GatewayJournalDiagnostics.begin()
+            let proofs: [Int: GatewayJournalSourceCatalog.SourceProof]
             do {
-                let proofSpan = GatewayJournalDiagnostics.begin()
-                let proofs: [Int: GatewayJournalSourceCatalog.SourceProof]
-                do {
-                    defer { GatewayJournalDiagnostics.end(proofSpan, stage: .batchProof) }
-                    proofs = try await reconciliationProofs(alias: alias, partitions: partitions)
-                }
-                for partition in partitions {
-                    try Task.checkCancellation()
-                    do {
-                        let sourceSpan = GatewayJournalDiagnostics.begin()
-                        defer { GatewayJournalDiagnostics.end(sourceSpan, stage: .reconcileSource) }
-                        let source = try catalog.source(logicalAlias: alias, partitionID: partition)
-                        guard let proof = proofs[partition] else {
-                            if let fence = captured[partition] { receiver.retire(source: source, fence: fence) }
-                            throw GatewayJournalSourceCatalog.CatalogError.sourceNotReady
-                        }
-                        if !renewSource(source, proof: proof) {
-                            let offered = repairs.withLock { value in
-                                guard !value.running.contains(source) else { return false }
-                                value.pending[source] = proof; value.order.insert(source); return true
-                            }
-                            if offered { repairWakes.continuation.yield(()) }
-                        }
-                    } catch { recordFailure(error, phase: "reconcile") }
-                }
-            } catch {
-                if error as? GatewayJournalSourceCatalog.CatalogError == .identityChanged {
-                    for (partition, fence) in captured {
-                        if let source = try? catalog.source(logicalAlias: alias, partitionID: partition) { receiver.retire(source: source, fence: fence) }
-                    }
-                }
-                recordFailure(error, phase: "reconcile")
+                defer { GatewayJournalDiagnostics.end(proofSpan, stage: .batchProof) }
+                proofs = try await reconciliationProofs(alias: alias, partitions: partitions)
             }
+            for partition in partitions {
+                try Task.checkCancellation()
+                do {
+                    let sourceSpan = GatewayJournalDiagnostics.begin()
+                    defer { GatewayJournalDiagnostics.end(sourceSpan, stage: .reconcileSource) }
+                    let source = try catalog.source(logicalAlias: alias, partitionID: partition)
+                    guard let proof = proofs[partition] else {
+                        if let fence = captured[partition] { receiver.retire(source: source, fence: fence) }
+                        throw GatewayJournalSourceCatalog.CatalogError.sourceNotReady
+                    }
+                    if !renewSource(source, proof: proof) {
+                        let offered = repairs.withLock { value in
+                            guard !value.running.contains(source) else { return false }
+                            value.pending[source] = proof; value.order.insert(source); return true
+                        }
+                        if offered { repairWakes.continuation.yield(()) }
+                    }
+                } catch { recordFailure(error, phase: "reconcile") }
+            }
+        } catch {
+            if error as? GatewayJournalSourceCatalog.CatalogError == .identityChanged {
+                for (partition, fence) in captured {
+                    if let source = try? catalog.source(logicalAlias: alias, partitionID: partition) { receiver.retire(source: source, fence: fence) }
+                }
+            }
+            recordFailure(error, phase: "reconcile")
         }
     }
     /// Interest churn may wake the worker much faster than the source lease
@@ -270,7 +260,7 @@ final class GatewayJournalRuntime: Sendable {
     private func reconciliationProofs(alias: String, partitions: [Int]) async throws
         -> [Int: GatewayJournalSourceCatalog.SourceProof] {
         let now = ContinuousClock.now
-        let old = proofCache.withLock { $0[alias] }
+        let old = proofCache.withLock { $0 }
         let fresh = old.map { $0.observedAt + .seconds(5) > now } ?? false
         let needed = fresh ? partitions.filter { partition in
             old?.requested.contains(partition) != true || old?.values[partition].map { $0.validUntil <= now } == true
@@ -281,7 +271,7 @@ final class GatewayJournalRuntime: Sendable {
         let values = try await catalog.sourceProofs(logicalAlias: alias, partitionIDs: needed)
         var cached = fresh ? old! : CachedProofs(observedAt: now, requested: [], values: [:])
         for partition in needed { cached.requested.insert(partition); cached.values[partition] = values[partition] }
-        proofCache.withLock { $0[alias] = cached }
+        proofCache.withLock { $0 = cached }
         return cached.values
     }
     /// Preserve the evaluated ordered range while removing all room authority
@@ -330,9 +320,8 @@ final class GatewayJournalRuntime: Sendable {
     /// session makes a periodic all-topic head reread redundant. Lost progress
     /// returns false; initial/replacement sessions still seed their actual heads.
     private func controlProgressIsCurrent(_ coverage: V2RealtimeInterestCoordinator.JournalCoverage) -> Bool {
-        let sources = aliases.compactMap { try? catalog.source(logicalAlias: $0, partitionID: coverage.token.partitionID) }
-        guard sources.count == aliases.count else { return false }
-        return Self.confirmsControlProgress(coverage, sources: sources, coordinator: coordinator, receiver: receiver)
+        guard let source = try? catalog.source(logicalAlias: catalog.canonicalAlias, partitionID: coverage.token.partitionID) else { return false }
+        return Self.confirmsControlProgress(coverage, sources: [source], coordinator: coordinator, receiver: receiver)
     }
     static func confirmsControlProgress(_ coverage: V2RealtimeInterestCoordinator.JournalCoverage,
         sources: [V2RealtimeJournalSource], coordinator: V2RealtimeInterestCoordinator,
@@ -380,10 +369,8 @@ final class GatewayJournalRuntime: Sendable {
         // The shared owner checks the current local revision; a warm exact hit
         // returns without SQL, while a new lifecycle seeds only its own state.
         let partition = V2RealtimeTopicKey(kind: .userSync, id: user.rawValue).partitionID()
-        // Membership sources are repaired by the owned interest worker. Ready
-        // needs the authentication source's actual seed, not every DB reseeded.
-        for alias in aliases where try catalog.entry(logicalAlias: alias).isAuthenticationSource {
-            try await refresh(catalog.source(logicalAlias: alias, partitionID: partition))
+        if try catalog.entry(logicalAlias: catalog.canonicalAlias).isAuthenticationSource {
+            try await refresh(catalog.source(logicalAlias: catalog.canonicalAlias, partitionID: partition))
         }
         guard let binding = receiver.authenticationBinding(userID: user) else {
             let error = GatewayJournalAuthorityError.userBindingRejected
@@ -399,7 +386,7 @@ final class GatewayJournalRuntime: Sendable {
         timer?.cancel(); wakes.continuation.finish(); task?.cancel()
         repairWakes.continuation.finish(); repairTask?.cancel()
         await recovery.close(); await timer?.value; await task?.value; await repairTask?.value
-        repairs.withLock { $0.pending.removeAll(); $0.running.removeAll(); $0.order.removeAll() }; proofCache.withLock { $0.removeAll() }
+        repairs.withLock { $0.pending.removeAll(); $0.running.removeAll(); $0.order.removeAll() }; proofCache.withLock { $0 = nil }
         await publisher.close(); await fanout.close(); await authority.shutdown()
     }
 }

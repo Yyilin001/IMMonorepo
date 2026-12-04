@@ -73,11 +73,15 @@ struct V2AccountRuntimeConfigurationTests {
             _ = try V2AccountRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
         }
         configured["IM_V2_USER_SHARD_STORES_JSON"] = #"[{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"}]"#
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")) {
+            try V2AccountRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
+        }
+        configured["IM_V2_ROOM_SHARD_STORES_JSON"] = #"[{"shard_id":"room-b","database_url":"postgres://v2:password@db/im_v2"}]"#
         let valid = try V2AccountRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
-        #expect(valid.roomShardStorage.count == 1)
-        #expect(valid.userShardStorage.count == 1)
-        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "4"
-        #expect(throws: (any Error).self) {
+        #expect(valid.fixedStorage.room.shardID == "room-b")
+        #expect(valid.fixedStorage.user.bucket == "users-primary")
+        configured["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "15"
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")) {
             _ = try V2AccountRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(configured))
         }
     }
@@ -186,7 +190,6 @@ struct V2AccountRuntimeConfigurationTests {
             "IM_V2_DATABASE_EVENT_LOOP_THREADS": "2",
             "IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP": "4",
             "IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS": "16",
-            "IM_V2_MAX_USER_SHARD_STORES": "1",
             "IM_V2_DATABASE_CONNECT_TIMEOUT_MS": "5000",
             "IM_V2_DATABASE_POOL_TIMEOUT_MS": "3000",
             "IM_V2_DATABASE_STATEMENT_TIMEOUT_MS": "5000",

@@ -10,8 +10,7 @@ import Logging
 /// The Actor application attaches that client before startup returns.
 struct GatewayPolicyAssembly: Sendable {
     let hosted: V2PolicyHostedServices
-    let ownerResources: [String: V2RoomServerOwnerResources]
-    let physicalResources: [V2RoomServerOwnerResources]
+    let resources: V2RoomServerOwnerResources
     private let binding: V2PolicyClusterClientBinding
     private let cache: V2NodePolicyStateCache
     private let owners: PostgresV2PolicyOwnerDirectory
@@ -28,10 +27,8 @@ struct GatewayPolicyAssembly: Sendable {
         // pool. Current-state authorization has no room registrations or
         // revocation RPC dependency.
         let database = prepared.topology.directSendControlPool.database
-        // Record node-owned state SQL exactly once in the existing aggregate,
-        // regardless of how many logical room aliases share these resources.
-        let stateMetrics = prepared.roomOwners.physicalResources.sorted { $0.key < $1.key }
-            .first?.value.sendOperationMetrics
+        guard let owner = prepared.roomOwners.hosted else { throw V2RoomActorApplicationError.invalidRole }
+        let stateMetrics = owner.resources.sendOperationMetrics
         let journal = PostgresV2PolicyAuthorizationJournal(database: database,
             stateReadAdmission: nil, stateMetrics: stateMetrics)
         let dispatcher = PostgresV2PolicyMutationDispatcher(database: database,
@@ -45,8 +42,8 @@ struct GatewayPolicyAssembly: Sendable {
             try await client.releasePolicyInterests(request, on: request.source, deadline: .now + .seconds(2))
         }, observe: { event in
             switch event {
-            case .capacityEviction: stateMetrics?.recordPolicyMemoryEvent(.nodeSnapshotEviction)
-            case .releaseReset: stateMetrics?.recordPolicyMemoryEvent(.snapshotReleaseReset)
+            case .capacityEviction: stateMetrics.recordPolicyMemoryEvent(.nodeSnapshotEviction)
+            case .releaseReset: stateMetrics.recordPolicyMemoryEvent(.snapshotReleaseReset)
             }
         })
         let snapshots = V2PolicySnapshotPublisher(targets: try configuration.discovery.peers.map { peer in
@@ -75,7 +72,7 @@ struct GatewayPolicyAssembly: Sendable {
             snapshotPublisher: snapshots,
             snapshotMaximumEntries: snapshotCapacity,
             snapshotObservation: { event in
-                if case .capacityEviction = event { stateMetrics?.recordPolicyMemoryEvent(.ownerSnapshotEviction) }
+                if case .capacityEviction = event { stateMetrics.recordPolicyMemoryEvent(.ownerSnapshotEviction) }
             },
             ownsScope: { placement.owns($0, hostID: hostID) })
         let remote = PostgresV2RemotePolicyOwners(clientProvider: { try binding.client() }, localOwners: owners, stateCache: cache, subscriber: subscriber, resolveBatch: { keys in
@@ -85,32 +82,16 @@ struct GatewayPolicyAssembly: Sendable {
             let client = try binding.client()
             return try PostgresV2PolicyDeploymentRoutes(placement: placement, client: client).resolveScope(key)
         })
-        var resources: [String: V2RoomServerOwnerResources] = [:]
-        var physical: [V2RoomServerOwnerResources] = []
-        var forwardPairs: [String: V2ActorForwardPairDomainExecutor] = [:]
-        let groups = Dictionary(grouping: prepared.roomOwners.physicalStoreKeyByShard.keys,
-            by: { prepared.roomOwners.physicalStoreKeyByShard[$0]! })
-        for aliases in groups.values {
-            let ordered = aliases.sorted()
-            let alias = ordered.first(where: { configuration.allowedShards.contains($0) }) ?? ordered[0]
-            guard let database = prepared.topology.roomShardDatabases[alias],
-                  let original = prepared.roomOwners.ownerResources[alias] else { throw V2RoomActorApplicationError.invalidRole }
-            let locator = try V2RoomPolicyEndpointLocator(hostID: hostID, shardID: alias)
-            let service = V2RoomPolicyAuthorizationService(roomDatabase: database,
-                policyOwners: remote,
-                locator: locator, maximumRooms: configuration.runtime.maximumActiveRooms,
-                prefetchDirectRooms: document.owners.count == 1
-                    && document.owners.first?.hostID == hostID,
-                sendOperationMetrics: original.sendOperationMetrics)
-            let bound = try original.usingPolicyAuthorizations(service)
-            physical.append(bound)
-            for alias in ordered {
-                guard let pair = prepared.roomOwners.forwardPairs[alias] else { throw V2RoomActorApplicationError.invalidRole }
-                resources[alias] = bound
-                forwardPairs[alias] = pair.usingPolicyAuthorizations(service)
-            }
-        }
-        let pairService = V2RoomForwardPairService(executors: forwardPairs)
+        let alias = prepared.roomOwners.shard
+        let locator = try V2RoomPolicyEndpointLocator(hostID: hostID, shardID: alias)
+        let service = V2RoomPolicyAuthorizationService(roomDatabase: prepared.topology.database,
+            policyOwners: remote,
+            locator: locator, maximumRooms: configuration.runtime.maximumActiveRooms,
+            prefetchDirectRooms: document.owners.count == 1
+                && document.owners.first?.hostID == hostID,
+            sendOperationMetrics: owner.resources.sendOperationMetrics)
+        let bound = try owner.resources.usingPolicyAuthorizations(service)
+        let pairService = V2RoomForwardPairService(executors: [alias: owner.forwardPair.usingPolicyAuthorizations(service)])
         let hosted = V2PolicyHostedServices(placement: document,
             ownership: V2PolicyOwnershipService(owners: owners, endpoint: endpoint, cache: cache),
             mutations: V2PolicyMutationService(owners: owners, endpoint: endpoint))
@@ -122,7 +103,7 @@ struct GatewayPolicyAssembly: Sendable {
                 try await owners.publishSnapshot(scopeKey: $0.scopeKey)
                 try await effects.publish($0)
             })
-        return .init(hosted: hosted, ownerResources: resources, physicalResources: physical,
+        return .init(hosted: hosted, resources: bound,
             binding: binding, cache: cache, owners: owners,
             worker: .init(owners: owners, publisher: publisher, report: { value in
                 if value.failed {

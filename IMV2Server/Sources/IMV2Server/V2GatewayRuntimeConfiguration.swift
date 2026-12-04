@@ -246,21 +246,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     /// 同一逻辑部署的所有副本必须收到相同的值。
     public let gatewayReplicaCount: Int
     public let userShardRoute: V2UserShardRoute
-    public let userShardStorage: [V2UserShardStorageConfiguration]
-    /// 房间写入分片的物理归属位置。
-    ///
-    /// 这些是部署事实；既有房间保留其已持久化的逻辑归属。
-    public let roomShardStorage: [V2RoomShardStorageConfiguration]
-    public let directRoomShardID: String
-    /// 单聊房间分片路由器。
-    ///
-    /// 它在进程启动时解析，使非法的房间归属路由在就绪阶段就失败，
-    /// 而不是等到首个建群/建单聊请求才暴露。
-    public let directRoomShardRouter: V2DirectRoomShardRouter
-    /// 新建群组的候选归属。
-    ///
-    /// 既有房间始终使用其持久的控制面路由，绝不会根据这份部署列表重新哈希。
-    public let groupRoomShardIDs: [String]
+    public let fixedStorage: V2FixedShardSources
     public let strangerMessagePolicy: V2StrangerMessagePolicy
     public let push: V2PushRuntimeConfiguration
     /// 该模式控制持久任务的创建与工作者的启动。
@@ -850,45 +836,16 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             bucket: v2RequiredEnvironmentValue("IM_V2_USER_SHARD_BUCKET", environment: environment),
             observedRouterEpoch: 1
         )
-        directRoomShardID = try v2RequiredEnvironmentValue("IM_V2_DIRECT_ROOM_SHARD_ID", environment: environment)
-        do {
-            directRoomShardRouter = try .init(rawValue: directRoomShardID)
-        } catch {
-            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DIRECT_ROOM_SHARD_ID")
-        }
-        do {
-            groupRoomShardIDs = try V2GroupRoomShardSelector(
-                rawValue: v2RequiredEnvironmentValue(
-                    "IM_V2_GROUP_ROOM_SHARD_ID", environment: environment
-                )
-            ).shardIDs
-        } catch {
-            throw V2GatewayRuntimeConfigurationError.invalid(
-                "IM_V2_GROUP_ROOM_SHARD_ID"
-            )
-        }
-        userShardStorage = try Self.userShardStorage(
-            rawValue: Self.optional("IM_V2_USER_SHARD_STORES_JSON", environment: environment),
-            localBucket: userShardRoute.bucket,
-            localDatabaseURL: databaseURL
-        )
-        roomShardStorage = try Self.roomShardStorage(
-            rawValue: Self.optional("IM_V2_ROOM_SHARD_STORES_JSON", environment: environment),
-            requiredShardIDs: Set(
-                directRoomShardRouter.shardIDs + groupRoomShardIDs
-            ),
-            localDatabaseURL: databaseURL
-        )
+        fixedStorage = try .init(primaryURL: databaseURL,
+            roomJSON: Self.optional("IM_V2_ROOM_SHARD_STORES_JSON", environment: environment),
+            userJSON: Self.optional("IM_V2_USER_SHARD_STORES_JSON", environment: environment),
+            defaultRoomID: v2ConfiguredRoomShardID(environment: environment), defaultBucket: userShardRoute.bucket)
         guard databaseWorkloadPoolBudget.totalConnectionsPerEventLoop <=
                 databasePolicy.maximumConnectionsPerEventLoop
         else {
             throw V2GatewayRuntimeConfigurationError.invalid(
                 "IM_V2_DATABASE_WORKLOAD_POOL_BUDGET"
             )
-        }
-        guard userShardStorage.count <= databasePolicy.maximumUserShardStores,
-              roomShardStorage.count <= databasePolicy.maximumUserShardStores else {
-            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_MAX_USER_SHARD_STORES")
         }
         let foregroundPoolCapacity = databaseNonMessagePoolEventLoopThreads * (
             databaseWorkloadPoolIsolationEnabled
@@ -912,22 +869,8 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             }
             let projectionPoolCapacity = databaseNonMessagePoolEventLoopThreads *
                 databaseWorkloadPoolBudget.projectionConnectionsPerEventLoop
-            let projectionStoreCountsByURL = Dictionary(
-                grouping: userShardStorage,
-                by: \.databaseURL
-            ).mapValues { stores in
-                Set(stores.map(\.schema)).count
-            }
-            let configuredUserProjectionConcurrency = userProjectionConcurrency
-            let maximumProjectionLanesPerPhysicalStore =
-                projectionStoreCountsByURL.values.map {
-                    $0 * (configuredUserProjectionConcurrency + 1)
-                }.max() ?? 0
-            guard projectionPoolCapacity > 1,
-                  maximumProjectionLanesPerPhysicalStore <= projectionPoolCapacity
-            else {
-                // 每个独立 Schema 拥有自己的投影通道和一个快照工件构建器。
-                // 多个逻辑存储使用同一数据库 URL 时，共享物理连接池。
+            // Projection lanes and the snapshot builder share this pool.
+            guard userProjectionConcurrency < projectionPoolCapacity else {
                 throw V2GatewayRuntimeConfigurationError.invalid(
                     "IM_V2_USER_PROJECTION_CONCURRENCY/IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"
                 )
@@ -951,11 +894,10 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         guard !baseOverflow, !dedicatedOverflow, !dedicatedTotalOverflow else {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")
         }
-        let messageDatabaseURLs = Set([databaseURL] + userShardStorage.map(\.databaseURL) + roomShardStorage.map(\.databaseURL))
-        let initializationConnectionCount = messageDatabaseURLs.count * databaseNonMessagePoolEventLoopThreads * initializationConnectionsPerEventLoop
+        let initializationConnectionCount = databaseNonMessagePoolEventLoopThreads * initializationConnectionsPerEventLoop
         let (allDedicatedConnections, initializationOverflow) = dedicatedConnections.addingReportingOverflow(initializationConnectionCount)
         guard !initializationOverflow else { throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS") }
-        guard Set(messageWriteUnixSockets.keys).isSubset(of: messageDatabaseURLs) else {
+        guard Set(messageWriteUnixSockets.keys).isSubset(of: [databaseURL]) else {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON")
         }
         let workloadPerLoop = databaseWorkloadPoolIsolationEnabled
@@ -965,13 +907,12 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             ? databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
                 + databaseNonMessagePoolEventLoopThreads * (workloadPerLoop - databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop)
             : databasePolicy.eventLoopThreads * workloadPerLoop
-        try databasePolicy.validate(
-            databaseURLs: Array(messageDatabaseURLs),
-            connectionsPerEventLoopPerPhysicalStore: workloadPerLoop,
+        try databasePolicy.validateConnectionBudget(
+            connectionsPerEventLoop: workloadPerLoop,
             additionalConnections: allDedicatedConnections,
-            workloadConnectionsPerPhysicalStore: workloadPerDatabase
+            workloadConnections: workloadPerDatabase
         )
-        databaseAllocatedConnectionLimit = messageDatabaseURLs.count * workloadPerDatabase + allDedicatedConnections
+        databaseAllocatedConnectionLimit = workloadPerDatabase + allDedicatedConnections
         strangerMessagePolicy = try .init(
             maximumMessagesPerWindow: try Self.positive("IM_V2_STRANGER_MESSAGE_MAX_PER_WINDOW", environment: environment),
             window: TimeInterval(try Self.positive("IM_V2_STRANGER_MESSAGE_WINDOW_SECONDS", environment: environment))
@@ -1127,37 +1068,4 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         default: throw V2GatewayRuntimeConfigurationError.invalid(key)
         }
     }
-
-    private static func userShardStorage(
-        rawValue: String?, localBucket: String, localDatabaseURL: String
-    ) throws -> [V2UserShardStorageConfiguration] {
-        guard let rawValue else {
-            return [try .init(bucket: localBucket, databaseURL: localDatabaseURL)]
-        }
-        let decoded = try V2UserShardStorageConfiguration.parseRegistryJSON(rawValue)
-        guard decoded.contains(where: { $0.bucket == localBucket })
-        else { throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_USER_SHARD_STORES_JSON") }
-        return decoded
-    }
-
-    private static func roomShardStorage(
-        rawValue: String?, requiredShardIDs: Set<String>, localDatabaseURL: String
-    ) throws -> [V2RoomShardStorageConfiguration] {
-        guard requiredShardIDs.allSatisfy({ !$0.hasPrefix("user:") }) else {
-            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")
-        }
-        guard let rawValue else {
-            return try requiredShardIDs.sorted().map {
-                try .init(shardID: $0, databaseURL: localDatabaseURL)
-            }
-        }
-        let decoded = try V2RoomShardStorageConfiguration.parseRegistryJSON(rawValue)
-        guard decoded.allSatisfy({ !$0.shardID.hasPrefix("user:") }),
-              Set(decoded.map(\.shardID)) == requiredShardIDs else {
-            throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")
-        }
-        return decoded
-    }
-
-
 }

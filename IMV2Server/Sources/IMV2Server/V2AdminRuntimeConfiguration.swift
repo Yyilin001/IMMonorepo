@@ -11,7 +11,7 @@ public struct V2AdminRuntimeConfiguration: Sendable {
     public let gatewayProbeHost: String
     public let gatewayProbePort: Int
     public let accountsFile: String
-    public let roomShardStorage: [V2RoomShardStorageConfiguration]
+    public let roomStore: V2RoomShardStorageConfiguration
     public init(environment: any V2RuntimeEnvironment) throws {
         databaseURL = try v2RequiredEnvironmentValue("IM_V2_DATABASE_URL", environment: environment)
         databasePolicy = try .init(environment: environment)
@@ -31,9 +31,8 @@ public struct V2AdminRuntimeConfiguration: Sendable {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_ADMIN_GATEWAY_PORT")
         }
         accountsFile = try v2RequiredEnvironmentValue("IM_V2_ADMIN_ACCOUNTS_FILE", environment: environment)
-        roomShardStorage = try V2RoomShardStorageConfiguration.parseRegistryJSON(
-            v2RequiredEnvironmentValue("IM_V2_ROOM_SHARD_STORES_JSON", environment: environment))
-        try databasePolicy.validate(databaseURLs: [databaseURL] + roomShardStorage.map(\.databaseURL),
-            connectionsPerEventLoopPerPhysicalStore: databasePolicy.maximumConnectionsPerEventLoop)
+        roomStore = try V2FixedShardSources.room(primaryURL: databaseURL,
+            json: environment.value(for: "IM_V2_ROOM_SHARD_STORES_JSON"))
+        try databasePolicy.validateConnectionBudget()
     }
 }

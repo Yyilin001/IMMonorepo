@@ -11,11 +11,14 @@ import SQLKit
 public struct PostgresV2DirectRoomOperationStore: Sendable {
     private let database: any Database
     private let routes: any V2DirectRoomShardRouting
-    private let selector: V2DirectRoomShardRouter
+    private let roomShardID: String
     private let bootstrap: V2ActorCreationBootstrapPort
     public init(database: any Database, routes: any V2DirectRoomShardRouting,
-        selector: V2DirectRoomShardRouter, bootstrap: V2ActorCreationBootstrapPort) {
-        self.database=database; self.routes=routes; self.selector=selector; self.bootstrap=bootstrap
+        roomShardID: String, bootstrap: V2ActorCreationBootstrapPort) throws {
+        self.database = database
+        self.routes = routes
+        self.roomShardID = try V2RoomShardRoute(shardID: roomShardID, epoch: 0).shardID
+        self.bootstrap = bootstrap
     }
     public func submit(_ command: V2DirectRoomOperationCommand, now: Date = Date(),
         deadline: ContinuousClock.Instant) async throws -> V2DirectRoomOperationResult {
@@ -25,7 +28,7 @@ public struct PostgresV2DirectRoomOperationStore: Sendable {
         // is written before owner I/O and cannot change after an uncertain call.
         return try await routes.withDirectPairRoute(actorUserID: command.actorUserID,
             targetUserID: command.targetUserID,
-            proposedShardID: selector.shardID(for: command.actorUserID, and: command.targetUserID), deadline: deadline) { route in
+            proposedShardID: roomShardID, deadline: deadline) { route in
             let preparation: Preparation = try await database.transaction { tx in
                 let sql=try sqlDatabase(tx); try await lock(request.identity,sql:sql)
                 if let row=try await read(request.identity,sql:sql) {

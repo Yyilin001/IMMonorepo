@@ -19,9 +19,7 @@ struct GatewayJournalSourceCatalogTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func batchedSourceProofsRejectExpiredReplacedAndForeignSources() async throws {
         try await withCatalogDatabase { database, sql, schema in
-            let catalog = try await GatewayJournalSourceCatalog.load(registrations: [
-                .init(logicalAliases: ["source"], database: database, schema: schema)
-            ])
+            let catalog = try await GatewayJournalSourceCatalog.load(logicalAliases: ["source"], database: database, schema: schema, isAuthenticationSource: false)
             let entry = try catalog.entry(logicalAlias: "source")
             let owner = V2GatewayRealtimeIdentity(nodeID: "owner", serviceID: "source", incarnationID: UUID())
             let leases = try await entry.store.claim(partitionIDs: [1, 2, 3], identity: owner, token: UUID(), leaseDuration: 30)
@@ -51,9 +49,7 @@ struct GatewayJournalSourceCatalogTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func productionRecoveryRequiresAcknowledgedCoverageAndCurrentSourceLease() async throws {
         try await withCatalogDatabase(schema: "im_v2") { database, sql, schema in
-            let catalog = try await GatewayJournalSourceCatalog.load(registrations: [
-                .init(logicalAliases: ["source"], database: database, schema: schema, isAuthenticationSource: true)
-            ])
+            let catalog = try await GatewayJournalSourceCatalog.load(logicalAliases: ["source"], database: database, schema: schema, isAuthenticationSource: true)
             let user = UserID(uuid: UUID()), device = DeviceID(uuid: UUID()), connection = UUID()
             let topic = V2RealtimeTopic(kind: .userSync, id: user.rawValue,
                 owner: try .init(shardID: "source", epoch: 1))
@@ -267,14 +263,14 @@ struct GatewayJournalSourceCatalogTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func trustedAuthenticationRoleAggregatesPhysicalAliasesAndProofKeepsInitialDeadline() async throws {
         try await withCatalogDatabase { database, _, schema in
-            let catalog = try await GatewayJournalSourceCatalog.load(registrations: [
-                .init(logicalAliases: ["room-a"], database: database, schema: schema),
-                .init(logicalAliases: ["control", "room-a"], database: database, schema: schema, isAuthenticationSource: true)
-            ])
+            let catalog = try await GatewayJournalSourceCatalog.load(logicalAliases: ["control", "room-a"], database: database, schema: schema, isAuthenticationSource: true)
             let room = try catalog.entry(logicalAlias: "room-a")
             #expect(room.isAuthenticationSource)
             #expect(try catalog.entry(logicalAlias: "control").isAuthenticationSource)
-            #expect(try catalog.canonicalAlias(for: room.identity) == "control")
+            #expect(catalog.canonicalAlias == "control")
+            #expect(try catalog.entry(logicalAlias: "control").identity == room.identity)
+            #expect(throws: GatewayJournalSourceCatalog.CatalogError.unknownSource) { try catalog.entry(logicalAlias: "remote") }
+            #expect(throws: GatewayJournalSourceCatalog.CatalogError.invalidConfiguration) { try catalog.authorizedAliases(for: "room-a") }
             #expect(try catalog.authorizedAliases(for: "control") == ["control", "room-a"])
             let leases = try await room.store.claim(partitionIDs: [3],
                 identity: .init(nodeID: "source", serviceID: "publisher", incarnationID: UUID()),

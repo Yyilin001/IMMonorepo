@@ -81,12 +81,7 @@ struct GatewayMaintenanceAssembly {
         )
         let pushWakeWorker: V2PushWakeWorker?
         let roomRouter = V2PostgresRoomShardRouter(database: maintenanceDatabase)
-        let preferenceOwners = try Dictionary(uniqueKeysWithValues: configuration.roomShardStorage.map { storage in
-            guard let database = topology.databaseForRole(for: .maintenance, url: storage.databaseURL) else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            return (storage.shardID, database)
-        })
+        let preferenceOwners = [configuration.fixedStorage.room.shardID: maintenanceDatabase]
         switch configuration.push {
         case .disabled:
             pushWakeWorker = nil
@@ -133,13 +128,7 @@ struct GatewayMaintenanceAssembly {
             roomMaintenanceWorkers: roomMaintenanceWorkers,
             controlPlaneHousekeepingWorker: controlPlaneHousekeepingWorker,
             pushWakeWorker: pushWakeWorker,
-            accountNotificationWorkers: try Set(configuration.userShardStorage.map(\.databaseURL)).sorted().map { url in
-                guard let database = topology.databaseForRole(for: .maintenance, url: url) else {
-                    throw V2RoomWriteStoreError.corruptPersistenceState
-                }
-                // APNs alert delivery is reserved. Disabled means expiry only.
-                return V2AccountNotificationWorker(store: PostgresV2AccountNotificationStore(database: database))
-            }
+            accountNotificationWorkers: [V2AccountNotificationWorker(store: PostgresV2AccountNotificationStore(database: maintenanceDatabase))]
         )
     }
 }

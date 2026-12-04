@@ -42,7 +42,7 @@ struct GatewayRoomServicesAssembly {
         let pair = V2ActorForwardPairPort { try await actors.forwardPair($0, deadline: $1) }
         // 资源跨房间复制与跨归属方转发都通过 Actor 命令和持久作业完成。
         let forwardMessages = try V2ActorForwardingCoordinator(router: projection.roomShardRouter,
-            physicalStoreKeyByShard: roomOwners.physicalStoreKeyByShard,
+            physicalStoreKeyByShard: [roomOwners.shard: roomOwners.shard],
             pair: pair,
             crossOwner: V2ActorCrossOwnerForwardService(sources: forwardSources,
                 sourceCommand: { try await forwardPort.execute($0, deadline: $1) },

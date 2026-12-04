@@ -21,8 +21,8 @@ struct V2GroupCreationOperationTestFixture: Sendable {
         }, stage: { placement, page, _ in
             try await executor.stage(intent: placement, page: page)
         })
-        store = PostgresV2GroupCreationOperationStore(database: control,
-            selector: try .init(shardIDs: [shardID]), bootstrap: bootstrap, capacityProfile: capacityProfile)
+        store = try PostgresV2GroupCreationOperationStore(database: control,
+            roomShardID: shardID, bootstrap: bootstrap, capacityProfile: capacityProfile)
     }
 
     struct CreatedIdentity: Sendable {

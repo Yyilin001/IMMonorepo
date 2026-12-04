@@ -5,8 +5,7 @@ import Foundation
 import IMV2Server
 import IMV2ServerInfrastructure
 
-/// 按物理数据库去重后，构造房间归属库的维护依赖与持久工作指标。
-/// 控制库始终参与聚合，即使房间归属配置只指向其他数据库。
+/// 按工作负载的连接池构造维护任务和指标来源。
 struct GatewayOwnerMaintenanceAssembly {
     let roomOwnerMaintenanceDatabases: [any Database]
     let personalEventGCWorkers: [PostgresV2UserStateEventGCWorker]
@@ -25,57 +24,29 @@ struct GatewayOwnerMaintenanceAssembly {
     ) throws -> Self {
         let userShardWork = GatewayUserShardWork.build(
             configuration: configuration,
-            projectionShardLocations: topology.projectionShardLocations,
-            maintenanceShardLocations: topology.maintenanceShardLocations
+            projectionLocation: topology.projectionLocation,
+            maintenanceLocation: topology.maintenanceLocation
         )
 
         let maintenanceDatabase = topology.maintenanceDatabase
-        let roomOwnerDatabaseURLs = Set(
-            [configuration.databaseURL]
-                + configuration.roomShardStorage.map(\.databaseURL)
-        ).sorted()
-        let roomOwnerMaintenanceDatabases = try roomOwnerDatabaseURLs.map { ownerURL in
-            guard let ownerDatabase = topology.databaseForRole(for: .maintenance, url: ownerURL) else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            return ownerDatabase
-        }
-        let personalEventGCWorkers = roomOwnerMaintenanceDatabases.map {
-            PostgresV2UserStateEventGCWorker(database: $0)
-        }
-        let personalEventMetricsSources = roomOwnerMaintenanceDatabases.map {
-            PostgresV2UserStateEventMetricsSource(database: $0)
-        }
-        let roomMessageStateMetricsSources = roomOwnerMaintenanceDatabases.map {
-            PostgresV2RoomMessageStateMetricsSource(database: $0)
-        }
-        let sendCompletionMetricsSources = roomOwnerMaintenanceDatabases.map {
-            PostgresV2SendCompletionMetricsSource(database: $0)
-        }
-        let messageProjectionStateBodyCompactionWorkers = roomOwnerMaintenanceDatabases.map {
-            PostgresV2MessageProjectionStateBodyCompactionWorker(database: $0)
-        }
-        let messageProjectionStateGCWorkers = roomOwnerMaintenanceDatabases.map {
-            PostgresV2MessageProjectionStateGCWorker(database: $0,
-                retention: TimeInterval(configuration.messageProjectionStateRetentionSeconds))
-        }
+        let roomOwnerMaintenanceDatabases = [maintenanceDatabase]
+        let personalEventGCWorkers = [PostgresV2UserStateEventGCWorker(database: maintenanceDatabase)]
+        let messageProjectionStateBodyCompactionWorkers = [PostgresV2MessageProjectionStateBodyCompactionWorker(database: maintenanceDatabase)]
+        let messageProjectionStateGCWorkers = [PostgresV2MessageProjectionStateGCWorker(database: maintenanceDatabase,
+            retention: TimeInterval(configuration.messageProjectionStateRetentionSeconds))]
         let durableWorkMetrics = V2AggregateDurableWorkMetricsSource(sources: [
             PostgresV2DurableWorkMetricsSource(database: maintenanceDatabase,
-                gatewayNodeID: configuration.gatewayNodeID, includesUserShardMetrics: false)
-        ] + userShardWork.userShardMetricsSources + personalEventMetricsSources + roomMessageStateMetricsSources + sendCompletionMetricsSources)
+                gatewayNodeID: configuration.gatewayNodeID, includesUserShardMetrics: false),
+            PostgresV2UserStateEventMetricsSource(database: maintenanceDatabase),
+            PostgresV2RoomMessageStateMetricsSource(database: maintenanceDatabase),
+            PostgresV2SendCompletionMetricsSource(database: maintenanceDatabase)
+        ] + userShardWork.userShardMetricsSources)
         let userStateProjector = try V2RoutedUserStateEventProjector(
             routeFence: topology.userStateRouter,
             registry: topology.deliveryUserShardStorage
         )
-        let userStateWorkers = try roomOwnerDatabaseURLs.map { ownerURL in
-            guard let ownerDatabase = topology.databaseForRole(for: .delivery, url: ownerURL) else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            return V2UserStateEventWorker(
-                outbox: try PostgresV2UserStateEventOutbox(database: ownerDatabase),
-                projector: userStateProjector
-            )
-        }
+        let userStateWorkers = [V2UserStateEventWorker(
+            outbox: try PostgresV2UserStateEventOutbox(database: topology.deliveryDatabase), projector: userStateProjector)]
         let roomCDC = try PostgresV2RoomCDCWorker(databaseURL: configuration.roomCDCDatabaseURL,
             maintenanceDatabase: maintenanceDatabase, deliveryDatabase: topology.deliveryDatabase)
         return .init(

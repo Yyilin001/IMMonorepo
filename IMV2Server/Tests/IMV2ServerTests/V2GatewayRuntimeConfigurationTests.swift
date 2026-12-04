@@ -495,26 +495,16 @@ struct V2GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("route and direct authority pools stay inside the process connection ceiling", arguments: [false, true], [false, true])
-    func userStateRoutePoolBudget(isolated: Bool, separateOwner: Bool) throws {
+    @Test("route and direct authority pools stay inside the process connection ceiling", arguments: [false, true])
+    func userStateRoutePoolBudget(isolated: Bool) throws {
         var values = runtimeValues
         values["IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED"] = isolated ? "true" : "false"
-        let controlURL = try #require(values["IM_V2_DATABASE_URL"])
-        let ownerURL = separateOwner ? "postgres://v2:password@owner/im_v2" : controlURL
-        values["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"room-a","database_url":"\(ownerURL)"},
-         {"shard_id":"room-b","database_url":"\(ownerURL)"}]
-        """
-        // Logical aliases share physical data; identity reads use one control-only pool.
-        let physicalStores = separateOwner ? 2 : 1
-        values["IM_V2_DIRECT_ROOM_SHARD_ID"] = "room-a"
-        values["IM_V2_GROUP_ROOM_SHARD_ID"] = "room-b"
         values["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = "32"
         #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")) {
             _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
         }
         let controlConnections = isolated ? 4 : 8
-        let total = 4 * (12 * physicalStores + 2 + controlConnections)
+        let total = 4 * (12 + 2 + controlConnections)
         values["IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS"] = String(total - 1)
         #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS")) {
             _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
@@ -620,47 +610,15 @@ struct V2GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("isolated projection capacity accounts for every schema on one physical database")
-    func validatesProjectionLanesPerPhysicalDatabase() {
+    @Test("the snapshot builder retains a connection alongside active projection lanes")
+    func validatesProjectionLanes() throws {
         var values = runtimeValues
-        values["IM_V2_USER_SHARD_STORES_JSON"] = """
-        [{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"},
-         {"bucket":"users-next","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2_next"}]
-        """
-        // Four projection connections cannot safely reserve two projector
-        // lanes plus one snapshot builder for each of the two schemas.
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(
-            "IM_V2_USER_PROJECTION_CONCURRENCY/IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"
-        )) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(values)
-            )
+        values["IM_V2_USER_PROJECTION_CONCURRENCY"] = "4"
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_USER_PROJECTION_CONCURRENCY/IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP")) {
+            try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
         }
-
-        values["IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"] = "2"
-        values["IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP"] = "9"
-        #expect(throws: Never.self) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(values)
-            )
-        }
-    }
-
-    @Test("logical user-shard stores have an independent process bound")
-    func boundsLogicalUserShardStores() {
-        var values = runtimeValues
-        values["IM_V2_MAX_USER_SHARD_STORES"] = "1"
-        values["IM_V2_USER_SHARD_STORES_JSON"] = """
-        [{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"},
-         {"bucket":"users-next","database_url":"postgres://v2:password@db-next/im_v2","schema":"im_v2"}]
-        """
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(
-            "IM_V2_MAX_USER_SHARD_STORES"
-        )) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(values)
-            )
-        }
+        values["IM_V2_USER_PROJECTION_CONCURRENCY"] = "3"
+        _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
     }
 
     @Test("runtime parses a complete explicit deployment configuration")
@@ -721,10 +679,8 @@ struct V2GatewayRuntimeConfigurationTests {
         #expect(configuration.gatewayReplicaCount == 1)
         #expect(configuration.userShardRoute.bucket == "users-primary")
         #expect(configuration.userShardRoute.observedRouterEpoch == 1)
-        #expect(configuration.userShardStorage == [try .init(bucket: "users-primary", databaseURL: "postgres://v2:password@db/im_v2")])
-        #expect(configuration.directRoomShardID == "rooms-primary")
-        #expect(configuration.directRoomShardRouter.shardIDs == ["rooms-primary"])
-        #expect(configuration.groupRoomShardIDs == ["rooms-primary"])
+        #expect(configuration.fixedStorage.user == (try .init(bucket: "users-primary", databaseURL: "postgres://v2:password@db/im_v2")))
+        #expect(configuration.fixedStorage.room.shardID == "rooms-primary")
         #expect(configuration.strangerMessagePolicy.maximumMessagesPerWindow == 3)
         #expect(configuration.strangerMessagePolicy.window == 86_400)
         #expect(configuration.contentReviewSafetyActorUserID == nil)
@@ -853,82 +809,43 @@ struct V2GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("runtime validates an explicit logical-bucket storage registry")
-    func parsesAndRejectsInvalidUserShardStorageRegistry() throws {
+    @Test("the user manifest names one local bucket in the primary schema")
+    func userStorage() throws {
         var values = runtimeValues
-        values["IM_V2_USER_SHARD_STORES_JSON"] = """
-        [{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"},
-         {"bucket":"users-next","database_url":"postgres://v2:password@db-next/im_v2","schema":"im_v2"}]
-        """
-        let configuration = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
-        #expect(configuration.userShardStorage.map(\.bucket) == ["users-primary", "users-next"])
-
-        values["IM_V2_USER_SHARD_STORES_JSON"] = "[{\"bucket\":\"users-next\",\"database_url\":\"postgres://v2:password@db-next/im_v2\",\"schema\":\"im_v2\"}]"
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_USER_SHARD_STORES_JSON")) {
-            _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
-        }
-
-        values["IM_V2_USER_SHARD_STORES_JSON"] = "[{\"bucket\":\"users-primary\",\"database_url\":\"postgres://v2:password@db/im_v2\",\"schema\":\"im_v2\"},{\"bucket\":\"users-next\",\"database_url\":\"postgres://v2:password@db/im_v2\",\"schema\":\"im_v2\"}]"
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_USER_SHARD_STORES_JSON")) {
-            _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
+        let key = "IM_V2_USER_SHARD_STORES_JSON"
+        let entry = #"{"bucket":"users-primary","database_url":"postgres://v2:password@db/im_v2","schema":"im_v2"}"#
+        values[key] = "[\(entry)]"
+        let config = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
+        #expect(config.fixedStorage.user.bucket == config.userShardRoute.bucket)
+        for invalid in ["[]", "null", "[\(entry),\(entry)]",
+            "[\(entry.replacingOccurrences(of: "users-primary", with: "next"))]",
+            "[\(entry.replacingOccurrences(of: "users-primary", with: " "))]",
+            "[\(entry.replacingOccurrences(of: "password@db", with: "password@remote"))]",
+            "[\(entry.replacingOccurrences(of: #""schema":"im_v2""#, with: #""schema":"other""#))]"] {
+            values[key] = invalid
+            #expect(throws: V2GatewayRuntimeConfigurationError.invalid(key)) {
+                try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
+            }
         }
     }
 
-    @Test("runtime resolves every logical room owner through an explicit physical registry")
-    func parsesAndRejectsInvalidRoomShardStorageRegistry() throws {
-        let defaultConfiguration = try V2GatewayRuntimeConfiguration(
-            environment: V2DictionaryRuntimeEnvironment(runtimeValues)
-        )
-        #expect(Set(defaultConfiguration.roomShardStorage.map(\.shardID)) == Set([
-            "rooms-primary",
-        ]))
-        #expect(defaultConfiguration.roomShardStorage.allSatisfy {
-            $0.databaseURL == "postgres://v2:password@db/im_v2"
-        })
-
+    @Test("room defaults, explicit registry and room selectors identify the same primary store")
+    func roomStorage() throws {
         var values = runtimeValues
-        values["IM_V2_DIRECT_ROOM_SHARD_ID"] = "rooms-00,rooms-01"
-        values["IM_V2_GROUP_ROOM_SHARD_ID"] = "groups-01,groups-00"
-        values["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"rooms-00","database_url":"postgres://v2:password@rooms-a/im_v2","schema":"im_v2"},
-         {"shard_id":"rooms-01","database_url":"postgres://v2:password@rooms-b/im_v2","schema":"im_v2"},
-         {"shard_id":"groups-00","database_url":"postgres://v2:password@groups-a/im_v2","schema":"im_v2"},
-         {"shard_id":"groups-01","database_url":"postgres://v2:password@groups-b/im_v2","schema":"im_v2"}]
-        """
-        let configuration = try V2GatewayRuntimeConfiguration(
-            environment: V2DictionaryRuntimeEnvironment(values)
-        )
-        #expect(configuration.roomShardStorage.map(\.shardID) == [
-            "rooms-00", "rooms-01", "groups-00", "groups-01",
-        ])
-        #expect(configuration.groupRoomShardIDs == ["groups-00", "groups-01"])
-
-        values["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"rooms-00","database_url":"postgres://v2:password@rooms-a/im_v2","schema":"im_v2"},
-         {"shard_id":"rooms-01","database_url":"postgres://v2:password@rooms-b/im_v2","schema":"im_v2"},
-         {"shard_id":"groups-00","database_url":"postgres://v2:password@groups-a/im_v2","schema":"im_v2"}]
-        """
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(
-            "IM_V2_ROOM_SHARD_STORES_JSON"
-        )) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(values)
-            )
+        let env = { (values: [String: String]) in try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values)) }
+        let expected = try V2RoomShardStorageConfiguration(shardID: "rooms-primary", databaseURL: #require(values["IM_V2_DATABASE_URL"]))
+        #expect(try env(values).fixedStorage.room == expected)
+        let valid = #"{"shard_id":"rooms-primary","database_url":"postgres://v2:password@db/im_v2"}"#
+        for invalid in ["[]", "[\(valid),\(valid)]", "[\(valid.replacingOccurrences(of: "rooms-primary", with: "other"))]",
+            "[\(valid.replacingOccurrences(of: "password@db", with: "password@remote"))]",
+            #"[{"shard_id":"rooms-primary","database_url":"postgres://v2:password@db/im_v2","schema":"other"}]"#] {
+            values["IM_V2_ROOM_SHARD_STORES_JSON"] = invalid
+            #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")) { try env(values) }
         }
-
-        values["IM_V2_ROOM_SHARD_STORES_JSON"] = """
-        [{"shard_id":"rooms-00","database_url":"postgres://v2:password@rooms-a/im_v2","schema":"room_00"},
-         {"shard_id":"rooms-01","database_url":"postgres://v2:password@rooms-b/im_v2","schema":"im_v2"},
-         {"shard_id":"groups-00","database_url":"postgres://v2:password@groups-a/im_v2","schema":"im_v2"},
-         {"shard_id":"groups-01","database_url":"postgres://v2:password@groups-b/im_v2","schema":"im_v2"}]
-        """
-        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(
-            "IM_V2_ROOM_SHARD_STORES_JSON"
-        )) {
-            _ = try V2GatewayRuntimeConfiguration(
-                environment: V2DictionaryRuntimeEnvironment(values)
-            )
-        }
+        values["IM_V2_ROOM_SHARD_STORES_JSON"] = "[\(valid)]"
+        #expect(try env(values).fixedStorage.room == expected)
+        values["IM_V2_GROUP_ROOM_SHARD_ID"] = "groups-primary"
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")) { try env(values) }
     }
 
     @Test("APNs mode requires explicit provider and endpoint secrets")
@@ -1063,7 +980,6 @@ struct V2GatewayRuntimeConfigurationTests {
             "IM_V2_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP": "1",
             "IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED": "true",
             "IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS": "512",
-            "IM_V2_MAX_USER_SHARD_STORES": "16",
             "IM_V2_DATABASE_CONNECT_TIMEOUT_MS": "5000",
             "IM_V2_DATABASE_POOL_TIMEOUT_MS": "3000",
             "IM_V2_DATABASE_STATEMENT_TIMEOUT_MS": "5000",

@@ -67,12 +67,11 @@ struct GatewayFrontdoorAssembly {
         let databaseWorkAdmission = V2DatabaseWorkAdmissionController(
             policy: Self.databaseWorkAdmissionPolicy(configuration),
             interactiveReadCoverageReservedQueued: coverageReservedQueued(
-                roomShardStorage: configuration.roomShardStorage.filter { $0.databaseURL == configuration.databaseURL },
                 maximumReadQueued: configuration.interactiveReadDatabaseWorkMaximumQueued)
         )
         let databasePoolTopology = GatewayPoolMetricsTopology.make(
             configuration: configuration,
-            physicalDatabaseCount: topology.physicalDatabaseURLs.count, workloadRoles: topology.workloadRoles
+            workloadRoles: topology.workloadRoles
         )
         let prometheusTelemetry = V2PrometheusTelemetrySink()
         let telemetry = V2CompositeTelemetrySink([
@@ -137,23 +136,9 @@ struct GatewayFrontdoorAssembly {
             )
     }
 
-    /// Logical shard aliases share one physical recovery batcher. Reserve only
-    /// its existing actual capacity, inside the unchanged total read queue.
-    static func coverageReservedQueued(
-        roomShardStorage: [V2RoomShardStorageConfiguration], maximumReadQueued: Int
-    ) -> Int {
-        let physicalCount = Set(roomShardStorage.map {
-            CoveragePhysicalStorage(databaseURL: $0.databaseURL, schema: $0.schema)
-        }).count
-        let actualLimit = V2HostRoomRecoveryQueryBatcher.Configuration.defaultMaximumInFlightBatches
-        let product = physicalCount.multipliedReportingOverflow(by: actualLimit)
-        let available = maximumReadQueued > 1 ? maximumReadQueued - 1 : 0
-        return min(product.overflow ? available : product.partialValue, available)
+    /// Reserve at most one recovery batcher's capacity and leave space for ordinary reads.
+    static func coverageReservedQueued(maximumReadQueued: Int) -> Int {
+        min(V2HostRoomRecoveryQueryBatcher.Configuration.defaultMaximumInFlightBatches,
+            maximumReadQueued > 1 ? maximumReadQueued - 1 : 0)
     }
-
-    private struct CoveragePhysicalStorage: Hashable {
-        let databaseURL: String
-        let schema: String
-    }
-
 }

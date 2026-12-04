@@ -41,13 +41,15 @@ enum IMV2OperatorServerApp {
 
     private static func run(logger: Logger) async throws {
         V2ProcessTerminationSignal.install()
+        let storage: V2FixedShardSources
         let configuration: V2OperatorReplayRuntimeConfiguration
         let policyConfiguration: V2RoomActorApplicationConfiguration
         do {
             let environment = ProcessRuntimeEnvironment()
             configuration = try V2OperatorReplayRuntimeConfiguration(environment: environment)
+            storage = configuration.fixedStorage
             policyConfiguration = try V2RoomActorApplicationConfiguration(environment: environment, hostsRooms: false,
-                configuredShardIDs: Set(configuration.roomShardStorage.map(\.shardID)))
+                configuredShardIDs: [storage.room.shardID])
             guard policyConfiguration.policyPlacement != nil else {
                 throw V2RoomActorApplicationConfigurationError.invalidConfiguration
             }
@@ -99,67 +101,14 @@ enum IMV2OperatorServerApp {
                 throw V2RoomActorApplicationConfigurationError.invalidConfiguration
             }
             try await deployment.require(V2PolicyOwnerPlacement(placement))
-            var shardDatabasesByURL: [String: any Database] = [
-                configuration.databaseURL: database
-            ]
-            var shardLocations: [V2UserShardStorageLocation] = []
-            for storage in configuration.userShardStorage {
-                let shardDatabase: any Database
-                if let existing = shardDatabasesByURL[storage.databaseURL] {
-                    shardDatabase = existing
-                } else {
-                    let identifier = DatabaseID(string: "user-shard-pool-\(shardDatabasesByURL.count)")
-                    resources.databases.use(
-                        try postgresDatabaseConfiguration(
-                            url: storage.databaseURL,
-                            policy: configuration.databasePolicy
-                        ),
-                        as: identifier
-                    )
-                    let shardPool = try V2EventLoopDatabasePool(
-                        databases: resources.databases, logger: logger,
-                        identifier: identifier,
-                        eventLoops: databaseEventLoops
-                    )
-                    for eventLoopDatabase in shardPool.eventLoopDatabases {
-                        try await V2PostgresSessionReadiness.verify(
-                            database: eventLoopDatabase,
-                            policy: configuration.databasePolicy
-                        )
-                    }
-                    shardDatabase = shardPool.database
-                    shardDatabasesByURL[storage.databaseURL] = shardDatabase
-                }
-                try await V2SchemaReadiness.verify(database: shardDatabase, schema: storage.schema)
-                shardLocations.append(try .init(bucket: storage.bucket, database: shardDatabase, schema: storage.schema))
-            }
-            let userShardStorage = try V2StaticUserShardStorageRegistry(locations: shardLocations)
-            var userStateReplayStores: [String: any V2DurableWorkReplayStore] = [:]
-            var forwardReplayStores: [String: any V2ForwardWorkReplayStore] = [:]
-            var roomDatabases: [String: any Database] = [:]
-            for storage in configuration.roomShardStorage {
-                let ownerDatabase: any Database
-                if let existing = shardDatabasesByURL[storage.databaseURL] {
-                    ownerDatabase = existing
-                } else {
-                    let identifier = DatabaseID(string: "room-owner-pool-\(shardDatabasesByURL.count)")
-                    resources.databases.use(try postgresDatabaseConfiguration(url: storage.databaseURL, policy: configuration.databasePolicy), as: identifier)
-                    let pool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger, identifier: identifier, eventLoops: databaseEventLoops)
-                    for member in pool.eventLoopDatabases {
-                        try await V2PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
-                    }
-                    ownerDatabase = pool.database
-                    shardDatabasesByURL[storage.databaseURL] = ownerDatabase
-                }
-                try await V2SchemaReadiness.verify(database: ownerDatabase)
-                userStateReplayStores[storage.shardID] = PostgresV2DurableWorkReplayStore(database: ownerDatabase)
-                forwardReplayStores[storage.shardID] = PostgresV2ForwardWorkReplayStore(database: ownerDatabase)
-                roomDatabases[storage.shardID] = ownerDatabase
-            }
-            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
-                rooms: configuration.roomShardStorage, users: configuration.userShardStorage)
-            guard let localUserStore = configuration.userShardStorage.first else { throw V2UserShardRouterError.invalidRoute }
-            let localUserRoute = try V2UserShardRoute(bucket: localUserStore.bucket, observedRouterEpoch: 1)
+            let roomID = storage.room.shardID
+            let roomDatabases: [String: any Database] = [roomID: database]
+            let userStateReplayStores: [String: any V2DurableWorkReplayStore] = [roomID: PostgresV2DurableWorkReplayStore(database: database)]
+            let forwardReplayStores: [String: any V2ForwardWorkReplayStore] = [roomID: PostgresV2ForwardWorkReplayStore(database: database)]
+            let userShardStorage = try V2StaticUserShardStorageRegistry(locations: [
+                .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
+            ])
+            let localUserRoute = try V2UserShardRoute(bucket: storage.user.bucket, observedRouterEpoch: 1)
             // Queue replay remains local; policy changes use the authenticated
             // caller only when owner authorization is configured.
             stage = "operator_policy_caller"
@@ -168,9 +117,7 @@ enum IMV2OperatorServerApp {
             policyCaller = caller
             let forwardReplay = try V2ForwardWorkOperatorReplayService(stores: forwardReplayStores,
                 operatorPrincipal: configuration.operatorPrincipal)
-            let coLocatedControlBuckets = Set(configuration.userShardStorage.compactMap { storage in
-                storage.databaseURL == configuration.databaseURL && storage.schema == "im_v2" ? storage.bucket : nil
-            })
+            let coLocatedControlBuckets: Set<String> = [storage.user.bucket]
             app.serverConfiguration.hostname = configuration.listener.host
             app.serverConfiguration.port = configuration.listener.port
             V2VaporDurableWorkOperatorReplayRoutes(

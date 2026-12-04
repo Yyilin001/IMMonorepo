@@ -45,45 +45,35 @@ struct GatewayForwardDeliveryAssembly {
                 try await transformer?.verifyReadiness()
             } else { transformer = nil }
         } else { transformer = nil; mediaProbe = nil; resourceScanner = nil }
-        var forwardTargetEndpoints: [String: any V2ForwardExportDelivering] = [:]
-        var forwardBackgroundDatabases: [String: any Database] = [:]
-        for storage in configuration.roomShardStorage {
-            guard let ownerDatabase = topology.databaseForRole(for: .delivery, url: storage.databaseURL)
-            else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            forwardBackgroundDatabases[storage.shardID] = ownerDatabase
-        }
-        for storage in configuration.roomShardStorage {
-            guard let ownerDatabase = forwardBackgroundDatabases[storage.shardID]
-            else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            let mediaWorker: V2ForwardMediaImportWorker?
-            if let resourceConfiguration, let registry, let storageAssembly, let resourceScanner {
-                try await V2ResourceStorageReadiness.verify(database: ownerDatabase, registry: registry)
-                let store = try PostgresV2ForwardMediaImportStore(database: ownerDatabase)
-                let allocate: @Sendable (V2StorageBinding) throws -> V2StoredObjectReference = { binding in
-                    try storageAssembly.allocate(binding: binding)
-                }
-                let variants = transformer.map {
-                    V2ResourceVariantProcessor(database: ownerDatabase, registry: registry, transformer: $0, allocate: allocate)
-                }
-                mediaWorker = try .init(store: store,
-                    copier: V2ResourceForwardMediaCopier(sources: forwardBackgroundDatabases, target: store,
-                        registry: registry, maximumBytes: resourceConfiguration.maximumBytes, allocate: allocate),
-                    scanner: V2PlacementMediaScanner(database: ownerDatabase, registry: registry,
-                        scanner: resourceScanner,
-                        variants: variants, mediaProbe: mediaProbe))
-            } else { mediaWorker = nil }
-            forwardTargetEndpoints[storage.shardID] = V2ActorForwardImportEndpoint(
-                inbox: PostgresV2ForwardInboxStore(database: ownerDatabase), media: mediaWorker,
-                roomCommand: { try await forwardPort.execute($0, deadline: $1) },
-                deadline: { .now + callTimeout.duration })
-        }
-        let forwardTransport = try V2ConfiguredForwardExportDelivery(targets: forwardTargetEndpoints)
-        let forwardWorkers = try Dictionary(uniqueKeysWithValues: forwardBackgroundDatabases.map { shardID, ownerDatabase in
-            (shardID, try V2ForwardDeliveryWorker(store: .init(database: ownerDatabase), receipts: .init(database: ownerDatabase), target: forwardTransport,
+        let shard = configuration.fixedStorage.room.shardID
+        let ownerDatabase = topology.deliveryDatabase
+        let forwardBackgroundDatabases = [shard: ownerDatabase]
+        let mediaWorker: V2ForwardMediaImportWorker?
+        if let resourceConfiguration, let registry, let storageAssembly, let resourceScanner {
+            try await V2ResourceStorageReadiness.verify(database: ownerDatabase, registry: registry)
+            let store = try PostgresV2ForwardMediaImportStore(database: ownerDatabase)
+            let allocate: @Sendable (V2StorageBinding) throws -> V2StoredObjectReference = { binding in
+                try storageAssembly.allocate(binding: binding)
+            }
+            let variants = transformer.map {
+                V2ResourceVariantProcessor(database: ownerDatabase, registry: registry, transformer: $0, allocate: allocate)
+            }
+            mediaWorker = try .init(store: store,
+                copier: V2ResourceForwardMediaCopier(sources: forwardBackgroundDatabases, target: store,
+                    registry: registry, maximumBytes: resourceConfiguration.maximumBytes, allocate: allocate),
+                scanner: V2PlacementMediaScanner(database: ownerDatabase, registry: registry,
+                    scanner: resourceScanner,
+                    variants: variants, mediaProbe: mediaProbe))
+        } else { mediaWorker = nil }
+        let endpoint = V2ActorForwardImportEndpoint(
+            inbox: PostgresV2ForwardInboxStore(database: ownerDatabase), media: mediaWorker,
+            roomCommand: { try await forwardPort.execute($0, deadline: $1) },
+            deadline: { .now + callTimeout.duration })
+        let forwardTransport = try V2ConfiguredForwardExportDelivery(targets: [shard: endpoint])
+        let worker = try V2ForwardDeliveryWorker(store: .init(database: ownerDatabase), receipts: .init(database: ownerDatabase), target: forwardTransport,
                 sourceCommand: { try await forwardPort.execute($0, deadline: $1) },
-                deadline: { .now + callTimeout.duration }))
-        })
-        let forwardRuntime = try V2ForwardDeliveryRuntime(workers: forwardWorkers,
+                deadline: { .now + callTimeout.duration })
+        let forwardRuntime = try V2ForwardDeliveryRuntime(workers: [shard: worker],
             minimumPollMilliseconds: configuration.workerPollIntervalMilliseconds,
             onFailure: { _ in logger.error("IM V2 forward delivery worker failed; retrying") })
         return .init(runtime: forwardRuntime, backgroundDatabases: forwardBackgroundDatabases)

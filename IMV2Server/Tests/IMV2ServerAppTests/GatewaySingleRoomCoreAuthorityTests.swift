@@ -19,7 +19,6 @@ struct GatewaySingleRoomCoreAuthorityTests {
             "IM_V2_DATABASE_EVENT_LOOP_THREADS": "1",
             "IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP": "4",
             "IM_V2_DATABASE_MAX_TOTAL_CONNECTIONS": "4",
-            "IM_V2_MAX_USER_SHARD_STORES": "1",
             "IM_V2_DATABASE_CONNECT_TIMEOUT_MS": "2000",
             "IM_V2_DATABASE_POOL_TIMEOUT_MS": "1000",
             "IM_V2_DATABASE_STATEMENT_TIMEOUT_MS": "2000",

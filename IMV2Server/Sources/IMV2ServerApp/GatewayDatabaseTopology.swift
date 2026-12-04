@@ -10,8 +10,6 @@ import Logging
 /// 网关使用的数据库句柄和物理拓扑。构建完成后，所有连接池与 Schema 均已验证。
 /// 连接池本身由调用方持有的 `V2DatabaseResources` 负责关闭。
 struct GatewayDatabaseTopology {
-    private let databaseURL: String
-    var physicalDatabaseURLs: [String] { [databaseURL] }
     let workloadRoles: [V2PostgresWorkloadPoolBudget.Role]
     private let databasesByRole: [V2PostgresWorkloadPoolBudget.Role: V2EventLoopBalancedDatabase]
     let initializationControlDatabase: V2EventLoopBalancedDatabase
@@ -22,22 +20,14 @@ struct GatewayDatabaseTopology {
     let userStateRouter: V2PostgresUserShardRouter
     let directSendControlPool: V2EventLoopDatabasePool
     let roomIdentityControlDatabase: any Database
-    let projectionShardLocations: [V2UserShardStorageLocation]
-    let maintenanceShardLocations: [V2UserShardStorageLocation]
+    let projectionLocation: V2UserShardStorageLocation
+    let maintenanceLocation: V2UserShardStorageLocation
     let roomShardDatabases: [String: any Database]
     let syncUserShardStorage: V2StaticUserShardStorageRegistry
     let deliveryUserShardStorage: V2StaticUserShardStorageRegistry
     let maintenanceUserShardStorage: V2StaticUserShardStorageRegistry
 
-    func databaseForRole(for role: V2PostgresWorkloadPoolBudget.Role, url: String) -> (any Database)? {
-        guard url == databaseURL else { return nil }
-        if role == .messageWrite { return databasesByRole[role] }
-        return databasesByRole[role] ?? databasesByRole[.foreground]
-    }
-
-    func initializationDatabase(for url: String) -> (any Database)? {
-        url == databaseURL ? initializationControlDatabase : nil
-    }
+    var messageWriteDatabase: (any Database)? { databasesByRole[.messageWrite] }
 
     /// Counts each actual composed pool once; facades share the same gates.
     /// Physical addresses and schemas never enter the exported snapshot.
@@ -73,37 +63,25 @@ struct GatewayDatabaseTopology {
         return total
     }
 
-    /// Call only after workers and actors have stopped issuing renewal/cleanup
-    /// work. Closing the gates rejects pending loans and awaits actual borrowers.
     func loanMetricsByPool() -> [V2DatabasePoolLoanMetrics] {
-        var pools: [(V2DatabasePoolMetricClass, [V2EventLoopBalancedDatabase])] =
-            V2PostgresWorkloadPoolBudget.Role.allCases.map { role in
-                (GatewayPoolMetricsTopology.metricClass(for: role),
-                 databasesByRole[role].map { [$0] } ?? [])
+        var pools = V2PostgresWorkloadPoolBudget.Role.allCases.compactMap { role in
+            databasesByRole[role].map { (GatewayPoolMetricsTopology.metricClass(for: role), $0) }
+        }
+        pools.append((.initialization, initializationControlDatabase))
+        pools.append((.directSendControl, directSendControlPool.database))
+        return pools.map { kind, database in
+            let classes = database.loanMetricsSnapshot().classes
+            func metrics(_ loanClass: V2PhysicalDatabaseLoanClass) -> V2DatabaseLoanClassMetrics {
+                let value = classes[loanClass, default: .init()]
+                return .init(inFlight: value.inFlight, queued: value.queued, granted: value.granted,
+                    rejected: value.rejected, rejections: value.rejections)
             }
-        pools.append((.initialization, [initializationControlDatabase]))
-        pools.append((.directSendControl, [directSendControlPool.database]))
-        return pools.compactMap { kind, databases in
-            guard !databases.isEmpty else { return nil }
-            var classes: [V2PhysicalDatabaseLoanClass: V2DatabaseLoanClassMetrics] = [:]
-            let snapshots = databases.map { $0.loanMetricsSnapshot() }
-            for loanClass in V2PhysicalDatabaseLoanClass.allCases {
-                var inFlight = 0, queued = 0, granted: UInt64 = 0, rejected: UInt64 = 0
-                var reasons: [V2DatabaseLoanRejectionReason: UInt64] = [:]
-                for snapshot in snapshots {
-                    let value = snapshot.classes[loanClass, default: .init()]
-                    inFlight += value.inFlight; queued += value.queued
-                    granted += value.granted; rejected += value.rejected
-                    for (reason, count) in value.rejections { reasons[reason, default: 0] += count }
-                }
-                classes[loanClass] = .init(inFlight: inFlight, queued: queued, granted: granted,
-                    rejected: rejected, rejections: reasons)
-            }
-            return .init(poolClass: kind, ordinary: classes[.ordinary]!, activation: classes[.activation]!,
-                         sync: classes[.sync]!, renewal: classes[.renewal]!)
+            return .init(poolClass: kind, ordinary: metrics(.ordinary), activation: metrics(.activation),
+                sync: metrics(.sync), renewal: metrics(.renewal))
         }
     }
 
+    /// Stop workers and actors before closing the gates and awaiting actual borrowers.
     func shutdownLoans() async {
         for database in physicalLoanDatabases { await database.shutdownLoans() }
     }
@@ -206,18 +184,10 @@ struct GatewayDatabaseTopology {
                 applicationName: applicationName)
         }
         let initializationControlDatabase = initializationPool.database
-        func databaseForRole(
-            for role: V2PostgresWorkloadPoolBudget.Role,
-            url: String
-        ) -> (any Database)? {
-            guard url == configuration.databaseURL else { return nil }
-            return databasesByRole[role] ?? databasesByRole[.foreground]
-        }
-        guard let database = databaseForRole(for: .foreground, url: configuration.databaseURL),
-              let syncControlDatabase = databaseForRole(for: .sync, url: configuration.databaseURL),
-              let deliveryDatabase = databaseForRole(for: .delivery, url: configuration.databaseURL),
-              let maintenanceDatabase = databaseForRole(for: .maintenance, url: configuration.databaseURL)
-        else { throw V2RoomWriteStoreError.corruptPersistenceState }
+        guard let database = databasesByRole[.foreground] else { throw V2RoomWriteStoreError.corruptPersistenceState }
+        let syncControlDatabase = databasesByRole[.sync] ?? database
+        let deliveryDatabase = databasesByRole[.delivery] ?? database
+        let maintenanceDatabase = databasesByRole[.maintenance] ?? database
 
         // 独立控制连接持有路由围栏，数据连接先提交源端再投递到当前归属。
         // 即使关闭工作类别隔离也不能合并这两个池；总连接数已在配置阶段计入预算。
@@ -268,41 +238,17 @@ struct GatewayDatabaseTopology {
         try await V2RealtimeJournalSchemaReadiness.verify(database: database)
         try await V2CapacityProfileReadiness.verify(database: database, schema: "im_v2",
             profile: configuration.capacityProfile)
-        func shardLocations(
-            for role: V2PostgresWorkloadPoolBudget.Role
-        ) throws -> [V2UserShardStorageLocation] {
-            try configuration.userShardStorage.map { storage in
-                guard let shardDatabase = databaseForRole(for: role, url: storage.databaseURL)
-                else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                return try .init(
-                    bucket: storage.bucket,
-                    database: shardDatabase,
-                    schema: storage.schema
-                )
-            }
+        let user = configuration.fixedStorage.user
+        func location(_ database: any Database) throws -> V2UserShardStorageLocation {
+            try .init(bucket: user.bucket, database: database, schema: user.schema)
         }
-        let syncShardLocations = try shardLocations(for: .sync)
-        let deliveryShardLocations = try shardLocations(for: .delivery)
-        let projectionShardLocations = try shardLocations(for: .projection)
-        let maintenanceShardLocations = try shardLocations(for: .maintenance)
-        var roomShardDatabases: [String: any Database] = [:]
-        for storage in configuration.roomShardStorage {
-            guard let shardDatabase = databaseForRole(
-                for: .foreground, url: storage.databaseURL
-            ) else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            roomShardDatabases[storage.shardID] = shardDatabase
-        }
-        let syncUserShardStorage = try V2StaticUserShardStorageRegistry(
-            locations: syncShardLocations
-        )
-        let deliveryUserShardStorage = try V2StaticUserShardStorageRegistry(
-            locations: deliveryShardLocations
-        )
-        let maintenanceUserShardStorage = try V2StaticUserShardStorageRegistry(
-            locations: maintenanceShardLocations
-        )
+        let projectionLocation = try location(databasesByRole[.projection] ?? database)
+        let maintenanceLocation = try location(maintenanceDatabase)
+        let roomShardDatabases: [String: any Database] = [configuration.fixedStorage.room.shardID: database]
+        let syncUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [location(syncControlDatabase)])
+        let deliveryUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [location(deliveryDatabase)])
+        let maintenanceUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [maintenanceLocation])
         return .init(
-            databaseURL: url,
             workloadRoles: databaseRoles,
             databasesByRole: databasesByRole,
             initializationControlDatabase: initializationControlDatabase,
@@ -313,8 +259,8 @@ struct GatewayDatabaseTopology {
             userStateRouter: userStateRouter,
             directSendControlPool: directSendControlPool,
             roomIdentityControlDatabase: roomIdentityControlDatabase,
-            projectionShardLocations: projectionShardLocations,
-            maintenanceShardLocations: maintenanceShardLocations,
+            projectionLocation: projectionLocation,
+            maintenanceLocation: maintenanceLocation,
             roomShardDatabases: roomShardDatabases,
             syncUserShardStorage: syncUserShardStorage,
             deliveryUserShardStorage: deliveryUserShardStorage,

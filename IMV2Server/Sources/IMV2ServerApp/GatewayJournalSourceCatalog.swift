@@ -9,79 +9,39 @@ import IMV2ServerInfrastructure
 /// physical database's persistent identity. Wire sourceID remains that logical
 /// alias; the URL and process incarnation never become database identity.
 struct GatewayJournalSourceCatalog: Sendable {
-    struct Registration: Sendable {
-        let logicalAliases: Set<String>
-        let database: any Database
-        let schema: String
-        let isAuthenticationSource: Bool
-        init(logicalAliases: Set<String>, database: any Database, schema: String = "im_v2", isAuthenticationSource: Bool = false) {
-            self.logicalAliases = logicalAliases; self.database = database; self.schema = schema
-            self.isAuthenticationSource = isAuthenticationSource
-        }
-    }
     struct Entry: Sendable {
-        let logicalAlias: String
         let identity: V2RealtimeJournalSourceIdentity
         let store: PostgresV2RealtimeChangeJournalStore
         let isAuthenticationSource: Bool
     }
     enum CatalogError: Error, Equatable, Sendable {
-        case invalidConfiguration, conflictingAlias, conflictingIdentity, unknownSource
-        case identityChanged, invalidSnapshot, sourceNotReady
+        case invalidConfiguration, unknownSource, identityChanged, sourceNotReady
     }
-    private let entries: [String: Entry]
-    var logicalAliases: Set<String> { Set(entries.keys) }
+    let logicalAliases: Set<String>
+    let canonicalAlias: String
+    private let sourceEntry: Entry
 
-    static func load(registrations: [Registration]) async throws -> Self {
-        guard !registrations.isEmpty, registrations.count <= 256 else { throw CatalogError.invalidConfiguration }
-        var entries: [String: Entry] = [:]
-        var incarnations: [UUID: UUID] = [:]
-        var authenticationIdentities: [V2RealtimeJournalSourceIdentity] = []
-        for registration in registrations {
-            guard !registration.logicalAliases.isEmpty, registration.logicalAliases.count <= 256,
-                  registration.logicalAliases.allSatisfy({ alias in
-                      alias.utf8.count <= 128 && alias.range(of: "^[A-Za-z0-9_.:-]+$", options: .regularExpression) != nil
-                  }) else { throw CatalogError.invalidConfiguration }
-            try await V2RealtimeJournalSchemaReadiness.verify(database: registration.database, schema: registration.schema)
-            let store = try PostgresV2RealtimeChangeJournalStore(database: registration.database, schema: registration.schema)
-            let identity = try await store.sourceIdentity()
-            if registration.isAuthenticationSource { authenticationIdentities.append(identity) }
-            if let previous = incarnations[identity.sourceID], previous != identity.databaseIncarnation {
-                throw CatalogError.conflictingIdentity
-            }
-            incarnations[identity.sourceID] = identity.databaseIncarnation
-            for alias in registration.logicalAliases {
-                if let existing = entries[alias] {
-                    guard existing.identity == identity else { throw CatalogError.conflictingAlias }
-                } else { entries[alias] = Entry(logicalAlias: alias, identity: identity, store: store, isAuthenticationSource: registration.isAuthenticationSource) }
-            }
-        }
-        guard entries.count <= 512 else { throw CatalogError.invalidConfiguration }
-        // Authentication role is a trusted physical source property. A room
-        // alias of the same schema cannot hide that schema's device authority.
-        entries = entries.mapValues { entry in
-            Entry(logicalAlias: entry.logicalAlias, identity: entry.identity, store: entry.store,
-                  isAuthenticationSource: authenticationIdentities.contains(entry.identity))
-        }
-        return Self(entries: entries)
+    static func load(logicalAliases: Set<String>, database: any Database, schema: String,
+                     isAuthenticationSource: Bool) async throws -> Self {
+        guard let canonicalAlias = logicalAliases.min(), logicalAliases.count <= 256,
+              logicalAliases.allSatisfy({ alias in
+                  alias.utf8.count <= 128 && alias.range(of: "^[A-Za-z0-9_.:-]+$", options: .regularExpression) != nil
+              }) else { throw CatalogError.invalidConfiguration }
+        try await V2RealtimeJournalSchemaReadiness.verify(database: database, schema: schema)
+        let store = try PostgresV2RealtimeChangeJournalStore(database: database, schema: schema)
+        return Self(logicalAliases: logicalAliases, canonicalAlias: canonicalAlias,
+            sourceEntry: .init(identity: try await store.sourceIdentity(), store: store, isAuthenticationSource: isAuthenticationSource))
     }
 
     func entry(logicalAlias: String) throws -> Entry {
-        guard let entry = entries[logicalAlias] else { throw CatalogError.unknownSource }
-        return entry
+        guard logicalAliases.contains(logicalAlias) else { throw CatalogError.unknownSource }
+        return sourceEntry
     }
-    /// One publisher registration per database/schema identity. Other aliases
-    /// remain an explicit authorization mapping, never competing publishers.
-    func canonicalAlias(for identity: V2RealtimeJournalSourceIdentity) throws -> String {
-        guard let alias = entries.values.filter({ $0.identity == identity }).map(\.logicalAlias).sorted().first else {
-            throw CatalogError.unknownSource
-        }
-        return alias
-    }
-    func authorizedAliases(for canonicalAlias: String) throws -> Set<String> {
-        let identity = try entry(logicalAlias: canonicalAlias).identity
-        guard try self.canonicalAlias(for: identity) == canonicalAlias else { throw CatalogError.invalidConfiguration }
-        return Set(entries.values.filter { $0.identity == identity }.map(\.logicalAlias))
+
+    func authorizedAliases(for alias: String) throws -> Set<String> {
+        guard logicalAliases.contains(alias) else { throw CatalogError.unknownSource }
+        guard alias == canonicalAlias else { throw CatalogError.invalidConfiguration }
+        return logicalAliases
     }
     func source(logicalAlias: String, partitionID: Int) throws -> V2RealtimeJournalSource {
         guard (0..<256).contains(partitionID) else { throw CatalogError.invalidConfiguration }

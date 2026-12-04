@@ -63,18 +63,9 @@ public struct V2AccountRuntimeConfiguration: Sendable {
     public let publicIdentityLookupRateLimit: V2PublicIdentityLookupRateLimitPolicy
     /// 设备注册策略。
     public let deviceRegistrationPolicy: V2DeviceRegistrationPolicy
-    /// 房间分片存储配置。
-    public let roomShardStorage: [V2RoomShardStorageConfiguration]
-    public let directRoomShardIDs:[String]
-    public let groupRoomShardIDs:[String]
-    /// 用户分片存储配置；未配置时为空。
-    public let userShardStorage: [V2UserShardStorageConfiguration]
+    public let fixedStorage: V2FixedShardSources
 
     /// 从运行环境解析并校验全部配置。
-    ///
-    /// 房间分片注册表是必需项；用户分片注册表可省略，但一旦配置了房间分片就必须同时提供用户分片。
-    /// 数据库策略会先按主库与用户分片校验，再对全部数据库地址做一次整体校验；
-    /// 各项限流与注册策略在构造时即完成取值范围校验。
     ///
     /// - Parameter environment: 读取环境变量的运行时视图。
     /// - Throws: 必需变量缺失时抛出
@@ -89,21 +80,13 @@ public struct V2AccountRuntimeConfiguration: Sendable {
         guard databasePolicy.maximumConnectionsPerEventLoop >= 2 else {
             throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")
         }
-        directRoomShardIDs=try V2DirectRoomShardRouter(rawValue:v2RequiredEnvironmentValue("IM_V2_DIRECT_ROOM_SHARD_ID",environment:environment)).shardIDs
-        groupRoomShardIDs=try V2GroupRoomShardSelector(rawValue:v2RequiredEnvironmentValue("IM_V2_GROUP_ROOM_SHARD_ID",environment:environment)).shardIDs
-        if let raw = environment.value(for: "IM_V2_ROOM_SHARD_STORES_JSON") {
-            roomShardStorage = try V2RoomShardStorageConfiguration.parseRegistryJSON(raw)
-        } else { throw V2GatewayRuntimeConfigurationError.missing("IM_V2_ROOM_SHARD_STORES_JSON") }
-        guard Set(directRoomShardIDs).isSubset(of:Set(roomShardStorage.map(\.shardID))) else { throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_DIRECT_ROOM_SHARD_ID") }
-        guard Set(groupRoomShardIDs).isSubset(of:Set(roomShardStorage.map(\.shardID))) else { throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_GROUP_ROOM_SHARD_ID") }
-        if let raw = environment.value(for: "IM_V2_USER_SHARD_STORES_JSON") {
-            userShardStorage = try V2UserShardStorageConfiguration.parseRegistryJSON(raw)
-        } else { userShardStorage = [] }
-        guard roomShardStorage.isEmpty || !userShardStorage.isEmpty else {
-            throw V2GatewayRuntimeConfigurationError.missing("IM_V2_USER_SHARD_STORES_JSON")
-        }
-        try databasePolicy.validate(primaryDatabaseURL: databaseURL, userShardStorage: userShardStorage)
-        try databasePolicy.validate(databaseURLs: [databaseURL] + roomShardStorage.map(\.databaseURL) + userShardStorage.map(\.databaseURL))
+        fixedStorage = try .init(primaryURL: databaseURL,
+            roomJSON: v2RequiredEnvironmentValue("IM_V2_ROOM_SHARD_STORES_JSON", environment: environment),
+            userJSON: v2RequiredEnvironmentValue("IM_V2_USER_SHARD_STORES_JSON", environment: environment),
+            defaultRoomID: v2ConfiguredRoomShardID(environment: environment))
+        // The coordination and pair-route pools together have the same capacity as the primary pool.
+        try databasePolicy.validateConnectionBudget(additionalConnections:
+            databasePolicy.eventLoopThreads * databasePolicy.maximumConnectionsPerEventLoop)
         listener = try .init(
             host: v2RequiredEnvironmentValue("IM_V2_ACCOUNT_LISTEN_HOST", environment: environment),
             port: v2RequiredEnvironmentInteger("IM_V2_ACCOUNT_LISTEN_PORT", environment: environment)

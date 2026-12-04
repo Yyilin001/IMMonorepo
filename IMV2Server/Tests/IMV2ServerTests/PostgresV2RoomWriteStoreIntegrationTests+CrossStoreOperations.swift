@@ -604,8 +604,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }, stage: { placement, page, _ in
                 try await bootstrap.stage(intent: placement, page: page)
             })
-            let store = PostgresV2GroupCreationOperationStore(database: database,
-                selector: try .init(shardIDs: ["room-a"]), bootstrap: port, capacityProfile: profile)
+            let store = try PostgresV2GroupCreationOperationStore(database: database,
+                roomShardID: "room-a", bootstrap: port, capacityProfile: profile)
             let operation = GroupRoomOperationID(uuid: UUID())
             let members = try V2GroupCreationAudience.canonical([UserID(uuid: memberTwoUUID)], actorUserID: senderID)
             func intent(operationID: GroupRoomOperationID, title: String = "clock group") throws -> V2GroupCreationIntent {
@@ -755,8 +755,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }, stage: { placement, page, _ in
                 try await bootstrap.stage(intent: placement, page: page)
             })
-            let store = PostgresV2GroupCreationOperationStore(database: database,
-                selector: try .init(shardIDs: ["room-a"]), bootstrap: port, capacityProfile: profile)
+            let store = try PostgresV2GroupCreationOperationStore(database: database,
+                roomShardID: "room-a", bootstrap: port, capacityProfile: profile)
             let members = try V2GroupCreationAudience.canonical([UserID(uuid: memberTwoUUID)], actorUserID: senderID)
             func makeIntent(deadline: UInt64 = 1_750_000_600_000) throws -> V2GroupCreationIntent {
                 try .init(identity: .init(accountID: senderID, scope: .account(senderID), operation: .groupRoom(.init(uuid: UUID()))),

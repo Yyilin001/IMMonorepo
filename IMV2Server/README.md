@@ -203,8 +203,8 @@ Gateway 发给 Core 的短文本批量 RPC 支持分批回传。Core 收到首�
 - 成员增加/移除由 Owner 授权，并使用版本围栏。源事务共同记录持久操作结果、房间事件及必要的个人状态发件箱效果；响应丢失后可以重放原操作 ID，不产生第二次成员变更。
 - 每个副本的 `IM_V2_GATEWAY_NODE_ID` 必须唯一。它限定重放设备撤销事件和关闭本地实时连接所用的持久游标范围。
 - `IM_V2_USER_SHARD_BUCKET` 与 `IM_V2_USER_SHARD_STORES_JSON` 指定同一个单库用户存储。见[单库用户存储配置](../IMV2/docs/10-operations/user-shard-migration-runbook.md)。
-- `IM_V2_DIRECT_ROOM_SHARD_ID` 选择新建双人房间使用的准入池，接受单个池 ID 或有界的逗号分隔列表。无序用户对的哈希选择稳定池，避免双方分别打开时拆成两个会话。配置的每个池必须持有所选容量配置的有效租约。私聊用户对及其房间配置不可变，因此切换 `IM_V2_CAPACITY_PROFILE_ID` 时，需要新测试用户对或重新初始化环境；其他配置下的已有用户对在打开时返回可重试 `UNAVAILABLE`，而非之后消息写入失败。`IM_V2_STRANGER_MESSAGE_MAX_PER_WINDOW` 和 `IM_V2_STRANGER_MESSAGE_WINDOW_SECONDS` 在持久消息事务中执行，普通基线为每 24 小时 3 条消息。
-- `IM_V2_GROUP_ROOM_SHARD_ID` 选择原子创建群房间及初始成员时使用的准入池。
+- `IM_V2_DIRECT_ROOM_SHARD_ID` 与 `IM_V2_GROUP_ROOM_SHARD_ID` 填写同一个房间标识，私聊和群聊共享固定 Core。已持久化的私聊用户对及其容量配置不可变。
+- 各角色在启动时校验房间与用户存储清单。显式清单各含一项，数据库 URL 必须与主库完全一致，schema 为 `im_v2`。Gateway 省略清单时使用已配置的房间与用户标识。
 - 内容审核有逐消息持久发件箱和租约围栏工作器。`IM_V2_CONTENT_REVIEW_MODE=disabled` 停止创建新任务及启动工作器，不删除已有任务；禁用期间受理的消息不会回填。启用时设置 `enabled` 并配置 `IM_V2_CONTENT_REVIEW_SAFETY_ACTOR_USER_ID`。该身份是审计主体，不是客户端身份，也不要求为房间成员。`...VIOLATION_TERMS` 和 `...ESCALATION_TERMS` 仅为确定性基线；生产 AI/OCR/图片/视频适配器实现相同 `V2ContentReviewing` 边界。后续发现违规时，使用现有有序墓碑事件隐藏内容、撤销消息媒体引用，客户端删除可搜索及携带内容的本地字段。
 - 配置的十万成员档位要求通过 [`IMV2/docs/09-capacity/standard-100k.md`](../IMV2/docs/09-capacity/standard-100k.md) 中的实测发布门禁，仅有配置不构成容量证据。
 - 容量值必须匹配分配给房间的命名配置，不提供进程级兜底配置。

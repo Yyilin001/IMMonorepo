@@ -66,13 +66,15 @@ enum IMV2AdminServerApp {
 
     private static func run(logger: Logger) async throws {
         V2ProcessTerminationSignal.install()
+        let storage: V2RoomShardStorageConfiguration
         let configuration: V2AdminRuntimeConfiguration
         let policyConfiguration: V2RoomActorApplicationConfiguration
         do {
             let environment = ProcessRuntimeEnvironment()
             configuration = try V2AdminRuntimeConfiguration(environment: environment)
+            storage = configuration.roomStore
             policyConfiguration = try V2RoomActorApplicationConfiguration(environment: environment, hostsRooms: false,
-                configuredShardIDs: Set(configuration.roomShardStorage.map(\.shardID)))
+                configuredShardIDs: [storage.shardID])
             guard policyConfiguration.policyPlacement != nil else {
                 throw V2RoomActorApplicationConfigurationError.invalidConfiguration
             }
@@ -128,33 +130,10 @@ enum IMV2AdminServerApp {
                 throw V2RoomActorApplicationConfigurationError.invalidConfiguration
             }
             try await deployment.verifyExisting(V2PolicyOwnerPlacement(placement))
-            var shardDatabasesByURL: [String: any Database] = [
-                configuration.databaseURL: database
-            ]
-            var roomDatabases: [String: any Database] = [:]
-            for storage in configuration.roomShardStorage {
-                let ownerDatabase: any Database
-                if let existing = shardDatabasesByURL[storage.databaseURL] {
-                    ownerDatabase = existing
-                } else {
-                    let identifier = DatabaseID(string: "room-owner-pool-\(shardDatabasesByURL.count)")
-                    resources.databases.use(try postgresDatabaseConfiguration(url: storage.databaseURL, policy: configuration.databasePolicy), as: identifier)
-                    let pool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger, identifier: identifier, eventLoops: databaseEventLoops)
-                    for member in pool.eventLoopDatabases {
-                        try await V2PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
-                    }
-                    ownerDatabase = pool.database
-                    shardDatabasesByURL[storage.databaseURL] = ownerDatabase
-                }
-                try await V2SchemaReadiness.verify(database: ownerDatabase)
-                roomDatabases[storage.shardID] = ownerDatabase
-            }
-            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
-                rooms: configuration.roomShardStorage)
             // 独立管理身份只调用受权 Policy Owner，保持原有禁用事务边界。
             stage = "admin_policy_caller"
             let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration,
-                ownerRouter: V2PostgresRoomShardRouter(database: database), roomDatabases: roomDatabases)
+                ownerRouter: V2PostgresRoomShardRouter(database: database), roomDatabases: [storage.shardID: database])
             policyCaller = caller
             let store = PostgresV2AdminStore(database: database)
             try await store.verifySchema()

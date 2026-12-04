@@ -629,8 +629,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 group: PostgresV2GroupMessagingStore(database: database), capacityProfile: profile, now: { base })
             let bootstrapPort = V2ActorCreationBootstrapPort(execute: { command, _ in try await bootstrap.execute(command) },
                 stage: { intent, page, _ in try await bootstrap.stage(intent: intent, page: page) })
-            let directOperations = PostgresV2DirectRoomOperationStore(database: control,
-                routes: V2PostgresRoomShardRouter(database: controlResources.database(routePoolID)), selector: try .init(shardIDs: ["room-a"]), bootstrap: bootstrapPort)
+            let directOperations = try PostgresV2DirectRoomOperationStore(database: control,
+                routes: V2PostgresRoomShardRouter(database: controlResources.database(routePoolID)), roomShardID: "room-a", bootstrap: bootstrapPort)
             let service = V2TrustedSpecialAccountMessagingService(store: store, directMessaging: directOperations, messages: messages, now: { clock.now() })
             func request(operation: ClientMessageID = .init(uuid: UUID()), fingerprint: String = "1234567890abcdef") throws -> V2TrustedSpecialAccountMessage {
                 try .init(stableAccountKey: "clock_special_account", servicePrincipal: "clock-service", operatorID: kind == .customerSupport ? "clock-operator" : nil, operationID: operation, requestFingerprint: fingerprint, firstSubmissionDeadlineMilliseconds: UInt64(base.timeIntervalSince1970 * 1000) + 600_000, customerUserID: customer, text: "service message")

@@ -35,11 +35,7 @@ struct GatewayPreparedAssembly {
             configuration: configuration, resources: resources, logger: logger,
             actorConfiguration: actorConfiguration
         )
-        // 同址用户桶复用路由栅栏的控制库连接；其他桶使用各自的投递库连接。
-        let coLocatedControlBuckets = Set(configuration.userShardStorage.compactMap { storage in
-            storage.databaseURL == configuration.databaseURL && storage.schema == "im_v2"
-                ? storage.bucket : nil
-        })
+        let coLocatedControlBuckets: Set<String> = [configuration.fixedStorage.user.bucket]
         // 指标端口仅监听配置的运维地址，不由客户端 TLS 监听器暴露。
         app.serverConfiguration.hostname = configuration.metrics.host
         app.serverConfiguration.port = configuration.metrics.port
@@ -92,23 +88,9 @@ struct GatewayPreparedAssembly {
         let projection = self.projection
         let roomOwners = self.roomOwners
         let topology = self.topology
-        let physicalRecoveryOwners = Array(roomOwners.physicalResources.values)
-        let readReceiptBatcher: V2AggregatedReadReceiptBatchMetrics?
-        let sendOperationMetrics: V2AggregatedSendOperationBatchMetrics?
-        let sendOperationOwnerMetrics: V2AggregatedSendOperationOwnerMetrics?
-        let roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)?
-        if physicalRecoveryOwners.isEmpty {
-            readReceiptBatcher = nil
-            sendOperationMetrics = nil
-            sendOperationOwnerMetrics = nil
-            roomRecoveryBatches = nil
-        } else {
-            readReceiptBatcher = .init(owners: physicalRecoveryOwners.map(\.receiptBatchMetrics))
-            sendOperationMetrics = .init(owners: physicalRecoveryOwners.map(\.sendOperationMetrics))
-            sendOperationOwnerMetrics = .init(owners: physicalRecoveryOwners)
-            roomRecoveryBatches = {
-                v2AggregateRecoveryBatchPressure(physicalRecoveryOwners.map { $0.recoveryBatchPressureSnapshot() })
-            }
+        let owner = roomOwners.hosted?.resources
+        let roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)? = owner.map { resource in
+            { @Sendable in resource.recoveryBatchPressureSnapshot() }
         }
         let schedulingRegistry = frontdoor.connectionRegistry
         let roomCDC = ownerMaintenance?.roomCDC
@@ -124,14 +106,14 @@ struct GatewayPreparedAssembly {
             runtimePressureMetrics: V2GatewayRuntimePressureMetricsSource(
                 databaseWorkAdmission: frontdoor.databaseWorkAdmission, databasePools: frontdoor.databasePoolTopology,
                 syncWakeCoalescer: frontdoor.syncWakeCoalescer,
-                readReceiptBatcher: readReceiptBatcher,
+                readReceiptBatcher: owner?.receiptBatchMetrics,
                 directRoomLogAppendStageMetrics: frontdoor.directRoomLogAppendStageMetrics,
                 gatewayEventLoopLagMetrics: frontdoor.gatewayEventLoopLagMetrics,
                 directSendPolicyCache: frontdoor.directSendPolicyCache,
                 preparedGroupEventPageCache: projection.preparedGroupEventPageCache,
                 connectionRegistry: frontdoor.connectionRegistry, roomActors: actors,
-                sendOperationMetrics: sendOperationMetrics,
-                sendOperationOwnerMetrics: sendOperationOwnerMetrics,
+                sendOperationMetrics: owner?.sendOperationMetrics,
+                sendOperationOwnerMetrics: owner,
                 databaseLoans: {
                     let snapshot = topology.loanMetricsSnapshot()
                     let ordinary = snapshot.classes[.ordinary, default: .init()]
@@ -149,8 +131,7 @@ struct GatewayPreparedAssembly {
                                     granted: sync.granted, rejected: sync.rejected),
                         observations: v2LoanObservationMetrics(snapshot.observations), pools: topology.loanMetricsByPool())
                 }, gatewaySendCapacity: frontdoor.sendCapacity,
-                roomRecoveryBatches: roomRecoveryBatches,
-                additionalDatabaseWorkAdmissions: roomOwners.databaseWorkAdmissions.controllers),
+                roomRecoveryBatches: roomRecoveryBatches),
             actorRealtimeMetrics: actorRealtimeMetrics,
             recoverySchedulingMetrics: { schedulingRegistry.recoverySchedulingMetricsSnapshot() },
             roomHeadDeliveryMetrics: {
@@ -193,44 +174,6 @@ private func v2LoanObservationMetrics(
             metric.stages[stage] = value
         }
         result[source] = metric
-    }
-    return result
-}
-
-/// Physical URL/schema owners are deduplicated at assembly; logical aliases must
-/// not multiply actual occupancy. These component snapshots are not atomic.
-private func v2AggregateRecoveryBatchPressure(
-    _ snapshots: [V2RoomRecoveryBatchPressureSnapshot]
-) -> V2RoomRecoveryBatchPressureSnapshot {
-    var result = V2RoomRecoveryBatchPressureSnapshot()
-    func sum(_ a: UInt64, _ b: UInt64) -> UInt64 {
-        let value = a.addingReportingOverflow(b)
-        return value.overflow ? .max : value.partialValue
-    }
-    for snapshot in snapshots {
-        result.pendingItems += snapshot.pendingItems
-        result.retainedItems += snapshot.retainedItems
-        result.retainedBytes += snapshot.retainedBytes
-        result.ordinaryRetainedItems += snapshot.ordinaryRetainedItems
-        result.actualBatches += snapshot.actualBatches
-        result.oldestQueuedMilliseconds = max(result.oldestQueuedMilliseconds, snapshot.oldestQueuedMilliseconds)
-        result.oldestActualMilliseconds = max(result.oldestActualMilliseconds, snapshot.oldestActualMilliseconds)
-        result.batchesStarted = sum(result.batchesStarted, snapshot.batchesStarted)
-        result.itemsSelected = sum(result.itemsSelected, snapshot.itemsSelected)
-        result.itemsSettled = sum(result.itemsSettled, snapshot.itemsSettled)
-        for purpose in V2RoomRecoveryBatchPurpose.allCases {
-            let value = snapshot.purposes[purpose, default: .init()]
-            var aggregate = result.purposes[purpose, default: .init()]
-            aggregate.inFlight += value.inFlight
-            aggregate.items += value.items
-            aggregate.oldestMilliseconds = max(aggregate.oldestMilliseconds, value.oldestMilliseconds)
-            aggregate.started = sum(aggregate.started, value.started)
-            aggregate.completed = sum(aggregate.completed, value.completed)
-            aggregate.busyBeforeAcquire = sum(aggregate.busyBeforeAcquire, value.busyBeforeAcquire)
-            aggregate.durationMillisecondsSum += value.durationMillisecondsSum
-            aggregate.durationMillisecondsMax = max(aggregate.durationMillisecondsMax, value.durationMillisecondsMax)
-            result.purposes[purpose] = aggregate
-        }
     }
     return result
 }

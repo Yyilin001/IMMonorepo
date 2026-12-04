@@ -14,3 +14,17 @@ func v2RequiredEnvironmentInteger(_ key: String, environment: any V2RuntimeEnvir
     guard let result = Int(value) else { throw V2GatewayRuntimeConfigurationError.invalid(key) }
     return result
 }
+
+/// Existing deployment manifests name the room owner for both creation paths.
+func v2ConfiguredRoomShardID(environment: any V2RuntimeEnvironment) throws -> String {
+    func id(_ key: String) throws -> String {
+        let value = try v2RequiredEnvironmentValue(key, environment: environment)
+        guard !value.contains(","), !value.hasPrefix("user:") else { throw V2GatewayRuntimeConfigurationError.invalid(key) }
+        return value
+    }
+    let roomID = try id("IM_V2_DIRECT_ROOM_SHARD_ID")
+    guard try id("IM_V2_GROUP_ROOM_SHARD_ID") == roomID else {
+        throw V2GatewayRuntimeConfigurationError.invalid("IM_V2_ROOM_SHARD_STORES_JSON")
+    }
+    return roomID
+}

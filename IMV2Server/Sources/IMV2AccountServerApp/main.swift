@@ -40,10 +40,12 @@ enum IMV2AccountServerApp {
 
     private static func run(logger: Logger) async throws {
         V2ProcessTerminationSignal.install()
+        let storage: V2FixedShardSources
         let configuration: V2AccountRuntimeConfiguration
         let resourceConfiguration: V2ResourceRuntimeConfiguration?
         do {
             configuration = try V2AccountRuntimeConfiguration(environment: ProcessRuntimeEnvironment())
+            storage = configuration.fixedStorage
             resourceConfiguration = try V2ResourceRuntimeConfiguration(environment: ProcessRuntimeEnvironment())
         } catch {
             throw V2StagedOperationalError(stage: "account_configuration", error: error)
@@ -162,35 +164,11 @@ enum IMV2AccountServerApp {
                     do { try await v2Sleep(for: .seconds(60)) } catch { break }
                 }
             }
-            // 每个物理归属方保留一个连接池，用于租约解析和限定范围的媒体授权；
-            // 房间命令始终通过 RoomRef 执行。
-            var accountStorageDatabases: [String: any Database] = [configuration.databaseURL: database]
-            for url in Set(configuration.roomShardStorage.map(\.databaseURL) + configuration.userShardStorage.map(\.databaseURL)) where accountStorageDatabases[url] == nil {
-                let identifier = DatabaseID(string: "account-owner-\(accountStorageDatabases.count)")
-                resources.databases.use(try postgresDatabaseConfiguration(url: url, policy: configuration.databasePolicy), as: identifier)
-                let pool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger, identifier: identifier, eventLoops: databaseEventLoops)
-                for member in pool.eventLoopDatabases {
-                    try await V2PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
-                }
-                try await V2SchemaReadiness.verify(database: pool.database)
-                try await V2CapacityProfileReadiness.verify(database: pool.database, profile: configuration.capacityProfile)
-                accountStorageDatabases[url] = pool.database
-            }
-            try V2FixedShardSources.requireSingleStore(primaryURL: configuration.databaseURL,
-                rooms: configuration.roomShardStorage, users: configuration.userShardStorage)
-            guard let localUserStore = configuration.userShardStorage.first else { throw V2UserShardRouterError.invalidRoute }
-            let localUserRoute = try V2UserShardRoute(bucket: localUserStore.bucket, observedRouterEpoch: 1)
-            var roomDatabases: [String: any Database] = [:]
-            for storage in configuration.roomShardStorage {
-                guard let owner = accountStorageDatabases[storage.databaseURL] else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                roomDatabases[storage.shardID] = owner
-            }
-            var socialUserLocations:[V2UserShardStorageLocation]=[]
-            for storage in configuration.userShardStorage {
-                guard let owner=accountStorageDatabases[storage.databaseURL] else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                socialUserLocations.append(try .init(bucket:storage.bucket,database:owner,schema:storage.schema))
-            }
-            let socialUserRegistry=try V2StaticUserShardStorageRegistry(locations:socialUserLocations)
+            let roomDatabases: [String: any Database] = [storage.room.shardID: database]
+            let localUserRoute = try V2UserShardRoute(bucket: storage.user.bucket, observedRouterEpoch: 1)
+            let socialUserRegistry = try V2StaticUserShardStorageRegistry(locations: [
+                .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
+            ])
             // Partition the existing coordination budget N: the outer direct
             // pair-route transaction gets 1; all nested work retains N-1.
             // Route waiters cannot consume identity/authorization/projection capacity.
@@ -207,28 +185,23 @@ enum IMV2AccountServerApp {
             }
             let socialRouteFence=V2PostgresUserShardRouter(database: socialCoordinationPool.database, route: localUserRoute)
             let socialProjectionDelivery=V2PostgresUserShardProjectionDelivery(registry:socialUserRegistry,routeFence:socialRouteFence,batchRouteFence:socialRouteFence,
-                coLocatedControlBuckets:Set(configuration.userShardStorage.filter{$0.databaseURL==configuration.databaseURL && $0.schema=="im_v2"}.map(\.bucket)))
-            var fixedGroupBootstraps:[String:V2RoomBootstrapDomainExecutor]=[:]
-            for storage in configuration.roomShardStorage {
-                guard let owner=roomDatabases[storage.shardID] else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                fixedGroupBootstraps[storage.shardID]=try .init(shardID:storage.shardID,
-                    direct:PostgresV2DirectMessagingStore(database:owner,identityReader:PostgresV2DirectRoomIdentityReader(database:socialCoordinationPool.database),projectionDelivery:socialProjectionDelivery),
-                    group:PostgresV2GroupMessagingStore(database:owner),capacityProfile:configuration.capacityProfile)
-            }
-            let groupBootstrapOwners=fixedGroupBootstraps
+                coLocatedControlBuckets: [storage.user.bucket])
+            let bootstrapOwner = try V2RoomBootstrapDomainExecutor(shardID: storage.room.shardID,
+                direct: PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: socialCoordinationPool.database), projectionDelivery: socialProjectionDelivery),
+                group: PostgresV2GroupMessagingStore(database: database), capacityProfile: configuration.capacityProfile)
             let groupCreationBootstrap=V2ActorCreationBootstrapPort(execute:{ request,deadline in
                 guard ContinuousClock.now<deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
                 let shard:String=switch request { case .provenDirect(let value):value.roomShardID;case .provenDirectRecovery(let value):value.roomShardID;case .provenGroup(let value):value.placement.roomShardID }
-                guard let owner=groupBootstrapOwners[shard] else { throw V2RoomCallFailure.notAccepted(.unavailable) }
-                return try await owner.execute(request)
+                guard shard == storage.room.shardID else { throw V2RoomCallFailure.notAccepted(.unavailable) }
+                return try await bootstrapOwner.execute(request)
             },stage:{ placement,page,deadline in
                 guard ContinuousClock.now<deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
-                guard let owner=groupBootstrapOwners[placement.roomShardID] else { throw V2RoomCallFailure.notAccepted(.unavailable) }
-                try await owner.stage(intent:placement,page:page)
+                guard placement.roomShardID == storage.room.shardID else { throw V2RoomCallFailure.notAccepted(.unavailable) }
+                try await bootstrapOwner.stage(intent:placement,page:page)
             })
-            let groupCreationOperations=PostgresV2GroupCreationOperationStore(database:database,selector:try .init(rawValue:configuration.groupRoomShardIDs.joined(separator:",")),bootstrap:groupCreationBootstrap,capacityProfile:configuration.capacityProfile)
+            let groupCreationOperations=try PostgresV2GroupCreationOperationStore(database:database,roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap,capacityProfile:configuration.capacityProfile)
             V2VaporGroupCreationOperationRoutes(authenticator:authenticator,store:groupCreationOperations).register(on:authenticatedAccountRoutes)
-            let directRoomOperations=PostgresV2DirectRoomOperationStore(database:database,routes:V2PostgresRoomShardRouter(database:directPairRoutePool.database),selector:try .init(shardIDs:configuration.directRoomShardIDs),bootstrap:groupCreationBootstrap)
+            let directRoomOperations=try PostgresV2DirectRoomOperationStore(database:database,routes:V2PostgresRoomShardRouter(database:directPairRoutePool.database),roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap)
             V2VaporDirectRoomOperationRoutes(authenticator:authenticator,store:directRoomOperations).register(on:authenticatedAccountRoutes)
             let roomRouter = V2PostgresRoomShardRouter(database: database)
             let actorConfiguration = try V2RoomActorApplicationConfiguration(
@@ -266,21 +239,6 @@ enum IMV2AccountServerApp {
                 let media = V2MediaService(
                     store: PostgresV2MediaStore(database: database)
                 )
-                let mediaEventLoops = Array(applicationEventLoops.makeIterator())
-                for url in Set(configuration.roomShardStorage.map(\.databaseURL) + configuration.userShardStorage.map(\.databaseURL)) where accountStorageDatabases[url] == nil {
-                    let identifier = DatabaseID(string: "media-store-\(accountStorageDatabases.count)")
-                    resources.databases.use(try postgresDatabaseConfiguration(url: url, policy: configuration.databasePolicy), as: identifier)
-                    let pool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger, identifier: identifier, eventLoops: mediaEventLoops)
-                    for member in pool.eventLoopDatabases {
-                        try await V2PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
-                    }
-                    accountStorageDatabases[url] = pool.database
-                }
-                var mediaOwners: [String: V2MessageMediaOwner] = [:]
-                for storage in configuration.roomShardStorage {
-                    guard let owner = accountStorageDatabases[storage.databaseURL] else { throw V2RoomWriteStoreError.corruptPersistenceState }
-                    try await V2SchemaReadiness.verify(database: owner)
-                }
                 let backendConfiguration = try V2ResourceBackendConfiguration(environment: ProcessRuntimeEnvironment(), defaultDirectory: resourceConfiguration.rootDirectory)
                 let storageAssembly = try await V2ResourceStorageAssembly.build(configuration: backendConfiguration,
                     environment: ProcessRuntimeEnvironment())
@@ -317,14 +275,10 @@ enum IMV2AccountServerApp {
                 let resourceDelivery = try V2SignedResourceDelivery(registry: resourceRegistry,
                     baseURL: resourceConfiguration.publicBaseURL, keyID: "local-v1", keys: ["local-v1": resourceConfiguration.signingKey])
                 V2VaporResourceByteRoutes(delivery: resourceDelivery, logger: logger).register(on: app)
-                for owner in accountStorageDatabases.values {
-                    try await V2BoundMediaProvider(database: owner, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports).verifyReferencedBindings()
-                }
-                for storage in configuration.roomShardStorage {
-                    guard let owner = accountStorageDatabases[storage.databaseURL] else { throw V2ResourceProviderError.configurationInvalid }
-                    mediaOwners[storage.shardID] = .init(database: owner,
-                        provider: try V2BoundMediaProvider(database: owner, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports))
-                }
+                let mediaProvider = try V2BoundMediaProvider(database: database, registry: resourceRegistry,
+                    delivery: resourceDelivery, transports: configuredTransports)
+                try await mediaProvider.verifyReferencedBindings()
+                let mediaOwners = [storage.room.shardID: V2MessageMediaOwner(database: database, provider: mediaProvider)]
                 let resourceRouter = V2ResourceHomeRouter(controlDatabase: database, rooms: roomRouter,
                     ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands))
                 let imageWorkerPath = ProcessInfo.processInfo.environment["IMV2_RESOURCE_IMAGE_WORKER"]
@@ -374,7 +328,7 @@ enum IMV2AccountServerApp {
                     })
                 let importStore = PostgresV2ResourceImportStore(resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
-                }, sources: importSources, recoveryDatabases: accountStorageDatabases)
+                }, sources: importSources, recoveryDatabases: [configuration.databaseURL: database])
                 let resourceImports = V2ResourceImportService(resources: resourceService, resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
                 }, persistence: importStore, registry: resourceRegistry, transports: configuredTransports)
@@ -383,7 +337,7 @@ enum IMV2AccountServerApp {
                 let mediaDownloads = V2RoomRefMediaDownloadClient(
                     local: .init(media: media, providerSessions: try V2MediaProviderSessionService(
                         store: PostgresV2MediaDownloadSessionStore(database: database),
-                        provider: V2BoundMediaProvider(database: database, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports))),
+                        provider: mediaProvider)),
                     rooms: roomRouter, owners: mediaOwners, controlDatabase: database,
                     authorization: .init(directory: actor.commands)
                 )
@@ -391,41 +345,38 @@ enum IMV2AccountServerApp {
                     authenticator: authenticator,
                     handler: .init(resolver: mediaDownloads)
                 ).register(on: authenticatedAccountRoutes)
-                // Every distinct physical owner hosts resource sessions and durable jobs.
-                for (ownerID, ownerDatabase) in accountStorageDatabases {
-                    let variants = transformer.map { transformer in
-                        V2ResourceVariantProcessor(database: ownerDatabase, registry: resourceRegistry, transformer: transformer,
-                            allocate: { binding in
-                                return try storageAssembly.allocate(binding: binding)
-                            })
-                    }
-                    let scanner = try V2MediaScanWorker(store: PostgresV2MediaScanStore(database: ownerDatabase),
-                        provider: V2PlacementMediaScanner(database: ownerDatabase, registry: resourceRegistry,
-                            scanner: resourceScanner, variants: variants, mediaProbe: mediaProbe), leaseDuration: 300)
-                    let purger = try V2MediaPurgeWorker(store: PostgresV2MediaPurgeStore(database: ownerDatabase),
-                        provider: V2PlacementMediaPurger(database: ownerDatabase, registry: resourceRegistry,
-                            uploads: try V2BoundMediaProvider(database: ownerDatabase, registry: resourceRegistry, delivery: resourceDelivery, transports: configuredTransports)))
-                    let retention = try V2MediaRetentionWorker(store: PostgresV2MediaRetentionStore(database: ownerDatabase))
-                    let recovery = V2ResourceRecoveryWorker(database: ownerDatabase, service: resourceService)
-                    let stagingCleanup = V2ResourceStagingCleanupWorker(database: ownerDatabase, service: resourceService)
-                    // Each durable queue owns its loop: a slow provider must not
-                    // delay expiry, crash recovery, or deletion on the same owner.
-                    let maintenance: [(String, @Sendable () async throws -> Void)] = [
-                        ("resource_recovery", { try await recovery.runOnce(limit: 16) }),
-                        ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) }),
-                        ("resource_import", { try await resourceImports.runOnce(ownerID: ownerID, limit: 16) }),
-                        ("resource_scan", { _ = try await scanner.runOnce(limit: 16) }),
-                        ("resource_retention", { _ = try await retention.runOnce(limit: 16) }),
-                        ("resource_purge", { _ = try await purger.runOnce(limit: 16) })
-                    ]
-                    for (worker, runOnce) in maintenance {
-                        await runtimeTasks.start(worker) {
-                            while !Task.isCancelled {
-                                do { try await runOnce() }
-                                catch is CancellationError { break }
-                                catch { V2ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
-                                do { try await v2Sleep(for: .milliseconds(200)) } catch { break }
-                            }
+                let variants = transformer.map { transformer in
+                    V2ResourceVariantProcessor(database: database, registry: resourceRegistry, transformer: transformer,
+                        allocate: { binding in
+                            return try storageAssembly.allocate(binding: binding)
+                        })
+                }
+                let scanner = try V2MediaScanWorker(store: PostgresV2MediaScanStore(database: database),
+                    provider: V2PlacementMediaScanner(database: database, registry: resourceRegistry,
+                        scanner: resourceScanner, variants: variants, mediaProbe: mediaProbe), leaseDuration: 300)
+                let purger = try V2MediaPurgeWorker(store: PostgresV2MediaPurgeStore(database: database),
+                    provider: V2PlacementMediaPurger(database: database, registry: resourceRegistry,
+                        uploads: mediaProvider))
+                let retention = try V2MediaRetentionWorker(store: PostgresV2MediaRetentionStore(database: database))
+                let recovery = V2ResourceRecoveryWorker(database: database, service: resourceService)
+                let stagingCleanup = V2ResourceStagingCleanupWorker(database: database, service: resourceService)
+                // Each durable queue owns its loop: a slow provider must not
+                // delay expiry, crash recovery, or deletion on the same owner.
+                let maintenance: [(String, @Sendable () async throws -> Void)] = [
+                    ("resource_recovery", { try await recovery.runOnce(limit: 16) }),
+                    ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) }),
+                    ("resource_import", { try await resourceImports.runOnce(ownerID: configuration.databaseURL, limit: 16) }),
+                    ("resource_scan", { _ = try await scanner.runOnce(limit: 16) }),
+                    ("resource_retention", { _ = try await retention.runOnce(limit: 16) }),
+                    ("resource_purge", { _ = try await purger.runOnce(limit: 16) })
+                ]
+                for (worker, runOnce) in maintenance {
+                    await runtimeTasks.start(worker) {
+                        while !Task.isCancelled {
+                            do { try await runOnce() }
+                            catch is CancellationError { break }
+                            catch { V2ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
+                            do { try await v2Sleep(for: .milliseconds(200)) } catch { break }
                         }
                     }
                 }

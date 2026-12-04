@@ -840,8 +840,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }, stage: { placement, page, _ in
                 try await owner.stage(intent: placement, page: page)
             })
-            let store = PostgresV2GroupCreationOperationStore(database: resources.database(.psql),
-                selector: try .init(shardIDs: ["rooms-01"]), bootstrap: bootstrap, capacityProfile: profile)
+            let store = try PostgresV2GroupCreationOperationStore(database: resources.database(.psql),
+                roomShardID: "rooms-01", bootstrap: bootstrap, capacityProfile: profile)
             func create(_ members: [UserID], operation: GroupRoomOperationID, title: String) async throws -> (V2GroupCreationIntent, V2GroupCreationReceipt, RoomID) {
                 let canonical = try V2GroupCreationAudience.canonical(members, actorUserID: actor)
                 let intent = try V2GroupCreationIntent(identity: .init(accountID: actor, scope: .account(actor), operation: .groupRoom(operation)),

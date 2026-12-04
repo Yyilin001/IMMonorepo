@@ -60,62 +60,14 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
         // Durable data-owner checks remain in transactions; Actor lifetime governs execution.
         let userRouter = prepared.projection.userShardRouter
         let roomRouter = prepared.projection.roomShardRouter
-        var roomHeads: [String: PostgresV2RealtimeRoomHeadReader] = [:]
-        var registrationKeys: [String: String] = [:]
-        for location in configuration.roomShardStorage {
-            guard let db = prepared.topology.databaseForRole(for: .delivery, url: location.databaseURL) else {
-                throw V2RealtimeDirectoryError.wrongOwner
-            }
-            let key = location.databaseURL + "\u{0}" + location.schema
-            registrationKeys[location.shardID] = key
-            roomHeads[key] = try .init(database: db, schema: location.schema)
-        }
-        var userHeads: [String: PostgresV2UserSyncWakeStore] = [:]
-        var userKeys: [String: String] = [:]
-        var userWakeStores: [any V2UserSyncWakeStore] = []
-        var userLocations: Set<String> = []
-        for location in configuration.userShardStorage {
-            let storage = try prepared.topology.deliveryUserShardStorage.location(for: location.bucket)
-            let store = try PostgresV2UserSyncWakeStore(database: storage.database, schema: storage.schema)
-            let key = location.databaseURL + "\u{0}" + location.schema
-            userKeys[location.bucket] = key
-            userHeads[key] = store
-            if userLocations.insert(location.databaseURL + "\u{0}" + location.schema).inserted { userWakeStores.append(store) }
-        }
-        // Group physical aliases before loading persistent journal identities.
-        // Authentication authority belongs only to the configured control DB.
-        var journalAliases: [String: Set<String>] = [:]
-        var journalRegistrations: [String: GatewayJournalSourceCatalog.Registration] = [:]
-        for location in configuration.roomShardStorage {
-            let key = location.databaseURL + "\u{0}" + location.schema
-            guard let db = prepared.topology.databaseForRole(for: .maintenance, url: location.databaseURL) else {
-                throw V2RealtimeDirectoryError.wrongOwner
-            }
-            journalAliases[key, default: []].insert(location.shardID)
-            journalRegistrations[key] = .init(logicalAliases: [], database: db, schema: location.schema,
-                isAuthenticationSource: location.databaseURL == configuration.databaseURL && location.schema == "im_v2")
-        }
-        for location in configuration.userShardStorage {
-            let key = location.databaseURL + "\u{0}" + location.schema
-            guard let db = prepared.topology.databaseForRole(for: .maintenance, url: location.databaseURL) else {
-                throw V2RealtimeDirectoryError.wrongOwner
-            }
-            journalAliases[key, default: []].insert("user:" + location.bucket)
-            journalRegistrations[key] = .init(logicalAliases: [], database: db, schema: location.schema,
-                isAuthenticationSource: location.databaseURL == configuration.databaseURL && location.schema == "im_v2")
-        }
-        let controlKey = configuration.databaseURL + "\u{0}im_v2"
-        guard let controlDatabase = prepared.topology.databaseForRole(for: .maintenance, url: configuration.databaseURL) else {
-            throw V2RealtimeDirectoryError.wrongOwner
-        }
-        journalAliases[controlKey, default: []].insert("control")
-        journalRegistrations[controlKey] = .init(logicalAliases: [], database: controlDatabase, isAuthenticationSource: true)
-        let catalog = try await GatewayJournalSourceCatalog.load(registrations: journalRegistrations.map { key, value in
-            .init(logicalAliases: journalAliases[key] ?? [], database: value.database, schema: value.schema,
-                isAuthenticationSource: value.isAuthenticationSource)
-        })
-        let heads = RecoveryHeads(userRouter: userRouter,
-            roomKeys: registrationKeys, userKeys: userKeys, rooms: roomHeads, users: userHeads, metrics: metrics)
+        let room = configuration.fixedStorage.room
+        let user = configuration.fixedStorage.user
+        let roomHead = try PostgresV2RealtimeRoomHeadReader(database: prepared.topology.deliveryDatabase, schema: room.schema)
+        let userHead = try PostgresV2UserSyncWakeStore(database: prepared.topology.deliveryDatabase, schema: user.schema)
+        let catalog = try await GatewayJournalSourceCatalog.load(logicalAliases: [room.shardID, "user:" + user.bucket, "control"],
+                database: prepared.topology.maintenanceDatabase, schema: room.schema, isAuthenticationSource: true)
+        let heads = RecoveryHeads(userRouter: userRouter, roomID: room.shardID, userBucket: user.bucket,
+            roomStore: roomHead, userStore: userHead, metrics: metrics)
         let topic: V2ActorRealtimePublisher.TopicResolver = { kind, id in
             switch kind {
             case .roomEvents, .roomTyping:
@@ -294,7 +246,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             }
         }
         metrics.registrations(1)
-        return GatewayActorRealtimeRuntime(publisher: publisher, metrics: metrics, userSyncWakeStores: userWakeStores,
+        return GatewayActorRealtimeRuntime(publisher: publisher, metrics: metrics, userSyncWakeStores: [userHead],
             userInterests: userInterests, coordinator: coordinator, fanout: fanout,
             ingress: ingress, stopTransport: stop, refresh: refresh, journal: journal, snapshot: {
                 var value = await metrics.actorRealtimeMetricsSnapshot()
@@ -367,10 +319,10 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
 
     private struct RecoveryHeads: Sendable {
         let userRouter: V2StaticUserShardRouter
-        let roomKeys: [String: String]
-        let userKeys: [String: String]
-        let rooms: [String: PostgresV2RealtimeRoomHeadReader]
-        let users: [String: PostgresV2UserSyncWakeStore]
+        let roomID: String
+        let userBucket: String
+        let roomStore: PostgresV2RealtimeRoomHeadReader
+        let userStore: PostgresV2UserSyncWakeStore
         let metrics: V2ActorRealtimeMetrics
         func read(_ topics: [V2RealtimeTopic]) async throws -> [V2RealtimeTopic: V2RealtimeRecoveryHeadOutcome] {
             guard topics.count <= 128 else { throw V2RealtimeDirectoryError.invalidInput }
@@ -405,46 +357,40 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                 guard UUID(uuidString: topic.id) != nil else { result[topic] = .unavailable(.invalid); continue }
                 valid.append(topic)
             }
-            let durableRooms = valid.filter { $0.kind == .roomEvents }
-            var roomGroups: [String: [V2RealtimeTopic]] = [:]
-            for topic in durableRooms {
-                guard let key = roomKeys[topic.owner.shardID], rooms[key] != nil else {
-                    result[topic] = .unavailable(.wrongOwner); continue
-                }
-                roomGroups[key, default: []].append(topic)
+            let values = valid.filter { topic in
+                guard topic.kind == .roomEvents else { return false }
+                guard topic.owner.shardID == roomID else { result[topic] = .unavailable(.wrongOwner); return false }
+                return true
             }
-            for owner in roomGroups.keys.sorted() {
-                guard let store = rooms[owner], let values = roomGroups[owner] else { continue }
+            if !values.isEmpty {
                 do {
-                    let heads = try await store.heads(topics: values)
+                    let heads = try await roomStore.heads(topics: values)
                     guard Set(heads.keys) == Set(values) else { throw V2RealtimeDirectoryError.corruptPersistenceState }
                     result.merge(heads) { _, next in next }
                 } catch {
-                    // One actual shared query failed. Do not launch scalar
-                    // retries or prevent another physical group from reading.
                     for topic in values { result[topic] = .unavailable(.dependency) }
                 }
             }
             let userTopics = valid.filter { $0.kind == .userSync }
             let ids = userTopics.map { UserID(uuid: UUID(uuidString: $0.id)!) }
-            var grouped: [String: [V2RealtimeTopic]] = [:]
+            var userReads: [V2RealtimeTopic] = []
             do {
                 let routes = try await userRouter.routes(for: ids)
                 guard routes.count == userTopics.count else { throw V2RealtimeDirectoryError.corruptPersistenceState }
                 for (topic, route) in zip(userTopics, routes) {
                     guard topic.owner.shardID == "user:" + route.bucket, topic.owner.epoch == route.observedRouterEpoch,
-                          let key = userKeys[route.bucket], users[key] != nil else {
+                          route.bucket == userBucket else {
                         result[topic] = .unavailable(.wrongOwner); continue
                     }
-                    grouped[key, default: []].append(topic)
+                    userReads.append(topic)
                 }
             } catch {
                 for topic in userTopics { result[topic] = .unavailable(.dependency) }
             }
-            for bucket in grouped.keys.sorted() {
-                guard let store = users[bucket], let values = grouped[bucket] else { continue }
+            if !userReads.isEmpty {
+                let values = userReads
                 do {
-                    let heads = try await store.highWatermarks(userIDs: values.map { UserID(uuid: UUID(uuidString: $0.id)!) })
+                    let heads = try await userStore.highWatermarks(userIDs: values.map { UserID(uuid: UUID(uuidString: $0.id)!) })
                     for topic in values {
                         if let head = heads[UserID(uuid: UUID(uuidString: topic.id)!)] { result[topic] = .available(head) }
                         else { result[topic] = .unavailable(.dependency) }

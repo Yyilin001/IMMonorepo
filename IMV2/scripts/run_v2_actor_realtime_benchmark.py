@@ -369,7 +369,7 @@ def account_env(args, database, actors, manifest):
                   IMV2_ROOM_ACTOR_CONFIGURATION_FILE=str(actors/'account'/'configuration.json'),
                   IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP='8',
                   IM_V2_ACCOUNT_LISTEN_HOST='127.0.0.1',IM_V2_ACCOUNT_LISTEN_PORT=str(args.account_port),
-                  IM_V2_ACCOUNT_CLIENT_RATE_LIMIT_MAX_REQUESTS='10000000',IM_V2_MAX_USER_SHARD_STORES='1')
+                  IM_V2_ACCOUNT_CLIENT_RATE_LIMIT_MAX_REQUESTS='10000000')
     values.pop('IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP', None)
     # The gateway's sync budget does not change the Account pool.
     values.update(IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP='1', IM_V2_SYNC_DATABASE_WORK_LIMIT='1')

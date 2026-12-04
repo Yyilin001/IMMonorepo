@@ -50,16 +50,13 @@ public struct V2OperatorReplayRuntimeConfiguration: Sendable {
     /// 账号停用请求的运维主体标识。
     public let accountDisableOperatorPrincipal: String
     /// 用户分片存储配置。
-    public let userShardStorage: [V2UserShardStorageConfiguration]
-    /// 房间分片存储配置；未配置时为空列表。
-    public let roomShardStorage: [V2RoomShardStorageConfiguration]
+    public let fixedStorage: V2FixedShardSources
     /// 能力档位标识。
     public let capabilityProfile: String
 
     /// 从运行环境解析并校验全部配置。
     ///
-    /// 房间分片注册表可以缺省：此时转发重放没有可用的归属，也不会回退到控制库。
-    /// 数据库策略会分别针对主库与用户分片、再针对全部数据库地址做一次整体校验。
+    /// 房间和用户存储清单均为必需项。进程仅连接主库。
     ///
     /// - Parameter environment: 读取环境变量的运行时视图。
     /// - Throws: 任一必需变量缺失时抛出
@@ -96,20 +93,10 @@ public struct V2OperatorReplayRuntimeConfiguration: Sendable {
         }
         accountDisableOperatorPrincipal = accountDisablePrincipal
         capabilityProfile = try v2RequiredEnvironmentValue("IM_V2_CAPABILITY_PROFILE", environment: environment)
-        userShardStorage = try V2UserShardStorageConfiguration.parseRegistryJSON(
-            v2RequiredEnvironmentValue("IM_V2_USER_SHARD_STORES_JSON", environment: environment)
-        )
-        // 没有房间注册表时，个人事件和转发重放都没有已配置的来源所有者，
-        // 也绝不回退到控制数据库。
-        if let raw = environment.value(for: "IM_V2_ROOM_SHARD_STORES_JSON") {
-            roomShardStorage = try V2RoomShardStorageConfiguration.parseRegistryJSON(raw)
-        } else { roomShardStorage = [] }
-        try databasePolicy.validate(
-            primaryDatabaseURL: databaseURL,
-            userShardStorage: userShardStorage
-        )
-        try databasePolicy.validate(databaseURLs: [databaseURL] + userShardStorage.map(\.databaseURL) + roomShardStorage.map(\.databaseURL),
-            connectionsPerEventLoopPerPhysicalStore: databasePolicy.maximumConnectionsPerEventLoop)
+        fixedStorage = try .init(primaryURL: databaseURL,
+            roomJSON: environment.value(for: "IM_V2_ROOM_SHARD_STORES_JSON"),
+            userJSON: environment.value(for: "IM_V2_USER_SHARD_STORES_JSON"))
+        try databasePolicy.validateConnectionBudget()
     }
 
 }

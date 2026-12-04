@@ -168,7 +168,7 @@ public enum V2PolicyMemoryEvent: String, CaseIterable, Sendable {
 }
 
 public struct V2SendOperationBatchMetricsSnapshot: Equatable, Sendable {
-    public var policyMemoryEvents: [V2PolicyMemoryEvent: UInt64] = [:]
+    public var policyMemoryEvents: [V2PolicyMemoryEvent: UInt64] = Dictionary(uniqueKeysWithValues: V2PolicyMemoryEvent.allCases.map { ($0, 0) })
     public var inFlightBatches = 0
     public var attemptedBatches: UInt64 = 0
     public var submittedCommands: UInt64 = 0

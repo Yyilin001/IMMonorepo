@@ -19,8 +19,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 capacityProfile: profile, now: { now })
             let port = V2ActorCreationBootstrapPort(execute: { command, _ in try await bootstrap.execute(command) },
                 stage: { intent, page, _ in try await bootstrap.stage(intent: intent, page: page) })
-            let direct = PostgresV2DirectRoomOperationStore(database: database,
-                routes: V2PostgresRoomShardRouter(database: database), selector: try .init(shardIDs: ["room-a"]), bootstrap: port)
+            let direct = try PostgresV2DirectRoomOperationStore(database: database,
+                routes: V2PostgresRoomShardRouter(database: database), roomShardID: "room-a", bootstrap: port)
             let messages = V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0),
                 capacityProfile: profile, limits: try .init(maxUTF8Bytes: 64), now: { now })

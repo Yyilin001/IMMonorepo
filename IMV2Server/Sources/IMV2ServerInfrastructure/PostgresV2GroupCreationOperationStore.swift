@@ -10,11 +10,14 @@ import SQLKit
 /// room-owner I/O. Finalizing is irreversible; closure cannot race creation.
 public struct PostgresV2GroupCreationOperationStore: Sendable {
     private let database: any Database
-    private let selector: V2GroupRoomShardSelector
+    private let roomShardID: String
     private let bootstrap: V2ActorCreationBootstrapPort
     private let capacityProfile: V2CapacityProfile
-    public init(database: any Database, selector: V2GroupRoomShardSelector, bootstrap: V2ActorCreationBootstrapPort, capacityProfile: V2CapacityProfile) {
-        self.database = database; self.selector = selector; self.bootstrap = bootstrap; self.capacityProfile = capacityProfile
+    public init(database: any Database, roomShardID: String, bootstrap: V2ActorCreationBootstrapPort, capacityProfile: V2CapacityProfile) throws {
+        self.database = database
+        self.roomShardID = try V2RoomShardRoute(shardID: roomShardID, epoch: 0).shardID
+        self.bootstrap = bootstrap
+        self.capacityProfile = capacityProfile
     }
     public func begin(_ intent: V2GroupCreationIntent, now: Date = Date()) async throws -> V2GroupCreationOperationResult {
         try await database.transaction { tx in
@@ -187,9 +190,8 @@ public struct PostgresV2GroupCreationOperationStore: Sendable {
         return .progress(try .init(intent: intent, roomID: .init(uuid: row.roomID), phase: phase, acceptedMemberCount: members.count, acceptedPrefixDigest: V2GroupCreationAudience.digest(members), copiedMemberCount: row.copied))
     }
     private func insert(_ intent: V2GroupCreationIntent, phase: String, receipt: V2GroupCreationReceipt?, now: Date, sql: any SQLDatabase) async throws {
-        let operation = try GroupRoomOperationID(intent.identity.operation.rawOperationID)
         let encodedReceipt = try receipt.map { try json($0) }
-        try await sql.raw("INSERT INTO im_v2.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationUUID(intent)),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: selector.shardID(actorUserID: intent.identity.accountID, operationID: operation)),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
+        try await sql.raw("INSERT INTO im_v2.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationUUID(intent)),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: self.roomShardID),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
     }
     private func insertTerminal(_ intent: V2GroupCreationIntent, outcome: V2GroupCreationTerminalOutcome, now: Date, sql: any SQLDatabase) async throws -> V2GroupCreationOperationResult {
         let receipt = try V2GroupCreationReceipt(intent: intent, outcome: outcome, resolvedAtMilliseconds: milliseconds(now))
