@@ -566,7 +566,7 @@ private actor V2RoomServerActivation {
                     if !bound { V2RoomSubscriptionOwnerFailureMetrics.shared.record(.pumpBindRefused) }
                     return .roomSubscription(bound ? .activated : .failure(.overloaded))
                 case .unsubscribe(let value):
-                    try await owner.unsubscribe(gateway: value.gatewayDescriptor.identity, userID: value.actorUserID, memberRevision: value.memberRevision, token: token, deadline: callDeadline)
+                    try await owner.unsubscribe(gateway: value.gatewayDescriptor.identity, userID: value.actorUserID, memberRevision: value.memberRevision, expectedFence: value.expectedFence, token: token, deadline: callDeadline)
                     return .roomSubscription(.unsubscribed)
                 }
             } catch {

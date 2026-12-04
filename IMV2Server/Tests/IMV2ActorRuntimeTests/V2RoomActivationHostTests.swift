@@ -698,6 +698,32 @@ struct V2RoomActivationHostTests {
         #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
     }
 
+    @Test("capacity pressure retires a genuinely idle room before its normal timeout")
+    func pressureRetiresIdleRoom() async throws {
+        let fixture = try Fixture(maximumActiveRooms: 1, waiters: 2, idleMilliseconds: 30_000)
+        await fixture.host.start()
+        do {
+            guard case .ready(let old) = try await fixture.activate().value else {
+                throw V2RoomCallFailure.notAccepted(.unavailable)
+            }
+            try await Task.sleep(for: .milliseconds(1_100))
+            let other = RoomID(uuid: UUID())
+            await #expect(throws: V2RoomCallFailure.notAccepted(.roomCapacityExhausted)) {
+                _ = try await fixture.activate(roomID: other).value
+            }
+            try await waitUntil { await fixture.host.snapshot().completedIdleRetirements == 1 }
+            #expect(fixture.host.localReadyToken(for: old.roomID) == nil)
+            guard case .ready(let next) = try await fixture.activate(roomID: other).value else {
+                throw V2RoomCallFailure.notAccepted(.unavailable)
+            }
+            #expect(next.roomID == other)
+        } catch {
+            _ = await fixture.host.stop(deadline: .now + .seconds(2))
+            throw error
+        }
+        #expect((await fixture.host.stop(deadline: .now + .seconds(2))).completed)
+    }
+
     @Test("idle passivation closes admission and permits a new epoch")
     func idlePassivation() async throws {
         let fixture = try Fixture(idleMilliseconds: 60)
@@ -722,68 +748,149 @@ struct V2RoomActivationHostTests {
         #expect(await fixture.host.snapshot().completedIdleRetirements == 1)
     }
 
-    @Test("wake coalescing retains every changed room and an old observer cannot consume a successor")
-    func coalescedChangedRooms() async throws {
-        let fixture = try Fixture(maximumActiveRooms: 4, waiters: 8)
-        await fixture.host.start()
-        let first = await fixture.host.changes()
-        #expect(await fixture.host.takeChanges(observerID: first.id) == .rescan)
-        let rooms = Set((0..<3).map { _ in RoomID(uuid: UUID()) })
-        for room in rooms {
-            _ = try await fixture.host.activate(roomID: room, owner: fixture.owner, deadline: .now + .seconds(1))
+    private actor GatedRoomOwner: V2RoomDataOwnerResolving {
+        let gate: Gate
+        let dataOwner: V2RoomDataOwner
+        var calls = 0
+        init(_ gate: Gate, _ owner: V2RoomDataOwner) { self.gate = gate; dataOwner = owner }
+        func owner(for roomID: RoomID) async throws -> V2RoomDataOwner {
+            calls += 1
+            await gate.wait()
+            return dataOwner
         }
-        #expect(await fixture.host.takeChanges(observerID: first.id) == .rooms(rooms))
-        #expect(await fixture.host.takeChanges(observerID: first.id) == .rooms([]))
-        let successor = await fixture.host.changes()
-        #expect(await fixture.host.takeChanges(observerID: first.id) == nil)
-        #expect(await fixture.host.takeChanges(observerID: successor.id) == .rescan)
-        await fixture.host.stopObservingChanges(observerID: first.id)
-        #expect(await fixture.host.takeChanges(observerID: successor.id) == .rooms([]))
-        #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
-        await fixture.host.stopObservingChanges(observerID: successor.id)
     }
 
-    @Test("a stalled delta observer stays bounded across room churn and requests one rescan")
-    func changedRoomsOverflowRescan() async throws {
-        let fixture = try Fixture(maximumActiveRooms: 2, idleMilliseconds: 50)
-        await fixture.host.start()
-        let feed = await fixture.host.changes()
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rescan)
-        for _ in 0..<3 {
-            _ = try await fixture.host.activate(roomID: RoomID(uuid: UUID()), owner: fixture.owner,
-                deadline: .now + .seconds(1))
-            try await waitUntil {
-                let state = await fixture.host.snapshot()
-                return state.activeRooms == 0 && state.retiringRooms == 0
-            }
+    @Test("a cold receipt query checks its owner shard and does not activate or execute a room")
+    func receiptQueryWithoutActivation() async throws {
+        let config = try V2RoomRuntimeConfiguration(maximumConcurrentResolutions: 1)
+        let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+        let owner = try V2RoomDataOwner(shardID: "rooms", epoch: 1), gate = Gate()
+        let readerCalls = Mutex(0)
+        let room = RoomID(uuid: UUID())
+        let send = try V2MessageSendOperationCommand(command: .init(roomID: room, senderUserID: .init(uuid: UUID()),
+            clientMessageID: .init(uuid: UUID()), text: "receipt", limits: .init(maxUTF8Bytes: 32)),
+            firstSubmissionDeadlineMilliseconds: 1_900_000_000_000)
+        let query = try V2MessageSendOperationRecoveryRequest(identity: send.identity, fingerprint: send.fingerprint,
+            domainFingerprint: send.command.fingerprint)
+        let host = V2RoomCoreAddressing.Host(identity: identity, placement: FakePlacement(host: identity), configuration: config,
+            budget: .init(configuration: config), classify: { $0.turnSchedulingClass },
+            factory: .init { _ in .init(restore: { _ in Issue.record("unexpected restore") },
+                execute: { _ in .rolledBack(.invalidRequest) }, invalidateReservation: { _ in }, close: {}) })
+        let addressing = V2RoomCoreAddressing(host: host, owners: GatedRoomOwner(gate, owner), limits: config) { request, resolved, _ in
+            #expect(request == query && resolved == owner)
+            readerCalls.withLock { $0 += 1 }
+            return .unresolved
         }
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rescan)
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rooms([]))
-        #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
-        await fixture.host.stopObservingChanges(observerID: feed.id)
+        await host.start()
+        await gate.open()
+        let deadline = ContinuousClock.now + .seconds(3)
+        await #expect(throws: V2RoomCallFailure.notAccepted(.forbidden)) {
+            try await addressing.queryReceipt(query, authorizedShards: ["other"], deadline: deadline)
+        }
+        #expect(readerCalls.withLock { $0 } == 0)
+        #expect(try await addressing.queryReceipt(query, authorizedShards: ["rooms"], deadline: deadline) == .unresolved)
+        #expect(readerCalls.withLock { $0 } == 1)
+        #expect(await host.snapshot().activeRooms == 0)
+        #expect((await host.stop(deadline: deadline)).completed)
     }
 
-    @Test("coalesced lifecycle changes reconcile exact ready tokens")
-    func lifecycleChanges() async throws {
-        let fixture = try Fixture()
-        await fixture.host.start()
-        let feed = await fixture.host.changes()
-        var iterator = feed.wakes.makeAsyncIterator()
-        _ = try #require(await iterator.next())
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rescan)
-        guard case .ready(let token) = try await fixture.activate().value else {
-            Issue.record("expected ready"); return
+    @Test("recovery starts SQL for a ready owner while another room is still resolving")
+    func readySnapshotDoesNotWaitForColdOwner() async throws {
+        let config = try V2RoomRuntimeConfiguration(maximumConcurrentResolutions: 1)
+        let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+        let owner = try V2RoomDataOwner(shardID: "rooms", epoch: 1)
+        let coldGate = Gate(), reads = Mutex<[RoomID]>([])
+        let hot = RoomID(uuid: UUID()), cold = RoomID(uuid: UUID()), viewer = UserID(uuid: UUID())
+        let host = V2RoomCoreAddressing.Host(identity: identity, placement: FakePlacement(host: identity), configuration: config,
+            budget: .init(configuration: config), classify: { $0.turnSchedulingClass },
+            factory: .init(recoveryBatch: { items in
+                reads.withLock { $0.append(contentsOf: items.map { $0.query.roomID }) }
+                return .committed(items.map { .init(token: $0.token, query: $0.query, outcome: .result(.recovery(.state(.unavailable)))) })
+            }) { _ in .init(restore: { _ in }, execute: { _ in .rolledBack(.invalidRequest) }, invalidateReservation: { _ in }, close: {}) })
+        let addressing = V2RoomCoreAddressing(host: host, owners: GatedRoomOwner(coldGate, owner), limits: config)
+        await host.start()
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            _ = try await host.activate(roomID: hot, owner: owner, deadline: deadline)
+            let queries = [cold, hot].map { V2ActorRoomRecoveryItemQuery(roomID: $0, actorUserID: viewer, kind: .state) }
+            let batch = Task { await addressing.recover(queries, authorizedShards: ["rooms"], deadline: deadline) }
+            try await coldGate.waitForEntries(1)
+            try await waitUntil { reads.withLock { $0 == [hot] } }
+            await coldGate.open()
+            let answers = await batch.value
+            #expect(answers.map(\.query) == queries)
+            #expect(answers.allSatisfy { $0.outcome == .result(.recovery(.state(.unavailable))) })
+        } catch {
+            await coldGate.open()
+            _ = await host.stop(deadline: .now + .seconds(2))
+            throw error
         }
-        _ = try #require(await iterator.next())
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rooms([token.roomID]))
-        #expect(await fixture.host.readyTokens() == [token])
-        #expect(await fixture.host.isReady(token: token))
-        await fixture.host.beginDrain()
-        _ = try #require(await iterator.next())
-        #expect(await fixture.host.takeChanges(observerID: feed.id) == .rooms([token.roomID]))
-        #expect(!(await fixture.host.isReady(token: token)))
-        #expect(await fixture.host.readyTokens().isEmpty)
-        #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
+        #expect((await host.stop(deadline: .now + .seconds(2))).completed)
+    }
+
+    @Test("fixed Core coalesces cold lookup, caps waiting rooms, and leaves hot dispatch independent of cold work")
+    func addressingAdmission() async throws {
+        let config = try V2RoomRuntimeConfiguration(maximumConcurrentResolutions: 1)
+        let id = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+        let placement = FakePlacement(host: id), gate = Gate()
+        let owner = try V2RoomDataOwner(shardID: "rooms", epoch: 1)
+        let lookup = GatedRoomOwner(gate, owner)
+        let host = V2RoomCoreAddressing.Host(identity: id, placement: placement, configuration: config,
+            budget: .init(configuration: config), classify: { $0.turnSchedulingClass },
+            factory: .init { _ in .init(restore: { _ in }, execute: { _ in .rolledBack(.invalidRequest) },
+                invalidateReservation: { _ in }, close: {}) })
+        let addressing = V2RoomCoreAddressing(host: host, owners: lookup, limits: config)
+        let warm = RoomID(uuid: UUID()), cold = RoomID(uuid: UUID()), deadline = ContinuousClock.now + .seconds(5)
+        await host.start()
+        guard case .ready(let warmToken) = try await host.activate(roomID: warm, owner: owner, deadline: deadline) else {
+            Issue.record("failed to prepare hot room"); return
+        }
+        let first = Task { try await addressing.token(for: cold, authorizedShards: ["rooms"], deadline: deadline) }
+        try await gate.waitForEntries(1)
+        let sibling = Task { try await addressing.token(for: cold, authorizedShards: ["rooms"], deadline: deadline) }
+        try await waitUntil { await addressing.pendingWork.waiters == 2 }
+        first.cancel()
+        await expectFailure(.notAccepted(.cancelled), first)
+        #expect(try await addressing.token(for: warm, authorizedShards: ["rooms"], deadline: deadline) == warmToken)
+        await #expect(throws: V2RoomCallFailure.notAccepted(.forbidden)) {
+            try await addressing.token(for: warm, authorizedShards: ["unrelated"], deadline: deadline)
+        }
+        await #expect(throws: V2RoomCallFailure.notAccepted(.overloaded)) {
+            try await addressing.token(for: RoomID(uuid: UUID()), authorizedShards: ["rooms"], deadline: deadline)
+        }
+        await #expect(throws: V2RoomCallFailure.notAccepted(.deadlineExceeded)) {
+            try await addressing.token(for: cold, authorizedShards: ["rooms"], deadline: .now + .milliseconds(30))
+        }
+        #expect(await lookup.calls == 1)
+        await gate.open()
+        let token = try await sibling.value
+        #expect(try await addressing.token(for: cold, authorizedShards: ["rooms"], deadline: deadline) == token)
+        #expect(await host.snapshot().activeRooms == 2)
+        #expect(await lookup.calls == 1)
+        #expect(await addressing.pendingWork.lookups == 0)
+        #expect((await host.stop(deadline: deadline)).completed)
+    }
+
+    @Test("quiescing a cancelled cold query waits for its physical completion")
+    func addressingShutdown() async throws {
+        let config = try V2RoomRuntimeConfiguration()
+        let id = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+        let gate = Gate(), lookup = GatedRoomOwner(gate, try .init(shardID: "rooms", epoch: 1))
+        let host = V2RoomCoreAddressing.Host(identity: id, placement: FakePlacement(host: id), configuration: config,
+            budget: .init(configuration: config), classify: { $0.turnSchedulingClass },
+            factory: .init { _ in .init(restore: { _ in }, execute: { _ in .rolledBack(.invalidRequest) },
+                invalidateReservation: { _ in }, close: {}) })
+        let addressing = V2RoomCoreAddressing(host: host, owners: lookup, limits: config)
+        await host.start()
+        let pending = Task { try await addressing.token(for: RoomID(uuid: UUID()), authorizedShards: ["rooms"], deadline: .now + .seconds(5)) }
+        try await gate.waitForEntries(1)
+        #expect(!(await addressing.quiesce(deadline: .now + .milliseconds(30))))
+        await expectFailure(.notAccepted(.retired), pending)
+        #expect(await addressing.pendingWork.lookups == 1)
+        await gate.open()
+        #expect(await addressing.quiesce(deadline: .now + .seconds(2)))
+        #expect(await host.snapshot().activeRooms == 0)
+        #expect((await host.stop(deadline: .now + .seconds(2))).completed)
     }
 
     @Test("snapshot recovery bypasses a held command lane and pins lifecycle until actual settlement", arguments: [false, true])

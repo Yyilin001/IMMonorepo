@@ -35,9 +35,6 @@ public enum V2ActorRPCManifest {
         result.append(try await IMActorSystem.register(id: 1003, traffic: .rpc, actor: V2RoomHostEndpoint.self) {
             _ = try await $0.exchange(packet)
         })
-        result.append(try await IMActorSystem.register(id: 1004, traffic: .rpc, actor: V2RoomClusterActor.self) {
-            _ = try await $0.exchange(packet)
-        })
         result.append(try await IMActorSystem.register(id: 1005, traffic: .control, actor: V2RoomDiscoveryBeacon.self) {
             _ = try await $0.advertise(challenge)
         })
@@ -68,17 +65,17 @@ public enum V2ActorRPCManifest {
         result.append(try await IMActorSystem.register(id: 1014, traffic: .control, actor: V2RealtimeShardDiscoveryBeacon.self) {
             _ = try await $0.advertise(packet)
         })
-        result.append(try await IMActorSystem.register(id: 1015, traffic: .control, actor: V2RoomHostEndpoint.self) {
-            _ = try await $0.control(packet)
-        })
         result.append(try await IMActorSystem.register(id: 1016, traffic: .bulk, actor: V2RoomHostEndpoint.self) {
             _ = try await $0.transfer(packet)
         })
-        result.append(try await IMActorSystem.register(id: 1017, traffic: .message, actor: V2RoomClusterActor.self) {
+        result.append(try await IMActorSystem.register(id: 1017, traffic: .message, actor: V2RoomHostEndpoint.self) {
             _ = try await $0.submitMessage(packet)
         })
         result.append(try await IMActorSystem.register(id: 1018, traffic: .message, actor: V2RoomHostEndpoint.self) {
             _ = try await $0.submitMessageBatch(packet)
+        })
+        result.append(try await IMActorSystem.register(id: 1019, traffic: .control, actor: V2RoomHostEndpoint.self) {
+            _ = try await $0.updateSendWindow(packet)
         })
         return result
     }

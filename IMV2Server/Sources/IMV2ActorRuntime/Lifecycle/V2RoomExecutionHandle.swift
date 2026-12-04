@@ -46,6 +46,7 @@ final class V2RoomExecutionAuthority: Sendable {
     }
     func setPhase(_ phase: V2RoomActivationPhase) { state.withLock { $0.phase = phase } }
     var inFlight: Int { state.withLock { $0.inFlight } }
+    var ready: Bool { state.withLock { $0.phase == .ready } }
     func deadline() -> ContinuousClock.Instant? {
         state.withLock { value in
             guard value.phase == .ready || value.phase == .draining,
@@ -78,6 +79,7 @@ final class V2RoomExecutionAuthority: Sendable {
 public final class V2RoomExecutionHandle<Request: Sendable, Response: Sendable>:
     Sendable
 {
+    var readyToken: V2RoomActivationToken? { authority.ready ? token : nil }
     public let token: V2RoomActivationToken
     private let lane: V2RoomTurnLane<Request, Response>
     private let authority: V2RoomExecutionAuthority
@@ -93,14 +95,14 @@ public final class V2RoomExecutionHandle<Request: Sendable, Response: Sendable>:
         try await invoke(decodedInvocation: V2RoomInvocation(request), deadline: deadline)
     }
     func invoke(decodedInvocation: V2RoomInvocation<Request>,
-                deadline: ContinuousClock.Instant) async throws -> Response {
+                deadline: ContinuousClock.Instant, joinDispatchedWork: Bool = false) async throws -> Response {
         try Task.checkCancellation()
         guard deadline > .now else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
         try authority.admit()
         defer { authority.finish() }
         V2SendPathTrace.current?.mark("host_invoke_enter")
         V2SendPathTrace.current?.mark("host_lane_dispatch")
-        let result = try await lane.submit(decodedInvocation: decodedInvocation, deadline: deadline)
+        let result = try await lane.submit(decodedInvocation: decodedInvocation, deadline: deadline, joinDispatchedWork: joinDispatchedWork)
         V2SendPathTrace.current?.mark("host_lane_return")
         return result
     }

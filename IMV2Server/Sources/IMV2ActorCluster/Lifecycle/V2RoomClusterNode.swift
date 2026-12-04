@@ -37,6 +37,7 @@ public struct V2RoomClusterNodeConfiguration: Sendable {
     public let host: String
     public let port: Int
     public let tls: TLSConfiguration
+    public let maximumSendWindowRequests: Int?, maximumSendWindowBytes: Int?
     public let threadPoolSize: Int
     public let allowedShards: Set<String>
     public let serviceShardAccess: [V2ActorServiceID: Set<String>]
@@ -45,7 +46,8 @@ public struct V2RoomClusterNodeConfiguration: Sendable {
     /// 仍须提供 TLS 材料和私有信任根。
     public init(name: String, host: String, port: Int, tls: TLSConfiguration,
                 threadPoolSize: Int, allowedShards: Set<String>,
-                serviceShardAccess: [V2ActorServiceID: Set<String>]) throws {
+                serviceShardAccess: [V2ActorServiceID: Set<String>],
+                maximumSendWindowRequests: Int? = nil, maximumSendWindowBytes: Int? = nil) throws {
         guard !name.isEmpty, !host.isEmpty, (1...65_535).contains(port),
               (1...64).contains(threadPoolSize), !allowedShards.isEmpty,
               !serviceShardAccess.isEmpty,
@@ -60,6 +62,8 @@ public struct V2RoomClusterNodeConfiguration: Sendable {
         self.host = host
         self.port = port
         self.tls = tls
+        self.maximumSendWindowRequests = maximumSendWindowRequests
+        self.maximumSendWindowBytes = maximumSendWindowBytes
         self.threadPoolSize = threadPoolSize
         self.allowedShards = allowedShards
         self.serviceShardAccess = serviceShardAccess
@@ -90,16 +94,18 @@ public actor V2RoomClusterNode {
     private var localGeneration: UUID?
     private let policyMutations: (any V2PolicyMutationServing)?
     private let policyOwnership: (any V2PolicyOwnershipServing)?
+    private let addressing: V2RoomCoreAddressing
     private let forwardPairs: (any V2RoomForwardPairServing)?
 
     public init(configuration: V2RoomClusterNodeConfiguration, identity: V2ActorHostIdentity,
                 host: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>,
-                signer: V2ActorSigningIdentity, trust: V2ActorTrustStore,
+                addressing: V2RoomCoreAddressing, signer: V2ActorSigningIdentity, trust: V2ActorTrustStore,
                 authenticationLimits: V2ActorAuthenticationLimits,
                 runtimeConfiguration: V2RoomRuntimeConfiguration,
                 policyOwnership: (any V2PolicyOwnershipServing)? = nil,
                 policyMutations: (any V2PolicyMutationServing)? = nil,
                 forwardPairs: (any V2RoomForwardPairServing)? = nil) {
+        self.addressing = addressing
         self.configuration = configuration
         self.identity = identity
         self.host = host
@@ -132,12 +138,13 @@ public actor V2RoomClusterNode {
                                                 limits: authenticationLimits)
         let generation = UUID()
         let inbound = try V2RoomClusterInboundService(
-            identity: identity, host: host, authenticator: auth, signer: signer,
+            identity: identity, host: host, addressing: addressing, authenticator: auth, signer: signer,
             limits: authenticationLimits, allowedShards: configuration.allowedShards,
             serviceShardAccess: configuration.serviceShardAccess,
             maximumInboundRequests: runtimeConfiguration.maximumActivationWaitersPerHost,
+            maximumSendWindowRequests: configuration.maximumSendWindowRequests, maximumSendWindowBytes: configuration.maximumSendWindowBytes,
             localGeneration: generation,
-            actorSystem: system, policyOwnership: policyOwnership, policyMutations: policyMutations,
+            policyOwnership: policyOwnership, policyMutations: policyMutations,
             forwardPairs: forwardPairs
         )
         self.inbound = inbound
@@ -145,7 +152,6 @@ public actor V2RoomClusterNode {
         let endpoint = V2RoomHostEndpoint(actorSystem: system, service: inbound)
         self.endpoint = endpoint
         await host.start()
-        await inbound.startWatching()
         let descriptor = try V2RoomClusterHostDescriptor(
             identity: identity, endpointID: endpoint.id,
             address: configuration.host, port: configuration.port,

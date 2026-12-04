@@ -28,6 +28,8 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
     public let name: String
     public let address: String
     public let port: Int
+    public let maximumSendWindowRequests: Int?
+    public let maximumSendWindowBytes: Int?
     public let threadPoolSize: Int
     public let hostIdentity: V2ActorHostIdentity?
     public let signer: V2ActorSigningIdentity
@@ -103,9 +105,11 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
 
     init(document: Document, hostsRooms: Bool?, configuredShardIDs: Set<String>,
          batchWaitMilliseconds: Int64 = 2) throws {
+        let cpu = max(1, V2GatewayRuntimeConfiguration.effectiveCPUCount)
+        let rpcThreads = document.threadPoolSize ?? min(8, (cpu + 1) / 2)
         guard !document.name.isEmpty, document.name.utf8.count <= 128,
               Self.isDNSName(document.address),
-              (1...65_535).contains(document.port), (1...64).contains(document.threadPoolSize),
+              (1...65_535).contains(document.port), (1...64).contains(rpcThreads),
               document.singleCore == true, document.placementControl == nil,
               configuredShardIDs.count == 1,
               (1...256).contains(document.services.count), document.peers.count == 1,
@@ -195,9 +199,12 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
             allowed = []
             roomCapacity = 10_000 // Callers do not instantiate a room Host.
         }
-        // Discovery and the local admission gate use the same capacity.
+        // Cold work is bounded independently of network sessions. Preserve the
+        // measured upper bounds on larger machines, and reduce pressure under a CPU quota.
+        let coldCPU = min(8, cpu)
         let runtime = try V2RoomRuntimeConfiguration(maximumActiveRooms: roomCapacity,
-            batchWaitMilliseconds: batchWaitMilliseconds)
+            maximumConcurrentRestores: min(roomCapacity, 4 * coldCPU),
+            maximumConcurrentResolutions: 16 * coldCPU, batchWaitMilliseconds: batchWaitMilliseconds)
         guard Set(document.peers.flatMap(\.shardIDs)) == configuredShardIDs else {
             throw V2RoomActorApplicationConfigurationError.invalidConfiguration
         }
@@ -230,7 +237,13 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
         tls.certificateVerification = .fullVerification
         tls.trustRoots = .certificates(try NIOSSLCertificate.fromPEMFile(document.trustRootPath))
         self.name = document.name; self.address = document.address; self.port = document.port
-        self.threadPoolSize = document.threadPoolSize; self.hostIdentity = identity
+        guard document.maximumSendWindowRequests.map({ (1...1_000_000).contains($0) }) ?? true,
+              document.maximumSendWindowBytes.map({ $0 > 0 && $0 <= 1 << 40 }) ?? true else {
+            throw V2RoomActorApplicationConfigurationError.invalidConfiguration
+        }
+        self.maximumSendWindowRequests = document.maximumSendWindowRequests
+        self.maximumSendWindowBytes = document.maximumSendWindowBytes
+        self.threadPoolSize = rpcThreads; self.hostIdentity = identity
         self.signer = try .init(serviceID: signingID, privateKey: key)
         guard document.serviceMembershipShard == nil, document.trustAdmissionDirectory == nil,
               document.trustAdmissionAuthorityServiceID == nil else {
@@ -272,6 +285,7 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
             return shared.isEmpty ? nil : shared
         } : [:]
         self.runtime = runtime
+        if let bytes = maximumSendWindowBytes, bytes < runtime.maximumRequestBytes { throw V2RoomActorApplicationConfigurationError.invalidConfiguration }
         self.authentication = try .init(maximumRequestBytes: runtime.maximumRequestBytes)
     }
 
@@ -306,7 +320,9 @@ public struct V2RoomActorApplicationConfiguration: Sendable {
         let name: String
         let address: String
         let port: Int
-        let threadPoolSize: Int
+        var maximumSendWindowRequests: Int? = nil
+        var maximumSendWindowBytes: Int? = nil
+        let threadPoolSize: Int?
         let serviceID: String
         let hostID: UUID?
         let signingKeyPath: String

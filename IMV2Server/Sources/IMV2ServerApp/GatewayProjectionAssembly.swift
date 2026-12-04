@@ -14,7 +14,7 @@ struct GatewayProjectionAssembly {
     let maintenanceUserShardProjectionDelivery: V2PostgresUserShardProjectionDelivery
     let directRoomLogEventCache: V2DirectRoomLogEventCache?
     let preparedGroupEventPageCache: V2PreparedGroupEventPageCache?
-    let roomShardRouter: V2CachedRoomShardRouter
+    let roomShardRouter: V2PostgresRoomShardRouter
 
     /// 先建立默认用户路由，再为各数据库角色构造独立路由句柄。
     static func build(
@@ -67,9 +67,7 @@ struct GatewayProjectionAssembly {
                 shardCount: configuration.preparedGroupEventPageCacheShardCount
             ))
             : nil
-        let roomShardRouter = V2CachedRoomShardRouter(
-            source: V2PostgresRoomShardRouter(database: database)
-        )
+        let roomShardRouter = V2PostgresRoomShardRouter(database: database)
         return .init(
             userShardRouter: deploymentUserRouter,
             maintenanceUserShardRouter: maintenanceUserShardRouter,

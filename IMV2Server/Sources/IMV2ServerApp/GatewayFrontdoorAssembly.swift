@@ -20,7 +20,7 @@ struct GatewayFrontdoorAssembly {
     let prometheusTelemetry: V2PrometheusTelemetrySink
     let transportMetrics: V2GatewayTransportMetrics
     let directRoomLogAppendStageMetrics: V2DirectRoomLogAppendStageMetrics
-    let messageSendBudget: V2GatewayMessageSendBudget
+    let sendCapacity: V2GatewaySendCapacity
     let gatewayEventLoopLagMetrics: V2EventLoopLagMetrics
     let directSendPolicyCache: V2DirectSendPolicyCache
 
@@ -90,9 +90,9 @@ struct GatewayFrontdoorAssembly {
         ])
         let transportMetrics = V2GatewayTransportMetrics()
         let directRoomLogAppendStageMetrics = V2DirectRoomLogAppendStageMetrics()
-        let messageSendBudget = V2GatewayMessageSendBudget(
+        let sendCapacity = V2GatewaySendCapacity(
             maximumBytes: configuration.messageSendMaximumInFlightBytesProcess,
-            maximumRequests: configuration.messageSendMaximumInFlightProcess)
+            maximumRequests: configuration.messageSendMaximumInFlightProcess, workers: configuration.tcpEventLoopThreads)
         let gatewayEventLoopLagMetrics = V2EventLoopLagMetrics()
         let directSendPolicyCache = V2DirectSendPolicyCache(
             capacity: configuration.directSendPolicyCacheMaximumEntries
@@ -109,7 +109,7 @@ struct GatewayFrontdoorAssembly {
             prometheusTelemetry: prometheusTelemetry,
             transportMetrics: transportMetrics,
             directRoomLogAppendStageMetrics: directRoomLogAppendStageMetrics,
-            messageSendBudget: messageSendBudget,
+            sendCapacity: sendCapacity,
             gatewayEventLoopLagMetrics: gatewayEventLoopLagMetrics,
             directSendPolicyCache: directSendPolicyCache
         )

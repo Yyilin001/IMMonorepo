@@ -33,12 +33,12 @@ public struct V2PolicyHostedServices: Sendable {
     }
 }
 
-/// Gateway Host 与 Account/Operator 调用方共用的启动和停机组合入口。
-/// 领域服务接收 RoomDirectory；集群 ActorID 仅保留在此边界内。
+/// 固定 Room Core 和远端调用方共用的启动与停机入口。
+/// 领域服务通过 commands 按业务房间 ID 调用，房间激活只在 Core 内执行。
 public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
     public nonisolated let callerIncarnation: UUID
-    public nonisolated let directory: V2RoomDirectory
-    public nonisolated let reservations: V2RoomReservationCoordinator
+    public nonisolated let commands: V2RoomCoreCommands
+    private nonisolated let coreID: V2ActorHostID
     public nonisolated let configuration: V2RoomRuntimeConfiguration
     public nonisolated let serviceQualification: V2ActorServiceQualification?
     public nonisolated let realtimeDiscoveryPeers: [V2RealtimeShardDiscoveryPeer]
@@ -56,7 +56,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         case caller(V2RoomClusterClientNode)
     }
 
-    private init(policyPlacement: V2PolicyOwnerPlacement?, forwardPairs: V2RoomForwardPairService?, client: V2RoomClusterClient, trust: V2ActorTrustStore, callerIncarnation: UUID, directory: V2RoomDirectory, reservations: V2RoomReservationCoordinator,
+    private init(policyPlacement: V2PolicyOwnerPlacement?, forwardPairs: V2RoomForwardPairService?, client: V2RoomClusterClient, trust: V2ActorTrustStore, callerIncarnation: UUID, commands: V2RoomCoreCommands, coreID: V2ActorHostID,
                  configuration: V2RoomRuntimeConfiguration, node: Node,
                  qualificationChanged: @escaping @Sendable () async -> Void,
                  serviceQualification: V2ActorServiceQualification?,
@@ -67,8 +67,8 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         self.client = client
         self.trust = trust
         self.callerIncarnation = callerIncarnation
-        self.directory = directory
-        self.reservations = reservations
+        self.commands = commands
+        self.coreID = coreID
         self.configuration = configuration
         self.node = node
         self.qualificationChanged = qualificationChanged
@@ -103,10 +103,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
 
     package func forwardPair(_ pair: V2ActorForwardPairWire,
         deadline: ContinuousClock.Instant) async throws -> V2ActorForwardMessageResultWire {
-        guard policyPlacement != nil else { throw V2RoomActorApplicationError.invalidRole }
-        return try await directory.callForwardPair(pair, deadline: deadline) { [client] token, pair, deadline in
-            try await client.forwardPair(pair, token: token, deadline: deadline)
-        }
+        return try await client.forwardPair(pair, core: coreID, deadline: deadline)
     }
 
     /// Forward authenticated qualification changes without consulting membership
@@ -121,7 +118,9 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                              factory: V2RoomServerActivationFactory? = nil,
                              qualification: V2ActorServiceQualification? = nil,
                              policyServices: V2PolicyHostedServices? = nil,
-                             singleCoreEpoch: UInt64? = nil) async throws -> V2RoomActorApplication {
+                             singleCoreEpoch: UInt64? = nil,
+                             recoveryAdmission: V2DatabaseWorkAdmissionController? = nil,
+                             localForwardExecutors: [String: V2ActorForwardPairDomainExecutor] = [:]) async throws -> V2RoomActorApplication {
         if let services = policyServices {
             guard configuration.hostIdentity != nil, configuration.policyPlacement == services.placement,
                   factory != nil else { throw V2RoomActorApplicationError.invalidRole }
@@ -137,8 +136,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         let node: Node
         let runtimeHost: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>?
         let runtimeBudget: V2RoomCommandBudget?
-        let directory: V2RoomDirectory
-        let reservations: V2RoomReservationCoordinator
+        let pairService = policyServices?.forwardPairs ?? (localForwardExecutors.isEmpty ? nil : V2RoomForwardPairService(executors: localForwardExecutors))
         if let identity = configuration.hostIdentity {
             guard let factory, let qualification,
                   configuration.allowedShards.isSubset(of: Set(roomDatabases.keys)) else {
@@ -153,27 +151,49 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity,
                 placement: roomPlacement, configuration: runtime, budget: budget,
                 classify: { $0.turnSchedulingClass }, factory: factory.runtimeFactory(), qualification: qualification)
+            let addressing = V2RoomCoreAddressing(host: host, owners: V2RoomServerOwnerResolver(router: ownerRouter), limits: runtime) { request, owner, deadline in
+                guard let db = roomDatabases[owner.shardID] else { throw V2RoomCallFailure.notAccepted(.unavailable) }
+                if let recoveryAdmission {
+                    switch await recoveryAdmission.acquire(.interactiveRead, callerDeadline: deadline) {
+                    case .admitted: break
+                    case .cancelled: throw V2RoomCallFailure.notAccepted(.cancelled)
+                    case .rejected(.timeout): throw V2RoomCallFailure.notAccepted(.deadlineExceeded)
+                    case .rejected(.queueFull): throw V2RoomCallFailure.notAccepted(.overloaded)
+                    }
+                }
+                do {
+                    try Task.checkCancellation()
+                    let result = try await V2RoomSQLDeadline.withDeadline(deadline) {
+                        try await PostgresV2MessageSendOperationStore.queryRecovery(request, database: db)
+                    }
+                    await recoveryAdmission?.release(.interactiveRead)
+                    return result
+                } catch {
+                    await recoveryAdmission?.release(.interactiveRead)
+                    throw error
+                }
+            }
             runtimeHost = host
             runtimeBudget = budget
             let hostNode = V2RoomClusterNode(configuration: try .init(name: configuration.name,
                 host: configuration.address, port: configuration.port, tls: configuration.tls,
                 threadPoolSize: configuration.threadPoolSize, allowedShards: configuration.allowedShards,
-                serviceShardAccess: configuration.serviceShardAccess), identity: identity, host: host,
-                signer: configuration.signer, trust: configuration.trust,
+                serviceShardAccess: configuration.serviceShardAccess, maximumSendWindowRequests: configuration.maximumSendWindowRequests,
+                maximumSendWindowBytes: configuration.maximumSendWindowBytes), identity: identity, host: host,
+                addressing: addressing, signer: configuration.signer, trust: configuration.trust,
                 authenticationLimits: configuration.authentication, runtimeConfiguration: runtime,
                 policyOwnership: policyServices?.ownership, policyMutations: policyServices?.mutations,
-                forwardPairs: policyServices?.forwardPairs)
+                forwardPairs: pairService)
             do {
                 let descriptor = try await hostNode.start()
                 client = try await hostNode.makeClient(signer: configuration.signer,
                     trust: configuration.trust, limits: configuration.authentication)
                 try await client.installDiscovered(descriptor)
                 try await policyServices?.clientBinding?.bind(client, qualified: { await hostNode.readiness() })
-                directory = V2RoomDirectory(owners: V2RoomServerOwnerResolver(router: ownerRouter),
-                    placement: roomPlacement, hosts: client, transport: client, configuration: configuration.runtime)
-                reservations = V2RoomReservationCoordinator(operations: await directory.reservationOperations(),
-                    configuration: configuration.runtime)
-                try await policyServices?.forwardPairs?.bind(reservations)
+                if let pairService {
+                    try await pairService.bind(V2RoomReservationCoordinator(operations: addressing.reservations(authorizedShards: configuration.allowedShards),
+                        configuration: runtime))
+                }
                 node = .host(hostNode)
             } catch {
                 let startupError = error
@@ -197,11 +217,6 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                 runtimeConfiguration: configuration.runtime)
             do {
                 client = try await caller.start(discovery: roomDiscovery)
-                let owners = V2RoomServerOwnerResolver(router: ownerRouter)
-                directory = V2RoomDirectory(owners: owners, fixedHostID: core.hostID,
-                    hosts: client, transport: client, configuration: configuration.runtime)
-                reservations = V2RoomReservationCoordinator(operations: await directory.reservationOperations(),
-                    configuration: configuration.runtime)
                 node = .caller(caller)
             } catch {
                 let startupError = error
@@ -215,49 +230,26 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                 throw startupError
             }
         }
-        let application = V2RoomActorApplication(policyPlacement: policyPlacement, forwardPairs: policyServices?.forwardPairs, client: client, trust: configuration.trust, callerIncarnation: client.callerIncarnation, directory: directory, reservations: reservations,
+        let application = V2RoomActorApplication(policyPlacement: policyPlacement, forwardPairs: pairService, client: client, trust: configuration.trust, callerIncarnation: client.callerIncarnation, commands: client.commands(core: core.hostID), coreID: core.hostID,
                      configuration: configuration.runtime, node: node, qualificationChanged: { await runtimeHost?.qualificationDidChange() },
                      serviceQualification: qualification, realtimeDiscoveryPeers: configuration.realtimePeers,
                      metrics: {
-                         let location = await directory.snapshot()
                          return await .init(host: runtimeHost?.snapshot(), commands: runtimeBudget?.snapshot(),
-                             cachedLocations: location.cached, pendingResolutions: location.pending,
-                             activeResolutions: location.active, resolutionWaiters: location.waiters,
-                             directoryCalls: directory.callMetricsSnapshot(),
                              transportCalls: client.callMetricsSnapshot())
                      })
         return application
     }
 
-    /// Uses the actual resolved activation and its unique configured publisher;
-    /// neither a caller-provided grant nor discovery metadata can choose service.
-    public func resolveRoomSubscription(_ roomID: RoomID, deadline: ContinuousClock.Instant) async throws
-        -> (activation: V2RoomActivationToken, authenticatedServiceID: String) {
-        let activation = try await directory.resolve(roomID, deadline: deadline)
-        let service = try trust.configuredHostServiceID(for: activation.host.hostID, requiring: [.realtimePublish])
-        return (activation, service.rawValue)
+    public nonisolated func subscriptionPublisher() throws -> (host: V2ActorHostIdentity, serviceID: String) {
+        let host = try client.fixedCore(coreID)
+        let service = try trust.configuredHostServiceID(for: coreID, requiring: [.realtimePublish])
+        return (host, service.rawValue)
     }
 
-    public func subscribeRoom(_ command: V2RoomSubscriptionSubscribeCommand, token: V2RoomActivationToken,
-                              deadline: ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult {
-        try await client.subscribeRoom(command, token: token, deadline: deadline)
-    }
-
-    public func activateRoomSubscription(_ command: V2RoomSubscriptionActivateCommand, token: V2RoomActivationToken,
-                                         deadline: ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult {
-        try await client.activateRoomSubscription(command, token: token, deadline: deadline)
-    }
-
-    public func resetRoomSubscription(_ command: V2RoomSubscriptionResetCommand, token: V2RoomActivationToken,
-                                      deadline: ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult {
-        try await client.resetRoomSubscription(command, token: token, deadline: deadline)
-    }
-
-
-
-    public func unsubscribeRoom(_ command: V2RoomSubscriptionUnsubscribeCommand, token: V2RoomActivationToken,
-                                deadline: ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult {
-        try await client.unsubscribeRoom(command, token: token, deadline: deadline)
+    public nonisolated func subscription(_ command: V2RoomSubscriptionCommand, deadline: ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult {
+        let response = try await commands.call(.roomSubscription(command), principal: .user(command.actorUserID), deadline: deadline)
+        guard case .roomSubscription(let result) = response else { throw V2RoomCallFailure.outcomeUnknown }
+        return result
     }
 
     /// Creates a callback endpoint without granting the process room-host authority.
@@ -304,11 +296,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
     }
 
     public func roomRuntimeMetricsSnapshot() async -> V2RoomRuntimeMetricsSnapshot {
-        let base = await metrics()
-        return .init(host: base.host, commands: base.commands, cachedLocations: base.cachedLocations,
-            pendingResolutions: base.pendingResolutions, activeResolutions: base.activeResolutions,
-            resolutionWaiters: base.resolutionWaiters, directoryCalls: base.directoryCalls,
-            transportCalls: base.transportCalls, membership: nil)
+        await metrics()
     }
 
     public func roomAuthorityInvalidations() async -> AsyncStream<Void> {
@@ -328,8 +316,6 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
     /// 返回 false 表示共享数据库和传输资源仍须保持存活。
     /// 实际操作结束后，调用方可用更晚的期限重试。
     public func stop(deadline: ContinuousClock.Instant) async throws -> Bool {
-        await directory.drain()
-        async let directoryStopped = directory.quiesce(deadline: deadline)
         let nodeStopped: Bool
         do {
             switch node {
@@ -338,12 +324,8 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                 nodeStopped = result.completed
             case .caller(let caller): nodeStopped = try await caller.stop(deadline: deadline)
             }
-        } catch {
-            _ = await directoryStopped
-            throw error
         }
-        let resolutionsStopped = await directoryStopped
-        guard nodeStopped && resolutionsStopped else { return false }
+        guard nodeStopped else { return false }
         await forwardPairs?.close()
         return true
     }

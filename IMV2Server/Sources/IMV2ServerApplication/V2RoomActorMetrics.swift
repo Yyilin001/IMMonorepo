@@ -4,14 +4,11 @@ import IMV2ServerContracts
 /// 固定的进程内测量值。执行中和结果不明的工作仍持有命令许可，
 /// 因此未完成数量有意包含等待队列以外的工作。
 func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String] {
-    var values: [(String, Int, String)] = [
-        ("cached_locations", snapshot.cachedLocations, "Cached logical room locations."),
-        ("pending_resolutions", snapshot.pendingResolutions, "Pending logical room resolutions."),
-        ("active_resolutions", snapshot.activeResolutions, "Currently executing logical room resolutions."),
-        ("resolution_waiters", snapshot.resolutionWaiters, "Callers waiting for logical room resolution."),
-    ]
+    var values: [(String, Int, String)] = []
     if let host = snapshot.host {
         values += [
+            ("executing_rooms", host.executingRooms, "Rooms currently executing a serialized business turn."),
+            ("idle_subscription_rooms", host.idleSubscriptionRooms, "Ready rooms held by a live delivery subscription at their last idle inspection."),
             ("active_rooms", host.activeRooms, "Locally ready rooms with native execution authority."),
             ("pending_rooms", host.pendingRooms, "Rooms awaiting activation completion."),
             ("restoring_rooms", host.restoringRooms, "Concurrent room restoration operations."),
@@ -53,19 +50,8 @@ func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String
                   "# TYPE im_v2_room_actor_completed_idle_retirements_total counter",
                   "im_v2_room_actor_completed_idle_retirements_total \(host.completedIdleRetirements)"]
     }
-    let directory = snapshot.directoryCalls
     let transport = snapshot.transportCalls
     let counters: [(String, UInt64)] = [
-        ("cached_call_attempts", directory.cachedCalls),
-        ("cached_call_responses", directory.cachedResponses),
-        ("cached_call_misses", directory.cacheMisses),
-        ("location_invalidations", directory.locationInvalidations),
-        ("recovery_attempts", directory.recoveryAttempts),
-        ("recovery_waits", directory.recoveryWaits),
-        ("recovery_warm_items", directory.recoveryWarmItems),
-        ("recovery_cold_items", directory.recoveryColdItems),
-        ("recovery_host_cohorts", directory.recoveryHostCohorts),
-        ("recovery_host_items", directory.recoveryHostItems),
         ("recovery_batch_caller_timeouts", transport.batchCallerTimeouts),
         ("recovery_batch_caller_cancellations", transport.batchCallerCancellations),
         ("recovery_batch_rejected_global", transport.batchRejectedGlobal),
@@ -76,19 +62,16 @@ func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String
         ("send_remote_batched_items", transport.remoteBatchedMessages),
         ("unsent_message_submits", transport.unsentMessageSubmits),
         ("unsent_message_recoveries", transport.unsentMessageRecoveries),
-        ("send_transport_reference_evictions", transport.sendReferenceEvictions),
-        ("cached_local_calls", transport.cachedLocalCalls),
-        ("cached_remote_calls", transport.cachedRemoteCalls),
-        ("physical_lookups", transport.roomLookups),
         ("business_invocations", transport.roomInvocations),
-        ("reference_misses", transport.referenceMisses),
-        ("host_recovery_probes", transport.hostRecoveryProbes),
-        ("host_recovery_waits", transport.hostRecoveryWaits),
     ]
     for (suffix, value) in counters {
         let name = "im_v2_room_actor_" + suffix + "_total"
         lines += ["# HELP \(name) Process-local \(suffix) since startup.",
                   "# TYPE \(name) counter", "\(name) \(value)"]
+    }
+    for (resource, value) in transport.sendWindowOccupancy.sorted(by: { $0.key < $1.key }) {
+        let name = "im_v2_room_core_send_window_" + resource
+        lines += ["# TYPE \(name) gauge", "\(name) \(value)"]
     }
     let creditWaitMetric = "im_v2_actor_transport_rpc_message_credit_waits_total"
     lines += ["# HELP \(creditWaitMetric) Bounded outbound message credit queue events.",
@@ -101,12 +84,6 @@ func v2RoomActorMetricLines(_ snapshot: V2RoomRuntimeMetricsSnapshot) -> [String
               "# TYPE \(rpcMetric) counter"]
     for (reason, count) in transport.rpcAdmissionRejections.sorted(by: { $0.key < $1.key }) {
         lines.append("\(rpcMetric){reason=\"\(reason)\"} \(count)")
-    }
-    for (suffix, value) in [("recovering_rooms", directory.recoveringRooms),
-                            ("active_host_recoveries", transport.activeHostRecoveries)] {
-        let name = "im_v2_room_actor_" + suffix
-        lines += ["# HELP \(name) Current bounded recovery work.",
-                  "# TYPE \(name) gauge", "\(name) \(value)"]
     }
     lines += v2RoomRecoveryStageMetricLines(snapshot)
     return lines

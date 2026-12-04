@@ -1,5 +1,19 @@
+import Synchronization
 import NIOCore
 import IMActorWire
+
+/// The physical reply socket owns this state. A grant poll can inspect it
+/// without entering the channel EventLoop or retaining the channel.
+package final class IMReplyChannelState: Sendable {
+    @TaskLocal package static var current: IMReplyChannelState?
+    private let value = Atomic<UInt8>(0)
+    package var blocked: Bool { value.load(ordering: .acquiring) == 1 }
+    package var closed: Bool { value.load(ordering: .acquiring) == 2 }
+    // Only the channel's EventLoop writes these transitions.
+    package init() {}
+    package func setWritable(_ yes: Bool) { value.store(yes ? 0 : 1, ordering: .releasing) }
+    package func close() { value.store(2, ordering: .releasing) }
+}
 
 /// A message RPC can emit bounded parts before its terminal response. Only
 /// the terminal frame settles the transport call and releases its credit.

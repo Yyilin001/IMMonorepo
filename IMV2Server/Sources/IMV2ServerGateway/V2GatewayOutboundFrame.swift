@@ -31,6 +31,10 @@ struct V2ProtobufOutputBytes: SwiftProtobufContiguousBytes {
 /// Immutable owned bytes can cross task boundaries and be shared for fanout.
 /// Data conversion is confined to the public Data-based transport boundary.
 struct V2GatewayOutboundFrame: Sendable {
+    #if VolatileSendBenchmark
+    var benchmarkSendAccepted = false
+    #endif
+    var sendTicket: V2GatewaySendTicket?
     var heartbeatProbe: V2GatewayHeartbeatProbe?
     let header: V2Frame
     let buffer: ByteBuffer

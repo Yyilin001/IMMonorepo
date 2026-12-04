@@ -11,7 +11,19 @@ struct PostgresV2PolicyFactsSnapshotReader: Sendable {
     let schema: String
     var metrics: V2SendOperationBatchMetrics? = nil
 
+    #if VolatileSendBenchmark
+    // The benchmark accepts no policy mutations. Cache only facts actually read from the fixture.
+    private static let fixtureFacts = Mutex([V2PolicyAuthorizationScope: V2PolicyFactsSnapshot]())
+    #endif
+
     func read(scopes: [V2PolicyAuthorizationScope], sql: any SQLDatabase) async throws -> [V2PolicyFactsSnapshot] {
+        #if VolatileSendBenchmark
+        if let warm: [V2PolicyFactsSnapshot] = Self.fixtureFacts.withLock({ facts in
+            let found = scopes.compactMap { facts[$0.canonical] }
+            return found.count == scopes.count ? found : nil
+        }) { return warm }
+        try V2VolatileBenchmarkFixture.requireWarmup()
+        #endif
         let inputs = scopes.map { scope -> (String, UUID, UUID) in
             switch scope {
             case .account(let user): return ("account", user, user)
@@ -67,7 +79,7 @@ struct PostgresV2PolicyFactsSnapshotReader: Sendable {
         }
         guard rows.count == scopes.count else { throw V2PolicyAuthorizationLifecycleError.corruptPersistence }
         guard rows.allSatisfy({ $0.pending_change_key == nil }) else { throw V2PolicyAuthorizationLifecycleError.busy }
-        return try zip(scopes, rows).enumerated().map { index, entry in
+        let values: [V2PolicyFactsSnapshot] = try zip(scopes, rows).enumerated().map { index, entry in
             let (scope, row) = entry
             guard row.position == Int64(index + 1) else { throw V2PolicyAuthorizationLifecycleError.corruptPersistence }
             let facts: V2PolicyOwnerFacts
@@ -85,6 +97,12 @@ struct PostgresV2PolicyFactsSnapshotReader: Sendable {
             }
             return try .init(scope: scope, version: row.revision, facts: facts)
         }
+        #if VolatileSendBenchmark
+        Self.fixtureFacts.withLock { facts in
+            for value in values { facts[value.scope] = value }
+        }
+        #endif
+        return values
     }
 
     private struct Row: Decodable, Sendable {

@@ -279,8 +279,9 @@ interactiveRead 聚合指标的分区，两目的计数之和应与聚合一致�
 包含这些已离队请求，不能只按业务成功数作分母。客户端不能指定purpose。
 
 旧 route-store 查询门及其 `im_v2_actor_realtime_route_query_*` 指标已经移除。
-热路径验证须观察 `route_lookup`/`realtime_owner_snapshot` 实际SQL Future
-以及ShardTransport缓存miss、前台/后台Receptionist lookup；后台发现仍计数。
+Gateway 的 `im_v2_gateway_message_send_*` 可区分本进程剩余、worker 剩余、转移中的额度和实际在途。各 worker 的观测不完全同时，诊断守恒优先取排空后的快照。Core 的 `im_v2_room_core_send_window_*` 以请求数和字节分别计量。先看 `free`（分配器空闲）、`unclaimed`（已授予、尚未收件）、`executing`（尚未结束）、`pending_return`（已结束待汇总）及 `fenced`（旧会话仍在执行）。Core 剩余较多而 Gateway 的 `gateway_core_window_wait_expired` 持续增加时，查看补窗 RPC、Peer 调度和物理回复通道是否可写。只有执行占用与房间或 SQL 排队同时增长时，才将排查重心移至执行端。参见[流控实施方案](../09-capacity/fixed-core-room-lifecycle-plan.md#gateway-core-send-flow-control)。
+
+普通发送使用固定 Core。Gateway 启动无需读取全部房间。检查隔离 PG 的发送窗口时，分别核对房间路由、策略、状态恢复及回执查询的实际 SQL 计数增量。冷房间恢复和其他读取业务应单独标注。
 `max` 均为进程生命周期高水位，不能冒充测量窗口内百分位。
 
 压测分析必须披露计数基线与尾部采样缺口。缺报告、缺节点、缺基线不能补零，

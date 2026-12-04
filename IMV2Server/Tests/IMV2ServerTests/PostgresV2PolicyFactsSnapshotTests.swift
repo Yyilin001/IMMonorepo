@@ -149,9 +149,9 @@ struct PostgresV2PolicyFactsSnapshotTests {
                     let service = SnapshotCountingService(service: .init(owners: directories[index], endpoint: names[index], cache: caches[index]))
                     serving.append(service)
                     let inbound = try V2RoomClusterInboundService(identity: identities[index], host: host,
-                        authenticator: .init(host: identities[index], trust: trust, limits: limits), signer: signers[index], limits: limits,
+                        addressing: .init(host: host, owners: SnapshotUnusedRoomResolver(), limits: configuration), authenticator: .init(host: identities[index], trust: trust, limits: limits), signer: signers[index], limits: limits,
                         allowedShards: [names[index]], serviceShardAccess: [signers[1 - index].serviceID: [names[index]]],
-                        maximumInboundRequests: 128, actorSystem: systems[index], policyOwnership: service)
+                        maximumInboundRequests: 128, policyOwnership: service)
                     inbounds.append(inbound)
                     let endpoint = V2RoomHostEndpoint(actorSystem: systems[index], service: inbound); endpoints.append(endpoint)
                     try await clients[1 - index].register(.init(identity: identities[index], endpointID: endpoint.id,
@@ -244,4 +244,11 @@ private actor SnapshotCountingService: V2PolicyOwnershipServing {
         releases += 1; try await service.releasePolicyInterests(request, deadline: deadline)
     }
 
+}
+
+private struct SnapshotUnusedRoomResolver: V2RoomDataOwnerResolving {
+    func owner(for roomID: RoomID) async throws -> V2RoomDataOwner {
+        Issue.record("Policy ownership RPC unexpectedly resolved a room")
+        throw V2RoomCallFailure.notAccepted(.unavailable)
+    }
 }

@@ -124,7 +124,9 @@ struct GatewayComposition {
                 roomDatabases: prepared.topology.roomShardDatabases,
                 factory: actorFactory,
                 qualification: serviceQualification, policyServices: policies?.hosted,
-                singleCoreEpoch: roomCoreAuthority?.epoch
+                singleCoreEpoch: roomCoreAuthority?.epoch,
+                recoveryAdmission: prepared.frontdoor.databaseWorkAdmission,
+                localForwardExecutors: actorFactory == nil ? [:] : prepared.roomOwners.forwardPairs
             )
             // 从这里开始，后续任何抛错都必须先排空已启动的房间 Actor。
             roomActorApplication = actors

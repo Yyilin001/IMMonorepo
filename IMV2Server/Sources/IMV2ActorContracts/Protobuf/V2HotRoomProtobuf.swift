@@ -17,7 +17,7 @@ extension Im_Actor_V1_HotSubscriptionCommand {
         case .subscribe: kind = 1
         case .activate(let value): kind = 2; fence = .init(value.fence)
         case .reset(let value): kind = 3; fence = .init(value.expectedFence)
-        case .unsubscribe(let value): kind = 4; memberRevision = value.memberRevision
+        case .unsubscribe(let value): kind = 4; memberRevision = value.memberRevision; fence = .init(value.expectedFence)
         }
     }
     package func model() throws -> V2RoomSubscriptionCommand {
@@ -27,7 +27,7 @@ extension Im_Actor_V1_HotSubscriptionCommand {
         case 1: try V2HotPB.check(self, !hasFence && memberRevision == 0); return .subscribe(.init(roomID: room, actorUserID: user, gatewayDescriptor: descriptor))
         case 2: try V2HotPB.check(self, hasFence && memberRevision == 0); return .activate(try .init(roomID: room, actorUserID: user, gatewayDescriptor: descriptor, fence: fence.model()))
         case 3: try V2HotPB.check(self, hasFence && memberRevision == 0); return .reset(try .init(roomID: room, actorUserID: user, gatewayDescriptor: descriptor, expectedFence: fence.model()))
-        case 4: try V2HotPB.check(self, !hasFence); return .unsubscribe(.init(roomID: room, actorUserID: user, gatewayDescriptor: descriptor, memberRevision: memberRevision))
+        case 4: try V2HotPB.check(self, hasFence); return .unsubscribe(try .init(roomID: room, actorUserID: user, gatewayDescriptor: descriptor, memberRevision: memberRevision, expectedFence: fence.model()))
         default: throw V2HotPB.Invalid.value
         }
     }

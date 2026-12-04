@@ -13,11 +13,17 @@ package enum IMRPCAdmission {
         case requestQueued = "rpc_wire_request_queued"
         case eventLoopEntered = "rpc_wire_event_loop_entered"
         case frameEnqueued = "rpc_wire_frame_enqueued"
+        case frameWritten = "rpc_wire_frame_written"
         case firstPartReceived = "rpc_wire_first_part_received"
         case terminalReceived = "rpc_wire_terminal_received"
     }
     package typealias WireTrace = @Sendable (WireStage) -> Void
     @TaskLocal package static var usesMessageWindow = false
+    package struct InboundTiming: Sendable {
+        package let frameDecoded: ContinuousClock.Instant
+        package let taskStarted: ContinuousClock.Instant
+    }
+    @TaskLocal package static var inboundTiming: InboundTiming?
     @TaskLocal package static var wireTrace: WireTrace?
 }
 
@@ -68,6 +74,8 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     }
     private var sendingParts: [UInt64: PartBudget] = [:]
     private var executingBytes = 0
+    private let replyChannel = IMReplyChannelState()
+    private var replyStalledSince: NIODeadline?
     private var writingBytes = 0
     private struct Pending {
         let continuation: CheckedContinuation<IMTransportReply, any Error>
@@ -121,6 +129,15 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         if let lane { do { try sendHello(lane) } catch { fail(error) } }
         context.fireChannelActive()
     }
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        if !closed {
+            let writable = context.channel.isWritable
+            replyChannel.setWritable(writable)
+            replyStalledSince = writable ? nil : (replyStalledSince ?? .now())
+        }
+        context.fireChannelWritabilityChanged()
+    }
+
     private func sendHello(_ lane: IMTrafficClass) throws {
         var bytes = ByteBuffer()
         try transport.configuration.node.encodeWire(into: &bytes)
@@ -207,6 +224,10 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         transport.becameReady(self, node: node, lane: peerLane)
         heartbeat = channel.eventLoop.scheduleRepeatedTask(initialDelay: .seconds(5), delay: .seconds(5)) { [weak self] _ in
             guard let self, !self.closed else { return }
+            if let since = self.replyStalledSince, self.lane == .message || self.lane == .rpc,
+               NIODeadline.now() - since >= .seconds(30) {
+                self.fail(IMActorError.deadlineExceeded); return
+            }
             if NIODeadline.now() - self.lastRead > .seconds(30) { self.fail(IMActorError.connectionLost); return }
             do { try self.write(.init(kind: .ping), immediate: true) } catch { self.fail(error) }
         }
@@ -275,8 +296,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
             deadlines.push(.init(id: id, deadline: expires)); sendCredits -= 1; sendBytes -= bytes
             if !mayWait { transport.recordMessageCreditWait(.dispatched) }
             do {
-                try write(frame)
-                call.wireTrace?(.frameEnqueued)
+                try write(frame, wireTrace: call.wireTrace)
                 scheduleDeadline()
             } catch { fail(error) }
         } catch { call.result.resume(throwing: error) }
@@ -390,15 +410,23 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         } else {
             partSender = nil
         }
+        let receivedMessageFrameAt: ContinuousClock.Instant? = partSender == nil ? nil : .now
         let task = Task { [self] in
             let reply: IMTransportReply
             do {
-                if let partSender {
+                if let partSender, let receivedMessageFrameAt {
+                    let timing = IMRPCAdmission.InboundTiming(frameDecoded: receivedMessageFrameAt, taskStarted: .now)
                     reply = try await IMReplyParts.$send.withValue(partSender) {
-                        try await transport.receive(remote, .message, frame)
+                        try await IMRPCAdmission.$inboundTiming.withValue(timing) {
+                            try await IMReplyChannelState.$current.withValue(replyChannel) {
+                                try await transport.receive(remote, .message, frame)
+                            }
+                        }
                     }
                 } else {
-                    reply = try await transport.receive(remote, lane ?? .rpc, frame)
+                    reply = try await IMReplyChannelState.$current.withValue(replyChannel) {
+                        try await transport.receive(remote, lane ?? .rpc, frame)
+                    }
                 }
             }
             catch { reply = .failure(error as? IMActorError ?? .remoteFailure) }
@@ -445,7 +473,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         var body = ByteBuffer(); body.writeInteger(UInt32(1)); body.writeInteger(UInt32(bytes))
         try write(.init(kind: .credit, body: body))
     }
-    private func write(_ frame: IMFrame, immediate: Bool = false) throws {
+    private func write(_ frame: IMFrame, immediate: Bool = false, wireTrace: IMRPCAdmission.WireTrace? = nil) throws {
         guard !closed, let context else { throw IMActorError.connectionLost }
         let bytes = try frame.encode(maximumBytes: transport.configuration.maximumFrameBytes)
         // Even replies/control are bounded; a stalled peer cannot accumulate an unbounded writer queue.
@@ -457,7 +485,9 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
         promise.futureResult.whenComplete { [self] result in
             writingBytes -= count; transport.releaseWrite(bytes: count, lane: lane ?? .control)
             if case .failure(let error) = result { fail(error) }
+            else { wireTrace?(.frameWritten) }
         }
+        wireTrace?(.frameEnqueued)
         context.write(NIOAny(bytes), promise: promise)
         flushFrames += 1; flushBytes += bytes.readableBytes
         if immediate || flushFrames >= 32 || flushBytes >= 65_536 { flush(); return }
@@ -495,6 +525,7 @@ final class IMConnection: ChannelInboundHandler, @unchecked Sendable {
     }
     private func finish(_ error: any Error) {
         guard !closed else { return }; closed = true
+        replyChannel.close()
         failCreditWaiters(error)
         handshakeTimer?.cancel(); deadlineTimer?.cancel(); heartbeat?.cancel()
         if !authenticated { ready.fail(error) }

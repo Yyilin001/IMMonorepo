@@ -25,6 +25,7 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
     private var pending: V2GatewayInboundQueue
     private let maximumControlBytes: Int
     private let maximumControlBatches: Int
+    private var sendAccount: V2GatewaySendAccount?
     private var processing = false
     /// 通道唯一的分帧准入任务；控制执行任务由 ByteStream 持有并回收。
     ///
@@ -117,6 +118,7 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
     }
 
     public func handlerAdded(context: ChannelHandlerContext) {
+        sendAccount = stream.makeSendAccount(on: context.eventLoop)
         lastInboundAt = now()
         transportMetrics.connectionOpened()
         scheduleIdleCheck(context: context)
@@ -294,7 +296,7 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
         let buffer = unwrapInboundIn(data)
         guard pending.append(buffer,
             observedAt: V2GatewayHeartbeatDiagnostics.enabled ? NIODeadline.now().uptimeNanoseconds : 0,
-            sendPathReceivedAt: V2SendPathTrace.enabled ? .now : nil,
+            sendPathReceivedAt: Self.timeSendChunks ? .now : nil,
             blockingCommands: V2SendPathTrace.enabled && processing ? processingCommands : []) else {
             close(context: context, reason: .inboundQueueLimit)
             return
@@ -363,6 +365,14 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
         context.fireChannelWritabilityChanged()
     }
 
+    private static var timeSendChunks: Bool {
+        #if VolatileSendBenchmark
+        true
+        #else
+        V2SendPathTrace.enabled
+        #endif
+    }
+
     private func processNext(context: ChannelHandlerContext) {
         guard callbacksReady, !closed, !processing,
               context.channel.isWritable,
@@ -392,7 +402,16 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
             close(context: context, reason: v2GatewayClosureReason(for: error))
             return
         }
-        guard !frames.isEmpty else { return }
+        guard !frames.isEmpty, let sendAccount else { return }
+        for i in frames.indices where frames[i].command == .messageSendOperation || frames[i].command == .messageSendOperationRecover {
+            let bytes = frames[i].flags.contains(.compressed) ? stream.frameLimits.maximumMessageSendPayloadBytes : frames[i].payloadCount
+            frames[i].sendAdmission = sendAccount.admit(bytes: bytes)
+        }
+        #if VolatileSendBenchmark
+        for index in frames.indices where frames[index].command == .messageSendOperation {
+            frames[index].benchmarkReceivedAt = decodeSendPathReceivedAt
+        }
+        #endif
         if V2SendPathTrace.enabled {
             for index in frames.indices where frames[index].command == .messageSendOperation {
                 let trace = V2SendPathTrace(operations: [], segment: "gateway")
@@ -544,6 +563,10 @@ public final class V2NIOGatewayChannelHandler: ChannelInboundHandler {
     ) -> EventLoopFuture<Void> {
         frame.heartbeatProbe?.mark(.writeEntered)
         let promise = context.eventLoop.makePromise(of: Void.self)
+        if let ticket = frame.sendTicket {
+            ticket.readyOnLoop()
+            promise.futureResult.whenComplete { _ in ticket.finishOnLoop() }
+        }
         if let probe = frame.heartbeatProbe {
             promise.futureResult.whenComplete { result in
                 probe.mark(.writeCompleted)

@@ -12,6 +12,19 @@ import Testing
 
 @Suite("Room Cluster signed discovery", .serialized)
 struct V2RoomClusterDiscoveryTests {
+    @Test("discovery accepts one configured Core and rejects multiple stable host identities")
+    func oneConfiguredCore() throws {
+        func peer() throws -> V2RoomDiscoveryPeer {
+            try .init(hostID: .init(uuid: UUID()), serviceID: .init("room-core"), address: "localhost",
+                      port: 10020, accessibleShardIDs: ["rooms"], maximumRooms: 256)
+        }
+        let a = try peer(), b = try peer()
+        #expect(try V2RoomDiscoveryConfiguration(peers: [a]).peers == [a])
+        #expect(throws: V2ActorAuthenticationError.invalidConfiguration) {
+            try V2RoomDiscoveryConfiguration(peers: [a, b])
+        }
+    }
+
     @Test("a TCP peer that closes or stalls before handshake cannot block a later host incarnation",
           arguments: [true, false])
     func rejoinAfterHandshakeFailure(closeImmediately: Bool) async throws {
@@ -73,9 +86,8 @@ struct V2RoomClusterDiscoveryTests {
             let published = try await publish(hostID: hostID, signer: hostSigner,
                                               system: hostSystem, port: port, availableRooms: 1)
             defer { withExtendedLifetime(published) {} }
-            let owner = try V2RoomDataOwner(shardID: "pinned-shard", epoch: 0)
             try await waitUntil(discovery: discovery, timeout: .seconds(25)) {
-                try await caller.candidates(for: owner).first?.identity == published.descriptor.identity
+                (try? caller.fixedCore(hostID)) == published.descriptor.identity
             }
             await discovery.stop()
             #expect(await discovery.quiesce(deadline: .now + .seconds(5)))
@@ -114,7 +126,7 @@ struct V2RoomClusterDiscoveryTests {
             maximumActiveRooms: 4, maximumConcurrentRestores: 2,
             maximumActivationWaitersPerRoom: 2, maximumPendingActivations: 4,
             maximumActivationWaitersPerHost: 4, maximumConcurrentResolutions: 2,
-            maximumConcurrentReservations: 2, maximumResolveAttempts: 2
+            maximumConcurrentReservations: 2, maximumSessionOpenAttempts: 2
         )
         let callerSystem = try await makeSystem(port: callerPort, address: address)
         let caller = V2RoomClusterClient(system: callerSystem, signer: callerSigner,
@@ -130,15 +142,14 @@ struct V2RoomClusterDiscoveryTests {
                                       system: hostSystem, port: port, availableRooms: 4)
         defer { withExtendedLifetime(first) {} }
         await discovery.start()
-        let owner = try V2RoomDataOwner(shardID: "pinned-shard", epoch: 0)
         try await waitUntil(discovery: discovery) {
-            try await caller.candidates(for: owner).first?.identity == first.descriptor.identity
+            (try? caller.fixedCore(hostID)) == first.descriptor.identity
         }
-        let initial = try await #require(caller.candidates(for: owner).first)
+        let initial = try #require(caller.routingSnapshot().descriptors[hostID])
         #expect(initial.accessibleShardIDs == ["pinned-shard"])
         #expect(initial.availableRooms == 2)
         for _ in 0..<3 { await discovery.pollOnce() }
-        #expect(try await caller.candidates(for: owner).count == 1)
+        #expect(caller.routingSnapshot().healthyHostIDs().count == 1)
 
         #expect(first.descriptor.endpointID.node == first.beacon.id.node)
         #expect(callerSystem.peerSnapshot.available[first.beacon.id.node] == true)
@@ -146,7 +157,7 @@ struct V2RoomClusterDiscoveryTests {
         callerSystem.retire(node: first.beacon.id.node)
         try await waitUntil(discovery: discovery) {
             guard callerSystem.peerSnapshot.available[first.beacon.id.node] == true else { return false }
-            return try await caller.candidates(for: owner).first?.identity == first.descriptor.identity
+            return (try? caller.fixedCore(hostID)) == first.descriptor.identity
         }
 
         try await hostSystem.shutdown()
@@ -156,11 +167,11 @@ struct V2RoomClusterDiscoveryTests {
         defer { withExtendedLifetime(second) {} }
         #expect(second.descriptor.identity.incarnationID != first.descriptor.identity.incarnationID)
         try await waitUntil(discovery: discovery, timeout: .seconds(20)) {
-            try await caller.candidates(for: owner).first?.identity == second.descriptor.identity
+            (try? caller.fixedCore(hostID)) == second.descriptor.identity
         }
-        let replacement = try await #require(caller.candidates(for: owner).first)
+        let replacement = try #require(caller.routingSnapshot().descriptors[hostID])
         #expect(replacement.availableRooms == 1)
-        #expect(try await caller.candidates(for: owner).count == 1)
+        #expect(caller.routingSnapshot().healthyHostIDs().count == 1)
 
         try await hostSystem.shutdown()
         hostSystem = try await makeSystem(port: port, address: address)
@@ -168,12 +179,12 @@ struct V2RoomClusterDiscoveryTests {
                                       system: hostSystem, port: port, availableRooms: 2)
         defer { withExtendedLifetime(third) {} }
         try await waitUntil(discovery: discovery, timeout: .seconds(20)) {
-            try await caller.candidates(for: owner).first?.identity == third.descriptor.identity
+            (try? caller.fixedCore(hostID)) == third.descriptor.identity
         }
         try await waitUntil(discovery: discovery) {
             await discovery.snapshot().pendingRetiredNodes == 0
         }
-        #expect(try await caller.candidates(for: owner).count == 1)
+        #expect(caller.routingSnapshot().healthyHostIDs().count == 1)
         #expect(await caller.retiredDescriptorCount() == 0)
         await discovery.stop()
         #expect(await discovery.quiesce(deadline: .now + .seconds(5)))
@@ -226,7 +237,7 @@ struct V2RoomClusterDiscoveryTests {
         }
         await discovery.pollOnce()
         #expect(await discovery.snapshot().oversizedLookups == 1)
-        #expect(try await caller.candidates(for: .init(shardID: "pinned-shard", epoch: 0)).isEmpty)
+        #expect(caller.routingSnapshot().healthyHostIDs().isEmpty)
         await discovery.stop()
         await caller.stop()
         #expect(await caller.quiesce(deadline: .now + .seconds(2)))
@@ -272,7 +283,7 @@ struct V2RoomClusterDiscoveryTests {
         try await waitForLookup(system: callerSystem,
                                 key: V2RoomDiscoveryBeacon.key(for: hostID), endpoint: .init(host: "127.0.0.1", port: port), count: 1)
         await discovery.pollOnce()
-        #expect(try await caller.candidates(for: .init(shardID: "pinned-shard", epoch: 0)).isEmpty)
+        #expect(caller.routingSnapshot().healthyHostIDs().isEmpty)
         await discovery.stop()
         await caller.stop()
         #expect(await caller.quiesce(deadline: .now + .seconds(2)))

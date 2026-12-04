@@ -465,9 +465,10 @@ struct V2RoomSubscriptionNetworkTests {
             #expect(await authority.registerFixtureConnection(UUID(), userID: user, lifecycle: UUID()))
             let owner = try V2RoomDataOwner(shardID: "rooms", epoch: 0)
             let rooms = (0..<3).map { _ in RoomID(uuid: UUID()) }
+            let publisherHost = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
             let tokens = try Dictionary(uniqueKeysWithValues: rooms.map { room in
                 (room, V2RoomActivationToken(roomID: room, owner: owner, activationEpoch: try .init(1),
-                    host: .init(hostID: .init(uuid: UUID()), incarnationID: UUID())))
+                    host: publisherHost))
             })
             for room in rooms {
                 owners[room] = try await V2RoomSubscriptionOwner.restore(
@@ -477,26 +478,30 @@ struct V2RoomSubscriptionNetworkTests {
             }
             let services = owners, resets = Mutex(0), ordinary = Mutex<[RoomID: V2RoomSubscriptionFence]>([:])
             let ports = V2GatewayRoomSubscriptionPorts(gateway: peer.descriptor,
-                resolve: { room, _ in .init(activation: tokens[room]!, authenticatedServiceID: "publisher") },
-                subscribe: { command, token, deadline in
+                publisher: { .init(host: publisherHost, authenticatedServiceID: "publisher") },
+                subscribe: { command, deadline in
+                    let token = tokens[command.roomID]!
                     let grant = try await services[command.roomID]!.subscribe(gateway: peer.descriptor.identity,
                         userID: user, token: token, deadline: deadline)
                     ordinary.withLock { $0[command.roomID] = grant.fence }
                     return .granted(.init(fence: grant.fence, memberRevision: grant.memberRevision,
                         userBaselineSequence: grant.baselineSequence, deliverySession: testNetworkDeliverySession(fence: grant.fence, gateway: peer.descriptor.identity, authority: authority)))
-                }, reset: { command, token, deadline in
+                }, reset: { command, deadline in
+                    let token = tokens[command.roomID]!
                     resets.withLock { $0 += 1 }
                     let grant = try await services[command.roomID]!.resetGrant(gateway: peer.descriptor.identity,
                         userID: user, expectedFence: command.expectedFence, token: token, deadline: deadline)
                     return .granted(.init(fence: grant.fence, memberRevision: grant.memberRevision,
                         userBaselineSequence: grant.baselineSequence, deliverySession: testNetworkDeliverySession(fence: grant.fence, gateway: peer.descriptor.identity, authority: authority)))
-                },  activate: { command, token, deadline in
+                },  activate: { command, deadline in
+                    let token = tokens[command.roomID]!
                     let activated = try await services[command.roomID]!.activate(to: pump,
                         descriptor: peer.descriptor, userID: user, fence: command.fence, token: token, deadline: deadline)
                     return activated ? .activated : .failure(.stale)
-                }, unsubscribe: { command, token, deadline in
+                }, unsubscribe: { command, deadline in
+                    let token = tokens[command.roomID]!
                     try await services[command.roomID]!.unsubscribe(gateway: peer.descriptor.identity,
-                        userID: user, memberRevision: command.memberRevision, token: token, deadline: deadline)
+                        userID: user, memberRevision: command.memberRevision, expectedFence: command.expectedFence, token: token, deadline: deadline)
                     return .unsubscribed
                 })
             coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress, maximumRelations: 1)

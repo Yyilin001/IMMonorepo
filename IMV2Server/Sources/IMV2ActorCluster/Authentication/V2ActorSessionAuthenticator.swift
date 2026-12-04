@@ -35,6 +35,7 @@ public struct V2ActorVerifiedCall: Sendable {
     public let call: V2ActorAuthenticatedCall
     public let deadline: ContinuousClock.Instant
     // Diagnostic monotonic boundaries only; never used to grant authority.
+    var sendAccount: V2CoreSendAccount? = nil
     var sessionMAC: V2ActorSessionMAC? = nil
     var authenticationEnteredAt: ContinuousClock.Instant? = nil
     var authenticationReturnedAt: ContinuousClock.Instant? = nil
@@ -82,6 +83,7 @@ public final class V2ActorSessionAuthenticator: Sendable {
         mutating func prune(at instant: ContinuousClock.Instant) {
             guard let nextExpiry, nextExpiry <= instant else { return }
             for (id, session) in sessions where session.expires <= instant {
+                session.sendAccount?.retire()
                 sessions.removeValue(forKey: id)
                 helloSessions.removeValue(forKey: session.key)
                 let remaining = serviceCounts[session.key.serviceID, default: 1] - 1
@@ -107,23 +109,27 @@ public final class V2ActorSessionAuthenticator: Sendable {
     }
 
     public func openSession(_ packet: V2ActorSignedPacket) throws -> V2ActorSessionGrant {
-        let (hello, peer) = try trust.verify(packet, as: V2ActorSessionHello.self,
-                                            maximumBytes: min(16_384, limits.maximumRequestBytes))
-        return try openVerifiedSession(hello, peer: peer)
+        try openSession(packet, sendCapacity: nil)
     }
 
-    func openLocalSession(_ packet: V2ActorSignedPacket, generation: UUID) throws
+    func openSession(_ packet: V2ActorSignedPacket, sendCapacity: V2CoreSendCapacity?) throws -> V2ActorSessionGrant {
+        let (hello, peer) = try trust.verify(packet, as: V2ActorSessionHello.self,
+                                            maximumBytes: min(16_384, limits.maximumRequestBytes))
+        return try openVerifiedSession(hello, peer: peer, sendCapacity: sendCapacity)
+    }
+
+    func openLocalSession(_ packet: V2ActorSignedPacket, generation: UUID, sendCapacity: V2CoreSendCapacity? = nil) throws
         -> (V2ActorSessionGrant, V2ActorLocalCapability) {
         let (hello, peer) = try trust.verify(packet, as: V2ActorSessionHello.self,
                                             maximumBytes: min(16_384, limits.maximumRequestBytes))
-        let grant = try openVerifiedSession(hello, peer: peer)
+        let grant = try openVerifiedSession(hello, peer: peer, sendCapacity: sendCapacity)
         return (grant, V2ActorLocalCapability(issuer: localIssuer, generation: generation,
             sessionID: grant.sessionID, serviceID: peer.serviceID,
             callerIncarnation: hello.callerIncarnation, host: host, peer: peer))
     }
 
     private func openVerifiedSession(_ hello: V2ActorSessionHello,
-                                     peer: V2ActorTrustedService) throws -> V2ActorSessionGrant {
+                                     peer: V2ActorTrustedService, sendCapacity: V2CoreSendCapacity?) throws -> V2ActorSessionGrant {
         guard hello.version == V2ActorSessionHello.protocolVersion else { throw V2ActorAuthenticationError.unsupportedVersion }
         guard hello.serviceID == peer.serviceID else { throw V2ActorAuthenticationError.forbidden }
         guard hello.recipient == host else { throw V2ActorAuthenticationError.wrongRecipient }
@@ -151,7 +157,6 @@ public final class V2ActorSessionAuthenticator: Sendable {
         let mac = try agreement.map { try V2ActorSessionMAC(privateKey: $0, peerKey: hello.agreementKey!,
             transcript: transcript, sessionID: id, client: peer.serviceID,
             server: trust.configuredHostServiceID(for: host.hostID)) }
-        let session = Session(key: key, helloDigest: helloDigest, agreementKey: agreement?.publicKey.rawRepresentation, mac: mac, expires: instant + limits.sessionLifetime.duration, window: limits.replayWindow)
         return try catalog.withLock { value in
             value.prune(at: instant)
             if let existingID = value.helloSessions[key], let existing = value.sessions[existingID] {
@@ -162,6 +167,8 @@ public final class V2ActorSessionAuthenticator: Sendable {
                   value.serviceCounts[peer.serviceID, default: 0] < limits.maximumSessionsPerService else {
                 throw V2ActorAuthenticationError.overloaded
             }
+            let account = peer.permissions.contains(.userRoomCalls) ? sendCapacity?.open(peer.serviceID, session: id, maximumGap: limits.replayWindow) : nil
+            let session = Session(key: key, helloDigest: helloDigest, agreementKey: agreement?.publicKey.rawRepresentation, mac: mac, expires: instant + limits.sessionLifetime.duration, window: limits.replayWindow, sendAccount: account)
             value.sessions[id] = session
             value.helloSessions[key] = id
             value.serviceCounts[peer.serviceID, default: 0] += 1
@@ -181,6 +188,7 @@ public final class V2ActorSessionAuthenticator: Sendable {
             guard session.key.serviceID == peer.serviceID,
                   session.key.incarnation == grant.callerIncarnation,
                   session.key.handshake == grant.handshakeID else { throw V2ActorAuthenticationError.forbidden }
+            session.sendAccount?.retire()
             value.sessions.removeValue(forKey: grant.sessionID)
             value.helloSessions.removeValue(forKey: session.key)
             let remaining = value.serviceCounts[peer.serviceID, default: 1] - 1
@@ -248,7 +256,7 @@ public final class V2ActorSessionAuthenticator: Sendable {
         else { throw V2ActorAuthenticationError.sessionExpired }
         try authorize(call, peer: peer)
         try session.accept(sequence: call.sequence, attemptID: call.attemptID)
-        return V2ActorVerifiedCall(call: call, deadline: receivedAt + call.remainingBudget.duration, sessionMAC: session.mac)
+        return V2ActorVerifiedCall(call: call, deadline: receivedAt + call.remainingBudget.duration, sendAccount: session.sendAccount, sessionMAC: session.mac)
     }
 
     public func sessionCount() -> Int {
@@ -258,12 +266,9 @@ public final class V2ActorSessionAuthenticator: Sendable {
 
     private func authorize(_ call: V2ActorAuthenticatedCall, peer: V2ActorTrustedService) throws {
         switch call.request {
-        case .forwardPair(let token, let pair):
+        case .forwardPair(let pair):
             guard call.principal == .service, peer.permissions.contains(.roomCoordination) else {
                 throw V2ActorAuthenticationError.forbidden
-            }
-            guard token.host == host, token.roomID == pair.targetRoomID else {
-                throw V2ActorAuthenticationError.wrongRecipient
             }
             guard pair.actorUserID.uuidValue != nil, pair.operationID.uuidValue != nil,
                   pair.source.roomID.uuidValue != nil, pair.source.messageID.uuidValue != nil,
@@ -284,19 +289,18 @@ public final class V2ActorSessionAuthenticator: Sendable {
         case .policySnapshots(let request):
             guard call.principal == .service, peer.permissions.contains(.policyRegistration),
                   peer.hostedIDs.contains(request.subscriber.hostID) else { throw V2ActorAuthenticationError.forbidden }
-        case .activate, .lookup:
-            guard call.principal == .service, !peer.permissions.subtracting([.policyRegistration, .policyMutation]).isEmpty else {
-                throw V2ActorAuthenticationError.forbidden
-            }
+        case .sendWindow:
+            guard call.principal == .service, peer.permissions.contains(.userRoomCalls),
+                  call.sendClaim == nil else { throw V2ActorAuthenticationError.forbidden }
         case .messageBatch(let items):
             guard call.principal == .service, peer.permissions.contains(.userRoomCalls) else {
                 throw V2ActorAuthenticationError.forbidden
             }
             guard (1...V2RoomMessageBatchItem.maximumCount).contains(items.count),
-                  Set(items.compactMap { $0.token.roomID.uuidValue }).count == items.count,
+                  Set(items.compactMap { $0.operation.command.roomID.uuidValue }).count == items.count,
                   items.allSatisfy({ item in
                       let command = item.operation.command
-                      return item.token.host == host && item.token.roomID == command.roomID
+                      return command.roomID.uuidValue != nil && (try? item.operation.identity.accountID) == command.senderUserID
                           && command.senderUserID.uuidValue != nil && command.clientMessageID.uuidValue != nil
                           && V2RoomMessageBatchItem.allows(item.operation)
                   }) else { throw V2ActorAuthenticationError.invalidRequest }
@@ -304,16 +308,12 @@ public final class V2ActorSessionAuthenticator: Sendable {
             guard call.principal == .service, peer.permissions.contains(.userRoomCalls),
                   peer.permissions.contains(.roomCoordination) else { throw V2ActorAuthenticationError.forbidden }
             guard !items.isEmpty, items.count <= 100 else { throw V2ActorAuthenticationError.invalidRequest }
-            for item in items {
-                guard item.token.host == host, item.token.roomID == item.query.roomID,
-                      item.query.kind == .state,
-                      item.query.roomID.uuidValue != nil,
-                      item.query.actorUserID.uuidValue != nil else {
-                    throw V2ActorAuthenticationError.invalidRequest
-                }
+            guard Set(items.map { [$0.roomID.rawValue, $0.actorUserID.rawValue] }).count == items.count,
+                  items.allSatisfy({ $0.kind == .state && $0.roomID.uuidValue != nil && $0.actorUserID.uuidValue != nil }) else {
+                throw V2ActorAuthenticationError.invalidRequest
             }
-        case .invoke(let token, let request):
-            guard token.host == host, token.roomID == request.roomID else { throw V2ActorAuthenticationError.wrongRecipient }
+        case .roomCommand(let request):
+            guard request.roomID.uuidValue != nil else { throw V2ActorAuthenticationError.invalidRequest }
             switch request {
             case .mediaAuthorization(.profileVisibilityCohort(let cohort)):
                 guard call.principal == .service, peer.permissions.contains(.userRoomCalls),
@@ -328,11 +328,14 @@ public final class V2ActorSessionAuthenticator: Sendable {
                         || peer.serviceID.rawValue == command.gatewayDescriptor.identity.nodeID else {
                     throw V2ActorAuthenticationError.forbidden
                 }
-                if case .activate(let value) = command, value.fence.activation != token {
-                    throw V2ActorAuthenticationError.wrongRecipient
+                let fence: V2RoomSubscriptionFence?
+                switch command {
+                case .subscribe: fence = nil
+                case .activate(let value): fence = value.fence
+                case .reset(let value): fence = value.expectedFence
+                case .unsubscribe(let value): fence = value.expectedFence
                 }
-
-                if case .reset(let value) = command, value.expectedFence.activation != token {
+                if let fence, fence.activation.host != host || fence.roomID != command.roomID {
                     throw V2ActorAuthenticationError.wrongRecipient
                 }
                 do { try command.validate() }
@@ -353,14 +356,8 @@ public final class V2ActorSessionAuthenticator: Sendable {
                 guard let user = request.actorUserID, call.principal == .user(user),
                       peer.permissions.contains(.userRoomCalls) else { throw V2ActorAuthenticationError.forbidden }
             }
-        case .reserve(let token, _):
-            guard token.host == host, call.principal == .service,
-                  peer.permissions.contains(.roomCoordination) else { throw V2ActorAuthenticationError.forbidden }
-        case .markDispatched(let grant), .abortReservation(let grant), .finishReservation(let grant, _):
-            guard grant.token.host == host, call.principal == .service,
-                  peer.permissions.contains(.roomCoordination) else { throw V2ActorAuthenticationError.forbidden }
+
         }
-        if case .lookup(let token) = call.request, token.host != host { throw V2ActorAuthenticationError.wrongRecipient }
     }
 
     private func grant(_ session: Session, id: UUID, at instant: ContinuousClock.Instant) throws -> V2ActorSessionGrant {
@@ -380,6 +377,7 @@ public final class V2ActorSessionAuthenticator: Sendable {
     }
 
     private final class Session: Sendable {
+        let sendAccount: V2CoreSendAccount?
         let key: HelloKey
         let helloDigest: Data
         let expires: ContinuousClock.Instant
@@ -392,7 +390,8 @@ public final class V2ActorSessionAuthenticator: Sendable {
         }
         private let replay: Mutex<Replay>
 
-        init(key: HelloKey, helloDigest: Data, agreementKey: Data?, mac: V2ActorSessionMAC?, expires: ContinuousClock.Instant, window: Int) {
+        init(key: HelloKey, helloDigest: Data, agreementKey: Data?, mac: V2ActorSessionMAC?, expires: ContinuousClock.Instant, window: Int, sendAccount: V2CoreSendAccount?) {
+            self.sendAccount = sendAccount
             self.key = key
             self.helloDigest = helloDigest
             self.agreementKey = agreementKey; self.mac = mac

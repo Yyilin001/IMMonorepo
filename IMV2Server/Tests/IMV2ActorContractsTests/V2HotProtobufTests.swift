@@ -103,7 +103,7 @@ struct V2HotProtobufTests {
             .subscribe(.init(roomID: room, actorUserID: user, gatewayDescriptor: gateway)),
             .activate(.init(roomID: room, actorUserID: user, gatewayDescriptor: gateway, fence: fence)),
             .reset(.init(roomID: room, actorUserID: user, gatewayDescriptor: gateway, expectedFence: fence)),
-            .unsubscribe(.init(roomID: room, actorUserID: user, gatewayDescriptor: gateway, memberRevision: 9))]
+            .unsubscribe(.init(roomID: room, actorUserID: user, gatewayDescriptor: gateway, memberRevision: 9, expectedFence: fence))]
         for command in commands { #expect(try roundTrip(V2RoomRequest.roomSubscription(command))) }
         let results: [V2RoomSubscriptionResult] = [.activated, .unsubscribed, .failure(.stale),
             .granted(.init(fence: fence, memberRevision: 4, userBaselineSequence: 5, deliverySession: .init(host: fence.activation.host, gateway: gateway.identity, generation: 1)))]

@@ -25,6 +25,7 @@ let package = Package(
         .executable(name: "IMV2GatewayLoadGenerator", targets: ["IMV2GatewayLoadGenerator"]),
         .executable(name: "VirtualActorCompatibilityProbe", targets: ["VirtualActorCompatibilityProbe"]),
     ],
+    traits: [.trait(name: "VolatileSendBenchmark", description: "Isolated send-path measurement without durable message commits")],
     dependencies: [
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.35.0"),
         .package(url: "https://github.com/vapor/routing-kit.git", from: "5.0.0-beta"),

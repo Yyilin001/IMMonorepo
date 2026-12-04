@@ -20,7 +20,7 @@ public enum V2RoomMaintenanceError: Error, Equatable, Sendable {
 
 public protocol V2RoomMaintenanceScanning: Sendable {
     func retentionCandidates(limit: Int) async throws -> [RoomID]
-    func bookkeepingCandidates(limit: Int) async throws -> [RoomID]
+    func bookkeepingCandidates(limit: Int, now: Date, retention: TimeInterval, idempotencyRetention: TimeInterval) async throws -> [RoomID]
 }
 
 public protocol V2RoomMaintenanceInvoking: Sendable {

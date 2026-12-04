@@ -4,29 +4,29 @@ import IMV2Core
 import IMV2ActorContracts
 import IMV2ServerApplication
 
-/// Trusted Directory resolution and signed RoomClient calls, injected without
+/// Fixed Core identity and signed room commands, injected without
 /// introducing a Gateway -> Cluster implementation dependency.
 public struct V2GatewayRoomSubscriptionPorts: Sendable {
     public struct Route: Sendable {
-        public let activation: V2RoomActivationToken
+        public let host: V2ActorHostIdentity
         public let authenticatedServiceID: String
-        public init(activation: V2RoomActivationToken, authenticatedServiceID: String) {
-            self.activation = activation; self.authenticatedServiceID = authenticatedServiceID
+        public init(host: V2ActorHostIdentity, authenticatedServiceID: String) {
+            self.host = host; self.authenticatedServiceID = authenticatedServiceID
         }
     }
     public let gateway: V2GatewayRealtimeDescriptor
-    public let resolve: @Sendable (RoomID, ContinuousClock.Instant) async throws -> Route
-    public let subscribe: @Sendable (V2RoomSubscriptionSubscribeCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
-    public let reset: @Sendable (V2RoomSubscriptionResetCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
-    public let activate: @Sendable (V2RoomSubscriptionActivateCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
-    public let unsubscribe: @Sendable (V2RoomSubscriptionUnsubscribeCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
+    public let publisher: @Sendable () async throws -> Route
+    public let subscribe: @Sendable (V2RoomSubscriptionSubscribeCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
+    public let reset: @Sendable (V2RoomSubscriptionResetCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
+    public let activate: @Sendable (V2RoomSubscriptionActivateCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
+    public let unsubscribe: @Sendable (V2RoomSubscriptionUnsubscribeCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult
     public init(gateway: V2GatewayRealtimeDescriptor,
-        resolve: @escaping @Sendable (RoomID, ContinuousClock.Instant) async throws -> Route,
-        subscribe: @escaping @Sendable (V2RoomSubscriptionSubscribeCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
-        reset: @escaping @Sendable (V2RoomSubscriptionResetCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
-        activate: @escaping @Sendable (V2RoomSubscriptionActivateCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
-        unsubscribe: @escaping @Sendable (V2RoomSubscriptionUnsubscribeCommand, V2RoomActivationToken, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult) {
-        self.gateway = gateway; self.resolve = resolve; self.subscribe = subscribe
+        publisher: @escaping @Sendable () async throws -> Route,
+        subscribe: @escaping @Sendable (V2RoomSubscriptionSubscribeCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
+        reset: @escaping @Sendable (V2RoomSubscriptionResetCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
+        activate: @escaping @Sendable (V2RoomSubscriptionActivateCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult,
+        unsubscribe: @escaping @Sendable (V2RoomSubscriptionUnsubscribeCommand, ContinuousClock.Instant) async throws -> V2RoomSubscriptionResult) {
+        self.gateway = gateway; self.publisher = publisher; self.subscribe = subscribe
         self.reset = reset; self.activate = activate; self.unsubscribe = unsubscribe
     }
 }
@@ -155,7 +155,6 @@ public actor V2GatewayRoomSubscriptionCoordinator {
     private var maximumPendingAcquisitions: Int { maximumConcurrentCalls * 32 }
     private var shutdownJoiners: [CheckedContinuation<Void, Never>] = []
     private var shutdownFinished = false
-    private var routes: [RoomID: V2GatewayRoomSubscriptionPorts.Route] = [:]
     private struct RouteRecovery { var failures: Int; var retryAt: ContinuousClock.Instant }
     private var routeRecovery: [RoomID: RouteRecovery] = [:]
     private var calls = 0
@@ -411,68 +410,26 @@ public actor V2GatewayRoomSubscriptionCoordinator {
     private func prepare(_ key: Key, relationID: UUID, callDeadline: ContinuousClock.Instant,
         kind: V2RoomSubscriptionHeadDeliveryMetrics.Kind) async throws -> Receipt {
         guard callDeadline > now() else { throw V2GatewayRoomSubscriptionCoordinationError.deadlineExpired }
-        if let recovery = routeRecovery[key.roomID], recovery.retryAt > now(), routes[key.roomID] == nil {
+        if let recovery = routeRecovery[key.roomID], recovery.retryAt > now() {
             throw V2GatewayRoomSubscriptionCoordinationError.refused(.unavailable)
         }
-        if let recovery = routeRecovery[key.roomID], recovery.retryAt <= now() {
-            // A failed call proves no rollback. Directory confirms the current
-            // activation before a replacement route can issue a fresh subscription.
-            routes.removeValue(forKey: key.roomID)
-        }
-        var route: V2GatewayRoomSubscriptionPorts.Route
-        if let existing = routes[key.roomID] { route = existing }
-        else {
-            do { route = try await measure(.resolve, kind: kind) { [ports] in
-                try await ports.resolve(key.roomID, callDeadline)
-            } }
-            catch { scheduleRouteConfirmation(key.roomID); throw error }
-            routes[key.roomID] = route
-        }
-        guard route.activation.roomID == key.roomID, !route.authenticatedServiceID.isEmpty,
-              route.authenticatedServiceID.utf8.count <= 128 else {
-            throw invalidGrant(.acquisitionRouteInvalid)
-        }
+        let route: V2GatewayRoomSubscriptionPorts.Route
+        do { route = try await ports.publisher() }
+        catch { noteRouteFailure(error, roomID: key.roomID); throw error }
         let command = V2RoomSubscriptionSubscribeCommand(roomID: key.roomID, actorUserID: key.userID,
             gatewayDescriptor: ports.gateway)
-        var result: V2RoomSubscriptionResult
-        do { result = try await measureSubscription(.subscribe, kind: kind) { [ports, activation = route.activation] in
-            try await ports.subscribe(command, activation, callDeadline)
+        let result: V2RoomSubscriptionResult
+        do { result = try await measureSubscription(.subscribe, kind: kind) { [ports] in
+            try await ports.subscribe(command, callDeadline)
         } }
-        catch V2RoomActorStateError.activationChanged { result = .failure(.stale) }
-        catch V2RoomActorStateError.ownerChanged { result = .failure(.stale) }
-        catch {
-            if Self.provesInvalidActivation(error) { result = .failure(.stale) }
-            else { noteRouteFailure(error, roomID: key.roomID, activation: route.activation); throw error }
-        }
-        if case .failure(.stale) = result {
-            // Only explicit activation rejection retries this call immediately.
-            // A concurrent prepare may already have installed the newer route.
-            if let newer = routes[key.roomID], newer.activation != route.activation {
-                route = newer
-            } else {
-                routes.removeValue(forKey: key.roomID)
-                do { route = try await measure(.resolve, kind: kind) { [ports] in
-                    try await ports.resolve(key.roomID, callDeadline)
-                } }
-                catch { scheduleRouteConfirmation(key.roomID); throw error }
-            }
-            guard route.activation.roomID == key.roomID, !route.authenticatedServiceID.isEmpty,
-                  route.authenticatedServiceID.utf8.count <= 128 else {
-                throw invalidGrant(.acquisitionRouteInvalid)
-            }
-            routes[key.roomID] = route
-            do { result = try await measureSubscription(.subscribe, kind: kind) { [ports, activation = route.activation] in
-                try await ports.subscribe(command, activation, callDeadline)
-            } }
-            catch { noteRouteFailure(error, roomID: key.roomID, activation: route.activation); throw error }
-        }
+        catch { noteRouteFailure(error, roomID: key.roomID); throw error }
         var grant: V2RoomSubscriptionGrant
         switch result {
         case .granted(let value): grant = value
         case .failure(let reason): throw V2GatewayRoomSubscriptionCoordinationError.refused(reason)
         default: throw invalidGrant(.acquisitionSubscribeReplyInvalid)
         }
-        try validateGrant(grant, route: route)
+        try validateGrant(grant, room: key.roomID, route: route)
         var resetValidated = false
         do {
         let sessionReady = ingress.authority.sessionGate(grant.deliverySession,
@@ -481,14 +438,14 @@ public actor V2GatewayRoomSubscriptionCoordinator {
         if !sessionReady || needsBaseline {
             guard hasReferences(key, relationID: relationID) else { throw V2GatewayRoomSubscriptionCoordinationError.superseded }
             let reset = try await measureSubscription(.reset, kind: kind) {
-                [ports, activation = route.activation, fence = grant.fence, session = grant.deliverySession] in
+                [ports, fence = grant.fence, session = grant.deliverySession] in
                 try await ports.reset(.init(roomID: key.roomID, actorUserID: key.userID,
                     gatewayDescriptor: ports.gateway, expectedFence: fence,
-                    replacingDeliverySession: sessionReady ? nil : session), activation, callDeadline)
+                    replacingDeliverySession: sessionReady ? nil : session), callDeadline)
             }
             switch reset {
             case .granted(let replacement):
-                try validateGrant(replacement, route: route)
+                try validateGrant(replacement, room: key.roomID, route: route)
                 guard replacement.fence.activation == grant.fence.activation,
                       replacement.fence.generation > grant.fence.generation,
                       replacement.fence.subscriptionID != grant.fence.subscriptionID else {
@@ -504,7 +461,7 @@ public actor V2GatewayRoomSubscriptionCoordinator {
             }
         }
         } catch {
-            noteRouteFailure(error, roomID: key.roomID, activation: route.activation)
+            noteRouteFailure(error, roomID: key.roomID)
             return Receipt(grant: grant, route: route,
                 activationFailure: error)
         }
@@ -519,9 +476,9 @@ public actor V2GatewayRoomSubscriptionCoordinator {
                 throw invalidGrant(.acquisitionInstallRefused)
             }
             guard hasReferences(key, relationID: relationID) else { throw V2GatewayRoomSubscriptionCoordinationError.superseded }
-            let activation = try await measureSubscription(.activate, kind: kind) { [ports, activation = route.activation, fence = grant.fence] in
+            let activation = try await measureSubscription(.activate, kind: kind) { [ports, fence = grant.fence] in
                 try await ports.activate(.init(roomID: key.roomID, actorUserID: key.userID,
-                    gatewayDescriptor: ports.gateway, fence: fence), activation, callDeadline)
+                    gatewayDescriptor: ports.gateway, fence: fence), callDeadline)
             }
             guard case .activated = activation else {
                 if case .failure(let reason) = activation { throw V2GatewayRoomSubscriptionCoordinationError.refused(reason) }
@@ -529,18 +486,18 @@ public actor V2GatewayRoomSubscriptionCoordinator {
             }
 
         } catch {
-            noteRouteFailure(error, roomID: key.roomID, activation: route.activation)
+            noteRouteFailure(error, roomID: key.roomID)
             activationFailure = error
         }
         if activationFailure == nil { routeRecovery.removeValue(forKey: key.roomID) }
         return Receipt(grant: grant, route: route, activationFailure: activationFailure)
     }
-    private func validateGrant(_ grant: V2RoomSubscriptionGrant, route: V2GatewayRoomSubscriptionPorts.Route) throws {
+    private func validateGrant(_ grant: V2RoomSubscriptionGrant, room: RoomID, route: V2GatewayRoomSubscriptionPorts.Route) throws {
         try grant.fence.validate()
-        guard grant.fence.activation == route.activation, grant.memberRevision <= UInt64(Int64.max),
+        guard grant.fence.roomID == room && grant.fence.activation.host == route.host, grant.memberRevision <= UInt64(Int64.max),
               grant.userBaselineSequence >= grant.fence.baselineSequence,
               grant.userBaselineSequence <= UInt64(Int64.max),
-              grant.deliverySession.host == route.activation.host && grant.deliverySession.gateway == ports.gateway.identity else {
+              grant.deliverySession.host == route.host && grant.deliverySession.gateway == ports.gateway.identity else {
             throw invalidGrant(.acquisitionGrantFenceInvalid)
         }
         try grant.deliverySession.validate()
@@ -580,7 +537,7 @@ public actor V2GatewayRoomSubscriptionCoordinator {
     private func measureInstall(grant: V2RoomSubscriptionGrant, route: V2GatewayRoomSubscriptionPorts.Route,
         resetValidated: Bool, kind: V2RoomSubscriptionHeadDeliveryMetrics.Kind) async -> Bool {
         let measurement = metrics.begin(.install, kind: kind, at: now())
-        let installed = await ingress.install(fence: grant.fence, sourceShardID: route.activation.owner.shardID,
+        let installed = await ingress.install(fence: grant.fence, sourceShardID: grant.fence.activation.owner.shardID,
             serviceID: route.authenticatedServiceID, session: grant.deliverySession,
             afterAuthoritativeReset: resetValidated)
         metrics.finish(measurement, at: now(), outcome: installed ? .success : .invalid)
@@ -614,10 +571,8 @@ public actor V2GatewayRoomSubscriptionCoordinator {
         default: return false
         }
     }
-    private func noteRouteFailure(_ error: any Error, roomID: RoomID, activation: V2RoomActivationToken) {
-        guard routes[roomID]?.activation == activation else { return }
+    private func noteRouteFailure(_ error: any Error, roomID: RoomID) {
         if Self.provesInvalidActivation(error) {
-            routes.removeValue(forKey: roomID)
             routeRecovery.removeValue(forKey: roomID)
             return
         }
@@ -659,7 +614,6 @@ public actor V2GatewayRoomSubscriptionCoordinator {
                     }
                     if keysByRoom[key.roomID]?.isEmpty != false {
                         keysByRoom.removeValue(forKey: key.roomID)
-                        routes.removeValue(forKey: key.roomID)
                         if let recovery = routeRecovery[key.roomID], recovery.retryAt > now() {
                             cooldownDeadlines.set(key.roomID, at: recovery.retryAt)
                         } else {
@@ -684,8 +638,7 @@ public actor V2GatewayRoomSubscriptionCoordinator {
         defer { releaseCallSlot() }
         do {
             let result = try await ports.unsubscribe(.init(roomID: key.roomID, actorUserID: key.userID,
-                gatewayDescriptor: ports.gateway, memberRevision: receipt.grant.memberRevision),
-                receipt.route.activation, deadline)
+                gatewayDescriptor: ports.gateway, memberRevision: receipt.grant.memberRevision, expectedFence: receipt.grant.fence), deadline)
             guard case .unsubscribed = result else {
                 // Authoritative membership invalidation may already have removed
                 // this exact revision. It does not authorize a replacement.
@@ -816,7 +769,7 @@ public actor V2GatewayRoomSubscriptionCoordinator {
     /// Only failures and explicit control invalidations enqueue recovery.
     public func sessionChanged(host: V2ActorHostIdentity) async {
         guard !closed else { return }
-        for (room, receipt) in sharedReceipts where receipt.route.activation.host == host {
+        for (room, receipt) in sharedReceipts where receipt.route.host == host {
             if ingress.authority.sessionGate(receipt.grant.deliverySession, serviceID: receipt.route.authenticatedServiceID)?.isReady() != true {
                 setDeadline(room, at: now())
             }

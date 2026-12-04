@@ -50,23 +50,23 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let nextFence = V2RoomSubscriptionFence(activation: f.fence.activation,
             subscriptionID: UUID(), generation: 2, baselineSequence: 10)
         let resets = Mutex(0)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             if resets.withLock({ $0 }) == 0 {
                 _ = f.authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1), serviceID: "owner")
             }
             return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: session))
-        }, reset: { _, _, _ in
+        }, reset: { _, _ in
             resets.withLock { $0 += 1 }
             _ = await ingress.applyDeliverySession(.init(session: nextSession, kind: .open, sequence: 1), authenticatedServiceID: "owner")
             return .granted(.init(fence: nextFence, memberRevision: 0, userBaselineSequence: 10, deliverySession: nextSession))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence,
                 deliverySequence: 1, authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         try await f.registry.configureRoomSubscriptionPorts(ports, ingress: ingress)
         let socket = try await f.socket()
         _ = try await f.registry.subscribeForegroundRoom(socket.stream, connectionID: socket.connectionID, roomID: f.room)
@@ -96,27 +96,27 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let bToken = V2RoomActivationToken(roomID: .init(uuid: UUID()), owner: f.fence.activation.owner,
             activationEpoch: f.fence.activation.activationEpoch,
-            host: .init(hostID: try .init("other-admission-host"), incarnationID: UUID()))
+            host: f.fence.activation.host)
         let bFence = V2RoomSubscriptionFence(activation: bToken, subscriptionID: UUID(), generation: 1, baselineSequence: 10)
         let fences = [f.room: f.fence, bToken.roomID: bFence]
         let sessions = fences.mapValues { V2RoomDeliverySession(host: $0.activation.host, gateway: gateway.identity, generation: 1) }
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 10,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { room, _ in
-            .init(activation: fences[room]!.activation, authenticatedServiceID: "owner")
-        }, subscribe: { command, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { command, _ in
             let count = calls.withLock { $0[command.roomID, default: 0] += 1; return $0[command.roomID]! }
             guard count == 1 else { return .failure(.unauthorized) }
             let session = sessions[command.roomID]!
             _ = f.authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1), serviceID: "owner")
             return .granted(.init(fence: fences[command.roomID]!, memberRevision: 0,
                 userBaselineSequence: 10, deliverySession: session))
-        }, reset: { _, _, _ in .failure(.unauthorized) }, activate: { command, _, _ in
+        }, reset: { _, _ in .failure(.unauthorized) }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence,
                 deliverySequence: 1, authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 4, now: { reads.withLock { $0 += 1 }; return .now })
         _ = try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID())
@@ -137,21 +137,19 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             #expect(!paused.withLock { $0 })
             _ = f.authority.applyDeliverySession(.init(session: sessions[f.room]!, kind: .retire, sequence: 2), serviceID: "owner")
             await coordinator.start()
+            // Both rooms share the one Core-to-Gateway session. Retiring it
+            // schedules both repairs. One held EventLoop must not stall the other.
             await coordinator.sessionChanged(host: f.fence.activation.host)
             let until = ContinuousClock.now + .seconds(2)
-            while await coordinator.pendingRepairCount != 0, ContinuousClock.now < until { await Task.yield() }
+            while calls.withLock({ $0[bToken.roomID, default: 0] }) < 2,
+                  ContinuousClock.now < until { await Task.yield() }
             try #require(await coordinator.pendingRepairCount == 0)
+            #expect(calls.withLock { $0[bToken.roomID] } == 2)
             #expect(calls.withLock { $0[f.room] } == 1)
-            _ = f.authority.applyDeliverySession(.init(session: sessions[bToken.roomID]!, kind: .retire, sequence: 2), serviceID: "owner")
             let before = reads.withLock { $0 }
-            await coordinator.sessionChanged(host: bToken.host)
             try await Task.sleep(for: .milliseconds(100))
             let redundantPasses = reads.withLock { $0 - before }
-            print("repair-admission now reads while suspended: \(redundantPasses)")
             #expect(redundantPasses < 32)
-            let otherDeadline = ContinuousClock.now + .milliseconds(250)
-            while calls.withLock({ $0[bToken.roomID, default: 0] }) < 2,
-                  ContinuousClock.now < otherDeadline { await Task.yield() }
             #expect(calls.withLock { $0[bToken.roomID] } == 2)
             #expect(calls.withLock { $0[f.room] } == 1)
             if closeWhileHeld {
@@ -215,20 +213,20 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let session = V2RoomDeliverySession(host: f.fence.activation.host, gateway: gateway.identity, generation: 1)
         let replacement = V2RoomSubscriptionFence(activation: f.fence.activation, subscriptionID: UUID(),
             generation: f.fence.generation + 1, baselineSequence: f.fence.baselineSequence)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             calls.withLock { $0 += 1 }
             _ = f.authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1), serviceID: "owner")
             return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: session))
-        }, reset: { _, _, _ in
+        }, reset: { _, _ in
             .granted(.init(fence: replacement, memberRevision: 0, userBaselineSequence: 10, deliverySession: session))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence, deliverySequence: 1,
                 authorizationSequence: 1, payload: .baseline(members: [f.member, .init(userID: other, memberRevision: 0)])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress)
         let original = UUID()
         _ = try await coordinator.acquire(roomID: f.room, userID: f.user, reference: original)
@@ -302,15 +300,15 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 10,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10,
                 deliverySession: testDeliverySession(fence: f.fence, gateway: gateway.identity, authority: f.authority)))
-        }, reset: { _, _, _ in .failure(.unauthorized) }, activate: { _, _, _ in
+        }, reset: { _, _ in .failure(.unauthorized) }, activate: { _, _ in
             await probe.hold()
             throw V2RoomCallFailure.outcomeUnknown
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress, metrics: metrics)
         let job = Task { try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID()) }
         await probe.waitForStart()
@@ -342,25 +340,25 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let fresh = V2RoomDeliverySession(host: old.host, gateway: old.gateway, generation: 2)
         let fence = V2RoomSubscriptionFence(activation: f.fence.activation, subscriptionID: UUID(),
             generation: f.fence.generation + 1, baselineSequence: f.fence.baselineSequence)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             let n = calls.withLock { $0 += 1; return $0 }
             if n > 1 { await probe.hold() }
             let session = n == 1 ? old : fresh
             #expect(f.authority.applyDeliverySession(.init(session: session, kind: .open, sequence: 1),
                 serviceID: "owner") == .accepted)
             return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: session))
-        }, reset: { command, _, _ in
+        }, reset: { command, _ in
             #expect(command.replacingDeliverySession == nil)
             resets.withLock { $0 += 1 }
             return .granted(.init(fence: fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: fresh))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence, deliverySequence: 1,
                 authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 1)
         let retained = UUID()
@@ -407,23 +405,23 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let resets = Mutex(0)
         _ = f.authority.applyDeliverySession(.init(session: old, kind: .open, sequence: 1), serviceID: "owner")
         _ = f.authority.applyDeliverySession(.init(session: old, kind: .retire, sequence: 2), serviceID: "owner")
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             // Host still considers this generation live; the room itself has
             // never been installed, so requiresBaseline alone cannot recover.
             .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: old))
-        }, reset: { command, _, _ in
+        }, reset: { command, _ in
             #expect(command.replacingDeliverySession == old)
             resets.withLock { $0 += 1 }
             _ = f.authority.applyDeliverySession(.init(session: fresh, kind: .open, sequence: 1), serviceID: "owner")
             return .granted(.init(fence: fence, memberRevision: 0, userBaselineSequence: 10, deliverySession: fresh))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence, deliverySequence: 1,
                 authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress)
         do {
             let grant = try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID())
@@ -443,10 +441,9 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 10,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
         let session = V2RoomDeliverySession(host: f.fence.activation.host, gateway: gateway.identity, generation: 1)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { room, _ in
-            .init(activation: .init(roomID: room, owner: f.fence.activation.owner,
-                activationEpoch: f.fence.activation.activationEpoch, host: f.fence.activation.host), authenticatedServiceID: "owner")
-        }, subscribe: { command, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { command, _ in
             if command.roomID != f.room {
                 otherEntered.withLock { $0 = true }
                 return .failure(.unauthorized)
@@ -457,12 +454,12 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             }
             return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10,
                 deliverySession: testDeliverySession(fence: f.fence, gateway: gateway.identity, authority: f.authority)))
-        }, reset: { _, _, _ in .failure(.unauthorized) }, activate: { command, _, _ in
+        }, reset: { _, _ in .failure(.unauthorized) }, activate: { command, _ in
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence, deliverySequence: 1,
                 authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 2, requestTimeout: .seconds(5))
         _ = try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID())
@@ -492,9 +489,9 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let fresh = V2RoomDeliverySession(host: session.host, gateway: session.gateway, generation: 2)
         let replacement = V2RoomSubscriptionFence(activation: f.fence.activation, subscriptionID: UUID(),
             generation: f.fence.generation + 1, baselineSequence: f.fence.baselineSequence)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             let attempt = calls.withLock { $0 += 1; return $0 }
             if attempt == 2 { await repair.hold() }
             if attempt > 1 {
@@ -504,9 +501,9 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             }
             return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10,
                 deliverySession: testDeliverySession(fence: f.fence, gateway: gateway.identity, authority: f.authority)))
-        }, reset: { _, _, _ in
+        }, reset: { _, _ in
             .granted(.init(fence: replacement, memberRevision: 0, userBaselineSequence: 10, deliverySession: fresh))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             if command.fence == replacement {
                 // A baseline may already have arrived before an activation ACK
                 // is replayed. Its one-shot head offer is not a retained proof
@@ -520,7 +517,7 @@ struct V2GatewayRoomSubscriptionRegistryTests {
                 authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         // One spare maintenance slot makes the old pop-and-skip branch runnable.
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 4)
@@ -563,9 +560,9 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let fresh = V2RoomDeliverySession(host: session.host, gateway: session.gateway, generation: 2)
         let replacement = V2RoomSubscriptionFence(activation: f.fence.activation, subscriptionID: UUID(),
             generation: 2, baselineSequence: 10)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
-            .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { command, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { command, _ in
             let decision = state.withLock { value -> (Bool, Bool, Bool) in
                 guard value.repairing else { return (false, false, false) }
                 if value.first == nil { value.first = command.actorUserID }
@@ -580,9 +577,9 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             _ = f.authority.applyDeliverySession(.init(session: deliverySession, kind: .open, sequence: 1), serviceID: "owner")
             return .granted(.init(fence: decision.2 ? replacement : f.fence, memberRevision: 0,
                 userBaselineSequence: 10, deliverySession: deliverySession))
-        }, reset: { _, _, _ in
+        }, reset: { _, _ in
             .granted(.init(fence: replacement, memberRevision: 0, userBaselineSequence: 10, deliverySession: fresh))
-        }, activate: { command, _, _ in
+        }, activate: { command, _ in
             let payload: V2RoomSubscriptionPayload
             let sequence: UInt64
             if command.fence == f.fence {
@@ -605,7 +602,7 @@ struct V2GatewayRoomSubscriptionRegistryTests {
                 deliverySequence: sequence, authorizationSequence: sequence, payload: payload),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(sequence) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 4)
         _ = try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID())
@@ -636,12 +633,11 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 10,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { room, _ in
-            .init(activation: .init(roomID: room, owner: f.fence.activation.owner,
-                activationEpoch: f.fence.activation.activationEpoch, host: f.fence.activation.host), authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in await probe.hold(); return .failure(.unauthorized) },
-        reset: { _, _, _ in .failure(.unauthorized) }, activate: { _, _, _ in .failure(.unauthorized) },
-        unsubscribe: { _, _, _ in .unsubscribed })
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in await probe.hold(); return .failure(.unauthorized) },
+        reset: { _, _ in .failure(.unauthorized) }, activate: { _, _ in .failure(.unauthorized) },
+        unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 1, requestTimeout: retire ? .seconds(5) : .milliseconds(100), metrics: metrics)
         let first = Task { try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID()) }
@@ -680,16 +676,14 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 20,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { room, _ in
-            .init(activation: .init(roomID: room, owner: f.fence.activation.owner,
-                activationEpoch: f.fence.activation.activationEpoch, host: f.fence.activation.host),
-                authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in
             ownerCalls.withLock { $0 += 1 }
             await probe.hold()
             return .failure(.unauthorized)
-        }, reset: { _, _, _ in .failure(.unauthorized) }, activate: { _, _, _ in .failure(.unauthorized) },
-        unsubscribe: { _, _, _ in .unsubscribed })
+        }, reset: { _, _ in .failure(.unauthorized) }, activate: { _, _ in .failure(.unauthorized) },
+        unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumConcurrentCalls: 1, requestTimeout: .seconds(10))
         let first = Task { try await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID()) }
@@ -740,12 +734,12 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let ingress = V2GatewayRoomSubscriptionIngress(authority: f.authority, maximumRooms: 10,
             offerEvent: { _, _ in }, offerHead: { _, _ in })
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
             let count = resolves.withLock { $0 += 1; return $0 }
             if count == 1 { throw V2RoomCallFailure.notAccepted(.unavailable) }
-            return .init(activation: f.fence.activation, authenticatedServiceID: "owner")
-        }, subscribe: { _, _, _ in .failure(.unauthorized) }, reset: { _, _, _ in .failure(.unauthorized) },
-        activate: { _, _, _ in .failure(.unauthorized) }, unsubscribe: { _, _, _ in .unsubscribed })
+            return .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { _, _ in .failure(.unauthorized) }, reset: { _, _ in .failure(.unauthorized) },
+        activate: { _, _ in .failure(.unauthorized) }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             now: { clock.withLock { $0 } })
         _ = try? await coordinator.acquire(roomID: f.room, userID: f.user, reference: UUID())
@@ -778,25 +772,25 @@ struct V2GatewayRoomSubscriptionRegistryTests {
             offerEvent: { _, _ in }, offerHead: { _, _ in })
         let gateway = V2GatewayRealtimeDescriptor(identity: .init(nodeID: "gateway", serviceID: "gateway-service",
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
-        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, resolve: { room, _ in
-            .init(activation: fences[room]!.activation, authenticatedServiceID: "owner")
-        }, subscribe: { command, _, _ in
+        let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway, publisher: {
+            .init(host: f.fence.activation.host, authenticatedServiceID: "owner")
+        }, subscribe: { command, _ in
             .granted(.init(fence: fences[command.roomID]!, memberRevision: 0,
                 userBaselineSequence: 10, deliverySession: testDeliverySession(fence: fences[command.roomID]!, gateway: gateway.identity, authority: authority)))
-        }, reset: { command, _, _ in
+        }, reset: { command, _ in
             resets.withLock { $0 += 1 }
             let fresh = V2RoomSubscriptionFence(activation: command.expectedFence.activation,
                 subscriptionID: UUID(), generation: command.expectedFence.generation + 1, baselineSequence: 10)
             return .granted(.init(fence: fresh, memberRevision: 0,
                 userBaselineSequence: 10, deliverySession: testDeliverySession(fence: fresh, gateway: gateway.identity, authority: authority)))
         },
-        activate: { command, _, _ in
+        activate: { command, _ in
             if failFirstActivation && command.roomID == f.room { return .failure(.unavailable) }
             let result = await ingress.applyRoomSubscription(.init(fence: command.fence,
                 deliverySequence: 1, authorizationSequence: 1, payload: .baseline(members: [f.member])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms")
             return result == .appliedThrough(1) ? .activated : .failure(.stale)
-        }, unsubscribe: { _, _, _ in .unsubscribed })
+        }, unsubscribe: { _, _ in .unsubscribed })
         let coordinator = try V2GatewayRoomSubscriptionCoordinator(ports: ports, ingress: ingress,
             maximumRelations: 1, maximumReferences: 1)
         do {
@@ -982,18 +976,18 @@ struct V2GatewayRoomSubscriptionRegistryTests {
         let gateway = V2GatewayRealtimeDescriptor(identity: .init(nodeID: "gateway", serviceID: "gateway-service",
             incarnationID: UUID()), endpointReference: Data([1]), address: "127.0.0.1", port: 9000)
         let ports = V2GatewayRoomSubscriptionPorts(gateway: gateway,
-            resolve: { _, _ in .init(activation: f.fence.activation, authenticatedServiceID: "owner") },
-            subscribe: { _, _, _ in
+            publisher: { .init(host: f.fence.activation.host, authenticatedServiceID: "owner") },
+            subscribe: { _, _ in
                 counts.withLock { $0.subscribes += 1 }
                 return .granted(.init(fence: f.fence, memberRevision: 0, userBaselineSequence: 10,
                     deliverySession: testDeliverySession(fence: f.fence, gateway: gateway.identity, authority: f.authority)))
-            }, reset: { _, _, _ in .failure(.unavailable) },
-            activate: { _, _, _ in
+            }, reset: { _, _ in .failure(.unavailable) },
+            activate: { _, _ in
                 counts.withLock { $0.activates += 1 }
                 let result = await ingress.applyRoomSubscription(f.delivery(1, .baseline(members: [f.member])),
                     authenticatedServiceID: "owner", sourceShardID: "rooms")
                 return result == .appliedThrough(1) ? .activated : .failure(.stale)
-            }, unsubscribe: { _, _, _ in
+            }, unsubscribe: { _, _ in
                 counts.withLock { $0.unsubscribes += 1 }; return .unsubscribed
             })
         try await f.registry.configureRoomSubscriptionPorts(ports, ingress: ingress)

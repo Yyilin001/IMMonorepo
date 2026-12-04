@@ -22,6 +22,29 @@ final class V2DirectRoomSendAcceptanceMemory: Sendable {
     private struct Load: Sendable { let id: UUID; let task: Task<State?, any Error> }
     private let memory = Mutex(Storage())
 
+    #if VolatileSendBenchmark
+    // Each benchmark process owns exactly one immutable fixture. Keep the latest simulated
+    // committed cursor across activation churn, using the same owner fence as the SQL read.
+    private struct FixtureRoom: Sendable { let shard: String; let epoch: Int64; let state: State }
+    private static let fixture = (0..<64).map { _ in MutexBox() }
+    private final class MutexBox: Sendable { let rooms = Mutex([UUID: FixtureRoom]()) }
+    static func fixtureInitialization(_ token: V2RoomActivationToken) throws -> V2RoomSendInitialization? {
+        guard let room = token.roomID.uuidValue,
+              let saved = fixture[room.hashValue & 63].rooms.withLock({ $0[room] }) else { return nil }
+        guard saved.shard == token.owner.shardID, saved.epoch == token.owner.epoch else {
+            throw V2RoomOwnerFenceError.ownerChanged
+        }
+        return .init(token: token, kind: "direct", directState: saved.state)
+    }
+    private static func rememberFixture(_ token: V2RoomActivationToken, _ state: State) {
+        guard let room = token.roomID.uuidValue else { return }
+        fixture[room.hashValue & 63].rooms.withLock {
+            if let current = $0[room], current.state.timelineSequence > state.timelineSequence { return }
+            $0[room] = .init(shard: token.owner.shardID, epoch: token.owner.epoch, state: state)
+        }
+    }
+    #endif
+
     func accept(command: V2SendMessageCommand, token: V2RoomActivationToken,
         policy: V2DirectSendControlPolicy, now: Date) throws -> V2AcceptedDirectSend? {
         try memory.withLock { try $0.accept(command: command, token: token, policy: policy, now: now) }
@@ -48,7 +71,10 @@ final class V2DirectRoomSendAcceptanceMemory: Sendable {
             guard value.needsInitialization(token: token) else { return nil }
             if let existing = value.loads[token] { return existing }
             let task = Task<State?, any Error> {
-                try await database.withConnection { connection in
+                #if VolatileSendBenchmark
+                if let held = try Self.fixtureInitialization(token) { return held.directState }
+                #endif
+                return try await database.withConnection { connection in
                     connection.eventLoop.makeFutureWithTask {
                         guard let sql = connection as? any SQLDatabase else {
                             throw V2RoomWriteStoreError.corruptPersistenceState
@@ -86,6 +112,10 @@ final class V2DirectRoomSendAcceptanceMemory: Sendable {
 
     static func readInitialization(sql: any SQLDatabase, token: V2RoomActivationToken) async throws -> V2RoomSendInitialization {
         guard let room = token.roomID.uuidValue else { throw V2PolicyAuthorizationLifecycleError.invalidRequest }
+        #if VolatileSendBenchmark
+        if let held = try fixtureInitialization(token) { return held }
+        try V2VolatileBenchmarkFixture.requireWarmup()
+        #endif
         guard let row = try await sql.raw("""
             /* imv2_room_send_initialization */
             SELECT r.room_kind, r.membership_revision, r.frozen_at, r.room_sequence, r.timeline_sequence,
@@ -115,7 +145,11 @@ final class V2DirectRoomSendAcceptanceMemory: Sendable {
         }
         let kind = try row.decode(column: "room_kind", as: String.self)
         guard kind == "direct" || kind == "group" else { throw V2PolicyAuthorizationLifecycleError.invalidTarget }
-        return .init(token: token, kind: kind, directState: kind == "direct" ? try row.decode(model: State.self) : nil)
+        let state = kind == "direct" ? try row.decode(model: State.self) : nil
+        #if VolatileSendBenchmark
+        if let state { rememberFixture(token, state) }
+        #endif
+        return .init(token: token, kind: kind, directState: state)
     }
 
     private struct Storage: Sendable {
@@ -223,6 +257,9 @@ final class V2DirectRoomSendAcceptanceMemory: Sendable {
                 }
             }
             states[token] = state
+            #if VolatileSendBenchmark
+            V2DirectRoomSendAcceptanceMemory.rememberFixture(token, state)
+            #endif
         }
 
         /// Writes outside the runtime-state append can change private timeline facts. Keep immutable

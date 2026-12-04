@@ -545,6 +545,37 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
             guard let connection = V2BorrowedRoomConnectionScope.current else {
                 throw V2RoomWriteStoreError.corruptPersistenceState
             }
+            #if VolatileSendBenchmark
+            // A benchmark build cannot acknowledge a durable send. Only the scenario runner
+            // creates both markers in its freshly seeded, randomly named disposable database.
+            guard let sql = borrowed as? any SQLDatabase,
+                try await sql.raw("""
+                    SELECT set_config('application_name','imv2-prewrite-sink',false),
+                           set_config('role','imv2_volatile_sink',false),
+                           set_config('default_transaction_read_only','on',false) WHERE current_database() ~ '^imv2_va_actor_candidate_[0-9a-f]{12}$'
+                    AND EXISTS (SELECT FROM public.imv2_volatile_send_benchmark b
+                      JOIN public.imv2_disposable_fixture_guard g USING (fixture_id))
+                    """).first() != nil else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+            // Detached policy promotion must keep the identical executor preference
+            // used by the persistent path, even when no SQL is issued.
+            var copy = self
+            copy.database = borrowed
+            copy.pinnedOwnerConnection = connection
+            copy.pinnedOwnerConnectionIsUsable = isUsable
+            let pinned = copy
+            return try await body(.init(isUsable: isUsable, observeClose: { _ in {} },
+                confirmIdle: { isUsable() }, makeTurn: {
+                    let finalization = V2OwnerPostCommitWork()
+                    return .init(executeGroup: { handles, capacity, identifiers, now in
+                        try await pinned.volatileBenchmarkOutcomes(handles, capacity, identifiers, now)
+                    }, finalize: { await finalization.finish() }, execute: { prepared, capacity, identifiers, now in
+                        let outcomes = try await pinned.volatileBenchmarkOutcomes([prepared], capacity, identifiers, now)
+                        let one = outcomes[0]
+                        await finalization.append { one.finalize() }
+                        return try one.result.get()
+                    })
+                }, independentlySettledTurns: pipelineDepth > 1, taskExecutor: connection.taskExecutor))
+            #else
             let source = self
             let gate = pipelineDepth > 1 ? V2MessageWriteConnectionGate() : nil
             return try await body(.init(isUsable: isUsable, observeClose: { callback in
@@ -576,6 +607,7 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
                         capacityProfile: capacity, identifiers: identifiers, now: now)
                 })
             }, independentlySettledTurns: pipelineDepth > 1, taskExecutor: connection.taskExecutor))
+            #endif
         }
     }
 
@@ -704,6 +736,37 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
         let metadata = try prepared.commands.indices.map { try V2SendSuccessMetadata.Entry(plan.successMetadata[$0], now: resolvedAt) }
         return PlainWrite(appends: appends, receipts: receipts, values: values, metadata: metadata)
     }
+
+    #if VolatileSendBenchmark
+    /// Executes the ordinary direct-room policy promotion, sequence reduction, ID/receipt
+    /// construction and bounded cache finalization. Unsupported input cannot fall through to SQL.
+    private func volatileBenchmarkOutcomes(_ handles: [V2PreparedMessageSendBatch], _ capacity: V2CapacityProfile,
+        _ identifiers: V2AcceptanceIDFactory, _ now: @escaping @Sendable () -> Date) async throws -> [V2ScheduledSendOutcome] {
+        guard !handles.isEmpty, !writes.contentReviewMode.enqueuesJobs else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+        @Sendable func promote(_ plans: [PlainWrite]) async throws -> [V2ScheduledSendOutcome] {
+            guard plans.count < handles.count else {
+                let count = plans.reduce(0) { $0 + $1.values.count }
+                sendOperationMetrics?.recordOwnerCohortStarted(handleCount: plans.count, commandCount: count)
+                sendOperationMetrics?.recordOwnerCohortCommitted(acceptedCommandCount: count, replayedCommandCount: 0, roomCount: plans.count)
+                return zip(handles, plans).map { handle, plan in
+                    .init(result: .success(plan.values), finalize: { [preparationMemory, roomAcceptance] in
+                        preparationMemory.remember(commands: handle.commands, results: plan.values)
+                        roomAcceptance.committed(commands: handle.commands, results: plan.values, token: handle.token)
+                        // This receipt is volatile. Never publish a durable commit or wake CDC.
+                    })
+                }
+            }
+            let handle = handles[plans.count]
+            guard ownsPreparedBatch(handle), .now < handle.originalDeadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
+            return try await withPreparedPolicies(handle) { upgraded in
+                guard let plan = try await self.preparePlainWrite(upgraded, capacityProfile: capacity, identifiers: identifiers, now: now)
+                else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+                return try await promote(plans + [plan])
+            }
+        }
+        return try await promote([])
+    }
+    #endif
 
     /// All promoted policy lifetimes surround the same physical transaction. A
     /// nil result is safe to isolate by room; uncertain commits always throw.
@@ -1209,6 +1272,13 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
 
     public static func queryRecovery(_ request: V2MessageSendOperationRecoveryRequest,
                                      database: any Database) async throws -> V2MessageSendOperationRecoveryResult {
+        #if VolatileSendBenchmark
+        // A volatile ACK has no durable proof to look up. The normal client retry path
+        // still runs; a genuinely unknown outcome must not be converted into success.
+        _ = try PostgresV2MessageSendResults.Key(request.identity)
+        guard request.action != .closeIfAbsent else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
+        return .unresolved
+        #else
         let key = try PostgresV2MessageSendResults.Key(request.identity)
         guard database is any SQLDatabase else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
         if request.action == .closeIfAbsent {
@@ -1227,6 +1297,7 @@ public struct PostgresV2MessageSendOperationStore:Sendable {
             return try await PostgresV2MessageSendResults.read(key: key,
                 fingerprint: request.fingerprint, domain: request.domainFingerprint, sql: borrowedSQL) ?? .unresolved
         }
+        #endif
     }
     private func makeReceipt(identity: V2OperationIdentity, fingerprint: V2OperationFingerprint,
         outcome: V2MessageSendOperationTerminalOutcome, now: Date) throws -> V2MessageSendOperationReceipt {

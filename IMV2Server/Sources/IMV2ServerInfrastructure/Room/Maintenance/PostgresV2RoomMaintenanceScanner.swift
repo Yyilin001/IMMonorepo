@@ -6,9 +6,8 @@ import IMV2ActorContracts
 import IMV2Core
 import SQLKit
 
-/// 每个物理所有者数据库对应一个实例。簿记扫描按有界键顺序访问
-/// 所有本地房间，无须新增资格索引或 schema；
-/// 逐房间命令会在围栏下检查终态条件。
+/// The scanner only wakes rooms with eligible work. Deletion rechecks the exact
+/// timestamp, business predicates and local activation inside its transaction.
 public actor PostgresV2RoomMaintenanceScanner: V2RoomMaintenanceScanning {
     private let database: any Database
     private let retention: PostgresV2RoomLogRetentionStore
@@ -23,25 +22,45 @@ public actor PostgresV2RoomMaintenanceScanner: V2RoomMaintenanceScanning {
         try await retention.scanCandidateRoomIDs(limit: limit)
     }
 
-    public func bookkeepingCandidates(limit: Int) async throws -> [RoomID] {
-        guard (1...1_000).contains(limit) else { throw V2ControlPlaneHousekeepingError.invalidLimit }
+    public func bookkeepingCandidates(limit: Int, now: Date, retention: TimeInterval,
+                                      idempotencyRetention: TimeInterval) async throws -> [RoomID] {
+        guard (1...1_000).contains(limit), retention.isFinite, retention > 0,
+              idempotencyRetention.isFinite, idempotencyRetention >= V2IdempotencyPolicy.minimumServerRetention,
+              let cutoff = v2PostgresPastTimestamp(now: now, interval: retention),
+              let idempotencyCutoff = v2PostgresPastTimestamp(now: now, interval: idempotencyRetention)
+        else { throw V2ControlPlaneHousekeepingError.invalidLimit }
         guard let sql = database as? any SQLDatabase else {
             throw V2ControlPlaneHousekeepingError.corruptPersistenceState
         }
-        let after = lastBookkeepingRoomID
-        let predicate: SQLQueryString = if let after { "room_id > \(bind: after)" } else { "TRUE" }
-        var rows = try await sql.raw("""
-            SELECT room_id FROM im_v2.rooms WHERE \(predicate)
-            ORDER BY room_id LIMIT \(bind: limit)
-            """).all(decoding: V2RoomMaintenanceScanRow.self)
-        if rows.isEmpty, after != nil {
-            rows = try await sql.raw("""
-                SELECT room_id FROM im_v2.rooms ORDER BY room_id LIMIT \(bind: limit)
+        func page(after: UUID?) async throws -> [V2RoomMaintenanceScanRow] {
+            let cursor: SQLQueryString = if let after { "AND target.room_id > \(bind: after)" } else { "" }
+            // Each category has an existing cleanup timestamp index. Bound the number of
+            // candidate rows from each index before grouping rooms across the categories.
+            var candidates: SQLQueryString = """
+                (SELECT target.room_id FROM im_v2.content_review_jobs AS target
+                 WHERE target.state IN ('completed','superseded') AND target.completed_at <= \(bind: cutoff) \(cursor)
+                 ORDER BY target.completed_at, target.message_id LIMIT \(bind: limit))
+                """
+            for descriptor in PostgresV2ControlPlaneHousekeepingStore.idempotencyTables where descriptor.roomOwned {
+                candidates += """
+                     UNION ALL (SELECT target.room_id FROM im_v2.\(unsafeRaw: descriptor.table) AS target
+                     WHERE target.\(unsafeRaw: descriptor.timestamp) <= \(bind: idempotencyCutoff)
+                     \(unsafeRaw: descriptor.additionalPredicate) \(cursor)
+                     ORDER BY target.\(unsafeRaw: descriptor.timestamp) LIMIT \(bind: limit))
+                    """
+            }
+            return try await sql.raw("""
+                SELECT DISTINCT room_id FROM (\(candidates)) AS due
+                ORDER BY room_id LIMIT \(bind: limit)
                 """).all(decoding: V2RoomMaintenanceScanRow.self)
         }
+        let cursor = lastBookkeepingRoomID
+        var rows = try await page(after: cursor)
+        if rows.isEmpty && cursor != nil { rows = try await page(after: nil) }
         lastBookkeepingRoomID = rows.last?.roomID
         return rows.map { RoomID(uuid: $0.roomID) }
     }
+
 }
 
 private struct V2RoomMaintenanceScanRow: Decodable {

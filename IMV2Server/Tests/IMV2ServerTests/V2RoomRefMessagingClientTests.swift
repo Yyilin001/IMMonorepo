@@ -26,7 +26,7 @@ struct V2RoomRefMessagingClientTests {
         #expect(client.managesForegroundWriteAdmission)
     }
 
-    @Test("send recovery can return committed results while the room actor is unavailable")
+    @Test("send recovery verifies the committed result from the fixed Core")
     func recoveryBypassesActor() async throws {
         let command = try V2MessageSendOperationCommand(command: .init(roomID: .init(uuid: UUID()),
             senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()),
@@ -38,14 +38,11 @@ struct V2RoomRefMessagingClientTests {
             fingerprint: request.fingerprint,
             outcome: .accepted(.init(messageID: .init(uuid: UUID()), roomSequence: 1)),
             resolvedAtMilliseconds: 1_750_000_000_000)
-        let client = V2RoomRefMessagingClient(callTimeout: try .init(1_000), recoveryQuery: { actual in
-            #expect(actual == request)
-            return .receipt(receipt)
-        }) { _, _, _ in
-            Issue.record("A result query must not activate or call the room")
-            throw V2RoomCallFailure.notAccepted(.unavailable)
+        let client = V2RoomRefMessagingClient(callTimeout: try .init(1_000)) { command, actor, _ in
+            guard case .messaging(.recoverSendOperation(let actual)) = command else { throw V2RoomCallFailure.outcomeUnknown }
+            #expect(actual == request && actor == request.identity.accountID)
+            return .messaging(.sendOperation(.receipt(receipt)))
         }
-        #expect(client.usesDirectSendRecovery)
         #expect(try await client.recoverSendOperation(request) == .receipt(receipt))
     }
 

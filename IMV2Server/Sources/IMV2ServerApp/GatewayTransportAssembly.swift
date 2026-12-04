@@ -22,7 +22,7 @@ enum GatewayTransportAssembly {
         let connectionRegistry = prepared.frontdoor.connectionRegistry
         let transportMetrics = prepared.frontdoor.transportMetrics
         let gatewayEventLoopLagMetrics = prepared.frontdoor.gatewayEventLoopLagMetrics
-        let messageSendBudget = prepared.frontdoor.messageSendBudget
+        let sendCapacity = prepared.frontdoor.sendCapacity
         let factory = V2GatewayConnectionFactory {
             let session = V2GatewaySession(
                 limits: configuration.connectionLimits,
@@ -41,7 +41,7 @@ enum GatewayTransportAssembly {
             )
             return .init(frameLimits: configuration.frameLimits, session: session, handler: handler, registry: connectionRegistry,
                          authorPresentationDispatcher: authors?.dispatcher, authorPresentationIngress: authors?.ingress,
-                         messageSendBudget: messageSendBudget,
+                         sendCapacity: sendCapacity,
                          maximumConcurrentMessageSends: configuration.messageSendMaximumInFlightPerConnection,
                          maximumConcurrentMessageSendBytes: configuration.messageSendMaximumInFlightBytesPerConnection)
         }
@@ -57,6 +57,7 @@ enum GatewayTransportAssembly {
             idleTimeoutMilliseconds: configuration.idleTimeoutMilliseconds,
             transportMetrics: transportMetrics,
             eventLoopLagMetrics: gatewayEventLoopLagMetrics,
+            sendCapacity: sendCapacity,
             eventLoopThreads: configuration.tcpEventLoopThreads
         )
     }

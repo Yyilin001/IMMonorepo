@@ -82,18 +82,18 @@ struct V2HotRPCProtobufTests {
         let room = RoomID(uuid: UUID()), host = V2ActorHostIdentity(hostID: try .init("host"), incarnationID: UUID())
         let token = try V2RoomActivationToken(roomID: room, owner: .init(shardID: "rooms", epoch: 0), activationEpoch: .init(1), host: host)
         let operation = try V2MessageSendOperationCommand(command: .init(roomID: room, senderUserID: .init(uuid: UUID()), clientMessageID: .init(uuid: UUID()), text: "hello", limits: .init(maxUTF8Bytes: 1024)), firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000) + 60_000)
-        let request = V2ActorRPCRequest.invoke(token: token, request: .messaging(.sendOperation(operation)))
+        let request = V2ActorRPCRequest.roomCommand( .messaging(.sendOperation(operation)))
         let call = V2ActorAuthenticatedCall(serviceID: try .init("gateway"), callerIncarnation: UUID(), recipient: host, sessionID: UUID(), sequence: 1, attemptID: UUID(), traceID: UUID(), remainingBudget: try .init(1000), principal: .user(operation.command.senderUserID), request: request)
         let encoded = try V2ActorProtobuf.encode(call), outer = try Im_Actor_V1_AuthenticatedCall(serializedBytes: encoded)
         let rpc = try Im_Actor_V1_HotRPCRequest(serializedBytes: outer.requestBody)
-        #expect(rpc.invoke.request.send.text == "hello")
+        #expect(rpc.roomCommand.send.text == "hello")
         #expect(try V2ActorProtobuf.decode(V2ActorAuthenticatedCall.self, from: encoded) == call)
         let receipt = try V2MessageSendOperationReceipt(identity: operation.identity, fingerprint: operation.fingerprint, outcome: .accepted(.init(messageID: .init(uuid: UUID()), roomSequence: 1)), resolvedAtMilliseconds: 1)
         let reply = V2ActorAuthenticatedReply(call: call, response: .result(.messaging(.sendOperation(.receipt(receipt)))))
         #expect(try V2ActorProtobuf.decode(V2ActorAuthenticatedReply.self, from: V2ActorProtobuf.encode(reply)) == reply)
         var cold = Im_Actor_V1_HotRPCRequest(); cold.coldValue = try V2ActorProtobuf.encodeValue(request)
         #expect(throws: (any Error).self) { try V2ActorProtobuf.decode(V2ActorRPCRequest.self, from: cold.serializedData()) }
-        let control = V2ActorRPCRequest.activate(roomID: room, owner: token.owner)
+        let control = V2ActorRPCRequest.policyPressure(endpoint: token.owner.shardID)
         #expect(try V2ActorProtobuf.decode(V2ActorRPCRequest.self, from: V2ActorProtobuf.encode(control)) == control)
     }
 

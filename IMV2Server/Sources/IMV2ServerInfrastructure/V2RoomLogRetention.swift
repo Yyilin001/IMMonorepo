@@ -66,26 +66,23 @@ public actor PostgresV2RoomLogRetentionStore {
         let cursorPredicate: SQLQueryString = if let afterRoomID {
             "room_id > \(bind: afterRoomID)"
         } else { "TRUE" }
-        var rows = try await sql.raw("""
-            SELECT room_id FROM im_v2.rooms WHERE \(cursorPredicate)
-              AND (room_sequence > log_trimmed_through_room_sequence OR EXISTS (
-                  SELECT 1 FROM im_v2.room_events AS event
-                  WHERE event.room_id = rooms.room_id
-                    AND event.room_sequence < rooms.log_trimmed_through_room_sequence))
-            ORDER BY room_id LIMIT \(bind: limit)
-            """).all(decoding: RoomLogLockedRow.self)
-        if rows.isEmpty, afterRoomID != nil {
-            rows = try await sql.raw("""
-                SELECT room_id FROM im_v2.rooms
-                WHERE room_sequence > log_trimmed_through_room_sequence OR EXISTS (
-                    SELECT 1 FROM im_v2.room_events AS event
-                    WHERE event.room_id = rooms.room_id
-                      AND event.room_sequence < rooms.log_trimmed_through_room_sequence)
+        // Budget the inspected rooms, including those with no work. Filtering before
+        // LIMIT would let a single maintenance turn probe the entire idle history.
+        let rows = try await sql.raw("""
+            WITH page AS MATERIALIZED (
+                SELECT room_id, room_sequence, log_trimmed_through_room_sequence
+                FROM im_v2.rooms WHERE \(cursorPredicate)
                 ORDER BY room_id LIMIT \(bind: limit)
-                """).all(decoding: RoomLogLockedRow.self)
-        }
-        lastScannedRoomID = rows.last?.roomID
-        return rows.map { RoomID(uuid: $0.roomID) }
+            )
+            SELECT page.room_id, (page.room_sequence > page.log_trimmed_through_room_sequence
+                OR (page.log_trimmed_through_room_sequence > 1 AND EXISTS (
+                    SELECT 1 FROM im_v2.room_events AS event
+                    WHERE event.room_id = page.room_id
+                      AND event.room_sequence < page.log_trimmed_through_room_sequence))) AS eligible
+            FROM page ORDER BY page.room_id
+            """).all(decoding: RoomLogScanRow.self)
+        lastScannedRoomID = rows.count == limit ? rows.last?.roomID : nil
+        return rows.compactMap { $0.eligible ? RoomID(uuid: $0.roomID) : nil }
     }
 
     /// 在房间的精确激活下执行已获准的裁剪。下界计算、下界更新
@@ -125,9 +122,10 @@ public actor PostgresV2RoomLogRetentionStore {
     }
 }
 
-private struct RoomLogLockedRow: Decodable {
+private struct RoomLogScanRow: Decodable {
     let roomID: UUID
-    enum CodingKeys: String, CodingKey { case roomID = "room_id" }
+    let eligible: Bool
+    enum CodingKeys: String, CodingKey { case roomID = "room_id", eligible }
 }
 
 private struct RoomLogRetentionCandidateRow: Decodable {

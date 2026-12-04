@@ -59,9 +59,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
         // Deployment snapshots describe the business source, never recipients.
         // Durable data-owner checks remain in transactions; Actor lifetime governs execution.
         let userRouter = prepared.projection.userShardRouter
-        let roomRouter = try await V2DatabaseLoanObservationContext.$source.withValue(.realtimeOwnerSnapshot) {
-            try await V2DeploymentRoomShardRouter.load(database: prepared.topology.database)
-        }
+        let roomRouter = prepared.projection.roomShardRouter
         var roomHeads: [String: PostgresV2RealtimeRoomHeadReader] = [:]
         var registrationKeys: [String: String] = [:]
         for location in configuration.roomShardStorage {
@@ -112,13 +110,10 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
         }
         journalAliases[controlKey, default: []].insert("control")
         journalRegistrations[controlKey] = .init(logicalAliases: [], database: controlDatabase, isAuthenticationSource: true)
-        let catalog: GatewayJournalSourceCatalog
-        do {
-            catalog = try await GatewayJournalSourceCatalog.load(registrations: journalRegistrations.map { key, value in
-                .init(logicalAliases: journalAliases[key] ?? [], database: value.database, schema: value.schema,
-                    isAuthenticationSource: value.isAuthenticationSource)
-            })
-        } catch { await roomRouter.shutdown(); throw error }
+        let catalog = try await GatewayJournalSourceCatalog.load(registrations: journalRegistrations.map { key, value in
+            .init(logicalAliases: journalAliases[key] ?? [], database: value.database, schema: value.schema,
+                isAuthenticationSource: value.isAuthenticationSource)
+        })
         let heads = RecoveryHeads(userRouter: userRouter,
             roomKeys: registrationKeys, userKeys: userKeys, rooms: roomHeads, users: userHeads, metrics: metrics)
         let topic: V2ActorRealtimePublisher.TopicResolver = { kind, id in
@@ -151,24 +146,18 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                 maximumRooms: configuration.onlineDeliveryMaximumRooms)
             try await handle.configureRoomSubscription(roomIngress)
             let ports = V2GatewayRoomSubscriptionPorts(gateway: handle.descriptor,
-                resolve: { room, deadline in
-                    let route = try await actors.resolveRoomSubscription(room, deadline: deadline)
-                    return .init(activation: route.activation, authenticatedServiceID: route.authenticatedServiceID)
-                }, subscribe: { command, token, deadline in
-                    try await actors.subscribeRoom(command, token: token, deadline: deadline)
-                }, reset: { command, token, deadline in
-                    try await actors.resetRoomSubscription(command, token: token, deadline: deadline)
-                }, activate: { command, token, deadline in
-                    try await actors.activateRoomSubscription(command, token: token, deadline: deadline)
-                }, unsubscribe: { command, token, deadline in
-                    try await actors.unsubscribeRoom(command, token: token, deadline: deadline)
-                })
+                publisher: {
+                    let source = try actors.subscriptionPublisher()
+                    return .init(host: source.host, authenticatedServiceID: source.serviceID)
+                }, subscribe: { try await actors.subscription(.subscribe($0), deadline: $1) },
+                reset: { try await actors.subscription(.reset($0), deadline: $1) },
+                activate: { try await actors.subscription(.activate($0), deadline: $1) },
+                unsubscribe: { try await actors.subscription(.unsubscribe($0), deadline: $1) })
             try await registry.configureRoomSubscriptionPorts(ports, ingress: roomIngress,
                 maximumRelations: configuration.onlineDeliveryMaximumRelations, maximumConcurrentCalls: 32)
         } catch {
             await actorFactory?.shutdownRoomSubscriptionDelivery()
             _ = await handle.stop(deadline: .now + .seconds(60))
-            await roomRouter.shutdown()
             throw error
         }
         let service = V2RealtimeShardService(qualification: serviceQualification, metrics: metrics,
@@ -181,7 +170,6 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             } catch {
                 await service.shutdown()
                 _ = await handle.stop(deadline: .now + .seconds(60))
-                await roomRouter.shutdown()
                 throw error
             }
         }()
@@ -218,7 +206,6 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             } catch {
                 await service.shutdown()
                 _ = await stopTransports()
-                await roomRouter.shutdown()
                 throw error
             }
         } else {
@@ -253,7 +240,6 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                 coordinator: coordinator, registry: registry, identity: identity)
         } catch {
             await service.shutdown(); _ = await stopTransports()
-            await roomRouter.shutdown()
             throw error
         }
         journalInstallation.withLock { $0 = journal }
@@ -277,9 +263,6 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             await service.shutdown()
             shutdownLogger.notice("Realtime component drain finished", metadata: ["stage": "shard_service"])
             let transportsStopped = await stopTransports()
-            shutdownLogger.notice("Realtime component drain started", metadata: ["stage": "room_router"])
-            await roomRouter.shutdown()
-            shutdownLogger.notice("Realtime component drain finished", metadata: ["stage": "room_router"])
             confirmation.withLock { $0 = nil }
             metrics.registrations(0)
             return success && transportsStopped

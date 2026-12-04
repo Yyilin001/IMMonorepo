@@ -7,6 +7,45 @@ import IMV2ServerContracts
 @testable import IMV2ServerApplication
 
 struct V2RoomSubscriptionOwnerTests {
+    @Test("shared attachments retain one user slot until the last exact grant detaches")
+    func tracksUsersAcrossGatewaysIncrementally() async throws {
+        let room = RoomID(uuid: UUID()), alice = UserID(uuid: UUID()), bob = UserID(uuid: UUID())
+        let owner = try V2RoomDataOwner(shardID: "source", epoch: 0)
+        let source = SubscriptionOwnerSource(room: room, owner: owner, alice: alice, bob: bob)
+        let token = try roomSubscriptionFixtureActivation(roomID: room, ownerEpoch: 0)
+        let deadline = ContinuousClock.now + .seconds(5)
+        let service = try await V2RoomSubscriptionOwner.restore(source: source, roomID: room, owner: owner,
+            activation: token, deadline: deadline, trackedUserIDs: [bob], maximumTrackedUsers: 1)
+        let first = V2GatewayRealtimeIdentity(nodeID: "a", serviceID: "realtime", incarnationID: UUID())
+        let second = V2GatewayRealtimeIdentity(nodeID: "b", serviceID: "realtime", incarnationID: UUID())
+        let a = try await service.subscribe(gateway: first, userID: alice, token: token, deadline: deadline)
+        #expect(try await service.subscribe(gateway: first, userID: alice, token: token, deadline: deadline) == a)
+        let b = try await service.subscribe(gateway: second, userID: alice, token: token, deadline: deadline)
+        try await service.unsubscribe(gateway: first, userID: alice, memberRevision: a.memberRevision,
+            expectedFence: a.fence, token: token, deadline: deadline)
+        _ = try await service.drain(token: token, deadline: deadline)
+        #expect(await source.reads.last?.users == [alice])
+        let other = UserID(uuid: UUID())
+        await #expect(throws: V2RoomSubscriptionOwnerError.overloaded) {
+            try await service.subscribe(gateway: second, userID: other, token: token, deadline: deadline)
+        }
+        let replacement = try await service.resetGrant(gateway: second, userID: alice, expectedFence: b.fence,
+            token: token, deadline: deadline)
+        await #expect(throws: V2RoomSubscriptionOwnerError.stale) {
+            try await service.unsubscribe(gateway: second, userID: alice, memberRevision: b.memberRevision,
+                expectedFence: b.fence, token: token, deadline: deadline)
+        }
+        try await service.unsubscribe(gateway: second, userID: alice, memberRevision: replacement.memberRevision,
+            expectedFence: replacement.fence, token: token, deadline: deadline)
+        _ = try await service.drain(token: token, deadline: deadline)
+        #expect(await source.reads.last?.users.isEmpty == true)
+        // Reclaiming a user slot does not discharge either gateway's unacknowledged controls.
+        #expect(await service.hasGateway(first))
+        #expect(await service.hasGateway(second))
+        _ = try await service.subscribe(gateway: second, userID: other, token: token, deadline: deadline)
+        try await service.close()
+    }
+
     @Test("committed large-room facts require an authorized prefix", arguments: [false, true])
     func committedLargeRoomFactsRequireAnAuthorizedPrefix(offersBody: Bool) async throws {
         let room = RoomID(uuid: UUID()), alice = UserID(uuid: UUID()), bob = UserID(uuid: UUID())
@@ -105,6 +144,10 @@ struct V2RoomSubscriptionOwnerTests {
             let next = try await service.resetGrant(gateway: gateway, userID: alice, expectedFence: first.fence,
                 token: token, deadline: deadline)
             #expect(next.fence != first.fence)
+            await #expect(throws: V2RoomSubscriptionOwnerError.stale) {
+                try await service.unsubscribe(gateway: gateway, userID: alice, memberRevision: first.memberRevision,
+                    expectedFence: first.fence, token: token, deadline: deadline)
+            }
             let task = Task {
                 defer { settled.withLock { $0 = true } }
                 return try await service.activate(to: pump, descriptor: descriptor, userID: alice, fence: next.fence,
@@ -284,7 +327,7 @@ struct V2RoomSubscriptionOwnerTests {
         #expect(drained.consumedThrough == 2 && !drained.hasMore)
         let lastRead = try #require(await source.reads.last)
         #expect(lastRead.after == 1 && lastRead.users == [alice, bob])
-        try await service.unsubscribe(gateway: gateway, userID: bob, memberRevision: 1, token: activation, deadline: .now + .seconds(30))
+        try await service.unsubscribe(gateway: gateway, userID: bob, memberRevision: 1, expectedFence: first.fence, token: activation, deadline: .now + .seconds(30))
         let rejoined = try await service.subscribe(gateway: gateway, userID: bob, token: activation, deadline: .now + .seconds(30))
         #expect(rejoined.fence == first.fence && rejoined.memberRevision == 1)
         let replacement = try await service.reset(gateway: gateway, token: activation, deadline: .now + .seconds(30))
@@ -368,7 +411,7 @@ struct V2RoomSubscriptionOwnerTests {
                 previousGeneration = accepted.fence.generation
                 #expect(try await service.activate(to: pump, descriptor: .init(identity: gateway,
                     endpointReference: Data([1]), address: "127.0.0.1", port: 8443), userID: user, fence: accepted.fence, token: activation, deadline: .now + .seconds(30)))
-                try await service.unsubscribe(gateway: gateway, userID: user, memberRevision: accepted.memberRevision, token: activation, deadline: .now + .seconds(30))
+                try await service.unsubscribe(gateway: gateway, userID: user, memberRevision: accepted.memberRevision, expectedFence: accepted.fence, token: activation, deadline: .now + .seconds(30))
             }
             try await service.close()
             await pump.close()

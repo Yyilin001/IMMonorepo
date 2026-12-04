@@ -11,7 +11,7 @@ public struct V2RoomRefProfilePresentationClient: V2ProfilePresentationManaging 
     private let aliases: any V2ProfilePresentationManaging
     private let caller: V2RoomRefUserCaller
 
-    public init(aliases: any V2ProfilePresentationManaging, directory: V2RoomDirectory,
+    public init(aliases: any V2ProfilePresentationManaging, directory: V2RoomCoreCommands,
                 callTimeout: Duration = .seconds(10)) {
         self.aliases = aliases
         self.caller = .init(directory: directory, timeout: callTimeout)

@@ -158,9 +158,6 @@ struct V2RoomActivationContractTests {
         #expect(throws: (any Error).self) {
             try V2RoomRuntimeConfiguration(maximumConcurrentResolutions: 0)
         }
-        #expect(throws: (any Error).self) {
-            try V2RoomRuntimeConfiguration(maximumCachedLocations: 0)
-        }
     }
 
     private func makeToken(

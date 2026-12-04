@@ -33,6 +33,11 @@ extension V2ActorAuthenticatedCall: V2ActorProtobufMessage {
         case .user(let user): value.userID = user.rawValue
         case .service: value.service = true
         }
+        if let sendClaim {
+            value.sendClaim.batch = sendClaim.batch
+            value.sendClaim.requests = sendClaim.cost.requests
+            value.sendClaim.chargedBytes = sendClaim.cost.bytes
+        }
         value.requestBody = try request.protobufBytes()
         return try value.serializedData()
     }
@@ -47,10 +52,18 @@ extension V2ActorAuthenticatedCall: V2ActorProtobufMessage {
         case .service(true): principal = .service
         default: throw V2ActorAuthenticationError.invalidRequest
         }
+        let claim: V2RoomSendClaim?
+        if value.hasSendClaim {
+            let c = value.sendClaim
+            guard c.unknownFields.data.isEmpty, c.batch > 0, c.requests > 0, c.chargedBytes >= c.requests else {
+                throw V2ActorAuthenticationError.invalidRequest
+            }
+            claim = .init(batch: c.batch, cost: .init(requests: c.requests, bytes: c.chargedBytes))
+        } else { claim = nil }
         return try .init(version: version, serviceID: .init(value.serviceID),
             callerIncarnation: uuid(value.callerIncarnation), recipient: hostModel(value.recipient),
             sessionID: uuid(value.sessionID), sequence: value.sequence, attemptID: uuid(value.attemptID),
-            traceID: uuid(value.traceID), remainingBudget: .init(budget), principal: principal,
+            traceID: uuid(value.traceID), remainingBudget: .init(budget), principal: principal, sendClaim: claim,
             request: V2ActorRPCRequest.fromProtobufBytes(value.requestBody.bytes))
     }
 }

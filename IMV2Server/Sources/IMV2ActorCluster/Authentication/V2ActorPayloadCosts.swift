@@ -15,10 +15,9 @@ extension V2ActorAuthenticatedReply: V2ActorBudgetedPayload {
 extension V2ActorRPCRequest: V2ActorBudgetedPayload {
     package var actorRetainedBytes: Int {
         switch self {
-        case .invoke(let token, let request): Cost.sum(64, token.actorRetainedBytes, request.actorRetainedBytes)
-        case .lookup(let token): Cost.sum(32, token.actorRetainedBytes)
+        case .roomCommand(let request): Cost.sum(64, request.actorRetainedBytes)
         case .messageBatch(let items):
-            items.reduce(64) { Cost.sum($0, $1.token.actorRetainedBytes, $1.operation.estimatedRetainedBytes) }
+            items.reduce(64) { Cost.sum($0, $1.operation.estimatedRetainedBytes) }
         default: Cost.reflectedBytes(of: self)
         }
     }
@@ -27,8 +26,7 @@ extension V2ActorRPCResponse: V2ActorBudgetedPayload {
     package var actorRetainedBytes: Int {
         switch self {
         case .result(let response): Cost.sum(32, response.actorRetainedBytes)
-        case .ready(let token, let reference): Cost.sum(64, token.actorRetainedBytes, Cost.dataBytes(reference))
-        case .acknowledged, .completed: 64
+        case .acknowledged: 64
         case .messageBatch(let items):
             items.reduce(64) { cost, item in
                 switch item.outcome {

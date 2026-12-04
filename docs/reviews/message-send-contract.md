@@ -23,7 +23,7 @@
 
 | 组件 | 持有的状态与职责 |
 | --- | --- |
-| Gateway | 校验连接账户与操作身份，限制在途请求数和字节数。房间目录缓存路由；命中后仍向 Host 发起调用。`cachedResponses` 统计这类调用收到的响应次数。[网关命令](../../IMV2Server/Sources/IMV2ServerGateway/V2GatewayCommandFamilies.swift) · [房间目录](../../IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomDirectory.swift) |
+| Gateway | 校验连接账户与操作身份，限制在途请求数和字节数。按业务房间 ID 向固定 Core 提交，跟踪每条消息的在途额度与回执。[网关命令](../../IMV2Server/Sources/IMV2ServerGateway/V2GatewayCommandFamilies.swift) · [固定 Core 命令](../../IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomCoreCommands.swift) |
 | 房间 Host | 按激活令牌维护房间发送游标和已提交状态。生产批次通过 `prepareSendOperationBatch` 校验、准备后执行。公开的 `executeSendOperationBatch` 仍有调用方，并复用同一套校验与结果排序。[Host 装配](../../IMV2Server/Sources/IMV2Server/Composition/Room/V2RoomServerActivationFactory.swift) · [消息执行器](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMessagingExecutor.swift) |
 | 房间分片 PostgreSQL | 以完成记录保存发送终态。Host 的重放缓存按操作键保存已提交的接受结果，返回缓存回执时仍核对指纹。缓存未命中时走持久化路径。[发送存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageSendOperationStore.swift) |
 

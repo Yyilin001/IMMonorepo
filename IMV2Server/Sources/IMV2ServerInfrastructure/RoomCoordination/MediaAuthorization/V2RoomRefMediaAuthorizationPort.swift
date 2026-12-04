@@ -4,7 +4,7 @@ import IMV2ActorContracts
 import IMV2ActorRuntime
 
 public extension V2ActorRoomMediaAuthorizationPort {
-    init(directory: V2RoomDirectory) {
+    init(directory: V2RoomCoreCommands) {
         self.init { query, deadline in
             let principal: V2RoomClientPrincipal
             switch query {
@@ -15,7 +15,7 @@ public extension V2ActorRoomMediaAuthorizationPort {
                 guard let actor = query.actorUserID else { throw V2RoomCallFailure.notAccepted(.invalidRequest) }
                 principal = .user(actor)
             }
-            let response = try await directory.room(query.roomID).call(.mediaAuthorization(query),
+            let response = try await directory.call(.mediaAuthorization(query),
                 principal: principal, deadline: deadline)
             guard case .mediaAuthorization(let value) = response else { throw V2RoomCallFailure.outcomeUnknown }
             return value

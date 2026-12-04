@@ -122,7 +122,7 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         try await submit(decodedInvocation: V2RoomInvocation(request), deadline: deadline)
     }
     func submit(decodedInvocation: V2RoomInvocation<Request>,
-                deadline: ContinuousClock.Instant) async throws -> Response {
+                deadline: ContinuousClock.Instant, joinDispatchedWork: Bool = false) async throws -> Response {
         V2SendPathTrace.current?.mark("lane_submit_enter")
         let requestID = UUID()
         return try await withTaskCancellationHandler {
@@ -157,7 +157,7 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
                 queue.append(Entry(
                     id: requestID, permit: permit, request: request, ordinal: ordinal,
                     admittedAt: admittedAt, deadline: deadline, continuation: continuation,
-                    reservationGrant: nil, reservationContinuation: nil
+                    reservationGrant: nil, reservationContinuation: nil, joinDispatchedWork: joinDispatchedWork
                 ))
                 trackDeadline(queueEntryID: requestID, deadline: deadline)
                 lastActivity = admittedAt
@@ -508,6 +508,12 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         } else if let index = executing.firstIndex(where: { $0.id == id }) {
             // 只让调用方退出，不中断 SQL。保留许可和独占轮次，
             // 直到执行器报告实际事务结果。
+            if executing[index].joinDispatchedWork {
+                // The outer RPC may already have timed out. Its Core window
+                // still belongs to the actual room turn through completion.
+                forgetDeadline(id)
+                return
+            }
             let continuation = executing[index].continuation
             executing[index].continuation = nil
             forgetDeadline(id)
@@ -612,5 +618,6 @@ public actor V2RoomTurnLane<Request: Sendable, Response: Sendable> {
         var continuation: CheckedContinuation<Response, any Error>?
         let reservationGrant: V2RoomReservation?
         var reservationContinuation: CheckedContinuation<V2RoomReservation, any Error>?
+        var joinDispatchedWork = false
     }
 }

@@ -13,6 +13,16 @@ import Glibc
 @main
 enum IMV2ServerApp {
     static func main() async {
+        #if VolatileSendBenchmark
+        if CommandLine.arguments.dropFirst().elementsEqual(["--volatile-send-benchmark-contract"]) {
+            print("volatile-direct-v1")
+            return
+        }
+        guard ProcessInfo.processInfo.environment["IMV2_BENCHMARK_ONLY"] == "volatile-direct-v1" else {
+            FileHandle.standardError.write(Data("Benchmark-only executable; refusing normal service startup.\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+        #endif
         do { try V2ServiceLogging.bootstrap() }
         catch {
             FileHandle.standardError.write(Data("Invalid IM_V2_LOG_LEVEL; expected a swift-log level.\n".utf8))

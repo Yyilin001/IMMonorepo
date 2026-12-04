@@ -44,6 +44,11 @@ public actor V2RoomSubscriptionOwner {
     private var appliedRoomControlVersion: Int64
     private var appliedMembershipRevision: UInt64
     private var trackedUserIDs: Set<UserID>
+    // The Owner retains attachments until their exact fence detaches. The Relay
+    // can revoke an attachment earlier, so each side tracks its own references.
+    private var userReferences = V2RoomSubscriptionUserReferences()
+    private var unreferencedUsers: Set<UserID>
+    private var emptyGateways: Set<V2GatewayRealtimeIdentity> = []
     private var gateways: [V2GatewayRealtimeIdentity: Gateway] = [:]
     private var activatedFences: [V2GatewayRealtimeIdentity: V2RoomSubscriptionFence] = [:]
     private var deliveryBindings: [V2GatewayRealtimeIdentity: V2RoomSubscriptionDeliveryPump] = [:]
@@ -68,6 +73,7 @@ public actor V2RoomSubscriptionOwner {
         self.appliedRoomControlVersion = snapshot.roomControlVersion
         self.appliedMembershipRevision = snapshot.membershipRevision
         self.trackedUserIDs = Set(snapshot.members.map(\.userID)); self.maximumTrackedUsers = maximumTrackedUsers
+        self.unreferencedUsers = self.trackedUserIDs
         self.maximumGateways = maximumGateways; self.pageSize = pageSize; self.maximumDrainPages = maximumDrainPages
         self.notifyChanged = notifyChanged
         self.notifyRetired = notifyRetired
@@ -206,23 +212,36 @@ public actor V2RoomSubscriptionOwner {
             }
             guard member.authorized else { throw V2RoomSubscriptionOwnerError.unauthorized }
             try await relay.seedAuthorizations(from: cut)
-            trackedUserIDs.insert(userID)
-            var gateway: Gateway
-            if let existing = gateways[identity] {
-                gateway = existing
-                if await relay.status(for: identity)?.needsBaseline == true {
-                    gateway = Gateway(subscriptionID: UUID(), generation: try allocateGeneration(), users: existing.users)
-                    gateway.resetPredecessor = try requireStatus(await relay.status(for: identity)).fence
+            if trackedUserIDs.insert(userID).inserted { unreferencedUsers.insert(userID) }
+            let subscriptionID: UUID, generation: UInt64
+            if let currentID = gateways[identity]?.subscriptionID, let currentGeneration = gateways[identity]?.generation {
+                if let status = await relay.status(for: identity), status.needsBaseline {
+                    subscriptionID = UUID()
+                    generation = try allocateGeneration()
                     activatedFences.removeValue(forKey: identity)
-                    try await control(.reset(gateway: identity, subscriptionID: gateway.subscriptionID, generation: gateway.generation))
-                    let restoredMembers = await relay.subscriptionMembers(for: identity)
-                    gateway.users = Dictionary(uniqueKeysWithValues: restoredMembers.map { ($0.userID, $0.memberRevision) })
+                    try await control(.reset(gateway: identity, subscriptionID: subscriptionID, generation: generation))
+                    let members = await relay.subscriptionMembers(for: identity)
+                    replaceGateway(identity, with: Gateway(subscriptionID: subscriptionID, generation: generation,
+                        users: Dictionary(uniqueKeysWithValues: members.map { ($0.userID, $0.memberRevision) }),
+                        resetPredecessor: status.fence))
+                    changed = true
+                } else {
+                    subscriptionID = currentID
+                    generation = currentGeneration
                 }
+            } else {
+                subscriptionID = UUID()
+                generation = try allocateGeneration()
             }
-            else { gateway = Gateway(subscriptionID: UUID(), generation: try allocateGeneration(), users: [:]) }
             try await control(.subscribe(gateway: identity, userID: userID, memberRevision: member.memberRevision,
-                subscriptionID: gateway.subscriptionID, generation: gateway.generation))
-            gateway.users[userID] = member.memberRevision; gateways[identity] = gateway; changed = true
+                subscriptionID: subscriptionID, generation: generation))
+            if gateways[identity, default: Gateway(subscriptionID: subscriptionID, generation: generation, users: [:])]
+                .users.updateValue(member.memberRevision, forKey: userID) == nil {
+                userReferences.attach(userID)
+                unreferencedUsers.remove(userID)
+                emptyGateways.remove(identity)
+            }
+            changed = true
             let status = try requireStatus(await relay.status(for: identity))
             try checkDeadline()
             return .init(fence: status.fence, memberRevision: member.memberRevision, baselineSequence: cut.highWatermark)
@@ -230,10 +249,11 @@ public actor V2RoomSubscriptionOwner {
     }
 
     public func unsubscribe(gateway identity: V2GatewayRealtimeIdentity, userID: UserID,
-                            memberRevision: UInt64, token: V2RoomActivationToken, deadline: ContinuousClock.Instant) async throws {
+                            memberRevision: UInt64, expectedFence: V2RoomSubscriptionFence, token: V2RoomActivationToken, deadline: ContinuousClock.Instant) async throws {
         try enter(token: token, deadline: deadline); defer { leave() }
         await prune()
-        guard var gateway = gateways[identity], gateway.users[userID] == memberRevision else {
+        guard gateways[identity]?.users[userID] == memberRevision,
+              expectedFence.activation == activation, (await relay.status(for: identity))?.fence == expectedFence else {
             throw V2RoomSubscriptionOwnerError.stale
         }
         do {
@@ -242,7 +262,10 @@ public actor V2RoomSubscriptionOwner {
                 // A committed member control may already have revoked the
                 // grant. The old local attachment still retires safely.
             }
-            gateway.users.removeValue(forKey: userID); gateways[identity] = gateway; changed = true
+            gateways[identity]?.users.removeValue(forKey: userID)
+            if userReferences.detach(userID) { unreferencedUsers.insert(userID) }
+            if gateways[identity]?.users.isEmpty == true { emptyGateways.insert(identity) }
+            changed = true
             await prune()
         } catch { await failClosedIfNeeded(error); throw error }
     }
@@ -297,7 +320,7 @@ public actor V2RoomSubscriptionOwner {
                 replacement.resetPredecessor = current.fence
                 activatedFences.removeValue(forKey: identity)
                 try await control(.reset(gateway: identity, subscriptionID: replacement.subscriptionID, generation: replacement.generation))
-                gateways[identity] = replacement; changed = true
+                replaceGateway(identity, with: replacement); changed = true
             }
             let status = try requireStatus(await relay.status(for: identity))
             try checkDeadline()
@@ -405,7 +428,7 @@ public actor V2RoomSubscriptionOwner {
         guard !closed else { return }
         // Last-user retirement can finish on a later pump ACK, without a new
         // room command or a SQL poll. Hot nonempty rooms need no prune hops.
-        if gateways.values.contains(where: { $0.users.isEmpty }) {
+        if !emptyGateways.isEmpty {
             if busy || permissionCommitPending { changed = true }
             else {
                 busy = true
@@ -490,21 +513,42 @@ public actor V2RoomSubscriptionOwner {
         guard nextSubscriptionGeneration < UInt64.max else { throw V2RoomSubscriptionOwnerError.overloaded }
         let allocated = nextSubscriptionGeneration; nextSubscriptionGeneration += 1; return allocated
     }
-    private func prune() async {
-        let empty = Set(gateways.compactMap { $0.value.users.isEmpty ? $0.key : nil })
-        let retired = await relay.retireEmptyGateways(empty)
-        for gateway in retired {
-            gateways.removeValue(forKey: gateway)
-            activatedFences.removeValue(forKey: gateway)
-            if let pump = deliveryBindings.removeValue(forKey: gateway) {
-                await pump.unbindAndJoin(.init(roomID: roomID, gateway: gateway))
+    // A new baseline replaces only this gateway's attachment set.
+    private func replaceGateway(_ identity: V2GatewayRealtimeIdentity, with replacement: Gateway) {
+        let old = gateways.updateValue(replacement, forKey: identity)
+        if let old {
+            for user in old.users.keys where replacement.users[user] == nil {
+                if userReferences.detach(user) { unreferencedUsers.insert(user) }
             }
-            await notifyRetired(gateway)
         }
-        let referenced = Set(gateways.values.flatMap { $0.users.keys })
-        let unused = trackedUserIDs.subtracting(referenced)
-        let forgotten = await relay.forgetAuthorizations(unused)
-        trackedUserIDs.subtract(forgotten)
+        for user in replacement.users.keys where old?.users[user] == nil {
+            userReferences.attach(user)
+            unreferencedUsers.remove(user)
+        }
+        if replacement.users.isEmpty { emptyGateways.insert(identity) }
+        else { emptyGateways.remove(identity) }
+    }
+
+    private func prune() async {
+        if !emptyGateways.isEmpty {
+            let retired = await relay.retireEmptyGateways(emptyGateways)
+            for gateway in retired {
+                emptyGateways.remove(gateway)
+                gateways.removeValue(forKey: gateway)
+                activatedFences.removeValue(forKey: gateway)
+                if let pump = deliveryBindings.removeValue(forKey: gateway) {
+                    await pump.unbindAndJoin(.init(roomID: roomID, gateway: gateway))
+                }
+                await notifyRetired(gateway)
+            }
+        }
+        guard !unreferencedUsers.isEmpty else { return }
+        let forgotten = await relay.forgetAuthorizations(unreferencedUsers)
+        // Iterate the changes, even when nearly every tracked user is retained.
+        for user in forgotten {
+            trackedUserIDs.remove(user)
+            unreferencedUsers.remove(user)
+        }
     }
     private func advance(through target: UInt64?) async throws -> DrainReport {
         var consumed = await relay.committedSequence(), observed = consumed

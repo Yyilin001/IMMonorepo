@@ -11,10 +11,10 @@ public struct V2RoomRefQueryClient: Sendable,
     V2GatewayRoomMembershipDirectoryHandling, V2GroupRolePolicyBaselineReading,
     V2RoomStateReading, V2RoomLatestVisibleReading {
     private let caller: V2RoomRefUserCaller
-    private let directory: V2RoomDirectory?
+    private let directory: V2RoomCoreCommands?
     private let maximumConcurrentRooms: Int
 
-    public init(directory: V2RoomDirectory, callTimeout: Duration = .seconds(10),
+    public init(directory: V2RoomCoreCommands, callTimeout: Duration = .seconds(10),
                 maximumConcurrentRooms: Int = 8) {
         precondition((1...100).contains(maximumConcurrentRooms))
         self.caller = .init(directory: directory, timeout: callTimeout)

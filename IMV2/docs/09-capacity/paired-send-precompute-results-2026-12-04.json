@@ -1,0 +1,194 @@
+{
+  "population": 50000,
+  "rooms": 25000,
+  "clientProcesses": 6,
+  "bodyBytes": 128,
+  "gatewayCount": 2,
+  "coreCount": 1,
+  "serverAndClientsColocated": true,
+  "serverP99OverflowBucketMs": 1001,
+  "runs": [
+    {
+      "run": "control30000",
+      "prepared": null,
+      "fixture": "a62884bd779bce2a7a775f5f10fd7d776fc28ed0b0ac6c8c7975c6da2ce935f2",
+      "server": "d770c4fb598c98352aeacbcbc0e3ccd8c95c452a523f41b47baf8788083a30af",
+      "loader": "9a1eec3f379ab370f4a30b086b21686a5951d56260edbe600b4cb112f9affebb",
+      "scenario": "4f927ced60e66fb771ee4396ca75b9996133ebfa968d6c7722ce552d3a853393",
+      "windowSeconds": 40.004,
+      "processCPUSeconds": 33.143,
+      "wallTargetSeconds": 40,
+      "averageLoaderCores": 0.829,
+      "target": 30000,
+      "scheduled": 1129740,
+      "sent": 195292,
+      "acks": 32975,
+      "ackPerSecond": 824.28,
+      "totalWireSubmits": 534430,
+      "totalWireQueries": 48090,
+      "cpuMillisPer1000Scheduled": 29.34,
+      "cpuMillisPer1000WireAttempts": 56.9,
+      "overflow": 827646,
+      "endQueue": 106510,
+      "minimumClientOnline": 49661,
+      "serverP99BucketMs": 1001,
+      "serverResponseSamples": 77191,
+      "warmCohort": {
+        "messagesSent": 12000,
+        "messagesAcknowledged": 12000
+      },
+      "peakSampledLoaderRSSMiB": 2967.9,
+      "rssSamples": 3,
+      "sql": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0
+      },
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true
+      },
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false
+      }
+    },
+    {
+      "run": "prepared30000",
+      "prepared": {
+        "messages": 1212000,
+        "loaderProcessCPUSeconds": 2.409
+      },
+      "fixture": "a62884bd779bce2a7a775f5f10fd7d776fc28ed0b0ac6c8c7975c6da2ce935f2",
+      "server": "d770c4fb598c98352aeacbcbc0e3ccd8c95c452a523f41b47baf8788083a30af",
+      "loader": "9a1eec3f379ab370f4a30b086b21686a5951d56260edbe600b4cb112f9affebb",
+      "scenario": "a0dd6e7fcaf3d1931a2f6089a3c82e0e7bf47a37750f77929f6f3288b32100e9",
+      "windowSeconds": 40.005,
+      "processCPUSeconds": 38.144,
+      "wallTargetSeconds": 40,
+      "averageLoaderCores": 0.954,
+      "target": 30000,
+      "scheduled": 1181751,
+      "sent": 344580,
+      "acks": 185179,
+      "ackPerSecond": 4628.84,
+      "totalWireSubmits": 744712,
+      "totalWireQueries": 30872,
+      "cpuMillisPer1000Scheduled": 32.28,
+      "cpuMillisPer1000WireAttempts": 49.18,
+      "overflow": 730386,
+      "endQueue": 106641,
+      "minimumClientOnline": 49842,
+      "serverP99BucketMs": 1001,
+      "serverResponseSamples": 218154,
+      "warmCohort": {
+        "messagesSent": 12000,
+        "messagesAcknowledged": 12000
+      },
+      "peakSampledLoaderRSSMiB": 3770.5,
+      "rssSamples": 4,
+      "sql": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0
+      },
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true
+      },
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "preparedBeforeBarrier": true
+      }
+    },
+    {
+      "run": "prepared50000",
+      "prepared": {
+        "messages": 2012000,
+        "loaderProcessCPUSeconds": 4.922
+      },
+      "fixture": "a62884bd779bce2a7a775f5f10fd7d776fc28ed0b0ac6c8c7975c6da2ce935f2",
+      "server": "d770c4fb598c98352aeacbcbc0e3ccd8c95c452a523f41b47baf8788083a30af",
+      "loader": "9a1eec3f379ab370f4a30b086b21686a5951d56260edbe600b4cb112f9affebb",
+      "scenario": "f08b4df398797f057d37330239d65d97dcd43bd3a498589d39e953f0de5a32c6",
+      "windowSeconds": 40.002,
+      "processCPUSeconds": 32.149,
+      "wallTargetSeconds": 40,
+      "averageLoaderCores": 0.804,
+      "target": 50000,
+      "scheduled": 1702930,
+      "sent": 171372,
+      "acks": 5864,
+      "ackPerSecond": 146.59,
+      "totalWireSubmits": 470814,
+      "totalWireQueries": 57488,
+      "cpuMillisPer1000Scheduled": 18.88,
+      "cpuMillisPer1000WireAttempts": 60.85,
+      "overflow": 1420140,
+      "endQueue": 110658,
+      "minimumClientOnline": 49538,
+      "serverP99BucketMs": 1001,
+      "serverResponseSamples": 53759,
+      "warmCohort": {
+        "messagesSent": 12000,
+        "messagesAcknowledged": 12000
+      },
+      "peakSampledLoaderRSSMiB": 3790.8,
+      "rssSamples": 4,
+      "sql": {
+        "policyReads": 0,
+        "roomStateReads": 0,
+        "recoveryReads": 0
+      },
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true
+      },
+      "checks": {
+        "databaseAndLoaders": true,
+        "fullWindow": true,
+        "preparationSQL": true,
+        "online": false,
+        "histogramCoverage": false,
+        "serverLatency": false,
+        "cohortComplete": false,
+        "offeredRate": false,
+        "acknowledgedRate": false,
+        "noRetries": false,
+        "noBacklogOrLoss": false,
+        "preparedBeforeBarrier": true
+      }
+    }
+  ]
+}

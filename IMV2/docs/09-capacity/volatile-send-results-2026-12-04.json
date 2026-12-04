@@ -1,0 +1,1239 @@
+{
+  "description": "易失发送基准。每档独立判定，服务端 P99 单位为毫秒。",
+  "machine": "macOS arm64, 14 CPU cores, 48 GiB; 2 Gateway + 1 Core + 6 loaders, loopback TLS",
+  "population": 50000,
+  "pairedRooms": 25000,
+  "bodyBytes": 128,
+  "writeSlots": 16,
+  "crossRoomLimit": 32,
+  "schedulerHz": 100,
+  "runs": [
+    {
+      "run": "sealed",
+      "purpose": "低档阶梯，尚未隔离超时结果查询",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "c607fd25aed871c022b7453770664da1c68e179bd01930c8e1ddd1f3ffd1bd4e",
+      "scenarioSHA256": "025345d6fde42c13a42151326a7b35606c8c4a4a7db0666826df05c3256ced1e",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 3000,
+          "scheduled": 90000,
+          "cohortSent": 90000,
+          "cohortAcked": 89999,
+          "windowAcked": 89999,
+          "windowSent": 90000,
+          "ackPerSecond": 2999.54,
+          "commonWindowSeconds": 30.004,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 30,
+          "failures": 1,
+          "endQueue": 0,
+          "overflow": 0,
+          "sendDeferrals": {},
+          "sendServerRejections": {
+            "SERVER_REJECTED_INVALID_ARGUMENT": 1
+          },
+          "sendWireSubmissions": 90000,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 0,
+            "gatewayBatchQueueFull": 0,
+            "gatewayBatchCreditExpired": 0,
+            "sendNotAcceptedOverloaded": 0
+          },
+          "gatewayCounterSampleSeconds": 20.644,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 86995,
+              "p50": 5,
+              "p99": 23,
+              "overflow": 0
+            },
+            "chunkToExecution": {
+              "count": 86995,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 86995,
+              "p50": 5,
+              "p99": 22,
+              "overflow": 0
+            },
+            "resultToAck": {
+              "count": 86995,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 25,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": true,
+            "histogramCoverage": true,
+            "serverLatency": true,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": true,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": 30,
+          "averageCPUCores": {
+            "core": 1.12,
+            "twoGateways": 0.96,
+            "sixLoaders": 0.26
+          },
+          "meanHostBusyPercent": 30.0,
+          "coreSampleSeconds": 20.62,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 0.33,
+            "owner_cross_room_execute": 1.72,
+            "room_queue_wait": 0.31,
+            "owner_ready_wait": 0.1,
+            "policy_owner_state": 0.1
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 3000.0,
+            "sent": 3000.0,
+            "overflow": 0.0,
+            "acknowledged": 2999.9
+          }
+        },
+        {
+          "target": 5000,
+          "scheduled": 1500000,
+          "cohortSent": 1500000,
+          "cohortAcked": 1499999,
+          "windowAcked": 1499999,
+          "windowSent": 1500000,
+          "ackPerSecond": 4999.96,
+          "commonWindowSeconds": 299.999,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 300,
+          "failures": 1,
+          "endQueue": 0,
+          "overflow": 0,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 500
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_INVALID_ARGUMENT": 1
+          },
+          "sendWireSubmissions": 1500500,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 13,
+            "gatewayBatchQueueFull": 377,
+            "gatewayBatchCreditExpired": 123,
+            "sendNotAcceptedOverloaded": 500
+          },
+          "gatewayCounterSampleSeconds": 294.439,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 1495475,
+              "p50": 3,
+              "p99": 22,
+              "overflow": 0
+            },
+            "chunkToExecution": {
+              "count": 1495475,
+              "p50": 1,
+              "p99": 2,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 1495475,
+              "p50": 3,
+              "p99": 21,
+              "overflow": 0
+            },
+            "resultToAck": {
+              "count": 1495475,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 122,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": true,
+            "histogramCoverage": true,
+            "serverLatency": true,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": true,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": 32,
+          "averageCPUCores": {
+            "core": 1.58,
+            "twoGateways": 1.15,
+            "sixLoaders": 0.3
+          },
+          "meanHostBusyPercent": 37.6,
+          "coreSampleSeconds": 294.43,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 0.35,
+            "owner_cross_room_execute": 1.36,
+            "room_queue_wait": 0.23,
+            "owner_ready_wait": 0.11,
+            "policy_owner_state": 0.08
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 4996.4,
+            "sent": 4996.4,
+            "overflow": 0.0,
+            "acknowledged": 4992.9
+          }
+        },
+        {
+          "target": 7000,
+          "scheduled": 2100000,
+          "cohortSent": 2100000,
+          "cohortAcked": 2099996,
+          "windowAcked": 2099258,
+          "windowSent": 2100000,
+          "ackPerSecond": 6997.51,
+          "commonWindowSeconds": 299.997,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 300,
+          "failures": 4,
+          "endQueue": 0,
+          "overflow": 0,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 4629
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_INVALID_ARGUMENT": 4
+          },
+          "sendWireSubmissions": 2104035,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 57,
+            "gatewayBatchQueueFull": 3277,
+            "gatewayBatchCreditExpired": 365,
+            "sendNotAcceptedOverloaded": 3642
+          },
+          "gatewayCounterSampleSeconds": 294.775,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 2096642,
+              "p50": 4,
+              "p99": 27,
+              "overflow": 0
+            },
+            "chunkToExecution": {
+              "count": 2096642,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 2096642,
+              "p50": 4,
+              "p99": 24,
+              "overflow": 0
+            },
+            "resultToAck": {
+              "count": 2096642,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 196,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": true,
+            "histogramCoverage": true,
+            "serverLatency": true,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": true,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": 38,
+          "averageCPUCores": {
+            "core": 2.12,
+            "twoGateways": 1.45,
+            "sixLoaders": 0.36
+          },
+          "meanHostBusyPercent": 41.0,
+          "coreSampleSeconds": 294.78,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 0.52,
+            "owner_cross_room_execute": 1.56,
+            "room_queue_wait": 0.31,
+            "owner_ready_wait": 0.15,
+            "policy_owner_state": 0.08
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 7000.0,
+            "sent": 7000.0,
+            "overflow": 0.0,
+            "acknowledged": 7000.0
+          }
+        },
+        {
+          "target": 8500,
+          "scheduled": 297500,
+          "cohortSent": 297500,
+          "cohortAcked": 297500,
+          "windowAcked": 297428,
+          "windowSent": 297500,
+          "ackPerSecond": 8497.43,
+          "commonWindowSeconds": 35.002,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 35,
+          "failures": 0,
+          "endQueue": 0,
+          "overflow": 0,
+          "sendDeferrals": {},
+          "sendServerRejections": {},
+          "sendWireSubmissions": 297500,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 0,
+            "gatewayBatchQueueFull": 0,
+            "gatewayBatchCreditExpired": 0,
+            "sendNotAcceptedOverloaded": 0
+          },
+          "gatewayCounterSampleSeconds": 31.134,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 288890,
+              "p50": 5,
+              "p99": 27,
+              "overflow": 0
+            },
+            "chunkToExecution": {
+              "count": 288890,
+              "p50": 1,
+              "p99": 1,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 288890,
+              "p50": 4,
+              "p99": 25,
+              "overflow": 0
+            },
+            "resultToAck": {
+              "count": 288890,
+              "p50": 1,
+              "p99": 12,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 38,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": true,
+            "histogramCoverage": true,
+            "serverLatency": true,
+            "cohortComplete": true,
+            "offeredRate": true,
+            "acknowledgedRate": true,
+            "noRetries": true,
+            "noBacklogOrLoss": true
+          },
+          "passed": true,
+          "clientScheduleToAckP99ExclusiveMs": 37,
+          "averageCPUCores": {
+            "core": 2.39,
+            "twoGateways": 1.62,
+            "sixLoaders": 0.43
+          },
+          "meanHostBusyPercent": 46.1,
+          "coreSampleSeconds": 31.13,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 0.91,
+            "owner_cross_room_execute": 1.64,
+            "room_queue_wait": 0.64,
+            "owner_ready_wait": 0.19,
+            "policy_owner_state": 0.07
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 8500.0,
+            "sent": 8500.0,
+            "overflow": 0.0,
+            "acknowledged": 8500.0
+          }
+        },
+        {
+          "target": 10000,
+          "scheduled": 350000,
+          "cohortSent": 350000,
+          "cohortAcked": 350000,
+          "windowAcked": 349917,
+          "windowSent": 350000,
+          "ackPerSecond": 9997.52,
+          "commonWindowSeconds": 35.0,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 35,
+          "failures": 0,
+          "endQueue": 0,
+          "overflow": 0,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 598
+          },
+          "sendServerRejections": {},
+          "sendWireSubmissions": 350518,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 20,
+            "gatewayBatchQueueFull": 579,
+            "gatewayBatchCreditExpired": 19,
+            "sendNotAcceptedOverloaded": 598
+          },
+          "gatewayCounterSampleSeconds": 31.366,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 340105,
+              "p50": 7,
+              "p99": 39,
+              "overflow": 0
+            },
+            "chunkToExecution": {
+              "count": 340105,
+              "p50": 1,
+              "p99": 2,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 340105,
+              "p50": 7,
+              "p99": 37,
+              "overflow": 0
+            },
+            "resultToAck": {
+              "count": 340105,
+              "p50": 1,
+              "p99": 12,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 47,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": true,
+            "histogramCoverage": true,
+            "serverLatency": true,
+            "cohortComplete": true,
+            "offeredRate": true,
+            "acknowledgedRate": true,
+            "noRetries": false,
+            "noBacklogOrLoss": true
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": 50,
+          "averageCPUCores": {
+            "core": 2.68,
+            "twoGateways": 1.76,
+            "sixLoaders": 0.49
+          },
+          "meanHostBusyPercent": 49.7,
+          "coreSampleSeconds": 31.37,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 1.62,
+            "owner_cross_room_execute": 1.71,
+            "room_queue_wait": 0.92,
+            "owner_ready_wait": 0.22,
+            "policy_owner_state": 0.07
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 10014.3,
+            "sent": 10014.3,
+            "overflow": 0.0,
+            "acknowledged": 10021.0
+          }
+        }
+      ]
+    },
+    {
+      "run": "baseline30k",
+      "purpose": "原始 3 万档，失败保护提前终止",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "c607fd25aed871c022b7453770664da1c68e179bd01930c8e1ddd1f3ffd1bd4e",
+      "scenarioSHA256": "d6c75c6f35451c17c1ce31c4648008b5e6c98afc38cf8ce2ed1fad4c77f4a56e",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 30000,
+          "scheduled": 548539,
+          "cohortSent": 304114,
+          "cohortAcked": 186292,
+          "windowAcked": 140217,
+          "windowSent": 267330,
+          "ackPerSecond": 7663.29,
+          "commonWindowSeconds": 10.005,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 50000,
+          "clientOnlineSampleSeconds": 9,
+          "failures": 32047,
+          "endQueue": 44338,
+          "overflow": 236871,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 522183
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 12213,
+            "SERVER_REJECTED_INVALID_ARGUMENT": 37
+          },
+          "sendWireSubmissions": 683846,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 300487,
+              "p50": 14,
+              "p99": 1001,
+              "overflow": 6943
+            },
+            "chunkToExecution": {
+              "count": 300487,
+              "p50": 1,
+              "p99": 5,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 300487,
+              "p50": 5,
+              "p99": 1001,
+              "overflow": 6868
+            },
+            "resultToAck": {
+              "count": 300487,
+              "p50": 1,
+              "p99": 17,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": false,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": true,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": false,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 2.24,
+            "twoGateways": 4.3,
+            "sixLoaders": 1.49
+          },
+          "meanHostBusyPercent": 69.6,
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 29985.9,
+            "sent": 16169.4,
+            "overflow": 9264.6,
+            "acknowledged": 8306.6
+          }
+        }
+      ]
+    },
+    {
+      "run": "transport30k",
+      "purpose": "仅 Gateway 改动，含短时采样剖析",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "cb39e658604a118bad17285d4a784a7295d24bbd6c2cd8761e51cee149d25422",
+      "scenarioSHA256": "362d401581d39f11b8c7d8b127bb46d441833b719a2f066a7307aecc7eb6b2cb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 30000,
+          "scheduled": 1199729,
+          "cohortSent": 403940,
+          "cohortAcked": 102081,
+          "windowAcked": 83978,
+          "windowSent": 300808,
+          "ackPerSecond": 2099.25,
+          "commonWindowSeconds": 40.004,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 49840,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 81378,
+          "endQueue": 103502,
+          "overflow": 795204,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 116990
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 555071
+          },
+          "sendWireSubmissions": 875699,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 9,
+            "gatewayBatchQueueFull": 483,
+            "gatewayBatchCreditExpired": 450,
+            "sendNotAcceptedOverloaded": 8164
+          },
+          "gatewayCounterSampleSeconds": 5.317,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 209764,
+              "p50": 55,
+              "p99": 1001,
+              "overflow": 10194
+            },
+            "chunkToExecution": {
+              "count": 209764,
+              "p50": 1,
+              "p99": 8,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 209764,
+              "p50": 47,
+              "p99": 1001,
+              "overflow": 10154
+            },
+            "resultToAck": {
+              "count": 209764,
+              "p50": 1,
+              "p99": 30,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 0.25,
+            "twoGateways": 1.66,
+            "sixLoaders": 1.3
+          },
+          "meanHostBusyPercent": 59.9,
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 30000.3,
+            "sent": 18441.4,
+            "overflow": 6972.9,
+            "acknowledged": 9474.7
+          }
+        }
+      ]
+    },
+    {
+      "run": "final30k",
+      "purpose": "Gateway 与 Core 均已改动",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "5839b03fbaa52decef3985806da61b48e8d60badf23b3a96fe0ed230db9120b3",
+      "scenarioSHA256": "362d401581d39f11b8c7d8b127bb46d441833b719a2f066a7307aecc7eb6b2cb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 30000,
+          "scheduled": 1199800,
+          "cohortSent": 627148,
+          "cohortAcked": 410321,
+          "windowAcked": 374488,
+          "windowSent": 530825,
+          "ackPerSecond": 9360.72,
+          "commonWindowSeconds": 40.006,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 49996,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 26698,
+          "endQueue": 96511,
+          "overflow": 572463,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 57390
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_INVALID_ARGUMENT": 160,
+            "SERVER_REJECTED_SERVER_BUSY": 553956
+          },
+          "sendWireSubmissions": 1092282,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 216,
+            "gatewayBatchQueueFull": 12196,
+            "gatewayBatchCreditExpired": 6780,
+            "sendNotAcceptedOverloaded": 23606
+          },
+          "gatewayCounterSampleSeconds": 11.89,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 412992,
+              "p50": 101,
+              "p99": 1001,
+              "overflow": 20630
+            },
+            "chunkToExecution": {
+              "count": 412992,
+              "p50": 1,
+              "p99": 6,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 412992,
+              "p50": 97,
+              "p99": 1001,
+              "overflow": 20616
+            },
+            "resultToAck": {
+              "count": 412992,
+              "p50": 1,
+              "p99": 32,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 2.61,
+            "twoGateways": 2.66,
+            "sixLoaders": 1.32
+          },
+          "meanHostBusyPercent": 71.2,
+          "coreSampleSeconds": 11.88,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 11.65,
+            "owner_cross_room_execute": 11.13,
+            "room_queue_wait": 3.34,
+            "owner_ready_wait": 2.03,
+            "policy_owner_state": 0.13
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 29989.1,
+            "sent": 25551.9,
+            "overflow": 2623.1,
+            "acknowledged": 19699.1
+          }
+        }
+      ]
+    },
+    {
+      "run": "verified30000",
+      "purpose": "另对齐策略任务执行器",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "2081bce89d137cee645c8d10daca8628dfc15bd66ac9350b0c70bc41e769c70d",
+      "scenarioSHA256": "362d401581d39f11b8c7d8b127bb46d441833b719a2f066a7307aecc7eb6b2cb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 30000,
+          "scheduled": 1192278,
+          "cohortSent": 463332,
+          "cohortAcked": 212195,
+          "windowAcked": 194006,
+          "windowSent": 357360,
+          "ackPerSecond": 4848.92,
+          "commonWindowSeconds": 40.01,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 49884,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 26976,
+          "endQueue": 105706,
+          "overflow": 729103,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 36073
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 426268
+          },
+          "sendWireSubmissions": 773433,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 98,
+            "gatewayBatchQueueFull": 5957,
+            "gatewayBatchCreditExpired": 3835,
+            "sendNotAcceptedOverloaded": 12507
+          },
+          "gatewayCounterSampleSeconds": 5.338,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 222994,
+              "p50": 98,
+              "p99": 1001,
+              "overflow": 13295
+            },
+            "chunkToExecution": {
+              "count": 222994,
+              "p50": 1,
+              "p99": 4,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 222994,
+              "p50": 94,
+              "p99": 1001,
+              "overflow": 13278
+            },
+            "resultToAck": {
+              "count": 222994,
+              "p50": 1,
+              "p99": 28,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": false,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 1.22,
+            "twoGateways": 1.74,
+            "sixLoaders": 1.09
+          },
+          "meanHostBusyPercent": 57.1,
+          "coreSampleSeconds": 5.53,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 12.05,
+            "owner_cross_room_execute": 7.6,
+            "room_queue_wait": 2.33,
+            "owner_ready_wait": 0.55,
+            "policy_owner_state": 0.1
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 30000.0,
+            "sent": 25481.4,
+            "overflow": 2717.3,
+            "acknowledged": 19582.1
+          }
+        }
+      ]
+    },
+    {
+      "run": "verified50000",
+      "purpose": "另对齐策略任务执行器",
+      "scope": "诊断数据，未单独禁止或验证超时后的恢复查询 SQL",
+      "binarySHA256": "2081bce89d137cee645c8d10daca8628dfc15bd66ac9350b0c70bc41e769c70d",
+      "scenarioSHA256": "db30c7de9e7905298b9b06080f3987f7e9b7e8656ee0366ef43d7082281216eb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0
+      },
+      "phases": [
+        {
+          "target": 50000,
+          "scheduled": 1869448,
+          "cohortSent": 358599,
+          "cohortAcked": 68253,
+          "windowAcked": 54382,
+          "windowSent": 235302,
+          "ackPerSecond": 1359.3,
+          "commonWindowSeconds": 40.007,
+          "minimumOnline": 0,
+          "minimumClientOnline": 49823,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 23597,
+          "endQueue": 111767,
+          "overflow": 1522183,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 25609
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 393642
+          },
+          "sendWireSubmissions": 616869,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 108805,
+              "p50": 79,
+              "p99": 1001,
+              "overflow": 7109
+            },
+            "chunkToExecution": {
+              "count": 108805,
+              "p50": 1,
+              "p99": 23,
+              "overflow": 7
+            },
+            "executionToResult": {
+              "count": 108805,
+              "p50": 69,
+              "p99": 1001,
+              "overflow": 7091
+            },
+            "resultToAck": {
+              "count": 108805,
+              "p50": 1,
+              "p99": 115,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": false,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 0.02,
+            "twoGateways": 1.25,
+            "sixLoaders": 1.0
+          },
+          "meanHostBusyPercent": 42.7,
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 50000.0,
+            "sent": 16714.1,
+            "overflow": 25280.6,
+            "acknowledged": 4910.0
+          }
+        }
+      ]
+    },
+    {
+      "run": "isolated30000",
+      "purpose": "最终 3 万档，恢复查询也隔离",
+      "scope": "禁止恢复查询 SQL，超时仍计失败",
+      "binarySHA256": "d770c4fb598c98352aeacbcbc0e3ccd8c95c452a523f41b47baf8788083a30af",
+      "scenarioSHA256": "362d401581d39f11b8c7d8b127bb46d441833b719a2f066a7307aecc7eb6b2cb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true
+      },
+      "phases": [
+        {
+          "target": 30000,
+          "scheduled": 1199919,
+          "cohortSent": 504028,
+          "cohortAcked": 272888,
+          "windowAcked": 236924,
+          "windowSent": 399439,
+          "ackPerSecond": 5922.0,
+          "commonWindowSeconds": 40.007,
+          "minimumOnline": 50000,
+          "minimumClientOnline": 49874,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 27227,
+          "endQueue": 104952,
+          "overflow": 695461,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 44539
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 446606,
+            "SERVER_REJECTED_INVALID_ARGUMENT": 18,
+            "SERVER_REJECTED_UNAVAILABLE": 1
+          },
+          "sendWireSubmissions": 843678,
+          "gatewayCounterDelta": {
+            "gatewayBatchWaits": 84,
+            "gatewayBatchQueueFull": 6186,
+            "gatewayBatchCreditExpired": 2960,
+            "sendNotAcceptedOverloaded": 12309
+          },
+          "gatewayCounterSampleSeconds": 5.298,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0,
+            "recoveryReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 278800,
+              "p50": 97,
+              "p99": 1001,
+              "overflow": 13202
+            },
+            "chunkToExecution": {
+              "count": 278800,
+              "p50": 1,
+              "p99": 4,
+              "overflow": 0
+            },
+            "executionToResult": {
+              "count": 278800,
+              "p50": 93,
+              "p99": 1001,
+              "overflow": 13191
+            },
+            "resultToAck": {
+              "count": 278800,
+              "p50": 1,
+              "p99": 30,
+              "overflow": 0
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": true,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 1.66,
+            "twoGateways": 2.07,
+            "sixLoaders": 1.18
+          },
+          "meanHostBusyPercent": 61.9,
+          "coreSampleSeconds": 16.45,
+          "coreStageMeansMs": {
+            "owner_worker_busy": 11.94,
+            "owner_cross_room_execute": 7.79,
+            "room_queue_wait": 2.21,
+            "owner_ready_wait": 0.52,
+            "policy_owner_state": 0.1
+          },
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 29962.0,
+            "sent": 25716.9,
+            "overflow": 2541.9,
+            "acknowledged": 20049.4
+          }
+        }
+      ]
+    },
+    {
+      "run": "isolated50000",
+      "purpose": "最终 5 万档，恢复查询也隔离",
+      "scope": "禁止恢复查询 SQL，超时仍计失败",
+      "binarySHA256": "d770c4fb598c98352aeacbcbc0e3ccd8c95c452a523f41b47baf8788083a30af",
+      "scenarioSHA256": "db30c7de9e7905298b9b06080f3987f7e9b7e8656ee0366ef43d7082281216eb",
+      "db": {
+        "messages": 0,
+        "receipts": 0,
+        "sqlCallsAsSinkRole": 0,
+        "markedWriterSessions": 16,
+        "writerSessionsExecutingOtherSQL": 0,
+        "requireRecoveryReadProof": true
+      },
+      "phases": [
+        {
+          "target": 50000,
+          "scheduled": 1781985,
+          "cohortSent": 352968,
+          "cohortAcked": 80848,
+          "windowAcked": 46800,
+          "windowSent": 222979,
+          "ackPerSecond": 1169.8,
+          "commonWindowSeconds": 40.007,
+          "minimumOnline": 0,
+          "minimumClientOnline": 49608,
+          "clientOnlineSampleSeconds": 40,
+          "failures": 21240,
+          "endQueue": 110736,
+          "overflow": 1447717,
+          "sendDeferrals": {
+            "DEFERRED_admissionUnavailable": 27710
+          },
+          "sendServerRejections": {
+            "SERVER_REJECTED_SERVER_BUSY": 375665
+          },
+          "sendWireSubmissions": 589864,
+          "preparationSQLDelta": {
+            "policyReads": 0,
+            "roomStateReads": 0,
+            "recoveryReads": 0
+          },
+          "serverMs": {
+            "chunkToAck": {
+              "count": 94222,
+              "p50": 79,
+              "p99": 1001,
+              "overflow": 7096
+            },
+            "chunkToExecution": {
+              "count": 94222,
+              "p50": 1,
+              "p99": 116,
+              "overflow": 4
+            },
+            "executionToResult": {
+              "count": 94222,
+              "p50": 1,
+              "p99": 1001,
+              "overflow": 6974
+            },
+            "resultToAck": {
+              "count": 94222,
+              "p50": 1,
+              "p99": 300,
+              "overflow": 37
+            }
+          },
+          "worstFiveSecondServerP99Ms": 1001,
+          "checks": {
+            "databaseAndLoaders": true,
+            "fullWindow": true,
+            "preparationSQL": true,
+            "online": false,
+            "histogramCoverage": false,
+            "serverLatency": false,
+            "cohortComplete": false,
+            "offeredRate": false,
+            "acknowledgedRate": false,
+            "noRetries": false,
+            "noBacklogOrLoss": false
+          },
+          "passed": false,
+          "clientScheduleToAckP99ExclusiveMs": null,
+          "averageCPUCores": {
+            "core": 0.01,
+            "twoGateways": 1.24,
+            "sixLoaders": 0.97
+          },
+          "meanHostBusyPercent": 41.1,
+          "clientSeconds1to8PerSecond": {
+            "scheduled": 50151.9,
+            "sent": 15960.4,
+            "overflow": 26147.6,
+            "acknowledged": 4395.9
+          }
+        }
+      ]
+    }
+  ]
+}

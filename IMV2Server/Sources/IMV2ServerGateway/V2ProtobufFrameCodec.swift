@@ -95,7 +95,16 @@ public enum V2ServerProtobufFrameCodec {
             maximumMessageSendUncompressedPayloadBytes: maximumMessageSendUncompressedPayloadBytes,
             compressionThresholdBytes: compressionThresholdBytes, maximumExpansionRatio: maximumExpansionRatio,
             bindRequestIDToHeader: bindRequestIDToHeader, bytes: V2ProtobufOutputBytes.self) { header, payload in
-            V2GatewayOutboundFrame(header: header, payload: payload)
+            #if VolatileSendBenchmark
+            var frame = V2GatewayOutboundFrame(header: header, payload: payload)
+            if case .messageSendOperationResult(let result)? = envelope.body,
+               case .receipt(let receipt)? = result.result, case .accepted? = receipt.outcome {
+                frame.benchmarkSendAccepted = true
+            }
+            return frame
+            #else
+            return V2GatewayOutboundFrame(header: header, payload: payload)
+            #endif
         }
     }
 
@@ -225,6 +234,9 @@ public enum V2ServerProtobufFrameCodec {
             } catch { throw V2ServerProtobufFrameCodecError.decompressionFailed }
             do { envelope = try .init(serializedBytes: payload.bytes, options: options) }
             catch { throw V2ServerProtobufFrameCodecError.payloadDecodeFailed }
+            if case .admitted(let ticket) = frame.sendAdmission {
+                ticket.resized(to: max(frame.payloadCount, payload.count))
+            }
         } else {
             guard frame.payloadCount <= payloadLimit else {
                 throw V2ServerProtobufFrameCodecError.uncompressedPayloadTooLarge

@@ -96,7 +96,7 @@ private struct IngressFixture: Sendable {
     let command: IngressCommand
     let registry: V2DeviceConnectionRegistry
     let metrics: V2GatewayTransportMetrics
-    let budget: V2GatewayMessageSendBudget
+    let budget: V2GatewaySendCapacity
     let drained: V2GatewayConnectionDrainCompletion
     private var version: UInt8 { UInt8(IMV2ProtocolVersion.current) }
     private var device: String { "00000000-0000-0000-0000-000000000b01" }
@@ -106,14 +106,14 @@ private struct IngressFixture: Sendable {
         let command = IngressCommand()
         let registry = V2DeviceConnectionRegistry(foregroundFrameLimits: v2FixtureForegroundFrameLimits)
         let metrics = V2GatewayTransportMetrics()
-        let budget = V2GatewayMessageSendBudget(maximumBytes: 65_536, maximumRequests: 8)
+        let budget = V2GatewaySendCapacity(maximumBytes: 65_536, maximumRequests: 8)
         let drained = V2GatewayConnectionDrainCompletion(eventLoop: channel.eventLoop)
         let stream = V2GatewayByteStream(
             frameLimits: try .init(maximumPayloadBytes: 4_096, acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]),
             session: .init(limits: try .init(maximumInFlightRequests: 8),
                 authenticator: IngressAuthenticator(), capabilityProfile: "base",
                 commandAdmission: V2AllowingGatewayCommandAdmission()),
-            handler: command, registry: registry, messageSendBudget: budget)
+            handler: command, registry: registry, sendCapacity: budget)
         try await channel.testingEventLoop.executeInContext {
             try channel.pipeline.syncOperations.addHandler(V2NIOGatewayChannelHandler(
                 stream: stream, maximumQueuedInboundBytes: bytes, maximumQueuedInboundChunks: batches,

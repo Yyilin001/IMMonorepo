@@ -16,7 +16,7 @@ struct V2ActorBinaryBodyTests {
         let call = V2ActorAuthenticatedCall(serviceID: service, callerIncarnation: UUID(), recipient: host,
             sessionID: UUID(), sequence: UInt64.max, attemptID: UUID(), traceID: UUID(),
             remainingBudget: try .init(V2ActorMilliseconds.maximum),
-            principal: userPrincipal ? .user(.init(uuid: UUID())) : .service, request: .lookup(token))
+            principal: userPrincipal ? .user(.init(uuid: UUID())) : .service, request: .policyPressure(endpoint: token.owner.shardID))
         let signer = try V2ActorSigningIdentity(serviceID: service, privateKey: key.rawRepresentation)
         let trust = try V2ActorTrustStore(services: [.init(serviceID: service,
             publicKey: key.publicKey.rawRepresentation, permissions: [], hostedIDs: [host.hostID])])

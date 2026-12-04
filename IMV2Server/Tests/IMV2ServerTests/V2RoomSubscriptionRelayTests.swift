@@ -7,6 +7,30 @@ import IMV2ServerContracts
 import Testing
 
 struct V2RoomSubscriptionRelayTests {
+    @Test func forgetRequiresLastRelayGrantIncludingInvalidatedFences() async throws {
+        let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID()), id = UUID()
+        let token = try roomSubscriptionFixtureActivation(roomID: room, ownerEpoch: 0)
+        let relay = try V2RoomSubscriptionRelay(activation: token, baselineSequence: 0,
+            members: [.init(userID: user, memberRevision: 1)])
+        let second = V2GatewayRealtimeIdentity(nodeID: "second", serviceID: "realtime", incarnationID: UUID())
+        try await relay.offer(.init(ownerEpoch: 0, inputSequence: 1,
+            operation: .subscribe(gateway: gateway, userID: user, memberRevision: 1, subscriptionID: id, generation: 1)))
+        try await relay.offer(.init(ownerEpoch: 0, inputSequence: 2,
+            operation: .subscribe(gateway: second, userID: user, memberRevision: 1, subscriptionID: id, generation: 1)))
+        try await relay.prepareRetirement(gateways: [gateway])
+        // A membership change detaches the live grant. The invalidated fence still owns its old grant.
+        try await relay.offer(.init(ownerEpoch: 0, inputSequence: 3,
+            operation: .membership(userID: user, revision: 2, authorized: false)))
+        #expect(await relay.subscriptionMembers(for: second).isEmpty)
+        #expect(await relay.forgetAuthorizations([user]).isEmpty)
+        let terminal = try #require(await relay.pending(for: gateway).last)
+        try await relay.acknowledge(gateway: gateway, fence: terminal.fence, through: terminal.deliverySequence, lane: .authorization)
+        try await relay.offer(.init(ownerEpoch: 0, inputSequence: 4,
+            operation: .reset(gateway: gateway, subscriptionID: UUID(), generation: 2)))
+        #expect(await relay.subscriptionMembers(for: gateway).isEmpty)
+        #expect(await relay.forgetAuthorizations([user]) == [user])
+    }
+
     @Test func pendingSnapshotKeepsFenceAndLanePrefixAcrossReset() async throws {
         let room = try RoomID("snapshot-room"), user = try UserID("snapshot-user")
         let relay = try V2RoomSubscriptionRelay(activation: roomSubscriptionFixtureActivation(roomID: room, ownerEpoch: 0),

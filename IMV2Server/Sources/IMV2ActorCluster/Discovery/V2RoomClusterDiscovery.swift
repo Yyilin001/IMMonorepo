@@ -59,8 +59,7 @@ public struct V2RoomDiscoveryConfiguration: Sendable {
                 probeTimeout: Duration = .seconds(2), failedHostGrace: Duration = .seconds(5),
                 maximumCandidatesPerHost: Int = 4,
                 maximumConcurrentProbes: Int = 8) throws {
-        guard !peers.isEmpty, peers.count <= 64,
-              Set(peers.map(\.hostID)).count == peers.count,
+        guard peers.count == 1,
               pollInterval >= .milliseconds(100), pollInterval <= .seconds(60),
               probeTimeout >= .milliseconds(50), probeTimeout <= .seconds(10),
               failedHostGrace >= .seconds(2), failedHostGrace <= .seconds(60),

@@ -1,0 +1,132 @@
+{
+    "name": "volatile-direct",
+    "seed": 20260828,
+    "roomWarmupTimeoutSeconds": 900,
+    "completionDrainSeconds": 30,
+    "postDrainHoldSeconds": 10,
+    "requiresSteadyStateDrain": true,
+    "maximumSteadyStateQueuedMessages": 50,
+    "sendDispatch": "bounded_client_queue",
+    "maximumQueuedMessagesPerConnection": 4,
+    "personas": [
+        {
+            "name": "reader",
+            "share": 0.45,
+            "sendWeight": 0.1,
+            "roomLogReadWeight": 1.0,
+            "syncPullWeight": 1.0
+        },
+        {
+            "name": "regular_sender",
+            "share": 0.35,
+            "sendWeight": 1.0,
+            "roomLogReadWeight": 1.0,
+            "syncPullWeight": 0.5
+        },
+        {
+            "name": "high_frequency_sender",
+            "share": 0.15,
+            "sendWeight": 4.0,
+            "roomLogReadWeight": 0.5,
+            "syncPullWeight": 0.25
+        },
+        {
+            "name": "heavy_sender",
+            "share": 0.05,
+            "sendWeight": 10.0,
+            "roomLogReadWeight": 0.25,
+            "syncPullWeight": 0.1
+        }
+    ],
+    "phases": [
+        {
+            "name": "warm",
+            "durationSeconds": 15,
+            "messagesPerSecond": 1200,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rate-3000",
+            "durationSeconds": 30,
+            "messagesPerSecond": 3000,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rest-a",
+            "durationSeconds": 10,
+            "messagesPerSecond": 0,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rate-5000",
+            "durationSeconds": 300,
+            "messagesPerSecond": 5000,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rest-b",
+            "durationSeconds": 10,
+            "messagesPerSecond": 0,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rate-7000",
+            "durationSeconds": 300,
+            "messagesPerSecond": 7000,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rest-c",
+            "durationSeconds": 10,
+            "messagesPerSecond": 0,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rate-8500",
+            "durationSeconds": 35,
+            "messagesPerSecond": 8500,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rest-d",
+            "durationSeconds": 10,
+            "messagesPerSecond": 0,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "rate-10000",
+            "durationSeconds": 35,
+            "messagesPerSecond": 10000,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        },
+        {
+            "name": "idle",
+            "durationSeconds": 12,
+            "messagesPerSecond": 0,
+            "roomLogReadsPerSecond": 0,
+            "syncPullsPerSecond": 0,
+            "reconnectPercentPerMinute": 0
+        }
+    ],
+    "schedulerTicksPerSecond": 100
+}

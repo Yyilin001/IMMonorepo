@@ -299,10 +299,7 @@ struct V2VaporMetricsRoutesTests {
                 pendingConnections: 4, submittedRequests: 1_001,
                 executedBatches: 42, failedBatches: 1, largestBatch: 64
             ),
-            roomActors: .init(host: nil, commands: nil, cachedLocations: 0,
-                pendingResolutions: 0, activeResolutions: 1, resolutionWaiters: 0,
-                directoryCalls: .init(recoveryStages: [.actualResolution: .init(
-                    active: 1, oldestMilliseconds: 21, started: 2, completed: 1)]),
+            roomActors: .init(host: nil, commands: nil,
                 transportCalls: .init(recoveryStages: [.actualDispatch: .init(
                     active: 2, started: 3, completed: 1, oldestMilliseconds: 29)])),
             sendOperationBatching: operations.sendOperationBatchMetricsSnapshot(),
@@ -403,9 +400,6 @@ struct V2VaporMetricsRoutesTests {
         try await app.testing { client in
             let response = try await client.send(.get, to: "metrics")
             let body = (try await response.body.string() ?? "")
-            #expect(body.contains("im_v2_room_directory_recovery_active{stage=\"actual_resolution\"} 1"))
-            #expect(body.contains("im_v2_room_directory_recovery_oldest_milliseconds{stage=\"actual_resolution\"} 21.0"))
-            #expect(body.contains("im_v2_room_directory_recovery_active{stage=\"cold_caller_wait\"} 0"))
             #expect(body.contains("im_v2_room_transport_recovery_active{stage=\"actual_dispatch\"} 2"))
             #expect(body.contains("im_v2_room_transport_recovery_completed_total{stage=\"actual_dispatch\"} 1"))
             #expect(body.contains("im_v2_room_recovery_batch_in_flight{purpose=\"scalar\"} 4"))

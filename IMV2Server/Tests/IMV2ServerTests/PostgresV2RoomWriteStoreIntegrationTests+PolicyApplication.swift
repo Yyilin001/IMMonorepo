@@ -77,7 +77,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(await hostApp.readiness())
                 #expect(await callerApp.readiness())
                 phase = "production group send"
-                let first = try await callerApp.directory.room(sourceRoom).call(policyApplicationRequest(room: sourceRoom, text: "application source"),
+                let first = try await callerApp.commands.call(policyApplicationRequest(room: sourceRoom, text: "application source"),
                     principal: .user(senderID), deadline: .now + .seconds(10))
                 try policyApplicationAccepted(first)
                 let source = try #require(try await sql.raw("SELECT message_id AS value FROM im_v2.messages WHERE room_id=\(bind: roomUUID) ORDER BY room_sequence LIMIT 1").first(decoding: PolicyApplicationUUID.self)).value
@@ -94,7 +94,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 _ = try await social.submitSocialOperation(block)
                 let rejectedPair = V2ActorForwardPairWire(actorUserID: senderID, operationID: .init(uuid: UUID()), source: pair.source, targetRoomID: target.roomID)
                 #expect(try await callerApp.forwardPair(rejectedPair, deadline: .now + .seconds(10)).errorCode == "DIRECT_MESSAGE_RESTRICTED")
-                let unaffected = try await callerApp.directory.room(sourceRoom).call(policyApplicationRequest(room: sourceRoom, text: "unrelated group"),
+                let unaffected = try await callerApp.commands.call(policyApplicationRequest(room: sourceRoom, text: "unrelated group"),
                     principal: .user(senderID), deadline: .now + .seconds(10))
                 try policyApplicationAccepted(unaffected)
                 if holdSQL {
@@ -110,7 +110,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     holding = transaction
                     try await policyApplicationObserve { await held.pid != nil }
                     let pid = try #require(await held.pid)
-                    let task = Task { try await callerApp.directory.room(sourceRoom).call(policyApplicationRequest(room: sourceRoom, text: "draining SQL"),
+                    let task = Task { try await callerApp.commands.call(policyApplicationRequest(room: sourceRoom, text: "draining SQL"),
                         principal: .user(senderID), deadline: .now + .seconds(10)) }
                     sending = task
                     try await policyApplicationObserve {
@@ -126,8 +126,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(try await callerApp.stop(deadline: .now + .seconds(10)))
                 #expect(try await hostApp.stop(deadline: .now + .seconds(10)))
                 #expect(await hostApp.readiness() == false)
-                await #expect(throws: V2PolicyAuthorizationLifecycleError.closed) { try await pairs.bind(hostApp.reservations) }
-                #expect(await hostApp.reservations.activePairCount() == 0)
+                let priorToken = try V2RoomActivationToken(roomID: target.roomID,
+                    owner: .init(shardID: "room-a", epoch: 0), activationEpoch: .init(1), host: identity)
+                await #expect(throws: V2RoomCallFailure.notAccepted(.retired)) {
+                    try await pairs.forwardPair(pair, token: priorToken, deadline: .now + .seconds(1))
+                }
+                #expect(await hostApp.roomRuntimeMetricsSnapshot().commands?.reservationCount == 0)
                 #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im_v2.messages").first(decoding: PolicyApplicationCount.self)?.value == (holdSQL ? 4 : 3))
                 await resources.shutdownDurableSendOperations()
                 await resources.shutdownRoomReadQueries(); await resources.shutdownRoomSubscriptionDelivery()

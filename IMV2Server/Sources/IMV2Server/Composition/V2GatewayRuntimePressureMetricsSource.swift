@@ -14,7 +14,7 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
     private let databaseWorkAdmission: V2DatabaseWorkAdmissionMetricsGroup
     private let roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)?
     private let databaseLoans: (@Sendable () -> V2DatabaseLoanMetricsSnapshot)?
-    private let gatewayMessageSendBudget: V2GatewayMessageSendBudget?
+    private let gatewaySendCapacity: V2GatewaySendCapacity?
     private let databasePools: V2DatabasePoolTopologySnapshot
     private let syncWakeCoalescer: V2SyncWakeCoalescer
     private let readReceiptBatcher: (any V2ReadReceiptBatchMetricsReading)?
@@ -58,12 +58,12 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
         sendOperationMetrics: (any V2SendOperationBatchMetricsReading)? = nil,
         sendOperationOwnerMetrics: (any V2SendOperationOwnerMetricsReading)? = nil,
         databaseLoans: (@Sendable () -> V2DatabaseLoanMetricsSnapshot)? = nil,
-        gatewayMessageSendBudget: V2GatewayMessageSendBudget? = nil,
+        gatewaySendCapacity: V2GatewaySendCapacity? = nil,
         roomRecoveryBatches: (@Sendable () -> V2RoomRecoveryBatchPressureSnapshot)? = nil,
         additionalDatabaseWorkAdmissions: [V2DatabaseWorkAdmissionController] = []
     ) {
         self.roomRecoveryBatches = roomRecoveryBatches
-        self.gatewayMessageSendBudget = gatewayMessageSendBudget
+        self.gatewaySendCapacity = gatewaySendCapacity
         self.databaseLoans = databaseLoans
         self.databaseWorkAdmission = .init([databaseWorkAdmission] + additionalDatabaseWorkAdmissions)
         self.databasePools = databasePools
@@ -112,7 +112,7 @@ public struct V2GatewayRuntimePressureMetricsSource: V2RuntimePressureMetricsSou
             sendOperationBatching: sendOperationMetrics?.sendOperationBatchMetricsSnapshot(),
             sendOperationOwnerBatching: await sendOperationOwnerMetrics?.sendOperationOwnerMetricsSnapshot(),
             databaseLoans: databaseLoans?(),
-            gatewayMessageSend: gatewayMessageSendBudget?.metricsSnapshot(),
+            gatewayMessageSend: gatewaySendCapacity?.metricsSnapshot(),
             registryRecovery: await connectionRegistry?.registryRecoveryMetricsSnapshot(),
             roomRecoveryBatches: roomRecoveryBatches?()
         )

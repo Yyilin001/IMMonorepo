@@ -15,16 +15,6 @@ public struct V2RoomActivationDrainResult: Sendable {
     public let proof: V2RoomHostDrainProof?
 }
 
-public struct V2RoomActivationChangeFeed: Sendable {
-    public let id: UUID
-    public let wakes: AsyncStream<Void>
-}
-
-public enum V2RoomActivationChanges: Equatable, Sendable {
-    case rooms(Set<RoomID>)
-    case rescan
-}
-
 /// 负责一个进程实例的有界激活和物理退役。
 /// 每个回调在修改房间条目前，都要与本地代次和完整激活令牌核对。
 public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
@@ -33,6 +23,9 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     private let identity: V2ActorHostIdentity
     private let placement: any V2RoomActorPlacementRouting
     private var activationCounter: UInt32 = 0
+    private final class Activity: Sendable { let executingTurns = Atomic<Int>(0) }
+    private nonisolated let activity = Activity()
+    private var subscriptionBlockedAtLastProbe: Set<UUID> = []
     private var completedIdleRetirements: UInt64 = 0
     private var idleRetirementsInFlight: Set<UUID> = []
     private let maximumIdleRetirements = 8
@@ -58,6 +51,10 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     private var waiterCount = 0
     // Pure snapshot reads retain lifecycle ownership, never a command reservation.
     private var recoveryBatchesInFlight = 0
+    // Pressure wakes the existing maintenance task. An admission burst can never
+    // create a scan per caller or walk the resident room dictionary.
+    private var pressureRequested = false
+    private var nextPressureProbe = ContinuousClock.Instant.now
     private var idleDelay: Task<Void, Never>?
     private var idleTask: Task<Void, Never>?
     // Exactly one indexed hint per ready activation. Activity advances lazily
@@ -71,9 +68,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     private var qualificationWatchdogID: UUID?
     private var qualificationWatchdogDeadline: ContinuousClock.Instant?
     private var observedQualificationGeneration: UUID?
-    private var changeObserver: (id: UUID, continuation: AsyncStream<Void>.Continuation)?
-    private var changedRooms: Set<RoomID> = []
-    private var changesNeedRescan = false
     // Controlled scheduler seam: production leaves this nil. The observer runs
     // only after the real lane/budget settlement, before Host state cleanup.
     private var reservationFinishObserver: (@Sendable (V2RoomReservation) async -> Void)?
@@ -190,13 +184,13 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
             activationWaiters: waiterCount,
             restoringRooms: runningActivations,
             retiringRooms: retiringRooms,
-            completedIdleRetirements: completedIdleRetirements
+            completedIdleRetirements: completedIdleRetirements, executingRooms: activity.executingTurns.load(ordering: .relaxed),
+            idleSubscriptionRooms: subscriptionBlockedAtLastProbe.count
         )
     }
 
-    /// 本地接待组件可依据此有界权威集合核对 Actor 的强引用。
-    /// 完整令牌可防止过期回调删除替代的激活实例。
-    public func readyTokens() -> [V2RoomActivationToken] {
+    /// Used by lifecycle diagnostics and tests, never ordinary dispatch.
+    package func readyTokens() -> [V2RoomActivationToken] {
         let probe = V2SynchronousActorTurnProbe.start("host_ready_tokens_scan")
         defer { probe?.finish() }
         return entries.values.compactMap { entry in
@@ -208,65 +202,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     /// authority and watchdog checks as invocation; it never acquires a lease.
     public func isReady(token: V2RoomActivationToken) -> Bool {
         (try? readyEntry(token)) != nil
-    }
-
-    /// Exact candidates are checked in one actor turn; unrelated rooms are
-    /// never enumerated by ordinary reference cleanup.
-    public func readyTokens(among candidates: [V2RoomActivationToken]) -> Set<V2RoomActivationToken> {
-        Set(candidates.filter { (try? readyEntry($0)) != nil })
-    }
-
-    public nonisolated var roomCapacity: Int { configuration.maximumActiveRooms }
-
-    /// One observer owns the bounded coalesced delta. Wake coalescing does not
-    /// drop room IDs. Initial attachment or overflow requests one full rescan.
-    public func changes() -> V2RoomActivationChangeFeed {
-        changeObserver?.continuation.finish()
-        let id = UUID()
-        let (stream, continuation) = AsyncStream<Void>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        changeObserver = (id, continuation)
-        changedRooms = []; changesNeedRescan = true
-        continuation.onTermination = { [weak self] _ in
-            Task { await self?.removeChangeObserver(id: id) }
-        }
-        continuation.yield(())
-        return .init(id: id, wakes: stream)
-    }
-
-    public func takeChanges(observerID: UUID) -> V2RoomActivationChanges? {
-        guard changeObserver?.id == observerID else { return nil }
-        if changesNeedRescan {
-            changesNeedRescan = false; changedRooms = []
-            return .rescan
-        }
-        let rooms = changedRooms; changedRooms = []
-        return .rooms(rooms)
-    }
-
-    public func stopObservingChanges(observerID: UUID) {
-        guard changeObserver?.id == observerID else { return }
-        changeObserver?.continuation.finish()
-        removeChangeObserver(id: observerID)
-    }
-
-    private func removeChangeObserver(id: UUID) {
-        if changeObserver?.id == id {
-            changeObserver = nil; changedRooms = []; changesNeedRescan = false
-        }
-    }
-
-    private func signalChange(roomID: RoomID) {
-        guard let observer = changeObserver else { return }
-        if !changesNeedRescan {
-            if changedRooms.contains(roomID) || changedRooms.count < configuration.maximumActiveRooms {
-                changedRooms.insert(roomID)
-            } else {
-                changedRooms = []; changesNeedRescan = true
-            }
-        }
-        observer.continuation.yield(())
     }
 
     public func activate(
@@ -303,6 +238,11 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
             }
         } else {
             guard entries.count < configuration.maximumActiveRooms else {
+                if !pressureRequested, clock.now >= nextPressureProbe, !idleRooms.isEmpty {
+                    pressureRequested = true
+                    nextPressureProbe = clock.now + .milliseconds(100)
+                    idleDelay?.cancel()
+                }
                 throw V2RoomCallFailure.notAccepted(.roomCapacityExhausted)
             }
             guard pendingRooms < configuration.maximumPendingActivations else {
@@ -349,6 +289,13 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         }
     }
 
+    /// Local dispatch uses the authoritative ready index, which retirement also removes.
+    package nonisolated func localReadyToken(for room: RoomID) -> V2RoomActivationToken? {
+        guard hostAdmission.isAccepting else { return nil }
+        let handle = executionHandles.withLock { $0[room] }
+        return handle?.readyToken
+    }
+
     /// Ready room calls do not rendezvous with the node-wide lifecycle actor.
     public nonisolated func executionHandle(token: V2RoomActivationToken) throws -> V2RoomExecutionHandle<Request, Response> {
         guard hostAdmission.isAccepting, let handle = executionHandles.withLock({ $0[token.roomID] }), handle.token == token else {
@@ -358,13 +305,13 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     }
 
     public nonisolated func invoke(token: V2RoomActivationToken, request: Request,
-                                   deadline: ContinuousClock.Instant) async throws -> Response {
+                                   deadline: ContinuousClock.Instant, joinDispatchedWork: Bool = false) async throws -> Response {
         if factory.pureRoomLogPull != nil,
            let concrete = request as? V2RoomRequest, case .roomLog(.pull) = concrete {
             return try await invokePureRead(token: token, request: request, deadline: deadline)
         }
 
-        return try await executionHandle(token: token).invoke(decodedInvocation: V2RoomInvocation(request), deadline: deadline)
+        return try await executionHandle(token: token).invoke(decodedInvocation: V2RoomInvocation(request), deadline: deadline, joinDispatchedWork: joinDispatchedWork)
     }
 
     private func invokePureRead(token: V2RoomActivationToken,
@@ -677,13 +624,15 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                 entry.executionAuthority = authority
                 entry.lane = V2RoomTurnLane(
                     token: token, configuration: configuration, budget: budget,
-                    classify: classify, execute: { [authority] turn in
+                    classify: classify, execute: { [authority, activity] turn in
                         // Retirement closes authority synchronously before the lane's
                         // asynchronous drain callback; already dispatched SQL retains ownership.
                         guard let validUntil = authority.deadline() else { return .rolledBack(.authorityLost) }
                         let context = V2RoomTurnContext(token: turn.context.token, turnID: turn.context.turnID,
                             batchDeadline: turn.context.batchDeadline, activationValidUntil: validUntil,
                             queueWaitDuration: turn.context.queueWaitDuration)
+                        activity.executingTurns.wrappingAdd(1, ordering: .relaxed)
+                        defer { activity.executingTurns.wrappingSubtract(1, ordering: .relaxed) }
                         return await executor.execute(.init(context: context, items: turn.items))
                     },
                     onUncertain: { [weak self] token in
@@ -699,7 +648,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                 let handle = V2RoomExecutionHandle(token: token, lane: entry.lane!, authority: authority)
                 executionHandles.withLock { $0[roomID] = handle }
                 clearPending(entry)
-                signalChange(roomID: roomID)
                 completeWaiters(entry, result: .success(.ready(token)))
             } catch {
                 entry.restoreInFlight = false
@@ -794,6 +742,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     }
 
     private func beginRetirement(_ entry: Entry, uncertain: Bool) {
+        subscriptionBlockedAtLastProbe.remove(entry.generation)
         guard entries[entry.roomID] === entry, entry.phase != .stopped else { return }
         removeIdleProbe(entry)
         if entry.phase == .uncertain || (entry.phase == .draining && !uncertain) { return }
@@ -815,7 +764,6 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                 if handles[entry.roomID]?.token == entry.token { handles.removeValue(forKey: entry.roomID) }
             }
         }
-        if wasReady { signalChange(roomID: entry.roomID) }
         completeWaiters(entry, result: .failure(V2RoomCallFailure.notAccepted(
             uncertain ? .authorityLost : .retired
         )))
@@ -944,7 +892,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         let interval = min(configuration.idleTimeout.duration, .seconds(1))
         while accepting {
             if idleRetirementsInFlight.count >= maximumIdleRetirements
-                || idleDeadlines.first.map({ $0.deadline > clock.now }) != false {
+                || (!pressureRequested && idleDeadlines.first.map({ $0.deadline > clock.now }) != false) {
                 let delay = Task<Void, Never> { try? await Task.sleep(for: interval) }
                 idleDelay = delay
                 await delay.value
@@ -953,28 +901,37 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
             guard accepting else { return }
             idleMaintenancePassCount &+= 1
             var probe = V2SynchronousActorTurnProbe.start("host_idle_scan")
-            let cut = clock.now
+            let pressure = pressureRequested && entries.count >= configuration.maximumActiveRooms
+            pressureRequested = false
+            let ttl = configuration.idleTimeout.duration
+            let grace = pressure ? min(ttl, .seconds(1)) : ttl
+            let cut = clock.now + (ttl - grace)
+            var remainingProbes = pressure ? 8 : Int.max
             // Idle closures may publish terminal authorization and trigger
             // Gateway repairs. Do not release an entire expired cohort at once.
             var availableRetirements = maximumIdleRetirements - idleRetirementsInFlight.count
-            while availableRetirements > 0, let due = idleDeadlines.first, due.deadline <= cut {
+            while availableRetirements > 0, remainingProbes > 0,
+                  let due = idleDeadlines.first, due.deadline <= cut {
+                remainingProbes -= 1
                 idleDeadlines.remove(due.id)
                 guard let roomID = idleRooms.removeValue(forKey: due.id), let entry = entries[roomID],
                       entry.generation == due.id, entry.phase == .ready, let lane = entry.lane else { continue }
                 idleRoomProbeCount &+= 1
+                subscriptionBlockedAtLastProbe.remove(entry.generation)
                 guard entry.inFlightCalls == 0, (entry.executionAuthority?.inFlight ?? 0) == 0 else {
-                    scheduleIdleProbe(entry, at: clock.now + interval)
+                    scheduleIdleProbe(entry, at: pressure ? clock.now + ttl : clock.now + interval)
                     continue
                 }
                 let next = lane.idleDeadline(timeout: configuration.idleTimeout.duration)
-                if next > clock.now {
+                if next > cut {
                     scheduleIdleProbe(entry, at: next)
                     continue
                 }
-                let cutoff = clock.now - configuration.idleTimeout.duration
+                let cutoff = clock.now - grace
                 probe?.finish(); probe = nil
                 if let check = entry.executor?.hasLiveSubscriptions, await check() {
                     if entries[entry.roomID] === entry, entry.phase == .ready {
+                        subscriptionBlockedAtLastProbe.insert(entry.generation)
                         scheduleIdleProbe(entry, at: clock.now + configuration.idleTimeout.duration)
                     }
                     probe = V2SynchronousActorTurnProbe.start("host_idle_scan")
@@ -989,7 +946,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                     availableRetirements -= 1
                     beginRetirement(entry, uncertain: false)
                 } else {
-                    scheduleIdleProbe(entry, at: max(clock.now + interval,
+                    scheduleIdleProbe(entry, at: max(pressure ? clock.now + ttl : clock.now + interval,
                         lane.idleDeadline(timeout: configuration.idleTimeout.duration)))
                 }
             }
@@ -1052,7 +1009,7 @@ public extension V2RoomActivationHost where Request == V2RoomRequest, Response =
             return items.map { rejected($0, .notAccepted(.invalidRequest)) }
         }
         let requestBytes = V2ActorPayloadBudget.retainedBytes(of: items.map {
-            V2RoomRecoveryBatchWireItem(token: $0.token, query: $0.query)
+            V2RoomRecoveryRetainedItem(token: $0.token, query: $0.query)
         })
         guard requestBytes <= 64 * 1_024 else {
             return items.map { rejected($0, .notAccepted(.invalidRequest)) }

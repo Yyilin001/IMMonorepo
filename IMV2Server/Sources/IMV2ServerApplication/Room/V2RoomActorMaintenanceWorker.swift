@@ -44,7 +44,7 @@ public struct V2RoomActorMaintenanceWorker: Sendable {
     public func runBookkeeping(limit: Int, retention: TimeInterval,
                                idempotencyRetention: TimeInterval,
                                rowLimitPerRoom: Int) async throws -> V2RoomActorMaintenanceReport {
-        let rooms = try await scanner.bookkeepingCandidates(limit: limit)
+        let rooms = try await scanner.bookkeepingCandidates(limit: limit, now: Date(), retention: retention, idempotencyRetention: idempotencyRetention)
         var jobs = 0, operations = 0
         var failure: (any Error)?
         for room in rooms {

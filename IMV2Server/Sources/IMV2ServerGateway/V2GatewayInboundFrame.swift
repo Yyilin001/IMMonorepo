@@ -6,6 +6,10 @@ import IMV2ActorContracts
 /// Own the payload across actor/task boundaries; borrow it only while decoding.
 /// The header has no payload and is used by the connection state machine.
 struct V2GatewayInboundFrame: Sendable {
+    #if VolatileSendBenchmark
+    var benchmarkReceivedAt: ContinuousClock.Instant?
+    #endif
+    var sendAdmission: V2GatewaySendAdmission?
     var heartbeatProbe: V2GatewayHeartbeatProbe?
     var sendTrace: V2SendPathTrace?
     let header: V2Frame

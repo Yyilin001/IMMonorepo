@@ -303,7 +303,7 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
         try self.init(environment: environment, allocatedCPUCount: Self.effectiveCPUCount)
     }
 
-    private static var effectiveCPUCount: Int {
+    package static var effectiveCPUCount: Int {
         let quota = System.coreCount
         #if os(Linux)
         // NIO may use the cgroup quota before checking the process's allowed CPUs.
