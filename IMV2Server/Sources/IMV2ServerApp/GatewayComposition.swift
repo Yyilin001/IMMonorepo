@@ -216,7 +216,7 @@ struct GatewayComposition {
             let durable: GatewayBackgroundWorkers.DurableWork?
             if let ownerMaintenance = prepared.ownerMaintenance {
                 let maintenance = try GatewayMaintenanceAssembly.build(
-                    configuration: configuration, prepared: prepared, ownerMaintenance: ownerMaintenance,
+                    configuration: configuration, prepared: prepared,
                     roomServices: roomServices, actors: actors
                 )
                 try await maintenance.revokedDeviceProjectionCleanupWorker.initializeForStartup()

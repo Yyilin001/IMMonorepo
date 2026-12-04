@@ -7,20 +7,26 @@ import SQLKit
 
 /// Bridges the durable forward inbox to exact objects in the resource catalog.
 public struct V2ResourceForwardMediaCopier: V2ForwardMediaObjectCopying {
-    private let sources: [String: any Database]
+    private let shardID: String
+    private let database: any Database
     private let target: PostgresV2ForwardMediaImportStore
     private let registry: V2ResourceStorageRegistry
     private let allocate: @Sendable (V2StorageBinding) throws -> V2StoredObjectReference
     private let maximumBytes: Int64
     private let now: @Sendable () -> Date
 
-    public init(sources: [String: any Database], target: PostgresV2ForwardMediaImportStore,
+    public init(shardID: String, database: any Database, target: PostgresV2ForwardMediaImportStore,
                 registry: V2ResourceStorageRegistry, maximumBytes: Int64,
                 allocate: @escaping @Sendable (V2StorageBinding) throws -> V2StoredObjectReference,
                 now: @escaping @Sendable () -> Date = Date.init) throws {
-        guard !sources.isEmpty, maximumBytes > 0 else { throw V2ResourceProviderError.configurationInvalid }
-        self.sources=sources;self.target=target;self.registry=registry;self.maximumBytes=maximumBytes
-        self.allocate=allocate;self.now=now
+        guard !shardID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, maximumBytes > 0 else { throw V2ResourceProviderError.configurationInvalid }
+        self.shardID = shardID
+        self.database = database
+        self.target = target
+        self.registry = registry
+        self.maximumBytes = maximumBytes
+        self.allocate = allocate
+        self.now = now
     }
 
     public func copy(_ lease: V2ForwardMediaImportLease) async throws -> V2ForwardMediaCopyReceipt {
@@ -60,7 +66,7 @@ public struct V2ResourceForwardMediaCopier: V2ForwardMediaObjectCopying {
     }
 
     private func sourceFacts(_ lease: V2ForwardMediaImportLease) async throws -> V2StoredObjectFacts {
-        guard let database = sources[lease.export.intent.sourceShardID], let sql = database as? any SQLDatabase
+        guard lease.export.intent.sourceShardID == shardID, let sql = database as? any SQLDatabase
         else { throw V2ForwardMediaCopyError.sourceUnavailable }
         // The source export is the durable authorization/hold. Do not reinterpret a
         // committed export using current mutable membership or a user download grant.

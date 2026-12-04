@@ -7,14 +7,8 @@ import IMV2Server
 import IMV2ServerInfrastructure
 import Logging
 
-/// 为各房间分片构造转发导入端点与投递 Worker；此阶段不启动轮询。
-/// `backgroundDatabases` 保留各分片的投递库句柄，供后台维护阶段使用。
-struct GatewayForwardDeliveryAssembly {
-    let runtime: V2ForwardDeliveryRuntime
-    let backgroundDatabases: [String: any Database]
-
-    /// 以分片的投递连接池创建导入端点和重试 Worker，并统一接入 Actor 命令端口。
-    /// 可选本地媒体提供者仅在配置存在时构造；文件暂存清理由账号边缘负责。
+/// 为固定房间库组装转发导入端点和重试工作器。
+enum GatewayForwardDeliveryAssembly {
     static func build(
         configuration: V2GatewayRuntimeConfiguration,
         resourceConfiguration: V2ResourceRuntimeConfiguration?,
@@ -22,7 +16,7 @@ struct GatewayForwardDeliveryAssembly {
         prepared: GatewayPreparedAssembly,
         roomServices: GatewayRoomServicesAssembly,
         logger: Logger
-    ) async throws -> Self {
+    ) async throws -> V2ForwardDeliveryRuntime {
         let topology = prepared.topology
         let forwardPort = roomServices.forwardPort
         let callTimeout = roomServices.callTimeout
@@ -47,7 +41,6 @@ struct GatewayForwardDeliveryAssembly {
         } else { transformer = nil; mediaProbe = nil; resourceScanner = nil }
         let shard = configuration.fixedStorage.room.shardID
         let ownerDatabase = topology.deliveryDatabase
-        let forwardBackgroundDatabases = [shard: ownerDatabase]
         let mediaWorker: V2ForwardMediaImportWorker?
         if let resourceConfiguration, let registry, let storageAssembly, let resourceScanner {
             try await V2ResourceStorageReadiness.verify(database: ownerDatabase, registry: registry)
@@ -59,7 +52,7 @@ struct GatewayForwardDeliveryAssembly {
                 V2ResourceVariantProcessor(database: ownerDatabase, registry: registry, transformer: $0, allocate: allocate)
             }
             mediaWorker = try .init(store: store,
-                copier: V2ResourceForwardMediaCopier(sources: forwardBackgroundDatabases, target: store,
+                copier: V2ResourceForwardMediaCopier(shardID: shard, database: ownerDatabase, target: store,
                     registry: registry, maximumBytes: resourceConfiguration.maximumBytes, allocate: allocate),
                 scanner: V2PlacementMediaScanner(database: ownerDatabase, registry: registry,
                     scanner: resourceScanner,
@@ -69,13 +62,12 @@ struct GatewayForwardDeliveryAssembly {
             inbox: PostgresV2ForwardInboxStore(database: ownerDatabase), media: mediaWorker,
             roomCommand: { try await forwardPort.execute($0, deadline: $1) },
             deadline: { .now + callTimeout.duration })
-        let forwardTransport = try V2ConfiguredForwardExportDelivery(targets: [shard: endpoint])
+        let forwardTransport = try V2ConfiguredForwardExportDelivery(shardID: shard, target: endpoint)
         let worker = try V2ForwardDeliveryWorker(store: .init(database: ownerDatabase), receipts: .init(database: ownerDatabase), target: forwardTransport,
                 sourceCommand: { try await forwardPort.execute($0, deadline: $1) },
                 deadline: { .now + callTimeout.duration })
-        let forwardRuntime = try V2ForwardDeliveryRuntime(workers: [shard: worker],
+        return try V2ForwardDeliveryRuntime(worker: worker, shardID: shard,
             minimumPollMilliseconds: configuration.workerPollIntervalMilliseconds,
-            onFailure: { _ in logger.error("IM V2 forward delivery worker failed; retrying") })
-        return .init(runtime: forwardRuntime, backgroundDatabases: forwardBackgroundDatabases)
+            onFailure: { logger.error("IM V2 forward delivery worker failed; retrying") })
     }
 }

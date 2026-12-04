@@ -157,11 +157,15 @@ struct V2ResourceForwardPostgresTests {
                         }
                     }
                     let operation = MessageForwardOperationID(uuid: UUID())
-                    let routing = V2ResourceForwardImportRouting(sources: [shard: sourceDB])
+                    let routing = V2ResourceForwardImportRouting(shardID: shard, database: sourceDB)
                     #expect(try await routing.requiresImport(actor: actor, operation: operation, source: source, target: targetRoom, route: sourceRoute))
                     #expect(try await !routing.requiresImport(actor: actor, operation: operation, source: source, target: sourceRoom, route: sourceRoute))
                     var historicalOperation: MessageForwardOperationID?
                     if owner == "same" && scenario == "copy" {
+                        let wrongOwner = try V2RoomShardRoute(shardID: "unconfigured", epoch: sourceRoute.epoch)
+                        await #expect(throws: V2RoomShardStorageRegistryError.unknownShardID) {
+                            try await routing.requiresImport(actor: actor, operation: operation, source: source, target: targetRoom, route: wrongOwner)
+                        }
                         // Historical pair operations may have a reservation, an accepted
                         // message with a lost result update, or a complete result pointer.
                         let oldOperation = MessageForwardOperationID(uuid: UUID()), oldClient = ClientMessageID(uuid: UUID())
@@ -193,7 +197,7 @@ struct V2ResourceForwardPostgresTests {
                     }
                     let importer = try PostgresV2ForwardMediaImportStore(database: targetDB)
                     let lease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 1))
-                    let oldCopier = try V2ResourceForwardMediaCopier(sources: [shard: sourceDB], target: importer, registry: registry,
+                    let oldCopier = try V2ResourceForwardMediaCopier(shardID: shard, database: sourceDB, target: importer, registry: registry,
                         maximumBytes: 1_024, allocate: { _ in try storageA.allocate() }, now: { now })
                     #expect(try await importer.resourceCopyOutput(lease, now: now) == nil)
                     let reserved: V2StoredObjectFacts
@@ -239,7 +243,7 @@ struct V2ResourceForwardPostgresTests {
                             }
                         }
                         let fixedNow = copyAt
-                        let copier = try V2ResourceForwardMediaCopier(sources: [shard: sourceDB], target: importer,
+                        let copier = try V2ResourceForwardMediaCopier(shardID: shard, database: sourceDB, target: importer,
                             registry: switched, maximumBytes: 1_024, allocate: { _ in
                                 Issue.record("A retry allocated a different target identity")
                                 throw V2ResourceProviderError.configurationInvalid

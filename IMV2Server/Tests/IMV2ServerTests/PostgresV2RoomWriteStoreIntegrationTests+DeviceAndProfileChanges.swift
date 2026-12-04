@@ -1458,18 +1458,16 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let direct = try V2DirectRoomOperationTestFixture(store: PostgresV2DirectMessagingStore(database: owner, identityReader: PostgresV2DirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()), capacityProfile: profile, roomShardID: "room-b", now: { now })
             let target = try await direct.openedIdentity(actorUserID: .init(uuid: memberTwoUUID), operationID: .init(uuid: UUID()), targetUserID: senderID, firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(now))
             let changingRoom = changed == "source" ? sourceRoom : target.roomID
-            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
             try await withFixturePolicyOwners(database: control,
                 projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             func routed(database: any Database) async throws -> V2ActorForwardingCoordinator {
-                let directory = V2FrozenTestRoomRoutes(values: try await V2PostgresRoomShardRouter(database: control).routes(for: [sourceRoom, target.roomID]))
+                let directory = V2FrozenTestRoomRoutes(values: try await V2PostgresRoomShardRouter(database: owner).routes(for: [sourceRoom, target.roomID]))
                 let executor = V2ActorForwardPairDomainExecutor(database: database,
                     write: PostgresV2RoomWriteStore(database: database).usingControlDatabase(control), capacityProfile: profile,
                     limits: limits, now: { now })
-                let cross = try V2ActorCrossOwnerForwardService(sources: [
-                    "room-b": .init(receipts: PostgresV2ForwardReceiptStore(database: database),
-                        jobs: PostgresV2ForwardDeliveryStore(database: database))
-                ], sourceCommand: forwardSourceCommandUnexpected, deadline: { .now + .seconds(30) })
+                let cross = try V2ActorCrossOwnerForwardService(shardID: "room-b", receipts: PostgresV2ForwardReceiptStore(database: database),
+                        jobs: PostgresV2ForwardDeliveryStore(database: database),
+                    sourceCommand: forwardSourceCommandUnexpected, deadline: { .now + .seconds(30) })
                 return try .init(router: directory, physicalStoreKeyByShard: ["room-b": "owner"],
                     pair: .init { pair, deadline in
                         let rooms = [pair.source.roomID, pair.targetRoomID].sorted { $0.rawValue < $1.rawValue }
@@ -1498,25 +1496,25 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 try .init(operationID: .init(uuid: UUID()), sources: [.init(roomID: sourceRoom, messageID: source.messageID, revision: .init(1))], targetRoomIDs: [target.roomID])
             }
             let original = try command()
-            await #expect(throws: V2RoomActorStateError.ownerChanged) { _ = try await routed(database: owner).forward(actorUserID: .init(uuid: memberTwoUUID), command: original) }
+            let stale = try await routed(database: owner)
+            try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
+            await #expect(throws: V2RoomActorStateError.ownerChanged) { _ = try await stale.forward(actorUserID: .init(uuid: memberTwoUUID), command: original) }
             #expect(try await count("im_v2.messages", on: ownerSQL) == 1)
             #expect(try await count("im_v2.message_forward_operations", on: ownerSQL) == 0)
-            try #require(try await count("im_v2.messages", on: ownerSQL) == 1)
-            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
             let cached = try await routed(database: owner)
             let accepted = try await cached.forward(actorUserID: .init(uuid: memberTwoUUID), command: original)
             #expect(accepted.count == 1 && accepted[0].errorCode == nil)
-            try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
-            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=1 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
+            try await ownerSQL.raw("UPDATE im_v2.rooms SET owner_epoch=2 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
             for input in [original, try command()] {
                 await #expect(throws: V2RoomActorStateError.ownerChanged) { _ = try await cached.forward(actorUserID: .init(uuid: memberTwoUUID), command: input) }
             }
-            #expect(try await routed(database: owner).forward(actorUserID: .init(uuid: memberTwoUUID), command: original) == accepted)
+            let current = try await routed(database: owner)
+            #expect(try await current.forward(actorUserID: .init(uuid: memberTwoUUID), command: original) == accepted)
             #expect(try await count("im_v2.messages", on: ownerSQL) == 2)
             #expect(try await count("im_v2.message_forward_operations", on: ownerSQL) == 1)
             #expect(try await count("im_v2.message_forward_operations", on: sql) == 0)
             try await ownerSQL.raw("UPDATE im_v2.rooms SET room_shard_id='retired' WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
-            await #expect(throws: V2RoomActorStateError.ownerChanged) { _ = try await routed(database: owner).forward(actorUserID: .init(uuid: memberTwoUUID), command: original) }
+            await #expect(throws: V2RoomActorStateError.ownerChanged) { _ = try await current.forward(actorUserID: .init(uuid: memberTwoUUID), command: original) }
             try await ownerSQL.raw("UPDATE im_v2.rooms SET room_shard_id='room-b' WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
             let wrong = try await routed(database: control)
             await #expect(throws: V2RoomActorStateError.roomNotFound) {
@@ -1528,7 +1526,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     let locked = try #require(transaction as? any SQLDatabase)
                     try await locked.raw("SELECT room_id FROM im_v2.rooms WHERE room_id=\(bind: changingRoom.uuidValue!) FOR NO KEY UPDATE").run()
                     await barrier.hold()
-                    try await locked.raw("UPDATE im_v2.rooms SET owner_epoch=2 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
+                    try await locked.raw("UPDATE im_v2.rooms SET owner_epoch=3 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
                 }
             }
             await barrier.waitUntilHeld()
@@ -1549,7 +1547,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(try await count("im_v2.messages", on: ownerSQL) == 2)
             #expect(try await count("im_v2.message_forward_operations", on: ownerSQL) == 1)
-            try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=2 WHERE room_id=\(bind: changingRoom.uuidValue!)").run()
             try await assertAllAcceptedMessagesHaveCompletions(sql: ownerSQL)
             }
         }

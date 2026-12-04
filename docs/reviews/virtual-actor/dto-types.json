@@ -164,8 +164,8 @@
     },
     {
       "name": "IMV2Envelope",
-      "target": "IMV2ServerGateway",
-      "path": "IMV2Server/Sources/IMV2ServerGateway/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "target": "IMV2RealtimeProtocol",
+      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
       "line": 540,
       "kind": "struct",
       "explicitCodable": false,
@@ -283,9 +283,9 @@
     },
     {
       "name": "IMV2RoomLatestVisibleBatch",
-      "target": "IMV2ServerGateway",
-      "path": "IMV2Server/Sources/IMV2ServerGateway/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
-      "line": 3646,
+      "target": "IMV2RealtimeProtocol",
+      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "line": 3900,
       "kind": "struct",
       "explicitCodable": false,
       "declaration": "public nonisolated struct IMV2RoomLatestVisibleBatch: Sendable",
@@ -296,9 +296,9 @@
     },
     {
       "name": "IMV2RoomSyncStateBatch",
-      "target": "IMV2ServerGateway",
-      "path": "IMV2Server/Sources/IMV2ServerGateway/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
-      "line": 2882,
+      "target": "IMV2RealtimeProtocol",
+      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "line": 2979,
       "kind": "struct",
       "explicitCodable": false,
       "declaration": "public nonisolated struct IMV2RoomSyncStateBatch: Sendable",
@@ -309,9 +309,9 @@
     },
     {
       "name": "IMV2UserRoomDirectoryList",
-      "target": "IMV2ServerGateway",
-      "path": "IMV2Server/Sources/IMV2ServerGateway/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
-      "line": 2833,
+      "target": "IMV2RealtimeProtocol",
+      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "line": 2930,
       "kind": "struct",
       "explicitCodable": false,
       "declaration": "public nonisolated struct IMV2UserRoomDirectoryList: Sendable",
@@ -944,6 +944,10 @@
         "public let operationID: GroupInviteOperationID",
         "public let lifetime: TimeInterval",
         "public let maximumApprovedUses: Int"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "V2GroupInvitationOperationAction"
       ]
     },
     {
@@ -1012,6 +1016,10 @@
         "public let reviewerUserID: UserID",
         "public let operationID: GroupJoinDecisionOperationID",
         "public let decision: V2GroupJoinDecision"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "V2GroupInvitationOperationAction"
       ]
     },
     {
@@ -2261,6 +2269,10 @@
       "members": [
         "public let memberUserIDs: [UserID]",
         "public let hasMore: Bool"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "V2GroupRoomCreationManifestPage"
       ]
     },
     {
@@ -3332,6 +3344,10 @@
         "public let operationID: GroupJoinRequestOperationID",
         "public let secret: V2GroupInviteSecret",
         "public let note: String?"
+      ],
+      "status": "retired",
+      "replacedBy": [
+        "V2GroupInvitationOperationAction"
       ]
     },
     {
@@ -3445,6 +3461,22 @@
         "public let messageID: MessageID",
         "public let expectedRevision: V2MessageRevision",
         "public var expectedMessageRevision: UInt64 { expectedRevision.rawValue }"
+      ]
+    },
+    {
+      "name": "V2GroupInvitationOperationAction",
+      "target": "IMV2Core",
+      "path": "IMV2Core/Sources/IMV2Core/GroupInvitationOperation.swift",
+      "line": 8,
+      "kind": "enum",
+      "explicitCodable": true,
+      "declaration": "public enum V2GroupInvitationOperationAction: Codable, Equatable, Sendable",
+      "members": [
+        "case create(lifetimeSeconds: UInt64, maximumApprovedUses: Int, expectedMembershipRevision: UInt64)",
+        "case revoke(inviteID: GroupInviteID, expectedMembershipRevision: UInt64)",
+        "case submit(inviteID: GroupInviteID, tokenDigest: Data, note: String?)",
+        "case cancel(requestID: GroupJoinRequestID)",
+        "case decide(requestID: GroupJoinRequestID, decision: V2GroupJoinDecision, expectedMembershipRevision: UInt64)"
       ]
     }
   ]

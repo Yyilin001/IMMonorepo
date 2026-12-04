@@ -32,13 +32,13 @@ public struct V2BoundedBusyDrainCadence: Equatable, Sendable {
     ///
     /// - Parameters:
     ///   - minimumIdleIntervalMilliseconds: 首次空闲等待的毫秒数，必须大于零。
-    ///   - maximumIdleIntervalMilliseconds: 空闲退避上限，必须不小于最小间隔，默认 2,000 毫秒。
+    ///   - maximumIdleIntervalMilliseconds: 空闲退避上限，必须不小于最小间隔，默认取最小间隔与 2,000 毫秒中的较大值。
     ///   - maximumConsecutiveBusyPasses: 让出前的连续繁忙轮数上限，必须大于零。
     ///   - maximumConsecutiveBusyDurationMilliseconds: 让出前的累计繁忙耗时上限，必须大于零。
     /// - Precondition: 上述间隔与预算满足约束；无效配置触发前置条件失败。
     public init(
         minimumIdleIntervalMilliseconds: Int,
-        maximumIdleIntervalMilliseconds: Int = 2_000,
+        maximumIdleIntervalMilliseconds: Int? = nil,
         maximumConsecutiveBusyPasses: Int,
         maximumConsecutiveBusyDurationMilliseconds: Int
     ) {

@@ -170,6 +170,16 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 (\(bind: memberThreeUUID), 'member016', '成员三', 1, \(bind: seededAt), \(bind: seededAt))
             """).run()
         try await sql.raw("""
+            INSERT INTO im_v2.shard_admission_pools
+                (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
+            VALUES (\(bind: shardID), 'standard', \(bind: leaseUUID), 1, \(bind: Date(timeIntervalSince1970: 1_750_000_100)), 10)
+            """).run()
+        try await seedAdditionalRoom(capacityClass: capacityClass, roomID: roomID, shardID: shardID, on: sql)
+    }
+
+    /// Add another room using the profiles and admission pool already installed by seedRoom.
+    func seedAdditionalRoom(capacityClass: V2GroupCapacityClass, roomID: UUID, shardID: String, on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
             INSERT INTO im_v2.rooms
                 (room_id, room_shard_id, capacity_profile_id, capacity_class)
             VALUES
@@ -178,11 +188,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         try await sql.raw("""
             INSERT INTO im_v2.group_rooms (room_id, owner_user_id, title, created_at)
             VALUES (\(bind: roomID), \(bind: senderUUID), '集成测试群', \(bind: Date(timeIntervalSince1970: 1_750_000_000)))
-            """).run()
-        try await sql.raw("""
-            INSERT INTO im_v2.shard_admission_pools
-                (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-            VALUES (\(bind: shardID), 'standard', \(bind: leaseUUID), 1, \(bind: Date(timeIntervalSince1970: 1_750_000_100)), 10)
             """).run()
         try await sql.raw("""
             INSERT INTO im_v2.room_admission

@@ -3,8 +3,7 @@ import Foundation
 /// 为持久化后台任务计算有上限的指数退避，并缩小空闲时的探测批次。
 ///
 /// 消息通知仅用于提前唤醒；即使通知丢失，调用方仍通过有界轮询发现持久化工作。
-/// 有工作时恢复最小间隔，连续无工作时逐次加倍等待。该类型不监听通知、不执行等待，
-/// 也不捕获错误；调用方自行决定失败轮次是否作为 `didWork: false` 反馈。
+/// 有工作时恢复最小间隔，连续无工作时逐次加倍等待。可单独计算延迟，或由轮询循环在失败后按空闲轮次退避。
 public struct V2AdaptiveWorkerCadence: Equatable, Sendable {
     /// 有工作后及首次无工作后采用的等待毫秒数。
     public let minimumIntervalMilliseconds: Int
@@ -17,16 +16,17 @@ public struct V2AdaptiveWorkerCadence: Equatable, Sendable {
     ///
     /// - Parameters:
     ///   - minimumIntervalMilliseconds: 基础等待毫秒数，必须大于零。
-    ///   - maximumIdleIntervalMilliseconds: 最大空闲等待毫秒数，默认 2,000。
+    ///   - maximumIdleIntervalMilliseconds: 最大空闲等待毫秒数，默认取基础间隔与 2,000 中的较大值。
     /// - Precondition: 最大等待时间必须不小于基础等待时间，基础等待时间必须为正数。
     public init(
         minimumIntervalMilliseconds: Int,
-        maximumIdleIntervalMilliseconds: Int = 2_000
+        maximumIdleIntervalMilliseconds: Int? = nil
     ) {
         precondition(minimumIntervalMilliseconds > 0)
-        precondition(maximumIdleIntervalMilliseconds >= minimumIntervalMilliseconds)
+        let maximum = maximumIdleIntervalMilliseconds ?? max(minimumIntervalMilliseconds, 2_000)
+        precondition(maximum >= minimumIntervalMilliseconds)
         self.minimumIntervalMilliseconds = minimumIntervalMilliseconds
-        self.maximumIdleIntervalMilliseconds = maximumIdleIntervalMilliseconds
+        self.maximumIdleIntervalMilliseconds = maximum
     }
 
     /// 最近一次反馈是否为无工作轮次；创建时和报告有效工作后均为 `false`。

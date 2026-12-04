@@ -3,31 +3,25 @@ import Foundation
 import IMV2ActorContracts
 import IMV2Core
 
-public struct V2ActorForwardSourceEndpoint: Sendable {
-    let receipts: any V2ForwardReceiptReading
-    let jobs: any V2ForwardDeliveryStatusReading
-
-    public init(receipts: any V2ForwardReceiptReading,
-                jobs: any V2ForwardDeliveryStatusReading) {
-        self.receipts = receipts; self.jobs = jobs
-    }
-}
-
 /// 源导出准备通过 RoomRef 进行；持久化投递仍由工作器负责，
 /// 不会在目标 I/O 期间一直占用源房间轮次。
 public struct V2ActorCrossOwnerForwardService: V2CrossOwnerForwarding {
-    private let sources: [String: V2ActorForwardSourceEndpoint]
+    private let shardID: String
+    private let receipts: any V2ForwardReceiptReading
+    private let jobs: any V2ForwardDeliveryStatusReading
     private let sourceCommand: @Sendable (V2RoomForwardCommand, ContinuousClock.Instant) async throws -> V2RoomForwardResult
     private let deadline: @Sendable () -> ContinuousClock.Instant
 
-    public init(sources: [String: V2ActorForwardSourceEndpoint],
+    public init(shardID: String, receipts: any V2ForwardReceiptReading, jobs: any V2ForwardDeliveryStatusReading,
                 sourceCommand: @escaping @Sendable (V2RoomForwardCommand, ContinuousClock.Instant) async throws -> V2RoomForwardResult,
                 deadline: @escaping @Sendable () -> ContinuousClock.Instant) throws {
-        guard !sources.isEmpty,
-              sources.keys.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+        guard !shardID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw V2ForwardDeliveryError.invalidConfiguration
         }
-        self.sources = sources; self.sourceCommand = sourceCommand
+        self.shardID = shardID
+        self.receipts = receipts
+        self.jobs = jobs
+        self.sourceCommand = sourceCommand
         self.deadline = deadline
     }
 
@@ -46,7 +40,7 @@ public struct V2ActorCrossOwnerForwardService: V2CrossOwnerForwarding {
         guard ContinuousClock().now < operationDeadline else {
             throw V2RoomCallFailure.notAccepted(.deadlineExceeded)
         }
-        guard let endpoint = sources[sourceRoute.shardID] else {
+        guard sourceRoute.shardID == shardID else {
             throw V2RoomShardStorageRegistryError.unknownShardID
         }
         let request = V2ActorPrepareForwardExportWire(actorUserID: actor,
@@ -56,7 +50,7 @@ public struct V2ActorCrossOwnerForwardService: V2CrossOwnerForwarding {
         do {
             // Replay validates the original source fingerprint too. Its
             // business failures use the same result mapping as preparation.
-            if let prior = try await endpoint.receipts.terminalStatus(actor: actor,
+            if let prior = try await receipts.terminalStatus(actor: actor,
                 operation: operation, source: source, target: target) {
                 return try completed(prior, source: source.messageID, target: target)
             }
@@ -79,10 +73,10 @@ public struct V2ActorCrossOwnerForwardService: V2CrossOwnerForwarding {
         } catch V2ForwardExportError.capacityExceeded {
             return .pending(paused: false)
         }
-        if let result = try await endpoint.receipts.status(exportID: export.intent.exportID) {
+        if let result = try await receipts.status(exportID: export.intent.exportID) {
             return try completed(result, source: source.messageID, target: target)
         }
-        return .pending(paused: try await endpoint.jobs.isPaused(exportID: export.intent.exportID))
+        return .pending(paused: try await jobs.isPaused(exportID: export.intent.exportID))
     }
 
     private func completed(_ value: V2ForwardImportOutcome,

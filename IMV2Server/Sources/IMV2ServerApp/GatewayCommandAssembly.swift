@@ -10,7 +10,7 @@ import IMV2ServerGateway
 /// 账号房间变更服务由组合根先登记，避免此阶段抛错时遗漏关闭。
 struct GatewayCommandAssembly {
     let handler: V2GatewayDomainCommandHandler
-    let contentReviewWorker: V2RoutedContentReviewWorker?
+    let contentReviewWorker: V2ContentReviewWorker?
 
     /// 把房间、社交、同步与在线活动服务接入统一命令处理器。
     /// 此阶段还将在线状态能力接入连接注册表；错误由组合根回滚 Actor 与辅助服务。
@@ -24,9 +24,9 @@ struct GatewayCommandAssembly {
         let topology = prepared.topology
         let projection = prepared.projection
         let frontdoor = prepared.frontdoor
-        // 仅配置了审核模式和安全执行身份时才创建各归属库的审核 Worker。
-        let contentReviewWorker: V2RoutedContentReviewWorker?
-        if let ownerMaintenance = prepared.ownerMaintenance, configuration.contentReviewMode == .enabled,
+        // 仅配置了审核模式和安全执行身份时才创建审核 Worker。
+        let contentReviewWorker: V2ContentReviewWorker?
+        if prepared.ownerMaintenance != nil, configuration.contentReviewMode == .enabled,
            configuration.contentReviewSafetyActorUserID != nil {
             let reviewer = V2ConfiguredContentReviewer(
                 violatingTerms: configuration.contentReviewViolationTerms,
@@ -36,19 +36,9 @@ struct GatewayCommandAssembly {
                 request, deadline in
                 try await actors.commands.call(request, principal: .service, deadline: deadline)
             }
-            let reviewWorkers = try ownerMaintenance.roomOwnerMaintenanceDatabases.map { ownerMaintenanceDatabase in
-                try V2ContentReviewWorker(
-                    store: PostgresV2ContentReviewStore(
-                        database: ownerMaintenanceDatabase
-                    ),
-                    reviewer: reviewer,
-                    moderation: trustedModeration,
-                    retryPolicy: configuration.durableRetryPolicy
-                )
-            }
-            contentReviewWorker = try V2RoutedContentReviewWorker(
-                workers: reviewWorkers
-            )
+            contentReviewWorker = try V2ContentReviewWorker(
+                store: PostgresV2ContentReviewStore(database: topology.maintenanceDatabase),
+                reviewer: reviewer, moderation: trustedModeration, retryPolicy: configuration.durableRetryPolicy)
         } else {
             contentReviewWorker = nil
         }

@@ -24,31 +24,31 @@ struct GatewayBackgroundWorkers {
     struct Delivery {
         let forwardRuntime: V2ForwardDeliveryRuntime
         let roomCDC: PostgresV2RoomCDCWorker
-        let userSyncWakeRelays: [V2UserSyncWakeRelay]
-        let contentReviewWorker: V2RoutedContentReviewWorker?
+        let userSyncWakeRelay: V2UserSyncWakeRelay
+        let contentReviewWorker: V2ContentReviewWorker?
         let pushWakeWorker: V2PushWakeWorker?
-        let accountNotificationWorkers: [V2AccountNotificationWorker]
+        let accountNotificationWorker: V2AccountNotificationWorker
     }
 
     struct Projection {
-        let userStateWorkers: [V2UserStateEventWorker]
-        let userProjectionWorkers: [PostgresV2UserProjectionWorker]
+        let userStateWorker: V2UserStateEventWorker
+        let userProjectionWorker: PostgresV2UserProjectionWorker
         let databaseWorkAdmission: V2DatabaseWorkAdmissionController
         let messageWritesAreBusy: @Sendable () async -> Bool
-        let snapshotArtifactBuilders: [PostgresV2SnapshotArtifactBuilder]
-        let messageProjectionStateBodyCompactionWorkers: [PostgresV2MessageProjectionStateBodyCompactionWorker]
+        let snapshotArtifactBuilder: PostgresV2SnapshotArtifactBuilder
+        let messageProjectionStateBodyCompactionWorker: PostgresV2MessageProjectionStateBodyCompactionWorker
     }
 
     struct Maintenance {
         let revokedDeviceProjectionCleanupWorker: V2RevokedDeviceProjectionCleanupWorker
         let controlPlaneHousekeepingWorker: V2ControlPlaneHousekeepingWorker
-        let syncLogCompactionWorkers: [PostgresV2UserSyncLogCompactionWorker]
-        let roomMaintenanceWorkers: [V2RoomActorMaintenanceWorker]
-        let syncHousekeepingWorkers: [V2SyncHousekeepingWorker]
-        let projectionVersionGCWorkers: [PostgresV2ProjectionVersionGCWorker]
-        let personalEventGCWorkers: [PostgresV2UserStateEventGCWorker]
-        let messageProjectionStateGCWorkers: [PostgresV2MessageProjectionStateGCWorker]
-        let forwardBackgroundDatabases: [String: any Database]
+        let syncLogCompactionWorker: PostgresV2UserSyncLogCompactionWorker
+        let roomMaintenanceWorker: V2RoomActorMaintenanceWorker
+        let syncHousekeepingWorker: V2SyncHousekeepingWorker
+        let projectionVersionGCWorker: PostgresV2ProjectionVersionGCWorker
+        let personalEventGCWorker: PostgresV2UserStateEventGCWorker
+        let messageProjectionStateGCWorker: PostgresV2MessageProjectionStateGCWorker
+        let forwardDatabase: any Database
         let profileSecurityInvalidationWorker: V2ProfileSecurityInvalidationWorker
         let readReceiptPreferencePropagationWorker: V2ReadReceiptPreferencePropagationWorker
         let moderationAuditRetentionWorker: V2ModerationAuditRetentionWorker
@@ -63,25 +63,23 @@ struct GatewayBackgroundWorkers {
         realtime: GatewayActorRealtimeRuntime,
         commands: GatewayCommandAssembly,
         maintenance: GatewayMaintenanceAssembly,
-        forwardDelivery: GatewayForwardDeliveryAssembly
+        forwardDelivery: V2ForwardDeliveryRuntime
     ) -> DurableWork {
         let userShardWork = ownerMaintenance.userShardWork
         let frontdoor = prepared.frontdoor
         let messageOwner = prepared.roomOwners.hosted?.resources
         return .init(
             delivery: .init(
-                forwardRuntime: forwardDelivery.runtime,
+                forwardRuntime: forwardDelivery,
                 roomCDC: ownerMaintenance.roomCDC,
-                userSyncWakeRelays: realtime.userSyncWakeStores.map {
-                    V2UserSyncWakeRelay(store: $0, publisher: realtime.publisher)
-                },
+                userSyncWakeRelay: .init(store: realtime.userSyncWakeStore, publisher: realtime.publisher),
                 contentReviewWorker: commands.contentReviewWorker,
                 pushWakeWorker: maintenance.pushWakeWorker,
-                accountNotificationWorkers: maintenance.accountNotificationWorkers
+                accountNotificationWorker: maintenance.accountNotificationWorker
             ),
             projection: .init(
-                userStateWorkers: ownerMaintenance.userStateWorkers,
-                userProjectionWorkers: userShardWork.userProjectionWorkers,
+                userStateWorker: ownerMaintenance.userStateWorker,
+                userProjectionWorker: userShardWork.userProjectionWorker,
                 databaseWorkAdmission: frontdoor.databaseWorkAdmission,
                 messageWritesAreBusy: {
                     guard let messageOwner else { return false }
@@ -89,19 +87,19 @@ struct GatewayBackgroundWorkers {
                     return pressure.queuedTurns > 0 || (pressure.connectionWorkers > 0
                         && pressure.executingConnectionWorkers >= pressure.connectionWorkers)
                 },
-                snapshotArtifactBuilders: userShardWork.snapshotArtifactBuilders,
-                messageProjectionStateBodyCompactionWorkers: ownerMaintenance.messageProjectionStateBodyCompactionWorkers
+                snapshotArtifactBuilder: userShardWork.snapshotArtifactBuilder,
+                messageProjectionStateBodyCompactionWorker: ownerMaintenance.messageProjectionStateBodyCompactionWorker
             ),
             maintenance: .init(
                 revokedDeviceProjectionCleanupWorker: maintenance.revokedDeviceProjectionCleanupWorker,
                 controlPlaneHousekeepingWorker: maintenance.controlPlaneHousekeepingWorker,
-                syncLogCompactionWorkers: userShardWork.syncLogCompactionWorkers,
-                roomMaintenanceWorkers: maintenance.roomMaintenanceWorkers,
-                syncHousekeepingWorkers: userShardWork.syncHousekeepingWorkers,
-                projectionVersionGCWorkers: userShardWork.projectionVersionGCWorkers,
-                personalEventGCWorkers: ownerMaintenance.personalEventGCWorkers,
-                messageProjectionStateGCWorkers: ownerMaintenance.messageProjectionStateGCWorkers,
-                forwardBackgroundDatabases: forwardDelivery.backgroundDatabases,
+                syncLogCompactionWorker: userShardWork.syncLogCompactionWorker,
+                roomMaintenanceWorker: maintenance.roomMaintenanceWorker,
+                syncHousekeepingWorker: userShardWork.syncHousekeepingWorker,
+                projectionVersionGCWorker: userShardWork.projectionVersionGCWorker,
+                personalEventGCWorker: ownerMaintenance.personalEventGCWorker,
+                messageProjectionStateGCWorker: ownerMaintenance.messageProjectionStateGCWorker,
+                forwardDatabase: prepared.topology.deliveryDatabase,
                 profileSecurityInvalidationWorker: maintenance.profileSecurityInvalidationWorker,
                 readReceiptPreferencePropagationWorker: maintenance.readReceiptPreferencePropagationWorker,
                 moderationAuditRetentionWorker: maintenance.moderationAuditRetentionWorker,

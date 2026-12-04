@@ -1,6 +1,8 @@
 import IMV2ServerApplication
 import Foundation
 import Synchronization
+import Logging
+import IMV2Server
 
 /// 统一登记网关后台任务，使启动集合与关停排空集合保持一致。
 /// 此对象仅由服务生命周期任务访问；工作任务不会修改登记表。
@@ -21,6 +23,15 @@ final class GatewayWorkerSupervisor {
         }
         workers.append((source: "\(file):\(line)", task: task, completion: completion))
         return task
+    }
+
+    func startPolling(_ name: String, interval: Int, logger: Logger, file: StaticString = #fileID, line: UInt = #line,
+                      pass: @escaping @Sendable (V2AdaptiveWorkerCadence) async throws -> Bool) {
+        start(file: file, line: line) {
+            await V2AdaptiveWorkerCadence(minimumIntervalMilliseconds: interval).run(pass: pass) { error in
+                V2ServiceLogging.logWorkerFailure(logger, worker: name, error: error)
+            }
+        }
     }
 
     func cancelAll() {

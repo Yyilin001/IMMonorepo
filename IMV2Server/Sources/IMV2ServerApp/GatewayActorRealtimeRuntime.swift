@@ -18,7 +18,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
     private static let maximumCallbackCalls = 16
     let metrics: V2ActorRealtimeMetrics
     let publisher: V2ActorRealtimePublisher
-    let userSyncWakeStores: [any V2UserSyncWakeStore]
+    let userSyncWakeStore: any V2UserSyncWakeStore
     private let userInterests: V2SharedGroupEventWakeInterests
     private let coordinator: V2RealtimeInterestCoordinator
     private let fanout: V2RealtimeFanoutDispatcher
@@ -28,7 +28,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
     private let refresh: Task<Void, Never>
     private let journal: GatewayJournalRuntime
 
-    private init(publisher: V2ActorRealtimePublisher, metrics: V2ActorRealtimeMetrics, userSyncWakeStores: [any V2UserSyncWakeStore],
+    private init(publisher: V2ActorRealtimePublisher, metrics: V2ActorRealtimeMetrics, userSyncWakeStore: any V2UserSyncWakeStore,
                  userInterests: V2SharedGroupEventWakeInterests,
                  coordinator: V2RealtimeInterestCoordinator, fanout: V2RealtimeFanoutDispatcher,
                  ingress: V2GatewayRealtimeIngress, stopTransport: @escaping @Sendable () async -> Bool,
@@ -36,7 +36,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                  snapshot: @escaping @Sendable () async -> V2ActorRealtimeMetricsSnapshot) {
         self.journal = journal
         self.snapshot = snapshot
-        self.publisher = publisher; self.metrics = metrics; self.userSyncWakeStores = userSyncWakeStores
+        self.publisher = publisher; self.metrics = metrics; self.userSyncWakeStore = userSyncWakeStore
         self.userInterests = userInterests; self.coordinator = coordinator
         self.fanout = fanout; self.ingress = ingress; self.stopTransport = stopTransport; self.refresh = refresh
     }
@@ -246,7 +246,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
             }
         }
         metrics.registrations(1)
-        return GatewayActorRealtimeRuntime(publisher: publisher, metrics: metrics, userSyncWakeStores: [userHead],
+        return GatewayActorRealtimeRuntime(publisher: publisher, metrics: metrics, userSyncWakeStore: userHead,
             userInterests: userInterests, coordinator: coordinator, fanout: fanout,
             ingress: ingress, stopTransport: stop, refresh: refresh, journal: journal, snapshot: {
                 var value = await metrics.actorRealtimeMetricsSnapshot()

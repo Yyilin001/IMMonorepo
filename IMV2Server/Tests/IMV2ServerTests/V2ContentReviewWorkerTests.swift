@@ -43,6 +43,13 @@ struct V2ContentReviewWorkerTests {
         }
     }
 
+    @Test("content review rejects an invalid claim limit", arguments: [0, -1])
+    func rejectsInvalidLimit(_ limit: Int) async throws {
+        let moderator = V2TrustedSafetyModerationService(store: RecordingTrustedModerationStore(), safetyActorUserID: .init(uuid: UUID()), capacityProfile: try reviewTestProfile())
+        let worker = try V2ContentReviewWorker(store: RecordingContentReviewStore(leases: []), reviewer: V2ConfiguredContentReviewer(), moderation: moderator)
+        await #expect(throws: V2ContentReviewWorkerError.invalidLimit) { try await worker.runOnce(limit: limit) }
+    }
+
     @Test("trusted room control forwards once to the privileged moderation store")
     func trustedRoomControlForwardsWithoutRecursion() async throws {
         let moderationStore = RecordingTrustedModerationStore()

@@ -1135,7 +1135,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let inbox = PostgresV2ForwardInboxStore(database: targetDB)
             try await inbox.receive(export, now: now)
             let importer = try PostgresV2ForwardMediaImportStore(database: targetDB, temporaryLifetime: 2)
-            let copier = try V2ResourceForwardMediaCopier(sources: ["room-a": sourceDB], target: importer, registry: resource.registry, maximumBytes: scenario == "size" ? Int64(bytes.count - 1) : 64 * 1_024 * 1_024, allocate: { _ in try resource.storage.allocate() }, now: { now })
+            let copier = try V2ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer, registry: resource.registry, maximumBytes: scenario == "size" ? Int64(bytes.count - 1) : 64 * 1_024 * 1_024, allocate: { _ in try resource.storage.allocate() }, now: { now })
             let scanner = V2PlacementMediaScanner(database: targetDB, registry: resource.registry, scanner: V2LocalResourceScanner())
             let write = V2PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
                 store: PostgresV2RoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0)
@@ -1154,7 +1154,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         sourceCommand: forwardSourceCommand(database: sourceDB, now: { clock.now() }),
                         deadline: { .now + .seconds(10) },
                         retryPolicy: .init(initialDelay: 1, maximumDelay: 1, maximumAttempts: 100, jitterFraction: 0), now: { clock.now() })
-                    let runtime = try V2ForwardDeliveryRuntime(workers: ["room-a": worker], minimumPollMilliseconds: 10)
+                    let runtime = try V2ForwardDeliveryRuntime(worker: worker, shardID: "room-a", minimumPollMilliseconds: 10)
                     let task = Task { await runtime.run() }
                     do {
                         var reached = false
@@ -1182,7 +1182,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 // A missing configured route represents temporary target unavailability.
                 // It cannot manufacture a rejection or permit source cleanup.
                 clock.set([compactAt.addingTimeInterval(2)])
-                let unavailable = try V2ConfiguredForwardExportDelivery(targets: ["unavailable-room-b": replayEndpoint])
+                let unavailable = try V2ConfiguredForwardExportDelivery(shardID: "unavailable-room-b", target: replayEndpoint)
                 try await runUntil(target: unavailable, state: "pending", attempts: 2)
                 #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
                 #expect(try await PostgresV2ForwardExportCompactor(database: sourceDB).runOnce(now: clock.now(), limit: 1) == 0)

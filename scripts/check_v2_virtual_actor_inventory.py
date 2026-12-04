@@ -2,14 +2,17 @@
 """Static source/ownership sanity checks for the C0 virtual-actor inventory.
 
 This verifies claims in the inventory, not runtime routing, authorization or
-activation-fence coverage. Run from any directory; no database is needed.
+activation-fence coverage. Pass --verify-removals in a full Git checkout to verify
+retirements without successors against the actual deletion commits. No database is needed.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
@@ -21,9 +24,31 @@ def read_json(name: str) -> dict:
     return json.loads((INVENTORY / name).read_text(encoding="utf-8"))
 
 
+def verify_removals(files: list[dict]) -> list[str]:
+    errors = []
+    by_commit: dict[str, set[str]] = {}
+    for item in files:
+        if "retiredPath" in item and "removedIn" in item:
+            by_commit.setdefault(item["removedIn"], set()).add(item["retiredPath"])
+    for commit, paths in by_commit.items():
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            errors.append(f"invalid removal commit: {commit}")
+            continue
+        result = subprocess.run(["git", "-C", str(ROOT), "diff-tree", "--no-renames", "--diff-filter=D",
+                                 "--name-only", "--no-commit-id", "-r", commit], capture_output=True, text=True)
+        if result.returncode:
+            errors.append(f"deletion history unavailable: {commit}")
+        else:
+            errors.extend(f"not removed in {commit}: {path}" for path in sorted(paths - set(result.stdout.splitlines())))
+    return errors
+
+
 def main() -> int:
-    errors: list[str] = []
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-removals", action="store_true", help="verify archived paths against local Git history")
+    args = parser.parse_args()
     owners = read_json("file-ownership.json")
+    errors = verify_removals(owners["files"]) if args.verify_removals else []
     claims = read_json("writer-evidence.json")
     dto_index = read_json("dto-types.json")
     if owners.get("base") != claims.get("base"):
@@ -42,8 +67,10 @@ def main() -> int:
                 errors.append(f"retired owned source still exists: {retired}")
             if item["owner"] not in valid_owners:
                 errors.append(f"unknown retired owner: {retired}: {item['owner']}")
-            if not item.get("replacedBy"):
-                errors.append(f"retired owner lacks replacements: {retired}")
+            if not item.get("replacedBy") and not (
+                re.fullmatch(r"[0-9a-f]{40}", item.get("removedIn", "")) and item.get("retirementReason", "").strip()
+            ):
+                errors.append(f"retired owner lacks replacements or a documented removal: {retired}")
             continue
         path, owner = item["path"], item["owner"]
         if path in paths:
@@ -55,7 +82,7 @@ def main() -> int:
             errors.append(f"missing owned source: {path}")
     for item in owners["files"]:
         if "retiredPath" in item:
-            for replacement in item["replacedBy"]:
+            for replacement in item.get("replacedBy", []):
                 if replacement not in paths:
                     errors.append(f"retired owner replacement lacks ownership: {item['retiredPath']} -> {replacement}")
                 elif not (ROOT / replacement).is_file():

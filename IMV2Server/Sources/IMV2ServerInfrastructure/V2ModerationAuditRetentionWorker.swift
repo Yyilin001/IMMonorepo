@@ -44,7 +44,10 @@ public struct V2ModerationAuditRetentionWorker: Sendable {
     @discardableResult
     public func runOnce(limit: Int) async throws -> Int {
         guard limit > 0 else { throw V2ModerationStoreError.corruptPersistenceState }
-        return try await store.deleteExpiredAuditEntries(now: now(), limit: limit)
+        try Task.checkCancellation()
+        let deleted = try await store.deleteExpiredAuditEntries(now: now(), limit: limit)
+        guard (0...limit).contains(deleted) else { throw V2ModerationStoreError.corruptPersistenceState }
+        return deleted
     }
 }
 

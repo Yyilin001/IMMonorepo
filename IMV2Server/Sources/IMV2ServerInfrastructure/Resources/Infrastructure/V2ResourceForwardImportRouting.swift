@@ -6,9 +6,13 @@ import SQLKit
 /// Chooses the copy path for co-located rooms. This is a routing hint only;
 /// source export and target acceptance still perform authoritative authorization.
 public struct V2ResourceForwardImportRouting: Sendable {
-    private let sources: [String: any Database]
+    private let shardID: String
+    private let database: any Database
 
-    public init(sources: [String: any Database]) { self.sources = sources }
+    public init(shardID: String, database: any Database) {
+        self.shardID = shardID
+        self.database = database
+    }
 
     public func requiresImport(actor: UserID, operation: MessageForwardOperationID,
                                source: V2ForwardMessageReference, target: RoomID,
@@ -17,7 +21,7 @@ public struct V2ResourceForwardImportRouting: Sendable {
               let sourceID = source.messageID.uuidValue, let targetID = target.uuidValue
         else { throw V2ForwardExportError.invalidRequest }
         guard source.roomID != target else { return false }
-        guard let database = sources[route.shardID], let sql = database as? any SQLDatabase
+        guard route.shardID == shardID, let sql = database as? any SQLDatabase
         else { throw V2RoomShardStorageRegistryError.unknownShardID }
         // Replay must select the original protocol even after source withdrawal,
         // editing, expiry or payload compaction. A reservation alone is not acceptance.

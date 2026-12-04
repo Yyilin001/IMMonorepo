@@ -88,14 +88,14 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.message_forward_delivery_jobs", on: sourceSQL) == 1)
             let inbox = PostgresV2ForwardInboxStore(database: targetDB)
             let importer = try PostgresV2ForwardMediaImportStore(database: targetDB)
-            let copier = try V2ResourceForwardMediaCopier(sources: ["room-a": sourceDB], target: importer,
+            let copier = try V2ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer,
                 registry: registry, maximumBytes: 1024, allocate: { _ in try storage.allocate() }, now: { now })
             let scanner = V2PlacementMediaScanner(database: targetDB, registry: registry, scanner: V2LocalResourceScanner())
             let mediaWorker = try V2ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, now: { now })
             let endpoint = V2ForwardImportEndpoint(inbox: inbox, write: V2PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
                 store: PostgresV2RoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0), media: mediaWorker, capacityProfile: profile, limits: limits, now: { now })
             let probe = ForwardDeliveryTestTarget(target: endpoint, mode: scenario)
-            let transport = try V2ConfiguredForwardExportDelivery(targets: ["room-b": probe])
+            let transport = try V2ConfiguredForwardExportDelivery(shardID: "room-b", target: probe)
             let jobs = PostgresV2ForwardDeliveryStore(database: sourceDB), receipts = PostgresV2ForwardReceiptStore(database: sourceDB)
             func worker(at time: Date, target: any V2ForwardExportDelivering) throws -> V2ForwardDeliveryWorker {
                 try .init(store: jobs, receipts: receipts, target: target,
@@ -306,7 +306,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let copiedMessage = try #require(try await targetSQL.raw("SELECT message_id AS value FROM im_v2.messages").first(decoding: ForwardInboxUUIDAssertion.self))
                 let downloads = V2MediaEdgeHTTPHandler(resolver: V2RoomRefMediaDownloadClient(
                     local: .init(media: .init(store: PostgresV2MediaStore(database: sourceDB)), providerSessions: try .init(store: PostgresV2MediaDownloadSessionStore(database: sourceDB), provider: sourceProvider)),
-                    rooms: V2PostgresRoomShardRouter(database: sourceDB), owners: ["room-b": .init(database: targetDB, provider: targetProvider)],
+                    rooms: V2PostgresRoomShardRouter(database: targetDB), owners: ["room-b": .init(database: targetDB, provider: targetProvider)],
                     controlDatabase: sourceDB, authorization: roomMediaAuthorizationPort(database: targetDB), now: { now }))
                 for (row, value) in zip(mapped, ["first attachment", "second attachment"]) {
                     let id = MediaID(uuid: row.value)
@@ -495,7 +495,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             } else {
                 try await PostgresV2ForwardInboxStore(database: targetDB).receive(export, now: now)
                 let lease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 30))
-                let copier = try V2ResourceForwardMediaCopier(sources: ["room-a": sourceDB], target: importer,
+                let copier = try V2ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer,
                     registry: resource.registry, maximumBytes: 1024, allocate: { _ in try resource.storage.allocate() }, now: { now })
                 let copied = try await copier.copy(lease)
                 #expect(try await importer.recordCopied(lease, receipt: copied, now: now))
@@ -628,36 +628,37 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("routed cross-owner requests complete through an owned runtime and survive restart", arguments: [V2GroupCapacityClass.standard, .large])
+    @Test("durable cross-room forwarding on the fixed database survives worker restart", arguments: [V2GroupCapacityClass.standard, .large])
     func forwardRoutedRuntimeLifecycle(mode: V2GroupCapacityClass) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { sourceDB, targetDB, sourceSQL, targetSQL, targetRoom in
-            let now = Date()
-            for sql in [sourceSQL, targetSQL] {
-                try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
+        try await withSeededRoom(mode) { database, sql in
+            let now = Date(), targetUUID = UUID()
+            let targetRoom = RoomID(uuid: targetUUID)
+            try await seedAdditionalRoom(capacityClass: mode, roomID: targetUUID, shardID: "room-a", on: sql)
+            try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
+            func messageCount(_ room: UUID) async throws -> Int64 {
+                try #require(try await sql.raw("SELECT count(*) AS value FROM im_v2.messages WHERE room_id = \(bind: room)").first(decoding: CountRow.self)).value
             }
             let profile = try forwardImportTestProfile(), limits = try V2MessageCommandLimits(maxUTF8Bytes: 64)
             let actor = UserID(uuid: memberTwoUUID)
-            try await withFixturePolicyOwners(database: sourceDB, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
-            let policies = V2RoomPolicyAuthorizationService(roomDatabase: sourceDB,
+            try await withFixturePolicyOwners(database: database, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
+            let policies = V2RoomPolicyAuthorizationService(roomDatabase: database,
                 policyOwners: owners, endpoint: "routed-forward-source", maximumRooms: 1)
             do {
-            let writeA = PostgresV2RoomWriteStore(database: sourceDB).usingPolicyAuthorizations(policies)
-            let writeB = PostgresV2RoomWriteStore(database: targetDB)
-            let send = V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+            let writeA = PostgresV2RoomWriteStore(database: database).usingPolicyAuthorizations(policies)
+            let send = V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: writeA, shardID: "room-a", epoch: 0, policyOwners: owners), capacityProfile: profile, limits: limits, now: { now })
             guard case .accepted(let source) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "routed runtime")) else { throw V2ForwardInboxError.corruptPersistenceState }
-            let sourceCommand = forwardSourceCommand(database: sourceDB, now: { now })
-            let cross = try V2ActorCrossOwnerForwardService(sources: [
-                "room-a": .init(receipts: PostgresV2ForwardReceiptStore(database: sourceDB),
-                    jobs: PostgresV2ForwardDeliveryStore(database: sourceDB))
-            ], sourceCommand: sourceCommand, deadline: { .now + .seconds(30) })
-            let pairExecutor = V2ActorForwardPairDomainExecutor(database: sourceDB, write: writeA,
+            let sourceCommand = forwardSourceCommand(database: database, now: { now })
+            let cross = try V2ActorCrossOwnerForwardService(shardID: "room-a", receipts: PostgresV2ForwardReceiptStore(database: database),
+                    jobs: PostgresV2ForwardDeliveryStore(database: database),
+                sourceCommand: sourceCommand, deadline: { .now + .seconds(30) })
+            let pairExecutor = V2ActorForwardPairDomainExecutor(database: database, write: writeA,
                 capacityProfile: profile, limits: limits, now: { now })
-            let router = try V2ActorForwardingCoordinator(router: V2PostgresRoomShardRouter(database: sourceDB),
-                physicalStoreKeyByShard: ["room-a": "source-database", "room-b": "target-database"],
+            let router = try V2ActorForwardingCoordinator(router: V2PostgresRoomShardRouter(database: database),
+                physicalStoreKeyByShard: ["room-a": "room-a"],
                 pair: .init { pair, deadline in
                     #expect(pair.source.roomID == roomID && pair.targetRoomID == roomID)
-                    return try await withRoomActivation(database: sourceDB, roomID: roomID) { token in
+                    return try await withRoomActivation(database: database, roomID: roomID) { token in
                         do {
                             let result = try await pairExecutor.execute(pair, activationTokens: [token], deadline: deadline)
                             await policies.retire(token: token)
@@ -667,21 +668,23 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                             throw error
                         }
                     }
-                }, crossOwner: cross, deadline: { .now + .seconds(30) })
-            let target = V2ForwardImportEndpoint(inbox: PostgresV2ForwardInboxStore(database: targetDB), write: V2PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
-                store: writeB.usingWorkloadDatabase(targetDB), shardID: "room-b", epoch: 0, policyOwners: owners), capacityProfile: profile, limits: limits, now: { now })
-            let transport = try V2ConfiguredForwardExportDelivery(targets: ["room-b": target])
-            let worker = try V2ForwardDeliveryWorker(store: .init(database: sourceDB), receipts: PostgresV2ForwardReceiptStore(database: sourceDB), target: transport, sourceCommand: sourceCommand, deadline: { .now + .seconds(10) }, now: { now })
-            let runtime = try V2ForwardDeliveryRuntime(workers: ["room-a": worker], minimumPollMilliseconds: 10)
+                }, crossOwner: cross,
+                // Exercise the import queue for distinct rooms. The same-room pair stays direct.
+                requiresImport: { _, _, _, _, _ in true }, deadline: { .now + .seconds(30) })
+            let target = V2ForwardImportEndpoint(inbox: PostgresV2ForwardInboxStore(database: database), write: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
+                store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0, policyOwners: owners), capacityProfile: profile, limits: limits, now: { now })
+            let transport = try V2ConfiguredForwardExportDelivery(shardID: "room-a", target: target)
+            let worker = try V2ForwardDeliveryWorker(store: .init(database: database), receipts: PostgresV2ForwardReceiptStore(database: database), target: transport, sourceCommand: sourceCommand, deadline: { .now + .seconds(10) }, now: { now })
+            let runtime = try V2ForwardDeliveryRuntime(worker: worker, shardID: "room-a", minimumPollMilliseconds: 10)
             let reference = try V2ForwardMessageReference(roomID: roomID, messageID: source.messageID, revision: .init(1))
             let commands = try (0..<3).map { _ in try V2ForwardMessagesCommand(operationID: .init(uuid: UUID()), sources: [reference], targetRoomIDs: [roomID, targetRoom]) }
             await #expect(throws: V2ForwardPendingError.pending) { try await router.forward(actorUserID: actor, command: commands[0]) }
             // The local pair already committed, while the cross pair is only
             // durably queued. No partial completion escapes to the caller.
-            #expect(try await count("im_v2.messages", on: sourceSQL) == 2)
-            #expect(try await count("im_v2.messages", on: targetSQL) == 0)
-            #expect(try await count("im_v2.message_forward_exports", on: sourceSQL) == 1)
-            #expect(try await count("im_v2.message_forward_delivery_jobs", on: sourceSQL) == 1)
+            #expect(try await messageCount(roomUUID) == 2)
+            #expect(try await messageCount(targetUUID) == 0)
+            #expect(try await count("im_v2.message_forward_exports", on: sql) == 1)
+            #expect(try await count("im_v2.message_forward_delivery_jobs", on: sql) == 1)
             var task: Task<Void, Never>? = Task { await runtime.run() }
             do {
                 var firstResults: [V2ForwardMessageResult] = []
@@ -700,30 +703,30 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         }
                         if index == 2 {
                             try await Task.sleep(for: .milliseconds(50))
-                            #expect(try await count("im_v2.messages", on: targetSQL) == 2)
+                            #expect(try await messageCount(targetUUID) == 2)
                             task = Task { await runtime.run() }
                         }
                     }
                     for _ in 0..<1_000 {
-                        if try await count("im_v2.message_forward_export_receipts", on: sourceSQL) == Int64(index + 1) { break }
+                        if try await count("im_v2.message_forward_export_receipts", on: sql) == Int64(index + 1) { break }
                         try await Task.sleep(for: .milliseconds(10))
                     }
-                    #expect(try await count("im_v2.message_forward_export_receipts", on: sourceSQL) == Int64(index + 1))
+                    #expect(try await count("im_v2.message_forward_export_receipts", on: sql) == Int64(index + 1))
                     let result = try await router.forward(actorUserID: actor, command: commands[index])
                     #expect(result.count == 2 && result.allSatisfy { $0.errorCode == nil })
                     #expect(result.map(\.targetRoomID) == [roomID, targetRoom])
-                    #expect(try await count("im_v2.messages", on: sourceSQL) == Int64(index + 2))
-                    #expect(try await count("im_v2.messages", on: targetSQL) == Int64(index + 1))
+                    #expect(try await messageCount(roomUUID) == Int64(index + 2))
+                    #expect(try await messageCount(targetUUID) == Int64(index + 1))
                     if index == 0 { firstResults = result }
                 }
                 task?.cancel(); await task?.value; task = nil
-                let withdrawal = V2MessageWithdrawalService(store: PostgresV2MessageWithdrawalStore(database: sourceDB), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+                let withdrawal = V2MessageWithdrawalService(store: PostgresV2MessageWithdrawalStore(database: database), capacityProfile: profile, now: { now.addingTimeInterval(1) })
                 guard case .withdrawn = try await withdrawal.withdraw(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: source.messageID, expectedMessageRevision: 1)) else { throw V2ForwardInboxError.corruptPersistenceState }
                 #expect(try await router.forward(actorUserID: actor, command: commands[0]) == firstResults)
                 let changed = try V2ForwardMessagesCommand(operationID: commands[0].operationID, sources: [.init(roomID: roomID, messageID: source.messageID, revision: .init(2))], targetRoomIDs: [targetRoom])
                 #expect(try await router.forward(actorUserID: actor, command: changed).first?.errorCode == "IDEMPOTENCY_CONFLICT")
-                #expect(try await count("im_v2.message_forward_exports", on: sourceSQL) == 3)
-                #expect(try await count("im_v2.messages", on: targetSQL) == 3)
+                #expect(try await count("im_v2.message_forward_exports", on: sql) == 3)
+                #expect(try await messageCount(targetUUID) == 3)
             } catch { task?.cancel(); await task?.value; throw error }
             try await policies.shutdown()
             } catch { try? await policies.shutdown(); throw error }

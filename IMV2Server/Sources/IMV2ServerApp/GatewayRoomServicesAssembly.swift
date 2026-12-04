@@ -35,16 +35,15 @@ struct GatewayRoomServicesAssembly {
                 projectionDelivery: projection.userShardProjectionDelivery), databaseWorkAdmission: frontdoor.databaseWorkAdmission)
         let groupEventLog = V2RoomRefGroupEventLogClient(rooms: roomQueries)
         let forwardPort = V2RoomRefForwardPort(directory: actorDirectory)
-        let forwardSources = topology.roomShardDatabases.mapValues {
-            V2ActorForwardSourceEndpoint(receipts: PostgresV2ForwardReceiptStore(database: $0), jobs: PostgresV2ForwardDeliveryStore(database: $0))
-        }
-        let importRouting = V2ResourceForwardImportRouting(sources: topology.roomShardDatabases)
+        let database = topology.database
+        let importRouting = V2ResourceForwardImportRouting(shardID: roomOwners.shard, database: database)
         let pair = V2ActorForwardPairPort { try await actors.forwardPair($0, deadline: $1) }
         // 资源跨房间复制与跨归属方转发都通过 Actor 命令和持久作业完成。
         let forwardMessages = try V2ActorForwardingCoordinator(router: projection.roomShardRouter,
             physicalStoreKeyByShard: [roomOwners.shard: roomOwners.shard],
             pair: pair,
-            crossOwner: V2ActorCrossOwnerForwardService(sources: forwardSources,
+            crossOwner: V2ActorCrossOwnerForwardService(shardID: roomOwners.shard, receipts: PostgresV2ForwardReceiptStore(database: database),
+                jobs: PostgresV2ForwardDeliveryStore(database: database),
                 sourceCommand: { try await forwardPort.execute($0, deadline: $1) },
                 deadline: { .now + callTimeout.duration }),
             requiresImport: { actor, operation, source, target, route in

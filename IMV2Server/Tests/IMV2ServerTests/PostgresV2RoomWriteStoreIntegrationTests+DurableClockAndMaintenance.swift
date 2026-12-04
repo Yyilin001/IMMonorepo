@@ -688,7 +688,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let oldImport = try #require(try await importer.claim(exportID: export.intent.exportID, now: base.addingTimeInterval(10), leaseDuration: 30))
             let beforeCopy = try await snapshot(targetSQL)
             func resourceCopier(at time: Date) throws -> V2ResourceForwardMediaCopier {
-                try .init(sources: ["room-a": sourceDB], target: importer, registry: resource.registry,
+                try .init(shardID: "room-a", database: sourceDB, target: importer, registry: resource.registry,
                     maximumBytes: 1024, allocate: { _ in try resource.storage.allocate() }, now: { time })
             }
             for invalid in badDates {

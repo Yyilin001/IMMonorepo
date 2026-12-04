@@ -18,17 +18,16 @@ struct GatewayMaintenanceAssembly {
     let revokedDeviceProjectionCleanupWorker: V2RevokedDeviceProjectionCleanupWorker
     let moderationAuditRetentionWorker: V2ModerationAuditRetentionWorker
     let mediaRetentionWorker: V2MediaRetentionWorker
-    let roomMaintenanceWorkers: [V2RoomActorMaintenanceWorker]
+    let roomMaintenanceWorker: V2RoomActorMaintenanceWorker
     let controlPlaneHousekeepingWorker: V2ControlPlaneHousekeepingWorker
     let pushWakeWorker: V2PushWakeWorker?
-    let accountNotificationWorkers: [V2AccountNotificationWorker]
+    let accountNotificationWorker: V2AccountNotificationWorker
 
     /// 将维护库与房间归属库的处理器接到同一组后台依赖中。
     /// 构造 APNS 凭据或媒体保留策略失败时，错误交由组合根回滚。
     static func build(
         configuration: V2GatewayRuntimeConfiguration,
         prepared: GatewayPreparedAssembly,
-        ownerMaintenance: GatewayOwnerMaintenanceAssembly,
         roomServices: GatewayRoomServicesAssembly,
         actors: V2RoomActorApplication
     ) throws -> Self {
@@ -39,7 +38,6 @@ struct GatewayMaintenanceAssembly {
         let liveSyncNotifier = prepared.frontdoor.liveSyncNotifier
         let maintenanceUserShardRouter = prepared.projection.maintenanceUserShardRouter
         let coLocatedControlBuckets = prepared.coLocatedControlBuckets
-        let roomOwnerMaintenanceDatabases = ownerMaintenance.roomOwnerMaintenanceDatabases
         let actorDirectory = actors.commands
         let callTimeout = roomServices.callTimeout
         let profileSecurityInvalidationWorker = V2ProfileSecurityInvalidationWorker(
@@ -61,9 +59,7 @@ struct GatewayMaintenanceAssembly {
             )
         )
         let moderationAuditRetentionWorker = V2ModerationAuditRetentionWorker(
-            store: V2OwnerModerationAuditRetentionStore(owners: roomOwnerMaintenanceDatabases.map {
-                PostgresV2ModerationAuditRetentionStore(database: $0)
-            })
+            store: PostgresV2ModerationAuditRetentionStore(database: maintenanceDatabase)
         )
         let mediaRetentionWorker = try V2MediaRetentionWorker(
             store: PostgresV2MediaRetentionStore(database: maintenanceDatabase),
@@ -71,17 +67,15 @@ struct GatewayMaintenanceAssembly {
         )
         // 房间日志保留：permanent 计入全部回执，window 只计入窗口内回执；
         // 缺少回执的当前成员始终保护历史，裁剪下界告知返回客户端历史不完整。
-        let roomMaintenanceWorkers = roomOwnerMaintenanceDatabases.map { owner in
-            V2RoomActorMaintenanceWorker(scanner: PostgresV2RoomMaintenanceScanner(database: owner),
-                invoker: V2RoomRefMaintenanceInvoker(directory: actorDirectory), callTimeout: callTimeout.duration)
-        }
+        let roomMaintenanceWorker = V2RoomActorMaintenanceWorker(scanner: PostgresV2RoomMaintenanceScanner(database: maintenanceDatabase),
+            invoker: V2RoomRefMaintenanceInvoker(directory: actorDirectory), callTimeout: callTimeout.duration)
         let controlPlaneHousekeepingWorker = V2ControlPlaneHousekeepingWorker(
             store: PostgresV2ControlPlaneHousekeepingStore(database: maintenanceDatabase),
             idempotencyRetention: TimeInterval(configuration.idempotencyRetentionSeconds)
         )
         let pushWakeWorker: V2PushWakeWorker?
         let roomRouter = V2PostgresRoomShardRouter(database: maintenanceDatabase)
-        let preferenceOwners = [configuration.fixedStorage.room.shardID: maintenanceDatabase]
+        let roomShardID = configuration.fixedStorage.room.shardID
         switch configuration.push {
         case .disabled:
             pushWakeWorker = nil
@@ -105,8 +99,8 @@ struct GatewayMaintenanceAssembly {
                     database: maintenanceDatabase,
                     conversationMuted: { roomID, userID, now in
                         let route = try await roomRouter.route(for: RoomID(roomID.uuidString))
-                        guard let owner = preferenceOwners[route.shardID],
-                              let sql = owner as? any SQLDatabase else {
+                        guard route.shardID == roomShardID,
+                              let sql = maintenanceDatabase as? any SQLDatabase else {
                             throw V2RoomWriteStoreError.corruptPersistenceState
                         }
                         return try await sql.raw("""
@@ -125,10 +119,10 @@ struct GatewayMaintenanceAssembly {
             revokedDeviceProjectionCleanupWorker: revokedDeviceProjectionCleanupWorker,
             moderationAuditRetentionWorker: moderationAuditRetentionWorker,
             mediaRetentionWorker: mediaRetentionWorker,
-            roomMaintenanceWorkers: roomMaintenanceWorkers,
+            roomMaintenanceWorker: roomMaintenanceWorker,
             controlPlaneHousekeepingWorker: controlPlaneHousekeepingWorker,
             pushWakeWorker: pushWakeWorker,
-            accountNotificationWorkers: [V2AccountNotificationWorker(store: PostgresV2AccountNotificationStore(database: maintenanceDatabase))]
+            accountNotificationWorker: V2AccountNotificationWorker(store: PostgresV2AccountNotificationStore(database: maintenanceDatabase))
         )
     }
 }

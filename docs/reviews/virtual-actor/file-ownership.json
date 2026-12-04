@@ -19,24 +19,30 @@
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/assess_v2_virtual_actor_capacity.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/assess_v2_virtual_actor_capacity.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/current_v2_schema_contract.sql",
       "owner": "R1"
     },
     {
-      "path": "IMV2/scripts/freeze_v2_virtual_actor_capacity_calibration.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/freeze_v2_virtual_actor_capacity_calibration.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/prepare_v2_room_actor_configuration.py",
       "owner": "I1"
     },
     {
-      "path": "IMV2/scripts/prepare_v2_virtual_actor_capacity_fixture.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/prepare_v2_virtual_actor_capacity_fixture.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/run_v2_gateway_load_guarded.sh",
@@ -55,44 +61,62 @@
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/test_prepare_v2_virtual_actor_capacity_fixture.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_prepare_v2_virtual_actor_capacity_fixture.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_application_stack.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_application_stack.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/test_v2_virtual_actor_bind_paths.py",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_business_probe.sh",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_business_probe.sh",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_capacity_canary.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_capacity_canary_runner.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary_runner.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_database_edges.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_database_edges.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_virtual_actor_capacity_assessment.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_assessment.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_virtual_actor_capacity_lifecycle.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_lifecycle.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_virtual_actor_capacity_measurement.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_measurement.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/v2_virtual_actor_bind_paths.py",
@@ -111,8 +135,10 @@
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/verify_v2_virtual_actor_http_paths.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/verify_v2_virtual_actor_http_paths.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/scripts/virtual-actor-fixtures/capacity-hot-write-v1.json",
@@ -135,12 +161,16 @@
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/virtual_actor_capacity_lifecycle.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/virtual_actor_capacity_lifecycle.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/virtual_actor_capacity_measurement.py",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2/scripts/virtual_actor_capacity_measurement.py",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2/sql/schema.sql",
@@ -359,8 +389,11 @@
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomDirectory.swift",
-      "owner": "R3"
+      "owner": "R3",
+      "retiredPath": "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomDirectory.swift",
+      "replacedBy": [
+        "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomCoreCommands.swift"
+      ]
     },
     {
       "path": "IMV2Server/Sources/IMV2ActorRuntime/Coordination/V2RoomReservationCoordinator.swift",
@@ -442,7 +475,6 @@
       "owner": "D3",
       "retiredPath": "IMV2Server/Sources/IMV2Server/V2GroupEventWake.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventWakeContracts.swift",
         "IMV2Server/Sources/IMV2ServerApplication/V2RealtimeJournalPublisher.swift"
       ]
     },
@@ -543,8 +575,10 @@
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationErrorWireMapping.swift",
-      "owner": "D4"
+      "owner": "D4",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationErrorWireMapping.swift",
+      "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
+      "retirementReason": "移除了未接入的建房错误转换。"
     },
     {
       "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationWireMapping.swift",
@@ -606,12 +640,17 @@
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2AggregatedReadReceiptBatchMetrics.swift",
-      "owner": "D3"
+      "owner": "D3",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2AggregatedReadReceiptBatchMetrics.swift",
+      "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
+      "retirementReason": "单 Core 直接读取唯一回执工作器的指标。"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2CachedRoomShardRouter.swift",
-      "owner": "I1"
+      "owner": "I1",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2CachedRoomShardRouter.swift",
+      "replacedBy": [
+        "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresRoomShardRouter.swift"
+      ]
     },
     {
       "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
@@ -720,7 +759,10 @@
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RoutedContentReviewWorker.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2RoutedContentReviewWorker.swift",
+      "replacedBy": [
+        "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift"
+      ],
       "owner": "D6"
     },
     {
@@ -748,8 +790,10 @@
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventWakeContracts.swift",
-      "owner": "D3"
+      "owner": "D3",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventWakeContracts.swift",
+      "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
+      "retirementReason": "未接入的群事件唤醒路径已移除。"
     },
     {
       "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRolePolicyBaseline.swift",
@@ -760,8 +804,10 @@
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationSelection.swift",
-      "owner": "I1"
+      "owner": "I1",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationSelection.swift",
+      "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
+      "retirementReason": "建房直接使用启动时已校验的房间存储。"
     },
     {
       "path": "IMV2Server/Sources/IMV2ServerContracts/V2HTTPOperationHandling.swift",
@@ -1192,8 +1238,10 @@
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectRoomLogEventCache.swift",
-      "owner": "D1"
+      "owner": "D1",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectRoomLogEventCache.swift",
+      "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
+      "retirementReason": "房间日志读取使用当前可见性查询，不再使用旧缓存。"
     },
     {
       "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ProfileSecurityInvalidationWorker.swift",
@@ -1244,7 +1292,10 @@
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2OwnerModerationAuditRetentionStore.swift",
+      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/V2OwnerModerationAuditRetentionStore.swift",
+      "replacedBy": [
+        "IMV2Server/Sources/IMV2ServerInfrastructure/V2ModerationAuditRetentionWorker.swift"
+      ],
       "owner": "D6"
     },
     {
@@ -1296,12 +1347,16 @@
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
-      "owner": "V1"
+      "owner": "V1",
+      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2Server/Sources/VirtualActorBusinessProbe/main.swift",
-      "owner": "I1"
+      "owner": "I1",
+      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/main.swift",
+      "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
+      "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "path": "IMV2Server/Sources/VirtualActorCompatibilityProbe/main.swift",
@@ -1375,8 +1430,11 @@
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomDirectoryTests.swift",
-      "owner": "R2"
+      "owner": "R2",
+      "retiredPath": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomDirectoryTests.swift",
+      "replacedBy": [
+        "IMV2Server/Tests/IMV2ServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift"
+      ]
     },
     {
       "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomReservationCoordinatorTests.swift",
@@ -1459,8 +1517,10 @@
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2AggregatedReadReceiptBatchMetricsTests.swift",
-      "owner": "D3"
+      "owner": "D3",
+      "retiredPath": "IMV2Server/Tests/IMV2ServerTests/V2AggregatedReadReceiptBatchMetricsTests.swift",
+      "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
+      "retirementReason": "不再汇总多个回执工作器的指标。"
     },
     {
       "path": "IMV2Server/Tests/IMV2ServerTests/V2AuthorPresentationIngressTests.swift",
@@ -1651,6 +1711,14 @@
     {
       "path": "IMV2Server/Sources/IMActorSystem/IMInvocation.swift",
       "owner": "R3"
+    },
+    {
+      "path": "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomCoreCommands.swift",
+      "owner": "R3"
+    },
+    {
+      "path": "IMV2Server/Tests/IMV2ServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift",
+      "owner": "R2"
     }
   ]
 }

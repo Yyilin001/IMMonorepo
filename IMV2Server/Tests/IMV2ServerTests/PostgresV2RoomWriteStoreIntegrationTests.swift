@@ -1499,7 +1499,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
             let importer = try PostgresV2ForwardMediaImportStore(database: targetDB, temporaryLifetime: 600)
             let old = try #require(try await importer.claim(exportID: export.intent.exportID, now: base, leaseDuration: 30))
             // Persist a real verified output before isolating the database lease transitions.
-            let copier = try V2ResourceForwardMediaCopier(sources: ["room-a": sourceDB], target: importer,
+            let copier = try V2ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer,
                 registry: resource.registry, maximumBytes: 1024,
                 allocate: { _ in try resource.storage.allocate() }, now: { base })
             let receipt = try await copier.copy(old)
