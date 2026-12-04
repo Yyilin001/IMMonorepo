@@ -147,9 +147,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     strangerMessagePolicy: try .init(maximumMessagesPerWindow: 100, window: 86_400),
                     contentReviewMode: .disabled).usingControlDatabase(database), clock: { now },
                 committedMessageObserver: facts)
-            let recovery = try PostgresV2RoomRecoveryStore(database: database)
             let topology = try PostgresV2RoomRecoveryTopology(database: database,
-                stores: [recovery], orderedStoreIdentities: ["room-a"], atomicStores: [:])
+                shardID: "room-a", storeIdentity: "room-a")
             let directory = V2UserRoomDirectoryService(snapshotSource: topology,
                 cursorCodec: try .init(key: Data(repeating: 7, count: 32)))
             let key = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 71, count: 32))

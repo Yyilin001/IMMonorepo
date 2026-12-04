@@ -27,9 +27,8 @@ struct V2AccountDeliveryTCPTests {
             let dataOwner = try V2RoomDataOwner(shardID: "tcp-rooms", epoch: 1)
             try await withRoomActivationLifetime(database: database, roomID: room, shardID: "tcp-rooms", epoch: 1) { token, lifetime in
                 let source = try PostgresV2RoomSubscriptionSource(database: database, activation: token, lifetime: lifetime, schema: schema)
-                let recovery = try PostgresV2RoomRecoveryStore(database: database, schema: schema)
                 let topology = try PostgresV2RoomRecoveryTopology(database: database, schema: schema,
-                    stores: [recovery], orderedStoreIdentities: [schema], atomicStores: [:])
+                    shardID: "tcp-rooms", storeIdentity: schema)
                 let directory = V2UserRoomDirectoryService(snapshotSource: topology,
                     cursorCodec: try .init(key: Data(repeating: 7, count: 32)))
                 let key = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 71, count: 32))

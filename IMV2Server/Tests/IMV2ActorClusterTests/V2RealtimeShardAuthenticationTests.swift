@@ -12,12 +12,60 @@ struct V2RealtimeShardAuthenticationTests {
     @Test("adding ingress keeps the fixed Core discovery binding and changing owner invalidates it")
     func fixedCoreIngressExtension() throws {
         let roster = ["a": "a", "b": "b"]
-        let membership = try V2ActorServiceQualification.Membership(revision: 1, current: Set(roster.keys))
-        let digest = try v2RealtimeMembershipDigest(roster: roster, membership: membership, fixedOwnerNodeID: "a")
+        let digest = try v2RealtimeOwnerDigest(roster: roster, fixedOwnerNodeID: "a")
+        #expect(throws: V2ActorAuthenticationError.invalidConfiguration) {
+            try v2RealtimeOwnerDigest(roster: roster, fixedOwnerNodeID: "missing")
+        }
+        #expect(try digest != v2RealtimeOwnerDigest(roster: ["a": "changed"], fixedOwnerNodeID: "a"))
         let extended = roster.merging(["c": "c"]) { _, new in new }
-        let expanded = try V2ActorServiceQualification.Membership(revision: 1, current: Set(extended.keys))
-        #expect(try digest == v2RealtimeMembershipDigest(roster: extended, membership: expanded, fixedOwnerNodeID: "a"))
-        #expect(try digest != v2RealtimeMembershipDigest(roster: extended, membership: expanded, fixedOwnerNodeID: "b"))
+        #expect(try digest == v2RealtimeOwnerDigest(roster: extended, fixedOwnerNodeID: "a"))
+        #expect(try digest != v2RealtimeOwnerDigest(roster: extended, fixedOwnerNodeID: "b"))
+    }
+
+    @Test("an unreachable Gateway neither interrupts the Core nor restores revoked authority")
+    func gatewayOutageDoesNotChangeCoreAuthority() async throws {
+        let f = try Fixture(), core = f.token.host
+        let port = Int.random(in: 30_000...44_999)
+        var settings = IMActorSystemSettings(name: "fixed-core", host: "127.0.0.1", port: port)
+        settings.threadPoolSize = 1
+        let system = try await V2ActorRPCManifest.makeSystem("fixed-core", settings: settings)
+        let authority = try V2ActorServiceQualification(localNodeID: core.nodeID)
+        let generation = try #require(authority.snapshot()).generation
+        let peers: [V2RealtimeShardDiscoveryPeer] = [
+            .init(nodeID: core.nodeID, serviceID: core.serviceID, address: "127.0.0.1", port: port),
+            .init(nodeID: f.gateway.nodeID, serviceID: f.gateway.serviceID, address: "127.0.0.1", port: Int.random(in: 45_000...60_000))
+        ]
+        var handle: V2RealtimeShardTransportHandle?
+        do {
+            let transport = try buildRealtimeShardTransport(system: system, identity: core,
+                address: "127.0.0.1", port: port, signer: f.receiver, trust: f.trust, serving: f.serving,
+                serviceOwnerAccess: [f.caller.serviceID: ["rooms"]], discoveryPeers: peers, limits: .init(),
+                serviceQualification: authority, fixedOwnerNodeID: core.nodeID)
+            handle = transport
+            try await transport.start()
+            func waitForPoll(after previous: UInt64) async throws {
+                let deadline = ContinuousClock.now + .seconds(15)
+                while await transport.metricsSnapshot().discoveryPasses <= previous {
+                    guard ContinuousClock.now < deadline else { throw V2ActorAuthenticationError.sessionExpired }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            try await waitForPoll(after: 0)
+            #expect(await transport.reachableNodeIDs() == [core.nodeID])
+            #expect(authority.snapshot()?.generation == generation)
+            authority.revoke()
+            await #expect(throws: V2ActorAuthenticationError.forbidden) {
+                try await transport.installPartitions([.init(token: f.token, remainingLeaseMilliseconds: 30_000)])
+            }
+            try await waitForPoll(after: transport.metricsSnapshot().discoveryPasses)
+            #expect(authority.snapshot() == nil)
+            #expect(await transport.stop(deadline: .now + .seconds(3)))
+        } catch {
+            _ = await handle?.stop(deadline: .now + .seconds(3))
+            try? await system.shutdown()
+            throw error
+        }
+        try await system.shutdown()
     }
 
     @Test func uuidTopicKeysNormalizeEveryEntryAndPreserveOpaqueCase() throws {
@@ -107,30 +155,6 @@ struct V2RealtimeShardAuthenticationTests {
         #expect(await f.inbound.stop(deadline: .now + .seconds(1)))
     }
 
-    @Test func fixedRosterQualificationRequiresMajorityAndPreservesOnlyLiveGenerations() throws {
-        let two = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b"])
-        let now = ContinuousClock.now
-        #expect(two.update(witnesses: ["a": now + .seconds(100), "outside": now + .seconds(100)], membershipRevision: 1) == nil)
-        let first = try #require(two.update(witnesses: ["b": now + .seconds(10)], membershipRevision: 1))
-        let refreshed = try #require(two.update(witnesses: ["b": now + .seconds(20)], membershipRevision: 1))
-        #expect(first.generation == refreshed.generation)
-        #expect(two.update(witnesses: ["b": now - .seconds(1)], membershipRevision: 1) == nil)
-        let successor = try #require(two.update(witnesses: ["b": now + .seconds(20)], membershipRevision: 1))
-        #expect(successor.generation != first.generation)
-        two.revoke(); #expect(two.snapshot() == nil)
-        #expect(try #require(two.update(witnesses: ["b": now + .seconds(20)], membershipRevision: 1)).generation != successor.generation)
-        let three = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        #expect(three.snapshot() == nil)
-        let majority = try #require(three.update(witnesses: ["b": now + .seconds(4), "c": now + .seconds(9)], membershipRevision: 1))
-        #expect(majority.validUntil == now + .seconds(9))
-        let five = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c", "d", "e"])
-        let selected = try #require(five.update(witnesses: ["b": now + .seconds(4), "c": now + .seconds(9), "d": now + .seconds(7)], membershipRevision: 1))
-        #expect(selected.validUntil == now + .seconds(7))
-        let standalone = V2ActorServiceQualification.standalone()
-        #expect(standalone.snapshot()?.generation == standalone.snapshot()?.generation)
-        #expect(!standalone.matches(localNodeID: "a", roster: ["a", "b"]))
-    }
-
     @Test func discoveryAuthenticatesRequesterRosterAndRecipient() throws {
         let f = try Fixture(), digest = Data(repeating: 7, count: 32), challenge = UUID()
         let roster = [f.gateway.nodeID: f.gateway.serviceID, f.token.host.nodeID: f.token.host.serviceID]
@@ -155,21 +179,6 @@ struct V2RealtimeShardAuthenticationTests {
         }
         #expect(throws: V2ActorAuthenticationError.self) {
             try verify(.init(requester: f.token.host, recipientNodeID: f.token.host.nodeID, challenge: challenge, rosterDigest: digest, membershipRevision: 1), signer: f.caller)
-        }
-    }
-
-    @Test func discoveryDigestBindsMembershipPhaseAndRevision() throws {
-        let roster = ["a": "service-a", "b": "service-b"]
-        let stable = try V2ActorServiceQualification.Membership(revision: 2, current: ["a", "b"])
-        let joint = try V2ActorServiceQualification.Membership(revision: 2, current: ["a"], next: ["a", "b"])
-        let next = try V2ActorServiceQualification.Membership(revision: 3, current: ["a", "b"])
-        let digest = try v2RealtimeMembershipDigest(roster: roster, membership: stable)
-        #expect(digest == (try v2RealtimeMembershipDigest(roster: ["b": "service-b", "a": "service-a"], membership: stable)))
-        #expect(digest != (try v2RealtimeMembershipDigest(roster: roster, membership: joint)))
-        #expect(digest != (try v2RealtimeMembershipDigest(roster: roster, membership: next)))
-        #expect(digest != (try v2RealtimeMembershipDigest(roster: ["a": "other", "b": "service-b"], membership: stable)))
-        #expect(throws: V2ActorAuthenticationError.self) {
-            try v2RealtimeMembershipDigest(roster: ["a": "service-a"], membership: stable)
         }
     }
 
@@ -217,8 +226,8 @@ struct V2RealtimeShardAuthenticationTests {
         try await system.shutdown()
     }
 
-    @Test(arguments: [UInt64(1), UInt64(7)])
-    func samePartitionMissesShareSignedDiscoveryDespitePartialCancellation(revision: UInt64) async throws {
+    @Test func samePartitionMissesShareSignedDiscoveryDespitePartialCancellation() async throws {
+        let revision: UInt64 = 1
         let f = try Fixture()
         let callerPort = Int.random(in: 30_000...44_999), peerPort = Int.random(in: 45_000...60_000)
         var callerSettings = IMActorSystemSettings(name: "shard-miss-caller", host: "127.0.0.1", port: callerPort)
@@ -232,9 +241,8 @@ struct V2RealtimeShardAuthenticationTests {
             .init(nodeID: f.token.host.nodeID, serviceID: f.token.host.serviceID, address: "127.0.0.1", port: peerPort)
         ]
         let roster = Dictionary(uniqueKeysWithValues: peers.map { ($0.nodeID, $0.serviceID) })
-        let membership = try V2ActorServiceQualification.Membership(revision: revision, current: Set(roster.keys))
-        let qualification = try V2ActorServiceQualification(localNodeID: f.gateway.nodeID, membership: membership)
-        let digest = try v2RealtimeMembershipDigest(roster: roster, membership: membership)
+        let qualification = try V2ActorServiceQualification(localNodeID: f.gateway.nodeID)
+        let digest = try v2RealtimeOwnerDigest(roster: roster, fixedOwnerNodeID: f.token.host.nodeID)
         let inbound = V2RealtimeShardInbound(identity: f.token.host, signer: f.receiver, trust: f.trust,
             serving: f.serving, serviceOwnerAccess: [f.caller.serviceID: ["rooms"]], limits: .init())
         let endpoint = V2RealtimeShardEndpoint(actorSystem: peerSystem, service: inbound)
@@ -248,7 +256,11 @@ struct V2RealtimeShardAuthenticationTests {
         let transport = try buildRealtimeShardTransport(system: callerSystem, identity: f.gateway,
             address: "127.0.0.1", port: callerPort, signer: f.caller, trust: f.trust,
             serving: f.serving, serviceOwnerAccess: [f.caller.serviceID: ["rooms"]], discoveryPeers: peers, limits: .init(),
-            serviceQualification: qualification)
+            serviceQualification: qualification, fixedOwnerNodeID: f.token.host.nodeID)
+        let generation = try #require(qualification.snapshot()).generation
+        await #expect(throws: V2ActorAuthenticationError.forbidden) {
+            try await transport.installPartitions([.init(token: f.token, remainingLeaseMilliseconds: 30_000)])
+        }
         let barrier = SignedDiscoveryExecutorBarrier()
         var held: Task<Bool, Never>?
         var calls: [Task<V2RealtimeShardDescriptor, any Error>] = []
@@ -299,11 +311,11 @@ struct V2RealtimeShardAuthenticationTests {
             #expect(hot.cacheHits == result.cacheHits + 10_000)
             #expect(hot.cacheMisses == result.cacheMisses)
             #expect(await f.serving.calls == callsBefore + 10_000)
-            #expect(qualification.membership.revision == revision)
-            #expect(qualification.snapshot() != nil)
+            #expect(qualification.snapshot()?.generation == generation)
             // Periodic discovery runs independently; the exact hit/miss counts
             // establish that these calls did not enter cold discovery.
             #expect(await transport.stop(deadline: .now + .seconds(2)))
+            #expect(qualification.snapshot() == nil)
             let settled = await transport.metricsSnapshot()
             #expect(settled.discoveryActive == 0 && settled.pendingHandshakes == 0)
             #expect(await inbound.stop(deadline: .now + .seconds(2)))

@@ -73,15 +73,8 @@ private actor CommandStateFixture: V2RoomStateReading, V2RoomLatestVisibleReadin
     }
 }
 
-private struct CommandDirectoryFixture: V2UserRoomDirectoryReading {
-    func rooms(actorUserID: UserID, after: RoomID?, limit: Int) async throws -> V2UserRoomDirectorySlice {
-        .init(entries: [], scannedThrough: nil, hasMore: false)
-    }
-}
-
 private struct CommandTopologyFixture: V2RoomRecoveryDirectoryReading {
-    let storeCount = 1
-    func snapshot(actorUserID: UserID, after: RoomID?, limit: Int, storeIndex: Int) async throws -> V2RoomRecoveryDirectorySnapshot {
-        try await .init(generation: "1", slice: CommandDirectoryFixture().rooms(actorUserID: actorUserID, after: after, limit: limit))
+    func snapshot(actorUserID: UserID, after: RoomID?, limit: Int) async throws -> V2RoomRecoveryDirectorySnapshot {
+        try .init(generation: "1", slice: .init(entries: [], scannedThrough: nil, hasMore: false))
     }
 }

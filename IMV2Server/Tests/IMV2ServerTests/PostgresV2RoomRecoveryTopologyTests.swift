@@ -1,3 +1,4 @@
+import IMV2Core
 @testable import IMV2ServerContracts
 import FluentKit
 import Foundation
@@ -101,7 +102,13 @@ struct PostgresV2RoomRecoveryTopologyTests {
 
 private func makeSource(_ database: any Database, _ schema: String, identity: String = "store") throws -> PostgresV2RoomRecoveryTopology {
     try .init(database: database, schema: schema,
-        stores: [PostgresV2RoomRecoveryStore(database: database, schema: schema)], orderedStoreIdentities: [identity], atomicStores: [:])
+        shardID: "room-a", storeIdentity: identity)
 }
 
 private struct TopologyTestRollback: Error {}
+
+private extension PostgresV2RoomRecoveryTopology {
+    func generation() async throws -> String {
+        try await snapshot(actorUserID: UserID(uuid: UUID()), after: nil, limit: 1).generation
+    }
+}

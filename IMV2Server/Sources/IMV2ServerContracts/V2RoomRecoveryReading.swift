@@ -69,7 +69,3 @@ public struct V2UserRoomDirectorySlice: Sendable {
         self.hasMore = hasMore
     }
 }
-
-public protocol V2UserRoomDirectoryReading: Sendable {
-    func rooms(actorUserID: UserID, after: RoomID?, limit: Int) async throws -> V2UserRoomDirectorySlice
-}

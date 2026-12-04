@@ -23,6 +23,5 @@ public struct V2RoomRecoveryDirectorySnapshot: Sendable {
     }
 }
 public protocol V2RoomRecoveryDirectoryReading: Sendable {
-    var storeCount: Int { get }
-    func snapshot(actorUserID: UserID, after: RoomID?, limit: Int, storeIndex: Int) async throws -> V2RoomRecoveryDirectorySnapshot
+    func snapshot(actorUserID: UserID, after: RoomID?, limit: Int) async throws -> V2RoomRecoveryDirectorySnapshot
 }

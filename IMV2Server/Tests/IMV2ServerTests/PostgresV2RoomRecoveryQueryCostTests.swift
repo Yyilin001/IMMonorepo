@@ -43,14 +43,14 @@ struct PostgresV2RoomRecoveryQueryCostTests {
                 for (index, user) in users.enumerated() {
                     group.addTask {
                         let actor = UserID(uuid: user)
-                        let first = try await store.rooms(actorUserID: actor, after: nil, limit: 100)
+                        let first = try await store.roomsWithTopology(actorUserID: actor, after: nil, limit: 100, shardID: "room-a").slice
                         #expect(first.entries.count == 100)
                         let firstStates = try await store.states(roomIDs: first.entries.map(\.roomID), actorUserID: actor)
                         #expect(firstStates.count == 100)
                         let after = index == 3
                             ? RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000005000")!)
                             : try #require(first.scannedThrough)
-                        let next = try await store.rooms(actorUserID: actor, after: after, limit: 100)
+                        let next = try await store.roomsWithTopology(actorUserID: actor, after: after, limit: 100, shardID: "room-a").slice
                         #expect(next.entries.count == 100)
                         #expect(Set(first.entries.map(\.roomID)).isDisjoint(with: next.entries.map(\.roomID)))
                         let nextStates = try await store.states(roomIDs: next.entries.map(\.roomID), actorUserID: actor)

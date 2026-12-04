@@ -199,7 +199,7 @@ final class GatewayActorRealtimeRuntime: V2ActorRealtimeMetricsSource, Sendable 
                 }
                 let leases = try PostgresV2RealtimePartitionLeaseStore(database: database.usingLoanClass(.renewal))
                 control = try GatewayRealtimePartitionControl(identity: identity,
-                    roster: [identity.nodeID], store: GatewayObservedRealtimeLeaseStore(underlying: leases, metrics: metrics),
+                    store: GatewayObservedRealtimeLeaseStore(underlying: leases, metrics: metrics),
                     qualification: serviceQualification,
                     rotatePartitions: { await service.partitionsNeedingRollover() },
                     install: { try await installer.install($0) })

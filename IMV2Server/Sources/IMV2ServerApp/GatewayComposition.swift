@@ -99,7 +99,7 @@ struct GatewayComposition {
                     safetyActorUserID: configuration.contentReviewSafetyActorUserID)
             }
             let nodeID = configuration.gatewayNodeID
-            let serviceQualification = try V2ActorServiceQualification(localNodeID: nodeID, roster: [nodeID])
+            let serviceQualification = try V2ActorServiceQualification(localNodeID: nodeID)
             guard let core = actorConfiguration.fixedRealtimeOwnerNodeID,
                   (core == nodeID) == (actorConfiguration.hostIdentity != nil),
                   actorConfiguration.realtimePeers.contains(where: {

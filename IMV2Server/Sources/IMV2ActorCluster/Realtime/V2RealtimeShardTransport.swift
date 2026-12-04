@@ -25,25 +25,16 @@ struct ShardDiscoveryRequest: Codable, Sendable {
     let membershipRevision: UInt64
 }
 
-func v2RealtimeMembershipDigest(roster: [String: String], membership: V2ActorServiceQualification.Membership,
-                                fixedOwnerNodeID: String? = nil) throws -> Data {
-    guard Set(roster.keys) == membership.nodes else { throw V2ActorAuthenticationError.invalidConfiguration }
+/// Only the configured Core can advertise partitions. Gateway trust is checked separately.
+func v2RealtimeOwnerDigest(roster: [String: String], fixedOwnerNodeID: String) throws -> Data {
+    guard let owner = roster[fixedOwnerNodeID] else { throw V2ActorAuthenticationError.invalidConfiguration }
     struct Binding: Encodable {
-        let revision: UInt64
+        let revision = 1
         let current: [String]
-        let next: [String]?
         let services: [[String]]
-        let fixedOwnerNodeID: String?
+        let fixedOwnerNodeID: String
     }
-    if let fixedOwnerNodeID {
-        guard let owner = roster[fixedOwnerNodeID] else { throw V2ActorAuthenticationError.invalidConfiguration }
-        let binding = Binding(revision: membership.revision, current: [fixedOwnerNodeID], next: nil,
-            services: [[fixedOwnerNodeID, owner]], fixedOwnerNodeID: fixedOwnerNodeID)
-        return Data(SHA256.hash(data: try V2ActorProtobuf.encode(binding)))
-    }
-    let binding = Binding(revision: membership.revision, current: membership.current.sorted(),
-        next: membership.next?.sorted(), services: roster.sorted { $0.key < $1.key }.map { [$0.key, $0.value] },
-        fixedOwnerNodeID: fixedOwnerNodeID)
+    let binding = Binding(current: [fixedOwnerNodeID], services: [[fixedOwnerNodeID, owner]], fixedOwnerNodeID: fixedOwnerNodeID)
     return Data(SHA256.hash(data: try V2ActorProtobuf.encode(binding)))
 }
 
@@ -179,7 +170,7 @@ private actor ShardReferenceWatcher {
 /// Hot calls retain a typed endpoint/session. Directory candidates grant no
 /// authority: only challenge-bound signed lease advertisements populate this cache.
 public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
-    public nonisolated let serviceQualification: V2ActorServiceQualification
+    private let serviceQualification: V2ActorServiceQualification
     private let signer: V2ActorSigningIdentity
     private let rosterDigest: Data
     private let membershipRevision: UInt64
@@ -234,12 +225,12 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         let timer: Task<Void, Never>
     }
     private var resolutionWaiters: [UUID: ResolutionWaiter] = [:]
-    private let fixedOwnerNodeID: String?
+    private let fixedOwnerNodeID: String
     init(system: IMActorSystem, identity: V2GatewayRealtimeIdentity, trust: V2ActorTrustStore, signer: V2ActorSigningIdentity, rosterDigest: Data, membershipRevision: UInt64, qualification: V2ActorServiceQualification,
          peers: [V2RealtimeShardDiscoveryPeer], sender: V2RealtimeShardSender,
          endpoint: V2RealtimeShardEndpoint, inbound: V2RealtimeShardInbound,
          publisher: V2RealtimeShardPublisher, beacon: V2RealtimeShardDiscoveryBeacon, resolutionTimeout: Duration,
-         fixedOwnerNodeID: String?) {
+         fixedOwnerNodeID: String) {
         self.fixedOwnerNodeID = fixedOwnerNodeID
         self.serviceQualification = qualification; self.signer = signer; self.rosterDigest = rosterDigest; self.membershipRevision = membershipRevision
         self.system = system; self.identity = identity; self.trust = trust; self.peers = peers; self.resolutionTimeout = resolutionTimeout
@@ -250,11 +241,6 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
         guard !stopped else { await notify(); return }
         qualificationObserver = notify
         await notify()
-    }
-    private func publishQualification() async {
-        guard fixedOwnerNodeID == nil, !stopped else { return }
-        serviceQualification.update(witnesses: reachable, membershipRevision: membershipRevision)
-        await qualificationObserver?()
     }
     func start() async throws {
         watcher = ShardReferenceWatcher(actorSystem: system) { [weak self] id in await self?.referenceTerminated(id) }
@@ -273,8 +259,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     private func workerFinished() { worker = nil }
     public func installPartitions(_ values: [V2RealtimeShardLeaseAdvertisement]) async throws {
         guard !stopped else { throw V2ActorAuthenticationError.overloaded }
-        guard values.isEmpty || (fixedOwnerNodeID.map { $0 == identity.nodeID }
-              ?? serviceQualification.membership.nodes.contains(identity.nodeID)) else {
+        guard values.isEmpty || (fixedOwnerNodeID == identity.nodeID && serviceQualification.snapshot() != nil) else {
             throw V2ActorAuthenticationError.forbidden
         }
         try await publisher.install(values, membershipRevision: membershipRevision)
@@ -282,7 +267,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     /// Appends explicitly provisioned ingress peers without changing Core authority.
     package func extendFixedGateways(peers proposed: [V2RealtimeShardDiscoveryPeer],
                                      gateways: [V2ActorTrustedService]) async throws {
-        guard fixedOwnerNodeID != nil, !stopped, proposed.count <= 64,
+        guard !stopped, proposed.count <= 64,
               Set(peers).isSubset(of: proposed), Set(proposed.map(\.nodeID)).count == proposed.count,
               Set(proposed.map { "\($0.address.lowercased()):\($0.port)" }).count == proposed.count else {
             throw V2ActorAuthenticationError.invalidConfiguration
@@ -302,7 +287,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
 
     public func reachableNodeIDs() -> Set<String> {
         guard !stopped else { return [] }
-        let members = fixedOwnerNodeID == nil ? serviceQualification.membership.nodes : Set(peers.map(\.nodeID))
+        let members = Set(peers.map(\.nodeID))
         return Set(reachable.filter { $0.value > .now }.keys).union([identity.nodeID]).intersection(members)
     }
     public func resolve(partitionID: Int) async throws -> V2RealtimeShardDescriptor {
@@ -380,11 +365,9 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
     private func refresh() async {
         ensurePollStarted(foreground: false)
         if let poll { await poll.value }
-        await publishQualification()
     }
     private func ensurePollStarted(foreground: Bool) {
-        guard !stopped, poll == nil,
-              fixedOwnerNodeID != nil || serviceQualification.membership.nodes.contains(identity.nodeID) else { return }
+        guard !stopped, poll == nil else { return }
         pollGeneration += 1
         let generation = pollGeneration
         let system = system, trust = trust, signer = signer, localIdentity = identity, rosterDigest = rosterDigest
@@ -424,7 +407,7 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
                                       advertisement.endpointID.node == beacon.id.node,
                                       beacon.id.node.endpoint.host == peer.address, beacon.id.node.endpoint.port == peer.port,
                                       advertisement.partitions.count <= 256,
-                                      advertisement.partitions.isEmpty || fixedOwnerNodeID == nil || fixedOwnerNodeID == peer.nodeID,
+                                      advertisement.partitions.isEmpty || fixedOwnerNodeID == peer.nodeID,
                                       Set(advertisement.partitions.map { $0.token.partitionID }).count == advertisement.partitions.count else { throw V2ActorAuthenticationError.wrongRecipient }
                                 // Preserve the exact opaque bytes bound by the host. Re-encoding
                                 // the ActorID is unnecessary and would replace the signed byte identity.
@@ -479,7 +462,6 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
             watchedIdentities.removeValue(forKey: nodeID)
             watchedDescriptors.removeValue(forKey: nodeID)
         }
-        await publishQualification()
         cache = cache.filter { (try? V2ActorProtobuf.decode(IMActorSystem.ActorID.self, from: $0.value.descriptor.endpointReference)) != id }
     }
     private func installDiscovered(_ result: DiscoveryResult) async {
@@ -515,14 +497,9 @@ public actor V2RealtimeShardTransportHandle: V2RealtimeShardTransport {
             // the watch await. The periodic reaper may run during that await; a
             // partially installed new reference must never appear expired.
             reachable[nodeID] = sameReference ? max(reachable[nodeID] ?? healthDeadline, healthDeadline) : healthDeadline
-            if fixedOwnerNodeID == nil {
-                serviceQualification.update(witnesses: reachable, membershipRevision: membershipRevision)
-            }
             watchedReferences[nodeID] = id
             watchedIdentities[nodeID] = discoveredIdentity
             watchedDescriptors[nodeID] = descriptor
-            await qualificationObserver?()
-            guard !stopped else { return }
             await watcher.observe(nodeID: nodeID, endpoint: endpoint)
             guard !stopped, appliedPollGeneration == result.generation else { return }
         }
@@ -646,13 +623,15 @@ func buildRealtimeShardTransport(system: IMActorSystem, identity: V2GatewayRealt
     address: String, port: Int, signer: V2ActorSigningIdentity, trust: V2ActorTrustStore,
     serving: any V2RealtimeShardServing, serviceOwnerAccess: [V2ActorServiceID: Set<String>],
     discoveryPeers: [V2RealtimeShardDiscoveryPeer], limits: V2RealtimeTransportLimits,
-    serviceQualification: V2ActorServiceQualification? = nil, fixedOwnerNodeID: String? = nil) throws -> V2RealtimeShardTransportHandle {
+    serviceQualification: V2ActorServiceQualification, fixedOwnerNodeID: String) throws -> V2RealtimeShardTransportHandle {
     guard identity.serviceID == signer.serviceID.rawValue, !serviceOwnerAccess.isEmpty,
           discoveryPeers.count <= 64, Set(discoveryPeers.map(\.nodeID)).count == discoveryPeers.count,
           discoveryPeers.allSatisfy({ !$0.nodeID.isEmpty && !$0.serviceID.isEmpty && !$0.address.isEmpty && (1...65_535).contains($0.port) }) else { throw V2ActorAuthenticationError.invalidConfiguration }
     try trust.validateRealtimeReceiver(identity)
-    try trust.validateRealtimeRoster(discoveryPeers, local: identity, address: address, port: port,
-        requiresLocalMember: serviceQualification?.membership.nodes.contains(identity.nodeID) ?? true)
+    try trust.validateRealtimeRoster(discoveryPeers, local: identity, address: address, port: port)
+    guard serviceQualification.localNodeID == identity.nodeID else { throw V2ActorAuthenticationError.invalidConfiguration }
+    let roster = Dictionary(uniqueKeysWithValues: discoveryPeers.map { ($0.nodeID, $0.serviceID) })
+    let digest = try v2RealtimeOwnerDigest(roster: roster, fixedOwnerNodeID: fixedOwnerNodeID)
     let inbound = V2RealtimeShardInbound(identity: identity, signer: signer, trust: trust, serving: serving,
         serviceOwnerAccess: serviceOwnerAccess, limits: limits, diagnostic: { stage in
             system.log.warning("Realtime shard authentication rejected", metadata: ["realtime/authentication_stage": "\(stage)"])
@@ -660,29 +639,10 @@ func buildRealtimeShardTransport(system: IMActorSystem, identity: V2GatewayRealt
     let endpoint = V2RealtimeShardEndpoint(actorSystem: system, service: inbound)
     let endpointReference = try V2ActorProtobuf.encode(endpoint.id)
     inbound.bindEndpointReference(endpointReference)
-    let roster = Dictionary(uniqueKeysWithValues: discoveryPeers.map { ($0.nodeID, $0.serviceID) })
-    let nodes = Set(roster.keys)
-    let qualificationRoster: Set<String>
-    if let fixedOwnerNodeID {
-        guard nodes.contains(fixedOwnerNodeID), nodes.contains(identity.nodeID) else {
-            throw V2ActorAuthenticationError.invalidConfiguration
-        }
-        qualificationRoster = [identity.nodeID]
-    } else {
-        qualificationRoster = nodes
-    }
-    guard serviceQualification?.matches(localNodeID: identity.nodeID, roster: qualificationRoster) != false else {
-        throw V2ActorAuthenticationError.invalidConfiguration
-    }
-    let qualification = try serviceQualification ?? V2ActorServiceQualification(localNodeID: identity.nodeID, roster: qualificationRoster)
-    // Fixed-owner discovery binds the Core. Each ingress still requires explicit local trust.
-    // A fixed Core grants publication independently of Gateway reachability.
-    let membership = try fixedOwnerNodeID == nil ? qualification.membership : .init(revision: 1, current: nodes)
-    let digest = try v2RealtimeMembershipDigest(roster: roster, membership: membership, fixedOwnerNodeID: fixedOwnerNodeID)
-    let membershipRevision = membership.revision
+    let membershipRevision: UInt64 = 1
     let publisher = V2RealtimeShardPublisher(identity: identity, signer: signer, endpointID: endpoint.id, endpointReference: endpointReference, trust: trust, roster: roster, rosterDigest: digest, membershipRevision: membershipRevision)
     let beacon = V2RealtimeShardDiscoveryBeacon(actorSystem: system, publisher: publisher)
-    return V2RealtimeShardTransportHandle(system: system, identity: identity, trust: trust, signer: signer, rosterDigest: digest, membershipRevision: membershipRevision, qualification: qualification,
+    return V2RealtimeShardTransportHandle(system: system, identity: identity, trust: trust, signer: signer, rosterDigest: digest, membershipRevision: membershipRevision, qualification: serviceQualification,
         peers: discoveryPeers,
         sender: try V2RealtimeShardSender(system: system, signer: signer, trust: trust, limits: limits, incarnation: identity.incarnationID,
             initialReference: .init(identity: identity, endpointReference: endpointReference, address: address, port: port)),

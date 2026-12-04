@@ -23,7 +23,7 @@ struct PostgresV2RoomRecoveryStoreTests {
                 VALUES (\(bind: room.uuidValue!), \(bind: user.uuidValue!), 0)
                 """).run()
             let store = try PostgresV2RoomRecoveryStore(database: database, schema: schema)
-            let page = try await store.rooms(actorUserID: user, after: nil, limit: 100)
+            let page = try await store.roomsWithTopology(actorUserID: user, after: nil, limit: 100, shardID: "room-a").slice
             #expect(page.entries.map(\.roomID) == [room])
             #expect(page.entries.first?.viewerMembershipRevision == 0)
             #expect(!page.hasMore)
@@ -198,7 +198,7 @@ struct PostgresV2RoomRecoveryStoreTests {
             var pages = 0, stateBatches = 0
             let start = ContinuousClock.now
             while true {
-                let page = try await store.rooms(actorUserID: actor, after: after, limit: 100)
+                let page = try await store.roomsWithTopology(actorUserID: actor, after: after, limit: 100, shardID: "room-a").slice
                 pages += 1
                 #expect(page.entries.count <= 100)
                 #expect(pages <= count / 100)
@@ -254,17 +254,17 @@ struct PostgresV2RoomRecoveryStoreTests {
                     """).run()
             }
             let store = try PostgresV2RoomRecoveryStore(database: db, schema: schema)
-            let first = try await store.rooms(actorUserID: .init(uuid: user), after: nil, limit: 1)
+            let first = try await store.roomsWithTopology(actorUserID: .init(uuid: user), after: nil, limit: 1, shardID: "room-a").slice
             #expect(first.entries.map(\.roomID) == [.init(uuid: rooms[0])])
             #expect(first.hasMore)
-            let second = try await store.rooms(actorUserID: .init(uuid: user), after: first.scannedThrough, limit: 1)
+            let second = try await store.roomsWithTopology(actorUserID: .init(uuid: user), after: first.scannedThrough, limit: 1, shardID: "room-a").slice
             #expect(second.entries.isEmpty)
             #expect(second.scannedThrough == .init(uuid: rooms[1]))
             #expect(second.hasMore)
-            let third = try await store.rooms(actorUserID: .init(uuid: user), after: second.scannedThrough, limit: 1)
+            let third = try await store.roomsWithTopology(actorUserID: .init(uuid: user), after: second.scannedThrough, limit: 1, shardID: "room-a").slice
             #expect(third.entries.map(\.roomID) == [.init(uuid: rooms[2])])
             #expect(!third.hasMore)
-            let stranger = try await store.rooms(actorUserID: .init(uuid: UUID()), after: nil, limit: 100)
+            let stranger = try await store.roomsWithTopology(actorUserID: .init(uuid: UUID()), after: nil, limit: 100, shardID: "room-a").slice
             #expect(stranger.entries.isEmpty && !stranger.hasMore)
         }
     }
@@ -295,7 +295,7 @@ struct PostgresV2RoomRecoveryStoreTests {
                 try await store.states(roomIDs: [], actorUserID: actor)
             }
             await #expect(throws: V2RoomRecoveryReadError.invalidRequest) {
-                try await store.rooms(actorUserID: actor, after: nil, limit: 101)
+                try await store.roomsWithTopology(actorUserID: actor, after: nil, limit: 101, shardID: "room-a").slice
             }
         }
     }

@@ -14,19 +14,19 @@ public struct V2UserRoomDirectoryCursorCodec: Sendable {
             for: Data("im-v2-user-room-directory-v1".utf8), using: SymmetricKey(data: key))))
     }
 
-    public func encode(userID: UserID, topologyGeneration: String, storeIndex: Int, after: RoomID?) throws -> String {
+    public func encode(userID: UserID, topologyGeneration: String, after: RoomID?) throws -> String {
         guard userID.uuidValue != nil, !topologyGeneration.isEmpty, topologyGeneration.utf8.count <= 128,
-              storeIndex >= 0, storeIndex <= Int(Int32.max), after == nil || after?.uuidValue != nil
+              after == nil || after?.uuidValue != nil
         else { throw V2RoomRecoveryReadError.invalidCursor }
         let payload = try JSONEncoder().encode(Payload(version: 1, userID: userID.rawValue,
-            topology: topologyGeneration, storeIndex: storeIndex, after: after?.rawValue))
+            topology: topologyGeneration, storeIndex: 0, after: after?.rawValue))
         let signature = Data(HMAC<SHA256>.authenticationCode(for: payload, using: key))
         let result = payload.base64EncodedString() + "." + signature.base64EncodedString()
         guard result.utf8.count <= Self.maximumBytes else { throw V2RoomRecoveryReadError.invalidCursor }
         return result
     }
 
-    public func decode(_ cursor: String, userID: UserID, storeCount: Int) throws -> Position {
+    public func decode(_ cursor: String, userID: UserID) throws -> Position {
         guard !cursor.isEmpty, cursor.utf8.count <= Self.maximumBytes else { throw V2RoomRecoveryReadError.invalidCursor }
         let components = cursor.split(separator: ".", omittingEmptySubsequences: false)
         guard components.count == 2, let payload = Data(base64Encoded: String(components[0])),
@@ -36,17 +36,16 @@ public struct V2UserRoomDirectoryCursorCodec: Sendable {
               let encodedUser = try? UserID(value.userID), encodedUser == userID
         else { throw V2RoomRecoveryReadError.invalidCursor }
         guard !value.topology.isEmpty, value.topology.utf8.count <= 128 else { throw V2RoomRecoveryReadError.invalidCursor }
-        guard value.storeIndex >= 0, value.storeIndex < storeCount else { throw V2RoomRecoveryReadError.invalidCursor }
+        guard value.storeIndex == 0 else { throw V2RoomRecoveryReadError.invalidCursor }
         let after: RoomID?
         if let raw = value.after {
             guard let parsed = try? RoomID(raw), parsed.uuidValue != nil else { throw V2RoomRecoveryReadError.invalidCursor }
             after = parsed
         } else { after = nil }
-        return .init(storeIndex: value.storeIndex, after: after, topologyGeneration: value.topology)
+        return .init(after: after, topologyGeneration: value.topology)
     }
 
     public struct Position: Equatable, Sendable {
-        public let storeIndex: Int
         public let after: RoomID?
         public let topologyGeneration: String
     }

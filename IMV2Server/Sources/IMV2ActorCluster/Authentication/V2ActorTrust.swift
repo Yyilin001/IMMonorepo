@@ -201,13 +201,11 @@ public struct V2ActorTrustStore: Sendable {
     /// The realtime shard roster is explicit; service-name fallbacks do not
     /// create undeclared node identities or allow discovery to expand trust.
     package func validateRealtimeRoster(_ peers: [V2RealtimeShardDiscoveryPeer],
-                               local: V2GatewayRealtimeIdentity, address: String, port: Int,
-                               requiresLocalMember: Bool = true) throws {
+                               local: V2GatewayRealtimeIdentity, address: String, port: Int) throws {
         guard !peers.isEmpty, peers.count <= 64,
               Set(peers.map(\.nodeID)).count == peers.count,
               Set(peers.map { "\($0.address):\($0.port)" }).count == peers.count,
-              (peers.contains(where: { $0.nodeID == local.nodeID && $0.serviceID == local.serviceID && $0.address == address && $0.port == port })
-               || (!requiresLocalMember && !peers.contains(where: { $0.nodeID == local.nodeID }))) else {
+              peers.contains(where: { $0.nodeID == local.nodeID && $0.serviceID == local.serviceID && $0.address == address && $0.port == port }) else {
             throw V2ActorAuthenticationError.invalidConfiguration
         }
         for peer in peers {

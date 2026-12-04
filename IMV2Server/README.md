@@ -31,6 +31,8 @@
 
 服务运行时只支持一个固定的 Room Core。接入 Gateway 可以独立部署并扩容。旧的多 Room Host 配置、Placement/Host Supervisor 可执行产品和房间分区转移命令已退役。历史集群诊断需使用对应的旧源码版本。
 
+实时分区也由这个 Core 独占。Gateway 的发现、上线或掉线只影响连通性，不会授予或续期 Core 的服务资格。分区投递仍受 PostgreSQL 租约期限限制。进程资格一旦撤销，只能由取得新写入代次的 Core 重新提供服务。
+
 用一个 `IMV2ServerApp` 进程同时运行 TCP Gateway 和 Room Core。Room、用户和控制存储共用一个 PostgreSQL database 的 `im_v2` schema。所有进程使用相同的 Room、用户存储 ID，业务侧只配置一个 Room 存储和一个用户存储。按上文安装当前 schema，再安装实时 journal。
 
 ```sh

@@ -2,8 +2,7 @@ import Foundation
 import IMV2ActorContracts
 import IMV2ServerContracts
 
-/// One owned worker controls all local partitions. Membership chooses a
-/// candidate; only confirmed PostgreSQL leases authorize that candidate.
+/// The fixed Core uses one worker to claim and renew its PostgreSQL partition leases.
 actor GatewayRealtimePartitionControl {
     struct Installed: Sendable {
         let lease: V2RealtimePartitionLease
@@ -26,9 +25,6 @@ actor GatewayRealtimePartitionControl {
     private var installed: [Int: Installed] = [:]
     private var pendingClaim: (ids: [Int], token: UUID)?
     private var worker: Task<Void, Never>?
-    private var tickSleep: Task<Void, Never>?
-    private var reconciliationPending = false
-    private var observedGeneration: UUID?
     private var startup: Task<Void, any Error>?
     private var shutdownTask: Task<Void, any Error>?
     private var closed = false
@@ -36,17 +32,14 @@ actor GatewayRealtimePartitionControl {
     private let leaseDuration: TimeInterval = 30
     private let safetyMargin: Duration = .milliseconds(500)
 
-    init(identity: V2GatewayRealtimeIdentity, roster: Set<String>,
+    init(identity: V2GatewayRealtimeIdentity,
          store: any V2RealtimePartitionLeaseStore, qualification: V2ActorServiceQualification,
          rotatePartitions: @escaping @Sendable () async -> Set<Int> = { [] },
          install: @escaping @Sendable ([Installed]) async throws -> Void) throws {
-        guard qualification.matches(localNodeID: identity.nodeID, roster: roster),
-              !roster.isEmpty, roster.count <= 64,
-              roster.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
-            throw V2ActorContractError.invalidConfiguration("realtime partition roster")
+        guard qualification.localNodeID == identity.nodeID else {
+            throw V2ActorContractError.invalidConfiguration("realtime partition controller identity")
         }
         self.identity = identity; self.store = store; self.qualification = qualification
-        self.observedGeneration = qualification.snapshot()?.generation
         self.rotatePartitions = rotatePartitions; self.install = install
     }
 
@@ -71,17 +64,7 @@ actor GatewayRealtimePartitionControl {
 
     private func run() async {
         while !closed, !Task.isCancelled {
-            if !reconciliationPending {
-                let sleep = Task<Void, Never> {
-                    do { try await Task.sleep(for: .seconds(5)) } catch {}
-                }
-                // Only this delay is cancelled on a new proof. Actual SQL is
-                // owned by the serial worker and must settle before another tick.
-                tickSleep = sleep
-                await sleep.value
-                tickSleep = nil
-            }
-            reconciliationPending = false
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
             guard !closed, !Task.isCancelled else { break }
             do { try await tick() }
             catch {
@@ -98,31 +81,17 @@ actor GatewayRealtimePartitionControl {
     private func current(_ proof: V2ActorServiceQualification.Snapshot) -> Bool {
         !closed && qualification.snapshot()?.generation == proof.generation
     }
-    /// Observer calls this after qualification updates; it owns no SQL. A
-    /// single independent watchdog also checks the exact qualification expiry.
+    /// Withdrawal does no SQL. The worker settles in-flight writes before releasing leases.
     func qualificationDidChange() async {
-        guard !closed else { return }
-        let proof = qualification.snapshot()
-        if observedGeneration != proof?.generation {
-            observedGeneration = proof?.generation
-            if proof != nil {
-                reconciliationPending = true
-                tickSleep?.cancel()
-            }
+        guard !closed, !installed.isEmpty else { return }
+        if qualification.snapshot() == nil {
+            installed.removeAll()
+        } else {
+            let now = ContinuousClock.now
+            guard installed.values.contains(where: { $0.deadline <= now }) else { return }
+            installed = installed.filter { $0.value.deadline > now }
         }
-        var next: [Int: Installed] = [:]
-        if let proof {
-            for (id, value) in installed where value.qualificationGeneration == proof.generation {
-                let deadline = min(value.databaseDeadline, proof.validUntil)
-                if deadline > .now {
-                    next[id] = .init(lease: value.lease, deadline: deadline,
-                        databaseDeadline: value.databaseDeadline, qualificationGeneration: proof.generation)
-                }
-            }
-        }
-        let changed = next.count != installed.count || next.contains { installed[$0.key]?.deadline != $0.value.deadline }
-        installed = next
-        if changed { try? await publishCurrent() }
+        try? await publishCurrent()
     }
     private func watchQualification() async {
         while !closed && !Task.isCancelled {
@@ -138,14 +107,9 @@ actor GatewayRealtimePartitionControl {
             !closed && $0.qualificationGeneration == generation && $0.deadline > .now
         }.sorted { $0.lease.partitionID < $1.lease.partitionID }
         try await install(values)
-        // A late installation callback cannot reinstate a retired generation.
-        // Production serving also synchronously checks shared qualification.
-        if closed || qualification.snapshot()?.generation != generation
-            || values.contains(where: { $0.deadline > (qualification.snapshot()?.validUntil ?? .now) }) {
-            // Reconcile against the current generation, rather than deleting
-            // a successor that an observer may have retained across the await.
-            if closed { installed.removeAll(); try await install([]) }
-            else { await qualificationDidChange(); try await publishCurrent() }
+        if !values.isEmpty, closed || qualification.snapshot() == nil {
+            installed.removeAll()
+            try await install([])
         }
     }
     private func require(_ proof: V2ActorServiceQualification.Snapshot) async throws {
@@ -223,10 +187,10 @@ actor GatewayRealtimePartitionControl {
         proof: V2ActorServiceQualification.Snapshot) -> [Int: Installed] {
         let now = ContinuousClock.now
         var result: [Int: Installed] = [:]
-        guard current(proof), let latest = qualification.snapshot() else { return result }
+        guard current(proof) else { return result }
         for lease in leases {
             let databaseDeadline = began + .seconds(lease.remainingLeaseSeconds) - safetyMargin
-            let deadline = min(databaseDeadline, latest.validUntil)
+            let deadline = min(databaseDeadline, proof.validUntil)
             guard lease.identity == identity, deadline > now else { continue }
             result[lease.partitionID] = .init(lease: lease, deadline: deadline,
                 databaseDeadline: databaseDeadline, qualificationGeneration: proof.generation)
@@ -237,7 +201,6 @@ actor GatewayRealtimePartitionControl {
     func shutdown() async throws {
         if let shutdownTask { try await shutdownTask.value; return }
         closed = true
-        tickSleep?.cancel()
         let task = Task { try await self.drain() }
         shutdownTask = task
         try await task.value

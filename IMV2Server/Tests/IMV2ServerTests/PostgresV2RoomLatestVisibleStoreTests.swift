@@ -413,7 +413,7 @@ struct PostgresV2RoomLatestVisibleStoreTests {
             let start = ContinuousClock.now
             var after: RoomID?, visited: Set<RoomID> = [], batches = 0
             while true {
-                let page = try await states.rooms(actorUserID: actor, after: after, limit: 100)
+                let page = try await states.roomsWithTopology(actorUserID: actor, after: after, limit: 100, shardID: "room-a").slice
                 let ids = page.entries.map(\.roomID)
                 #expect(ids.count == 100 && Set(ids).isDisjoint(with: visited))
                 visited.formUnion(ids)

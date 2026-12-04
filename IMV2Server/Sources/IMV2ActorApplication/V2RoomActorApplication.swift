@@ -258,7 +258,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         serviceOwnerAccess: [V2ActorServiceID: Set<String>],
         discoveryPeers: [V2RealtimeShardDiscoveryPeer],
         limits: V2RealtimeTransportLimits = .init(),
-        serviceQualification: V2ActorServiceQualification? = nil,
+        serviceQualification: V2ActorServiceQualification,
         fixedOwnerNodeID: String) async throws -> V2RealtimeShardTransportHandle {
         guard !creatingRealtimeTransport else { throw V2RoomActorApplicationError.invalidRole }
         creatingRealtimeTransport = true

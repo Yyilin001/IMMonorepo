@@ -96,8 +96,8 @@ public actor V2RoomClusterClientNode {
         serviceOwnerAccess: [V2ActorServiceID: Set<String>],
         discoveryPeers: [V2RealtimeShardDiscoveryPeer],
         limits: V2RealtimeTransportLimits = .init(),
-        serviceQualification: V2ActorServiceQualification? = nil,
-        fixedOwnerNodeID: String? = nil) async throws -> V2RealtimeShardTransportHandle {
+        serviceQualification: V2ActorServiceQualification,
+        fixedOwnerNodeID: String) async throws -> V2RealtimeShardTransportHandle {
         guard let system, realtimeShards == nil, acceptingRealtime else { throw V2ActorAuthenticationError.invalidConfiguration }
         let handle = try buildRealtimeShardTransport(system: system, identity: identity,
             address: configuration.host, port: configuration.port, signer: signer, trust: trust,

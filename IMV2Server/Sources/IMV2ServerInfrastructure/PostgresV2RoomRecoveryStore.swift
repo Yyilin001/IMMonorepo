@@ -5,7 +5,7 @@ import IMV2Core
 import SQLKit
 
 /// 按身份索引的恢复读取；两个入口都不读取全局活动排名。
-public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirectoryReading {
+public struct PostgresV2RoomRecoveryStore: V2RoomStateReading {
     private let database: any Database
     private let schema: String
 
@@ -118,43 +118,6 @@ public struct PostgresV2RoomRecoveryStore: V2RoomStateReading, V2UserRoomDirecto
         return result
     }
 
-    public func rooms(actorUserID: UserID, after: RoomID?, limit: Int) async throws -> V2UserRoomDirectorySlice {
-        guard limit > 0, limit <= 100, let actor = actorUserID.uuidValue,
-              after == nil || after?.uuidValue != nil else { throw V2RoomRecoveryReadError.invalidRequest }
-        guard let sql = database as? any SQLDatabase else { throw V2RoomRecoveryReadError.corruptPersistence }
-        let predicate: SQLQueryString = if let after { "member.room_id > \(bind: after.uuidValue!)" } else { "TRUE" }
-        let rows = try await sql.raw("""
-            WITH candidates AS MATERIALIZED (
-                SELECT member.room_id, member.joined_revision
-                FROM \(unsafeRaw: schema).room_memberships AS member
-                WHERE member.user_id = \(bind: actor) AND member.left_revision IS NULL AND \(predicate)
-                ORDER BY member.room_id LIMIT \(bind: limit + 1)
-            )
-            SELECT candidate.room_id, candidate.joined_revision, room.room_kind, room.owner_epoch,
-                   room.membership_revision
-            FROM candidates AS candidate
-            LEFT JOIN LATERAL (
-                SELECT room_kind, owner_epoch, membership_revision, room_shard_id
-                FROM \(unsafeRaw: schema).rooms WHERE room_id = candidate.room_id LIMIT 1
-            ) AS room ON TRUE
-            ORDER BY candidate.room_id
-            """).all(decoding: RecoveryDirectoryRow.self)
-        let hasMore = rows.count > limit
-        let scanned = Array(rows.prefix(limit))
-        var seen: Set<UUID> = []
-        var entries: [V2UserRoomDirectoryEntry] = []
-        for row in scanned {
-            guard seen.insert(row.roomID).inserted else { throw V2RoomRecoveryReadError.corruptPersistence }
-            guard let kind = row.roomKind, let epoch = row.ownerEpoch, let revision = row.membershipRevision else { continue }
-            guard let kind = V2RoomKind(rawValue: kind), epoch >= 0, row.joinedRevision >= 0 else {
-                throw V2RoomRecoveryReadError.corruptPersistence
-            }
-            guard row.joinedRevision <= revision else { continue }
-            entries.append(try .init(roomID: .init(uuid: row.roomID), roomKind: kind,
-                viewerMembershipRevision: UInt64(row.joinedRevision), ownerEpoch: UInt64(epoch)))
-        }
-        return .init(entries: entries, scannedThrough: scanned.last.map { .init(uuid: $0.roomID) }, hasMore: hasMore)
-    }
 }
 
 private struct RecoveryStateRow: Decodable {
@@ -168,18 +131,6 @@ private struct RecoveryStateRow: Decodable {
     enum CodingKeys: String, CodingKey {
         case roomID = "room_id", ownerEpoch = "owner_epoch", joinedRevision = "joined_revision"
         case head, trimmed, readThrough = "read_through", ownSequence = "own_sequence"
-    }
-}
-
-private struct RecoveryDirectoryRow: Decodable {
-    let roomID: UUID
-    let joinedRevision: Int64
-    let roomKind: String?
-    let ownerEpoch: Int64?
-    let membershipRevision: Int64?
-    enum CodingKeys: String, CodingKey {
-        case roomID = "room_id", joinedRevision = "joined_revision", roomKind = "room_kind"
-        case ownerEpoch = "owner_epoch", membershipRevision = "membership_revision"
     }
 }
 
@@ -201,17 +152,16 @@ extension PostgresV2RoomRecoveryStore {
     /// Membership, physical ownership and topology use one statement snapshot.
     /// The left join emits the generation even for an empty directory page.
     package func roomsWithTopology(actorUserID: UserID, after: RoomID?, limit: Int,
-                                   controlSchema: String, physicalStoreShardIDs: Set<String>) async throws
+                                   shardID: String) async throws
         -> (slice: V2UserRoomDirectorySlice, generation: UUID) {
         guard limit > 0, limit <= 100, let actor = actorUserID.uuidValue,
               after == nil || after?.uuidValue != nil,
-              controlSchema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
-              !physicalStoreShardIDs.isEmpty,
+              !shardID.isEmpty,
               let sql = database as? any SQLDatabase else { throw V2RoomRecoveryReadError.invalidRequest }
         let predicate: SQLQueryString = if let after { "member.room_id > \(bind: after.uuidValue!)" } else { "TRUE" }
         let rows = try await sql.raw("""
             WITH topology AS MATERIALIZED (
-                SELECT generation FROM \(unsafeRaw: controlSchema).room_recovery_topology WHERE singleton = true
+                SELECT generation FROM \(unsafeRaw: schema).room_recovery_topology WHERE singleton = true
             ), candidates AS MATERIALIZED (
                 SELECT member.room_id, member.joined_revision
                 FROM \(unsafeRaw: schema).room_memberships AS member
@@ -220,7 +170,7 @@ extension PostgresV2RoomRecoveryStore {
             )
             SELECT topology.generation, candidate.room_id, candidate.joined_revision,
                    room.room_kind, room.owner_epoch, room.membership_revision,
-                   room.room_shard_id, room.owner_epoch AS route_epoch
+                   room.room_shard_id
             FROM topology
             LEFT JOIN candidates AS candidate ON TRUE
             LEFT JOIN LATERAL (
@@ -243,10 +193,9 @@ extension PostgresV2RoomRecoveryStore {
                 throw V2RoomRecoveryReadError.corruptPersistence
             }
             guard joined <= revision else { continue }
-            guard let shard = row.roomShardID, let routeEpoch = row.routeEpoch else { throw V2RoomShardRouteError.roomNotFound }
-            let route = try V2RoomShardRoute(shardID: shard, epoch: routeEpoch)
-            guard physicalStoreShardIDs.contains(route.shardID) else { continue }
-            guard UInt64(route.epoch) == UInt64(epoch) else { throw V2RoomRecoveryReadError.topologyChanged }
+            guard let shard = row.roomShardID else { throw V2RoomShardRouteError.roomNotFound }
+            let route = try V2RoomShardRoute(shardID: shard, epoch: epoch)
+            guard route.shardID == shardID else { continue }
             entries.append(try .init(roomID: .init(uuid: roomID), roomKind: kind,
                 viewerMembershipRevision: UInt64(joined), ownerEpoch: UInt64(epoch)))
         }
@@ -262,10 +211,9 @@ private struct DirectorySnapshotRow: Decodable {
     let ownerEpoch: Int64?
     let membershipRevision: Int64?
     let roomShardID: String?
-    let routeEpoch: Int64?
     enum CodingKeys: String, CodingKey {
         case generation, roomID = "room_id", joinedRevision = "joined_revision", roomKind = "room_kind"
         case ownerEpoch = "owner_epoch", membershipRevision = "membership_revision"
-        case roomShardID = "room_shard_id", routeEpoch = "route_epoch"
+        case roomShardID = "room_shard_id"
     }
 }

@@ -10,9 +10,8 @@ struct V2RoomActivationHostTests {
     @Test("a short operation budget does not shorten the observed authorization window")
     func pinSeparatesOperationAndAuthorizationBudgets() async throws {
         let captured = Mutex<V2RoomActivationLifetime?>(nil)
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
         let authorityLimit = ContinuousClock.now + .seconds(5)
-        _ = try #require(qualification.update(witnesses: ["b": authorityLimit], membershipRevision: 1))
+        let qualification = try V2ActorServiceQualification(localNodeID: "a", validUntil: authorityLimit)
         let fixture = try Fixture(qualification: qualification,
             restoreObserver: { context in captured.withLock { $0 = context.lifetime } })
         await fixture.host.start()
@@ -70,8 +69,6 @@ struct V2RoomActivationHostTests {
         _ = try await fixture.activate().value
         #expect(await fixture.host.snapshot().activeRooms == 1)
         qualification.revoke()
-        #expect(await fixture.host.snapshot().activeRooms == 0)
-        _ = qualification.update(witnesses: [:], membershipRevision: 1)
         #expect(await fixture.host.snapshot().activeRooms == 0)
         #expect((await fixture.host.stop(deadline: .now + .seconds(2))).completed)
         #expect(await fixture.host.snapshot().retiringRooms == 0)
@@ -298,8 +295,7 @@ struct V2RoomActivationHostTests {
 
     @Test("a cached execution handle observes proof revocation before Host notification")
     func executionHandleSeesRevocationSynchronously() async throws {
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        _ = qualification.update(witnesses: ["b": .now + .seconds(5)], membershipRevision: 1)
+        let qualification = V2ActorServiceQualification.standalone()
         let fixture = try Fixture(qualification: qualification)
         await fixture.host.start()
         guard case .ready(let token) = try await fixture.activate().value else { throw TestFailure.restore }
@@ -341,8 +337,7 @@ struct V2RoomActivationHostTests {
 
     @Test("qualification deadline stops service without depending on membership callbacks")
     func qualificationWatchdogExpires() async throws {
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        _ = qualification.update(witnesses: ["b": .now + .milliseconds(150)], membershipRevision: 1)
+        let qualification = try V2ActorServiceQualification(localNodeID: "a", validUntil: .now + .milliseconds(150))
         let fixture = try Fixture(qualification: qualification)
         await fixture.host.start()
         guard case .ready(let token) = try await fixture.activate().value else {
@@ -355,33 +350,6 @@ struct V2RoomActivationHostTests {
         #expect(!(await fixture.host.snapshot().accepting))
         #expect(!(await fixture.host.isAcceptingRequests))
         #expect(await fixture.host.readyTokens().isEmpty)
-        #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
-    }
-
-    @Test("same-generation qualification refresh preserves rooms and observes both extended and shortened deadlines", arguments: [false, true])
-    func qualificationRefreshKeepsExactDeadline(shortens: Bool) async throws {
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        let originalDeadline = ContinuousClock.now + (shortens ? .seconds(3) : .milliseconds(150))
-        let original = try #require(qualification.update(witnesses: ["b": originalDeadline], membershipRevision: 1))
-        let fixture = try Fixture(qualification: qualification)
-        await fixture.host.start()
-        guard case .ready(let token) = try await fixture.activate().value else { throw TestFailure.restore }
-        let refreshedDeadline = ContinuousClock.now + .milliseconds(400)
-        let refreshed = try #require(qualification.update(witnesses: ["b": refreshedDeadline], membershipRevision: 1))
-        #expect(refreshed.generation == original.generation)
-        await fixture.host.qualificationDidChange()
-        #expect(await fixture.host.isReady(token: token))
-        #expect(await fixture.store.acquireCount == 1)
-        if !shortens {
-            try await ContinuousClock().sleep(until: originalDeadline + .milliseconds(20))
-            #expect(await fixture.host.isReady(token: token))
-            #expect(await fixture.probe.closeCount == 0)
-        }
-        do { try await waitUntil { await fixture.probe.closeCount == 1 } }
-        catch { _ = await fixture.host.drain(deadline: .now + .seconds(2)); throw error }
-        #expect(!(await fixture.host.isReady(token: token)))
-        #expect(!(await fixture.host.isAcceptingRequests))
-        if shortens { #expect(ContinuousClock.now < originalDeadline) }
         #expect((await fixture.host.drain(deadline: .now + .seconds(2))).completed)
     }
 
@@ -889,8 +857,7 @@ struct V2RoomActivationHostTests {
         let budget = V2RoomCommandBudget(configuration: config)
         let gate = Gate()
         let invalidations = ReadInvalidationProbe()
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        _ = qualification.update(witnesses: ["b": .now + .seconds(10)], membershipRevision: 1)
+        let qualification = V2ActorServiceQualification.standalone()
         let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity,
             placement: FakePlacement(host: identity), configuration: config, budget: budget,
             classify: { $0.turnSchedulingClass }, factory: .init(recoveryBatch: { items in
@@ -968,8 +935,7 @@ struct V2RoomActivationHostTests {
         let budget = V2RoomCommandBudget(configuration: configuration)
         let readGate = Gate(), lateGate = Gate()
         let laneExecutions = ReadInvalidationProbe(), invalidations = ReadInvalidationProbe()
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: ["a", "b", "c"])
-        _ = qualification.update(witnesses: ["b": .now + .seconds(10)], membershipRevision: 1)
+        let qualification = V2ActorServiceQualification.standalone()
         let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity,
             placement: FakePlacement(host: identity), configuration: configuration, budget: budget,
             classify: { $0.turnSchedulingClass }, factory: .init(pureRoomLogPull: { token, request, _ in

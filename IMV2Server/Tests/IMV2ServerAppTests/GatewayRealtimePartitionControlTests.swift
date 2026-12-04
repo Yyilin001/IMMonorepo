@@ -24,9 +24,9 @@ struct GatewayRealtimePartitionControlTests {
     func fixedCorePublishesChangedDeadlinesOnce() async throws {
         let identity = V2GatewayRealtimeIdentity(nodeID: "core", serviceID: "core", incarnationID: UUID())
         let counts = Mutex<[Int]>([])
-        let control = try GatewayRealtimePartitionControl(identity: identity, roster: ["core"],
+        let control = try GatewayRealtimePartitionControl(identity: identity,
             store: PartitionControllerControlledStore(),
-            qualification: V2ActorServiceQualification(localNodeID: "core", roster: ["core"]),
+            qualification: V2ActorServiceQualification(localNodeID: "core"),
             install: { values in counts.withLock { $0.append(values.count) } })
         try await control.start()
         let deadline = ContinuousClock.now + .seconds(9)
@@ -37,55 +37,23 @@ struct GatewayRealtimePartitionControlTests {
         #expect(counts.withLock { $0 } == [256, 256, 0])
     }
 
-    @Test("A standby starts against the committed roster without claiming a lease")
-    func standbyControllerDoesNotAcquireAuthority() async throws {
+    @Test("a controller requires the local process identity")
+    func rejectsOtherProcessIdentity() throws {
         let identity = V2GatewayRealtimeIdentity(nodeID: "b", serviceID: "b", incarnationID: UUID())
-        let roster: Set<String> = ["a"]
-        let qualification = try V2ActorServiceQualification(localNodeID: "b",
-            membership: .init(revision: 1, current: roster), allowNonMember: true)
-        let store = PartitionControllerControlledStore()
-        let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
-        let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster,
-            store: store, qualification: qualification,
-            install: { values in installations.withLock { $0 = values } })
-        try await controller.start()
-        #expect(qualification.snapshot() == nil)
-        #expect(await store.counts().claims == 0)
-        #expect(await store.counts().renewals == 0)
-        #expect(await controller.pressureSnapshot().installed == 0)
-        #expect(installations.withLock { $0.isEmpty })
-        try await controller.shutdown()
-    }
-
-    @Test("Qualification recovery wakes the serial lease worker before its periodic tick")
-    func qualificationRecoveryDoesNotWaitForPeriodicTick() async throws {
-        let identity = V2GatewayRealtimeIdentity(nodeID: "a", serviceID: "a", incarnationID: UUID())
-        let roster: Set<String> = ["a", "b", "c"]
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
-        let store = PartitionControllerControlledStore()
-        let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster,
-            store: store, qualification: qualification, install: { _ in })
-        try await controller.start()
-        #expect(await store.counts().claims == 0)
-        qualification.update(witnesses: ["b": .now + .seconds(30)], membershipRevision: 1)
-        await controller.qualificationDidChange()
-        let deadline = ContinuousClock.now + .seconds(1)
-        while await controller.pressureSnapshot().installed == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        let qualification = try V2ActorServiceQualification(localNodeID: "a")
+        #expect(throws: V2ActorContractError.self) {
+            try GatewayRealtimePartitionControl(identity: identity, store: PartitionControllerControlledStore(),
+                qualification: qualification, install: { _ in })
         }
-        #expect(await controller.pressureSnapshot().installed > 0)
-        #expect(await store.counts().claims == 1)
-        try await controller.shutdown()
-        #expect(await store.retainedCount() == 0)
     }
 
-    @Test("A fixed three-voter roster without a majority never claims or renews")
+    @Test("a revoked Core cannot claim any partitions")
     func unqualifiedControllerDoesNotAcquireAuthority() async throws {
         let identity = V2GatewayRealtimeIdentity(nodeID: "a", serviceID: "a", incarnationID: UUID())
-        let roster: Set<String> = ["a", "b", "c"]
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
+        let qualification = try V2ActorServiceQualification(localNodeID: "a")
+        qualification.revoke()
         let store = PartitionControllerControlledStore()
-        let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
+        let controller = try GatewayRealtimePartitionControl(identity: identity, store: store,
             qualification: qualification, install: { _ in })
         try await controller.start()
         #expect(await store.counts().claims == 0)
@@ -94,60 +62,48 @@ struct GatewayRealtimePartitionControlTests {
         try await controller.shutdown()
     }
 
-    @Test("Revocation or membership change withdraws service while an actual renewal is still pending", arguments: [false, true])
-    func qualificationLossFencesLateRenewal(membershipChange: Bool) async throws {
+    @Test("process revocation withdraws service while an actual renewal is still pending")
+    func qualificationLossFencesLateRenewal() async throws {
         let identity = V2GatewayRealtimeIdentity(nodeID: "a", serviceID: "a", incarnationID: UUID())
-        let roster: Set<String> = ["a", "b", "c"]
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
-        qualification.update(witnesses: ["b": .now + .seconds(30)], membershipRevision: 1)
+        let qualification = try V2ActorServiceQualification(localNodeID: "a")
         let gate = PartitionControllerGate()
-        let recoveryGate = PartitionControllerGate()
-        let store = PartitionControllerControlledStore(renewGate: gate, recoveryClaimGate: recoveryGate)
+        let store = PartitionControllerControlledStore(renewGate: gate)
         let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
-        let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
+        let controller = try GatewayRealtimePartitionControl(identity: identity, store: store,
             qualification: qualification,
             install: { values in installations.withLock { $0 = values } })
         do {
             try await controller.start()
             #expect(!installations.withLock { $0.isEmpty })
             await gate.waitEntered() // The unchanged production five-second tick.
-            if membershipChange {
-                try qualification.installMembership(.init(revision: 2, current: roster, next: ["a", "c", "d"]))
-            } else { qualification.revoke() }
+            qualification.revoke()
             await controller.qualificationDidChange()
             #expect(installations.withLock { $0.isEmpty })
             #expect(await controller.pressureSnapshot().installed == 0)
             #expect(await store.counts().releases == 0) // No cleanup races actual renewal SQL.
-            // A fresh proof must not authorize the response submitted by the old proof.
-            qualification.update(witnesses: ["c": .now + .seconds(30)], membershipRevision: membershipChange ? 2 : 1)
-            await controller.qualificationDidChange()
             await gate.release()
             let settleDeadline = ContinuousClock.now + .seconds(2)
             while await store.counts().releases == 0, ContinuousClock.now < settleDeadline { await Task.yield() }
-            await recoveryGate.waitEntered()
             #expect(await controller.pressureSnapshot().installed == 0)
             #expect(installations.withLock { $0.isEmpty }) // Old renewal did not restore service.
-            await recoveryGate.release()
             try await controller.shutdown()
             #expect(installations.withLock { $0.isEmpty })
             let counts = await store.counts()
-            #expect(counts.claims == 2 && counts.renewals == 1 && counts.releases > 0)
+            #expect(counts.claims == 1 && counts.renewals == 1 && counts.releases > 0)
             #expect(await store.retainedCount() == 0)
         } catch {
-            await gate.release(); await recoveryGate.release(); try? await controller.shutdown(); throw error
+            await gate.release(); try? await controller.shutdown(); throw error
         }
     }
 
     @Test("Closing during an actual claim cannot install its late authority")
     func closedControllerDrainsLateClaim() async throws {
         let identity = V2GatewayRealtimeIdentity(nodeID: "a", serviceID: "a", incarnationID: UUID())
-        let roster: Set<String> = ["a", "b", "c"]
-        let qualification = try V2ActorServiceQualification(localNodeID: "a", roster: roster)
-        qualification.update(witnesses: ["b": .now + .seconds(30)], membershipRevision: 1)
+        let qualification = try V2ActorServiceQualification(localNodeID: "a")
         let gate = PartitionControllerGate()
         let store = PartitionControllerControlledStore(claimGate: gate)
         let nonemptyInstalls = Mutex(0)
-        let controller = try GatewayRealtimePartitionControl(identity: identity, roster: roster, store: store,
+        let controller = try GatewayRealtimePartitionControl(identity: identity, store: store,
             qualification: qualification, install: { values in
                 if !values.isEmpty { nonemptyInstalls.withLock { $0 += 1 } }
             })
@@ -212,7 +168,7 @@ struct GatewayRealtimePartitionControlTests {
                 .init(nodeID: hostID.nodeID, serviceID: hostID.serviceID, address: "127.0.0.1", port: hostPort),
                 .init(nodeID: viewerID.nodeID, serviceID: viewerID.serviceID, address: "127.0.0.1", port: viewerPort)
             ]
-            let roster = Set(peers.map(\.nodeID)), qualification = try V2ActorServiceQualification(localNodeID: hostID.nodeID, roster: roster)
+            let qualification = try V2ActorServiceQualification(localNodeID: hostID.nodeID)
             let access: [V2ActorServiceID: Set<String>] = [hostSigner.serviceID: ["rooms"], viewerSigner.serviceID: ["rooms"]]
             let ingress = PartitionOutageIngress()
             let hd = try buildRealtimeTransport(system: hostSystem, identity: hostID, address: "127.0.0.1", port: hostPort,
@@ -225,23 +181,18 @@ struct GatewayRealtimePartitionControlTests {
             service = serving
             let hs = try buildRealtimeShardTransport(system: hostSystem, identity: hostID, address: "127.0.0.1", port: hostPort,
                 signer: hostSigner, trust: trust, serving: serving, serviceOwnerAccess: access, discoveryPeers: peers,
-                limits: .init(), serviceQualification: qualification)
+                limits: .init(), serviceQualification: qualification, fixedOwnerNodeID: hostID.nodeID)
             hostShard = hs
             let vs = try buildRealtimeShardTransport(system: viewerSystem, identity: viewerID, address: "127.0.0.1", port: viewerPort,
                 signer: viewerSigner, trust: trust, serving: PartitionOutageUnusedServing(), serviceOwnerAccess: access,
-                discoveryPeers: peers, limits: .init())
+                discoveryPeers: peers, limits: .init(), serviceQualification: try .init(localNodeID: viewerID.nodeID), fixedOwnerNodeID: hostID.nodeID)
             viewerShard = vs
             try await hs.start(); try await vs.start()
-            let qualifiedDeadline = ContinuousClock.now + .seconds(10)
-            while qualification.snapshot() == nil {
-                guard ContinuousClock.now < qualifiedDeadline else { throw V2ActorAuthenticationError.sessionExpired }
-                await Task.yield()
-            }
             let actual = try PostgresV2RealtimePartitionLeaseStore(database: database, schema: schema)
             let failing = PartitionControllerUnavailableStore(underlying: actual)
             outage = failing
             let installation = PartitionOutageInstallation(service: serving, handle: hs)
-            let value = try GatewayRealtimePartitionControl(identity: hostID, roster: roster, store: failing,
+            let value = try GatewayRealtimePartitionControl(identity: hostID, store: failing,
                 qualification: qualification,
                 install: { values in try await installation.apply(values) })
             controller = value
@@ -271,9 +222,7 @@ struct GatewayRealtimePartitionControlTests {
                 payload: .roomWake(roomID: room, highWatermark: 1)))
             #expect(firstPublication == .accepted, "cached publication during storage failure: \(firstPublication)")
             #expect(ingress.count.withLock { $0 } == 1)
-            // Subscriber sessions have their own heartbeat. The first snapshot
-            // was capped by the initial qualification deadline (~20s); later
-            // partition qualification refresh must NOT implicitly renew it.
+            // Subscriber sessions have their own heartbeat, bounded by the database lease.
             // Keep that same session via actual signed Actor control, exactly
             // as production does, without a storage call or revision mutation.
             let renewMutation = V2RealtimeShardMutation.renew
@@ -372,8 +321,8 @@ struct GatewayRealtimePartitionControlTests {
             let actual = try PostgresV2RealtimePartitionLeaseStore(database: database, schema: schema)
             let forwarding = PartitionControllerFaultStore(underlying: actual, gate: gate)
             let installations = Mutex<[GatewayRealtimePartitionControl.Installed]>([])
-            let value = try GatewayRealtimePartitionControl(identity: identity, roster: [identity.nodeID], store: forwarding,
-                qualification: try .init(localNodeID: identity.nodeID, roster: [identity.nodeID]),
+            let value = try GatewayRealtimePartitionControl(identity: identity, store: forwarding,
+                qualification: try .init(localNodeID: identity.nodeID),
                 install: { values in installations.withLock { $0 = values } })
             controller = value
             await #expect(throws: V2RoomCallFailure.outcomeUnknown) { try await value.start() }
@@ -461,19 +410,16 @@ private actor PartitionControllerGate {
 private actor PartitionControllerControlledStore: V2RealtimePartitionLeaseStore {
     let claimGate: PartitionControllerGate?
     let renewGate: PartitionControllerGate?
-    let recoveryClaimGate: PartitionControllerGate?
     var claims = 0, renewals = 0, releases = 0
     var retained: [Int: V2RealtimePartitionLease] = [:]
-    init(claimGate: PartitionControllerGate? = nil, renewGate: PartitionControllerGate? = nil,
-         recoveryClaimGate: PartitionControllerGate? = nil) {
-        self.claimGate = claimGate; self.renewGate = renewGate; self.recoveryClaimGate = recoveryClaimGate
+    init(claimGate: PartitionControllerGate? = nil, renewGate: PartitionControllerGate? = nil) {
+        self.claimGate = claimGate; self.renewGate = renewGate
     }
     func counts() -> (claims: Int, renewals: Int, releases: Int) { (claims, renewals, releases) }
     func retainedCount() -> Int { retained.count }
     func claim(partitionIDs: [Int], identity: V2GatewayRealtimeIdentity, token: UUID,
         leaseDuration: TimeInterval) async throws -> [V2RealtimePartitionLease] {
         claims += 1
-        if claims > 1, let recoveryClaimGate { await recoveryClaimGate.enter() }
         let leases = partitionIDs.map { V2RealtimePartitionLease(partitionID: $0, identity: identity,
             epoch: 1, token: token, remainingLeaseSeconds: leaseDuration) }
         for lease in leases { retained[lease.partitionID] = lease }

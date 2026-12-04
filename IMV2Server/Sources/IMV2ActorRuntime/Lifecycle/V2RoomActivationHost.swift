@@ -44,7 +44,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     private var activationQueue: [RoomID] = []
     private var runningActivations = 0
     private let hasSharedAdmission: Bool
-    private var readyByGeneration: [UUID: Int] = [:]
+    private var readyRoomCount = 0
     private var retiringRooms = 0
     private var pendingRooms = 0
     private var waiterCount = 0
@@ -64,9 +64,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     package private(set) var idleRoomProbeCount: UInt64 = 0
     package var scheduledIdleRoomCount: Int { idleDeadlines.count }
     private var qualificationWatchdog: Task<Void, Never>?
-    private var qualificationWatchdogID: UUID?
-    private var qualificationWatchdogDeadline: ContinuousClock.Instant?
-    private var observedQualificationGeneration: UUID?
+    private var qualificationLost = false
     // Controlled scheduler seam: production leaves this nil. The observer runs
     // only after the real lane/budget settlement, before Host state cleanup.
     private var reservationFinishObserver: (@Sendable (V2RoomReservation) async -> Void)?
@@ -103,64 +101,34 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         idleTask = Task { [weak self] in await self?.idleLoop() }
     }
 
-    /// The authenticated eligibility controller calls this after updating its
-    /// shared proof. Membership alone never grants room ownership.
+    /// Revocation is terminal for this Host. Only a new process can admit rooms again.
     public func qualificationDidChange() {
-        let proof = liveQualification()
-        let generationChanged = observedQualificationGeneration != proof?.generation
-        if generationChanged {
-            let probe = V2SynchronousActorTurnProbe.start("host_qualification_scan")
-            defer { probe?.finish() }
-            observedQualificationGeneration = proof?.generation
-            let stale = entries.values.filter { proof?.generation != $0.qualificationGeneration }
-            if proof == nil || !stale.isEmpty { authorityChanges.continuation.yield(()) }
-            for entry in stale { beginRetirement(entry, uncertain: true) }
-        } else if proof == nil {
+        guard let proof = qualification.snapshot() else {
             authorityChanges.continuation.yield(())
-        }
-        guard started, accepting, let proof else {
-            qualificationWatchdog?.cancel(); qualificationWatchdog = nil
-            qualificationWatchdogID = nil; qualificationWatchdogDeadline = nil
+            guard !qualificationLost else { return }
+            qualificationLost = true
+            qualificationWatchdog?.cancel()
+            qualificationWatchdog = nil
+            for entry in entries.values { beginRetirement(entry, uncertain: true) }
             return
         }
-        // A healthy same-generation refresh may extend validity. The existing
-        // earlier watchdog will re-read that proof; no scan or replacement task
-        // is needed. A shortened deadline must replace it immediately.
-        if !generationChanged, qualificationWatchdog != nil,
-           let scheduled = qualificationWatchdogDeadline, scheduled <= proof.validUntil {
-            pumpActivations()
-            return
-        }
-        qualificationWatchdog?.cancel()
-        let id = UUID(); qualificationWatchdogID = id
-        qualificationWatchdogDeadline = proof.validUntil
-        qualificationWatchdog = Task { [weak self] in
-            do { try await ContinuousClock().sleep(until: proof.validUntil) } catch { return }
-            await self?.qualificationDeadlineReached(id)
+        guard started, accepting else { return }
+        if qualificationWatchdog == nil {
+            qualificationWatchdog = Task { [weak self] in
+                do { try await ContinuousClock().sleep(until: proof.validUntil) } catch { return }
+                await self?.qualificationDidChange()
+            }
         }
         pumpActivations()
     }
 
-    private func qualificationDeadlineReached(_ id: UUID) {
-        guard qualificationWatchdogID == id else { return }
-        qualificationWatchdog = nil; qualificationWatchdogID = nil; qualificationWatchdogDeadline = nil
-        // An authenticated refresh may extend the same generation. Re-read its
-        // exact current deadline, rather than treating an old timer as expiry.
-        qualificationDidChange()
-    }
-
-    private func liveQualification() -> V2ActorServiceQualification.Snapshot? {
-        guard let proof = qualification.snapshot(), clock.now < proof.validUntil else { return nil }
-        return proof
-    }
-
     private func hasQualification(_ entry: Entry) -> Bool {
-        liveQualification()?.generation == entry.qualificationGeneration
+        qualification.snapshot()?.generation == entry.qualificationGeneration
     }
 
     /// Admission health is independent of room population. Session acquisition
     /// must not materialize a room-statistics snapshot to read this scalar.
-    public var isAcceptingRequests: Bool { accepting && liveQualification() != nil }
+    public var isAcceptingRequests: Bool { accepting && qualification.snapshot() != nil }
 
     package var retainedRestoreTimerCount: Int {
         entries.values.reduce(0) { $0 + ($1.restoreTimer == nil ? 0 : 1) }
@@ -169,15 +137,15 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     public func snapshot() -> V2RoomActivationHostSnapshot {
         let probe = V2SynchronousActorTurnProbe.start("host_snapshot_scan")
         defer { probe?.finish() }
-        let qualification = liveQualification()
+        let qualified = qualification.snapshot() != nil
         let activeRooms: Int
         if hasSharedAdmission {
-            activeRooms = qualification.map { readyByGeneration[$0.generation, default: 0] } ?? 0
+            activeRooms = qualified ? readyRoomCount : 0
         } else {
             activeRooms = entries.values.count { $0.phase == .ready && isSafe($0) }
         }
         return .init(
-            accepting: accepting && qualification != nil,
+            accepting: accepting && qualified,
             activeRooms: activeRooms,
             pendingRooms: pendingRooms,
             activationWaiters: waiterCount,
@@ -209,7 +177,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         deadline: ContinuousClock.Instant
     ) async throws -> V2RoomActivationResolution {
         guard started, accepting else { throw V2RoomCallFailure.notAccepted(.retired) }
-        guard let proof = liveQualification() else { throw V2RoomCallFailure.notAccepted(.unavailable) }
+        guard let proof = qualification.snapshot() else { throw V2RoomCallFailure.notAccepted(.unavailable) }
         guard !Task.isCancelled else { throw V2RoomCallFailure.notAccepted(.cancelled) }
         guard clock.now < deadline else { throw V2RoomCallFailure.notAccepted(.deadlineExceeded) }
         guard waiterCount < configuration.maximumActivationWaitersPerHost else {
@@ -488,8 +456,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         guard accepting else { return }
         accepting = false
         hostAdmission.close()
-        qualificationWatchdog?.cancel(); qualificationWatchdog = nil; qualificationWatchdogID = nil
-        qualificationWatchdogDeadline = nil
+        qualificationWatchdog?.cancel(); qualificationWatchdog = nil
         idleTask?.cancel()
         idleDelay?.cancel()
         for entry in Array(entries.values) { beginRetirement(entry, uncertain: false) }
@@ -527,7 +494,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
     }
 
     private func pumpActivations() {
-        guard accepting, liveQualification() != nil else { return }
+        guard accepting, qualification.snapshot() != nil else { return }
         while runningActivations < configuration.maximumConcurrentRestores, !activationQueue.isEmpty {
             let roomID = activationQueue.removeFirst()
             guard let entry = entries[roomID], entry.phase == .acquiring else { continue }
@@ -563,7 +530,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
             entry.executor = executor
             entry.restoreInFlight = true
             let restoreDeadline = min(clock.now + configuration.callTimeout.duration,
-                                      liveQualification()?.validUntil ?? clock.now)
+                                      qualification.snapshot()?.validUntil ?? clock.now)
             entry.restoreTimer = Task { [weak self] in
                 do {
                     try await ContinuousClock().sleep(until: restoreDeadline)
@@ -612,7 +579,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                     }
                 )
                 entry.phase = .ready
-                if hasSharedAdmission { readyByGeneration[entry.qualificationGeneration, default: 0] += 1 }
+                if hasSharedAdmission { readyRoomCount += 1 }
                 scheduleIdleProbe(entry, at: entry.lane!.idleDeadline(timeout: configuration.idleTimeout.duration))
                 authority.setPhase(.ready)
                 let handle = V2RoomExecutionHandle(token: token, lane: entry.lane!, authority: authority)
@@ -662,7 +629,7 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
                                   id: UUID, deadline: ContinuousClock.Instant) throws -> V2RoomActivationLifetime.Bounds {
         try Task.checkCancellation()
         try validateLifetime(token: token, generation: generation)
-        guard let entry = entries[token.roomID], let proof = liveQualification(), clock.now < deadline else {
+        guard let entry = entries[token.roomID], let proof = qualification.snapshot(), clock.now < deadline else {
             throw V2RoomCallFailure.notAccepted(.deadlineExceeded)
         }
         // An RPC/SQL work budget is not the lifetime of successfully observed
@@ -715,10 +682,8 @@ public actor V2RoomActivationHost<Request: Sendable, Response: Sendable> {
         if entry.phase == .uncertain || (entry.phase == .draining && !uncertain) { return }
         let wasReady = entry.phase == .ready
         if wasReady && hasSharedAdmission {
-            let generation = entry.qualificationGeneration
-            let count = readyByGeneration[generation, default: 0] - 1
-            precondition(count >= 0)
-            readyByGeneration[generation] = count == 0 ? nil : count
+            precondition(readyRoomCount > 0)
+            readyRoomCount -= 1
         }
         if entry.phase != .draining { retiringRooms += 1 }
         if uncertain { entry.phase = .uncertain; entry.idleRetirement = false }

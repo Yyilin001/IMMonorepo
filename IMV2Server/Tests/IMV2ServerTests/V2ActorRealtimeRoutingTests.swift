@@ -86,8 +86,8 @@ struct V2ActorRealtimeRoutingTests {
 
     @Test func shardQualificationRevocationCannotResurrectInstalledToken() async throws {
         let host = descriptor("host"), gateway = descriptor("subscriber")
-        let qualification = try V2ActorServiceQualification(localNodeID: "host", roster: ["host", "peer"])
-        let first = try #require(qualification.update(witnesses: ["peer": .now + .seconds(20)], membershipRevision: 1))
+        let qualification = try V2ActorServiceQualification(localNodeID: "host")
+        let first = try #require(qualification.snapshot())
         let topic = V2RealtimeTopic(kind: .roomEvents, id: UUID().uuidString, owner: try .init(shardID: "rooms", epoch: 1))
         let token = V2RealtimeShardToken(partitionID: V2RealtimeTopicKey(topic).partitionID(), host: host.identity, epoch: 1, leaseToken: UUID())
         let service = V2RealtimeShardService(qualification: qualification, send: { _, _ in .accepted })
@@ -99,14 +99,20 @@ struct V2ActorRealtimeRoutingTests {
         qualification.revoke()
         #expect(try await service.control(heartbeat).status == .retiredEpoch)
         #expect(try await service.publish(publication) == .retiredEpoch)
-        let successor = try #require(qualification.update(witnesses: ["peer": .now + .seconds(20)], membershipRevision: 1))
+        let newProcess = try V2ActorServiceQualification(localNodeID: "host")
+        let successor = try #require(newProcess.snapshot())
         #expect(successor.generation != first.generation)
         await service.install(token: token, deadline: .now + .seconds(30), qualificationGeneration: first.generation)
         await service.install(token: token, deadline: .now + .seconds(30), qualificationGeneration: successor.generation)
         #expect(try await service.publish(publication) == .retiredEpoch)
         let next = V2RealtimeShardToken(partitionID: token.partitionID, host: token.host, epoch: 2, leaseToken: UUID())
         await service.install(token: next, deadline: .now + .seconds(30), qualificationGeneration: successor.generation)
-        #expect(try await service.publish(.init(token: next, topic: topic, payload: publication.payload)) == .noSubscribers)
+        #expect(try await service.publish(.init(token: next, topic: topic, payload: publication.payload)) == .retiredEpoch)
+        let restarted = V2RealtimeShardService(qualification: newProcess, send: { _, _ in .accepted })
+        await restarted.install(token: next, deadline: .now + .seconds(30), qualificationGeneration: successor.generation)
+        #expect(try await restarted.publish(publication) == .retiredEpoch)
+        #expect(try await restarted.publish(.init(token: next, topic: topic, payload: publication.payload)) == .noSubscribers)
+        await restarted.shutdown()
         await service.shutdown()
     }
 
@@ -307,7 +313,11 @@ struct V2ActorRealtimeRoutingTests {
         catch { #expect(error is CancellationError) }
         #expect(await transport.controls == 1)
         let stopped = Task { await coordinator.shutdown() }
-        for _ in 0..<10 { await Task.yield() }
+        let closeDeadline = ContinuousClock.now + .seconds(2)
+        while coordinator.journalCoverage(partitionID: key.partitionID()) != nil, ContinuousClock.now < closeDeadline {
+            await Task.yield()
+        }
+        #expect(coordinator.journalCoverage(partitionID: key.partitionID()) == nil)
         #expect(await gate.isHeld)
         await gate.release()
         do { try await first.value; Issue.record("shutdown must reject late Ready") } catch {}
