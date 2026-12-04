@@ -17,7 +17,7 @@ import Testing
 struct PostgresV2PolicyFactsSnapshotTests {
     @Test("single statement preserves defaults, request order, and committed version/facts consistency")
     func singleStatementConsistency() async throws {
-        try await PostgresV2RoomWriteStoreIntegrationTests().withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await PostgresV2RoomWriteStoreIntegrationTests().withSeededRoom { database, sql in
             let journal = PostgresV2PolicyAuthorizationJournal(database: database)
             let missing = UUID()
             let scopes: [V2PolicyAuthorizationScope] = [.stranger(missing), .pair(missing, senderUUID), .account(missing), .account(senderUUID)]
@@ -56,7 +56,7 @@ struct PostgresV2PolicyFactsSnapshotTests {
 
     @Test("initialization does not claim ownership and ignores business read locks")
     func readOnlyInitialization() async throws {
-        try await PostgresV2RoomWriteStoreIntegrationTests().withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await PostgresV2RoomWriteStoreIntegrationTests().withSeededRoom { database, sql in
             let gate = SnapshotSQLGate()
             let locked = Task {
                 try await database.transaction { transaction in
@@ -81,7 +81,7 @@ struct PostgresV2PolicyFactsSnapshotTests {
 
     @Test("TCP snapshot reads stay hot without leases and committed changes push new facts")
     func nativeSnapshotPush() async throws {
-        try await PostgresV2RoomWriteStoreIntegrationTests().withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await PostgresV2RoomWriteStoreIntegrationTests().withSeededRoom { database, sql in
             let identities = (0..<2).map { _ in V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID()) }
             let keys = (0..<2).map { _ in Curve25519.Signing.PrivateKey() }
             let signers = try keys.enumerated().map { index, key in

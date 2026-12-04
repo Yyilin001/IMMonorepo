@@ -324,7 +324,7 @@ private actor SnapshotReadGate {
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("pure pull validates the actual member and activation while coexisting with another snapshot")
     func purePullSnapshotPreservesAuthority() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let room = RoomID(uuid: UUID()), viewer = UserID(uuid: UUID())
             try await sql.raw("INSERT INTO im_v2.rooms(room_id,room_shard_id,capacity_profile_id,membership_revision) VALUES (\(bind: room.uuidValue!), 'room-a','standard',1)").run()
             try await sql.raw("INSERT INTO im_v2.room_memberships(room_id,user_id,joined_revision) VALUES (\(bind: room.uuidValue!),\(bind: viewer.uuidValue!),1)").run()
@@ -370,7 +370,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("setwise pull preserves each viewer/cursor and splits legal complete pages inside one actual loan", arguments: [false, true])
     func purePullCollectionPreservesPagesAndBudget(overflow: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let writer = V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(
                 database: database, controlDatabase: database,

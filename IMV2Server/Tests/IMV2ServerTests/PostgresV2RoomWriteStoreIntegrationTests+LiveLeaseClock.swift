@@ -9,7 +9,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("merged presence admission enforces concurrent user limits, expired replacement and privacy")
     func mergedPresenceAdmissionPreservesLimits() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), device = UUID()
             try await sql.raw("INSERT INTO im_v2.auth_devices (user_id,device_id,created_at,last_active_at) VALUES (\(bind:senderUUID),\(bind:device),\(bind:now),\(bind:now))").run()
             try await sql.raw("INSERT INTO im_v2.user_live_activity_preferences (user_id,allows_online_presence,allows_typing_indicators,updated_at) VALUES (\(bind:senderUUID),FALSE,TRUE,\(bind:now))").run()
@@ -45,7 +45,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
     @Test("Presence renewal samples database time after actual connection locks and never revives expired rows")
     func liveLeaseUsesLockedDatabaseClockAndConfirmedRemaining() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), device = UUID(), connection = UUID()
             try await sql.raw("INSERT INTO im_v2.auth_devices (user_id,device_id,created_at,last_active_at) VALUES (\(bind:senderUUID),\(bind:device),\(bind:now),\(bind:now))").run()
             let identity = V2AuthenticatedConnection(userID: senderID, deviceID: .init(uuid: device), capabilityProfile: "base")

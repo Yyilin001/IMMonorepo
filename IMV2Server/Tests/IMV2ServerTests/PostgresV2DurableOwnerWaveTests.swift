@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("durable data-owner validation observes committed owner changes after a room lock wait", arguments: [false, true])
     func durableOwnerChangeAfterLockWait(changesDuringWait: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await withRoomActivation(database: database, roomID: roomID, shardID: "room-a") { token in
                 let gate = DurableWaveTupleQueueGate()
                 let deadline = ContinuousClock.now + .seconds(5)

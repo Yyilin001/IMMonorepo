@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("current accepted send writes one completion and no legacy authorization proof")
     func durableAcceptedReceiptWithoutAttemptUsesCombinedWrite() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let command = try V2MessageSendOperationCommand(command: .init(roomID: roomID,

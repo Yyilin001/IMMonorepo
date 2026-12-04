@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("cross-room preparation keeps full operation keys and isolates replay, fresh and control identity conflict")
     func durableOwnerPreparationUsesFullRoomKeys() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             var rooms: [RoomID] = []

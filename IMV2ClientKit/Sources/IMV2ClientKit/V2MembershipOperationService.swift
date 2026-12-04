@@ -60,7 +60,7 @@ public actor V2MembershipOperationService {
         } catch { confirmations.removeValue(forKey:key);throw error }
     }
     public func runPreparation() async throws {
-        let schedule=await store.membershipPreparationSchedule()
+        let schedule=await store.roomDraftPreparationSchedule(.membership)
         try await V2CommandRetryScheduler(schedule:schedule,flush:{ _ = try await self.prepareNextIntent() }).run()
     }
     @discardableResult public func prepareNextIntent(now:Date=Date()) async throws -> Bool {
@@ -70,12 +70,12 @@ public actor V2MembershipOperationService {
         guard pending.intent.actorUserID==accountID else { throw V2OperationWorkError.accountMismatch }
         guard pending.confirmationActivationID==activationID,let deadline=confirmations[identity],deadline > confirmationClock() else {
             confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
-            try await store.pauseMembershipPreparation(id:pending.id,code:"CONFIRMATION_REQUIRED");return true
+            try await store.pauseRoomDraftPreparation(.membership, id:pending.id,code:"CONFIRMATION_REQUIRED");return true
         }
         let roundEnd=preparationEnds[identity] ?? min(deadline,confirmationClock().advanced(by:.seconds(60)))
         preparationEnds[identity]=roundEnd
         guard roundEnd > confirmationClock() else {
-            try await store.pauseMembershipPreparation(id:pending.id,code:"CONFIRMATION_REQUIRED");confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity);return true
+            try await store.pauseRoomDraftPreparation(.membership, id:pending.id,code:"CONFIRMATION_REQUIRED");confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity);return true
         }
         do {
             let client=self.client,intent=pending.intent
@@ -89,7 +89,7 @@ public actor V2MembershipOperationService {
                 _ = try await store.freezeMembership(id:pending.id,admission:admission)
                 confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
             case .currentUnavailable,.fingerprintConflict:
-                try await store.pauseMembershipPreparation(id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
+                try await store.pauseRoomDraftPreparation(.membership, id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
                 confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
             }
             return true
@@ -99,7 +99,7 @@ public actor V2MembershipOperationService {
             let paused=roundEnd <= confirmationClock() || pending.preparationAttempts>=5 || error is V2MembershipAdmissionError || error is DatabaseError || error is V2MembershipOperationValidationError
             let retry=max(now.addingTimeInterval(min(8,pow(2,Double(pending.preparationAttempts)))),failure?.retryAfter ?? now)
             let withinWindow=retry.timeIntervalSince1970*1_000<Double(pending.intent.confirmedUntilMilliseconds)
-            try await store.pauseMembershipPreparation(id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused || !withinWindow)
+            try await store.pauseRoomDraftPreparation(.membership, id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused || !withinWindow)
             if paused || !withinWindow { confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity) }
             if error is DatabaseError { throw error };return false
         }
@@ -121,19 +121,15 @@ public actor V2MembershipOperationService {
             case .fingerprintConflict:try await store.deferOperationWork(claim,until:Date(),code:"MEMBERSHIP_FINGERPRINT_CONFLICT",scheduling:.needsAttention)
             case .unresolved:try await store.deferOperationWork(claim,until:Date().addingTimeInterval(V2NetworkWorkPolicy.acceptedResultPollDelay(attempt:claim.work.reconciliationRoundAttempts)),code:"MEMBERSHIP_UNRESOLVED",nextAction:open ? .submit:.reconcile)
             case .deferred(let hint):
-                guard hint.validates(identity:claim.work.identity,fingerprint:claim.work.fingerprint) else { throw V2OperationWorkError.identityConflict }
-                try await deferFailure(claim,floor:Date().addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0)/1_000),malformed:false)
+                try await store.deferCommandRecovery(claim, code: "MEMBERSHIP_CONFIRMATION_REQUIRED", hint: hint)
             }
         } catch is CancellationError {
             try await store.deferOperationWork(claim,until:Date(),code:"MEMBERSHIP_INTERRUPTED");throw CancellationError()
         } catch {
-            try await deferFailure(claim,floor:(error as? V2HTTPFailure)?.retryAfter,malformed:error is DatabaseError || error is V2OperationWorkError || error is V2MembershipOperationValidationError)
+            try await store.deferCommandRecovery(claim, code: "MEMBERSHIP_CONFIRMATION_REQUIRED",
+                retryNotBefore: (error as? V2HTTPFailure)?.retryAfter,
+                needsAttention: error is DatabaseError || error is V2OperationWorkError || error is V2MembershipOperationValidationError)
             if error is DatabaseError { throw error }
         }
-    }
-    private func deferFailure(_ claim:V2OperationWorkClaim,floor:Date?,malformed:Bool) async throws {
-        let now=Date(),policy=V2NetworkWorkPolicy.commandRecovery,deadline=claim.work.reconciliationRoundDeadline ?? now.addingTimeInterval(policy.totalBudget)
-        let retry=policy.nextAttempt(now:now,startedAt:deadline.addingTimeInterval(-policy.totalBudget),attemptsCompleted:claim.work.reconciliationRoundAttempts,randomUnit:Double.random(in:0...1),serverRetryNotBefore:floor)
-        try await store.deferOperationWork(claim,until:max(retry ?? now,floor ?? now),code:"MEMBERSHIP_CONFIRMATION_REQUIRED",scheduling:malformed || retry == nil ? .needsAttention:.backingOff)
     }
 }

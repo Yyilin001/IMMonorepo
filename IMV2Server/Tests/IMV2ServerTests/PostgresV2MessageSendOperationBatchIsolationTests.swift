@@ -14,7 +14,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                       (true, "mention"), (false, "media"), (true, "media")])
     func durableSendBatchIsolatesContentFailure(scenario: (Bool, String)) async throws {
         let (direct, invalidKind) = scenario
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let operationRoom = direct ? RoomID(uuid: UUID()) : roomID
@@ -109,7 +109,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("batch content rejection is permanent and result persistence failure rolls back the batch",
           arguments: [false, true])
     func durableSendBatchContentFailureRecovery(receiptWriteFails: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
             let store = v2FixtureMessageSendOperationStore(database: database,
                 writes: PostgresV2RoomWriteStore(database: database), clock: { now })
@@ -157,7 +157,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("plain durable direct send rejects a third member without publishing provisional writes")
     func durablePlainDirectSendRejectsCorruptMembership() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let directRoom = RoomID(uuid: UUID())
@@ -210,7 +210,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("durable send batch propagates a shared configuration failure", arguments: [false, true])
     func durableSendBatchPropagatesSharedStoreFailure(identicalRetry: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let policies = v2FixtureRoomPolicyAuthorizations(database: database)

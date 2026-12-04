@@ -14,47 +14,47 @@ import Synchronization
 struct V2VaporPublicIdentityRoutesTests {
     @Test("exact handle lookup requires device credentials and returns no-store profile facts")
     func resolvesExactHandle() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        V2VaporPublicIdentityRoutes(
-            authenticator: PublicIdentityRouteAuthenticator(userID: try .init("actor-user")),
-            directory: PublicIdentityDirectoryFake(identity: try .init(userID: .init("target-user"), handle: .init("target_user"), displayName: "Target", accountKind: .regular))
-        ).register(on: app)
+        try await withApp { app in
+            V2VaporPublicIdentityRoutes(
+                authenticator: PublicIdentityRouteAuthenticator(userID: try .init("actor-user")),
+                directory: PublicIdentityDirectoryFake(identity: try .init(userID: .init("target-user"), handle: .init("target_user"), displayName: "Target", accountKind: .regular))
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.get, to: "v2/public-identities/resolve?handle=%40TARGET_USER", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "access-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000901"
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
-            #expect(response.headers[.pragma] == "no-cache")
-            let body = try await response.content.decode(V2PublicIdentityResolution.self)
-            #expect(body.identity.userID.rawValue == "target-user")
-            #expect(body.identity.handle.rawValue == "target_user")
-            #expect(body.identity.displayName == "Target")
-            #expect(body.actorUserID.rawValue == "actor-user")
-            #expect(body.deviceID.rawValue == "00000000-0000-0000-0000-000000000901")
-            #expect(body.validUntilUnixMilliseconds - body.observedAtUnixMilliseconds == 60_000)
+            try await app.testing { client in
+                let response = try await client.send(.get, to: "v2/public-identities/resolve?handle=%40TARGET_USER", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "access-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000901"
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+                #expect(response.headers[.pragma] == "no-cache")
+                let body = try await response.content.decode(V2PublicIdentityResolution.self)
+                #expect(body.identity.userID.rawValue == "target-user")
+                #expect(body.identity.handle.rawValue == "target_user")
+                #expect(body.identity.displayName == "Target")
+                #expect(body.actorUserID.rawValue == "actor-user")
+                #expect(body.deviceID.rawValue == "00000000-0000-0000-0000-000000000901")
+                #expect(body.validUntilUnixMilliseconds - body.observedAtUnixMilliseconds == 60_000)
+            }
         }
     }
 
     @Test("unknown and hidden identities share the same not-found response")
     func absentIdentityIsNotFound() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        V2VaporPublicIdentityRoutes(
-            authenticator: PublicIdentityRouteAuthenticator(userID: try .init("actor-user")),
-            directory: PublicIdentityDirectoryFake(identity: nil)
-        ).register(on: app)
+        try await withApp { app in
+            V2VaporPublicIdentityRoutes(
+                authenticator: PublicIdentityRouteAuthenticator(userID: try .init("actor-user")),
+                directory: PublicIdentityDirectoryFake(identity: nil)
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.get, to: "v2/public-identities/resolve?handle=missing_user", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "access-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000901"
-        })
-            #expect(response.status == .notFound)
-            #expect(response.headers[.cacheControl] == "no-store")
+            try await app.testing { client in
+                let response = try await client.send(.get, to: "v2/public-identities/resolve?handle=missing_user", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "access-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000901"
+            })
+                #expect(response.status == .notFound)
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
         }
     }
 

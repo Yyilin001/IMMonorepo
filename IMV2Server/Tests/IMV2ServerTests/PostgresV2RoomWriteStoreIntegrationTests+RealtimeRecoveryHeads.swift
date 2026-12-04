@@ -9,7 +9,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("one recovery-head snapshot isolates missing and changed room authority")
     func realtimeRecoveryHeadsIsolateUnavailableTopics() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             // This fixture's real shard-admission lease is valid from the
             // seeded business instant to +100 seconds. Room creation must
             // use that original fixture clock; recovery-head reads themselves

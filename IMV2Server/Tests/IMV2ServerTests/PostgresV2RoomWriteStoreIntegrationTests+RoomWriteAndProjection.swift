@@ -24,23 +24,7 @@ import VaporTesting
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("one room-shard transaction accepts a message without public fanout")
     func atomicallyPersistsAcceptanceWriteSet() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else {
-            return
-        }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            let schemaExists = try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self)
-            guard schemaExists?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
             let nonFanoutSyncIdentityIndexExists = try #require(try await sql.raw("""
                 SELECT to_regclass('im_v2.user_sync_log_nonfanout_identity_idx') IS NOT NULL AS exists
                 """).first(decoding: ExistsRow.self))
@@ -262,38 +246,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await v2ResolvedGroupPermissions(roomID: roomUUID, role: .member, sql: sql) == [])
 
             try await assertAllAcceptedMessagesHaveCompletions(sql: sql)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("sync-log statement triggers deduplicate users and preserve immutable effects")
     func syncLogStatementTriggersAreSetBased() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1),
-                as: .psql, isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw(
-                "SELECT to_regnamespace('im_v2') IS NOT NULL AS exists"
-            ).first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { _, sql in
 
             let firstUser = UUID(uuidString: "00000000-0000-0000-0000-000000000d01")!
             let secondUser = UUID(uuidString: "00000000-0000-0000-0000-000000000d02")!
@@ -443,40 +401,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 WHERE user_id = \(bind: firstUser) AND user_sync_sequence = 6
                 """).first(decoding: CountRow.self))
             #expect(conflictingRow.value == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("projection completion cannot lose a concurrent durable ready enqueue")
     func projectionCompletionFencesConcurrentReadyEnqueue() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw(
-                "SELECT to_regnamespace('im_v2') IS NOT NULL AS exists"
-            ).first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
 
             let user = UUID(uuidString: "00000000-0000-0000-0000-000000000d61")!
             let firstEvent = UUID(uuidString: "00000000-0000-0000-0000-000000000d62")!
@@ -602,40 +532,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 now: now.addingTimeInterval(3)
             ) == .init(claimed: true, appliedRecordCount: 1))
             #expect(try await count("im_v2.user_projection_ready", on: sql) == 0)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("concurrent projectors claim distinct users without duplicate versions")
     func concurrentUserProjectionClaimsRemainExclusive() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw(
-                "SELECT to_regnamespace('im_v2') IS NOT NULL AS exists"
-            ).first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let users = [
@@ -678,15 +580,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(secondReport.claimed)
             #expect(try await count("im_v2.user_projection_versions", on: sql) == 2)
             #expect(try await worker.runOnce(now: now).claimed == false)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -1427,24 +1320,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("independent direct-room creation shares the shard fence and rejects an existing pair under another profile")
     func directRoomCreationUsesSharedShardFence() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
 
             let now = Date(timeIntervalSince1970: 1_750_150_000)
             let profile = try V2CapacityProfile(id: "standard", limits: .init(
@@ -1557,15 +1433,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 targetUserID: try .init(users[1].uuidString),
                 firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(now))
             #expect(replay == firstReceipt)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

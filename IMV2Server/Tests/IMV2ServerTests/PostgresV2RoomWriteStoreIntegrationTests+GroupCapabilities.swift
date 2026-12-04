@@ -765,39 +765,10 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         )
     }
 
-    @Test("routed group creation validates identity on control and commits canonical rows only on owner")
-    func routedGroupCreationUsesControlManifestAndRemoteOwner() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              let secondaryDatabaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        let ownerID = DatabaseID(string: "group-owner")
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1),
-                as: .psql,
-                isDefault: true
-            )
-            resources.databases.use(
-                try .postgres(
-                    url: secondaryDatabaseURL,
-                    maxConnectionsPerEventLoop: 1
-                ),
-                as: ownerID
-            )
-            guard let controlSQL = resources.database(.psql) as? any SQLDatabase,
-                  let ownerSQL = resources.database(ownerID) as? any SQLDatabase
-            else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            for sql in [controlSQL, ownerSQL] {
-                guard (try await sql.raw(
-                    "SELECT to_regnamespace('im_v2') IS NOT NULL AS exists"
-                ).first(decoding: ExistsRow.self))?.exists == false
-                else { throw TestConfigurationError.schemaAlreadyExists }
-                try await installSchema(on: sql)
-            }
-
+    @Test("group creation validates members, replays the receipt and projects each membership in the fixed database")
+    func groupCreationReplaysAndProjectsInFixedStore() async throws {
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
+            let database = resources.database(.psql)
             let actor = try UserID(
                 "00000000-0000-0000-0000-00000000c101"
             )
@@ -810,7 +781,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let stagedMemberB = try UserID(
                 "00000000-0000-0000-0000-00000000c108"
             )
-            try await controlSQL.raw("""
+            try await sql.raw("""
                 INSERT INTO im_v2.public_user_profiles
                     (user_id, public_handle, display_name, created_at, updated_at)
                 VALUES
@@ -823,7 +794,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                     (\(bind: stagedMemberB.uuidValue!), 'staged_member_b',
                      'Staged Member B', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """).run()
-            try await ownerSQL.raw("""
+            try await sql.raw("""
                 INSERT INTO im_v2.shard_admission_pools
                     (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
                 VALUES ('rooms-01', 'standard', '00000000-0000-0000-0000-00000000c1aa', 1, CURRENT_TIMESTAMP + INTERVAL '1 hour', 1000)
@@ -832,15 +803,15 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 maxEligibleMembers: 100, maxCommandsPerWindow: 1000, retryAfterSeconds: 1))
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let owner = try V2RoomBootstrapDomainExecutor(shardID: "rooms-01",
-                direct: PostgresV2DirectMessagingStore(database: resources.database(ownerID), identityReader: PostgresV2DirectRoomIdentityReader(database: resources.database(.psql)), projectionDelivery: SuccessfulProjectionDelivery()),
-                group: PostgresV2GroupMessagingStore(database: resources.database(ownerID)),
+                direct: PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: database), projectionDelivery: SuccessfulProjectionDelivery()),
+                group: PostgresV2GroupMessagingStore(database: database),
                 capacityProfile: profile, now: { now })
             let bootstrap = V2ActorCreationBootstrapPort(execute: { command, _ in
                 try await owner.execute(command)
             }, stage: { placement, page, _ in
                 try await owner.stage(intent: placement, page: page)
             })
-            let store = try PostgresV2GroupCreationOperationStore(database: resources.database(.psql),
+            let store = try PostgresV2GroupCreationOperationStore(database: database,
                 roomShardID: "rooms-01", bootstrap: bootstrap, capacityProfile: profile)
             func create(_ members: [UserID], operation: GroupRoomOperationID, title: String) async throws -> (V2GroupCreationIntent, V2GroupCreationReceipt, RoomID) {
                 let canonical = try V2GroupCreationAudience.canonical(members, actorUserID: actor)
@@ -862,67 +833,32 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(receipt.validates(intent: intent) && room == prepared.roomID && count == canonical.count + 1)
                 return (intent, receipt, room)
             }
-            let (intent, original, firstRoomID) = try await create([member], operation: .init("00000000-0000-0000-0000-00000000c103"), title: "跨库真实群")
-            #expect(try await count("im_v2.rooms", on: controlSQL) == 0)
-            #expect(try await count("im_v2.public_user_profiles", on: ownerSQL) == 0)
-            #expect(try await count("im_v2.rooms", on: ownerSQL) == 1)
-            #expect(try await count("im_v2.group_creation_owner_receipts", on: ownerSQL) == 1)
-            #expect(try await count("im_v2.group_creation_pages", on: controlSQL) == 0)
-            #expect(try await count("im_v2.group_room_creation_intent_members", on: ownerSQL) == 0)
+            let (intent, original, firstRoomID) = try await create([member], operation: .init("00000000-0000-0000-0000-00000000c103"), title: "测试群")
+            #expect(try await count("im_v2.public_user_profiles", on: sql) == 4)
+            #expect(try await count("im_v2.rooms", on: sql) == 1)
+            #expect(try await count("im_v2.group_creation_owner_receipts", on: sql) == 1)
+            #expect(try await count("im_v2.group_creation_pages", on: sql) == 0)
+            #expect(try await count("im_v2.group_room_creation_intent_members", on: sql) == 0)
             guard case .receipt(let replay) = try await store.recover(.init(intent: intent, action: .query), now: now.addingTimeInterval(700)) else { throw V2GroupMessagingStoreError.corruptPersistenceState }
             #expect(replay == original)
-            #expect(try await ownerSQL.raw("SELECT COUNT(*)::bigint AS value FROM im_v2.room_memberships WHERE room_id = \(bind: firstRoomID.uuidValue!)").first(decoding: CountRow.self)?.value == 2)
-            _ = try await create([stagedMemberA, stagedMemberB], operation: .init("00000000-0000-0000-0000-00000000c109"), title: "跨库分页群")
-            #expect(try await count("im_v2.rooms", on: ownerSQL) == 2)
-            #expect(try await count("im_v2.group_creation_owner_receipts", on: ownerSQL) == 2)
-            #expect(try await count("im_v2.group_room_creation_intent_pages", on: ownerSQL) == 0)
-            #expect(try await count("im_v2.user_state_event_outbox", on: controlSQL) == 0)
-            #expect(try await count("im_v2.user_state_event_outbox", on: ownerSQL) == 5)
-            let worker = try V2UserStateEventWorker(outbox: PostgresV2UserStateEventOutbox(database: resources.database(ownerID)),
-                projector: PostgresV2UserStateEventProjector(database: resources.database(.psql)))
+            #expect(try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im_v2.room_memberships WHERE room_id = \(bind: firstRoomID.uuidValue!)").first(decoding: CountRow.self)?.value == 2)
+            _ = try await create([stagedMemberA, stagedMemberB], operation: .init("00000000-0000-0000-0000-00000000c109"), title: "分页测试群")
+            #expect(try await count("im_v2.rooms", on: sql) == 2)
+            #expect(try await count("im_v2.group_creation_owner_receipts", on: sql) == 2)
+            #expect(try await count("im_v2.group_room_creation_intent_pages", on: sql) == 0)
+            #expect(try await count("im_v2.user_state_event_outbox", on: sql) == 5)
+            let worker = try V2UserStateEventWorker(outbox: PostgresV2UserStateEventOutbox(database: database),
+                projector: PostgresV2UserStateEventProjector(database: database))
             #expect(try await worker.runOnce(limit: 8) == 5)
-            #expect(try await count("im_v2.user_sync_log", on: controlSQL) == 5)
-            #expect(try await count("im_v2.user_sync_log", on: ownerSQL) == 0)
-
-            try await controlSQL.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await ownerSQL.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw(
-                    "DROP SCHEMA IF EXISTS im_v2 CASCADE"
-                ).run()
-            }
-            if let sql = resources.database(ownerID) as? any SQLDatabase {
-                try? await sql.raw(
-                    "DROP SCHEMA IF EXISTS im_v2 CASCADE"
-                ).run()
-            }
-            try? await resources.shutdown()
-            throw error
+            #expect(try await count("im_v2.user_sync_log", on: sql) == 5)
+            #expect(try await worker.runOnce(limit: 8) == 0)
+            #expect(try await count("im_v2.user_sync_log", on: sql) == 5)
         }
     }
 
     @Test("authorized group writes scope identity, replay and history to each room")
     func authorizedGroupWritesKeepRoomIdentityAndHistoryIndependent() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists")
-                .first(decoding: ExistsRow.self))?.exists == false
-            else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             try await seedRoom(capacityClass: .large, on: sql)
 
             let secondRoom = UUID(uuidString: "00000000-0000-0000-0000-000000000021")!
@@ -1152,37 +1088,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(rollback.sequenceSum == 4)
 
             try await assertAllAcceptedMessagesHaveCompletions(sql: sql)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("current durable group turns preserve sequence, completion and readable projection")
     func authorizedHybridGroupRoomMessagesPreserveSequence() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists")
-                .first(decoding: ExistsRow.self))?.exists == false
-            else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             try await seedRoom(capacityClass: .large, on: sql)
 
             let profile = try V2CapacityProfile(id: "standard", limits: .init(
@@ -1329,14 +1240,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(materializedState.acceptedRoomSequence == 1)
 
             try await assertAllAcceptedMessagesHaveCompletions(sql: sql)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

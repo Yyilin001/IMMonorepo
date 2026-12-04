@@ -12,7 +12,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("host receipt batch keeps a stale room separate from a committed sibling",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func actorHostReceiptBatchFence() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let second = RoomID(uuid: UUID())
             let secondID = try #require(second.uuidValue)
             let now = Date(timeIntervalSince1970: 1_750_000_000)

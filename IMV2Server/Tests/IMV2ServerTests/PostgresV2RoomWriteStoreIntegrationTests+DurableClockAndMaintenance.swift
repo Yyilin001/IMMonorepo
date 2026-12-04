@@ -23,7 +23,7 @@ import VaporTesting
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Personal event operator replay is audited, bounded and fences previous leases")
     func userStateOperatorReplay() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let source = EventID(uuid: UUID())
             let outbox = try PostgresV2UserStateEventOutbox(database: database)
@@ -74,7 +74,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Durable replay audit clocks preserve not-paused results at database bounds", arguments: [946_684_800.0 - 211_813_488_000, 1_750_000_000.0, 946_684_800.0 + 9_223_371_331_200 - 10])
     func durableReplayAuditClockBounds(seconds: Double) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: seconds)
             let store = PostgresV2DurableWorkReplayStore(database: database)
             for kind in V2DurableWorkReplayTargetKind.allCases {
@@ -92,7 +92,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Invitation business clocks reject partial writes and preserve committed retries", arguments: ["approve", "reject"])
     func invitationStoreClockBounds(decision: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let applicant = UserID(uuid: UUID())
             try await sql.raw("UPDATE im_v2.room_memberships SET role = 'owner' WHERE user_id = \(bind: senderUUID)").run()
@@ -454,7 +454,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Content review clocks preserve leases, retry recovery and durable decisions", arguments: ["clear", "review", "violation", "superseded"])
     func contentReviewClockBounds(scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until = \(bind: base.addingTimeInterval(2000))").run()
@@ -780,7 +780,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Resource lifecycle clocks preserve replay and scan claims respect scheduling", arguments: ["pending", "claimed", "retry", "paused"], [false, true])
     func mediaLifecycleClockBounds(schedule: String, passed: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let device = DeviceID(uuid: UUID()), mediaID = MediaID(uuid: UUID()), operation = MediaUploadOperationID(uuid: UUID())
             try await sql.raw("INSERT INTO im_v2.auth_devices (user_id, device_id, created_at, last_active_at, session_expires_at) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), \(bind: base), \(bind: base), \(bind: Date().addingTimeInterval(3600)))").run()
@@ -892,7 +892,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Current resource download clock failures preserve leases and provider exchange recovers")
     func resourceDownloadSessionClockBounds() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let device = DeviceID(uuid: UUID()), downloadMedia = MediaID(uuid: UUID())
             // A fresh, live local device fixture; only business timestamps vary.
@@ -996,7 +996,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Media maintenance validates clocks and preserves scan, purge and retention state", arguments: ["passed", "failed", "expired"])
     func mediaMaintenanceClockBounds(scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let scanID = UUID(), purgeID = UUID(), unreferencedID = UUID(), referencedID = UUID()
             for (id, state, expiry) in [(scanID, "scanning", base.addingTimeInterval(1000)), (purgeID, "expired", base), (unreferencedID, "available", base.addingTimeInterval(-1))] {
@@ -1127,7 +1127,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Push endpoint clock failures preserve state and completed version replays", arguments: [false, true])
     func pushEndpointClockBounds(ownedDisable: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             // The device is a fresh, owned fixture with a live database-clock
             // session. Only the mutation timestamp is varied by this test.
             let base = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
@@ -1222,7 +1222,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Push wake clock failures preserve admission and recover without double spending", arguments: ["sent", "failed", "suppressed"])
     func pushWakeClockBounds(outcome: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let event = UUID()
             // This regression exercises push admission clocks, independently of message-send setup.
@@ -1554,7 +1554,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile propagation bounds clocks, empty work and replayed pages", arguments: [false, true])
     func profilePropagationClockBounds(hasTargets: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             if hasTargets {
                 let direct = try V2DirectRoomOperationTestFixture(store: PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: database), projectionDelivery: SuccessfulProjectionDelivery()), capacityProfile: forwardImportTestProfile(), roomShardID: "room-a", now: { base })
@@ -1662,7 +1662,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Receipt propagation rejects invalid clocks and recovers without duplicate tombstones", arguments: ["complete", "retry", "pause"])
     func receiptPropagationClockBounds(path: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let direct = try V2DirectRoomOperationTestFixture(store: PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: database), projectionDelivery: SuccessfulProjectionDelivery()), capacityProfile: forwardImportTestProfile(), roomShardID: "room-a", now: { base })
             _ = try await direct.openedReceipt(actorUserID: senderID, operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID), firstSubmissionDeadlineMilliseconds: V2DirectRoomOperationTestFixture.deadline(base))

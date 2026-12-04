@@ -12,8 +12,7 @@ import VaporTesting
 struct V2VaporAccountDisableOperatorRoutesTests {
     @Test("account-disable responses reject unrepresentable timestamps and preserve floor rounding", arguments: ["disabled", "idempotent", "already_disabled"])
     func responseClockBounds(kind: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let token = Data(repeating: 14, count: 32).base64EncodedString()
             let service = AccountDisableRouteService()
             V2VaporAccountDisableOperatorRoutes(authenticator: try .init(base64EncodedBearerToken: token), service: service).register(on: app)
@@ -80,70 +79,66 @@ struct V2VaporAccountDisableOperatorRoutesTests {
                 }
             }
             #expect(await service.receivedCommand()?.operationID == input.operationID)
-            try await app.shutdown()
-        } catch {
-            try? await app.shutdown()
-            throw error
         }
     }
 
     @Test("account disable requires its dedicated credential and returns an audited no-store result")
     func authorizedDisable() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let token = Data(repeating: 14, count: 32).base64EncodedString()
-        let service = AccountDisableRouteService()
-        V2VaporAccountDisableOperatorRoutes(
-            authenticator: try .init(base64EncodedBearerToken: token), service: service
-        ).register(on: app)
-        let input = V2AccountDisableHTTPRequest(
-            operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000981")!,
-            userID: "00000000-0000-0000-0000-000000000982", reason: .credentialCompromise
-        )
+        try await withApp { app in
+            let token = Data(repeating: 14, count: 32).base64EncodedString()
+            let service = AccountDisableRouteService()
+            V2VaporAccountDisableOperatorRoutes(
+                authenticator: try .init(base64EncodedBearerToken: token), service: service
+            ).register(on: app)
+            let input = V2AccountDisableHTTPRequest(
+                operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000981")!,
+                userID: "00000000-0000-0000-0000-000000000982", reason: .credentialCompromise
+            )
 
-        try await app.testing { client in
-            let response = try await client.send(.post, headers: [.authorization: "Bearer \(token)"], to: "internal/v2/accounts/disable", beforeSend: { request in
-            try request.content.encode(input)
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
-            #expect(response.headers[.pragma] == "no-cache")
-            var decoded: V2AccountDisableHTTPResponse?
-            decoded = try await response.content.decode(V2AccountDisableHTTPResponse.self)
-            #expect(decoded?.operationID == input.operationID)
-            #expect(decoded?.outcome == "disabled")
-            #expect(decoded?.disabledAtMilliseconds == 1_750_000_000_000)
+            try await app.testing { client in
+                let response = try await client.send(.post, headers: [.authorization: "Bearer \(token)"], to: "internal/v2/accounts/disable", beforeSend: { request in
+                try request.content.encode(input)
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+                #expect(response.headers[.pragma] == "no-cache")
+                var decoded: V2AccountDisableHTTPResponse?
+                decoded = try await response.content.decode(V2AccountDisableHTTPResponse.self)
+                #expect(decoded?.operationID == input.operationID)
+                #expect(decoded?.outcome == "disabled")
+                #expect(decoded?.disabledAtMilliseconds == 1_750_000_000_000)
+            }
+            let command = try #require(await service.receivedCommand())
+            #expect(command.userID.rawValue == input.userID)
+            #expect(command.operationID == input.operationID)
+            #expect(command.reason == .credentialCompromise)
         }
-        let command = try #require(await service.receivedCommand())
-        #expect(command.userID.rawValue == input.userID)
-        #expect(command.operationID == input.operationID)
-        #expect(command.reason == .credentialCompromise)
     }
 
     @Test("account disable refuses unauthenticated and malformed requests before calling the service")
     func rejectsUnauthenticatedOrMalformedRequest() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let token = Data(repeating: 15, count: 32).base64EncodedString()
-        let service = AccountDisableRouteService()
-        V2VaporAccountDisableOperatorRoutes(
-            authenticator: try .init(base64EncodedBearerToken: token), service: service
-        ).register(on: app)
-        let valid = V2AccountDisableHTTPRequest(operationID: UUID(), userID: "00000000-0000-0000-0000-000000000983", reason: .userRequested)
-        try await app.testing { client in
-            let response = try await client.send(.post, to: "internal/v2/accounts/disable", beforeSend: { request in
-            try request.content.encode(valid)
-        })
-            #expect(response.status == .unauthorized)
+        try await withApp { app in
+            let token = Data(repeating: 15, count: 32).base64EncodedString()
+            let service = AccountDisableRouteService()
+            V2VaporAccountDisableOperatorRoutes(
+                authenticator: try .init(base64EncodedBearerToken: token), service: service
+            ).register(on: app)
+            let valid = V2AccountDisableHTTPRequest(operationID: UUID(), userID: "00000000-0000-0000-0000-000000000983", reason: .userRequested)
+            try await app.testing { client in
+                let response = try await client.send(.post, to: "internal/v2/accounts/disable", beforeSend: { request in
+                try request.content.encode(valid)
+            })
+                #expect(response.status == .unauthorized)
+            }
+            let malformed = V2AccountDisableHTTPRequest(operationID: UUID(), userID: "not-a-uuid", reason: .userRequested)
+            try await app.testing { client in
+                let response = try await client.send(.post, headers: [.authorization: "Bearer \(token)"], to: "internal/v2/accounts/disable", beforeSend: { request in
+                try request.content.encode(malformed)
+            })
+                #expect(response.status == .badRequest)
+            }
+            #expect(await service.receivedCommand() == nil)
         }
-        let malformed = V2AccountDisableHTTPRequest(operationID: UUID(), userID: "not-a-uuid", reason: .userRequested)
-        try await app.testing { client in
-            let response = try await client.send(.post, headers: [.authorization: "Bearer \(token)"], to: "internal/v2/accounts/disable", beforeSend: { request in
-            try request.content.encode(malformed)
-        })
-            #expect(response.status == .badRequest)
-        }
-        #expect(await service.receivedCommand() == nil)
     }
 }
 

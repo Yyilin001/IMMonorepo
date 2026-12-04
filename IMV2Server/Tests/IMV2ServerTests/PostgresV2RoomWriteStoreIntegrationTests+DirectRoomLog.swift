@@ -23,24 +23,7 @@ import VaporTesting
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("password fallback failure limits persist across account-service instances")
     func persistsPasswordLoginFailureLimit() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else {
-            return
-        }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2PasswordLoginRateLimitError.unavailable
-            }
-            let schemaExists = try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self)
-            guard schemaExists?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
             let admissionPolicy = try V2PasswordLoginRateLimitPolicy(maximumFailures: 3, window: 60, lockout: 60)
             let admitted = try await withThrowingTaskGroup(of: Bool.self) { group in
                 for _ in 0..<20 {
@@ -197,35 +180,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(try await sql.raw("SELECT 1 FROM im_v2.account_edge_client_rate_limits").first() == nil)
             #expect(try await sql.raw("SELECT 1 FROM im_v2.public_identity_lookup_rate_limits").first() == nil)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("password registration writes a privacy-minimized audit fact atomically")
     func recordsPasswordRegistrationAudit() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2PasswordAccountStoreError.unavailable
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema { resources, sql in
             let deviceID = try DeviceID("00000000-0000-0000-0000-000000000903")
             let userID = try await V2PostgresPasswordAccountStore(
                 database: resources.database(.psql),
@@ -246,35 +206,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(audit.userID == UUID(uuidString: userID.rawValue))
             #expect(audit.deviceID == UUID(uuidString: deviceID.rawValue))
             #expect(audit.occurredAt == Date(timeIntervalSince1970: 1_750_001_001))
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("schema readiness fails before serving without password failure state")
     func schemaReadinessRequiresPasswordLoginRateLimitTable() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2SchemaReadinessError.unsupportedDatabase
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema { resources, sql in
             // The canonical schema must satisfy the complete startup contract
             // before this test removes one required table. This catches a
             // schema migration whose renamed functions or triggers were not
@@ -285,15 +222,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             await #expect(throws: V2SchemaReadinessError.unavailableTable("im_v2.account_password_login_rate_limits")) {
                 try await V2SchemaReadiness.verify(database: resources.database(.psql))
             }
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -374,55 +302,18 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("schema readiness requires the cross-source room log position fence")
     func schemaReadinessRequiresCrossSourceRoomPositionFence() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2SchemaReadinessError.unsupportedDatabase
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema { resources, sql in
             try await V2SchemaReadiness.verify(database: resources.database(.psql))
             try await sql.raw("ALTER TABLE im_v2.messages DISABLE TRIGGER messages_log_position_update").run()
             await #expect(throws: V2SchemaReadinessError.unavailableTable("im_v2.messages[direct-event-source]")) {
                 try await V2SchemaReadiness.verify(database: resources.database(.psql))
             }
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("edge client request budget is shared across replicas and stores no clear-text address")
     func enforcesPseudonymousEdgeClientRateLimit() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2AccountEdgeClientRateLimitError.unavailable
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let key = try V2AccountEdgeClientRateLimitKey(base64Encoded: Data(repeating: 8, count: 32).base64EncodedString())
             let policy = try V2AccountEdgeClientRateLimitPolicy(maximumRequests: 2, window: 60)
             let address = try V2AccountEdgeClientAddress("198.51.100.8")
@@ -470,15 +361,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(persistedKeys.allSatisfy { $0.clientKey.count == 64 })
             #expect(try await secondReplica.purgeExpired(limit: 100) == 2)
             #expect(try await count("im_v2.account_edge_client_rate_limits", on: sql) == 2)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

@@ -16,7 +16,7 @@ private enum ScheduledGroupTestCaller {
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("independent room turns use separate set-wise statements and replay without writes", arguments: [false, true])
     func durableOwnerBatchUsesSetwiseWrites(multipleShards: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now)
@@ -110,7 +110,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("durable owner batch rechecks prepared authority and isolates a stale activation", arguments: ["permission", "denial", "stale", "constraint", "receipt_constraint", "late_quota"])
     func durableOwnerBatchRechecksPreparedAuthority(scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now)
@@ -222,7 +222,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("eligible singleton preserves two-command FIFO and isolates quota rollback only once", arguments: [false, true])
     func durableOwnerSingletonPreservesFIFOAndIsolation(quotaBoundary: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now)
@@ -311,7 +311,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("durable owner COMMIT uncertainty preserves every operation without hidden fallback", arguments: [false, true])
     func durableOwnerBatchPreservesCommitUnknown(singleton: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now)

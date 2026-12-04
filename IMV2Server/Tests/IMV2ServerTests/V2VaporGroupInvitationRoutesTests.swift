@@ -17,8 +17,7 @@ struct V2VaporGroupInvitationRoutesTests {
         let route = parts[0], field = parts[1]
         let fixture = InvitationClockFixture()
         let store = InvitationClockStore(fixture: fixture, route: route, field: field)
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             V2VaporGroupInvitationRoutes(authenticator: InvitationClockAuthenticator(userID: fixture.userID), invitations: store).register(on: app)
             let method: HTTPRequest.Method = route == "list" || route == "pending_page" ? .get : .post
             let path: String
@@ -92,10 +91,6 @@ struct V2VaporGroupInvitationRoutesTests {
                     }
                 }
             }
-            try await app.shutdown()
-        } catch {
-            try? await app.shutdown()
-            throw error
         }
     }
 }

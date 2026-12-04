@@ -202,7 +202,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("readiness rejects missing CDC cursor index and broken notification lease shape")
     func roomDispatchSchemaContract() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await V2SchemaReadiness.verify(database: database)
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()

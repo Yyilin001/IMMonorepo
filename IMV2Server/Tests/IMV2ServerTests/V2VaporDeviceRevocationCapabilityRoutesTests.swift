@@ -11,8 +11,7 @@ import VaporTesting
 struct V2VaporDeviceRevocationCapabilityRoutesTests {
     @Test("Maps only confirmed redemption to 204 and keeps responses opaque", arguments: [204, 208, 401, 410, 409, 503])
     func outcomes(status: Int) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let service = RevocationRouteRecorder(status: status)
             V2VaporDeviceRevocationCapabilityRoutes(service: service).register(on: app)
             let credential = V2DeviceRevocationCredential.generate(), operation = UUID()
@@ -31,16 +30,14 @@ struct V2VaporDeviceRevocationCapabilityRoutesTests {
             let request = await service.request()
             #expect(request?.0 == credential)
             #expect(request?.1 == operation)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("Rejects caller targets, invalid inputs and oversized bodies before redemption", arguments: [
         "deviceID", "userID", "null-target", "missing", "malformed", "invalid-credential", "invalid-operation", "oversized", "oversized-form", "form"
     ])
     func inputValidation(scenario: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let service = RevocationRouteRecorder(status: 204)
             V2VaporDeviceRevocationCapabilityRoutes(service: service).register(on: app)
             var body: [String: Any] = ["credential": V2DeviceRevocationCredential.generate().rawValue, "operationID": UUID().uuidString]
@@ -67,14 +64,12 @@ struct V2VaporDeviceRevocationCapabilityRoutesTests {
                 #expect(response.status == (scenario == "oversized" || scenario == "oversized-form" ? .contentTooLarge : .badRequest))
             }
             #expect(await service.request() == nil)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("Trusted edge and address budget fence redemption", arguments: ["missing-proof", "limited", "limiter-failed", "allowed"])
     func middleware(scenario: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let proof = Data(repeating: 0x41, count: 32).base64EncodedString()
             app.middleware.use(V2AccountEdgeAuthenticationMiddleware(secret: try .init(base64Encoded: proof)))
             app.middleware.use(V2AccountEdgeClientRateLimitMiddleware(limiter: RevocationRouteLimiter(scenario: scenario),
@@ -94,8 +89,7 @@ struct V2VaporDeviceRevocationCapabilityRoutesTests {
                 if scenario == "limited" { #expect(response.headers[.retryAfter] == "19") }
             }
             #expect((await service.request() != nil) == (scenario == "allowed"))
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 }
 

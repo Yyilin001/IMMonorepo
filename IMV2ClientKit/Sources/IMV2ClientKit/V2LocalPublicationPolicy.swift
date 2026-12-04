@@ -22,16 +22,6 @@ extension GRDBV2LocalSyncStore {
     }
     public func localPublicationPolicy() throws -> V2LocalPublicationPolicy {try databasePool.read {try Self.localPublicationPolicy(db:$0)}}
     public nonisolated func publicationPolicyUpdates() -> AsyncThrowingStream<V2LocalPublicationPolicy,any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) {continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking {try Self.localPublicationPolicy(db:$0)}.removeDuplicates()
-                    for try await value in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) {continuation.yield(value)}
-                    continuation.finish()
-                } catch {continuation.finish(throwing:error)}
-            }
-            continuation.onTermination={_ in task.cancel()}
-        }
+        return databasePool.v2Values {try Self.localPublicationPolicy(db:$0)}
     }
 }

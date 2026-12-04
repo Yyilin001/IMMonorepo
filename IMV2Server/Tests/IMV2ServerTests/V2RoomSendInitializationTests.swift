@@ -13,7 +13,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"),
           arguments: [false, true])
     func unifiedSendInitialization(direct: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             if direct {
                 try await sql.raw("DELETE FROM im_v2.group_rooms WHERE room_id=\(bind: roomUUID)").run()
                 try await sql.raw("DELETE FROM im_v2.room_memberships WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: memberThreeUUID)").run()

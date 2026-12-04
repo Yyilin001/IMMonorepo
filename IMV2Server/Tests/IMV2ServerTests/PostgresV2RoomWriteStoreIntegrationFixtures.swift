@@ -17,31 +17,48 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         maxConnectionsPerEventLoop: Int = 1,
         _ body: (V2DatabaseResources, any SQLDatabase) async throws -> Void
     ) async throws {
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: maxConnectionsPerEventLoop) { resources, sql, _ in
+            try await body(resources, sql)
+        }
+    }
+
+    func withRoomWriteSchema(
+        maxConnectionsPerEventLoop: Int = 1,
+        _ body: (V2DatabaseResources, any SQLDatabase, String) async throws -> Void
+    ) async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1",
-              let url = environment["IMV2_POSTGRES_TEST_DATABASE_URL"] else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
+        guard environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
+        let url = try #require(environment["IMV2_POSTGRES_TEST_DATABASE_URL"])
+        try await withV2DatabaseTestResources { resources in
             resources.databases.use(try .postgres(url: url, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: .psql, isDefault: true)
-            let database = resources.database(.psql)
-            let sql = try #require(database as? any SQLDatabase)
-            // CREATE SCHEMA in the bootstrap claims this namespace atomically.
-            // A failed install rolls back without granting this test permission to drop it.
-            try await database.transaction { connection in
-                try await installSchema(on: #require(connection as? any SQLDatabase))
+            try await withFreshRoomSchema(on: resources.database(.psql)) { sql in
+                try await body(resources, sql, url)
             }
-            do {
-                try await body(resources, sql)
-            } catch {
-                try? await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-                throw error
-            }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
+        }
+    }
+
+    /// A committed CREATE owns this schema. An unsuccessful install never permits a DROP.
+    func withFreshRoomSchema(on database: any Database, preserveSessionTimeouts: Bool = false,
+        _ body: (any SQLDatabase) async throws -> Void) async throws {
+        let sql = try #require(database as? any SQLDatabase)
+        try await database.transaction { connection in
+            try await installSchema(on: #require(connection as? any SQLDatabase), preserveSessionTimeouts: preserveSessionTimeouts)
+        }
+        do {
+            try await body(sql)
         } catch {
-            try? await resources.shutdown()
+            try? await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
             throw error
         }
-        try await resources.shutdown()
+        try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
+    }
+
+    func withSeededRoom(_ capacity: V2GroupCapacityClass = .standard,
+        _ body: (any Database, any SQLDatabase) async throws -> Void) async throws {
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
+            try await seedRoom(capacityClass: capacity, on: sql)
+            try await body(resources.database(.psql), sql)
+        }
     }
 
     /// SQL lifecycle fixture; byte verification belongs to adapter/service tests.
@@ -84,40 +101,32 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
 
     internal func withForwardOwnerDatabases(mode: V2GroupCapacityClass, messageSessionDefaults: Bool = false,
+        maxConnectionsPerEventLoop: Int = 4,
         _ operation: (any Database, any Database, any SQLDatabase, any SQLDatabase, RoomID) async throws -> Void
     ) async throws {
         guard ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
         let primary = try #require(ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"], "disposable integration tests require the primary database URL")
         let secondary = try #require(ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"], "forward Owner tests require a separate secondary database URL")
         try #require(primary != secondary, "primary and secondary Owner databases must be distinct")
-        let resources = makeV2DatabaseTestResources()
         let secondaryID = DatabaseID(string: "forward-import-target")
-        do {
-            resources.databases.use(try .postgres(url: primary, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
+        try await withV2DatabaseTestResources { resources in
+            resources.databases.use(try .postgres(url: primary, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: .psql, isDefault: true)
             if messageSessionDefaults {
                 var configuration = try SQLPostgresConfiguration(url: secondary)
                 configuration.coreConfiguration.options.additionalStartupParameters += V2RoomActivationSQLTimeouts.default.startupParameters
-                resources.databases.use(.postgres(configuration: configuration, maxConnectionsPerEventLoop: 4), as: secondaryID)
+                resources.databases.use(.postgres(configuration: configuration, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: secondaryID)
             } else {
-                resources.databases.use(try .postgres(url: secondary, maxConnectionsPerEventLoop: 4), as: secondaryID)
+                resources.databases.use(try .postgres(url: secondary, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: secondaryID)
             }
             let sourceDB = resources.database(.psql), targetDB = resources.database(secondaryID)
-            let sourceSQL = try #require(sourceDB as? any SQLDatabase), targetSQL = try #require(targetDB as? any SQLDatabase)
-            for sql in [sourceSQL, targetSQL] {
-                guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-                try await installSchema(on: sql, preserveSessionTimeouts: messageSessionDefaults)
+            try await withFreshRoomSchema(on: sourceDB, preserveSessionTimeouts: messageSessionDefaults) { sourceSQL in
+                try await withFreshRoomSchema(on: targetDB, preserveSessionTimeouts: messageSessionDefaults) { targetSQL in
+                    let target = UUID()
+                    try await seedRoom(capacityClass: mode, on: sourceSQL)
+                    try await seedRoom(capacityClass: mode, roomID: target, shardID: "room-b", on: targetSQL)
+                    try await operation(sourceDB, targetDB, sourceSQL, targetSQL, RoomID(uuid: target))
+                }
             }
-            let target = RoomID(uuid: UUID())
-            try await seedRoom(capacityClass: mode, on: sourceSQL)
-            try await seedRoom(capacityClass: mode, roomID: target.uuidValue!, shardID: "room-b", on: targetSQL)
-            try await operation(sourceDB, targetDB, sourceSQL, targetSQL, target)
-            for sql in [sourceSQL, targetSQL] { try await sql.raw("DROP SCHEMA im_v2 CASCADE").run() }
-            try await resources.shutdown()
-        } catch {
-            for database in [resources.database(.psql), resources.database(secondaryID)] {
-                if let sql = database as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            }
-            try? await resources.shutdown(); throw error
         }
     }
 

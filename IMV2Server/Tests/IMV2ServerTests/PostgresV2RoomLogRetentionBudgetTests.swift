@@ -8,7 +8,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("retention bounds batches across rooms while preserving protected bodies")
     func roomLogRetentionUsesBoundedEventBatches() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let rooms = [
                 UUID(uuidString: "eeeeeeee-0000-0000-0000-000000000001")!,

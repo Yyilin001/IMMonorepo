@@ -10,22 +10,8 @@ extension GRDBV2LocalSyncStore {
     ///
     /// - Returns: 下一次尝试时间与变更通知组成的调度。
     public nonisolated func rolePolicyRecoverySchedule() -> V2CommandRetrySchedule {
-        let pool = databasePool
         let query = Self.rolePolicyRecoveryScheduleQuery
-        return .init(nextAttemptAt: {
-            try await pool.read { try Double.fetchOne($0, sql: query).map(Date.init(timeIntervalSince1970:)) }
-        }, updates: {
-            AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-                let task = Task {
-                    do {
-                        let observation = ValueObservation.tracking { try Double.fetchOne($0, sql: query) }.removeDuplicates()
-                        for try await _ in observation.values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(()) }
-                        continuation.finish()
-                    } catch { continuation.finish(throwing: error) }
-                }
-                continuation.onTermination = { _ in task.cancel() }
-            }
-        })
+        return databasePool.v2RetrySchedule { try Double.fetchOne($0, sql: query) }
     }
 
     /// 角色策略恢复调度的查询语句。

@@ -333,16 +333,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         "freeze", "mute", "moderation-remove", "membership-remove", "permission", "demote"
     ], ["standard-edit-first", "standard-policy-first", "hybrid-edit-first", "hybrid-policy-first"])
     func editPolicyCommitOrdering(restriction: String, schedule: String) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            // The blocker, both real service transactions, and the observer
-            // must each have a connection while the commit order is fenced.
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
+        // The blocker, both real service transactions, and the observer
+        // must each have a connection while the commit order is fenced.
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
             let mode: V2GroupCapacityClass = schedule.hasPrefix("hybrid") ? .large : .standard
             let editFirst = schedule.contains("edit-first")
             try await seedRoom(capacityClass: mode, on: sql)
@@ -482,11 +475,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.message_mutation_receipts", on: sql) == 2)
             #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im_v2.room_events WHERE event_type='message.edited'").first(decoding: CountRow.self)?.value == (editFirst ? 1 : 0))
             #expect(try await sql.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: roomUUID)").first(decoding: CountRow.self)?.value == (editFirst ? 3 : 2))
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown(); throw error
         }
     }
 
@@ -561,7 +549,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("profile presentation revisions preserve maximum no-op and reject increment", arguments: ["alias", "nickname"], ["same-one", "change-one", "same-before-max", "change-before-max", "same-max", "change-max"])
     func profileMaximumRevision(_ kind: String, scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let change = scenario.hasPrefix("change")
             let starting: Int64 = scenario.hasSuffix("one") ? 1 : (scenario.hasSuffix("before-max") ? Int64.max-1 : Int64.max)
@@ -602,7 +590,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Directory name changes preserve exhausted no-ops and reject required revision increments",
           arguments: ["revision", "visibility_revision"])
     func publicIdentityNameRevisionBoundary(column: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let clock = TestSequenceClock([now])
             let directory = V2PostgresPublicIdentityDirectory(database: database,
@@ -644,7 +632,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Concurrent identical directory name changes return the committed identity once")
     func publicIdentityConcurrentNameUpdate() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let directory = V2PostgresPublicIdentityDirectory(database: database,
                 policy: try .init(maximumQueries: 10, window: 60), now: { now })
@@ -689,7 +677,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         let dates: [Double] = [946_684_800 - 0.00000075, 946_684_800 + 0.00000125, 1_750_000_000 + 0.12345725,
                                1_750_000_000 + 0.99999975, -0.00075, -210_866_803_200, 9_224_318_015_990]
         let now = Date(timeIntervalSince1970: dates[clockIndex])
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let operation = UUID()
             let directory = V2PostgresPublicIdentityDirectory(database: database,
                 policy: try .init(maximumQueries: 10, window: 60), makeUUID: { operation }, now: { now })
@@ -702,7 +690,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile patches retain unrelated fields and replay the original receipt after later commits")
     func ownProfileImmutableReceipts() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let store = PostgresV2ProfileUpdateStore(database: database)
             let before = try await store.currentProfile(for: senderID)
             let first = try V2ProfileUpdateCommand(actorUserID: senderID, operationID: .init(uuid: UUID()), expectedRevision: before.revision,
@@ -729,7 +717,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile close and submit serialize, unresolved is not closure", arguments: [false, true])
     func ownProfileCloseAndSubmit(closeFirst: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let store = PostgresV2ProfileUpdateStore(database: database)
             let before = try await store.currentProfile(for: senderID)
             let command = try V2ProfileUpdateCommand(actorUserID: senderID, operationID: .init(uuid:UUID()), expectedRevision: before.revision,
@@ -751,7 +739,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Concurrent profile close and submission have one immutable fact", arguments: 0..<8)
     func ownProfileCloseSubmissionRace(seed:Int) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let store = PostgresV2ProfileUpdateStore(database:database)
             let before = try await store.currentProfile(for:senderID)
             let command = try V2ProfileUpdateCommand(actorUserID:senderID,operationID:.init(uuid:UUID()),expectedRevision:before.revision,
@@ -772,7 +760,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile rejection is durable and does not become a late mutation", arguments:["revision", "deadline"])
     func ownProfileDurableRejection(reason:String) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let store = PostgresV2ProfileUpdateStore(database:database)
             let before = try await store.currentProfile(for:senderID)
             let command = try V2ProfileUpdateCommand(actorUserID:senderID,operationID:.init(uuid:UUID()),
@@ -788,7 +776,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile patches handle no-op and exhausted revision counters", arguments:[false,true])
     func ownProfileRevisionBounds(change:Bool) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             try await sql.raw("UPDATE im_v2.public_user_profiles SET revision=\(bind:Int64.max),visibility_revision=\(bind:Int64.max) WHERE user_id=\(bind:senderUUID)").run()
             let store = PostgresV2ProfileUpdateStore(database:database)
             let before = try await store.currentProfile(for:senderID)
@@ -805,7 +793,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("room-log media grants revalidate historical content and provider completion", arguments: ["healthy", "issue-gap", "claim-gap", "provider-gap", "provider-device", "provider-device-expiry", "provider-account", "provider-profile", "provider-reference", "provider-lease", "provider-takeover", "provider-expiry", "avatar-gap", "issue-missing", "claim-missing", "provider-missing"])
     func roomLogMediaAuthorization(scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let clock = LegacyMediaTestClock(now)
             let media = MediaID(uuid: UUID()), device = DeviceID(uuid: UUID()), actor = UserID(uuid: memberTwoUUID)
@@ -895,7 +883,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("message references require accepted and current content audiences", arguments: ["reply-standard", "reply-hybrid", "pin-standard", "pin-hybrid"], ["member", "new-member", "gap-edit", "rejoined", "missing-acceptance", "withdrawn", "accepted-storage-drift", "replay-after-leave", "visible-edit", "hidden-existing-pin", "wrong-completion"])
     func messageReferenceAudience(_ path: String, scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: path.hasSuffix("hybrid") ? .large : .standard) { database, _, sql, _, _ in
+        try await withSeededRoom(path.hasSuffix("hybrid") ? .large : .standard) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let limits = try V2MessageCommandLimits(maxUTF8Bytes: 64)
@@ -987,7 +975,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("room-log edit replacement bridges rejoin without exposing absent revisions")
     func roomLogEditReplacementAfterRejoin() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE user_id=\(bind: memberThreeUUID)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET eligible_member_count=2").run()
@@ -1037,7 +1025,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("room pulls intersect original and mutation visibility and advance hidden tails", arguments: ["personal", "roomLog"], ["edit", "withdraw", "reaction"])
     func roomMutationHistoricalRead(_ kind: String, operation: String) async throws {
         let mode: V2GroupCapacityClass = kind == "personal" ? .standard : .large
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE user_id=\(bind: memberThreeUUID)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET eligible_member_count=2").run()
@@ -1089,7 +1077,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("reaction actors need accepted-time visibility before even a no-op", arguments: [V2GroupCapacityClass.standard, .large], ["newAdd", "newRemove", "rejoined"])
     func reactionRequiresAcceptedMembership(_ mode: V2GroupCapacityClass, scenario: String) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE user_id=\(bind: memberThreeUUID)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET eligible_member_count=2").run()
@@ -1138,7 +1126,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("message mutations intersect accepted and mutation membership across rejoin", arguments: ["edit", "withdraw", "reaction"])
     func messageMutationHistoricalAudience(_ operation: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // The third user has no accepted-time interval. User two will
             // leave and rejoin, so visibility must use two independent EXISTS.
@@ -1165,7 +1153,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("author can withdraw after original members leave without creating public copies")
     func withdrawAfterAllOriginalMembersLeave() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE user_id=\(bind: memberThreeUUID)").run()
             try await sql.raw("UPDATE im_v2.room_admission SET eligible_member_count=2").run()
@@ -1193,7 +1181,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("message mutations use the original acceptance fact", arguments: ["direct", "directRich", "directReviewed", "standardGroup", "largeGroup"], ["edit", "withdraw", "reaction"])
     func messageMutationAcceptanceFact(_ kind: String, operation: String) async throws {
         let mode: V2GroupCapacityClass = kind == "largeGroup" ? .large : .standard
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let destination: RoomID
@@ -1253,7 +1241,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("new message mutations cannot guess a missing acceptance fact", arguments: [V2GroupCapacityClass.standard, .large], ["edit", "withdraw", "reaction"])
     func messageMutationRequiresAcceptance(_ mode: V2GroupCapacityClass, operation: String) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let sender = try V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0),
@@ -1280,7 +1268,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Argon2id HTTP authentication persists exact inputs and fences concurrent credential replacement")
     func passwordHTTPFullInputAndLegacyIsolation() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let app = try await Application(.testing)
             let worker = V2PasswordHashWorker()
             let changing = PasswordCredentialTransitionWorker(worker: worker)

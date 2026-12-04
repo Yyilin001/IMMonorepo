@@ -881,7 +881,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         committedMessageObserver: (any V2CommittedMessageBatchObserving)? = nil,
         _ body: @escaping @Sendable (PostgresV2MessageSendOperationStore, [V2PreparedMessageSendBatch], V2RoomSendPreparation) async throws -> Void
     ) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let peer = RoomID(uuid: UUID()), peerUUID = try #require(peer.uuidValue)
             try await sql.raw("INSERT INTO im_v2.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: peerUUID),'room-a','standard','large')").run()

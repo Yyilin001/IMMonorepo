@@ -9,7 +9,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("ownership transfer and dissolution are atomic, permission fenced, and permanently recoverable", arguments: [V2GroupCapacityClass.standard, .large])
     func groupLifecycleTerminalReceipts(_ mode: V2GroupCapacityClass) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE user_id=\(bind: senderUUID)").run()
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1").run()

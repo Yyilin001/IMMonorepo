@@ -80,18 +80,8 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func messageModerationUpdates() -> AsyncThrowingStream<[V2MessageModerationPending],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        try Row.fetchAll(db,sql:"SELECT w.*,s.intent,s.activation_id,s.admission FROM v2_message_moderation_operations s JOIN v2_operation_work w USING(work_id) ORDER BY CASE WHEN w.scheduling_state<>'finished' THEN 0 ELSE 1 END,w.local_sequence DESC LIMIT 2200").map(Self.decodeMessageModerationPending)
-                    }.removeDuplicates()
-                    for try await values in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(values) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination={_ in task.cancel()}
+        return databasePool.v2Values { db in
+            try Row.fetchAll(db,sql:"SELECT w.*,s.intent,s.activation_id,s.admission FROM v2_message_moderation_operations s JOIN v2_operation_work w USING(work_id) ORDER BY CASE WHEN w.scheduling_state<>'finished' THEN 0 ELSE 1 END,w.local_sequence DESC LIMIT 2200").map(Self.decodeMessageModerationPending)
         }
     }
 }

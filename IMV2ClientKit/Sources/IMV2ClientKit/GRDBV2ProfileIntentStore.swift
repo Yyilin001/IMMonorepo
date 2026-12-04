@@ -188,32 +188,22 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public func profileIntentUpdates(id: UUID) -> AsyncThrowingStream<V2ProfileIntentStatus, Error> {
-        let pool = databasePool
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                do {
-                    let observation = ValueObservation.tracking { db -> V2ProfileIntentStatus in
-                        guard let row = try Row.fetchOne(db, sql: "SELECT i.payload,i.source_released,i.local_terminal,i.preparation_error,w.execution_state,w.scheduling_state FROM v2_profile_intents i LEFT JOIN v2_operation_work w ON w.work_id=i.work_id WHERE i.intent_id=?", arguments: [id.uuidString]) else { throw V2OperationWorkError.invalidRecord }
-                        let intent = try JSONDecoder().decode(V2ProfileIntent.self, from: row["payload"])
-                        let execution: String? = row["execution_state"]
-                        let scheduling: String? = row["scheduling_state"]
-                        let phase: V2ProfileIntentStatus.Phase
-                        let preparationIssue: String? = row["preparation_error"]
-                        if row["local_terminal"] as String? != nil || (preparationIssue != nil && preparationIssue != "PROFILE_AVATAR_PENDING") { phase = .needsAttention }
-                        else if execution == "committed" { phase = .committed }
-                        else if execution == "closed" || execution == "cancelledLocally" { phase = .closed }
-                        else if scheduling == "needsAttention" || scheduling == "finished" { phase = .needsAttention }
-                        else if execution == "awaitingConfirmation" || execution == "processing" { phase = .confirming }
-                        else if intent.workID == nil && intent.avatarPreparation != nil { phase = .preparingAvatar }
-                        else { phase = .waitingToSubmit }
-                        let snapshot = try Data.fetchOne(db, sql: "SELECT payload FROM v2_own_profile_snapshot WHERE account_id=?", arguments: [intent.accountID.rawValue]).map { try JSONDecoder().decode(V2ProfileView.self, from: $0) }
-                        return .init(intent: intent, phase: phase, currentSnapshot: snapshot, sourceRetained: !(row["source_released"] as Bool), canReplace: row["local_terminal"] as String? != nil || scheduling == "finished")
-                    }.removeDuplicates()
-                    for try await status in observation.values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(status) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        return databasePool.v2Values { db -> V2ProfileIntentStatus in
+            guard let row = try Row.fetchOne(db, sql: "SELECT i.payload,i.source_released,i.local_terminal,i.preparation_error,w.execution_state,w.scheduling_state FROM v2_profile_intents i LEFT JOIN v2_operation_work w ON w.work_id=i.work_id WHERE i.intent_id=?", arguments: [id.uuidString]) else { throw V2OperationWorkError.invalidRecord }
+            let intent = try JSONDecoder().decode(V2ProfileIntent.self, from: row["payload"])
+            let execution: String? = row["execution_state"]
+            let scheduling: String? = row["scheduling_state"]
+            let phase: V2ProfileIntentStatus.Phase
+            let preparationIssue: String? = row["preparation_error"]
+            if row["local_terminal"] as String? != nil || (preparationIssue != nil && preparationIssue != "PROFILE_AVATAR_PENDING") { phase = .needsAttention }
+            else if execution == "committed" { phase = .committed }
+            else if execution == "closed" || execution == "cancelledLocally" { phase = .closed }
+            else if scheduling == "needsAttention" || scheduling == "finished" { phase = .needsAttention }
+            else if execution == "awaitingConfirmation" || execution == "processing" { phase = .confirming }
+            else if intent.workID == nil && intent.avatarPreparation != nil { phase = .preparingAvatar }
+            else { phase = .waitingToSubmit }
+            let snapshot = try Data.fetchOne(db, sql: "SELECT payload FROM v2_own_profile_snapshot WHERE account_id=?", arguments: [intent.accountID.rawValue]).map { try JSONDecoder().decode(V2ProfileView.self, from: $0) }
+            return .init(intent: intent, phase: phase, currentSnapshot: snapshot, sourceRetained: !(row["source_released"] as Bool), canReplace: row["local_terminal"] as String? != nil || scheduling == "finished")
         }
     }
 }

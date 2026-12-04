@@ -8,7 +8,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Presence batch isolates complete viewer keys and preserves privacy and lease selection")
     func presenceBatchKeepsViewerAuthorizationAndLeasePrivacy() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let peer = UserID(uuid: memberTwoUUID)
             let room = try await V2DirectRoomOperationTestFixture(database: database,

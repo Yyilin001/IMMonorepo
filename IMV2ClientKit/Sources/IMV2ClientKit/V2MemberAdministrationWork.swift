@@ -75,21 +75,7 @@ extension GRDBV2LocalSyncStore {
         try databasePool.read { db in guard let row=try Row.fetchOne(db,sql:"SELECT * FROM v2_member_administration_intents WHERE intent_id=?",arguments:[id.uuidString]) else { throw V2OperationWorkError.invalidRecord };return try Self.decodeMemberAdministration(row,db:db) }
     }
     func beginMemberAdministrationPreparation(now:Date=Date()) throws -> V2MemberAdministrationPending? {
-        let time=try Self.commandRetryTimestamp(now)
-        return try databasePool.write { db in
-            guard let row=try Row.fetchOne(db,sql:"SELECT * FROM v2_member_administration_intents WHERE preparation_state='ready' AND preparation_next_at<=? ORDER BY local_sequence LIMIT 1",arguments:[time]) else { return nil }
-            let pending=try Self.decodeMemberAdministration(row,db:db),deadline:Double?=row["preparation_deadline"]
-            guard pending.preparationAttempts<5,deadline.map({$0>time}) ?? true,Double(pending.intent.confirmedUntilMilliseconds)/1_000>time else {
-                try db.execute(sql:"UPDATE v2_member_administration_intents SET preparation_state='paused',last_preparation_code='CONFIRMATION_REQUIRED' WHERE intent_id=?",arguments:[pending.id.uuidString]);return nil
-            }
-            let end=min(deadline ?? time+60,Double(pending.intent.confirmedUntilMilliseconds)/1_000)
-            try db.execute(sql:"UPDATE v2_member_administration_intents SET preparation_attempts=preparation_attempts+1,preparation_deadline=? WHERE intent_id=?",arguments:[end,pending.id.uuidString])
-            return try Self.decodeMemberAdministration(Row.fetchOne(db,sql:"SELECT * FROM v2_member_administration_intents WHERE intent_id=?",arguments:[pending.id.uuidString])!,db:db)
-        }
-    }
-    func pauseMemberAdministrationPreparation(id:UUID,until:Date=Date(),code:String,paused:Bool=true) throws {
-        let time=try Self.commandRetryTimestamp(until)
-        try databasePool.write { db in try db.execute(sql:"UPDATE v2_member_administration_intents SET preparation_state=?,preparation_next_at=MAX(preparation_next_at,?),last_preparation_code=? WHERE intent_id=? AND preparation_state='ready' AND work_id IS NULL",arguments:[paused ? "paused":"ready",time,code,id.uuidString]) }
+        try beginRoomDraftPreparation(in: .memberAdministration, now: now, decode: Self.decodeMemberAdministration) { $0.intent.confirmedUntilMilliseconds }
     }
     func freezeMemberAdministration(id:UUID,admission:V2MemberAdministrationAdmission,now:Date=Date(),limits:V2OperationWorkLimits = .init()) throws -> UUID? {
         try databasePool.write { db in
@@ -141,31 +127,8 @@ extension GRDBV2LocalSyncStore {
 
 extension GRDBV2LocalSyncStore {
     public nonisolated func memberAdministrationUpdates(roomID:RoomID) -> AsyncThrowingStream<[V2MemberAdministrationPending],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        try Row.fetchAll(db,sql:"SELECT i.* FROM v2_member_administration_intents i LEFT JOIN v2_operation_work w USING(work_id) WHERE i.room_id=? AND i.preparation_state<>'cancelled' ORDER BY CASE WHEN w.scheduling_state='finished' THEN 1 ELSE 0 END,i.local_sequence DESC LIMIT 2200",arguments:[roomID.rawValue]).map { try Self.decodeMemberAdministration($0,db:db) }
-                    }.removeDuplicates()
-                    for try await value in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(value) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination={ _ in task.cancel() }
+        return databasePool.v2Values { db in
+            try Row.fetchAll(db,sql:"SELECT i.* FROM v2_member_administration_intents i LEFT JOIN v2_operation_work w USING(work_id) WHERE i.room_id=? AND i.preparation_state<>'cancelled' ORDER BY CASE WHEN w.scheduling_state='finished' THEN 1 ELSE 0 END,i.local_sequence DESC LIMIT 2200",arguments:[roomID.rawValue]).map { try Self.decodeMemberAdministration($0,db:db) }
         }
-    }
-    func memberAdministrationPreparationSchedule() -> V2CommandRetrySchedule {
-        let pool=databasePool,query="SELECT MIN(preparation_next_at) FROM v2_member_administration_intents WHERE preparation_state='ready'"
-        return .init(nextAttemptAt:{ try await pool.read { try Double.fetchOne($0,sql:query).map(Date.init(timeIntervalSince1970:)) } },updates:{
-            AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-                let task=Task {
-                    do {
-                        let observation=ValueObservation.tracking { try Double.fetchOne($0,sql:query) }.removeDuplicates()
-                        for try await _ in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(()) };continuation.finish()
-                    } catch { continuation.finish(throwing:error) }
-                };continuation.onTermination={ _ in task.cancel() }
-            }
-        })
     }
 }

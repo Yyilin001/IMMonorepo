@@ -34,72 +34,72 @@ struct V2AuthenticatedAccountMiddlewareTests {
 
     @Test("authenticated batch and mutation endpoints consume weighted scoped budgets")
     func chargesEndpointCosts() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let limiter = AccountRateLimitRecorder(result: .allowed)
-        let routes = app
-            .grouped(V2AuthenticatedAccountMiddleware(
-                authenticator: AccountAuthenticationFake(fixture: .accepted)
-            ))
-            .grouped(V2AuthenticatedAccountRateLimitMiddleware(limiter: limiter))
-        routes.put("v2", "profile", "me") { _ in Response(status: .ok) }
-        routes.post("v2","rooms",":roomID","personal-preferences","operations","recover") { _ in Response(status:.ok) }
-        routes.post("v2", "profile", "me", "operations", "recover") { _ in Response(status:.ok) }
-        routes.get("v2", "profile-presentations", "contact-aliases") { _ in Response(status: .ok) }
-        routes.get("v2", "devices") { _ in Response(status: .ok) }
-        routes.get("v2", "public-identities", "me") { _ in Response(status: .ok) }
-        routes.get("v2", "public-identities", "resolve") { _ in Response(status: .ok) }
-        routes.get("v2", "push-endpoint", "session") { _ in Response(status: .ok) }
-        routes.post("v2", "push-endpoint", "session") { _ in Response(status: .ok) }
-        routes.put("v2", "push-endpoint", "intent") { _ in Response(status: .ok) }
+        try await withApp { app in
+            let limiter = AccountRateLimitRecorder(result: .allowed)
+            let routes = app
+                .grouped(V2AuthenticatedAccountMiddleware(
+                    authenticator: AccountAuthenticationFake(fixture: .accepted)
+                ))
+                .grouped(V2AuthenticatedAccountRateLimitMiddleware(limiter: limiter))
+            routes.put("v2", "profile", "me") { _ in Response(status: .ok) }
+            routes.post("v2","rooms",":roomID","personal-preferences","operations","recover") { _ in Response(status:.ok) }
+            routes.post("v2", "profile", "me", "operations", "recover") { _ in Response(status:.ok) }
+            routes.get("v2", "profile-presentations", "contact-aliases") { _ in Response(status: .ok) }
+            routes.get("v2", "devices") { _ in Response(status: .ok) }
+            routes.get("v2", "public-identities", "me") { _ in Response(status: .ok) }
+            routes.get("v2", "public-identities", "resolve") { _ in Response(status: .ok) }
+            routes.get("v2", "push-endpoint", "session") { _ in Response(status: .ok) }
+            routes.post("v2", "push-endpoint", "session") { _ in Response(status: .ok) }
+            routes.put("v2", "push-endpoint", "intent") { _ in Response(status: .ok) }
 
-        for (method, path) in [
-            (HTTPRequest.Method.put, "v2/profile/me"),
-            (.post, "v2/profile/me/operations/recover"),
-            (.post,"v2/rooms/00000000-0000-0000-0000-000000000001/personal-preferences/operations/recover"),
-            (.get, "v2/profile-presentations/contact-aliases?limit=500"),
-            (.get, "v2/devices?page_size=100"),
-            (.get, "v2/public-identities/me"),
-            (.get, "v2/public-identities/resolve?handle=alice"),
-            (.get, "v2/push-endpoint/session"),
-            (.post, "v2/push-endpoint/session"),
-            (.put, "v2/push-endpoint/intent"),
-        ] {
-            try await app.testing { client in
-                let response = try await client.send(method, to: URI(string: path), beforeSend: authenticatedHeaders)
-                #expect(response.status == .ok)
+            for (method, path) in [
+                (HTTPRequest.Method.put, "v2/profile/me"),
+                (.post, "v2/profile/me/operations/recover"),
+                (.post,"v2/rooms/00000000-0000-0000-0000-000000000001/personal-preferences/operations/recover"),
+                (.get, "v2/profile-presentations/contact-aliases?limit=500"),
+                (.get, "v2/devices?page_size=100"),
+                (.get, "v2/public-identities/me"),
+                (.get, "v2/public-identities/resolve?handle=alice"),
+                (.get, "v2/push-endpoint/session"),
+                (.post, "v2/push-endpoint/session"),
+                (.put, "v2/push-endpoint/intent"),
+            ] {
+                try await app.testing { client in
+                    let response = try await client.send(method, to: URI(string: path), beforeSend: authenticatedHeaders)
+                    #expect(response.status == .ok)
+                }
             }
+            let charges = await limiter.charges()
+            #expect(charges.map(\.scope) == [
+                "profile", "profile-recovery", "personal-preference-recovery", "profile-presentations", "devices", "public-identities", "push", "push", "push",
+            ])
+            #expect(charges.map(\.cost) == [3, 3, 3, 6, 2, 1, 1, 3, 3])
         }
-        let charges = await limiter.charges()
-        #expect(charges.map(\.scope) == [
-            "profile", "profile-recovery", "personal-preference-recovery", "profile-presentations", "devices", "public-identities", "push", "push", "push",
-        ])
-        #expect(charges.map(\.cost) == [3, 3, 3, 6, 2, 1, 1, 3, 3])
     }
 
     @Test("authenticated limiter returns a no-store retry interval")
     func rejectsExhaustedBudget() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let routes = app
-            .grouped(V2AuthenticatedAccountMiddleware(
-                authenticator: AccountAuthenticationFake(fixture: .accepted)
-            ))
-            .grouped(V2AuthenticatedAccountRateLimitMiddleware(
-                limiter: AccountRateLimitRecorder(result: .rateLimited(retryAfterSeconds: 7))
-            ))
-        routes.get("v2", "devices") { _ in "unreachable" }
-        routes.post("v2", "profile", "me", "operations", "recover") { _ in "unreachable" }
+        try await withApp { app in
+            let routes = app
+                .grouped(V2AuthenticatedAccountMiddleware(
+                    authenticator: AccountAuthenticationFake(fixture: .accepted)
+                ))
+                .grouped(V2AuthenticatedAccountRateLimitMiddleware(
+                    limiter: AccountRateLimitRecorder(result: .rateLimited(retryAfterSeconds: 7))
+                ))
+            routes.get("v2", "devices") { _ in "unreachable" }
+            routes.post("v2", "profile", "me", "operations", "recover") { _ in "unreachable" }
 
-        try await app.testing { client in
-            let response = try await client.send(.get, to: "v2/devices", beforeSend: authenticatedHeaders)
-            #expect(response.status == .tooManyRequests)
-            #expect(response.headers[.retryAfter] == "7")
-            #expect(response.headers[.cacheControl] == "no-store")
-            let recovery = try await client.send(.post,to:"v2/profile/me/operations/recover",beforeSend:authenticatedHeaders)
-            #expect(recovery.status == .tooManyRequests)
-            #expect(recovery.headers[.retryAfter] == "7")
-            #expect(recovery.headers[.cacheControl] == "no-store")
+            try await app.testing { client in
+                let response = try await client.send(.get, to: "v2/devices", beforeSend: authenticatedHeaders)
+                #expect(response.status == .tooManyRequests)
+                #expect(response.headers[.retryAfter] == "7")
+                #expect(response.headers[.cacheControl] == "no-store")
+                let recovery = try await client.send(.post,to:"v2/profile/me/operations/recover",beforeSend:authenticatedHeaders)
+                #expect(recovery.status == .tooManyRequests)
+                #expect(recovery.headers[.retryAfter] == "7")
+                #expect(recovery.headers[.cacheControl] == "no-store")
+            }
         }
     }
 }

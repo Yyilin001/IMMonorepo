@@ -12,10 +12,9 @@ import VaporTesting
 struct V2PasswordLifecycleRoutesTests {
     @Test("all actions map to the service and return empty no-store confirmation", arguments: ["change", "recover", "recovery-code"])
     func success(_ action: String) async throws {
-        let app = try await Application(.testing)
-        let service = LifecycleSpy()
-        V2PasswordLifecycleRoutes(service: service).register(on: app)
-        do {
+        try await withApp { app in
+            let service = LifecycleSpy()
+            V2PasswordLifecycleRoutes(service: service).register(on: app)
             try await app.testing { client in
                 let response = try await client.send(.post, to: URI(string: "v2/account-auth/password/\(action)"), beforeSend: { request in
                 try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString,
@@ -26,16 +25,14 @@ struct V2PasswordLifecycleRoutesTests {
                 #expect(response.headers[.cacheControl] == "no-store")
             }
             #expect(await service.action == action)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("missing factor fields are rejected before service invocation")
     func missingInput() async throws {
-        let app = try await Application(.testing)
-        let service = LifecycleSpy()
-        V2PasswordLifecycleRoutes(service: service).register(on: app)
-        do {
+        try await withApp { app in
+            let service = LifecycleSpy()
+            V2PasswordLifecycleRoutes(service: service).register(on: app)
             try await app.testing { client in
                 let response = try await client.send(.post, to: "v2/account-auth/password/recover", beforeSend: { request in
                 try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString])
@@ -43,15 +40,13 @@ struct V2PasswordLifecycleRoutesTests {
  #expect(response.status == .badRequest)
             }
             #expect(await service.action == nil)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("factor throttling preserves the server retry interval")
     func rateLimit() async throws {
-        let app = try await Application(.testing)
-        V2PasswordLifecycleRoutes(service: LifecycleSpy(rejection: .rateLimited(17))).register(on: app)
-        do {
+        try await withApp { app in
+            V2PasswordLifecycleRoutes(service: LifecycleSpy(rejection: .rateLimited(17))).register(on: app)
             try await app.testing { client in
                 let response = try await client.send(.post, to: "v2/account-auth/password/change", beforeSend: { request in
                 try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString,
@@ -61,8 +56,7 @@ struct V2PasswordLifecycleRoutesTests {
                 #expect(response.headers[.retryAfter] == "17")
                 #expect(response.headers[.cacheControl] == "no-store")
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("a running HTTP request over the password body limit remains a 413", arguments: ["application/json", "text/plain"])

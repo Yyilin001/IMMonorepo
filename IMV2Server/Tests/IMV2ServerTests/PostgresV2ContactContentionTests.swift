@@ -9,7 +9,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("compare independent and shared-target friend requests through policy owners",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_CONTACT_BENCHMARK"] == "1"))
     func contactRequestContentionBenchmark() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await withFixturePolicyOwners(database: database, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
                 let store = PostgresV2SocialRelationshipStore(database: database, projectionDelivery: SuccessfulProjectionDelivery(), policyOwners: owners)
                 let workers = 4, perWorker = 40
@@ -67,7 +67,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("concurrent requests share the preference read lock and see a committed denial after waiting")
     func contactRequestPreferenceOrdering() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             let target = UserID(uuid: memberTwoUUID)
             let delivery = SuccessfulProjectionDelivery()
             try await withFixturePolicyOwners(database: database, projectionDelivery: delivery) { owners in
@@ -124,7 +124,7 @@ private func expectBlockedContact(on sql: any SQLDatabase, mode: String) async t
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("a block waiting behind direct room creation advances the new room policy revision")
     func contactBlockDuringDirectRoomCreation() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let peer = UserID(uuid: memberTwoUUID)
             let delivery = SuccessfulProjectionDelivery()
             let identity = PostgresV2DirectRoomIdentityReader(database: database)

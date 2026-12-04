@@ -129,15 +129,15 @@ public actor V2AccountPreferenceService {
             case .fingerprintConflict:try await store.deferOperationWork(claim,until:Date(),code:"ACCOUNT_PREFERENCE_IDENTITY_CONFLICT",scheduling:.needsAttention)
             case .unresolved:try await store.deferOperationWork(claim,until:Date().addingTimeInterval(V2NetworkWorkPolicy.acceptedResultPollDelay(attempt:claim.work.reconciliationRoundAttempts)),code:"ACCOUNT_PREFERENCE_UNRESOLVED",nextAction:local > .now ? .submit : .reconcile)
             case .deferred(let hint):
-                guard hint.validates(identity:command.identity,fingerprint:try command.fingerprint) else { throw V2OperationWorkError.identityConflict }
-                try await deferFailure(claim,floor:Date().addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0)/1000),malformed:false)
+                try await store.deferCommandRecovery(claim, code: "ACCOUNT_PREFERENCE_CONFIRMATION_REQUIRED", hint: hint)
             }
         } catch is CancellationError { try await store.deferOperationWork(claim,until:Date(),code:"ACCOUNT_PREFERENCE_INTERRUPTED");throw CancellationError() }
-        catch { let failure=error as? V2HTTPFailure;try await deferFailure(claim,floor:failure?.retryAfter,malformed:error is V2OperationWorkError || error is V2AccountPreferenceValidationError);if error is DatabaseError { throw error } }
-    }
-    private func deferFailure(_ claim:V2OperationWorkClaim,floor:Date?,malformed:Bool) async throws {
-        let now=Date(),policy=V2NetworkWorkPolicy.commandRecovery,end=claim.work.reconciliationRoundDeadline ?? Date().addingTimeInterval(V2NetworkWorkPolicy.commandRecovery.totalBudget)
-        let retry=policy.nextAttempt(now:now,startedAt:end.addingTimeInterval(-policy.totalBudget),attemptsCompleted:claim.work.reconciliationRoundAttempts,randomUnit:Double.random(in:0...1),serverRetryNotBefore:floor)
-        try await store.deferOperationWork(claim,until:max(retry ?? now,floor ?? now),code:"ACCOUNT_PREFERENCE_CONFIRMATION_REQUIRED",scheduling:malformed || retry == nil ? .needsAttention : .backingOff)
+        catch {
+            let failure = error as? V2HTTPFailure
+            try await store.deferCommandRecovery(claim, code: "ACCOUNT_PREFERENCE_CONFIRMATION_REQUIRED",
+                retryNotBefore: failure?.retryAfter,
+                needsAttention: error is V2OperationWorkError || error is V2AccountPreferenceValidationError)
+            if error is DatabaseError { throw error }
+        }
     }
 }

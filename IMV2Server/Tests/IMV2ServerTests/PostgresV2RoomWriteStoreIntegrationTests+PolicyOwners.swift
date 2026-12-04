@@ -126,7 +126,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("current group authorization loads only sender state and rejects a committed sender disable from memory")
     func currentGroupPolicySenderState() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes',command_window_limit=1000").run()
             let directory = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
@@ -527,7 +527,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("stranger preference uses policy owner commit time and preserves original replay and conflicts")
     func currentStrangerPreferenceUsesOwnerCommitTime() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let store = PostgresV2AccountPreferenceOperationStore(database: database,
@@ -579,7 +579,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("account disable through policy owner preserves rollback and committed replay")
     func currentAccountDisableRequiresPolicyOwner() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let command = try V2AccountDisableCommand(userID: senderID, operationID: UUID(), reason: .policyEnforcement)
             #expect(try await count("im_v2.account_disables", on: sql) == 0)
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
@@ -614,7 +614,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("social mutations require policy owners and replay their committed result without legacy authorization", arguments: [false, true])
     func currentSocialOperationRequiresPolicyOwner(block: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let store = PostgresV2SocialRelationshipStore(database: database,
@@ -653,7 +653,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("local preference persistence rejects stranger policy mutations before writing")
     func currentStrangerPreferenceRequiresPolicyOwner() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let store = V2PostgresAccountPreferencePersistence(database: database,
                 projectionDelivery: SuccessfulProjectionDelivery())
             let command = try await store.freezePreferenceFixture(owner: senderID,
@@ -791,7 +791,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("policy mutations publish transaction facts only after actual COMMIT and never reload after success",
           arguments: [false, true])
     func policyMutationCommittedMemoryPublication(failCommit: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { control, _, sql, _, _ in
+        try await withSeededRoom { control, sql in
             let journal = PostgresV2PolicyAuthorizationJournal(database: control)
             let scope = V2PolicyAuthorizationScope.account(senderUUID)
             let owner = PostgresV2PolicyOwner(journal: journal, scope: scope,

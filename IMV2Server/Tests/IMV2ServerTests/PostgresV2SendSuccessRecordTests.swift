@@ -9,7 +9,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("send results survive store replacement; only a new identity may retry a permanent rejection")
     func sendResultsRemainTerminalAcrossStoreReplacement() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000.123)
             let profile = try forwardImportTestProfile()
             let operation = ClientMessageID(uuid: UUID())
@@ -60,7 +60,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
     @Test("Direct policy rejection is permanent across permission changes; resending needs a new identity")
     func directPolicyRejectionClosesIdentityAcrossPermissionChanges() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let recipient = UserID(uuid: memberTwoUUID)

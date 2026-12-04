@@ -16,8 +16,7 @@ struct V2VaporDeviceRegistrationCancellationRoutesTests {
 
     @Test("cancelled, expired and infrastructure failure have distinct opaque responses", arguments: [204, 208, 410, 400, 503])
     func outcomes(status: Int) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let service = CancellationRouteRecorder(status: status)
             V2VaporDeviceRegistrationCancellationRoutes(service: service).register(on: app)
             let value = try cancellation()
@@ -32,14 +31,12 @@ struct V2VaporDeviceRegistrationCancellationRoutesTests {
                 #expect((try await response.body.data() ?? Data()).isEmpty)
             }
             #expect(await service.request() == value)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("rejects account targeting, incomplete or malformed proof identities and oversized input", arguments: ["userID", "null-user", "unknown", "missing-proof", "access-proof", "bad-device", "bad-operation", "bad-deadline", "null-deadline", "malformed", "oversized", "oversized-form", "form"])
     func validation(scenario: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let service = CancellationRouteRecorder(status: 204)
             V2VaporDeviceRegistrationCancellationRoutes(service: service).register(on: app)
             var body = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(cancellation())) as? [String: Any])
@@ -65,14 +62,12 @@ struct V2VaporDeviceRegistrationCancellationRoutesTests {
                 #expect(response.status == (scenario == "oversized" || scenario == "oversized-form" ? .contentTooLarge : .badRequest))
             }
             #expect(await service.request() == nil)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("trusted edge and client address budget are required", arguments: ["missing-proof", "missing-address", "limited", "limiter-failed", "allowed"])
     func middleware(scenario: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let edge = Data(repeating: 0x43, count: 32).base64EncodedString()
             app.middleware.use(V2AccountEdgeAuthenticationMiddleware(secret: try .init(base64Encoded: edge)))
             app.middleware.use(V2AccountEdgeClientRateLimitMiddleware(limiter: CancellationRouteLimiter(scenario: scenario),
@@ -97,8 +92,7 @@ struct V2VaporDeviceRegistrationCancellationRoutesTests {
                 if scenario == "limited" { #expect(response.headers[.retryAfter] == "19") }
             }
             #expect((await service.request() != nil) == (scenario == "allowed"))
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 }
 

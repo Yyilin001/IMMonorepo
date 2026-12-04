@@ -23,7 +23,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         let callerConfiguration = try V2RoomActorApplicationConfiguration(
             environment: PolicyApplicationEnvironment(path: root + "/account/configuration.json"),
             hostsRooms: false, configuredShardIDs: ["room-a"])
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let profile = try forwardImportTestProfile(), limits = try V2MessageCommandLimits(maxUTF8Bytes: 128)
             let identity = try #require(hostConfiguration.hostIdentity)
             let hostID = try #require(identity.hostID.uuidValue)

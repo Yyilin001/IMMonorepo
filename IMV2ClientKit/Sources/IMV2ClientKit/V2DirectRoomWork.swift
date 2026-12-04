@@ -81,26 +81,16 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func directRoomUpdates() -> AsyncThrowingStream<[V2DirectRoomPending],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        try Row.fetchAll(db,sql:"SELECT w.*,s.command,s.target_user_id,s.public_identity FROM v2_direct_room_operations s JOIN v2_operation_work w USING(work_id) ORDER BY CASE WHEN w.scheduling_state<>'finished' THEN 0 ELSE 1 END,w.local_sequence DESC LIMIT 2200").map { row in
-                            let work=try Self.decodeOperationWork(row),command=try JSONDecoder().decode(V2DirectRoomOperationCommand.self,from:row["command"])
-                            guard try command.identity==work.identity,try command.fingerprint==work.fingerprint,command.targetUserID.rawValue==row["target_user_id"] as String else { throw V2OperationWorkError.identityConflict }
-                            let receipt=try (row["terminal_receipt"] as Data?).map { try JSONDecoder().decode(V2DirectRoomOperationReceipt.self,from:$0) }
-                            guard receipt?.validates(command:command) != false else { throw V2DirectRoomOperationValidationError.invalidReceipt }
-                            let profile = try JSONDecoder().decode(V2PublicIdentity.self, from: row["public_identity"])
-                            guard profile.userID == command.targetUserID else { throw V2OperationWorkError.identityConflict }
-                            return V2DirectRoomPending(work:work,command:command,receipt:receipt,publicIdentity:profile)
-                        }
-                    }.removeDuplicates()
-                    for try await values in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(values) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
+        return databasePool.v2Values { db in
+            try Row.fetchAll(db,sql:"SELECT w.*,s.command,s.target_user_id,s.public_identity FROM v2_direct_room_operations s JOIN v2_operation_work w USING(work_id) ORDER BY CASE WHEN w.scheduling_state<>'finished' THEN 0 ELSE 1 END,w.local_sequence DESC LIMIT 2200").map { row in
+                let work=try Self.decodeOperationWork(row),command=try JSONDecoder().decode(V2DirectRoomOperationCommand.self,from:row["command"])
+                guard try command.identity==work.identity,try command.fingerprint==work.fingerprint,command.targetUserID.rawValue==row["target_user_id"] as String else { throw V2OperationWorkError.identityConflict }
+                let receipt=try (row["terminal_receipt"] as Data?).map { try JSONDecoder().decode(V2DirectRoomOperationReceipt.self,from:$0) }
+                guard receipt?.validates(command:command) != false else { throw V2DirectRoomOperationValidationError.invalidReceipt }
+                let profile = try JSONDecoder().decode(V2PublicIdentity.self, from: row["public_identity"])
+                guard profile.userID == command.targetUserID else { throw V2OperationWorkError.identityConflict }
+                return V2DirectRoomPending(work:work,command:command,receipt:receipt,publicIdentity:profile)
             }
-            continuation.onTermination={ _ in task.cancel() }
         }
     }
 }

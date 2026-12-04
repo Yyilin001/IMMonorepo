@@ -14,13 +14,12 @@ import VaporTesting
 struct V2VaporPersonalPreferenceRecoveryRoutesTests {
     @Test(arguments: ["pin-baseline", "moderation-baseline"])
     func cancelledBaselineRemainsCancellation(path: String) async throws {
-        let app = try await Application(.testing)
-        let actor = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID())
-        let observed = RouteCancellationObservation()
-        let client = V2RoomRefAdministrationClient(caller: .init(timeout: .seconds(1)) { _, _, _ in
-            throw V2RoomCallFailure.notAccepted(.cancelled)
-        })
-        do {
+        try await withApp { app in
+            let actor = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID())
+            let observed = RouteCancellationObservation()
+            let client = V2RoomRefAdministrationClient(caller: .init(timeout: .seconds(1)) { _, _, _ in
+                throw V2RoomCallFailure.notAccepted(.cancelled)
+            })
             app.middleware.use(RouteCancellationObserver(observed: observed))
             V2VaporGroupCapabilityRoutes(authenticator: PreferenceRouteAuthenticator(actor: actor), rooms: client).register(on: app)
             V2VaporMessageModerationRoutes(authenticator: PreferenceRouteAuthenticator(actor: actor), rooms: client).register(on: app)
@@ -32,8 +31,7 @@ struct V2VaporPersonalPreferenceRecoveryRoutesTests {
                 #expect(response.status == .internalServerError)
                 #expect(await observed.didObserveCancellation())
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test func routeBindsRoomActorAndReturnsNoStore() async throws {

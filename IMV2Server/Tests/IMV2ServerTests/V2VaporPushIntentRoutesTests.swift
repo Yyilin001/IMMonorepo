@@ -12,8 +12,7 @@ import VaporTesting
 struct V2VaporPushIntentRoutesTests {
     @Test("authenticated metadata and writes bind the bearer device and never return provider data")
     func routesBindIdentity() async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let store = PushIntentRouteStore()
             let identity = PushIntentRouteAuthenticator()
             V2VaporPushIntentRoutes(authenticator: identity, store: store).register(on: app)
@@ -46,14 +45,12 @@ struct V2VaporPushIntentRoutesTests {
             #expect(await store.devices == [identity.device, identity.device, identity.device, identity.device])
             #expect(await store.claim?.requestID == claim)
             #expect(await store.versions.map(\.revision) == [2, 3])
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("invalid versions and intent shapes never reach storage; conditional failures remain distinct")
     func rejectsAndMaps() async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let store = PushIntentRouteStore()
             let identity = PushIntentRouteAuthenticator()
             V2VaporPushIntentRoutes(authenticator: identity, store: store).register(on: app)
@@ -82,8 +79,7 @@ struct V2VaporPushIntentRoutesTests {
                 #expect(response.status == .unauthorized)
                 #expect(response.headers[.cacheControl] == "no-store")
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 }
 

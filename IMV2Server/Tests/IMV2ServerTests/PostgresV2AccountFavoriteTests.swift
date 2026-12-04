@@ -11,7 +11,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("账号收藏可重复创建；丢失回执、删除先到和跨账号访问均不会破坏快照")
     func independentFavoriteSnapshots() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let sender = try V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0),
@@ -69,7 +69,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
     @Test("收藏原件在退出来源会话后可下载，删去最后一份后拒绝新的和待兑换的下载授权")
     func favoriteAssetOwnership() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let root = FileManager.default.temporaryDirectory.appending(path: "favorite-file-\(UUID())", directoryHint: .isDirectory)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -115,7 +115,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("账号逻辑删除清除本账号快照、删除标记及附件引用，其他账号的同 ID 收藏保留")
     func deletedAccountReleasesFavorites() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), root = FileManager.default.temporaryDirectory.appending(path: "favorite-cleanup-\(UUID())")
             defer { try? FileManager.default.removeItem(at: root) }
             let resource = try ConcurrentMediaResourceFixture(root: root, now: { now }), media = MediaID(uuid: UUID())

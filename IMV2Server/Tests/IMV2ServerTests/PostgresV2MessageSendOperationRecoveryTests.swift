@@ -12,7 +12,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("durable send rejects opaque persistence IDs before querying or reserving authorization", arguments: [false, true])
     func durableSendRejectsNonUUIDPersistenceIDs(invalidActor: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let direct = try await V2DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
@@ -50,7 +50,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("batch rollback recomputes fingerprint conflicts and retains committed conflicts")
     func durableSendBatchRechecksRolledBackFingerprintConflict() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let store = try recoveryTestStore(database: database, now: now)
@@ -92,7 +92,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("operation policy denial atomically keeps its private hint and permanent rejection")
     func durableSendBatchRestoresDirectDenial() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
             let direct = try await V2DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
                 roomShardID: "room-a", roomID: .init(uuid: UUID()), now: { now }).openedIdentity(
@@ -140,7 +140,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("conflicting preparation creates no reservation and an uncommitted identity remains reusable")
     func durableSendBatchUncommittedIdentityRemainsReusable() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let direct = try await V2DirectRoomOperationTestFixture(database: database, capacityProfile: profile,

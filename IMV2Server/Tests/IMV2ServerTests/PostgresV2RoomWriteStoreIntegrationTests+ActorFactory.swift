@@ -13,7 +13,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("concrete room factory sends, reads and recovers the same operation after retirement",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func actorFactoryRestoresSendAndQueries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // The generic write fixture predates recovery's positive membership
             // generation contract. Seed the current creation invariant here.
@@ -183,7 +183,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("readiness rejects a retired control draft table",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func actorCreationDraftReadiness() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await V2SchemaReadiness.verify(database: database)
             try await sql.raw("""
                 CREATE TABLE im_v2.group_room_creation_drafts (

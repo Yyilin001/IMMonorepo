@@ -146,7 +146,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("startup rejects a recreated retired message rejection ledger")
     func schemaReadinessRejectsRetiredDirectDenials() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             #expect(try await retiredDirectDenialTableIsAbsent(on: sql))
             try await V2SchemaReadiness.verify(database: database)
             try await assertSQLSchemaGate(true, on: sql)
@@ -160,7 +160,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("current startup requires room state without requiring retired authorization tables")
     func schemaReadinessDoesNotRequireRetiredAuthorizationTables() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await V2SchemaReadiness.verify(database: database)
             try await assertRetiredDirectAuthorizationSchemaAbsent(on: sql)
             try await V2SchemaReadiness.verify(database: database)
@@ -173,7 +173,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("startup rejects obsolete room and completion delivery selectors", arguments: ["rooms", "message_send_completions"])
     func schemaReadinessRejectsDeliverySelectors(_ table: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await V2SchemaReadiness.verify(database: database)
             try await assertSQLSchemaGate(true, on: sql)
             try await sql.raw("ALTER TABLE im_v2.\(ident: table) ADD COLUMN delivery_authority text").run()
@@ -189,7 +189,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
           ["fanout_window_limit", "fanout_window_used", "max_outstanding_fanout_units",
            "outstanding_fanout_units", "max_outstanding_plans", "outstanding_plans"])
     func schemaReadinessRejectsFanoutBudgets(_ table: String, _ column: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await V2SchemaReadiness.verify(database: database)
             try await assertSQLSchemaGate(true, on: sql)
             try await sql.raw("ALTER TABLE im_v2.\(ident: table) ADD COLUMN \(ident: column) bigint").run()
@@ -203,7 +203,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("public sends use room logs for every room kind",
           arguments: ["standard", "hybrid", "direct"])
     func allPublicSendsUseRoomLog(_ kind: String) async throws {
-        try await withForwardOwnerDatabases(mode: kind == "hybrid" ? .large : .standard) { database, _, sql, _, _ in
+        try await withSeededRoom(kind == "hybrid" ? .large : .standard) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             var destination = roomID
@@ -275,7 +275,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("a newly created standard group recovers accepted content from its room log")
     func newStandardGroupUsesRoomLog() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let service = V2SendMessageService(
@@ -310,7 +310,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("a mention in a room-log room becomes a push notification, not a per-user delivery")
     func mentionInRoomLogRoomBecomesPushNotification() async throws {
-        try await withForwardOwnerDatabases(mode: .large) { database, _, sql, _, _ in
+        try await withSeededRoom(.large) { database, sql in
             // 必须落在夹具预置的分片租约窗口内，否则群创建会被准入拒绝。
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             // 夹具已为该用户提供公开身份；提及授权还要求他是房间成员。
@@ -362,7 +362,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("room projections carry capacity classes without a delivery selector")
     func roomProjectionsDeclareCapacityClass() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try groupCreationCapacityTestProfile()
             for mode in [V2GroupCapacityClass.standard, .large] {
@@ -420,7 +420,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Group creation initializes every initial member's read watermark at the room head")
     func groupCreationInitializesMemberReadWatermarks() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let newRoom = try await createCurrentGroup(database: database, title: "Watermark group", capacity: .standard,
@@ -438,7 +438,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Joined-member read watermark follows the room head without ever moving backwards")
     func joinedMemberReadWatermarkSemantics() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { _, _, sql, _, _ in
+        try await withSeededRoom { _, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let joiner = UUID()
             try await sql.raw("UPDATE im_v2.rooms SET room_sequence = 7 WHERE room_id = \(bind: roomUUID)").run()
@@ -477,7 +477,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("An unrepresentable lockout preserves the prior budget and audit, then recovers with a valid duration")
     func passwordLockoutPrecisionRollback() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let device = DeviceID(uuid: UUID())
             let limiter = V2PostgresPasswordLoginAttemptLimiter(database: database,
                 policy: try .init(maximumFailures: 2, window: 60, lockout: 1e-12))
@@ -513,7 +513,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Failure-accounting timestamps are sampled after the handle lock is acquired", arguments: [false, true])
     func passwordBudgetClockAfterLock(success: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let handle = "clock-after-lock"
             let user = UserID(uuid: UUID()), device = DeviceID(uuid: UUID())
             let limiter = V2PostgresPasswordLoginAttemptLimiter(database: database,
@@ -577,7 +577,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Registration budget counts survive a clock rollback without moving the window or violating its timestamp constraint",
           arguments: 0..<5)
     func registrationBudgetRollbackKeepsWindow(clock: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             try await database.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
                 let instants: [Double] = [1_750_000_000, 1_750_000_000.1234567, 946_684_800.1234567,
@@ -601,7 +601,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Fractional registration windows retain every successful registration until the full window ends",
           arguments: 0..<5)
     func registrationBudgetFractionalWindow(clock: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             try await database.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
                 let instants: [Double] = [1_750_000_000, 1_750_000_000.1234567, 946_684_800.1234567,
@@ -629,7 +629,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Registration budget retry hints and successful-window resets use one native cutoff",
           arguments: 0..<5, [-1, 0, 1])
     func registrationBudgetRetryPrecision(clock: Int, microseconds: Int64) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             try await database.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
                 let instants: [Double] = [1_750_000_000, 1_750_000_000.1234567, 946_684_800.1234567,
@@ -666,7 +666,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
           arguments: [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude,
               1e14, -1e14, -210_866_803_200 + 30])
     func registrationBudgetInvalidClock(seconds: Double) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             try await database.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
                 let now = Date(timeIntervalSince1970: 1_750_000_000), user = UUID()
@@ -692,7 +692,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Budget retry seconds match native window cutoffs without timestamp round trips",
           arguments: 0..<5, [-1, 0, 1])
     func budgetRetryTimestampPrecision(clock: Int, microseconds: Int64) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let instants: [Double] = [1_750_000_000, 1_750_000_000.1234567,
                 946_684_800.1234567, 9_224_318_016_000 - 1000, -210_866_803_200 + 1000]
             let now = Date(timeIntervalSince1970: instants[clock])
@@ -748,7 +748,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("An expired device reset recovers while a shared snapshot remains valid for another device",
           arguments: [false, true])
     func sharedSnapshotAssignmentExpiry(published: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let userUUID = UUID(), firstUUID = UUID(), secondUUID = UUID()
             let user = UserID(uuid: userUUID), first = DeviceID(uuid: firstUUID), second = DeviceID(uuid: secondUUID)
@@ -1009,7 +1009,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Terminal housekeeping preserves fresh rows when retention disappears in timestamp encoding",
           arguments: [false, true], [0, 1, 2])
     func housekeepingRetentionPrecision(worker: Bool, clock: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let instants: [Double] = [1_750_000_000, 946_684_800 + 0.00000075, 9_224_318_016_000 - 10]
             let intervals: [Double] = [0.000000001, 0.00000025, 0.0001]
             let now = Date(timeIntervalSince1970: instants[clock])
@@ -1067,7 +1067,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Budget windows must remain strictly positive after PostgreSQL encoding and recover without changing prior rows",
           arguments: [0, 1, 2])
     func budgetCutoffPrecision(clock: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let instants: [Double] = [1_750_000_000, 946_684_800 + 0.00000075, 9_224_318_016_000 - 10]
             let windows: [Double] = [0.000000001, 0.00000025, 0.0001]
             let invalidNow = Date(timeIntervalSince1970: instants[clock])
@@ -1143,7 +1143,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Shared snapshot expiry never precedes a device assignment or shrinks during reuse",
           arguments: 0..<6, [false, true])
     func snapshotExtensionTimestampPrecision(index: Int, published: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let clocks: [Double] = [1_750_000_000, -210_866_803_200 + 10, 9_224_318_016_000 - 10,
                 -210_866_803_200 + 10, 9_224_318_016_000 - 10, 1_750_000_000]
             let lifetimes: [Double] = [1, 1, 1, 0.223, 1, 1]
@@ -1358,7 +1358,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Invite response states and existing-member submissions agree with the persisted expiry",
           arguments: ["active", "exhausted", "revoked"], 0..<6)
     func inviteResponseExpiryPrecision(state: String, boundary: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let epoch = Date(timeIntervalSince1970: 946_684_800)
             let offsets: [Double] = [0.000001, -0.00000125, -0.000001, 0.00000125, 0.00000225, -0.00000225]
             let deadlines: [Double] = [0.00000125, -0.00000125, 0.00000125, 0.00000125, 0.00000125, -0.00000125]
@@ -1419,7 +1419,7 @@ struct PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Invite creation rejects deadlines that have already elapsed at database precision", arguments: 0..<6)
     func inviteCreationExpiryPrecision(boundary: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let epoch = Date(timeIntervalSince1970: 946_684_800)
             let offsets: [Double] = [0.000001, -0.0000015, -0.000001, 0.00000125, 0.00000225, -0.00000225]
             let deadlines: [Double] = [0.00000125, -0.00000125, 0.00000125, 0.00000125, 0.00000125, -0.00000125]

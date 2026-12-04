@@ -29,8 +29,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("committed membership controls preserve the fixed account epoch after replay or journal trim",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"), arguments: [false, true])
     func postgresTargetedAccountMembership(trimControls: Bool) async throws {
-        _ = try #require(ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"])
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let user = UserID(uuid: memberTwoUUID)
             try await sql.raw("DELETE FROM im_v2.room_memberships WHERE room_id=\(bind: roomID.uuidValue!) AND user_id=\(bind: memberTwoUUID)").run()
             try await sql.raw("CREATE TABLE IF NOT EXISTS im_v2.realtime_control_versions(topic_kind text NOT NULL,topic_id text NOT NULL,version bigint NOT NULL,membership_discovery_version bigint NOT NULL DEFAULT 0,session_control_version bigint NOT NULL DEFAULT 0,PRIMARY KEY(topic_kind,topic_id))").run()
@@ -133,8 +132,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("a durable send reaches two foreground recipient devices through the Owner and remote Gateway",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func durableSendAutomaticRecipientCoverage() async throws {
-        _ = try #require(ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"])
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await sql.raw("CREATE TABLE IF NOT EXISTS im_v2.realtime_control_versions(topic_kind text NOT NULL,topic_id text NOT NULL,version bigint NOT NULL,membership_discovery_version bigint NOT NULL DEFAULT 0,session_control_version bigint NOT NULL DEFAULT 0,PRIMARY KEY(topic_kind,topic_id))").run()
             let recipient = UserID(uuid: memberTwoUUID)
             let host = V2RoomSubscriptionHost()
@@ -213,8 +211,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("committed send remains readable by a replacement subscription source without online publication",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"), arguments: [false, true])
     func committedSendSurvivesMissingOnlinePublication(actualCrash: Bool) async throws {
-        _ = try #require(ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"])
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             // The room-write fixture installs the core schema without this journal extension.
             try await sql.raw("CREATE TABLE IF NOT EXISTS im_v2.realtime_control_versions(topic_kind text NOT NULL,topic_id text NOT NULL,version bigint NOT NULL,membership_discovery_version bigint NOT NULL DEFAULT 0,session_control_version bigint NOT NULL DEFAULT 0,PRIMARY KEY(topic_kind,topic_id))").run()
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -337,7 +334,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     }
     @Test("durable sendOperation batch ignores retired shard command credits")
     func durableSendBatchRespectsCumulativeShardCapacity() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             try await sql.raw("""
@@ -388,7 +385,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("durable sendOperation batch tail failure rolls back provisional acceptance")
     func durableSendBatchTailFailureRollsBackAcceptedWrites() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             try await sql.raw("""
@@ -449,7 +446,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("send execution v1 recovers committed results and leaves absent identities retryable",arguments:[false,true])
     func permanentMessageSendReceipts(direct:Bool) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),profile=try forwardImportTestProfile()
             let operationRoom=direct ? RoomID(uuid:UUID()) : roomID
             if direct {

@@ -158,7 +158,7 @@ extension V2MemberAdministrationWorkTests {
     func reconfirmKeepsFloor() async throws {
         let f=try AdministrationFixture();defer { f.remove() }
         let id=try await f.service.enqueue(roomID:f.room,targetUserID:f.target,action:.remove,reasonCode:.init("ADMIN_ACTION"),expectedMembershipRevision:0)
-        try await f.store.pauseMemberAdministrationPreparation(id:id,until:Date().addingTimeInterval(500),code:"RATE_LIMITED")
+        try await f.store.pauseRoomDraftPreparation(.memberAdministration, id:id,until:Date().addingTimeInterval(500),code:"RATE_LIMITED")
         let original=try await f.store.memberAdministrationPending(id:id)
         let replacement=try await f.service.reconfirmDraft(id:id,expectedMembershipRevision:1)
         let next=try await f.store.memberAdministrationPending(id:replacement)

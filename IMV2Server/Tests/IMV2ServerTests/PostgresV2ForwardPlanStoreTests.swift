@@ -8,7 +8,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("forward parent handoff fences cancellation and preserves original bounded progress")
     func permanentForwardPlanHandoff() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let store = PostgresV2ForwardPlanStore(database: database, clock: { now })
             func command(operation: MessageForwardOperationID = .init(uuid: UUID()), deadline: UInt64? = nil) throws -> V2ForwardPlanOperationCommand {

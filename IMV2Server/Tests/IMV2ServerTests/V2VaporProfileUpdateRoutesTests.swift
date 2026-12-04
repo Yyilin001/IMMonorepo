@@ -13,61 +13,61 @@ import VaporTesting
 struct V2VaporProfileUpdateRoutesTests {
     @Test("profile writes require credentials, retain the revision fence, and return no-store")
     func updatesProfile() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let actor = try UserID("00000000-0000-0000-0000-000000000811")
-        let view = try updateFixtureProfile(userID: actor, revision: 2)
-        let profiles = ProfileUpdateRouteStore(snapshot: view)
-        V2VaporProfileUpdateRoutes(
-            authenticator: ProfileUpdateRouteAuthenticator(userID: actor),
-            profiles: .init(store: profiles, reader: profiles)
-        ).register(on: app)
+        try await withApp { app in
+            let actor = try UserID("00000000-0000-0000-0000-000000000811")
+            let view = try updateFixtureProfile(userID: actor, revision: 2)
+            let profiles = ProfileUpdateRouteStore(snapshot: view)
+            V2VaporProfileUpdateRoutes(
+                authenticator: ProfileUpdateRouteAuthenticator(userID: actor),
+                profiles: .init(store: profiles, reader: profiles)
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.put, to: "v2/profile/me", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "access-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000812"
-            try request.content.encode(V2ProfileUpdateHTTPRequest(
-                operationID: "00000000-0000-0000-0000-000000000813",
-                expectedRevision: 1,
-                patch: .init(displayName: .set("更新后名称")),
-                firstSubmissionDeadlineMilliseconds: 4_000_000_000_000
-            ))
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
-            let body = try await response.content.decode(V2ProfileUpdateResult.self)
-            #expect(body.currentSnapshot?.publicIdentity?.displayName == "资料名称")
-            #expect(body.receipt.outcome == .committed(revision: try #require(V2ProfileRevision(rawValue: 2)), visibilityRevision: try #require(V2ProfileRevision(rawValue: 2))))
+            try await app.testing { client in
+                let response = try await client.send(.put, to: "v2/profile/me", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "access-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000812"
+                try request.content.encode(V2ProfileUpdateHTTPRequest(
+                    operationID: "00000000-0000-0000-0000-000000000813",
+                    expectedRevision: 1,
+                    patch: .init(displayName: .set("更新后名称")),
+                    firstSubmissionDeadlineMilliseconds: 4_000_000_000_000
+                ))
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+                let body = try await response.content.decode(V2ProfileUpdateResult.self)
+                #expect(body.currentSnapshot?.publicIdentity?.displayName == "资料名称")
+                #expect(body.receipt.outcome == .committed(revision: try #require(V2ProfileRevision(rawValue: 2)), visibilityRevision: try #require(V2ProfileRevision(rawValue: 2))))
+            }
         }
     }
 
     @Test("revision conflict returns an authoritative rejection receipt")
     func reportsConflict() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let actor = try UserID("00000000-0000-0000-0000-000000000821")
-        let currentRevision = try #require(V2ProfileRevision(rawValue: 9))
-        let profiles = ProfileUpdateRouteStore(snapshot: try updateFixtureProfile(userID: actor, revision: 9), rejection: .revisionConflict(current: currentRevision))
-        V2VaporProfileUpdateRoutes(
-            authenticator: ProfileUpdateRouteAuthenticator(userID: actor),
-            profiles: .init(store: profiles, reader: profiles)
-        ).register(on: app)
+        try await withApp { app in
+            let actor = try UserID("00000000-0000-0000-0000-000000000821")
+            let currentRevision = try #require(V2ProfileRevision(rawValue: 9))
+            let profiles = ProfileUpdateRouteStore(snapshot: try updateFixtureProfile(userID: actor, revision: 9), rejection: .revisionConflict(current: currentRevision))
+            V2VaporProfileUpdateRoutes(
+                authenticator: ProfileUpdateRouteAuthenticator(userID: actor),
+                profiles: .init(store: profiles, reader: profiles)
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.put, to: "v2/profile/me", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "access-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000822"
-            try request.content.encode(V2ProfileUpdateHTTPRequest(
-                operationID: "00000000-0000-0000-0000-000000000823",
-                expectedRevision: 1,
-                patch: .init(displayName: .set("冲突名称")),
-                firstSubmissionDeadlineMilliseconds: 4_000_000_000_000
-            ))
-        })
-            #expect(response.status == .ok)
-            let body = try await response.content.decode(V2ProfileUpdateResult.self)
-            #expect(body.receipt.outcome == .rejected(.revisionConflict(current: currentRevision)))
+            try await app.testing { client in
+                let response = try await client.send(.put, to: "v2/profile/me", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "access-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = "00000000-0000-0000-0000-000000000822"
+                try request.content.encode(V2ProfileUpdateHTTPRequest(
+                    operationID: "00000000-0000-0000-0000-000000000823",
+                    expectedRevision: 1,
+                    patch: .init(displayName: .set("冲突名称")),
+                    firstSubmissionDeadlineMilliseconds: 4_000_000_000_000
+                ))
+            })
+                #expect(response.status == .ok)
+                let body = try await response.content.decode(V2ProfileUpdateResult.self)
+                #expect(body.receipt.outcome == .rejected(.revisionConflict(current: currentRevision)))
+            }
         }
     }
     @Test("own-profile reads and unresolved recovery use the Core wire contract with no-store")

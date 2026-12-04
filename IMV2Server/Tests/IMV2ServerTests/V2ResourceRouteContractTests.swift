@@ -78,10 +78,9 @@ struct V2ResourceRouteContractTests {
     }
 
     private func withRoutes(_ body: (Application, ResourceRouteBoundary, UserID, DeviceID, RoomID) async throws -> Void) async throws {
-        let app = try await Application(.testing)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        do {
+        try await withApp { app in
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
             let actor = UserID(uuid: UUID()), device = DeviceID(uuid: UUID()), room = RoomID(uuid: UUID())
             let boundary = ResourceRouteBoundary()
             let binding = try V2StorageBinding(id: "contract", configurationRevision: 1)
@@ -95,8 +94,7 @@ struct V2ResourceRouteContractTests {
                 allocate: { _ in Issue.record("rejected requests cannot allocate storage"); return try storage.allocate() })
             V2VaporResourceRoutes(authenticator: ResourceRouteAuthentication(actor: actor), service: service).register(on: app)
             try await body(app, boundary, actor, device, room)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 }
 

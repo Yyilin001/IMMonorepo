@@ -36,74 +36,73 @@ struct V2VaporProfilePresentationRoutesTests {
 
     @Test("contact aliases are scoped to the authenticated owner and disable caching")
     func contactAliasesUseAuthenticatedOwner() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let owner = try UserID("owner")
-        let target = try UserID("target")
-        let alias = try V2ContactAlias(
-            ownerUserID: owner,
-            targetUserID: target,
-            remarkName: "朋友",
-            revision: try #require(.init(rawValue: 1))
-        )
-        let manager = PresentationRouteManager(alias: alias, nickname: nil)
-        V2VaporProfilePresentationRoutes(
-            authenticator: PresentationRouteAuthenticator(userID: owner),
-            presentations: manager
-        ).register(on: app)
+        try await withApp { app in
+            let owner = try UserID("owner")
+            let target = try UserID("target")
+            let alias = try V2ContactAlias(
+                ownerUserID: owner,
+                targetUserID: target,
+                remarkName: "朋友",
+                revision: try #require(.init(rawValue: 1))
+            )
+            let manager = PresentationRouteManager(alias: alias, nickname: nil)
+            V2VaporProfilePresentationRoutes(
+                authenticator: PresentationRouteAuthenticator(userID: owner),
+                presentations: manager
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases?cursor=target&limit=20")
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
-            #expect(response.headers[.pragma] == "no-cache")
-            let body = try await response.body.string() ?? ""
-            #expect(body.contains("朋友"))
-            #expect(body.contains("target"))
+            try await app.testing { client in
+                let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases?cursor=target&limit=20")
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+                #expect(response.headers[.pragma] == "no-cache")
+                let body = try await response.body.string() ?? ""
+                #expect(body.contains("朋友"))
+                #expect(body.contains("target"))
+            }
+            let request = try #require(await manager.aliasListRequest())
+            #expect(request.owner == owner)
+            #expect(request.cursor == target)
+            #expect(request.limit == 20)
         }
-        let request = try #require(await manager.aliasListRequest())
-        #expect(request.owner == owner)
-        #expect(request.cursor == target)
-        #expect(request.limit == 20)
     }
 
     @Test("group nickname mutation cannot name another actor")
     func groupNicknameUsesAuthenticatedActor() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let actor = UserID(uuid: UUID())
-        let room = RoomID(uuid: UUID())
-        let nickname = try V2GroupMemberPresentation(
-            roomID: room,
-            userID: actor,
-            groupNickname: "值班",
-            revision: try #require(.init(rawValue: 2))
-        )
-        let manager = PresentationRouteManager(alias: nil, nickname: nickname)
-        V2VaporProfilePresentationRoutes(
-            authenticator: PresentationRouteAuthenticator(userID: actor),
-            presentations: manager
-        ).register(on: app)
+        try await withApp { app in
+            let actor = UserID(uuid: UUID())
+            let room = RoomID(uuid: UUID())
+            let nickname = try V2GroupMemberPresentation(
+                roomID: room,
+                userID: actor,
+                groupNickname: "值班",
+                revision: try #require(.init(rawValue: 2))
+            )
+            let manager = PresentationRouteManager(alias: nil, nickname: nickname)
+            V2VaporProfilePresentationRoutes(
+                authenticator: PresentationRouteAuthenticator(userID: actor),
+                presentations: manager
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.put, headers: authenticatedHeaders(), to: URI(string: "v2/profile-presentations/groups/\(room.rawValue)/nickname"), beforeSend: { request in
-            request.body = .init(data: try JSONEncoder().encode(V2GroupNicknameUpdateCommand(actorUserID: actor, roomID: room, operationID: GroupNicknameOperationID(uuid: UUID()), expectedRevision: .init(rawValue: 1), nickname: "值班", firstSubmissionDeadlineMilliseconds: 1000)))
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
+            try await app.testing { client in
+                let response = try await client.send(.put, headers: authenticatedHeaders(), to: URI(string: "v2/profile-presentations/groups/\(room.rawValue)/nickname"), beforeSend: { request in
+                request.body = .init(data: try JSONEncoder().encode(V2GroupNicknameUpdateCommand(actorUserID: actor, roomID: room, operationID: GroupNicknameOperationID(uuid: UUID()), expectedRevision: .init(rawValue: 1), nickname: "值班", firstSubmissionDeadlineMilliseconds: 1000)))
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
+            let request = try #require(await manager.nicknameUpdateRequest())
+            #expect(request.actor == actor)
+            #expect(request.room == room)
+            #expect(request.expectedRevision?.rawValue == 1)
+            #expect(request.nickname == "值班")
         }
-        let request = try #require(await manager.nicknameUpdateRequest())
-        #expect(request.actor == actor)
-        #expect(request.room == room)
-        #expect(request.expectedRevision?.rawValue == 1)
-        #expect(request.nickname == "值班")
     }
 
     @Test("single-target edit baselines and recovery use typed scoped contracts")
     func typedBaselinesAndRecovery() async throws {
         let actor = UserID(uuid: UUID()), target = UserID(uuid: UUID()), room = RoomID(uuid: UUID())
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             V2VaporProfilePresentationRoutes(authenticator: PresentationRouteAuthenticator(userID: actor),
                 presentations: PresentationRouteManager()).register(on: app)
             try await app.testing { client in
@@ -127,27 +126,26 @@ struct V2VaporProfilePresentationRoutesTests {
                     })
                 #expect(mismatched.status == .forbidden)
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("pagination and domain errors map to stable public statuses")
     func mapsValidationAndDomainErrors() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let owner = try UserID("owner")
-        V2VaporProfilePresentationRoutes(
-            authenticator: PresentationRouteAuthenticator(userID: owner),
-            presentations: PresentationRouteManager(error: .forbidden)
-        ).register(on: app)
+        try await withApp { app in
+            let owner = try UserID("owner")
+            V2VaporProfilePresentationRoutes(
+                authenticator: PresentationRouteAuthenticator(userID: owner),
+                presentations: PresentationRouteManager(error: .forbidden)
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases?limit=501")
-            #expect(response.status == .badRequest)
-        }
-        try await app.testing { client in
-            let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases")
-            #expect(response.status == .forbidden)
+            try await app.testing { client in
+                let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases?limit=501")
+                #expect(response.status == .badRequest)
+            }
+            try await app.testing { client in
+                let response = try await client.send(.get, headers: authenticatedHeaders(), to: "v2/profile-presentations/contact-aliases")
+                #expect(response.status == .forbidden)
+            }
         }
     }
 }

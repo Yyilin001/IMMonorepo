@@ -9,7 +9,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("summary edit audiences survive actual room-log retention",
           arguments: [false, true], [false, true])
     func latestVisibleSurvivesLogRetention(hiddenLatest: Bool, eventBeforeBody: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), room = UUID(), message = UUID()
             try await insertSummaryFixtureRoom(on: sql, room: room, kind: "group", sequence: 4,

@@ -501,35 +501,16 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("forward routes co-located pairs to their real database and explicitly rejects cross-owner copies")
-    func forwardUsesPhysicalOwnerDatabases() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              let secondaryURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        let secondary = DatabaseID(string: "forward-owner-b")
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            resources.databases.use(try .postgres(url: secondaryURL, maxConnectionsPerEventLoop: 1), as: secondary)
-            let primarySQL = try #require(resources.database(.psql) as? any SQLDatabase)
-            let secondarySQL = try #require(resources.database(secondary) as? any SQLDatabase)
-            for sql in [primarySQL, secondarySQL] {
-                guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-                try await installSchema(on: sql)
-            }
-            let roomB = UUID()
-            let roomBID = RoomID(uuid: roomB)
-            try await seedRoom(on: primarySQL)
-            try await seedRoom(roomID: roomB, shardID: "room-b", on: secondarySQL)
+    @Test("each fixed database forwards only its own room and replays its durable result")
+    func forwardingIsScopedToEachDatabaseDirectory() async throws {
+        try await withForwardOwnerDatabases(mode: .standard, maxConnectionsPerEventLoop: 1) { databaseA, databaseB, primarySQL, secondarySQL, roomBID in
+            let roomB = try #require(roomBID.uuidValue)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            // seedRoom already installs the local room-a route. Add only the
-            // remote room-b route to this test's control directory.
             let profile = try V2CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 10, maxCommandsPerWindow: 10,
                   retryAfterSeconds: 3
             ))
             let limits = try V2MessageCommandLimits(maxUTF8Bytes: 64)
-            let databaseA = resources.database(.psql), databaseB = resources.database(secondary)
             try await withFixturePolicyOwners(database: databaseA, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             let policiesA = V2RoomPolicyAuthorizationService(roomDatabase: databaseA,
                 policyOwners: owners, endpoint: "physical-forward-a", maximumRooms: 1)
@@ -545,32 +526,31 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             guard case .accepted(let sourceA) = try await sendA.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source in primary")),
                   case .accepted(let sourceB) = try await sendB.send(.init(roomID: roomBID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source only in owner B"))
             else { throw V2RoomWriteStoreError.corruptPersistenceState }
-            let router = V2PostgresRoomShardRouter(database: resources.database(.psql))
-            let executorA = V2ActorForwardPairDomainExecutor(database: databaseA, write: writeA,
-                capacityProfile: profile, limits: limits, now: { now })
-            let executorB = V2ActorForwardPairDomainExecutor(database: databaseB, write: writeB,
-                capacityProfile: profile, limits: limits, now: { now })
-            let service = try V2ActorForwardingCoordinator(router: router,
-                physicalStoreKeyByShard: ["room-a": "database-a", "room-b": "database-b"],
-                pair: .init { pair, deadline in
-                    // This matrix has only same-room colocated pairs. The
-                    // current domain executor still requires its real lease.
-                    #expect(pair.source.roomID == pair.targetRoomID)
-                    let remote = pair.source.roomID == roomBID
-                    return try await withRoomActivation(database: remote ? databaseB : databaseA,
-                        roomID: pair.source.roomID, shardID: remote ? "room-b" : "room-a") { token in
-                        try await (remote ? executorB : executorA).execute(pair,
-                            activationTokens: [token], deadline: deadline)
-                    }
-                }, crossOwner: PhysicalDatabaseForwardUnavailable(), deadline: { .now + .seconds(30) })
+            func coordinator(database: any Database, write: PostgresV2RoomWriteStore, shard: String) throws -> V2ActorForwardingCoordinator {
+                let executor = V2ActorForwardPairDomainExecutor(database: database, write: write,
+                    capacityProfile: profile, limits: limits, now: { now })
+                return try .init(router: V2PostgresRoomShardRouter(database: database),
+                    physicalStoreKeyByShard: [shard: shard], pair: .init { pair, deadline in
+                        #expect(pair.source.roomID == pair.targetRoomID)
+                        return try await withRoomActivation(database: database, roomID: pair.source.roomID, shardID: shard) { token in
+                            try await executor.execute(pair, activationTokens: [token], deadline: deadline)
+                        }
+                    }, crossOwner: PhysicalDatabaseForwardUnavailable(), deadline: { .now + .seconds(30) })
+            }
             let chunkID = try V2ForwardChunkIdentity.operationID(planID: .init("00000000-0000-0000-0000-00000000f001"), chunkIndex: 0)
             #expect(chunkID.uuidValue == UUID(uuidString: "59993946-8967-8ccb-9846-764840d87627"))
             let command = try V2ForwardMessagesCommand(operationID: chunkID, sources: [
                 .init(roomID: roomID, messageID: sourceA.messageID, revision: .init(1)),
                 .init(roomID: roomBID, messageID: sourceB.messageID, revision: .init(1))
             ], targetRoomIDs: [roomID, roomBID])
-            let results = try await service.forward(actorUserID: senderID, command: command)
-            #expect(results.map(\.errorCode) == [nil, "UNAVAILABLE", "UNAVAILABLE", nil])
+            let primary = try coordinator(database: databaseA, write: writeA, shard: "room-a")
+            let secondary = try coordinator(database: databaseB, write: writeB, shard: "room-b")
+            let primaryResults = try await primary.forward(actorUserID: senderID, command: command)
+            #expect(primaryResults.map(\.errorCode) == [nil, "NOT_FOUND", "NOT_FOUND", "NOT_FOUND"])
+            #expect(try await count("im_v2.messages", on: secondarySQL) == 1)
+            #expect(try await count("im_v2.message_forward_operations", on: secondarySQL) == 0)
+            let secondaryResults = try await secondary.forward(actorUserID: senderID, command: command)
+            #expect(secondaryResults.map(\.errorCode) == ["NOT_FOUND", "NOT_FOUND", "NOT_FOUND", nil])
             for sql in [primarySQL, secondarySQL] {
                 #expect(try await count("im_v2.messages", on: sql) == 2)
                 #expect(try await count("im_v2.message_forward_operations", on: sql) == 1)
@@ -578,36 +558,21 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             }
             #expect(try await primarySQL.raw("SELECT count(*) AS value FROM im_v2.messages WHERE room_id = \(bind: roomB)").first(decoding: CountRow.self)?.value == 0)
             #expect(try await secondarySQL.raw("SELECT count(*) AS value FROM im_v2.messages WHERE room_id = \(bind: roomUUID)").first(decoding: CountRow.self)?.value == 0)
-            let withdrawal = V2MessageWithdrawalService(store: PostgresV2MessageWithdrawalStore(database: resources.database(secondary)), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+            let withdrawal = V2MessageWithdrawalService(store: PostgresV2MessageWithdrawalStore(database: databaseB), capacityProfile: profile, now: { now.addingTimeInterval(1) })
             _ = try await withdrawal.withdraw(.init(roomID: roomBID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: sourceB.messageID, expectedMessageRevision: 1))
-            #expect(try await service.forward(actorUserID: senderID, command: command) == results)
+            #expect(try await secondary.forward(actorUserID: senderID, command: command) == secondaryResults)
             try await policiesB.shutdown(); try await policiesA.shutdown()
             } catch { try? await policiesB.shutdown(); try? await policiesA.shutdown(); throw error }
             }
-            for sql in [primarySQL, secondarySQL] { try await sql.raw("DROP SCHEMA im_v2 CASCADE").run() }
-            try await resources.shutdown()
-        } catch {
-            for database in [resources.database(.psql), resources.database(secondary)] {
-                if let sql = database as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("source exports are immutable, bounded, concurrent-retry safe and pin exact media", arguments: [V2GroupCapacityClass.standard, .large])
     func forwardExportCommitAndReplay(capacityClass: V2GroupCapacityClass) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        let root = FileManager.default.temporaryDirectory.appending(path: "forward-export-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql, databaseURL in
+            let root = FileManager.default.temporaryDirectory.appending(path: "forward-export-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
             let database = resources.database(.psql)
-            let sql = try #require(database as? any SQLDatabase)
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
             try await seedRoom(capacityClass: capacityClass, on: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
@@ -730,26 +695,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(replay == original)
                 try await secondResources.shutdown()
             } catch { try? await secondResources.shutdown(); throw error }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("export and withdrawal serialize at the source commit in both orders", arguments: [true, false])
     func forwardExportWithdrawalCommitOrder(exportWins: Bool) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
             let database = resources.database(.psql)
-            let sql = try #require(database as? any SQLDatabase)
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
             try await seedRoom(on: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try V2CapacityProfile(id: "standard", limits: .init(
@@ -828,12 +780,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.message_forward_exports", on: sql) == (exportWins ? 1 : 0))
             #expect(try await count("im_v2.messages", on: sql) == 1)
             #expect(try await count("im_v2.message_send_completions", on: sql) == 1)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

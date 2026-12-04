@@ -16,7 +16,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("member administration authenticated HTTP uses fenced room authority")
     func memberAdministrationHTTP() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),ms:UInt64=1_750_000_000_000
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1 WHERE room_id=\(bind:roomUUID)").run()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()
@@ -63,7 +63,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("member administration preserves original proof and fixed online admission")
     func memberAdministrationOriginalProof() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let base=Date(timeIntervalSince1970:1_750_000_000)
             let milliseconds=UInt64(base.timeIntervalSince1970*1000)
             let clock=Mutex(base)
@@ -111,7 +111,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("member administration outer receipt failure rolls back every domain effect",arguments:[false,true])
     func memberAdministrationAtomicRollback(removal:Bool) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),ms:UInt64=1_750_000_000_000
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1 WHERE room_id=\(bind:roomUUID)").run()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()
@@ -138,7 +138,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("member administration current permission, close races and owner fence")
     func memberAdministrationPermissionAndRace() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),ms:UInt64=1_750_000_000_000
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1 WHERE room_id=\(bind:roomUUID)").run()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()
@@ -171,7 +171,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("member administration close and membership incarnation remain authoritative")
     func memberAdministrationCloseAndIncarnation() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),ms:UInt64=1_750_000_000_000
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1 WHERE room_id=\(bind:roomUUID)").run()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()

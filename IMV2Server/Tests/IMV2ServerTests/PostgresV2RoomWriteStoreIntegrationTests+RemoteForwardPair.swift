@@ -16,7 +16,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("caller-only TCP forward delegates reservations and policy writes to the fixed Core")
     func policyRemoteForwardPair() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let profile = try forwardImportTestProfile(), limits = try V2MessageCommandLimits(maxUTF8Bytes: 128)
             let now = Date(), sourceRoom = RoomID(uuid: roomUUID)
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()

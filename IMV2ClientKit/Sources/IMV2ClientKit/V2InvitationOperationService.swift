@@ -79,7 +79,7 @@ public actor V2InvitationOperationService {
     }
     public func runPreparation() async throws {
         try await releaseSecrets()
-        let schedule=await store.invitationPreparationSchedule()
+        let schedule=await store.roomDraftPreparationSchedule(.invitation)
         try await V2CommandRetryScheduler(schedule:schedule,flush:{_ = try await self.prepareNext()}).run()
     }
     private func authorization(_ pending:V2InvitationPending) throws -> V2GroupInvitationSecretAuthorization? {
@@ -94,7 +94,7 @@ public actor V2InvitationOperationService {
         let key=pending.intent.identity.storageKey
         guard pending.intent.identity.accountID==accountID else {throw V2OperationWorkError.accountMismatch}
         guard pending.confirmationActivationID==activationID,let end=confirmations[key],end > .now else {
-            try await store.pauseInvitationPreparation(id:pending.id,code:"CONFIRMATION_REQUIRED");return true
+            try await store.pauseRoomDraftPreparation(.invitation, id:pending.id,code:"CONFIRMATION_REQUIRED");return true
         }
         let round=roundEnds[key] ?? min(end,.now.advanced(by:.seconds(60)));roundEnds[key]=round
         do {
@@ -113,7 +113,7 @@ public actor V2InvitationOperationService {
                 // The dispatcher performs a real original-identity query under its
                 // durable reconciliation claim before installing the proof.
                 _ = try await store.trackInvitationRecovery(id:pending.id)
-            case .currentUnavailable,.fingerprintConflict:try await store.pauseInvitationPreparation(id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
+            case .currentUnavailable,.fingerprintConflict:try await store.pauseRoomDraftPreparation(.invitation, id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
             }
             if case .admitted = result {} else {confirmations.removeValue(forKey:key)}
             roundEnds.removeValue(forKey:key);return true
@@ -122,7 +122,7 @@ public actor V2InvitationOperationService {
             let now=Date(),floor=(error as? V2HTTPFailure)?.retryAfter ?? now
             let retry=max(now.addingTimeInterval(min(8,pow(2,Double(pending.preparationAttempts)))),floor)
             let paused=round <= .now || pending.preparationAttempts>=5 || retry.timeIntervalSince1970*1000>=Double(pending.intent.confirmedUntilMilliseconds) || error is V2InvitationSecretStoreError || error is V2InvitationPreparationError || error is DatabaseError
-            try await store.pauseInvitationPreparation(id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused)
+            try await store.pauseRoomDraftPreparation(.invitation, id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused)
             if error is DatabaseError {throw error};return false
         }
     }
@@ -147,19 +147,15 @@ public actor V2InvitationOperationService {
             case .fingerprintConflict:try await store.deferOperationWork(claim,until:Date(),code:"INVITATION_FINGERPRINT_CONFLICT",scheduling:.needsAttention)
             case .unresolved:try await store.deferOperationWork(claim,until:Date().addingTimeInterval(V2NetworkWorkPolicy.acceptedResultPollDelay(attempt:claim.work.reconciliationRoundAttempts)),code:"INVITATION_UNRESOLVED",nextAction:open && pending.command != nil ? .submit:.reconcile)
             case .deferred(let hint):
-                guard hint.validates(identity:claim.work.identity,fingerprint:claim.work.fingerprint) else {throw V2OperationWorkError.identityConflict}
-                try await deferFailure(claim,floor:Date().addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0)/1000),paused:false)
+                try await store.deferCommandRecovery(claim, code: "INVITATION_CONFIRMATION_REQUIRED", hint: hint)
             }
         } catch is CancellationError {try await store.deferOperationWork(claim,until:Date(),code:"INVITATION_INTERRUPTED");throw CancellationError()}
         catch {
-            try await deferFailure(claim,floor:(error as? V2HTTPFailure)?.retryAfter,paused:error is DatabaseError || error is V2OperationWorkError || error is V2InvitationSecretStoreError)
+            try await store.deferCommandRecovery(claim, code: "INVITATION_CONFIRMATION_REQUIRED",
+                retryNotBefore: (error as? V2HTTPFailure)?.retryAfter,
+                needsAttention: error is DatabaseError || error is V2OperationWorkError || error is V2InvitationSecretStoreError)
             if error is DatabaseError {throw error}
         }
-    }
-    private func deferFailure(_ claim:V2OperationWorkClaim,floor:Date?,paused:Bool) async throws {
-        let now=Date(),policy=V2NetworkWorkPolicy.commandRecovery,end=claim.work.reconciliationRoundDeadline ?? now.addingTimeInterval(policy.totalBudget)
-        let next=policy.nextAttempt(now:now,startedAt:end.addingTimeInterval(-policy.totalBudget),attemptsCompleted:claim.work.reconciliationRoundAttempts,randomUnit:Double.random(in:0...1),serverRetryNotBefore:floor)
-        try await store.deferOperationWork(claim,until:max(next ?? now,floor ?? now),code:"INVITATION_CONFIRMATION_REQUIRED",scheduling:paused || next==nil ? .needsAttention:.backingOff)
     }
     public func releaseProtectedSecrets() async throws {try await releaseSecrets()}
     private func releaseSecrets() async throws {

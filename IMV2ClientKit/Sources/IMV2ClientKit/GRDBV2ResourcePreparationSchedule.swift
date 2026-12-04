@@ -21,21 +21,8 @@ extension GRDBV2LocalSyncStore {
         """
     /// The account is the sole import/consumer owner. Resource byte work has a separate journal owner.
     public func resourcePreparationSchedule() -> V2CommandRetrySchedule {
-        let pool = databasePool
         let query = Self.preparationDueQuery
-        return V2CommandRetrySchedule(nextAttemptAt: {
-            try await pool.read { try Double.fetchOne($0, sql: query).map(Date.init(timeIntervalSince1970:)) }
-        }, updates: {
-            AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-                let observer = Task {
-                    do {
-                        for try await _ in ValueObservation.tracking({ try Double.fetchOne($0, sql: query) }).removeDuplicates().values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(()) }
-                        continuation.finish()
-                    } catch { continuation.finish(throwing: error) }
-                }
-                continuation.onTermination = { _ in observer.cancel() }
-            }
-        })
+        return databasePool.v2RetrySchedule { try Double.fetchOne($0, sql: query) }
     }
     public func runResourcePreparation(flush: @escaping @Sendable () async throws -> Void) async throws {
         try await V2CommandRetryScheduler(schedule: resourcePreparationSchedule(), flush: flush).run()

@@ -12,7 +12,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("configured owner fence locks the full reverse-ordered room set and rejects route or kind drift")
     func configuredTwoRoomFence() async throws {
-        try await withForwardOwnerDatabases(mode: .large) { database, _, sql, _, _ in
+        try await withSeededRoom(.large) { database, sql in
             let peer = RoomID(uuid: UUID())
             try await actorBatchSeedPeerRoom(peer, on: sql)
             try await withRoomActivations(database: database, roomIDs: [roomID, peer]) { tokens in
@@ -116,10 +116,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("configured single-room fence preserves data owner, route, kind and scope errors",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-              && ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"] != nil
-              && ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL"] != nil))
+              && ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"] != nil))
     func configuredSingleRoomFence() async throws {
-        try await withForwardOwnerDatabases(mode: .large) { database, _, sql, _, _ in
+        try await withSeededRoom(.large) { database, sql in
             let room = try #require(roomID.uuidValue)
             let missingRoom = RoomID(uuid: UUID())
             try await withRoomActivations(database: database, roomIDs: [roomID, missingRoom]) { tokens in

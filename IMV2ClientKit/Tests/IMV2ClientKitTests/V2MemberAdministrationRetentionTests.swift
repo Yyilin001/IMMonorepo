@@ -55,7 +55,7 @@ struct V2MemberAdministrationRetentionTests {
             try await f.service.execute(f.claim(work.id))
             #expect(try await f.store.operationWork(id: work.id)?.execution == .awaitingConfirmation)
         } else {
-            try await f.store.pauseMemberAdministrationPreparation(id: id, code: "CONFIRMATION_REQUIRED")
+            try await f.store.pauseRoomDraftPreparation(.memberAdministration, id: id, code: "CONFIRMATION_REQUIRED")
         }
         #expect(try await f.store.pruneCompletedOperationHistory(now: Date().addingTimeInterval(30 * 86_400)) == 0)
         #expect(try await f.store.memberAdministrationPending(id: id).id == id)

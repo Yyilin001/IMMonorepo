@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("reaction original outcomes fence inverse intents and survive receipt rollback")
     func permanentMessageReactionReceipts() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now=Date(timeIntervalSince1970:1_750_000_000),profile=try forwardImportTestProfile()
             let sends=try V2SendMessageService(store:V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0),capacityProfile:profile,limits:.init(maxUTF8Bytes:64),now:{now})

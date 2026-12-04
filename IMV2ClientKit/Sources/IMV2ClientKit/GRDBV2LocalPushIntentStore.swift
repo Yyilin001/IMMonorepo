@@ -17,18 +17,8 @@ extension GRDBV2LocalSyncStore: V2LocalPushIntentStoring {
     }
 
     public nonisolated func pushIntentUpdates(scope: V2PushIntentScope, ownerID: UUID) -> AsyncThrowingStream<V2LocalPushIntent, any Error> {
-        let pool = databasePool
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                do {
-                    let observation = ValueObservation.tracking { db in
-                        try Self.ownedPushIntent(scope: scope, ownerID: ownerID, db: db)
-                    }.removeDuplicates()
-                    for try await value in observation.values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(value) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        return databasePool.v2Values { db in
+            try Self.ownedPushIntent(scope: scope, ownerID: ownerID, db: db)
         }
     }
 

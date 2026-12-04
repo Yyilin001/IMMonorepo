@@ -13,7 +13,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("bounded mixed-source pages consume invisible windows without skipping later visible events", arguments: [1, 3, 5])
     func boundedRoomLogPagination(pageSize: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await seedBoundedLog(count: 20, messageEvery: 2, on: sql)
             // Rejoined viewer: [0,1) and [2,infinity); events 6...15 occurred while absent.
             try await sql.raw("UPDATE im_v2.room_memberships SET left_revision=1 WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: memberTwoUUID)").run()
@@ -67,7 +67,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("actual room-log SQL bounds scans at first and middle pages despite sparse message-row storage", arguments: [1_000, 50_000])
     func boundedRoomLogQueryCost(count: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await seedBoundedLog(count: count, messageEvery: 100, on: sql)
             try await sql.raw("ANALYZE im_v2.messages").run()
             try await sql.raw("ANALYZE im_v2.room_events").run()
@@ -107,7 +107,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("same-room send gets its turn after one bounded historical page", arguments: [1_000, 50_000])
     func boundedRoomLogSendWait(count: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             try await seedBoundedLog(count: count, messageEvery: 100, on: sql)
             try await sql.raw("ANALYZE im_v2.messages").run()
             try await sql.raw("ANALYZE im_v2.room_events").run()
@@ -175,7 +175,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("room-log candidate index rejects a broad or withdrawal-filtered replacement")
     func currentSchemaRequiresRoomLogCandidateIndex() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let schema = "im_v2"
             try await V2SchemaReadiness.verify(database: database, schema: schema)
             for predicate in ["TRUE", "accepted_event_storage = 'message_row' AND withdrawn_at IS NULL"] {

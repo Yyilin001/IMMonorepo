@@ -110,18 +110,10 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func forwardPlanUpdates(sourceRoomID:RoomID) -> AsyncThrowingStream<[V2ForwardPlanSnapshot],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        try String.fetchAll(db,sql:"SELECT f.work_id FROM v2_forward_plan_operations f JOIN v2_operation_work w USING(work_id) WHERE EXISTS(SELECT 1 FROM json_each(f.source_room_ids) WHERE value=?) ORDER BY CASE WHEN w.scheduling_state='finished' THEN 1 ELSE 0 END,w.local_sequence DESC LIMIT 2200",arguments:[sourceRoomID.rawValue]).map { value in
-                            guard let id=UUID(uuidString:value) else { throw V2OperationWorkError.invalidRecord };return try Self.readForwardPlanSnapshot(workID:id,db:db)
-                        }
-                    }.removeDuplicates()
-                    for try await snapshots in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(snapshots) };continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            };continuation.onTermination={ _ in task.cancel() }
+        return databasePool.v2Values { db in
+            try String.fetchAll(db,sql:"SELECT f.work_id FROM v2_forward_plan_operations f JOIN v2_operation_work w USING(work_id) WHERE EXISTS(SELECT 1 FROM json_each(f.source_room_ids) WHERE value=?) ORDER BY CASE WHEN w.scheduling_state='finished' THEN 1 ELSE 0 END,w.local_sequence DESC LIMIT 2200",arguments:[sourceRoomID.rawValue]).map { value in
+                guard let id=UUID(uuidString:value) else { throw V2OperationWorkError.invalidRecord };return try Self.readForwardPlanSnapshot(workID:id,db:db)
+            }
         }
     }
 }

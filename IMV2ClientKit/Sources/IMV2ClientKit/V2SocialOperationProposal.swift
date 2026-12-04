@@ -49,12 +49,6 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func socialProposalUpdates() -> AsyncThrowingStream<[V2SocialOperationProposal],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task { do {
-                let observation=ValueObservation.tracking { db in try Row.fetchAll(db,sql:"SELECT * FROM v2_social_operation_proposals WHERE state='pending' ORDER BY local_sequence LIMIT 2000").map(Self.decodeSocialProposal) }.removeDuplicates()
-                for try await value in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(value) };continuation.finish()
-            } catch { continuation.finish(throwing:error) } };continuation.onTermination={_ in task.cancel()}
-        }
+        return databasePool.v2Values { db in try Row.fetchAll(db,sql:"SELECT * FROM v2_social_operation_proposals WHERE state='pending' ORDER BY local_sequence LIMIT 2000").map(Self.decodeSocialProposal) }
     }
 }

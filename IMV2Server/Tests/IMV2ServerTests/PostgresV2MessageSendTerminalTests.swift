@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("explicit close is permanent, while an already committed acceptance wins recovery")
     func sendClosePreventsLateSubmissionAndPreservesAcceptance() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
             let store = v2FixtureMessageSendOperationStore(database: database,
                 writes: PostgresV2RoomWriteStore(database: database), clock: { now })
@@ -51,7 +51,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("an in-flight real submission cannot commit across an uncommitted close of the same identity")
     func sendCloseSerializesAgainstInFlightAcceptance() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
             let command = try V2MessageSendOperationCommand(command: .init(roomID: roomID, senderUserID: senderID,
                 clientMessageID: .init(uuid: UUID()), text: "late network retry", limits: .init(maxUTF8Bytes: 64)),

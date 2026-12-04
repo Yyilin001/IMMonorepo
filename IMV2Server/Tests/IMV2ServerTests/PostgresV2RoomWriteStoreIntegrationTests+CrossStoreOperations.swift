@@ -243,7 +243,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Projection clocks reject invalid work and retry dates without consuming failure state", arguments: [false, true])
     func projectionWorkerTimestampBoundaries(poisoned: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), event = UUID(), target = UUID()
             let payload = "{\"target_user_id\":\"\(target.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}"
@@ -300,7 +300,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Room-log read bounds reject invalid requests before SQL")
     func roomLogReadIntegerBounds() async throws {
-        try await withForwardOwnerDatabases(mode: .large) { database, _, sql, _, _ in
+        try await withSeededRoom(.large) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let sender = try V2SendMessageService(store: V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresV2RoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { now })
@@ -328,7 +328,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Snapshot building and log compaction reject invalid clocks and recover at the retention boundary")
     func snapshotMaintenanceTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let userUUID = UUID(), deviceUUID = UUID()
             let user = UserID(uuid: userUUID), device = DeviceID(uuid: deviceUUID)
@@ -387,7 +387,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Sync clocks reject invalid dates before cursors, capabilities and reset assignments change")
     func syncTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let userUUID = UUID(), deviceUUID = UUID()
             let user = UserID(uuid: userUUID), device = DeviceID(uuid: deviceUUID)
@@ -457,7 +457,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Operator snapshot retries report existing state without calculating a new deadline",
           arguments: ["preparing", "ready", "acknowledged"])
     func operatorSnapshotReplayClockBoundary(state: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), device = UUID(), sibling = UUID()
             let command = V2DeviceSnapshotResetCommand(operationID: UUID(), userID: .init(uuid: user), deviceID: .init(uuid: device))
@@ -511,7 +511,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Operator snapshot reset rejects invalid lifetimes without consuming its operation ID")
     func operatorSnapshotTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), device = UUID()
             let command = V2DeviceSnapshotResetCommand(operationID: UUID(), userID: .init(uuid: user), deviceID: .init(uuid: device))
@@ -539,7 +539,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Profile writes reject unsupported clocks but completed operations remain replayable", arguments: ["profile", "alias", "nickname"], [false, true])
     func profileWriteTimestampBoundaries(kind: String, change: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let operation = UUID()
             let target = UserID(uuid: memberTwoUUID)
@@ -592,7 +592,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Group creation rejects invalid clocks before writes and replays permanent proof without a fresh clock")
     func groupCreationTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let bootstrap = try V2RoomBootstrapDomainExecutor(shardID: "room-a",
@@ -671,13 +671,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Direct room and preference timestamps are rejected before durable writes")
     func directMessagingTimestampBoundaries() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql, databaseURL in
             try await seedRoom(on: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // Identity lookup occurs while the owner transaction is held; use its own pool.
@@ -732,18 +726,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 #expect(try await outbox.acknowledge(lease, sequence: sequence, now: now.addingTimeInterval(60)))
             }
             #expect(try await count("im_v2.user_sync_log", on: sql) == 2)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("Group staging close and expiry release pages while preserving original terminal proof")
     func groupAudienceTerminalRecovery() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let bootstrap = try V2RoomBootstrapDomainExecutor(shardID: "room-a",
@@ -915,7 +903,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Vanished presence durations leave no leases or renewal mutations and allow corrected lifetimes")
     func liveLeaseVanishedDuration() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let valid = try PostgresV2LiveActivityStore(database: database, onlineLease: 0.5)
             let tiny = try PostgresV2LiveActivityStore(database: database, onlineLease: 1e-12)
             let policy = V2AuthenticatedConnectionAdmissionPolicy(maximumConnectionsPerDevice: 2, maximumConnectionsPerUser: 8)
@@ -977,7 +965,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Presence leases validate database bounds and never regress on older heartbeats")
     func liveLeaseTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), users = [UUID(),UUID()], devices = [UUID(),UUID()], connections = [UUID(),UUID()]
             let identities = users.indices.map { V2AuthenticatedConnection(userID: .init(uuid:users[$0]), deviceID:.init(uuid:devices[$0]), capabilityProfile:"base") }
             for i in users.indices {
@@ -1049,7 +1037,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Admitted membership writes reject invalid clocks and preserve original proof on replay")
     func membershipTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             // The seeded membership defaults to member; this scenario exercises owner-authorized writes.
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()
@@ -1142,7 +1130,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Admitted group controls reject invalid clocks and replay immutable results")
     func groupControlTimestampBoundaries() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             try await sql.raw("UPDATE im_v2.rooms SET membership_revision=1, group_permission_revision=1 WHERE room_id=\(bind:roomUUID)").run()
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind:roomUUID) AND user_id=\(bind:senderUUID)").run()
@@ -1487,15 +1475,9 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("registration issue and cancellation read their deadline after waiting for the device row", arguments: [false, true])
     func registrationCancellationDeadlineAfterLock(cancelling: Bool) async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            // One connection holds the device row, one runs the request, and
-            // a third observes the server-side lock waiter.
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 3), as: .psql, isDefault: true)
-            let sql = try #require(resources.database(.psql) as? any SQLDatabase)
-            try await installSchema(on: sql)
+        // One connection holds the device row, one runs the request, and
+        // a third observes the server-side lock waiter.
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 3) { resources, sql in
             let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
             let clock = Mutex(start)
             let userID = UUID(), deviceID = UUID()
@@ -1546,14 +1528,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.device_registration_cancellations WHERE cancelled_at IS NOT NULL", on: sql) == 0)
             #expect(try await count("im_v2.device_credential_operations", on: sql) == (cancelling ? 1 : 0))
             #expect(try await count("im_v2.device_revocation_events", on: sql) == 0)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

@@ -13,7 +13,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("remote policy state waits retain no control SQL permit while a warm room commits independently")
     func remotePolicyWaitDoesNotHoldDatabaseAdmission() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile(), gate = PolicyRemotePreparationGate()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             var seededRooms: [RoomID] = []
@@ -126,7 +126,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("policy owner preparation combines rooms while isolating permanent fingerprint conflicts and invalid token bindings")
     func policyPreparationCombinesRooms() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             var seededRooms: [RoomID] = []

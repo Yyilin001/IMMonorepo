@@ -123,49 +123,29 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func readReceiptWorkUpdates(roomID: RoomID) -> AsyncThrowingStream<V2ReadReceiptTrackingSnapshot, any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        let work = try Row.fetchOne(db,sql:"""
-                            SELECT w.* FROM v2_read_receipt_operations r JOIN v2_operation_work w ON w.work_id=r.work_id
-                            WHERE r.room_id=? AND w.scheduling_state<>'finished'
-                            ORDER BY CASE WHEN w.admission_class='readReceiptControl' AND w.scheduling_state='needsAttention' THEN 0 ELSE 1 END,w.local_sequence LIMIT 1
-                            """,arguments:[roomID.rawValue]).map(Self.decodeOperationWork)
-                        return try V2ReadReceiptTrackingSnapshot(work: work, archives: Self.readReceiptArchives(roomID: roomID, db: db))
-                    }.removeDuplicates()
-                    for try await value in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(value) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination={ _ in task.cancel() }
+        return databasePool.v2Values { db in
+            let work = try Row.fetchOne(db,sql:"""
+                SELECT w.* FROM v2_read_receipt_operations r JOIN v2_operation_work w ON w.work_id=r.work_id
+                WHERE r.room_id=? AND w.scheduling_state<>'finished'
+                ORDER BY CASE WHEN w.admission_class='readReceiptControl' AND w.scheduling_state='needsAttention' THEN 0 ELSE 1 END,w.local_sequence LIMIT 1
+                """,arguments:[roomID.rawValue]).map(Self.decodeOperationWork)
+            return try V2ReadReceiptTrackingSnapshot(work: work, archives: Self.readReceiptArchives(roomID: roomID, db: db))
         }
     }
     public nonisolated func readReceiptPreparationUpdates() -> AsyncThrowingStream<Void, any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in try String.fetchOne(db,sql:"""
-                        SELECT (SELECT room_id FROM (\(Self.nextReadReceiptIntentQuery))) || ':' || SUM(n) || ':' || SUM(b) FROM (
-                            SELECT COUNT(*) n,COALESCE(SUM(payload_bytes),0) b FROM v2_operation_work WHERE scheduling_state<>'finished'
-                            UNION ALL SELECT COUNT(*),COALESCE(SUM(w.payload_bytes),0)
-                                FROM v2_operation_work w JOIN v2_message_send_operations m USING(work_id)
-                                WHERE w.execution_state='committed' AND w.admission_class='ordinary'
-                                    AND m.accepted_projection_observed=0
-                            UNION ALL SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM v2_profile_intents WHERE work_id IS NULL AND local_terminal IS NULL
-                            UNION ALL SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM v2_personal_preference_intents WHERE work_id IS NULL AND local_terminal IS NULL
-                            UNION ALL SELECT COUNT(*),COALESCE(SUM(payload_bytes),0) FROM v2_read_receipt_intents
-                            UNION ALL SELECT COUNT(*),COALESCE(SUM(payload_bytes),0) FROM v2_send_intents WHERE stage='preparing'
-                        )
-                        """) }.removeDuplicates()
-                    for try await _ in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(()) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination={ _ in task.cancel() }
-        }
+        return databasePool.v2Changes { db in try String.fetchOne(db,sql:"""
+        SELECT (SELECT room_id FROM (\(Self.nextReadReceiptIntentQuery))) || ':' || SUM(n) || ':' || SUM(b) FROM (
+            SELECT COUNT(*) n,COALESCE(SUM(payload_bytes),0) b FROM v2_operation_work WHERE scheduling_state<>'finished'
+            UNION ALL SELECT COUNT(*),COALESCE(SUM(w.payload_bytes),0)
+                FROM v2_operation_work w JOIN v2_message_send_operations m USING(work_id)
+                WHERE w.execution_state='committed' AND w.admission_class='ordinary'
+                    AND m.accepted_projection_observed=0
+            UNION ALL SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM v2_profile_intents WHERE work_id IS NULL AND local_terminal IS NULL
+            UNION ALL SELECT COUNT(*),COALESCE(SUM(length(payload)),0) FROM v2_personal_preference_intents WHERE work_id IS NULL AND local_terminal IS NULL
+            UNION ALL SELECT COUNT(*),COALESCE(SUM(payload_bytes),0) FROM v2_read_receipt_intents
+            UNION ALL SELECT COUNT(*),COALESCE(SUM(payload_bytes),0) FROM v2_send_intents WHERE stage='preparing'
+        )
+        """) }
     }
 }
 private struct V2ReadReceiptLocalOutcome: Codable, Sendable {

@@ -9,7 +9,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("a trusted system-account request uses the proven direct owner and is audited")
     func trustedSystemMessageUsesTheServerOnlyPath() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, _, _, _ in
+        try await withSeededRoom { database, _ in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let customer = UserID(uuid: memberTwoUUID)

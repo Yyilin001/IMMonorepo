@@ -81,19 +81,10 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func accountPreferenceDraftUpdates() -> AsyncThrowingStream<[V2AccountPreferenceDraft],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task { do {
-                let observation=ValueObservation.tracking { db in try Row.fetchAll(db,sql:"SELECT * FROM v2_account_preference_intents WHERE work_id IS NULL AND state<>'cancelled' ORDER BY local_sequence LIMIT 2000").map(Self.decodeAccountPreferenceDraft) }.removeDuplicates()
-                for try await values in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(values) };continuation.finish()
-            } catch { continuation.finish(throwing:error) } };continuation.onTermination={_ in task.cancel()}
-        }
+        return databasePool.v2Values { db in try Row.fetchAll(db,sql:"SELECT * FROM v2_account_preference_intents WHERE work_id IS NULL AND state<>'cancelled' ORDER BY local_sequence LIMIT 2000").map(Self.decodeAccountPreferenceDraft) }
     }
     func accountPreferencePreparationSchedule() -> V2CommandRetrySchedule {
-        let pool=databasePool
-        return .init(nextAttemptAt:{ try await pool.read { db in try Double.fetchOne(db,sql:"SELECT MIN(next_at) FROM v2_account_preference_intents WHERE state='ready'").map(Date.init(timeIntervalSince1970:)) } },updates:{ AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task { do { let observation=ValueObservation.tracking { db in try Double.fetchOne(db,sql:"SELECT MIN(next_at) FROM v2_account_preference_intents WHERE state='ready'") }.removeDuplicates();for try await _ in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(()) };continuation.finish() } catch { continuation.finish(throwing:error) } };continuation.onTermination={_ in task.cancel()}
-        } })
+        return databasePool.v2RetrySchedule { db in try Double.fetchOne(db,sql:"SELECT MIN(next_at) FROM v2_account_preference_intents WHERE state='ready'") }
     }
     func reconfirmAccountPreferenceDraft(id:UUID,accountID:UserID,activationID:UUID,replacement:UUID=UUID(),now:Date=Date()) throws -> UUID {
         try databasePool.write { db in

@@ -21,7 +21,7 @@ import VaporTesting
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Push admission preserves the exact persisted budget window across timestamp conversion", arguments: 0..<6)
     func pushBudgetWindowTimestampPrecision(index: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let instants: [Double] = [946_684_800 + 0.00000125, 946_684_800 - 0.00000125,
                 0.1234567, 1_750_000_000.1234567, -210_866_803_200 + 10, 9_224_318_016_000 - 10]
             let window = Date(timeIntervalSince1970: instants[index])
@@ -63,7 +63,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Push retry exhaustion preserves one admission charge and fences old sends", arguments: 0..<6)
     func pushWakeRetryCounterBoundary(index: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let now = base.addingTimeInterval(30)
             let expired = index >= 3
@@ -111,7 +111,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Content review retry limits preserve decisions, pause policy and claim fencing", arguments: 0..<6, [false, true])
     func contentReviewRetryCounterBoundary(index: Int, pause: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let now = base.addingTimeInterval(30)
             let maximum = Int64(Int32.max)
@@ -164,7 +164,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Scan completion and retention agree at exact database deadlines in either order",
           arguments: 0..<12, [false, true])
     func mediaScanCompletionExpiryPrecision(index: Int, passed: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let epoch = Date(timeIntervalSince1970: 946_684_800)
             let created = epoch.addingTimeInterval(-10)
             let boundary = index % 6
@@ -221,7 +221,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Download retry counters allow the final claim and reject exhaustion without writes",
           arguments: [false, true], 0..<3)
     func mediaSessionRetryCounterBoundary(reclaim: Bool, index: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000.1234567)
             let now = base.addingTimeInterval(30)
             let device = DeviceID(uuid: UUID()), media = MediaID(uuid: UUID())
@@ -250,7 +250,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Media workers handle saturated retry counts without blocking healthy work",
           arguments: ["scan-pending", "scan-expired", "purge-pending", "purge-expired"], 0..<6)
     func mediaWorkerRetryCounterBoundary(path: String, index: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000.1234567)
             let primary = MediaID(uuid: UUID()), healthy = MediaID(uuid: UUID())
             let scan = path.hasPrefix("scan")
@@ -311,7 +311,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Media lifecycle expiry agrees with PostgreSQL at microsecond boundaries",
           arguments: ["rounded-positive", "same-negative", "before", "at", "after", "negative-before"], ["pending", "scan-pass", "scan-fail"])
     func mediaLifecycleExpiryPrecision(boundary: String, stage: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let epoch = Date(timeIntervalSince1970: 946_684_800)
             let baseline = epoch.addingTimeInterval(-10)
             let wall = Date()
@@ -380,7 +380,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Media responses retain the database deadline on first issue and upload replay", arguments: 0..<6)
     func mediaResponseTimestampPrecision(index: Int) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let seconds: [Double] = [946_684_800 + 0.00000125, 946_684_800 - 0.00000125,
                 0.1234567, 1_750_000_000.1234567, -210_866_803_190, 9_224_318_015_990]
             let expiry = Date(timeIntervalSince1970: seconds[index])
@@ -412,7 +412,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Concurrent upload requests replay one operation and retain its deadline", arguments: ["same", "different-media", "different-size"])
     func mediaUploadConcurrentReplay(path: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 946_684_800 + 0.00000125)
             let expiry = now.addingTimeInterval(60)
             let wall = Date()
@@ -500,7 +500,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Concurrent presentation operations serialize across targets and replay at the maximum revision",
           arguments: ["alias", "alias-max", "nickname", "nickname-max"], [false, true])
     func presentationOperationConcurrentReplay(path: String, sameResource: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let alias = path.hasPrefix("alias")
             let maximum = path.hasSuffix("-max")
             let starting: Int64 = maximum ? .max : 1
@@ -618,7 +618,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Concurrent relationship and block retries retain one transition at the final policy revision",
           arguments: ["request", "accept", "reject", "remove", "block", "unblock"], [false, true])
     func socialOperationConcurrentReplay(path: String, mismatch: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let baseline = Date(timeIntervalSince1970: 1_750_000_000)
             let now = Date()
             let target = UserID(uuid: memberTwoUUID)
@@ -712,7 +712,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Concurrent direct room opens serialize operation identity and reuse the original room timestamp",
           arguments: ["same-operation", "different-operation", "different-target"], [false, true])
     func directRoomOpenConcurrentReplay(path: String, existingPair: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 946_684_800 + 0.00000125)
             let shadow = PreferenceReplayClockDelivery()
             let store = PostgresV2DirectMessagingStore(database: database, identityReader: PostgresV2DirectRoomIdentityReader(database: database), projectionDelivery: shadow)
@@ -822,7 +822,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Concurrent direct preference retries retain one policy transition and committed timestamp",
           arguments: ["stranger", "stranger-final-revision", "user-add"], [false, true])
     func directPreferenceConcurrentReplay(path: String, mismatch: Bool) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let later = Date(timeIntervalSince1970: 1_750_000_000)
             let stranger = path != "user-add"
             let now = stranger ? Date() : Date(timeIntervalSince1970: 946_684_800 + 0.00000125)
@@ -905,7 +905,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Direct policy revision exhaustion rolls back first replies and policy changes",
           arguments: ["room-log", "stranger", "relationship", "block"])
     func directPolicyRevisionBoundary(path: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date()
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
             try await withFixturePolicyOwners(database: database, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
@@ -1032,7 +1032,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     func roomWriteCursorBoundary(path: String, timeline: Bool) async throws {
         let hybrid = path.hasPrefix("hybrid")
         let direct = path != "group" && !hybrid
-        try await withForwardOwnerDatabases(mode: hybrid ? .large : .standard) { database, _, sql, _, _ in
+        try await withSeededRoom(hybrid ? .large : .standard) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             var rooms: [RoomID] = []
@@ -1292,7 +1292,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Group creation proof and owner facts share the committed millisecond time",
           arguments: [V2GroupCapacityClass.standard, .large])
     func groupCreationResponseTimestampPrecision(mode: V2GroupCapacityClass) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let profile = try V2CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 100_000, maxCommandsPerWindow: 10, retryAfterSeconds: 3))
             let audience: [UserID]
             if mode == .large {
@@ -1440,7 +1440,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Membership owner preserves original proof and committed event time",
           arguments: [V2GroupCapacityClass.standard, .large])
     func membershipResponseTimestampPrecision(mode: V2GroupCapacityClass) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let profile = try forwardImportTestProfile(), target = UserID(uuid: memberTwoUUID)
             try await sql.raw("UPDATE im_v2.room_memberships SET role='owner' WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: senderUUID)").run()
             let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
@@ -1499,7 +1499,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
           arguments: [V2GroupCapacityClass.standard, .large],
           ["redact", "redact-owner", "mute", "remove", "control", "control-owner"])
     func moderationResponseTimestampPrecision(mode: V2GroupCapacityClass, path: String) async throws {
-        try await withForwardOwnerDatabases(mode: mode) { database, _, sql, _, _ in
+        try await withSeededRoom(mode) { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try V2CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 20, retryAfterSeconds: 3))
             let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
@@ -1597,7 +1597,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
           arguments: ["direct-hot", "hybrid"])
     func roomLogAppendAfterMutation(path: String) async throws {
         let hybrid = path == "hybrid"
-        try await withForwardOwnerDatabases(mode: hybrid ? .large : .standard) { database, _, sql, _, _ in
+        try await withSeededRoom(hybrid ? .large : .standard) { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             var rooms: [RoomID] = []
@@ -1695,7 +1695,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
           arguments: ["rounded-positive", "same-negative", "before", "at", "after", "negative-before"],
           ["pass", "fail", "retry", "pause"])
     func scanLeaseExpiryFence(boundary: String, action: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let epoch = Date(timeIntervalSince1970: 946_684_800)
             let baseline = epoch.addingTimeInterval(-10)
             let device = DeviceID(uuid: UUID()), media = MediaID(uuid: UUID())

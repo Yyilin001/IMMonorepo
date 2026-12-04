@@ -98,16 +98,6 @@ extension GRDBV2LocalSyncStore {
     }
     /// Observation owns no transfer; cancelling the waiter does not revoke work.
     public nonisolated func resourceTransferUpdates(id: UUID) -> AsyncThrowingStream<V2ResourceTransferJob?, any Error> {
-        let pool = databasePool
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                do {
-                    let observation = ValueObservation.tracking { db in try Self.readResourceTransfer(id, db:db) }.removeDuplicates()
-                    for try await job in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(job) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return databasePool.v2Values { db in try Self.readResourceTransfer(id, db:db) }
     }
 }

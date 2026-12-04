@@ -79,17 +79,7 @@ extension GRDBV2LocalSyncStore {
         return (value.revision?.signedValue ?? 0) >= floor ? value : nil
     }
     public nonisolated func nameSnapshotUpdates(target: V2NameTarget) -> AsyncThrowingStream<V2NameSnapshot?, any Error> {
-        let pool = databasePool
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                do {
-                    let observation = ValueObservation.tracking { db in try Self.readNameSnapshot(target: target, db: db) }.removeDuplicates()
-                    for try await value in observation.values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(value) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return databasePool.v2Values { db in try Self.readNameSnapshot(target: target, db: db) }
     }
     func completeNameOperation(_ command: V2FrozenNameOperation, receipt: V2NameReceipt, now: Date = Date()) throws {
         try command.validate(receipt)
@@ -123,16 +113,6 @@ extension GRDBV2LocalSyncStore {
         return .init(id: work.id, target: command.target, name: command.name, work: work)
     }
     public nonisolated func nameIntentUpdates(target: V2NameTarget) -> AsyncThrowingStream<V2NameIntentSnapshot?, any Error> {
-        let pool = databasePool
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let task = Task {
-                do {
-                    let observation = ValueObservation.tracking { db in try Self.nameIntent(target: target, db: db) }.removeDuplicates()
-                    for try await value in observation.values(in: pool, bufferingPolicy: .bufferingNewest(1)) { continuation.yield(value) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return databasePool.v2Values { db in try Self.nameIntent(target: target, db: db) }
     }
 }

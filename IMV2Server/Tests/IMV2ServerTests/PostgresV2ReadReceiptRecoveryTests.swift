@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("read recovery separates original IDs from current max and rechecks authority",arguments:[false,true])
     func readReceiptRecovery(direct:Bool) async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970:1_750_000_000)
             let receiptRoom = direct ? RoomID(uuid:UUID()) : roomID
             let receiptRoomUUID = receiptRoom.uuidValue!

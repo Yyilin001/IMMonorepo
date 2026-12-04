@@ -10,7 +10,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("permanent message mutations preserve receipts across conflicts and close races")
     func permanentMessageMutationReceipts() async throws {
-        try await withForwardOwnerDatabases(mode:.standard) { database,_,sql,_,_ in
+        try await withSeededRoom { database, sql in
             #expect(throws: V2MessageEditStoreError.corruptPersistenceState) {
                 _ = try V2PostgresMessageEditPersistence(transaction: database, contentReviewMode: .disabled)
             }

@@ -12,86 +12,86 @@ import VaporTesting
 struct V2VaporPushEndpointRoutesTests {
     @Test("authenticated device registers an opaque endpoint with no-store semantics")
     func authenticatedDeviceRegistersEndpoint() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let user = try UserID("00000000-0000-0000-0000-000000000811")
-        let device = try DeviceID("00000000-0000-0000-0000-000000000812")
-        let store = RoutePushEndpointStore()
-        V2VaporPushEndpointRoutes(
-            authenticator: RoutePushAuthenticator(userID: user),
-            store: store,
-            now: { Date(timeIntervalSince1970: 100) }
-        ).register(on: app)
+        try await withApp { app in
+            let user = try UserID("00000000-0000-0000-0000-000000000811")
+            let device = try DeviceID("00000000-0000-0000-0000-000000000812")
+            let store = RoutePushEndpointStore()
+            V2VaporPushEndpointRoutes(
+                authenticator: RoutePushAuthenticator(userID: user),
+                store: store,
+                now: { Date(timeIntervalSince1970: 100) }
+            ).register(on: app)
 
-        let body = V2PushEndpointHTTPRequest(
-            provider: .apns,
-            environment: .development,
-            token: String(repeating: "a", count: 64)
-        )
-        try await app.testing { client in
-            let response = try await client.send(.put, headers: [
-            .authorization: "Bearer access-token",
-            HTTPField.Name("X-IM-Device-ID")!: device.rawValue,
-        ], to: "v2/push-endpoint", beforeSend: { request in
-            try request.content.encode(body)
-        })
-            #expect(response.status == .noContent)
-            #expect(response.headers[.cacheControl] == "no-store")
-            #expect(response.headers[.pragma] == "no-cache")
-            #expect(!(try await response.body.string() ?? "").contains(body.token))
+            let body = V2PushEndpointHTTPRequest(
+                provider: .apns,
+                environment: .development,
+                token: String(repeating: "a", count: 64)
+            )
+            try await app.testing { client in
+                let response = try await client.send(.put, headers: [
+                .authorization: "Bearer access-token",
+                HTTPField.Name("X-IM-Device-ID")!: device.rawValue,
+            ], to: "v2/push-endpoint", beforeSend: { request in
+                try request.content.encode(body)
+            })
+                #expect(response.status == .noContent)
+                #expect(response.headers[.cacheControl] == "no-store")
+                #expect(response.headers[.pragma] == "no-cache")
+                #expect(!(try await response.body.string() ?? "").contains(body.token))
+            }
+            let registration = try #require(await store.registrations().first)
+            #expect(registration.userID == user)
+            #expect(registration.deviceID == device)
+            #expect(registration.endpoint.token == body.token)
         }
-        let registration = try #require(await store.registrations().first)
-        #expect(registration.userID == user)
-        #expect(registration.deviceID == device)
-        #expect(registration.endpoint.token == body.token)
     }
 
     @Test("authenticated delete disables by identity without reading provider material")
     func authenticatedDeviceDeletesEndpoint() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let user = try UserID("00000000-0000-0000-0000-000000000811")
-        let device = try DeviceID("00000000-0000-0000-0000-000000000812")
-        let store = RoutePushEndpointStore()
-        V2VaporPushEndpointRoutes(
-            authenticator: RoutePushAuthenticator(userID: user),
-            store: store,
-            now: { Date(timeIntervalSince1970: 100) }
-        ).register(on: app)
+        try await withApp { app in
+            let user = try UserID("00000000-0000-0000-0000-000000000811")
+            let device = try DeviceID("00000000-0000-0000-0000-000000000812")
+            let store = RoutePushEndpointStore()
+            V2VaporPushEndpointRoutes(
+                authenticator: RoutePushAuthenticator(userID: user),
+                store: store,
+                now: { Date(timeIntervalSince1970: 100) }
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.delete, headers: [
-            .authorization: "Bearer access-token",
-            HTTPField.Name("X-IM-Device-ID")!: device.rawValue,
-        ], to: "v2/push-endpoint")
-            #expect(response.status == .noContent)
-            #expect(response.headers[.cacheControl] == "no-store")
+            try await app.testing { client in
+                let response = try await client.send(.delete, headers: [
+                .authorization: "Bearer access-token",
+                HTTPField.Name("X-IM-Device-ID")!: device.rawValue,
+            ], to: "v2/push-endpoint")
+                #expect(response.status == .noContent)
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
+            let deletion = try #require(await store.deletions().first)
+            #expect(deletion.userID == user)
+            #expect(deletion.deviceID == device)
+            #expect(await store.endpointReadCount() == 0)
         }
-        let deletion = try #require(await store.deletions().first)
-        #expect(deletion.userID == user)
-        #expect(deletion.deviceID == device)
-        #expect(await store.endpointReadCount() == 0)
     }
 
     @Test("malformed or unauthenticated endpoint registration is rejected")
     func rejectsInvalidRequests() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        V2VaporPushEndpointRoutes(
-            authenticator: RoutePushAuthenticator(userID: try .init("user"), accepts: false),
-            store: RoutePushEndpointStore()
-        ).register(on: app)
+        try await withApp { app in
+            V2VaporPushEndpointRoutes(
+                authenticator: RoutePushAuthenticator(userID: try .init("user"), accepts: false),
+                store: RoutePushEndpointStore()
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.put, to: "v2/push-endpoint")
-            #expect(response.status == .unauthorized)
-        }
-        try await app.testing { client in
-            let response = try await client.send(.put, headers: [
-            .authorization: "Bearer rejected",
-            HTTPField.Name("X-IM-Device-ID")!: "device",
-        ], to: "v2/push-endpoint")
-            #expect(response.status == .unauthorized)
+            try await app.testing { client in
+                let response = try await client.send(.put, to: "v2/push-endpoint")
+                #expect(response.status == .unauthorized)
+            }
+            try await app.testing { client in
+                let response = try await client.send(.put, headers: [
+                .authorization: "Bearer rejected",
+                HTTPField.Name("X-IM-Device-ID")!: "device",
+            ], to: "v2/push-endpoint")
+                #expect(response.status == .unauthorized)
+            }
         }
     }
 }

@@ -11,7 +11,7 @@ import Testing
 extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("current policy preparation preserves handle identity and deadlines without durable reservations")
     func currentPolicyPreparationPreservesIdentityAndDeadlines() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let direct = try await V2DirectRoomOperationTestFixture(database: database,
@@ -95,7 +95,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("current preparation rejects missing policy configuration without database writes")
     func currentPolicyPreparationRequiresExplicitBinding() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let store = PostgresV2MessageSendOperationStore(database: database,
                 writes: PostgresV2RoomWriteStore(database: database, contentReviewMode: .disabled), clock: { now })
@@ -117,7 +117,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("current room sends complete while legacy account and operation locks remain held")
     func currentPolicySendDoesNotAcquireLegacyLocks() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             let operation = UUID()

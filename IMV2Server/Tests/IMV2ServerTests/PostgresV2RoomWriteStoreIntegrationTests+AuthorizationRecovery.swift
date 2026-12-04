@@ -20,7 +20,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("Account disable validates required revision changes without suppressing inactive-profile results",
           arguments: ["policy", "profile", "visibility", "suspended", "deleted", "absent"])
     func accountDisableRevisionBoundary(path: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = path == "absent" ? UUID() : senderUUID
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
@@ -81,7 +81,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Account disable returns its database commit timestamp consistently on first response and replay")
     func accountDisableResponseTimestampPrecision() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let service = try V2PostgresAccountDisableService(operatorPrincipal: "timestamp-maintenance", policyOwners: owners)
@@ -107,7 +107,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Policy owner account disable rolls back partial writes and commits concurrent retries once")
     func accountDisableClockBounds() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let owners = PostgresV2PolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let service = try V2PostgresAccountDisableService(operatorPrincipal: "clock-maintenance", policyOwners: owners)
@@ -596,7 +596,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Special-account audit clocks preserve message retries and concurrent recording", arguments: [V2AccountKind.system, .customerSupport])
     func specialAccountMessageClockBounds(kind: V2AccountKind) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let controlResources = makeV2DatabaseTestResources()
             let identityPoolID = DatabaseID(string: "special-audit-identity")
             let routePoolID = DatabaseID(string: "special-audit-route")
@@ -713,7 +713,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("Moderation audit retention rejects invalid clocks and preserves authoritative operations")
     func moderationRetentionClockBounds() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im_v2.room_memberships SET role = 'owner' WHERE user_id = \(bind: senderUUID)").run()

@@ -12,7 +12,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("special account audit rejects stale data owners before replay or new audit writes",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func activationSpecialAccountAudit() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let request = try activationWriteRequest(text: "notice", now: now)
             let outcome = try await V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
@@ -55,7 +55,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"),
           arguments: ["edit", "withdraw"])
     func activationMessageMutation(_ kind: String) async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let request = try activationWriteRequest(text: "before", now: now)
             let seed = try await V2PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
@@ -97,7 +97,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
     @Test("native sender rejects stale data owners and recovers the durable result",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
     func activationFencedSendAndReplay() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { database, _, sql, _, _ in
+        try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let base = PostgresV2RoomWriteStore(database: database)
             let request = try activationWriteRequest(text: "first", now: now)

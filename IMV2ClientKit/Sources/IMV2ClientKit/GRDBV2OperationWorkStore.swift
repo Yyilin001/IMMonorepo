@@ -296,6 +296,28 @@ extension GRDBV2LocalSyncStore {
         }
     }
 
+    func deferCommandRecovery(_ claim: V2OperationWorkClaim, code: String, hint: V2MessageOperationRetryHint) throws {
+        guard hint.validates(identity: claim.work.identity, fingerprint: claim.work.fingerprint) else {
+            throw V2OperationWorkError.identityConflict
+        }
+        let now = Date()
+        let floor = now.addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0) / 1_000)
+        try deferCommandRecovery(claim, code: code, retryNotBefore: floor, needsAttention: false, now: now)
+    }
+
+    /// Apply the same retry budget and server floor to a claimed operation.
+    /// The durable transition still verifies the claim's revision.
+    func deferCommandRecovery(_ claim: V2OperationWorkClaim, code: String, retryNotBefore floor: Date?,
+                              needsAttention: Bool, now: Date = Date()) throws {
+        let policy = V2NetworkWorkPolicy.commandRecovery
+        let deadline = claim.work.reconciliationRoundDeadline ?? now.addingTimeInterval(policy.totalBudget)
+        let retry = policy.nextAttempt(now: now, startedAt: deadline.addingTimeInterval(-policy.totalBudget),
+                                       attemptsCompleted: claim.work.reconciliationRoundAttempts,
+                                       randomUnit: .random(in: 0...1), serverRetryNotBefore: floor)
+        try deferOperationWork(claim, until: max(retry ?? now, floor ?? now), code: code,
+                               scheduling: needsAttention || retry == nil ? .needsAttention : .backingOff)
+    }
+
     /// A matched authoritative receipt can win after its old claim expired. A
     /// failure callback, in contrast, must match the current claim/revision.
     func completeOperationWork(_ outcome: V2VerifiedOperationOutcome, now: Date) throws {

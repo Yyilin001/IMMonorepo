@@ -67,7 +67,7 @@ public actor V2GroupCapabilityOperationService {
         } catch { confirmations.removeValue(forKey:key);throw error }
     }
     public func runPreparation() async throws {
-        let schedule=await store.groupCapabilityPreparationSchedule()
+        let schedule=await store.roomDraftPreparationSchedule(.groupCapability)
         try await V2CommandRetryScheduler(schedule:schedule,flush:{ _ = try await self.prepareNextIntent() }).run()
     }
     @discardableResult public func prepareNextIntent(now:Date=Date()) async throws -> Bool {
@@ -77,12 +77,12 @@ public actor V2GroupCapabilityOperationService {
         guard pending.intent.identity.accountID==accountID else { throw V2OperationWorkError.accountMismatch }
         guard pending.confirmationActivationID==activationID,let deadline=confirmations[identity],deadline > confirmationClock() else {
             confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
-            try await store.pauseGroupCapabilityPreparation(id:pending.id,code:"CONFIRMATION_REQUIRED");return true
+            try await store.pauseRoomDraftPreparation(.groupCapability, id:pending.id,code:"CONFIRMATION_REQUIRED");return true
         }
         let roundEnd=preparationEnds[identity] ?? min(deadline,confirmationClock().advanced(by:.seconds(60)))
         preparationEnds[identity]=roundEnd
         guard roundEnd > confirmationClock() else {
-            try await store.pauseGroupCapabilityPreparation(id:pending.id,code:"CONFIRMATION_REQUIRED");confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity);return true
+            try await store.pauseRoomDraftPreparation(.groupCapability, id:pending.id,code:"CONFIRMATION_REQUIRED");confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity);return true
         }
         do {
             let client=self.client,intent=pending.intent
@@ -96,7 +96,7 @@ public actor V2GroupCapabilityOperationService {
                 _ = try await store.freezeGroupCapability(id:pending.id,admission:admission)
                 confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
             case .currentUnavailable,.fingerprintConflict:
-                try await store.pauseGroupCapabilityPreparation(id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
+                try await store.pauseRoomDraftPreparation(.groupCapability, id:pending.id,code:"ADMISSION_CONFIRMATION_REQUIRED")
                 confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity)
             }
             return true
@@ -106,7 +106,7 @@ public actor V2GroupCapabilityOperationService {
             let paused=roundEnd <= confirmationClock() || pending.preparationAttempts>=5 || error is V2GroupCapabilityAdmissionError || error is DatabaseError || error is V2GroupCapabilityValidationError
             let retry=max(now.addingTimeInterval(min(8,pow(2,Double(pending.preparationAttempts)))),failure?.retryAfter ?? now)
             let withinWindow=retry.timeIntervalSince1970*1_000<Double(pending.intent.confirmedUntilMilliseconds)
-            try await store.pauseGroupCapabilityPreparation(id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused || !withinWindow)
+            try await store.pauseRoomDraftPreparation(.groupCapability, id:pending.id,until:retry,code:"ADMISSION_CONFIRMATION_REQUIRED",paused:paused || !withinWindow)
             if paused || !withinWindow { confirmations.removeValue(forKey:identity);preparationEnds.removeValue(forKey:identity) }
             if error is DatabaseError { throw error };return false
         }
@@ -128,19 +128,15 @@ public actor V2GroupCapabilityOperationService {
             case .fingerprintConflict:try await store.deferOperationWork(claim,until:Date(),code:"GROUP_CAPABILITY_FINGERPRINT_CONFLICT",scheduling:.needsAttention)
             case .unresolved:try await store.deferOperationWork(claim,until:Date().addingTimeInterval(V2NetworkWorkPolicy.acceptedResultPollDelay(attempt:claim.work.reconciliationRoundAttempts)),code:"GROUP_CAPABILITY_UNRESOLVED",nextAction:open ? .submit:.reconcile)
             case .deferred(let hint):
-                guard hint.validates(identity:claim.work.identity,fingerprint:claim.work.fingerprint) else { throw V2OperationWorkError.identityConflict }
-                try await deferFailure(claim,floor:Date().addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0)/1_000),malformed:false)
+                try await store.deferCommandRecovery(claim, code: "GROUP_CAPABILITY_CONFIRMATION_REQUIRED", hint: hint)
             }
         } catch is CancellationError {
             try await store.deferOperationWork(claim,until:Date(),code:"GROUP_CAPABILITY_INTERRUPTED");throw CancellationError()
         } catch {
-            try await deferFailure(claim,floor:(error as? V2HTTPFailure)?.retryAfter,malformed:error is DatabaseError || error is V2OperationWorkError || error is V2GroupCapabilityValidationError)
+            try await store.deferCommandRecovery(claim, code: "GROUP_CAPABILITY_CONFIRMATION_REQUIRED",
+                retryNotBefore: (error as? V2HTTPFailure)?.retryAfter,
+                needsAttention: error is DatabaseError || error is V2OperationWorkError || error is V2GroupCapabilityValidationError)
             if error is DatabaseError { throw error }
         }
-    }
-    private func deferFailure(_ claim:V2OperationWorkClaim,floor:Date?,malformed:Bool) async throws {
-        let now=Date(),policy=V2NetworkWorkPolicy.commandRecovery,deadline=claim.work.reconciliationRoundDeadline ?? now.addingTimeInterval(policy.totalBudget)
-        let retry=policy.nextAttempt(now:now,startedAt:deadline.addingTimeInterval(-policy.totalBudget),attemptsCompleted:claim.work.reconciliationRoundAttempts,randomUnit:Double.random(in:0...1),serverRetryNotBefore:floor)
-        try await store.deferOperationWork(claim,until:max(retry ?? now,floor ?? now),code:"GROUP_CAPABILITY_CONFIRMATION_REQUIRED",scheduling:malformed || retry == nil ? .needsAttention:.backingOff)
     }
 }

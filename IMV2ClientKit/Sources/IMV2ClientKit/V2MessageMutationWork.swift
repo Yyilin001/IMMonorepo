@@ -93,30 +93,20 @@ extension GRDBV2LocalSyncStore {
         }
     }
     public nonisolated func messageMutationUpdates(roomID:RoomID) -> AsyncThrowingStream<[V2MessageMutationSnapshot],any Error> {
-        let pool=databasePool
-        return AsyncThrowingStream(bufferingPolicy:.bufferingNewest(1)) { continuation in
-            let task=Task {
-                do {
-                    let observation=ValueObservation.tracking { db in
-                        try Row.fetchAll(db,sql:"""
-                            SELECT w.*,m.command,m.message_id,m.room_id FROM v2_message_mutation_operations m
-                            JOIN v2_operation_work w ON w.work_id=m.work_id
-                            WHERE m.room_id=? AND (w.scheduling_state<>'finished' OR w.execution_state IN ('conflicted','rejected','closed','expiredUnsubmitted'))
-                            ORDER BY w.local_sequence DESC LIMIT 200
-                            """,arguments:[roomID.rawValue]).map { row in
-                                let work=try Self.decodeOperationWork(row)
-                                let payload=try JSONDecoder().decode(V2MessageMutationPayload.self,from:row["command"])
-                                guard try payload.identity==work.identity,try payload.fingerprint==work.fingerprint,
-                                    case .message(let room,let message)=work.identity.scope,
-                                    room.rawValue == row["room_id"] as String, message.rawValue == row["message_id"] as String else { throw V2OperationWorkError.identityConflict }
-                                return V2MessageMutationSnapshot(work:work,payload:payload)
-                            }
-                    }.removeDuplicates()
-                    for try await values in observation.values(in:pool,bufferingPolicy:.bufferingNewest(1)) { continuation.yield(values) }
-                    continuation.finish()
-                } catch { continuation.finish(throwing:error) }
-            }
-            continuation.onTermination={ _ in task.cancel() }
+        return databasePool.v2Values { db in
+            try Row.fetchAll(db,sql:"""
+                SELECT w.*,m.command,m.message_id,m.room_id FROM v2_message_mutation_operations m
+                JOIN v2_operation_work w ON w.work_id=m.work_id
+                WHERE m.room_id=? AND (w.scheduling_state<>'finished' OR w.execution_state IN ('conflicted','rejected','closed','expiredUnsubmitted'))
+                ORDER BY w.local_sequence DESC LIMIT 200
+                """,arguments:[roomID.rawValue]).map { row in
+                    let work=try Self.decodeOperationWork(row)
+                    let payload=try JSONDecoder().decode(V2MessageMutationPayload.self,from:row["command"])
+                    guard try payload.identity==work.identity,try payload.fingerprint==work.fingerprint,
+                        case .message(let room,let message)=work.identity.scope,
+                        room.rawValue == row["room_id"] as String, message.rawValue == row["message_id"] as String else { throw V2OperationWorkError.identityConflict }
+                    return V2MessageMutationSnapshot(work:work,payload:payload)
+                }
         }
     }
     func messageMutationPayload(workID: UUID) throws -> V2MessageMutationPayload {

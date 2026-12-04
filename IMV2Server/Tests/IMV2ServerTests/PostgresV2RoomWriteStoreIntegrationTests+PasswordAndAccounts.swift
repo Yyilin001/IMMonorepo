@@ -318,20 +318,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("new device issuance enforces active and durable account budgets")
     func deviceRegistrationBudgetsBoundDurableIdentityGrowth() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2DeviceCredentialServiceError.unavailable
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema { resources, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let tokenKey = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 0x61, count: 32))
             let replayKey = try V2CredentialReplayEnvelopeKey(rawBytes: Data(repeating: 0x62, count: 32))
@@ -396,15 +383,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.auth_devices", on: sql) == 3)
             #expect(try await count("im_v2.auth_devices WHERE revoked_at IS NULL", on: sql) == 2)
             #expect(try await count("im_v2.device_registration_rate_limits WHERE successful_registrations = 1", on: sql) == 1)
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -597,16 +575,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("device sessions paginate metadata and revoke remote installations with bounded SQL")
     func deviceSessionManagementRevokesOnlyTheRequestedDevice() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2DeviceSessionServiceError.unavailable }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else { throw TestConfigurationError.schemaAlreadyExists }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_100)
             let tokenKey = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 0x51, count: 32))
             let replayKey = try V2CredentialReplayEnvelopeKey(rawBytes: Data(repeating: 0x52, count: 32))
@@ -662,27 +631,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.remote_device_revocation_receipts", on: sql) == 2)
             #expect(try await count("im_v2.device_revocation_events", on: sql) == 2)
             #expect(try await count("im_v2.push_device_endpoints WHERE disabled_at IS NOT NULL", on: sql) == 2)
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run(); try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown(); throw error
         }
     }
 
     @Test("account disable fences credential issuance, revokes every device, and preserves one audit fact")
     func accountDisableRevokesCredentialsAndFencesFutureIssue() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2AccountDisableError.unavailable }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let tokenKey = try V2AccessTokenHMACKey(rawBytes: Data(repeating: 0x41, count: 32))
             let replayKey = try V2CredentialReplayEnvelopeKey(rawBytes: Data(repeating: 0x42, count: 32))
@@ -766,29 +720,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im_v2.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 0)
             }
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
     @Test("PostgreSQL device-revocation cursor initializes new nodes and advances existing nodes")
     func deviceRevocationCursorReadsAndAcknowledgesEvents() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true)
-            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw V2GatewayAuthenticationError.corruptPersistenceState }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
-
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 2) { resources, sql in
             let firstUser = UUID(uuidString: "00000000-0000-0000-0000-000000000981")!
             let firstDevice = UUID(uuidString: "00000000-0000-0000-0000-000000000982")!
             let secondUser = UUID(uuidString: "00000000-0000-0000-0000-000000000983")!
@@ -841,13 +778,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                         try DeviceID(laterDevice.uuidString),
                     ]
             )
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run() }
-            try? await resources.shutdown()
-            throw error
         }
     }
 
@@ -1587,24 +1517,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
 
     @Test("snapshot V3 publishes an empty account and rolls back a failed build generation")
     func snapshotV3EmptyAccountAndFailedBuildRecovery() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeV2DatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1),
-                as: .psql, isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw V2RoomWriteStoreError.corruptPersistenceState
-            }
-            guard (try await sql.raw("SELECT to_regnamespace('im_v2') IS NOT NULL AS exists")
-                .first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await installSchema(on: sql)
+        try await withRoomWriteSchema { resources, sql in
 
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let userUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000e01")!
@@ -1729,15 +1642,6 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await reset.stage(.init(
                 operationID: retrySnapshot, userID: userID, deviceID: deviceID
             )) == .init(generation: 3, state: .preparing, wasIdempotent: false))
-
-            try await sql.raw("DROP SCHEMA im_v2 CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im_v2 CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
         }
     }
 

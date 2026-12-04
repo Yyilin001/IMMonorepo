@@ -71,21 +71,16 @@ public actor V2DirectRoomOperationService {
             case .fingerprintConflict:
                 try await store.deferOperationWork(claim,until:Date(),code:"DIRECT_ROOM_IDENTITY_CONFLICT",scheduling:.needsAttention)
             case .deferred(let hint):
-                guard hint.validates(identity:try command.identity,fingerprint:try command.fingerprint) else { throw V2OperationWorkError.identityConflict }
-                try await deferFailure(claim,floor:Date().addingTimeInterval(Double(hint.retryAfterMilliseconds ?? 0)/1000),malformed:false)
+                try await store.deferCommandRecovery(claim, code: "DIRECT_ROOM_CONFIRMATION_REQUIRED", hint: hint)
             }
         } catch is CancellationError {
             try await store.deferOperationWork(claim,until:Date(),code:"DIRECT_ROOM_INTERRUPTED")
             throw CancellationError()
         } catch {
-            try await deferFailure(claim,floor:(error as? V2HTTPFailure)?.retryAfter,malformed:error is V2OperationWorkError || error is V2DirectRoomOperationValidationError || error is DecodingError || error is DatabaseError)
+            try await store.deferCommandRecovery(claim, code: "DIRECT_ROOM_CONFIRMATION_REQUIRED",
+                retryNotBefore: (error as? V2HTTPFailure)?.retryAfter,
+                needsAttention: error is V2OperationWorkError || error is V2DirectRoomOperationValidationError || error is DecodingError || error is DatabaseError)
             if error is DatabaseError { throw error }
         }
-    }
-    private func deferFailure(_ claim:V2OperationWorkClaim,floor:Date?,malformed:Bool) async throws {
-        let now=Date(),policy=V2NetworkWorkPolicy.commandRecovery
-        let end=claim.work.reconciliationRoundDeadline ?? now.addingTimeInterval(policy.totalBudget)
-        let retry=policy.nextAttempt(now:now,startedAt:end.addingTimeInterval(-policy.totalBudget),attemptsCompleted:claim.work.reconciliationRoundAttempts,randomUnit:Double.random(in:0...1),serverRetryNotBefore:floor)
-        try await store.deferOperationWork(claim,until:max(retry ?? now,floor ?? now),code:"DIRECT_ROOM_CONFIRMATION_REQUIRED",scheduling:malformed || retry==nil ? .needsAttention:.backingOff)
     }
 }

@@ -11,3 +11,17 @@ func makeV2DatabaseTestResources(eventLoopThreads: Int = 1) -> V2DatabaseResourc
         threadPoolThreads: 1
     )
 }
+
+func withV2DatabaseTestResources<T>(eventLoopThreads: Int = 1,
+    _ body: (V2DatabaseResources) async throws -> T) async throws -> T {
+    let resources = makeV2DatabaseTestResources(eventLoopThreads: eventLoopThreads)
+    let value: T
+    do {
+        value = try await body(resources)
+    } catch {
+        try? await resources.shutdown()
+        throw error
+    }
+    try await resources.shutdown()
+    return value
+}

@@ -12,8 +12,7 @@ import VaporTesting
 struct V2VaporDeviceSessionRoutesTests {
     @Test("session mutation clock failures return a no-store unavailable response", arguments: ["remote-revocations/submit", "revoke-current", "remote-revocations/operations/recover"])
     func mutationClockFailureResponse(path: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let user = UserID(uuid: UUID()), device = DeviceID(uuid: UUID())
             let target = DeviceID(uuid: UUID())
             let store = DeviceSessionRouteStore(values: [], failure: .unavailable)
@@ -36,14 +35,12 @@ struct V2VaporDeviceSessionRoutesTests {
                 #expect(!(try await response.body.string() ?? "").contains(target.rawValue))
             }
             #expect(await store.revokeRequest() == nil)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("inventory errors preserve no-store and distinguish invalid paging from service failure", arguments: [V2DeviceSessionServiceError.invalidRequest, .unavailable, .malformedPersistence])
     func inventoryFailureHeaders(error: V2DeviceSessionServiceError) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let user = UserID(uuid: UUID()), device = DeviceID(uuid: UUID())
             let store = DeviceSessionRouteStore(values: [], failure: error)
             V2VaporDeviceSessionRoutes(authenticator: DeviceSessionRouteAuthenticator(userID: user), sessions: store).register(on: app)
@@ -59,14 +56,12 @@ struct V2VaporDeviceSessionRoutesTests {
                     #expect(!(try await response.body.string() ?? "").contains(device.rawValue))
                 }
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("current-device logout takes its target only from authenticated identity", arguments: [false, true])
     func currentDeviceLogoutRejectsCallerTarget(includeTarget: Bool) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let user = UserID(uuid: UUID()); let current = DeviceID(uuid: UUID())
             let store = DeviceSessionRouteStore(values: [])
             let operation = UUID()
@@ -88,14 +83,12 @@ struct V2VaporDeviceSessionRoutesTests {
                 #expect(recorded?.target == current)
                 #expect(recorded?.operationID == operation)
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("current-device logout cannot run without a valid account credential")
     func currentDeviceLogoutRequiresAuthentication() async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let store = DeviceSessionRouteStore(values: [])
             V2VaporDeviceSessionRoutes(authenticator: DeviceSessionRouteAuthenticator(userID: .init(uuid: UUID())), sessions: store).register(on: app)
             try await app.testing { client in
@@ -107,8 +100,7 @@ struct V2VaporDeviceSessionRoutesTests {
  #expect(response.status == .unauthorized)
             }
             #expect(await store.revokeRequest() == nil)
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("inventory rejects invalid dates without terminating HTTP", arguments: [
@@ -116,8 +108,7 @@ struct V2VaporDeviceSessionRoutesTests {
         Double.infinity, -Double.infinity, Double.nan
     ], [false, true])
     func rejectsUnrepresentableTimestamp(seconds: Double, lastActive: Bool) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let user = UserID(uuid: UUID()); let device = DeviceID(uuid: UUID())
             let invalid = Date(timeIntervalSince1970: seconds)
             let store = DeviceSessionRouteStore(values: [
@@ -151,65 +142,64 @@ struct V2VaporDeviceSessionRoutesTests {
                 #expect(page.sessions.first?.lastActiveAtMilliseconds == 1_750_000_000_125)
                 #expect(page.sessions.first?.isCurrentDevice == true)
             }
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 
     @Test("inventory is owner-authenticated, no-store, and labels only the current device")
     func listsOwnerSessions() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let userID = try UserID("00000000-0000-0000-0000-000000000801")
-        let currentID = try DeviceID("00000000-0000-0000-0000-000000000802")
-        let otherID = try DeviceID("00000000-0000-0000-0000-000000000803")
-        V2VaporDeviceSessionRoutes(
-            authenticator: DeviceSessionRouteAuthenticator(userID: userID),
-            sessions: DeviceSessionRouteStore(values: [
-                .init(deviceID: currentID, displayName: "Current iPhone", platform: "iPhone", createdAt: .distantPast, lastActiveAt: .distantFuture),
-                .init(deviceID: otherID, displayName: "Other iPad", platform: "iPad", createdAt: .distantPast, lastActiveAt: .distantPast)
-            ])
-        ).register(on: app)
+        try await withApp { app in
+            let userID = try UserID("00000000-0000-0000-0000-000000000801")
+            let currentID = try DeviceID("00000000-0000-0000-0000-000000000802")
+            let otherID = try DeviceID("00000000-0000-0000-0000-000000000803")
+            V2VaporDeviceSessionRoutes(
+                authenticator: DeviceSessionRouteAuthenticator(userID: userID),
+                sessions: DeviceSessionRouteStore(values: [
+                    .init(deviceID: currentID, displayName: "Current iPhone", platform: "iPhone", createdAt: .distantPast, lastActiveAt: .distantFuture),
+                    .init(deviceID: otherID, displayName: "Other iPad", platform: "iPad", createdAt: .distantPast, lastActiveAt: .distantPast)
+                ])
+            ).register(on: app)
 
-        try await app.testing { client in
-            let response = try await client.send(.get, to: "v2/devices", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "opaque-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = currentID.rawValue
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
-            var page: V2DeviceSessionPageHTTPResponse?
-            page = try await response.content.decode(V2DeviceSessionPageHTTPResponse.self)
-            #expect(page?.sessions.map(\.deviceID) == [currentID.rawValue, otherID.rawValue])
-            #expect(page?.sessions.map(\.isCurrentDevice) == [true, false])
-            #expect(page?.nextCursor == nil)
+            try await app.testing { client in
+                let response = try await client.send(.get, to: "v2/devices", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "opaque-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = currentID.rawValue
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+                var page: V2DeviceSessionPageHTTPResponse?
+                page = try await response.content.decode(V2DeviceSessionPageHTTPResponse.self)
+                #expect(page?.sessions.map(\.deviceID) == [currentID.rawValue, otherID.rawValue])
+                #expect(page?.sessions.map(\.isCurrentDevice) == [true, false])
+                #expect(page?.nextCursor == nil)
+            }
         }
     }
 
     @Test("remote revoke forwards the authenticated current device and durable operation")
     func revokesRequestedDevice() async throws {
-        let app = try await Application(.testing)
-        defer { Task { try? await app.shutdown() } }
-        let userID = try UserID("00000000-0000-0000-0000-000000000811")
-        let currentID = try DeviceID("00000000-0000-0000-0000-000000000812")
-        let otherID = try DeviceID("00000000-0000-0000-0000-000000000813")
-        let store = DeviceSessionRouteStore(values: [])
-        V2VaporDeviceSessionRoutes(authenticator: DeviceSessionRouteAuthenticator(userID: userID), sessions: store).register(on: app)
-        let operationID = UUID(uuidString: "00000000-0000-0000-0000-000000000814")!
+        try await withApp { app in
+            let userID = try UserID("00000000-0000-0000-0000-000000000811")
+            let currentID = try DeviceID("00000000-0000-0000-0000-000000000812")
+            let otherID = try DeviceID("00000000-0000-0000-0000-000000000813")
+            let store = DeviceSessionRouteStore(values: [])
+            V2VaporDeviceSessionRoutes(authenticator: DeviceSessionRouteAuthenticator(userID: userID), sessions: store).register(on: app)
+            let operationID = UUID(uuidString: "00000000-0000-0000-0000-000000000814")!
 
-        try await app.testing { client in
-            let response = try await client.send(.post, to: "v2/devices/remote-revocations/submit", beforeSend: { request in
-            request.headers.bearerAuthorization = .init(token: "opaque-token")
-            request.headers[HTTPField.Name("X-IM-Device-ID")!] = currentID.rawValue
-            try request.content.encode(deviceRouteCommand(user: userID, current: currentID, target: otherID, operation: operationID), as: .json)
-        })
-            #expect(response.status == .ok)
-            #expect(response.headers[.cacheControl] == "no-store")
+            try await app.testing { client in
+                let response = try await client.send(.post, to: "v2/devices/remote-revocations/submit", beforeSend: { request in
+                request.headers.bearerAuthorization = .init(token: "opaque-token")
+                request.headers[HTTPField.Name("X-IM-Device-ID")!] = currentID.rawValue
+                try request.content.encode(deviceRouteCommand(user: userID, current: currentID, target: otherID, operation: operationID), as: .json)
+            })
+                #expect(response.status == .ok)
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
+            let request = try #require(await store.revokeRequest())
+            #expect(request.actor == userID)
+            #expect(request.current == currentID)
+            #expect(request.target == otherID)
+            #expect(request.operationID == operationID)
         }
-        let request = try #require(await store.revokeRequest())
-        #expect(request.actor == userID)
-        #expect(request.current == currentID)
-        #expect(request.target == otherID)
-        #expect(request.operationID == operationID)
     }
 }
 

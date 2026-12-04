@@ -10,8 +10,7 @@ import VaporTesting
 struct V2VaporForwardWorkOperatorReplayRoutesTests {
     @Test("explicit owner routing, authentication and sanitized errors", arguments: ["ok", "unauthenticated", "malformed", "unknown", "conflict", "owner", "database"])
     func boundary(scenario: String) async throws {
-        let app = try await Application(.testing)
-        do {
+        try await withApp { app in
             let token = Data(repeating: 19, count: 32).base64EncodedString()
             let store = ForwardReplayHTTPStore(scenario: scenario)
             let service = try V2ForwardWorkOperatorReplayService(stores: ["room-a": store], operatorPrincipal: "oncall-test")
@@ -31,8 +30,7 @@ struct V2VaporForwardWorkOperatorReplayRoutesTests {
                 #expect(!(try await response.body.string() ?? "").contains("private-database-detail"))
             }
             #expect(await store.calls == (["unauthenticated", "malformed", "unknown"].contains(scenario) ? 0 : 1))
-            try await app.shutdown()
-        } catch { try? await app.shutdown(); throw error }
+        }
     }
 }
 
