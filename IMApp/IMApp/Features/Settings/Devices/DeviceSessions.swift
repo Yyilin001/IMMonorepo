@@ -249,6 +249,8 @@ final class DeviceSessionsStore {
 ///
 /// 展示当前设备与其他登录设备，并提供单设备退出与全部退出入口。
 struct DeviceSessionsView: View {
+    @State private var deviceSessionsPath = NavigationPath()
+
     @Bindable var store: DeviceSessionsStore
     var exitConfirmation: DeviceRevocationPresentation = .hidden
     var retryExitConfirmation: (@MainActor () async -> Void)? = nil
@@ -310,7 +312,7 @@ struct DeviceSessionsView: View {
         .task { await store.observeRevocations() }
         .sheet(isPresented: Binding(get: { pendingCommand != nil }, set: { if !$0 { pendingCommand = nil } })) {
             if let command = pendingCommand {
-                NavigationStack {
+                NavigationStack(path: $deviceSessionsPath) {
                     List {
                         Section {
                             Text("仅退出下面已观察的 \(command.targetDeviceIDs.count) 台设备。后来登录的设备不会被加入此请求。")

@@ -9,12 +9,20 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ConversationMediaAttachmentRow: View {
+    private enum PresentedSheet: Identifiable {
+        case player
+        case preview
+        var id: String { switch self { case .player: "player"; case .preview: "preview" } }
+    }
+
+    @State private var quickLookPath = NavigationPath()
+
     @Bindable var store: ConversationDetailStore
     let message: ConversationMessageItem
     let media: MediaReference
     let presentation: MediaPresentation
     let index: Int
-    @State private var isPresentingPlayer = false
+    @State private var presentedSheet: PresentedSheet?
     @State private var previewRequested = false
     @State private var model = ConversationMediaAttachmentRowModel()
 
@@ -69,41 +77,27 @@ struct ConversationMediaAttachmentRow: View {
             }
             if presentation.kind == .video || presentation.kind == .audio {
                 Button(playbackTitle, systemImage: playbackSymbol) {
-                    isPresentingPlayer = true
+                    presentedSheet = .player
                 }
                 .font(.caption)
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityHint("播放已下载到此设备的\(kindLabel)")
                 .accessibilityIdentifier(identifier + ".play")
-                .sheet(isPresented: $isPresentingPlayer) {
-                    LocalMediaPlayerSheet(
-                        downloaded: downloaded,
-                        kind: presentation.kind,
-                        accessibilityIdentifier: identifier + ".player",
-                        onUnavailable: { store.mediaFileUnavailable(downloaded) }
-                    )
-                }
+
             }
             if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
                 Button("查看文件", systemImage: "doc.text.magnifyingglass") { previewRequested = true }
                     .font(.caption).frame(minWidth: 44, minHeight: 44)
                     .disabled(previewRequested || model.preview != nil)
                     .accessibilityIdentifier(identifier + ".open")
-                    .sheet(item: previewBinding) { item in
-                        NavigationStack {
-                            ResourceQuickLook(presentation: item)
-                                .navigationTitle(descriptor.displayName.value).navigationBarTitleDisplayMode(.inline)
-                                .toolbar { ToolbarItem(placement: .confirmationAction) {
-                                    Button("完成") { Task { await model.dismissPreview() } }
-                                } }
-                        }
-                    }
                     .task(id: previewRequested) {
                         guard previewRequested else { return }
                         defer { previewRequested = false }
                         if await model.openFilePreview(downloaded: downloaded, presentation: presentation,
                                                        descriptor: descriptor) {
                             store.mediaFileUnavailable(downloaded)
+                        } else if model.preview != nil {
+                            presentedSheet = .preview
                         }
                     }
             }
@@ -111,6 +105,30 @@ struct ConversationMediaAttachmentRow: View {
                 Text(failure).font(.caption).foregroundStyle(secondaryContentColor)
                     .accessibilityIdentifier(identifier + ".feedback")
             }
+        }
+        .sheet(item: $presentedSheet) { sheet in
+            switch sheet {
+            case .player:
+                LocalMediaPlayerSheet(
+                    downloaded: downloaded,
+                    kind: presentation.kind,
+                    accessibilityIdentifier: identifier + ".player",
+                    onUnavailable: { store.mediaFileUnavailable(downloaded) }
+                )
+            case .preview:
+                if let item = model.preview {
+                    NavigationStack(path: $quickLookPath) {
+                        ResourceQuickLook(presentation: item)
+                            .navigationTitle(item.descriptor.displayName.value).navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { presentedSheet = nil }
+                            } }
+                    }
+                }
+            }
+        }
+        .onChange(of: presentedSheet) { _, value in
+            if value == nil { Task { await model.dismissPreview() } }
         }
         .onDisappear { previewRequested = false; Task { await model.dismissPreview() } }
     }
@@ -159,12 +177,6 @@ struct ConversationMediaAttachmentRow: View {
         .frame(minWidth: 44, minHeight: 44)
         .accessibilityHint("重新验证权限后下载\(kindLabel)到此设备，\(byteCountLabel)")
         .accessibilityIdentifier(identifier)
-    }
-
-    private var previewBinding: Binding<ResourcePresentation?> {
-        Binding(get: { model.preview }, set: { value in
-            if value == nil { Task { await model.dismissPreview() } }
-        })
     }
 
     private var contentColor: Color { message.isOutgoing ? .white : .primary }

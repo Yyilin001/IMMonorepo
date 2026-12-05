@@ -4,6 +4,8 @@ import IMClientKit
 /// Account-level connection status. The view receives a presentation snapshot and
 /// a resume command; it does not read or mutate the app store directly.
 struct ConnectionStatusButton: View {
+    @State private var connectionStatusPath = NavigationPath()
+
     struct Presentation {
         let title: String
         let symbol: String
@@ -38,7 +40,7 @@ struct ConnectionStatusButton: View {
         .accessibilityHint("查看当前状态和详细说明")
         .accessibilityIdentifier("im.connection-status")
         .sheet(isPresented: $showsDetails) {
-            NavigationStack {
+            NavigationStack(path: $connectionStatusPath) {
                 Form {
                     Section {
                         Label {

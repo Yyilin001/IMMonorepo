@@ -4,12 +4,14 @@ import QuickLook
 import SwiftUI
 
 struct FavoriteMessagesSheet: View {
+    @State private var favoritesPath = NavigationPath()
+
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: ConversationListStore
     @State private var selected: UUID?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $favoritesPath) {
             List {
                 if let feedback = store.favoritesFeedback {
                     Text(feedback).foregroundStyle(.secondary)

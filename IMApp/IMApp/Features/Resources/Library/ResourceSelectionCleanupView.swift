@@ -2,12 +2,14 @@ import IMClientKit
 import SwiftUI
 
 struct ResourceSelectionCleanupView: View {
+    @State private var selectionCleanupPath = NavigationPath()
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var selection: ResourceSelectionStore
     let preview: ResourceSelectionCleanupPlan
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $selectionCleanupPath) {
             List {
                 Section {
                     ResourceMetadataRow(title: "所选资源", value: preview.resourceCount.formatted())

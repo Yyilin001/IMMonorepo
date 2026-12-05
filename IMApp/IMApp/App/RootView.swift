@@ -5,6 +5,10 @@ import SwiftUI
 import UIKit
 
 struct RootView: View {
+    @State private var revocationPath = NavigationPath()
+
+    @State private var signInPath = NavigationPath()
+
     @Environment(\.scenePhase) private var scenePhase
     private let configuration: AppLaunchConfiguration
     private let store: AppStore
@@ -172,7 +176,7 @@ struct RootView: View {
     }
 
     private var signInContent: some View {
-        NavigationStack {
+        NavigationStack(path: $signInPath) {
             SignInView(store: store, authenticationMessage: store.authenticationMessage,
                 initialPasswordMode: configuration.initialPasswordMode, initialAccountHandle: configuration.initialLocalE2ETestAccountHandle,
                 initialPassword: configuration.initialLocalE2ETestPassword, initialPublicHandle: configuration.initialLocalE2ETestPublicHandle,
@@ -187,7 +191,7 @@ struct RootView: View {
                 }
         }
         .sheet(isPresented: $showsPreviousSignOut) {
-            NavigationStack {
+            NavigationStack(path: $revocationPath) {
                 ScrollView {
                     if revocationPresentation == .hidden {
                         Text("此前的退出任务已处理。")

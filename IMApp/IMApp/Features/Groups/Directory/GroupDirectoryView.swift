@@ -112,7 +112,7 @@ struct GroupDirectoryView: View {
                     ForEach(store.items) { item in
                         Button {
                             conversations.prepareGroupConversation(item)
-                            navigation.pushConversation(.room(.init(roomID: item.roomID.rawValue)))
+                            navigation.pushConversation(.room(.init(roomID: item.roomID)))
                         } label: {
                             HStack(spacing: 12) {
                                 AuthorizedGroupAvatarView(roomID: item.roomID, size: 48, fallbackTitle: item.title)
@@ -157,7 +157,7 @@ struct GroupDirectoryView: View {
         .sheet(isPresented: $creating, onDismiss: {
             guard let room = createdRoom else { return }
             createdRoom = nil; title = ""; members = ""
-            navigation.pushConversation(.room(.init(roomID: room)))
+            if let id = try? RoomID(room) { navigation.pushConversation(.room(.init(roomID: id))) }
         }) {
             GroupCreationSheet(store: conversations, groupTitle: $title, groupMemberUserIDs: $members) { createdRoom = $0 }
         }

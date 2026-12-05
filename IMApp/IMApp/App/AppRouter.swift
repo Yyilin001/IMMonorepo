@@ -13,25 +13,69 @@ final class RootNavigationStore {
     }
 
     enum ConversationAction { case newDirect, newGroup, search, favorites, preferences }
-    var conversationAction: ConversationAction?
-    var path = NavigationPath()
-    var fixtureRoomID: String?
-    var selectedTab: Tab = .conversations
+
+    private(set) var conversationAction: ConversationAction?
+    private(set) var path = NavigationPath()
+    private(set) var selectedTab: Tab = .conversations
+    private(set) var fixtureRoomID: String?
+
+    /// NavigationStack needs a writable path; business code uses the intents below.
+    var pathBinding: Binding<NavigationPath> {
+        Binding(get: { self.path }, set: { self.path = $0 })
+    }
+
+    var tabBinding: Binding<Tab> {
+        Binding(get: { self.selectedTab }, set: { self.selectedTab = $0 })
+    }
+
+    func select(_ tab: Tab) {
+        selectedTab = tab
+    }
+
+    func request(_ action: ConversationAction) {
+        conversationAction = action
+    }
+
+    @discardableResult
+    func consumeConversationAction() -> ConversationAction? {
+        defer { conversationAction = nil }
+        return conversationAction
+    }
+
+    func popLast() {
+        guard path.count > 0 else { return }
+        path.removeLast()
+    }
+
+    func reset() {
+        path = NavigationPath()
+        conversationAction = nil
+    }
+
+    func setFixtureRoom(_ roomID: String?) {
+        fixtureRoomID = roomID
+    }
+
+    func push<Route: Hashable>(_ route: Route) {
+        path.append(route)
+    }
 
     /// In-context navigation keeps the originating tab and every back-stack entry.
     /// Cross-tab shortcuts continue to use showConversation(_:).
     func pushConversation(_ target: ConversationDestination) {
         switch target {
-        case .room(let route):
-            guard (try? RoomID(route.roomID)) != nil else { return }
-            path.append(route)
+        case .room(let route): path.append(route)
         case .localDirect(let route): path.append(route)
         }
     }
 
     func showConversation(_ target: ConversationDestination) {
         switch target {
-        case .room(let route): showConversation(roomID: route.roomID, messageID: route.messageID)
+        case .room(let route):
+            var destination = NavigationPath()
+            destination.append(route)
+            selectedTab = .conversations
+            path = destination
         case .localDirect(let route):
             var destination = NavigationPath()
             destination.append(route)
@@ -40,13 +84,20 @@ final class RootNavigationStore {
         }
     }
 
-    func showConversation(roomID: String, messageID: String? = nil) {
-        guard (try? RoomID(roomID)) != nil else { return }
-        // Commit the cross-tab destination here, even when the tab's root view
-        // is offscreen. Popping a profile must not race an onChange consumer.
+    func showConversation(roomID: RoomID, messageID: MessageID? = nil) {
+        showConversation(ConversationRoute(roomID: roomID, messageID: messageID))
+    }
+
+    func showConversation(_ route: ConversationRoute) {
         var destination = NavigationPath()
-        destination.append(ConversationRoute(roomID: roomID, messageID: messageID))
+        destination.append(route)
         selectedTab = .conversations
         path = destination
+    }
+
+    func showConversation(roomID: String, messageID: String? = nil) {
+        guard let room = try? RoomID(roomID) else { return }
+        let message = messageID.flatMap { try? MessageID($0) }
+        showConversation(ConversationRoute(roomID: room, messageID: message))
     }
 }

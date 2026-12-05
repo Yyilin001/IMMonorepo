@@ -8,6 +8,8 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct CopyAttachmentsSheet: View {
+    @State private var copyAttachmentsPath = NavigationPath()
+
     @Bindable var store: ConversationDetailStore
     let message: ConversationMessageItem
     @Environment(\.dismiss) private var dismiss
@@ -16,7 +18,7 @@ struct CopyAttachmentsSheet: View {
     @State private var feedback: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $copyAttachmentsPath) {
             List {
                 if store.forwardTargets.isEmpty {
                     ContentUnavailableView("没有可用的目标会话", systemImage: "bubble.left.and.bubble.right")

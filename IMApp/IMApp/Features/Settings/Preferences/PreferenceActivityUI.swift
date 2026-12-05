@@ -63,11 +63,13 @@ final class PreferenceActivityStore {
 }
 
 struct PreferenceActivityView: View {
+    @State private var preferenceActivityPath = NavigationPath()
+
     let store: PreferenceActivityStore
     let roomTitles: [String: String]
     let openConversation: (String) -> Void
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $preferenceActivityPath) {
             List {
                 if let error = store.error { Text(error).foregroundStyle(.secondary) }
                 if store.entries.isEmpty { Text("没有待处理的会话设置。") }

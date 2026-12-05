@@ -92,27 +92,27 @@ struct ContactsStoreTests {
     @Test(arguments: [false, true])
     func chatOpenedFromProfilePreservesTheContactBackStack(local: Bool) {
         let navigation = RootNavigationStore()
-        navigation.selectedTab = .contacts
-        navigation.path.append(ContactsRoute.requests)
-        navigation.path.append(ContactsRoute.contact(UUID().uuidString))
+        navigation.select(.contacts)
+        navigation.push(ContactsRoute.requests)
+        navigation.push(ContactsRoute.contact(UserID(uuid: UUID())))
         let original = navigation.path
         let target: ConversationDestination = local
-            ? .localDirect(.init(operationID: UUID()))
-            : .room(.init(roomID: UUID().uuidString))
+            ? .localDirect(.init(operationID: DirectRoomOperationID(uuid: UUID())))
+            : .room(.init(roomID: RoomID(uuid: UUID())))
         navigation.pushConversation(target)
         #expect(navigation.selectedTab == .contacts)
         #expect(navigation.path.count == original.count + 1)
-        navigation.path.removeLast()
+        navigation.popLast()
         #expect(navigation.path == original)
         #expect(navigation.selectedTab == .contacts)
     }
 
     @Test func invalidChatDoesNotChangeTheProfileBackStack() {
         let navigation = RootNavigationStore()
-        navigation.selectedTab = .contacts
-        navigation.path.append(ContactsRoute.contact(UUID().uuidString))
+        navigation.select(.contacts)
+        navigation.push(ContactsRoute.contact(UserID(uuid: UUID())))
         let original = navigation.path
-        navigation.pushConversation(.room(.init(roomID: "")))
+        navigation.showConversation(roomID: "")
         #expect(navigation.path == original)
         #expect(navigation.selectedTab == .contacts)
     }
@@ -126,8 +126,8 @@ struct ContactsStoreTests {
         let contacts = makeStore(dataSource: ContactsDataSourceFake(projections: [], hydratedProfiles: [:]), currentUserID: actor)
         let conversations = ConversationListStore(environment: .init(userID: actor.rawValue, projections: .init(dataSource: ProfileNavigationMessages())))
         let root = RootNavigationStore(), local = RootNavigationStore()
-        root.selectedTab = .contacts
-        root.path.append(ContactsRoute.requests)
+        root.select(.contacts)
+        root.push(ContactsRoute.requests)
         let original = root.path
         let host = UIHostingController(rootView: UserProfileSheet(key: .init(userID: peer, context: .relationship), navigation: local)
             .environment(\.userInteractionContext, .init(contacts: contacts, conversations: conversations, navigation: root)))
@@ -147,10 +147,10 @@ struct ContactsStoreTests {
             Issue.record("Profile flow did not display \(title) at depth \(depth)")
         }
         try await waitForTitle("用户资料", depth: 1)
-        local.pushConversation(.room(.init(roomID: UUID().uuidString)))
+        local.pushConversation(.room(.init(roomID: RoomID(uuid: UUID()))))
         try await waitForTitle("会话", depth: 2)
         #expect(root.path == original)
-        local.path.removeLast()
+        local.popLast()
         try await waitForTitle("用户资料", depth: 1)
         #expect(root.path == original)
         #expect(root.selectedTab == .contacts)

@@ -420,13 +420,15 @@ final class GroupInvitationStore {
 ///
 /// 展示该房间的邀请链接、二维码与待处理入群申请，并提供创建、撤销与审批入口。
 struct GroupInvitationManagementSheet: View {
+    @State private var invitationManagementPath = NavigationPath()
+
     @Bindable var store: GroupInvitationStore
     let roomID: String
     @Environment(\.dismiss) private var dismiss
     @State private var profilePageID = UUID()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $invitationManagementPath) {
             List {
                 Section("邀请链接") {
                     Button("创建 7 天邀请链接", systemImage: "link.badge.plus") { Task { await store.create(roomID: roomID) } }
@@ -491,12 +493,14 @@ struct GroupInvitationManagementSheet: View {
 ///
 /// 支持粘贴链接或扫码进入预览，并在预览通过后提交带附言的入群申请。
 struct GroupJoinSheet: View {
+    @State private var joinGroupPath = NavigationPath()
+
     @Bindable var store: GroupInvitationStore
     @State private var input = ""
     @State private var note = ""
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $joinGroupPath) {
             Form {
                 if let preview = store.preview {
                     Section("群聊") { Text(preview.roomTitle).font(.headline); Text(preview.expiresAt, format: .dateTime.year().month().day().hour().minute()).foregroundStyle(.secondary) }

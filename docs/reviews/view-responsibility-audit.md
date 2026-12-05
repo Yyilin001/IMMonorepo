@@ -40,14 +40,14 @@
 
 | 视图 | 文件 | 形态 |
 | --- | --- | --- |
-| `AuthorizedAvatarView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Features/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
-| `AuthorizedProfileNameView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Features/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
-| `AuthorizedPublicHandleView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Features/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
-| `ConnectionStatusButton` | [`ConnectionStatusButton.swift`](../../IMApp/IMApp/Features/ConnectionStatusButton.swift) | 展示快照 + `onResume` 闭包 + 局部 sheet 状态 |
+| `AuthorizedAvatarView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Shared/Avatar/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
+| `AuthorizedProfileNameView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Shared/Avatar/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
+| `AuthorizedPublicHandleView` | [`AvatarPipeline.swift`](../../IMApp/IMApp/Shared/Avatar/AvatarPipeline.swift) | 纯包装，转交 `AuthorizedProfileView` |
+| `ConnectionStatusButton` | [`ConnectionStatusButton.swift`](../../IMApp/IMApp/Shared/UI/ConnectionStatusButton.swift) | 展示快照 + `onResume` 闭包 + 局部 sheet 状态 |
 | `ContactRow` | [`ContactRow.swift`](../../IMApp/IMApp/Features/Contacts/ContactRow.swift) | 值输入 + 布局 |
 | `GroupAnnouncementBanner` | [`ConversationGroupManagementViews.swift`](../../IMApp/IMApp/Features/Groups/Management/ConversationGroupManagementViews.swift) | 值输入 + 点击闭包 |
 | `GroupMemberRemovalConfirmation` | [`ConversationGroupManagementViews.swift`](../../IMApp/IMApp/Features/Groups/Management/ConversationGroupManagementViews.swift) | 局部 pageID + dismiss |
-| `ConversationLabelView` | [`ConversationLabel.swift`](../../IMApp/IMApp/Features/ConversationLabel.swift) | 枚举 → 文案/头像 |
+| `ConversationLabelView` | [`ConversationLabel.swift`](../../IMApp/IMApp/Features/Chat/Shared/ConversationLabel.swift) | 枚举 → 文案/头像 |
 | `ConversationMediaPlaceholder` | [`ConversationMediaPlaceholders.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/Media/ConversationMediaPlaceholders.swift) | 固定占位 |
 | `ConversationImageAvailabilityPlaceholder` | [`ConversationMediaPlaceholders.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/Media/ConversationMediaPlaceholders.swift) | 状态枚举 + 下载闭包 |
 | `SafeLinkPreview` | [`SafeLinkPreview.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/SafeLinkPreview.swift) | 值输入 + `Link` |
@@ -55,52 +55,52 @@
 | `ConversationAccountMenu` | [`ConversationAccountMenu.swift`](../../IMApp/IMApp/Features/Chat/ConversationList/ConversationAccountMenu.swift) | 菜单 + 闭包 |
 | `ConversationTimelineActivityRow` | [`ConversationTimelineActivityRow.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/ConversationTimelineActivityRow.swift) | 枚举 → 文案 |
 | `RichMessageText` | [`RichMessageText.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/RichMessageText.swift) | 文本 → `AttributedString` |
-| `FavoriteStatus` | [`FavoriteMessagesSheet.swift`](../../IMApp/IMApp/Features/FavoriteMessagesSheet.swift) | 值 + 日期格式化 |
-| `MessageComposerPanel` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/MessageComposerBar.swift) | 泛型容器 |
-| `MessageComposerBar` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/MessageComposerBar.swift) | 发送态 + 闭包 |
-| `ComposerTextInput` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/MessageComposerBar.swift) | 仅 `@Binding` |
-| `PendingMessageRow` | [`MessageTimelinePresentation.swift`](../../IMApp/IMApp/Features/MessageTimelinePresentation.swift) | 值 + 闭包（子视图异步） |
-| `ConversationEmptyState` | [`NativePresentation.swift`](../../IMApp/IMApp/Features/NativePresentation.swift) | 文案 + 布局 |
-| `UnreadBadge` | [`NativePresentation.swift`](../../IMApp/IMApp/Features/NativePresentation.swift) | 数值 + `ScaledMetric` |
-| `ConversationSummaryRow` | [`NativePresentation.swift`](../../IMApp/IMApp/Features/NativePresentation.swift) | 行渲染（含 `.now` 展示判断） |
-| `SettingsLabel` | [`NativePresentation.swift`](../../IMApp/IMApp/Features/NativePresentation.swift) | 只读 Environment |
-| `AccountHomeView` | [`NativePresentation.swift`](../../IMApp/IMApp/Features/NativePresentation.swift) | 值 + 闭包 |
-| `PrivacyToggleRow` | [`PrivacySettings.swift`](../../IMApp/IMApp/Features/PrivacySettings.swift) | 受控 Toggle + 闭包 |
-| `ResourceByteLimitPicker` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/ResourceByteLimitPicker.swift) | 值 + 闭包 + `NavigationLink` |
-| `Options` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/ResourceByteLimitPicker.swift) | 值 + 闭包 |
-| `ResourceSettingsPage` | [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/ResourceStorageView.swift) | 泛型容器 |
-| `ResourceNavigationLabel` | [`ResourceViews.swift`](../../IMApp/IMApp/Features/Resources/ResourceViews.swift) | 图标 + 文案 |
-| `ResourceDirectoryRow` | [`ResourceViews.swift`](../../IMApp/IMApp/Features/Resources/ResourceViews.swift) | 值 + 只读 Environment |
-| `ResourceMetadataRow` | [`ResourceViews.swift`](../../IMApp/IMApp/Features/Resources/ResourceViews.swift) | 值 + 只读 Environment |
-| `SearchField` | [`SearchField.swift`](../../IMApp/IMApp/Features/SearchField.swift) | `@Binding` + `@FocusState` |
-| `SocialPendingStatusView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
-| `AccountPreferencePendingView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
-| `SocialProposalList` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
-| `AvatarPlaceholder` | [`VisualStyle.swift`](../../IMApp/IMApp/Features/VisualStyle.swift) | 尺寸/符号 |
+| `FavoriteStatus` | [`FavoriteMessagesSheet.swift`](../../IMApp/IMApp/Features/Chat/Favorites/FavoriteMessagesSheet.swift) | 值 + 日期格式化 |
+| `MessageComposerPanel` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/MessageComposerBar.swift) | 泛型容器 |
+| `MessageComposerBar` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/MessageComposerBar.swift) | 发送态 + 闭包 |
+| `ComposerTextInput` | [`MessageComposerBar.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/MessageComposerBar.swift) | 仅 `@Binding` |
+| `PendingMessageRow` | [`MessageTimelinePresentation.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/MessageTimelinePresentation.swift) | 值 + 闭包（子视图异步） |
+| `ConversationEmptyState` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 文案 + 布局 |
+| `UnreadBadge` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 数值 + `ScaledMetric` |
+| `ConversationSummaryRow` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 行渲染（含 `.now` 展示判断） |
+| `SettingsLabel` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 只读 Environment |
+| `AccountHomeView` | [`NativePresentation.swift`](../../IMApp/IMApp/Shared/UI/NativePresentation.swift) | 值 + 闭包 |
+| `PrivacyToggleRow` | [`PrivacySettings.swift`](../../IMApp/IMApp/Features/Settings/Privacy/PrivacySettings.swift) | 受控 Toggle + 闭包 |
+| `ResourceByteLimitPicker` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 + `NavigationLink` |
+| `Options` | [`ResourceByteLimitPicker.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceByteLimitPicker.swift) | 值 + 闭包 |
+| `ResourceSettingsPage` | [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift) | 泛型容器 |
+| `ResourceNavigationLabel` | [`ResourceCenterView.swift`](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift) | 图标 + 文案 |
+| `ResourceDirectoryRow` | [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
+| `ResourceMetadataRow` | [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift) | 值 + 只读 Environment |
+| `SearchField` | [`SearchField.swift`](../../IMApp/IMApp/Shared/UI/SearchField.swift) | `@Binding` + `@FocusState` |
+| `SocialPendingStatusView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
+| `AccountPreferencePendingView` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
+| `SocialProposalList` | [`SocialPendingStatusView.swift`](../../IMApp/IMApp/Features/Contacts/Components/SocialPendingStatusView.swift) | 列表 + 异步闭包转发 |
+| `AvatarPlaceholder` | [`VisualStyle.swift`](../../IMApp/IMApp/Shared/UI/VisualStyle.swift) | 尺寸/符号 |
 
 ## 非纯视图（71）
 
 按文件分组；每条给出直接的混合职责证据。
 
-### [`AccountSecurityView.swift`](../../IMApp/IMApp/Features/AccountSecurityView.swift)
+### [`AccountSecurityView.swift`](../../IMApp/IMApp/Features/Settings/Security/AccountSecurityView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `AccountSecurityView` | `@State` 创建 `AccountSecurityStore`；表单校验 + Task 提交 |
 
-### [`AuthorizedGroupAvatarView.swift`](../../IMApp/IMApp/Features/AuthorizedGroupAvatarView.swift)
+### [`AuthorizedGroupAvatarView.swift`](../../IMApp/IMApp/Shared/Avatar/AuthorizedGroupAvatarView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `AuthorizedGroupAvatarView` | 头像流水线 Environment + 状态 + `.task` 订阅加载 |
 
-### [`AvatarPipeline.swift`](../../IMApp/IMApp/Features/AvatarPipeline.swift)
+### [`AvatarPipeline.swift`](../../IMApp/IMApp/Shared/Avatar/AvatarPipeline.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `AuthorizedProfileView` | 头像流水线 Environment + 状态 + `.task` 订阅加载 |
 
-### [`ChatTimelineScroll.swift`](../../IMApp/IMApp/Features/ChatTimelineScroll.swift)
+### [`ChatTimelineScroll.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/ChatTimelineScroll.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -141,13 +141,13 @@
 | `LocalMediaImagePreview` | `.task` 租约/解码/缓存 |
 | `LocalMediaPlayerSheet` | `AVPlayer` + `.task` 租约/清理 |
 
-### [`ConversationSettingsView.swift`](../../IMApp/IMApp/Features/ConversationSettingsView.swift)
+### [`ConversationSettingsView.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Settings/ConversationSettingsView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ConversationSettingsView` | Store + context + Task 更新会话状态 |
 
-### [`ConversationSnapshotList.swift`](../../IMApp/IMApp/Features/ConversationSnapshotList.swift)
+### [`ConversationSnapshotList.swift`](../../IMApp/IMApp/Features/Chat/ConversationList/ConversationSnapshotList.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -173,19 +173,19 @@
 | `CopyAttachmentsSheet` | Store + `.task` 复制附件 |
 | `MessageEditSheet` | Store + Task 编辑并 dismiss |
 
-### [`DeviceRevocationStatusView.swift`](../../IMApp/IMApp/Features/DeviceRevocationStatusView.swift)
+### [`DeviceRevocationStatusView.swift`](../../IMApp/IMApp/Features/Settings/Devices/DeviceRevocationStatusView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `DeviceRevocationStatusView` | 自持 retryTask；`onDisappear` 取消；调用注入 retry |
 
-### [`DeviceSessions.swift`](../../IMApp/IMApp/Features/DeviceSessions.swift)
+### [`DeviceSessions.swift`](../../IMApp/IMApp/Features/Settings/Devices/DeviceSessions.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `DeviceSessionsView` | Store + `.task` refresh + 撤销 Task |
 
-### [`FavoriteMessagesSheet.swift`](../../IMApp/IMApp/Features/FavoriteMessagesSheet.swift)
+### [`FavoriteMessagesSheet.swift`](../../IMApp/IMApp/Features/Chat/Favorites/FavoriteMessagesSheet.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -193,7 +193,7 @@
 | `FavoriteDetailPage` | Store + `.task` observeFavorite |
 | `FavoriteDetail` | Store + `.task` 文件/删除 |
 
-### [`FriendPickerView.swift`](../../IMApp/IMApp/Features/FriendPickerView.swift)
+### [`FriendPickerView.swift`](../../IMApp/IMApp/Features/Contacts/Components/FriendPickerView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -231,7 +231,7 @@
 | `GroupInvitationManagementSheet` | Store + Task 创建/撤销/审批 |
 | `GroupJoinSheet` | Store + `.task` observe + 提交/取消 |
 
-### [`LocalDirectConversationView.swift`](../../IMApp/IMApp/Features/LocalDirectConversationView.swift)
+### [`LocalDirectConversationView.swift`](../../IMApp/IMApp/Features/Chat/LocalDirect/LocalDirectConversationView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -243,32 +243,32 @@
 | --- | --- |
 | `MediaFileUsageUITestView` | 测试宿主，自建 fixture + export/share |
 
-### [`MessageTimelinePresentation.swift`](../../IMApp/IMApp/Features/MessageTimelinePresentation.swift)
+### [`MessageTimelinePresentation.swift`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/MessageTimelinePresentation.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `PendingImagePreview` | `.task` 借阅租约/缩略图/释放 |
 
-### [`NameEditorUI.swift`](../../IMApp/IMApp/Features/NameEditorUI.swift)
+### [`NameEditorUI.swift`](../../IMApp/IMApp/Features/Profile/Name/NameEditorUI.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `NameEditorView` | Store + Task 保存/确认/丢弃 |
 
-### [`OfflineProjectionPresentation.swift`](../../IMApp/IMApp/Features/OfflineProjectionPresentation.swift)
+### [`OfflineProjectionPresentation.swift`](../../IMApp/IMApp/Features/Settings/Offline/OfflineProjectionPresentation.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `OfflineRootView` | Presentation + Task 重试/翻页/退出 |
 | `OfflineMessagesView` | Presentation + `.task` 加载更早消息 |
 
-### [`PreferenceActivityUI.swift`](../../IMApp/IMApp/Features/PreferenceActivityUI.swift)
+### [`PreferenceActivityUI.swift`](../../IMApp/IMApp/Features/Settings/Preferences/PreferenceActivityUI.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `PreferenceActivityView` | Store + `.task` observe + 恢复/丢弃 |
 
-### [`PrivacySettings.swift`](../../IMApp/IMApp/Features/PrivacySettings.swift)
+### [`PrivacySettings.swift`](../../IMApp/IMApp/Features/Settings/Privacy/PrivacySettings.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -276,33 +276,33 @@
 | `UserBlockSettingsSection` | Store + `.task` observe + 解除屏蔽 |
 | `PushWakeSettingsSection` | Store + Task 设置/重试 |
 
-### [`ProfileAvatarEditor.swift`](../../IMApp/IMApp/Features/ProfileAvatarEditor.swift)
+### [`ProfileAvatarEditor.swift`](../../IMApp/IMApp/Features/Profile/Avatar/ProfileAvatarEditor.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ProfileAvatarEditor` | Store + 相机权限 + Task 保存 |
 | `ProfileAvatarCropView` | `ProfileAvatarImageProcessor` + Task 裁剪/保存 |
 
-### [`ProfileNicknameEditor.swift`](../../IMApp/IMApp/Features/ProfileNicknameEditor.swift)
+### [`ProfileNicknameEditor.swift`](../../IMApp/IMApp/Features/Profile/Identity/ProfileNicknameEditor.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ProfileNicknameEditor` | Store + Task 保存 + `@FocusState` |
 
-### [`PublicIdentitySettingsUI.swift`](../../IMApp/IMApp/Features/PublicIdentitySettingsUI.swift)
+### [`PublicIdentitySettingsUI.swift`](../../IMApp/IMApp/Features/Profile/Identity/PublicIdentitySettingsUI.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `PublicIdentitySettingsView` | Store + `.task` load + Task 保存 |
 | `ProfileAvatarThumbnail` | Store + `.task` 缩略图 |
 
-### [`AvatarResourcePicker.swift`](../../IMApp/IMApp/Features/Resources/AvatarResourcePicker.swift)
+### [`AvatarResourcePicker.swift`](../../IMApp/IMApp/Features/Resources/Library/AvatarResourcePicker.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `AvatarResourcePicker` | `@State` 创建 `ResourceLibraryStore`；`.task` observe + 选择 |
 
-### [`ResourceBusinessOwnersView.swift`](../../IMApp/IMApp/Features/Resources/ResourceBusinessOwnersView.swift)
+### [`ResourceBusinessOwnersView.swift`](../../IMApp/IMApp/Features/Resources/Transfer/ResourceBusinessOwnersView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
@@ -314,44 +314,47 @@
 | --- | --- |
 | `ResourceCenterUITestView` | 测试宿主，自建 fixture |
 
-### [`ResourceDetailView.swift`](../../IMApp/IMApp/Features/Resources/ResourceDetailView.swift)
+### [`ResourceDetailView.swift`](../../IMApp/IMApp/Features/Resources/Detail/ResourceDetailView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceDetailView` | `@State` 创建 Store + `.task` observe/execute |
 
-### [`ResourceMediaCell.swift`](../../IMApp/IMApp/Features/Resources/ResourceMediaCell.swift)
+### [`ResourceMediaCell.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceMediaCell.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceMediaCell` | Service + `.task` 缩略图 |
 
-### [`ResourceProfileIntentView.swift`](../../IMApp/IMApp/Features/Resources/ResourceProfileIntentView.swift)
+### [`ResourceProfileIntentView.swift`](../../IMApp/IMApp/Features/Resources/Detail/ResourceProfileIntentView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceProfileIntentView` | Store + `.task` observe/execute |
 
-### [`ResourceSelectionCleanupView.swift`](../../IMApp/IMApp/Features/Resources/ResourceSelectionCleanupView.swift)
+### [`ResourceSelectionCleanupView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceSelectionCleanupView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceSelectionCleanupView` | `@Bindable` Selection + `commitCleanup()` |
 
-### [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/ResourceStorageView.swift)
+### [`ResourceStorageView.swift`](../../IMApp/IMApp/Features/Resources/Storage/ResourceStorageView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceStorageView` | `@State` 创建 Store + `.task` observe/execute |
 | `ResourceDownloadSettingsView` | `@State` 创建 Store + `.task` observe |
 
-### [`ResourceTransferView.swift`](../../IMApp/IMApp/Features/Resources/ResourceTransferView.swift)
+### [`ResourceTransferView.swift`](../../IMApp/IMApp/Features/Resources/Transfer/ResourceTransferView.swift)
 
 | 视图 | 原因 |
 | --- | --- |
 | `ResourceTransferView` | `@State` 创建 Store + 多 `.task` observe/execute |
 
-### [`ResourceViews.swift`](../../IMApp/IMApp/Features/Resources/ResourceViews.swift)
+### Resources（已按 Screen 拆分）
+
+- [`ResourceCenterView.swift`](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift)：`ResourceCenterView`
+- [`ResourceLibraryView.swift`](../../IMApp/IMApp/Features/Resources/Library/ResourceLibraryView.swift)：`ResourceLibraryView`
 
 | 视图 | 原因 |
 | --- | --- |
@@ -370,7 +373,7 @@
 | `SignInView` | Store + 表单 + Task 认证 |
 | `SignedInRootView` | 多个 Store + Task 初始化/登出 |
 
-### [`UserProfileView.swift`](../../IMApp/IMApp/Features/UserProfileView.swift)
+### [`UserProfileView.swift`](../../IMApp/IMApp/Features/Profile/UserProfileView.swift)
 
 | 视图 | 原因 |
 | --- | --- |

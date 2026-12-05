@@ -5,6 +5,10 @@ import SwiftUI
 import UIKit
 
 struct GroupAvatarManagementView: View {
+    @State private var cropPath = NavigationPath()
+
+    @State private var groupAvatarPath = NavigationPath()
+
     private let store: GroupAvatarManagementStore
     @State private var isChoosingPhoto = false
     @State private var isReadingPhoto = false
@@ -17,7 +21,7 @@ struct GroupAvatarManagementView: View {
     init(store: GroupAvatarManagementStore) { self.store = store }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $groupAvatarPath) {
             Form {
                 Section {
                     AuthorizedGroupAvatarView(roomID: store.roomID, size: 144)
@@ -62,7 +66,7 @@ struct GroupAvatarManagementView: View {
         .photoLibraryPicker(isPresented: $isChoosingPhoto, isImporting: $isReadingPhoto, maximumSelectionCount: 1) { selectedPhoto = $0 }
         .sheet(isPresented: Binding(get: { selectedPhoto != nil }, set: { if !$0 { selectedPhoto = nil } })) {
             if let selectedPhoto {
-                NavigationStack {
+                NavigationStack(path: $cropPath) {
                     ProfileAvatarCropView(photo: selectedPhoto, processor: processor) { photo in
                         guard store.canUpload else { return "当前无法更改群头像，请关闭后刷新重试。" }
                         store.importPhoto(photo)

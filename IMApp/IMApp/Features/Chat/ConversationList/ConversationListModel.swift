@@ -616,6 +616,11 @@ final class ConversationListStore {
         catch { directConversationFeedback = "无法查找用户，请检查公开 ID 和网络连接。"; return nil }
     }
 
+    private func roomDestination(_ roomID: String) -> ConversationDestination? {
+        guard let id = try? RoomID(roomID) else { return nil }
+        return .room(.init(roomID: id))
+    }
+
     private var localDirectIdentities: [UUID: PublicIdentity] = [:]
 
     func localDirectIdentity(for operationID: UUID) -> PublicIdentity? {
@@ -627,10 +632,12 @@ final class ConversationListStore {
     func openLocalFirstDirectConversation(with identity: PublicIdentity) async -> ConversationDestination? {
         guard !isOpeningDirectConversation, identity.userID.rawValue != userID else { return nil }
         if items.contains(where: { $0.kind.directAccountKind != nil && $0.presentationKey?.userID == identity.userID }) {
-            return await openDirectConversation(with: identity).map { .room(.init(roomID: $0)) }
+            if let roomID = await openDirectConversation(with: identity) { return roomDestination(roomID) }
+            return nil
         }
         guard let recovering = directConversationOpener as? any DirectConversationRecovering else {
-            return await openDirectConversation(with: identity).map { .room(.init(roomID: $0)) }
+            if let roomID = await openDirectConversation(with: identity) { return roomDestination(roomID) }
+            return nil
         }
         isOpeningDirectConversation = true
         defer { isOpeningDirectConversation = false }
@@ -639,13 +646,13 @@ final class ConversationListStore {
                 try Task.checkCancellation()
                 registerLocalDirectRoom(room.rawValue, identity: identity)
                 directConversationFeedback = nil
-                return .init(roomID: room.rawValue)
+                return .init(roomID: room)
             }
             let id = try await recovering.service.enqueue(publicIdentity: identity)
             try Task.checkCancellation()
             localDirectIdentities[id] = identity
             directConversationFeedback = nil
-            return .localDirect(.init(operationID: id))
+            return .localDirect(.init(operationID: DirectRoomOperationID(uuid: id)))
         } catch is CancellationError { return nil }
         catch { directConversationFeedback = "无法保存本地会话，请重试。"; return nil }
     }

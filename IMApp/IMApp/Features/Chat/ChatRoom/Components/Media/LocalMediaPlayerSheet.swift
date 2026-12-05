@@ -8,6 +8,8 @@ import UIKit
 
 @MainActor
 struct LocalMediaPlayerSheet: View {
+    @State private var playerPath = NavigationPath()
+
     let downloaded: DownloadedConversationMedia
     let kind: MediaPresentation.Kind
     let accessibilityIdentifier: String
@@ -17,7 +19,7 @@ struct LocalMediaPlayerSheet: View {
     @State private var model = LocalMediaPlayerModel()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $playerPath) {
             Group {
                 if kind == .video, let player = model.player {
                     VideoPlayer(player: player)

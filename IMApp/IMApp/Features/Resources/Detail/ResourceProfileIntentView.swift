@@ -71,11 +71,13 @@ final class ResourceProfileIntentStore {
 }
 
 struct ResourceProfileIntentView: View {
+    @State private var profileIntentPath = NavigationPath()
+
     private let store: ResourceProfileIntentStore
     @Environment(\.dismiss) private var dismiss
     init(store: ResourceProfileIntentStore) { self.store = store }
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $profileIntentPath) {
             List {
                 if let state = store.status {
                     Section("本次资料更改") {

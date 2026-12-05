@@ -79,12 +79,17 @@ final class OfflineProjectionPresentation {
     }
 }
 
+private enum OfflineRoute: Hashable {
+    case messages(RoomID)
+}
+
 struct OfflineRootView: View {
     @Bindable var presentation: OfflineProjectionPresentation
     let retryOnline: () async -> Void
     let signOut: () async -> Void
+    @State private var path = NavigationPath()
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
                     Text("当前仅显示本机已保存内容，联网验证后可继续操作。")
@@ -97,9 +102,7 @@ struct OfflineRootView: View {
                 }
                 Section("本地会话") {
                     ForEach(presentation.conversations, id: \.roomID) { row in
-                        NavigationLink {
-                            OfflineMessagesView(presentation: presentation, roomID: row.roomID)
-                        } label: {
+                        NavigationLink(value: OfflineRoute.messages(row.roomID)) {
                             VStack(alignment: .leading) {
                                 Text(row.roomProfile?.title ?? row.directIdentity.flatMap {
                                     presentation.localProfiles?.value(for: .init(userID: $0.publicIdentity.userID, context: .directConversation))?.name

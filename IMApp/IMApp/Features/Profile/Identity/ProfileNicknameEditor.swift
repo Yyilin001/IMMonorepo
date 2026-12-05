@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ProfileNicknameEditor: View {
+    @State private var nicknamePath = NavigationPath()
+
     let store: PublicIdentitySettingsStore
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -13,7 +15,7 @@ struct ProfileNicknameEditor: View {
         _name = State(initialValue: store.displayName)
     }
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $nicknamePath) {
             Form {
                 Section {
                     HStack {

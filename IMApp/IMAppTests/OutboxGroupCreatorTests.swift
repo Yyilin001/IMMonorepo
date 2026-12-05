@@ -80,18 +80,19 @@ struct OperationDirectConversationOpenerTests {
             projections: .init(dataSource: source), discovery: .init(directConversationOpener: f.opener)))
         let destination = try #require(await conversations.openLocalFirstDirectConversation(with: f.peer))
         guard case .localDirect(let route) = destination else { Issue.record("Expected a local destination"); return }
-        #expect(try await f.service.receipt(id: route.operationID) == nil)
+        let operationID = try #require(route.operationID.uuidValue)
+        #expect(try await f.service.receipt(id: operationID) == nil)
         #expect(await conversations.openLocalFirstDirectConversation(with: f.peer) == destination)
         let navigation = RootNavigationStore()
-        navigation.path.append(ContactsRoute.contact(f.peer.userID.rawValue))
+        navigation.push(ContactsRoute.contact(f.peer.userID))
         navigation.showConversation(destination)
         var expected = NavigationPath(); expected.append(route)
         #expect(navigation.selectedTab == .conversations && navigation.path == expected)
-        let local = LocalDirectConversationStore(operationID: route.operationID, service: f.service, conversations: conversations)
+        let local = LocalDirectConversationStore(operationID: operationID, service: f.service, conversations: conversations)
         local.draft = "written before connection"
         await local.send()
         #expect(local.draft.isEmpty)
-        #expect(try await f.service.localMessages(workID: route.operationID).map(\.text) == ["written before connection"])
+        #expect(try await f.service.localMessages(workID: operationID).map(\.text) == ["written before connection"])
         try await f.store.close()
     }
 

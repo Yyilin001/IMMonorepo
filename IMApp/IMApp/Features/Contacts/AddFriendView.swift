@@ -22,7 +22,7 @@ struct AddFriendView: View {
                 Section("当前关系") {
                     ContactRow(item: item)
                     switch item.relationship {
-                    case .friend: NavigationLink("查看资料", value: ContactsRoute.contact(item.id))
+                    case .friend: NavigationLink("查看资料", value: ContactsRoute.contact(item.userID))
                     case .incomingRequest: Button("接受好友申请") { run { await store.accept(item) } }
                     case .outgoingRequest: Button("撤销好友申请") { run { await store.remove(item) } }
                     }

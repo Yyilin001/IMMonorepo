@@ -2,8 +2,48 @@ import IMClientKit
 import IMCore
 import SwiftUI
 
+private enum StorageSettingsRoute: Hashable {
+    case cacheLimit
+}
+
+private enum DownloadSettingsRoute: Hashable {
+    case byteLimit
+}
+
 struct ResourceStorageView: View {
+    @State private var cleanupPath = NavigationPath()
+
+    @State private var retentionPath = NavigationPath()
+
     private struct PlanPresentation: Identifiable { let plan: ResourceCleanupPlan; var id: UUID { plan.id } }
+
+    private enum PresentedSheet: Identifiable {
+        case retention(ResourceUnavailableRetentionPlan)
+        case cleanup(PlanPresentation)
+
+        var id: String {
+            switch self {
+            case .retention(let plan): "retention-\(plan.id)"
+            case .cleanup(let item): "cleanup-\(item.id)"
+            }
+        }
+    }
+
+    private var presentedSheetBinding: Binding<PresentedSheet?> {
+        Binding(
+            get: {
+                if let plan = store.cleanup.plan { return .cleanup(PlanPresentation(plan: plan)) }
+                if let plan = store.retentionPlan { return .retention(plan) }
+                return nil
+            },
+            set: { value in
+                if value == nil {
+                    store.dismissCleanup()
+                    store.dismissUnavailableRetention()
+                }
+            }
+        )
+    }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.resourceNavigation) private var navigation
     @State private var store: ResourceStorageStore
@@ -22,10 +62,11 @@ struct ResourceStorageView: View {
                     ResourceMetadataRow(title: "合计", value: ResourceFormatting.bytes(snapshot.totalBytes))
                 } header: { Text("资源文件占用").font(.headline).foregroundStyle(Color.primary) }
                 Section {
-                    ResourceByteLimitPicker(title: "缓存额度", value: snapshot.quota.policy.maximumCacheBytes,
-                        options: cacheLimits(snapshot), optionPrefix: "im.resources.cache-option.", select: store.changeCacheLimit)
-                        .disabled(store.isUpdatingPolicy || store.isUpdatingNetwork || store.cleanup.isCommitting || store.isManagingRetention)
-                        .accessibilityIdentifier("im.resources.cache-limit")
+                    NavigationLink(value: StorageSettingsRoute.cacheLimit) {
+                        ResourceByteLimitRow(title: "缓存额度", value: snapshot.quota.policy.maximumCacheBytes)
+                    }
+                    .disabled(store.isUpdatingPolicy || store.isUpdatingNetwork || store.cleanup.isCommitting || store.isManagingRetention)
+                    .accessibilityIdentifier("im.resources.cache-limit")
                     if store.isUpdatingPolicy { ProgressView("正在更新缓存额度") }
                     if let message = store.policyMessage { Text(message).font(.footnote).foregroundStyle(Color.primary) }
                     if snapshot.quota.retainedWarning { Label("保留文件占用较多，可在资源详情中解除保留。", systemImage: "info.circle").font(.footnote).foregroundStyle(Color.primary) }
@@ -33,7 +74,7 @@ struct ResourceStorageView: View {
                     Text("降低额度会回收可重建缓存。保留文件、待发送原件和使用中的文件不会因此被删除。").foregroundStyle(Color.primary)
                 }
                 Section {
-                    Button { navigation?.path.append(ResourceRoute.downloadSettings) } label: {
+                    Button { navigation?.push(ResourceRoute.downloadSettings) } label: {
                         HStack {
                             ResourceNavigationLabel(title: "下载设置", symbol: "arrow.down.circle")
                             Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -84,68 +125,80 @@ struct ResourceStorageView: View {
         } message: {
             Text("头像缓存单独统计。与聊天共用的头像文件计入聊天及其他缓存，合计不会重复计算。保留本机和待发送原件按各自用途计入，不重复列为缓存。\n\n系统显示的占用可能不同。下载设置影响新下载和重试，已经开始的系统任务不会立即停止。自动预取本机已同步资源，不使用蜂窝、昂贵网络或低数据模式；关闭类型或降低上限不删除已有文件，主动下载不受类型和大小限制。清理只释放本机空间，不删除消息、收藏或云端资源。")
         }
-        .sheet(item: Binding(get: { store.retentionPlan }, set: { if $0 == nil { store.dismissUnavailableRetention() } })) { plan in
-            NavigationStack {
-                List {
-                    Section {
-                        ResourceMetadataRow(title: "本次处理资源版本", value: plan.count.formatted())
-                        Text("本次最多处理 \(plan.count) 项当前不可访问的资源版本。不展示失效内容；执行时恢复访问的资源会跳过。")
-                            .foregroundStyle(Color.primary)
-                        if plan.hasMore { Text("仍有更多，可完成后再次处理。").foregroundStyle(Color.primary) }
-                        Text("解除保留不会删除消息或云端文件，也不会立即清理本机字节。")
-                            .foregroundStyle(Color.primary)
+                .sheet(item: presentedSheetBinding) { presented in
+            switch presented {
+            case .retention(let plan):
+                NavigationStack(path: $retentionPath) {
+                    List {
+                        Section {
+                            ResourceMetadataRow(title: "本次处理资源版本", value: plan.count.formatted())
+                            Text("本次最多处理 \(plan.count) 项当前不可访问的资源版本。不展示失效内容；执行时恢复访问的资源会跳过。")
+                                .foregroundStyle(Color.primary)
+                            if plan.hasMore { Text("仍有更多，可完成后再次处理。").foregroundStyle(Color.primary) }
+                            Text("解除保留不会删除消息或云端文件，也不会立即清理本机字节。")
+                                .foregroundStyle(Color.primary)
+                        }
+                        Section {
+                            Button(role: .destructive) { store.releaseUnavailableRetention() } label: {
+                                Text("解除本次保留").foregroundStyle(Color.primary).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }.accessibilityIdentifier("im.resources.retention.unavailable.confirm")
+                        }
                     }
-                    Section {
-                        Button(role: .destructive) { store.releaseUnavailableRetention() } label: {
-                            Text("解除本次保留").foregroundStyle(Color.primary).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        }.accessibilityIdentifier("im.resources.retention.unavailable.confirm")
+                    .accessibilityIdentifier("im.resources.retention.unavailable.sheet")
+                    .groupedPageSurface().listRowSpacing(0)
+                    .navigationTitle("失效资源保留").navigationBarTitleDisplayMode(.inline)
+                    .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+                    .toolbarColorScheme(colorScheme, for: .navigationBar)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消", systemImage: "xmark") { store.dismissUnavailableRetention() }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .accessibilityIdentifier("im.resources.retention.unavailable.cancel")
+                        }
                     }
                 }
-                .accessibilityIdentifier("im.resources.retention.unavailable.sheet")
-                .groupedPageSurface().listRowSpacing(0)
-                .navigationTitle("失效资源保留").navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-                .toolbarColorScheme(colorScheme, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消", systemImage: "xmark") { store.dismissUnavailableRetention() }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .accessibilityIdentifier("im.resources.retention.unavailable.cancel")
+            case .cleanup(let item):
+                NavigationStack(path: $cleanupPath) {
+                    List {
+                        Section {
+                            LabeledContent("预计释放", value: ResourceFormatting.bytes(item.plan.estimatedBytes))
+                            LabeledContent("可清理文件", value: item.plan.fileIDs.count.formatted())
+                            LabeledContent("暂存记录", value: item.plan.transferStagingIDs.count.formatted())
+                            LabeledContent("本次跳过", value: item.plan.skippedCount.formatted())
+                        } footer: { Text("执行前会再次核对使用状态；最终释放量以实际结果为准。") }
+                        Section {
+                            Button(role: .destructive) { store.commitCleanup() } label: {
+                                if store.cleanup.isCommitting { ProgressView("正在清理") }
+                                else { Text("清理可回收内容") }
+                            }.disabled(store.cleanup.isCommitting || item.plan.fileIDs.isEmpty && item.plan.transferStagingIDs.isEmpty)
+                                .accessibilityIdentifier("im.resources.cleanup.confirm")
+                        }
                     }
+                    .groupedPageSurface().navigationTitle("清理预览").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { store.dismissCleanup() }.disabled(store.cleanup.isCommitting)
+                        }
+                    }
+                    .interactiveDismissDisabled(store.cleanup.isCommitting)
                 }
             }
         }
         .accessibilityIdentifier("im.resources.storage")
+        .navigationDestination(for: StorageSettingsRoute.self) { route in
+            switch route {
+            case .cacheLimit:
+                if let snapshot = store.content.snapshot {
+                    ResourceByteLimitOptions(title: "缓存额度", value: snapshot.quota.policy.maximumCacheBytes,
+                        options: cacheLimits(snapshot), optionPrefix: "im.resources.cache-option.",
+                        select: store.changeCacheLimit)
+                }
+            }
+        }
         .task { await store.observe() }
         .task(id: store.command) { if let command = store.command { await store.execute(command) } }
         .refreshable { await store.reload(reconcile: true) }
-        .sheet(item: Binding(get: { store.cleanup.plan.map { PlanPresentation(plan: $0) } }, set: { if $0 == nil { store.dismissCleanup() } })) { item in
-            NavigationStack {
-                List {
-                    Section {
-                        LabeledContent("预计释放", value: ResourceFormatting.bytes(item.plan.estimatedBytes))
-                        LabeledContent("可清理文件", value: item.plan.fileIDs.count.formatted())
-                        LabeledContent("暂存记录", value: item.plan.transferStagingIDs.count.formatted())
-                        LabeledContent("本次跳过", value: item.plan.skippedCount.formatted())
-                    } footer: { Text("执行前会再次核对使用状态；最终释放量以实际结果为准。") }
-                    Section {
-                        Button(role: .destructive) { store.commitCleanup() } label: {
-                            if store.cleanup.isCommitting { ProgressView("正在清理") }
-                            else { Text("清理可回收内容") }
-                        }.disabled(store.cleanup.isCommitting || item.plan.fileIDs.isEmpty && item.plan.transferStagingIDs.isEmpty)
-                            .accessibilityIdentifier("im.resources.cleanup.confirm")
-                    }
-                }
-                .groupedPageSurface().navigationTitle("清理预览").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { store.dismissCleanup() }.disabled(store.cleanup.isCommitting)
-                    }
-                }
-                .interactiveDismissDisabled(store.cleanup.isCommitting)
-            }
-        }
     }
     private var isPlanning: Bool { if case .planning = store.cleanup { true } else { false } }
     @ViewBuilder private var cleanupFeedback: some View {
@@ -203,10 +256,10 @@ struct ResourceDownloadSettingsView: View {
                     automaticToggle("视频", category: .video, policy: network.automaticDownloads)
                     automaticToggle("音频", category: .audio, policy: network.automaticDownloads)
                     automaticToggle("文件", category: .file, policy: network.automaticDownloads)
-                    ResourceByteLimitPicker(title: "单个文件上限", value: network.automaticDownloads.maximumByteCount,
-                        options: Array(Set([1,5,10,25,50].map { Int64($0) * 1024 * 1024 } + [network.automaticDownloads.maximumByteCount])).sorted(),
-                        optionPrefix: "im.resources.automatic.option.", select: store.changeAutomaticLimit)
-                        .accessibilityIdentifier("im.resources.automatic.limit")
+                    NavigationLink(value: DownloadSettingsRoute.byteLimit) {
+                        ResourceByteLimitRow(title: "单个文件上限", value: network.automaticDownloads.maximumByteCount)
+                    }
+                    .accessibilityIdentifier("im.resources.automatic.limit")
                 } header: { Text("自动下载").font(.headline).foregroundStyle(Color.primary) } footer: {
                     Text("聊天默认仅加载缩略图。此处控制原件的自动下载，仅使用非昂贵、非受限的 Wi-Fi。").foregroundStyle(Color.primary)
                 }.disabled(store.isUpdatingNetwork || store.isUpdatingPolicy || store.cleanup.isCommitting)
@@ -224,6 +277,18 @@ struct ResourceDownloadSettingsView: View {
         .toolbarColorScheme(colorScheme, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .accessibilityIdentifier("im.resources.download-settings")
+        .navigationDestination(for: DownloadSettingsRoute.self) { route in
+            switch route {
+            case .byteLimit:
+                if let network = store.downloadNetworkPreferences {
+                    let options = Array(Set([1, 5, 10, 25, 50].map { Int64($0) * 1024 * 1024 }
+                        + [network.automaticDownloads.maximumByteCount])).sorted()
+                    ResourceByteLimitOptions(title: "单个文件上限",
+                        value: network.automaticDownloads.maximumByteCount, options: options,
+                        optionPrefix: "im.resources.automatic.option.", select: store.changeAutomaticLimit)
+                }
+            }
+        }
         .task { await store.observe(reconcile: false) }
         .task(id: store.command) { if let command = store.command { await store.execute(command) } }
         .refreshable { await store.reload() }

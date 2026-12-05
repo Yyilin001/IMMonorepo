@@ -153,25 +153,18 @@ struct UserProfileSheet: View {
     var body: some View {
         Group {
             if usesNavigationStack {
-                @Bindable var profileNavigation = profileNavigation
-                NavigationStack(path: $profileNavigation.path) {
-                    profileContent
-                        .navigationDestination(for: ConversationRoute.self) { route in
-                            if let context {
-                                ConversationDetailView(store: context.conversations.detailStore(for: route.roomID),
-                                    initiallyFocusedMessageID: route.messageID)
-                            }
+                NavigationStack(path: profileNavigation.pathBinding) {
+                    Group {
+                        if let context {
+                            profileContent
+                                .conversationDestinations(.init(
+                                    conversationStore: context.conversations,
+                                    groupInvitationStore: nil))
+                        } else {
+                            profileContent
                         }
-                        .navigationDestination(for: LocalDirectConversationRoute.self) { route in
-                            if let context, let service = context.conversations.localDirectConversationService {
-                                LocalDirectConversationView(
-                                    store: context.conversations.localDirectConversationStore(
-                                        operationID: route.operationID, service: service),
-                                    conversations: context.conversations,
-                                    groupInvitations: nil)
-                            }
-                        }
-                        .environment(\.resourceNavigation, profileNavigation)
+                    }
+                    .environment(\.resourceNavigation, profileNavigation)
                 }
                 .environment(\.userInteractionContext, context.map {
                     .init(contacts: $0.contacts, conversations: $0.conversations, navigation: profileNavigation)

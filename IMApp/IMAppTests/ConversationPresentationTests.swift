@@ -59,27 +59,27 @@ struct ConversationPresentationTests {
     @Test("opening chat replaces a pushed contact route without a mounted tab observer")
     func contactToChatNavigation() throws {
         let navigation = RootNavigationStore()
-        navigation.selectedTab = .contacts
-        navigation.path.append(ContactsRoute.requests)
-        navigation.path.append(ContactsRoute.contact(UserID(uuid: UUID()).rawValue))
-        let room = RoomID(uuid: UUID()).rawValue
+        navigation.select(.contacts)
+        navigation.push(ContactsRoute.requests)
+        navigation.push(ContactsRoute.contact(UserID(uuid: UUID())))
+        let room = RoomID(uuid: UUID())
         navigation.showConversation(roomID: room)
         var expected = NavigationPath()
         expected.append(ConversationRoute(roomID: room))
         #expect(navigation.selectedTab == .conversations)
         #expect(navigation.path == expected)
-        navigation.path.removeLast()
+        navigation.popLast()
         #expect(navigation.path.isEmpty)
     }
 
     @Test("opening another chat replaces the previous chat and preserves a message target")
     func replaceConversationDestination() {
         let navigation = RootNavigationStore()
-        navigation.showConversation(roomID: RoomID(uuid: UUID()).rawValue)
-        let room = RoomID(uuid: UUID()).rawValue
-        navigation.showConversation(roomID: room, messageID: "target-message")
+        navigation.showConversation(roomID: RoomID(uuid: UUID()))
+        let room = RoomID(uuid: UUID())
+        navigation.showConversation(roomID: room, messageID: try? MessageID("target-message"))
         var expected = NavigationPath()
-        expected.append(ConversationRoute(roomID: room, messageID: "target-message"))
+        expected.append(ConversationRoute(roomID: room, messageID: try? MessageID("target-message")))
         #expect(navigation.path == expected)
     }
 

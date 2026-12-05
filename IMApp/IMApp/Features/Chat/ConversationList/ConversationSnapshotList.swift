@@ -65,7 +65,7 @@ private struct ConversationSnapshotRow: View {
         case .conversation(let item):
             Button {
                 if openSwipe != nil { openSwipe = nil }
-                else { navigation.pushConversation(.init(roomID: item.id)) }
+                else if let roomID = try? RoomID(item.id) { navigation.pushConversation(.init(roomID: roomID)) }
             } label: {
                 ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
                     .padding(.horizontal, 16)
@@ -80,7 +80,7 @@ private struct ConversationSnapshotRow: View {
             .modifier(ListViewportRow(viewport: store.viewport, itemID: item.id, coordinateSpace: "im.conversations.viewport"))
         case let .pending(request, status):
             Button {
-                navigation.pushConversation(.localDirect(.init(operationID: request.work.id)))
+                navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))
             } label: {
                 HStack(spacing: 14) {
                     AuthorizedAvatarView(key: .init(userID: request.command.targetUserID, context: .relationship), size: 52)

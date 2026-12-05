@@ -63,11 +63,15 @@ actor ProfileAvatarImageProcessor {
     }
 }
 
+private enum ProfileAvatarStep: Hashable {
+    case crop
+}
+
 struct ProfileAvatarEditor: View {
     let store: PublicIdentitySettingsStore
     @Environment(\.dismiss) private var dismiss
     @State private var modal: SourceModal?
-    @State private var path: [UUID] = []
+    @State private var path: [ProfileAvatarStep] = []
     @State private var photo: NormalizedPhoto?
     @State private var task: Task<Void, Never>?
     @State private var isImporting = false
@@ -101,7 +105,7 @@ struct ProfileAvatarEditor: View {
                         .accessibilityIdentifier("im.profile.avatar.cancel")
                 }
             }
-            .navigationDestination(for: UUID.self) { _ in
+            .navigationDestination(for: ProfileAvatarStep.self) { _ in
                 if let photo {
                     ProfileAvatarCropView(photo: photo, processor: model.processor) { cropped in
                         let saved = await store.saveAvatar(cropped)
@@ -113,7 +117,7 @@ struct ProfileAvatarEditor: View {
         }
         .interactiveDismissDisabled(store.isSaving)
         .photoLibraryPicker(isPresented: binding(.library), isImporting: $isImporting, maximumSelectionCount: 1) { photo in
-            self.photo = photo; path = [UUID()]
+            self.photo = photo; path = [.crop]
         }
         .fullScreenCover(isPresented: binding(.camera)) {
             ProfileAvatarCamera { captured in
@@ -121,7 +125,7 @@ struct ProfileAvatarEditor: View {
                 guard let captured else { return }
                 run {
                     if let processed = await model.cameraPhoto(from: captured) {
-                        photo = processed; path = [UUID()]
+                        photo = processed; path = [.crop]
                     }
                 }
             }.ignoresSafeArea()

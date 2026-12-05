@@ -3,10 +3,38 @@ import IMCore
 import SwiftUI
 
 struct ResourceTransferView: View {
+    @State private var transferSelectionPath = NavigationPath()
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.resourceNavigation) private var navigation
     private struct Selection: Identifiable { let id: ManagedResourceTransferID }
+
+    private enum PresentedCancellation: Identifiable {
+        case preparation(ResourcePreparationCancellationPlan)
+        case unbound(ResourceUnboundCancellationPlan)
+
+        var id: String {
+            switch self {
+            case .preparation(let plan): "preparation-\(plan.messageCount)"
+            case .unbound: "unbound"
+            }
+        }
+    }
+
+    private var activeCancellation: PresentedCancellation? {
+        if let plan = store.cancellationPlan { return .preparation(plan) }
+        if let plan = store.unboundCancellationPlan { return .unbound(plan) }
+        return nil
+    }
+
+    private var cancellationTitle: String {
+        switch activeCancellation {
+        case .preparation: "取消待发送消息"
+        case .unbound: "取消这个任务？"
+        case nil: ""
+        }
+    }
     @State private var store: ResourceTransferStore
     @State private var selection: Selection?
     @State private var showingBatchExplanation = false
@@ -78,7 +106,7 @@ struct ResourceTransferView: View {
                                     .accessibilityIdentifier("im.resources.transfers.retry." + transfer.idLabel)
                             }
                             if transfer.phase == .requiresAttention(.space) || transfer.phase == .failed(.space) {
-                                Button("管理本机存储", systemImage: "internaldrive") { navigation?.path.append(ResourceRoute.storage) }
+                                Button("管理本机存储", systemImage: "internaldrive") { navigation?.push(ResourceRoute.storage) }
                                     .buttonStyle(ResourceTransferActionStyle())
                                     .accessibilityIdentifier("im.resources.transfers.manage-storage." + transfer.idLabel)
                             }
@@ -173,28 +201,33 @@ struct ResourceTransferView: View {
         .task(id: store.observationID) { await store.observe() }
         .task(id: store.command) { if let request = store.command { await store.execute(request) } }
         .task(id: store.batchCommand) { if let request = store.batchCommand { await store.executeBatch(request) } }
-        .confirmationDialog("取消待发送消息", isPresented: Binding(get: { store.cancellationPlan != nil }, set: { if !$0 { store.dismissCancellation() } })) {
-            if let plan = store.cancellationPlan {
+        .confirmationDialog(cancellationTitle,
+                            isPresented: Binding(get: { activeCancellation != nil }, set: { if !$0 {
+                                store.dismissCancellation(); store.dismissUnboundCancellation()
+                            } }),
+                            presenting: activeCancellation) { cancellation in
+            switch cancellation {
+            case .preparation(let plan):
                 Button("取消 \(plan.messageCount) 条消息", role: .destructive) { store.confirmCancellation(plan) }
                     .accessibilityIdentifier("im.resources.transfers.cancel-messages.confirm")
                 Button("继续保留") { store.dismissCancellation() }
                     .accessibilityIdentifier("im.resources.transfers.cancel-messages.keep")
-            }
-        } message: {
-            if let plan = store.cancellationPlan { Text("将取消 \(plan.messageCount) 条待发送消息，并停止它们不再共用的附件准备。") }
-        }
-        .confirmationDialog("取消这个任务？", isPresented: Binding(get: { store.unboundCancellationPlan != nil }, set: { if !$0 { store.dismissUnboundCancellation() } })) {
-            if let plan = store.unboundCancellationPlan {
+            case .unbound(let plan):
                 Button("取消任务", role: .destructive) { store.confirmUnboundCancellation(plan) }
                     .accessibilityIdentifier("im.resources.transfers.cancel-unbound.confirm")
                 Button("继续保留") { store.dismissUnboundCancellation() }
                     .accessibilityIdentifier("im.resources.transfers.cancel-unbound.keep")
             }
-        } message: {
-            Text("已有消息和头像不会被删除，取消结果仍需确认。")
+        } message: { cancellation in
+            switch cancellation {
+            case .preparation(let plan):
+                Text("将取消 \(plan.messageCount) 条待发送消息，并停止它们不再共用的附件准备。")
+            case .unbound:
+                Text("已有消息和头像不会被删除，取消结果仍需确认。")
+            }
         }
         .sheet(item: $selection) { selected in
-            NavigationStack {
+            NavigationStack(path: $transferSelectionPath) {
                 List {
                     if let transfer = store.content.page?.entries.first(where: { $0.id == selected.id }) {
                         Section {

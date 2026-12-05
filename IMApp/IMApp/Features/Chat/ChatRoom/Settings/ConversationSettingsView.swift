@@ -5,6 +5,8 @@ import SwiftUI
 /// A destination in the chat's existing navigation stack. Settings owns the
 /// sheets it opens; returning from those sheets keeps the settings page visible.
 struct ConversationSettingsView: View {
+    @State private var settingsPath = NavigationPath()
+
     let store: ConversationDetailStore
     var groupInvitationStore: GroupInvitationStore? = nil
     let focusMessage: (String) -> Void
@@ -97,7 +99,7 @@ struct ConversationSettingsView: View {
         }) { sheet in
             switch sheet {
             case .search(let search):
-                NavigationStack {
+                NavigationStack(path: $settingsPath) {
                     MessageSearchView(store: search) { hit in
                         pendingFocusedMessage = hit.messageID.rawValue
                         presentedSheet = nil

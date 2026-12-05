@@ -5,6 +5,8 @@ import SwiftUI
 import UIKit
 
 struct SignInView: View {
+    @State private var accountRecoveryPath = NavigationPath()
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var store: AppStore
     let authenticationMessage: String?
@@ -145,7 +147,7 @@ struct SignInView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $securityPresented) {
             if let client = store.passwordLifecycleClient() {
-                NavigationStack { AccountSecurityView(client: client, initialAction: .recover) }
+                NavigationStack(path: $accountRecoveryPath) { AccountSecurityView(client: client, initialAction: .recover) }
             }
         }
         .onAppear {

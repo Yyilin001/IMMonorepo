@@ -44,6 +44,8 @@ struct GroupAnnouncementBanner: View {
 ///
 /// 保存前只做长度与空内容校验，最终权限与版本冲突仍由服务端裁决。
 struct GroupAnnouncementSheet: View {
+    @State private var announcementPath = NavigationPath()
+
     @Bindable var store: GroupManagementStore
     @Environment(\.dismiss) private var dismiss
     @State private var announcementText: String
@@ -55,7 +57,7 @@ struct GroupAnnouncementSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $announcementPath) {
             Form {
                 Section("公告内容") {
                     TextEditor(text: $announcementText)
@@ -109,6 +111,8 @@ struct GroupAnnouncementSheet: View {
 /// 按角色（管理员/普通成员）分别编辑权限集合，
 /// 并以策略修订作为乐观并发栅栏提交。
 struct GroupPermissionsSheet: View {
+    @State private var permissionsPath = NavigationPath()
+
     @Bindable var store: GroupManagementStore
     @Environment(\.dismiss) private var dismiss
     @State private var selectedRole: RoomMembershipRole = .admin
@@ -116,7 +120,7 @@ struct GroupPermissionsSheet: View {
     @State private var editingPolicy: ClientGroupRolePolicy?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $permissionsPath) {
             Form {
                 if store.isLoadingGroupRolePolicies || store.isLoadingGroupMembers {
                     Section { ProgressView("正在读取群权限…") }
@@ -273,6 +277,8 @@ extension GroupPermission {
 ///
 /// 展示已读成员列表并支持按游标继续加载。
 struct GroupReadReceiptsSheet: View {
+    @State private var readReceiptsPath = NavigationPath()
+
     @Environment(\.dismiss) private var dismiss
     let store: GroupReadReceiptStore
     let message: ConversationMessageItem
@@ -285,7 +291,7 @@ struct GroupReadReceiptsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $readReceiptsPath) {
             Group {
                 if let page = store.page, page.messageID.rawValue == message.id {
                     List {
@@ -336,22 +342,92 @@ struct GroupReadReceiptsSheet: View {
 ///
 /// 提供成员列表、成员增删与角色调整入口，所有变更都以任务串行化。
 struct GroupMembersSheet: View {
+    @State private var addMemberPath = NavigationPath()
+
+    @State private var lifecyclePath = NavigationPath()
+
+    @State private var membersPath = NavigationPath()
+
     @Environment(\.userInteractionContext) private var userContext
     @State private var addingMember = false
-    @State private var removal: GroupMemberItem?
     @State private var choosingFriend = false
     @Bindable var store: GroupManagementStore
     @Environment(\.dismiss) private var dismiss
     @State private var userProfile: UserProfileTarget?
     @State private var newMemberUserID = ""
-    @State private var confirmsLeave = false
+    @State private var presentedAlert: PresentedAlert?
     @State private var membershipChangeTask: Task<Void, Never>?
     @State private var moderationTask: Task<Void, Never>?
     @State private var pendingModeratedRemoval: GroupMemberItem?
     @State private var profilePageID = UUID()
 
+    private enum PresentedSheet: Identifiable {
+        case lifecycle(GroupManagementStore.GroupLifecycleProposal)
+        case addMember
+        case moderatedRemoval(GroupMemberItem)
+        case userProfile(UserProfileTarget)
+
+        var id: String {
+            switch self {
+            case .lifecycle(let proposal): "lifecycle-\(proposal.id)"
+            case .addMember: "add-member"
+            case .moderatedRemoval(let member): "moderated-\(member.id)"
+            case .userProfile(let target): "profile-" + String(describing: target.id)
+            }
+        }
+    }
+
+    private enum PresentedAlert: Identifiable {
+        case confirmLeave
+        case removeMember(GroupMemberItem)
+
+        var id: String {
+            switch self {
+            case .confirmLeave: "confirm-leave"
+            case .removeMember(let member): "remove-\(member.id)"
+            }
+        }
+    }
+
+    private var alertTitle: String {
+        switch presentedAlert {
+        case .confirmLeave: "确认退出群聊？"
+        case .removeMember: "移出这位成员？"
+        case nil: ""
+        }
+    }
+
+    private var presentedSheetBinding: Binding<PresentedSheet?> {
+        Binding(
+            get: {
+                if let userProfile { return .userProfile(userProfile) }
+                if let pendingModeratedRemoval { return .moderatedRemoval(pendingModeratedRemoval) }
+                if let proposal = store.groupLifecycleProposal { return .lifecycle(proposal) }
+                if addingMember { return .addMember }
+                return nil
+            },
+            set: { value in
+                switch value {
+                case .lifecycle:
+                    break
+                case .addMember:
+                    addingMember = value != nil
+                case .moderatedRemoval(let member):
+                    pendingModeratedRemoval = member
+                case .userProfile(let target):
+                    userProfile = target
+                case nil:
+                    addingMember = false
+                    pendingModeratedRemoval = nil
+                    store.groupLifecycleProposal = nil
+                    userProfile = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $membersPath) {
             List {
                 if store.canAddGroupMembers {
                     Section {
@@ -390,7 +466,7 @@ struct GroupMembersSheet: View {
                                 }
                                 if store.canRemoveGroupMember(member) {
                                     Button("禁言 1 小时", systemImage: "bell.slash") { runMute(member) }
-                                    Button("移出群聊", systemImage: "person.badge.minus", role: .destructive) { removal = member }
+                                    Button("移出群聊", systemImage: "person.badge.minus", role: .destructive) { presentedAlert = .removeMember(member) }
                                     Button("管理员移除（填写原因）", role: .destructive) { pendingModeratedRemoval = member }
                                 }
                             } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(minWidth: 44, minHeight: 44) }
@@ -405,7 +481,7 @@ struct GroupMembersSheet: View {
                 }
                 if store.canLeaveGroup {
                     Section {
-                        Button("退出群聊", role: .destructive) { confirmsLeave = true }
+                        Button("退出群聊", role: .destructive) { presentedAlert = .confirmLeave }
                             .disabled(store.isChangingGroupMembership || store.isApplyingGroupModeration)
                             .accessibilityIdentifier("im.group.members.leave")
                     }
@@ -456,87 +532,99 @@ struct GroupMembersSheet: View {
                         .accessibilityValue(store.isLoadingGroupMembers ? "正在读取成员" : "")
                 }
             }
-            .sheet(item: $store.groupLifecycleProposal) { proposal in
-                NavigationStack {
-                    Form {
-                        if proposal.isDissolution {
-                            Text("所有成员都将退出，不能再发送或接收该群消息，原邀请将失效。解散后无法恢复。")
-                        } else if case .transferOwnership(let target, _) = proposal.action,
-                                  let key = store.groupPresentationKey(for: target) {
-                            Section("接任群主") { AuthorizedProfileNameView(key: key) }
-                            Text("转让后你将成为普通成员，可以继续留在群中或自行退出。")
-                        }
-                        Button(proposal.isDissolution ? "确认解散群聊" : "确认转让群主", role: .destructive) { runLifecycle(proposal) }
-                            .accessibilityIdentifier("im.group.lifecycle.confirm")
-                        Button("取消", role: .cancel) { store.groupLifecycleProposal = nil }
+            .alert(alertTitle,
+                   isPresented: Binding(get: { presentedAlert != nil }, set: { if !$0 { presentedAlert = nil } }),
+                   presenting: presentedAlert) { alert in
+                switch alert {
+                case .confirmLeave:
+                    Button("退出群聊", role: .destructive) { presentedAlert = nil; runLeaveGroup() }
+                    Button("取消", role: .cancel) { presentedAlert = nil }
+                case .removeMember(let member):
+                    Button("移出群聊", role: .destructive) {
+                        presentedAlert = nil
+                        runMembershipChange(target: member.id, action: .remove)
                     }
-                    .navigationTitle(proposal.isDissolution ? "解散群聊" : "转让群主")
-                    .navigationBarTitleDisplayMode(.inline)
+                    Button("取消", role: .cancel) { presentedAlert = nil }
+                }
+            } message: { alert in
+                switch alert {
+                case .confirmLeave: Text("退出后将不能接收或发送该群的新消息。")
+                case .removeMember: Text("移出后，对方将无法接收该群的新消息。")
                 }
             }
-            .alert("确认退出群聊？", isPresented: $confirmsLeave) {
-                Button("退出群聊", role: .destructive) { runLeaveGroup() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("退出后将不能接收或发送该群的新消息。")
-            }
             .refreshable { await store.loadGroupMembers(reset: true) }
-            .alert("移出这位成员？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } })) {
-                Button("移出群聊", role: .destructive) { if let member = removal { removal = nil; runMembershipChange(target: member.id, action: .remove) } }
-                Button("取消", role: .cancel) { removal = nil }
-            } message: { Text("移出后，对方将无法接收该群的新消息。") }
-            .sheet(isPresented: $addingMember) {
-                NavigationStack {
-                    Form {
-                    Section("添加成员") {
-                        if userContext != nil {
-                            Button("从好友中选择", systemImage: "person.badge.plus") { choosingFriend = true }
-                                .sheet(isPresented: $choosingFriend) {
-                                    if let context = userContext {
-                                        FriendPickerView(store: context.contacts, maximumSelection: 1, excludedUserIDs: Set(store.groupMembers.map(\.id))) { handles in newMemberUserID = handles.first ?? "" }
-                                    }
-                                }
+            .task { await store.loadGroupMembers(reset: true) }
+            .sheet(item: presentedSheetBinding) { presented in
+            switch presented {
+            case .lifecycle(let proposal):
+                    NavigationStack(path: $lifecyclePath) {
+                        Form {
+                            if proposal.isDissolution {
+                                Text("所有成员都将退出，不能再发送或接收该群消息，原邀请将失效。解散后无法恢复。")
+                            } else if case .transferOwnership(let target, _) = proposal.action,
+                                      let key = store.groupPresentationKey(for: target) {
+                                Section("接任群主") { AuthorizedProfileNameView(key: key) }
+                                Text("转让后你将成为普通成员，可以继续留在群中或自行退出。")
+                            }
+                            Button(proposal.isDissolution ? "确认解散群聊" : "确认转让群主", role: .destructive) { runLifecycle(proposal) }
+                                .accessibilityIdentifier("im.group.lifecycle.confirm")
+                            Button("取消", role: .cancel) { store.groupLifecycleProposal = nil }
                         }
-                        TextField("成员公开 ID（@handle）", text: $newMemberUserID)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        .navigationTitle(proposal.isDissolution ? "解散群聊" : "转让群主")
+                        .navigationBarTitleDisplayMode(.inline)
+                    }
+            case .addMember:
+                    NavigationStack(path: $addMemberPath) {
+                        Form {
+                        Section("添加成员") {
+                            if userContext != nil {
+                                Button("从好友中选择", systemImage: "person.badge.plus") { choosingFriend = true }
+                                    .sheet(isPresented: $choosingFriend) {
+                                        if let context = userContext {
+                                            FriendPickerView(store: context.contacts, maximumSelection: 1, excludedUserIDs: Set(store.groupMembers.map(\.id))) { handles in newMemberUserID = handles.first ?? "" }
+                                        }
+                                    }
+                            }
+                            TextField("成员公开 ID（@handle）", text: $newMemberUserID)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .disabled(
+                                    store.isLoadingGroupMembers
+                                        || store.isChangingGroupMembership
+                                        || store.isApplyingGroupModeration
+                                )
+                                .accessibilityIdentifier("im.group.members.add-input")
+                            Button("添加") {
+                                let target = newMemberUserID
+                                runMembershipChange(target: target, action: .add)
+                            }
                             .disabled(
                                 store.isLoadingGroupMembers
                                     || store.isChangingGroupMembership
                                     || store.isApplyingGroupModeration
+                                    || newMemberUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             )
-                            .accessibilityIdentifier("im.group.members.add-input")
-                        Button("添加") {
-                            let target = newMemberUserID
-                            runMembershipChange(target: target, action: .add)
+                            .accessibilityValue(
+                                store.isChangingGroupMembership || store.isApplyingGroupModeration
+                                    ? "正在保存成员变更"
+                                    : ""
+                            )
+                            .accessibilityIdentifier("im.group.members.add")
                         }
-                        .disabled(
-                            store.isLoadingGroupMembers
-                                || store.isChangingGroupMembership
-                                || store.isApplyingGroupModeration
-                                || newMemberUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        )
-                        .accessibilityValue(
-                            store.isChangingGroupMembership || store.isApplyingGroupModeration
-                                ? "正在保存成员变更"
-                                : ""
-                        )
-                        .accessibilityIdentifier("im.group.members.add")
+                        }
+                        .navigationTitle("添加群成员").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { addingMember = false } } }
                     }
-                    }
-                    .navigationTitle("添加群成员").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { addingMember = false } } }
-                }
-            }
-            .task { await store.loadGroupMembers(reset: true) }
-            .sheet(item: $pendingModeratedRemoval) { member in
+            case .moderatedRemoval(let member):
                 GroupMemberRemovalConfirmation(key: (try? UserID(member.id)).flatMap(store.groupPresentationKey)) {
                     pendingModeratedRemoval = nil
                     runModeratedRemoval(member)
                 }
+            case .userProfile(let target):
+                UserProfileSheet(key: target.key)
             }
         }
-        .userProfileSheet(item: $userProfile)
+        }
         .authorPresentationPage(context: .list(profilePageID))
     }
 
@@ -598,13 +686,15 @@ struct GroupMembersSheet: View {
 /// A real sheet keeps the selected member's name reactive to lease expiry and
 /// invalidation. Native confirmation text would capture a stale private string.
 private struct GroupMemberRemovalConfirmation: View {
+    @State private var removalConfirmationPath = NavigationPath()
+
     @Environment(\.dismiss) private var dismiss
     @State private var profilePageID = UUID()
     let key: ProfileViewLookupKey?
     let remove: @MainActor () -> Void
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $removalConfirmationPath) {
             Form {
                 Section("所选成员") {
                     if let key { AuthorizedAvatarView(key: key, showsName: true) }

@@ -8,6 +8,8 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct ForwardMessagesSheet: View {
+    @State private var forwardPath = NavigationPath()
+
     @Bindable var store: ConversationDetailStore
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTargetRoomIDs: Set<String> = []
@@ -15,7 +17,7 @@ struct ForwardMessagesSheet: View {
     @State private var profilePageID = UUID()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $forwardPath) {
             List {
                 Section("已选消息") {
                     Text("\(store.selectedForwardMessageIDs.count) 条消息")

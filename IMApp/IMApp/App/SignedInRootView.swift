@@ -5,6 +5,14 @@ import SwiftUI
 import UIKit
 
 struct SignedInRootView: View {
+    @State private var deviceSessionsPath = NavigationPath()
+
+    @State private var publicIdentityPath = NavigationPath()
+
+    @State private var privacySettingsPath = NavigationPath()
+
+    @State private var accountSecurityPath = NavigationPath()
+
     @Environment(\.scenePhase) private var scenePhase
     private struct InvitationPresentationKey: Equatable {
         let url: URL?
@@ -18,6 +26,18 @@ struct SignedInRootView: View {
         case favorites
 
         var id: String { rawValue }
+    }
+
+    private enum PresentedSheet: Identifiable {
+        case settings(PresentedSettingsSheet)
+        case joinGroup
+
+        var id: String {
+            switch self {
+            case .settings(let sheet): "settings-" + sheet.rawValue
+            case .joinGroup: "join-group"
+            }
+        }
     }
 
     let appStore: AppStore
@@ -35,13 +55,71 @@ struct SignedInRootView: View {
     let signOut: @MainActor @Sendable () async -> Void
     @State private var signOutTask: Task<Void, Never>?
     @State private var presentedSettingsSheet: PresentedSettingsSheet?
+
+    private var presentedSheetBinding: Binding<PresentedSheet?> {
+        Binding(
+            get: {
+                if groupInvitationStore?.isPresentingJoin == true { return .joinGroup }
+                return presentedSettingsSheet.map(PresentedSheet.settings)
+            },
+            set: { value in
+                switch value {
+                case .settings(let sheet):
+                    presentedSettingsSheet = sheet
+                case .joinGroup:
+                    break
+                case nil:
+                    presentedSettingsSheet = nil
+                    if groupInvitationStore?.isPresentingJoin == true {
+                        groupInvitationStore?.dismissJoin()
+                    }
+                }
+            }
+        )
+    }
     @State private var rootNavigation = RootNavigationStore()
     @State private var signedInProfilePageID = UUID()
 
+    @ViewBuilder
+    private var conversationToolsMenu: some View {
+        Menu {
+            Section("发起聊天") {
+                Button("新建群聊", systemImage: "person.2") {
+                    rootNavigation.request(.newGroup)
+                }
+                .accessibilityIdentifier("im.conversation.new-group")
+                if let groupInvitationStore {
+                    Button("加入群聊", systemImage: "qrcode.viewfinder") {
+                        groupInvitationStore.isPresentingJoin = true
+                    }
+                    .accessibilityIdentifier("im.group-join.open")
+                }
+            }
+            Section("查找内容") {
+                Button(conversationStore.isShowingArchived ? "返回消息列表" : "隐藏的聊天", systemImage: conversationStore.isShowingArchived ? "tray" : "eye.slash") {
+                    Task { await conversationStore.toggleArchivedConversations() }
+                }
+                .accessibilityIdentifier("im.conversation.archive-toggle")
+                Button("搜索消息", systemImage: "magnifyingglass") {
+                    rootNavigation.request(.search)
+                }
+                .accessibilityIdentifier("im.message.search")
+                Button("收藏", systemImage: "star") {
+                    rootNavigation.request(.favorites)
+                }
+                .accessibilityIdentifier("im.message.favorites")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("会话工具")
+        .accessibilityHint("打开隐藏的聊天、搜索和收藏")
+        .accessibilityIdentifier("im.conversation.tools")
+    }
+
     var body: some View {
-        @Bindable var rootNavigation = rootNavigation
-        NavigationStack(path: $rootNavigation.path) {
-        TabView(selection: $rootNavigation.selectedTab) {
+        NavigationStack(path: rootNavigation.pathBinding) {
+        TabView(selection: rootNavigation.tabBinding) {
             ConversationListView(
                 store: conversationStore,
                 localE2EConversationLaunchFixture: localE2EConversationLaunchFixture,
@@ -101,44 +179,11 @@ struct SignedInRootView: View {
                 }
                 if rootNavigation.selectedTab == .conversations {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                    Section("发起聊天") {
-                    Button("新建群聊", systemImage: "person.2") {
-                        rootNavigation.conversationAction = .newGroup
-                    }
-                    .accessibilityIdentifier("im.conversation.new-group")
-                    if let groupInvitationStore {
-                        Button("加入群聊", systemImage: "qrcode.viewfinder") {
-                            groupInvitationStore.isPresentingJoin = true
-                        }
-                        .accessibilityIdentifier("im.group-join.open")
-                    }
-                    }
-                    Section("查找内容") {
-                        Button(conversationStore.isShowingArchived ? "返回消息列表" : "隐藏的聊天", systemImage: conversationStore.isShowingArchived ? "tray" : "eye.slash") {
-                            Task { await conversationStore.toggleArchivedConversations() }
-                        }
-                        .accessibilityIdentifier("im.conversation.archive-toggle")
-                        Button("搜索消息", systemImage: "magnifyingglass") {
-                            rootNavigation.conversationAction = .search
-                        }
-                        .accessibilityIdentifier("im.message.search")
-                        Button("收藏", systemImage: "star") {
-                            rootNavigation.conversationAction = .favorites
-                        }
-                        .accessibilityIdentifier("im.message.favorites")
-                    }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("会话工具")
-                    .accessibilityHint("打开隐藏的聊天、搜索和收藏")
-                    .accessibilityIdentifier("im.conversation.tools")
+                    conversationToolsMenu
                     Button("新建私聊", systemImage: "square.and.pencil") {
-                        rootNavigation.conversationAction = .newDirect
+                        rootNavigation.request(.newDirect)
                     }
                     .accessibilityIdentifier("im.conversation.new-direct")
-
                 }
                 } else if rootNavigation.selectedTab == .contacts {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -148,23 +193,12 @@ struct SignedInRootView: View {
                     }
                 }
             }
-            .navigationDestination(for: ConversationRoute.self) { route in
-                ConversationDetailView(
-                    store: conversationStore.detailStore(for: route.roomID,
-                        initialDraft: rootNavigation.fixtureRoomID == route.roomID ? localE2EConversationLaunchFixture?.initialMessage : nil,
-                        initialMentionHandles: rootNavigation.fixtureRoomID == route.roomID ? localE2EConversationLaunchFixture?.initialMentionHandles : nil),
-                    initiallyFocusedMessageID: route.messageID,
-                    groupInvitationStore: groupInvitationStore)
-            }
-            .navigationDestination(for: LocalDirectConversationRoute.self) { route in
-                if let service = conversationStore.localDirectConversationService {
-                    LocalDirectConversationView(
-                        store: conversationStore.localDirectConversationStore(
-                            operationID: route.operationID, service: service),
-                        conversations: conversationStore,
-                        groupInvitations: groupInvitationStore)
-                }
-            }
+            .conversationDestinations(.init(
+                conversationStore: conversationStore,
+                groupInvitationStore: groupInvitationStore,
+                fixtureRoomID: rootNavigation.fixtureRoomID,
+                fixtureInitialMessage: localE2EConversationLaunchFixture?.initialMessage,
+                fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles))
             .navigationDestination(for: ContactsRoute.self) { route in
                 switch route {
                 case .groups:
@@ -173,9 +207,7 @@ struct SignedInRootView: View {
                 case .requests: FriendRequestsView(store: contactsStore)
                 case .addFriend: AddFriendView(store: contactsStore)
                 case .contact(let userID):
-                    if let user = try? UserID(userID) {
-                        UserProfileSheet(key: .init(userID: user, context: .relationship), usesNavigationStack: false)
-                    }
+                    UserProfileSheet(key: .init(userID: userID, context: .relationship), usesNavigationStack: false)
                 }
             }
             .task(id: InvitationPresentationKey(url: pendingGroupInvitationURL, isActive: scenePhase == .active)) {
@@ -183,7 +215,7 @@ struct SignedInRootView: View {
                       let url = pendingGroupInvitationURL, let invitations = groupInvitationStore else { return }
                 // The signed-in presentation owns this work. Cold-start URLs
                 // remain pending until its shared invitation sheet host is mounted.
-                rootNavigation.selectedTab = .conversations
+                rootNavigation.select(.conversations)
                 Logger(subsystem: "com.stskcxfz.imapp", category: "GroupInvitationRouting")
                     .info("Opening pending invitation on active signed-in presentation")
                 await invitations.open(url.absoluteString)
@@ -194,16 +226,20 @@ struct SignedInRootView: View {
             }
             .environment(\.resourceNavigation, rootNavigation)
             .onDisappear { signOutTask?.cancel() }
-            .sheet(item: $presentedSettingsSheet) { sheet in
+            .sheet(item: presentedSheetBinding) { sheet in
                 switch sheet {
+                case .joinGroup:
+                    if let groupInvitationStore { GroupJoinSheet(store: groupInvitationStore) }
+                case .settings(let sheet):
+                    switch sheet {
                 case .favorites:
                     FavoriteMessagesSheet(store: conversationStore)
                 case .accountSecurity:
                     if let passwordLifecycleClient {
-                        NavigationStack { AccountSecurityView(client: passwordLifecycleClient, passwordChanged: signOut) }
+                        NavigationStack(path: $accountSecurityPath) { AccountSecurityView(client: passwordLifecycleClient, passwordChanged: signOut) }
                     }
                 case .privacy:
-                    NavigationStack {
+                    NavigationStack(path: $privacySettingsPath) {
                         PrivacySettingsView(
                             store: privacySettingsStore,
                             pushWakeSettingsStore: pushWakeSettingsStore,
@@ -218,7 +254,7 @@ struct SignedInRootView: View {
                     }
                 case .publicIdentity:
                     if let publicIdentitySettingsStore {
-                        NavigationStack {
+                        NavigationStack(path: $publicIdentityPath) {
                             PublicIdentitySettingsView(store: publicIdentitySettingsStore)
                                 .toolbar {
                                     ToolbarItem(placement: .confirmationAction) {
@@ -230,7 +266,7 @@ struct SignedInRootView: View {
                     }
                 case .deviceSessions:
                     if let deviceSessionsStore {
-                        NavigationStack {
+                        NavigationStack(path: $deviceSessionsPath) {
                             DeviceSessionsView(
                                 store: deviceSessionsStore,
                                 exitConfirmation: appStore.deviceRevocationPresentation,
@@ -244,14 +280,9 @@ struct SignedInRootView: View {
                                 }
                         }
                     }
+                    }
                 }
             }
-        }
-        .sheet(isPresented: Binding(
-            get: { groupInvitationStore?.isPresentingJoin == true },
-            set: { if !$0 { groupInvitationStore?.dismissJoin() } }
-        )) {
-            if let groupInvitationStore { GroupJoinSheet(store: groupInvitationStore) }
         }
         .task { await conversationStore.observeGroupCreation() }
         .authorPresentationPage(context: .list(signedInProfilePageID))

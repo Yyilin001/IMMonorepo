@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct FriendPickerView: View {
+    @State private var friendPickerPath = NavigationPath()
+
     @Bindable var store: ContactsStore
     var maximumSelection = 50
     var excludedUserIDs: Set<String> = []
@@ -12,7 +14,7 @@ struct FriendPickerView: View {
     @State private var originalQuery = ""
     @State private var pageID = UUID()
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $friendPickerPath) {
             List {
                 if store.filteredFriends.isEmpty { Text("没有可选择的好友").foregroundStyle(.secondary) }
                 ForEach(store.filteredFriends.filter { !excludedUserIDs.contains($0.id) }) { friend in

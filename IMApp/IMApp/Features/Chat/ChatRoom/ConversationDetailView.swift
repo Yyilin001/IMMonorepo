@@ -8,6 +8,8 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct ConversationDetailView: View {
+    @State private var groupCapabilityPath = NavigationPath()
+
     private enum Destination: Hashable { case settings }
     private enum PresentedDetailSheet: Identifiable {
         case groupReadReceipts(ConversationMessageItem)
@@ -32,6 +34,20 @@ struct ConversationDetailView: View {
         }
     }
 
+    private enum PresentedSheet: Identifiable {
+        case detail(PresentedDetailSheet)
+        case groupCapability(GroupManagementStore.GroupCapabilityReconfirmation)
+        case userProfile(UserProfileTarget)
+
+        var id: String {
+            switch self {
+            case .detail(let sheet): "detail-" + sheet.id
+            case .groupCapability(let proposal): "group-capability-\(proposal.id)"
+            case .userProfile(let target): "profile-" + String(describing: target.id)
+            }
+        }
+    }
+
     @Environment(\.userInteractionContext) private var userContext
     @Environment(\.resourceNavigation) private var resourceNavigation
     @State private var userProfile: UserProfileTarget?
@@ -52,6 +68,56 @@ struct ConversationDetailView: View {
         _store = State(initialValue: store)
         _focusedMessageID = State(initialValue: initiallyFocusedMessageID)
         self.groupInvitationStore = groupInvitationStore
+    }
+
+    private enum PresentedConfirmation: Identifiable {
+        case removeMessage(GroupManagementStore.MessageRemovalProposal)
+        case pin(PinnedMessageBaseline)
+
+        var id: String {
+            switch self {
+            case .removeMessage(let proposal): "remove-\(proposal.id)"
+            case .pin(let baseline): "pin-\(baseline.messageID)"
+            }
+        }
+    }
+
+    private var activeConfirmation: PresentedConfirmation? {
+        if let proposal = store.groupManagement.messageRemovalProposal { return .removeMessage(proposal) }
+        if let baseline = store.groupManagement.pendingPinBaseline { return .pin(baseline) }
+        return nil
+    }
+
+    private var confirmationTitle: String {
+        switch activeConfirmation {
+        case .removeMessage: "管理移除这条消息？"
+        case .pin(let baseline): baseline.isPinned ? "取消置顶这条消息？" : "置顶这条消息？"
+        case nil: ""
+        }
+    }
+
+    private var presentedSheetBinding: Binding<PresentedSheet?> {
+        Binding(
+            get: {
+                if let userProfile { return .userProfile(userProfile) }
+                if let proposal = store.groupManagement.groupCapabilityReconfirmation { return .groupCapability(proposal) }
+                return presentedDetailSheet.map(PresentedSheet.detail)
+            },
+            set: { value in
+                switch value {
+                case .detail(let sheet):
+                    presentedDetailSheet = sheet
+                case .groupCapability:
+                    break
+                case .userProfile(let target):
+                    userProfile = target
+                case nil:
+                    presentedDetailSheet = nil
+                    userProfile = nil
+                    store.groupManagement.groupCapabilityReconfirmation = nil
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -249,21 +315,49 @@ struct ConversationDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { conversationToolbar }
-        .sheet(item: $presentedDetailSheet) { sheet in
-            switch sheet {
-            case .groupReadReceipts(let message):
-                GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
-            case .edit(let message):
-                MessageEditSheet(store: store, message: message)
-            case .forward:
-                ForwardMessagesSheet(store: store)
-            case .copyAttachments(let message):
-                CopyAttachmentsSheet(store: store, message: message)
-            case .groupAnnouncement:
-                GroupAnnouncementSheet(store: store.groupManagement)
+        .sheet(item: presentedSheetBinding) { presented in
+            switch presented {
+            case .detail(let sheet):
+                switch sheet {
+                case .groupReadReceipts(let message):
+                    GroupReadReceiptsSheet(store: store.groupReadReceipts, message: message)
+                case .edit(let message):
+                    MessageEditSheet(store: store, message: message)
+                case .forward:
+                    ForwardMessagesSheet(store: store)
+                case .copyAttachments(let message):
+                    CopyAttachmentsSheet(store: store, message: message)
+                case .groupAnnouncement:
+                    GroupAnnouncementSheet(store: store.groupManagement)
+                }
+            case .groupCapability(let proposal):
+                NavigationStack(path: $groupCapabilityPath) {
+                    Form {
+                        Section("重新确认群操作") {
+                            Text(groupCapabilityTitle(proposal.action))
+                            switch proposal.action {
+                            case .pin(_,let desired,_): Text(desired ? "将这条消息置顶" : "取消这条消息的置顶")
+                            case .announcement(let body,_): Text(body)
+                            case .rolePermissions(let role,let permissions,_):
+                                Text(role == .admin ? "角色：管理员" : "角色：普通成员")
+                                Text(permissions.isEmpty ? "不授予上述群权限" : permissions.map(\.title).sorted().joined(separator:"、"))
+                            case .transferOwnership(let target,_):
+                                Text("转让群主后，你将成为普通成员。接任成员：")
+                                if let key = store.groupManagement.groupPresentationKey(for: target) { AuthorizedProfileNameView(key: key) }
+                            case .dissolve: Text("所有成员都将退出群聊，解散后无法恢复。")
+                            case .memberRole(_,let role,_): Text(role == .admin ? "将原目标成员设为管理员" : "将原目标成员设为普通成员")
+                            }
+                            Text("请确认操作内容，提交后将在后台处理。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("确认提交") { Task { await store.groupManagement.confirmGroupCapability(proposal) } }
+                        Button("返回",role:.cancel) { store.groupManagement.groupCapabilityReconfirmation=nil }
+                    }.navigationTitle("确认群操作")
+                }
+            case .userProfile(let target):
+                UserProfileSheet(key: target.key)
             }
         }
-        .userProfileSheet(item: $userProfile)
         .task(id: store.presentationKey) {
             guard let key = store.presentationKey else { return }
             peerActions = userContext?.contacts.profileActions(for: key.userID)
@@ -302,42 +396,26 @@ struct ConversationDetailView: View {
             catch { return }
             if store.groupManagement.messageRemovalProposal?.expires == expires { store.groupManagement.messageRemovalProposal = nil }
         }
-        .confirmationDialog("管理移除这条消息？", isPresented: Binding(
-            get: { store.groupManagement.messageRemovalProposal != nil },
-            set: { if !$0 { store.groupManagement.messageRemovalProposal = nil } }), titleVisibility: .visible, presenting: store.groupManagement.messageRemovalProposal) { proposal in
-            Button("移除消息", role: .destructive) {
-                Task { await store.groupManagement.confirmMessageRemoval(proposal) }
+        .confirmationDialog(confirmationTitle,
+                            isPresented: Binding(get: { activeConfirmation != nil }, set: { if !$0 {
+                                store.groupManagement.messageRemovalProposal = nil
+                                store.groupManagement.pendingPinBaseline = nil
+                            } }), titleVisibility: .visible, presenting: activeConfirmation) { confirmation in
+            switch confirmation {
+            case .removeMessage(let proposal):
+                Button("移除消息", role: .destructive) {
+                    Task { await store.groupManagement.confirmMessageRemoval(proposal) }
+                }
+                Button("取消", role: .cancel) { store.groupManagement.messageRemovalProposal = nil }
+            case .pin(let baseline):
+                Button(baseline.isPinned ? "取消置顶" : "置顶") {
+                    Task { await store.groupManagement.confirmPinInGroup(baseline) }
+                }
+                Button("取消", role: .cancel) { store.groupManagement.pendingPinBaseline = nil }
             }
-            Button("取消", role: .cancel) { store.groupManagement.messageRemovalProposal = nil }
-        } message: { _ in Text("此操作将对所有成员移除消息。状态或权限变化时，服务器会拒绝原确认。") }
-
-        .confirmationDialog(store.groupManagement.pendingPinBaseline?.isPinned == true ? "取消置顶这条消息？" : "置顶这条消息？", isPresented:Binding(get:{store.groupManagement.pendingPinBaseline != nil},set:{if !$0 {store.groupManagement.pendingPinBaseline=nil}}),titleVisibility:.visible) {
-            Button(store.groupManagement.pendingPinBaseline?.isPinned == true ? "取消置顶" : "置顶") { if let baseline=store.groupManagement.pendingPinBaseline { Task { await store.groupManagement.confirmPinInGroup(baseline) } } }
-            Button("取消",role:.cancel) { store.groupManagement.pendingPinBaseline=nil }
-        }
-        .sheet(item:$groupManagement.groupCapabilityReconfirmation) { proposal in
-            NavigationStack {
-                Form {
-                    Section("重新确认群操作") {
-                        Text(groupCapabilityTitle(proposal.action))
-                        switch proposal.action {
-                        case .pin(_,let desired,_): Text(desired ? "将这条消息置顶" : "取消这条消息的置顶")
-                        case .announcement(let body,_): Text(body)
-                        case .rolePermissions(let role,let permissions,_):
-                            Text(role == .admin ? "角色：管理员" : "角色：普通成员")
-                            Text(permissions.isEmpty ? "不授予上述群权限" : permissions.map(\.title).sorted().joined(separator:"、"))
-                        case .transferOwnership(let target,_):
-                            Text("转让群主后，你将成为普通成员。接任成员：")
-                            if let key = store.groupManagement.groupPresentationKey(for: target) { AuthorizedProfileNameView(key: key) }
-                        case .dissolve: Text("所有成员都将退出群聊，解散后无法恢复。")
-                        case .memberRole(_,let role,_): Text(role == .admin ? "将原目标成员设为管理员" : "将原目标成员设为普通成员")
-                        }
-                        Text("请确认操作内容，提交后将在后台处理。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Button("确认提交") { Task { await store.groupManagement.confirmGroupCapability(proposal) } }
-                    Button("返回",role:.cancel) { store.groupManagement.groupCapabilityReconfirmation=nil }
-                }.navigationTitle("确认群操作")
+        } message: { confirmation in
+            if case .removeMessage = confirmation {
+                Text("此操作将对所有成员移除消息。状态或权限变化时，服务器会拒绝原确认。")
             }
         }
         .task { await store.groupManagement.observeGroupCapabilities() }
@@ -649,20 +727,7 @@ struct ConversationDetailView: View {
             }
         } else {
             ToolbarItem(placement: .topBarTrailing) {
-                Group {
-                    if resourceNavigation != nil {
-                        // Settings must join the same value path as its resource
-                        // destinations, so it cannot remain above the pushed page.
-                        NavigationLink(value: Destination.settings) { Image(systemName: "ellipsis") }
-                    } else {
-                        // Standalone previews and the local performance flow own
-                        // view-based stacks without a shared resource router.
-                        NavigationLink {
-                            ConversationSettingsView(store: store, groupInvitationStore: groupInvitationStore,
-                                focusMessage: { focusedMessageID = $0 })
-                        } label: { Image(systemName: "ellipsis") }
-                    }
-                }
+                NavigationLink(value: Destination.settings) { Image(systemName: "ellipsis") }
                 .accessibilityLabel("会话设置")
                 .accessibilityIdentifier("im.conversation.detail.tools")
             }

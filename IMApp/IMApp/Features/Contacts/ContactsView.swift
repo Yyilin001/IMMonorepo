@@ -86,7 +86,7 @@ struct ContactsRootView: View {
                     )
                 } else {
                     ForEach(store.filteredFriends) { item in
-                        NavigationLink(value: ContactsRoute.contact(item.id)) {
+                        NavigationLink(value: ContactsRoute.contact(item.userID)) {
                             ContactRow(item: item)
                         }
                         .accessibilityIdentifier("im.contacts.friend.\(item.id)")

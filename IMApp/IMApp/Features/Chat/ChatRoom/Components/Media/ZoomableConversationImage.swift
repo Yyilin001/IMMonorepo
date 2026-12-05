@@ -5,6 +5,8 @@ import SwiftUI
 import UIKit
 
 struct ZoomableConversationImage: View {
+    @State private var zoomPath = NavigationPath()
+
     let image: UIImage
     var loadOriginal: (@MainActor () async -> UIImage?)? = nil
     @Namespace private var transition
@@ -24,7 +26,7 @@ struct ZoomableConversationImage: View {
         .accessibilityIdentifier("im.message.image.open")
         .imageTransition(transition, source: true)
         .fullScreenCover(item: $selection) { selected in
-            NavigationStack {
+            NavigationStack(path: $zoomPath) {
                 ConversationOriginalImageView(preview: selected.image, loadOriginal: loadOriginal)
                     .ignoresSafeArea()
                     .background(.black)

@@ -5,6 +5,8 @@ import SwiftUI
 import UIKit
 
 struct ResourceDetailView: View {
+    @State private var resourceDetailPath = NavigationPath()
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var store: ResourceDetailStore
     @State private var showingUsageExplanation = false
@@ -131,7 +133,7 @@ struct ResourceDetailView: View {
         .sheet(item: $store.presentation) { item in
             switch item.purpose {
             case .preview:
-                NavigationStack {
+                NavigationStack(path: $resourceDetailPath) {
                     ResourceQuickLook(presentation: item)
                         .navigationTitle(item.descriptor.displayName.value).navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { store.presentation = nil } } }

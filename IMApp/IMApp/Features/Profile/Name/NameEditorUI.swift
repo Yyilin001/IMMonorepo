@@ -135,10 +135,12 @@ final class NameEditorStore {
 }
 
 struct NameEditorView: View {
+    @State private var nameEditorPath = NavigationPath()
+
     let store: NameEditorStore
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $nameEditorPath) {
             Form {
                 Section {
                     TextField("名称（留空清除）", text: Binding(get: { store.text }, set: { store.edit($0) }))

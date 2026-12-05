@@ -9,6 +9,8 @@ import SwiftUI
 /// Explicit signed-out fixture using the real cache, AVPlayer sheet and system
 /// share controller. Only authenticated remote byte acquisition is substituted.
 struct MediaFileUsageUITestView: View {
+    @State private var mediaUsageTestPath = NavigationPath()
+
     let scope: UUID
     let cleanup: Bool
     private enum Sheet: Identifiable {
@@ -23,7 +25,7 @@ struct MediaFileUsageUITestView: View {
     @State private var shareAsURL = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $mediaUsageTestPath) {
             VStack(spacing: 20) {
                 Text(status).accessibilityIdentifier("im.file-use.status")
                 if let fixture {

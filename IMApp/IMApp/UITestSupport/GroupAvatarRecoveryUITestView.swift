@@ -8,13 +8,15 @@ import SwiftUI
 /// only remote authorization/recovery and unavailable byte I/O are substituted.
 /// It runs exclusively behind the signed-out DEBUG test launch mode.
 struct GroupAvatarRecoveryUITestView: View {
+    @State private var groupAvatarRecoveryTestPath = NavigationPath()
+
     private enum State { case loading, ready(RecoveryUIFixture), failed, cleaned }
     let scope: UUID
     let cleanup: Bool
     @State private var state: State = .loading
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $groupAvatarRecoveryTestPath) {
             switch state {
             case .loading: ProgressView()
             case .failed: Text("测试资源初始化失败").accessibilityIdentifier("im.resource-test.failed")

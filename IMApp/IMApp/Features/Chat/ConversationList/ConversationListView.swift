@@ -6,9 +6,16 @@ import SwiftUI
 import UIKit
 
 struct ConversationListView: View {
-    private enum NewConversationSheet: String, Identifiable {
-        case direct
-        case group
+    @State private var newDirectPath = NavigationPath()
+
+    @State private var messageSearchPath = NavigationPath()
+
+    private enum PresentedSheet: String, Identifiable {
+        case newDirect
+        case newGroup
+        case messageSearch
+        case preferences
+        case favorites
 
         var id: String { rawValue }
     }
@@ -18,16 +25,13 @@ struct ConversationListView: View {
     let localE2EConversationLaunchFixture: LiveLocalAccountE2EConversationLaunchFixture?
     private let accountMenu: ConversationAccountMenu?
     private let rootNavigation: RootNavigationStore
-    @State private var newConversationSheet: NewConversationSheet?
+    @State private var presentedSheet: PresentedSheet?
     @State private var conversationAfterSheetDismissal: ConversationDestination?
     @State private var directTargetUserID: String
     @State private var groupTitle = ""
     @State private var groupMemberUserIDs = ""
     @State private var directSubmissionTask: Task<Void, Never>?
     @State private var messageSearchStore: ConversationSearchStore?
-    @State private var isPresentingMessageSearch = false
-    @State private var isPresentingPreferenceActivity = false
-    @State private var isPresentingFavorites = false
     @State private var conversationQuery = ""
 
     init(
@@ -84,100 +88,99 @@ struct ConversationListView: View {
                 }
                 }
             }
-            .onChange(of: rootNavigation.conversationAction) { _, action in
-                guard let action else { return }
-                rootNavigation.conversationAction = nil
+            .onChange(of: rootNavigation.conversationAction) { _, _ in
+                guard let action = rootNavigation.consumeConversationAction() else { return }
                 switch action {
-                case .newDirect: newConversationSheet = .direct
-                case .newGroup: newConversationSheet = .group
+                case .newDirect: presentedSheet = .newDirect
+                case .newGroup: presentedSheet = .newGroup
                 case .search:
                     messageSearchStore = store.messageSearchStore()
-                    isPresentingMessageSearch = messageSearchStore != nil
-                case .favorites: isPresentingFavorites = true
-                case .preferences: isPresentingPreferenceActivity = true
+                    presentedSheet = messageSearchStore == nil ? nil : .messageSearch
+                case .favorites: presentedSheet = .favorites
+                case .preferences: presentedSheet = .preferences
                 }
             }
-            .sheet(isPresented: $isPresentingPreferenceActivity, onDismiss: openConversationAfterSheetDismissal) {
-                if let activity = store.preferenceActivity {
-                    PreferenceActivityView(store: activity, roomTitles: Dictionary(store.items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })) { roomID in
-                        conversationAfterSheetDismissal = .init(roomID: roomID)
-                        isPresentingPreferenceActivity = false
-                    }
-                }
-            }
-            .sheet(isPresented: $isPresentingFavorites) { FavoriteMessagesSheet(store: store) }
             .task { await store.observeDirectConversationRequests() }
             .task { await store.observeProjectionChanges() }
-            .sheet(isPresented: $isPresentingMessageSearch, onDismiss: {
+            .sheet(item: $presentedSheet, onDismiss: {
                 openConversationAfterSheetDismissal()
                 messageSearchStore = nil
-            }) {
-                if let messageSearchStore {
-                    NavigationStack {
-                        MessageSearchView(store: messageSearchStore) { hit in
-                            conversationAfterSheetDismissal = .init(roomID: hit.roomID.rawValue, messageID: hit.messageID.rawValue)
-                            isPresentingMessageSearch = false
-                        }
-                    }
-                }
-            }
-            .sheet(item: $newConversationSheet, onDismiss: openConversationAfterSheetDismissal) { sheet in
+            }) { sheet in
                 switch sheet {
-                case .direct:
-                NavigationStack {
-                    Form {
-                        Section("对方公开 ID") {
-                            TextField("@handle", text: $directTargetUserID)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .disabled(store.isOpeningDirectConversation)
-                                .accessibilityIdentifier("im.conversation.direct-target")
-                        }
-                        if let feedback = store.directConversationFeedback {
-                            Text(feedback)
-                                .foregroundStyle(.secondary)
+                case .preferences:
+                    if let activity = store.preferenceActivity {
+                        PreferenceActivityView(store: activity, roomTitles: Dictionary(store.items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })) { roomID in
+                            if let id = try? RoomID(roomID) { conversationAfterSheetDismissal = .init(roomID: id) }
+                            presentedSheet = nil
                         }
                     }
-                    .groupedPageSurface()
-                    .navigationTitle("新建私聊")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") { newConversationSheet = nil }
-                                .accessibilityIdentifier("im.conversation.direct-cancel")
+                case .favorites:
+                    FavoriteMessagesSheet(store: store)
+                case .messageSearch:
+                    if let messageSearchStore {
+                        NavigationStack(path: $messageSearchPath) {
+                            MessageSearchView(store: messageSearchStore) { hit in
+                                conversationAfterSheetDismissal = .init(roomID: hit.roomID, messageID: hit.messageID)
+                                presentedSheet = nil
+                            }
                         }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("开始") {
-                                guard directSubmissionTask == nil else { return }
-                                let target = directTargetUserID
-                                directSubmissionTask = Task {
-                                    if let destination = await store.openLocalFirstDirectConversation(handle: target), !Task.isCancelled {
-                                        directSubmissionTask = nil
-                                        directTargetUserID = ""
-                                        if case .room(let route) = destination { rootNavigation.fixtureRoomID = route.roomID }
-                                        conversationAfterSheetDismissal = destination
-                                        newConversationSheet = nil
-                                    } else if !Task.isCancelled {
-                                        directSubmissionTask = nil
+                    }
+                case .newDirect:
+                    NavigationStack(path: $newDirectPath) {
+                        Form {
+                            Section("对方公开 ID") {
+                                TextField("@handle", text: $directTargetUserID)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .disabled(store.isOpeningDirectConversation)
+                                    .accessibilityIdentifier("im.conversation.direct-target")
+                            }
+                            if let feedback = store.directConversationFeedback {
+                                Text(feedback)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .groupedPageSurface()
+                        .navigationTitle("新建私聊")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { presentedSheet = nil }
+                                    .accessibilityIdentifier("im.conversation.direct-cancel")
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("开始") {
+                                    guard directSubmissionTask == nil else { return }
+                                    let target = directTargetUserID
+                                    directSubmissionTask = Task {
+                                        if let destination = await store.openLocalFirstDirectConversation(handle: target), !Task.isCancelled {
+                                            directSubmissionTask = nil
+                                            directTargetUserID = ""
+                                            if case .room(let route) = destination { rootNavigation.setFixtureRoom(route.roomID.rawValue) }
+                                            conversationAfterSheetDismissal = destination
+                                            presentedSheet = nil
+                                        } else if !Task.isCancelled {
+                                            directSubmissionTask = nil
+                                        }
                                     }
                                 }
+                                .disabled(
+                                    directTargetUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        || store.isOpeningDirectConversation
+                                )
+                                .accessibilityIdentifier("im.conversation.direct-submit")
                             }
-                            .disabled(
-                                directTargetUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    || store.isOpeningDirectConversation
-                            )
-                            .accessibilityIdentifier("im.conversation.direct-submit")
+                        }
+                        .onDisappear {
+                            directSubmissionTask?.cancel()
+                            directSubmissionTask = nil
                         }
                     }
-                    .onDisappear {
-                        directSubmissionTask?.cancel()
-                        directSubmissionTask = nil
-                    }
-                }
-                case .group:
+                case .newGroup:
                     GroupCreationSheet(store: store, groupTitle: $groupTitle, groupMemberUserIDs: $groupMemberUserIDs) { roomID in
-                        rootNavigation.fixtureRoomID = roomID
-                        conversationAfterSheetDismissal = .init(roomID: roomID)
+                        rootNavigation.setFixtureRoom(roomID)
+                        if let id = try? RoomID(roomID) { conversationAfterSheetDismissal = .init(roomID: id) }
+                        presentedSheet = nil
                     }
                 }
             }

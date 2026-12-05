@@ -2,6 +2,8 @@ import SwiftUI
 import IMCore
 
 struct GroupCreationSheet: View {
+    @State private var groupCreationPath = NavigationPath()
+
     @Bindable var store: ConversationListStore
     @Binding var groupTitle: String
     @Binding var groupMemberUserIDs: String
@@ -17,7 +19,7 @@ struct GroupCreationSheet: View {
     @State private var groupCancellationTask: Task<Void, Never>?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $groupCreationPath) {
             Form {
                 Section("群名称") {
                     TextField("群名称", text: $groupTitle)

@@ -9,6 +9,8 @@ import UIKit
 /// Isolated signed-out harness. Production views, routes, database, file owner
 /// and download cache are unchanged; only authenticated remote I/O is replaced.
 struct ResourceCenterUITestView: View {
+    @State private var resourceCenterTestPath = NavigationPath()
+
     let scope: UUID
     let cleanup: Bool
     @State private var fixture: ResourceCenterUIFixture?
@@ -16,8 +18,7 @@ struct ResourceCenterUITestView: View {
     @State private var status = "正在准备"
     @State private var showingProfile = false
     var body: some View {
-        @Bindable var navigation = navigation
-        NavigationStack(path: $navigation.path) {
+        NavigationStack(path: navigation.pathBinding) {
             Group {
                 if let conversations = fixture?.conversations {
                     ConversationListView(store: conversations, rootNavigation: navigation)
@@ -27,7 +28,7 @@ struct ResourceCenterUITestView: View {
                             canOpenPublicIdentity: ProcessInfo.processInfo.arguments.contains("ui-testing-resource-center-profile-picker"), canOpenDevices: false, canOpenSecurity: false,
                             openPublicIdentity: { showingProfile = true }, openDevices: {}, openPrivacy: {}, openSecurity: {},
                             openFavorites: {}, signOut: {})
-                        Button("打开资源测试页面") { navigation.path.append(ResourceRoute.home) }
+                        Button("打开资源测试页面") { navigation.push(ResourceRoute.home) }
                             .accessibilityIdentifier("im.resources.open")
                     }
                 } else { Text(status).accessibilityIdentifier("im.resources.fixture-status") }
@@ -35,7 +36,7 @@ struct ResourceCenterUITestView: View {
             .navigationTitle("我的").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: ConversationRoute.self) { route in
                 if let conversations = fixture?.conversations {
-                    ConversationDetailView(store: conversations.detailStore(for: route.roomID))
+                    ConversationDetailView(store: conversations.detailStore(for: route.roomID.rawValue))
                 }
             }
             .resourceDestinations(service: fixture?.service, navigation: navigation, profile: fixture?.profileSettings)
@@ -44,7 +45,7 @@ struct ResourceCenterUITestView: View {
         .environment(\.resourceNavigation, navigation)
         .sheet(isPresented: $showingProfile) {
             if let settings = fixture?.profileSettings {
-                NavigationStack {
+                NavigationStack(path: $resourceCenterTestPath) {
                     PublicIdentitySettingsView(store: settings)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showingProfile = false }.accessibilityIdentifier("im.resources.fixture.profile.done") } }
                 }
@@ -75,7 +76,7 @@ struct ResourceCenterUITestView: View {
                     _ = try await group.next()
                     group.cancelAll()
                 }
-                navigation.path = .init(); fixture = nil
+                navigation.reset(); fixture = nil
                 try await prepared.close()
             } catch { if !Task.isCancelled { status = "准备失败" } }
         }

@@ -23,6 +23,8 @@ extension ResourceManagementService {
 }
 
 struct AvatarResourcePicker: View {
+    @State private var avatarPickerPath = NavigationPath()
+
     @State private var library: ResourceLibraryStore
     @State private var selection: ResourceKey?
     @State private var feedback: String?
@@ -35,7 +37,7 @@ struct AvatarResourcePicker: View {
         _library = State(initialValue: store); self.choose = choose
     }
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $avatarPickerPath) {
             List {
                 Section {
                     if let page = library.content.page {

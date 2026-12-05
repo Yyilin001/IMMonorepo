@@ -8,6 +8,8 @@ import AVKit
 import UniformTypeIdentifiers
 
 struct MessageEditSheet: View {
+    @State private var editPath = NavigationPath()
+
     @Bindable var store: ConversationDetailStore
     let message: ConversationMessageItem
     @Environment(\.dismiss) private var dismiss
@@ -20,7 +22,7 @@ struct MessageEditSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $editPath) {
             Form {
                 TextEditor(text: $text)
                     .frame(minHeight: 140)
