@@ -31,11 +31,11 @@
 | 账号隔离 | [AccountStorageScope](../../IMClientKit/Sources/IMClientKit/AccountStorageScope.swift) 包含账号及 incarnation，已有关闭与退役边界 | 保留并作为所有任务、文件、回调的根边界 |
 | 上传恢复 | [GRDBResourceJournal](../../IMClientKit/Sources/IMClientKit/GRDBResourceJournal.swift)、[TransferEngine](../../IMClientKit/Sources/IMClientKit/ResourceTransferEngine.swift) 已有任务、发送意图及依赖；工作区已改为 LocalAssetID 和受管原件借用 | 补完整恢复/取消验收，统一展示既有任务事实，保持原消息确认语义 |
 | 上传能力 | [OSSUploadTransport](../../IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift) 提供 `httpPut` 与 `httpPartPut`；最多 256 MiB，逐片最多 8 MiB / 32 片 | 独立 PutObject 续传、最终校验和持久暂存回收已有实现；真实 OSS 与真机后台仍需验收，详见[接入合同](aliyun-oss-integration.md#分片续传与暂存回收) |
-| 下载与使用保护 | [下载服务](../../IMApp/IMApp/Features/ConversationMediaDownloadService.swift) 已作为展示桥接；[FileStore](../../IMClientKit/Sources/IMClientKit/Resources/ResourceFileStore.swift)、[DownloadCache](../../IMClientKit/Sources/IMClientKit/Resources/ResourceDownloadCache.swift) 已承担授权缓存、借用、发布、退役与清理 | 补双根目录、逻辑保留策略、所有临时副本预算及真实消费端验收 |
+| 下载与使用保护 | [下载服务](../../IMApp/IMApp/Features/Chat/Shared/ConversationMediaDownloadService.swift) 已作为展示桥接；[FileStore](../../IMClientKit/Sources/IMClientKit/Resources/ResourceFileStore.swift)、[DownloadCache](../../IMClientKit/Sources/IMClientKit/Resources/ResourceDownloadCache.swift) 已承担授权缓存、借用、发布、退役与清理 | 补双根目录、逻辑保留策略、所有临时副本预算及真实消费端验收 |
 | Range 与上传切片 | [RangeDownloadTransport](../../IMClientKit/Sources/IMClientKit/RangeDownloadTransport.swift) 已有基础；上传切片已转入 FileStore，旧 ResourcePartFile 正在删除 | 纳入统一调度，补版本变化、中断和真实 OSS 验收 |
-| 系统后台 | [AppStore](../../IMApp/IMApp/Features/AppStore.swift) 已装配上传、下载协调器；[NativeBackgroundSession](../../IMClientKit/Sources/IMClientApple/NativeBackgroundSession.swift) 已接收系统文件 | 不是从零开发；重点统一任务映射、锁屏保护和恢复验收 |
+| 系统后台 | [AppStore](../../IMApp/IMApp/App/AppStore.swift) 已装配上传、下载协调器；[NativeBackgroundSession](../../IMClientKit/Sources/IMClientApple/NativeBackgroundSession.swift) 已接收系统文件 | 不是从零开发；重点统一任务映射、锁屏保护和恢复验收 |
 | 后台文件保护 | 下载收件已接入 FileStore 最小 AFU permit 与统一容量交接，完成回调仅接受 HTTP 200；仍待真机验收 | 锁屏交付单独设计；原生后台整文件下载与前台 Range 不混为一条已验证能力 |
-| 图片导入 | 工作区 [PhotoLibraryPicker](../../IMApp/IMApp/Features/PhotoLibraryPicker.swift) 已实现选择及规范化 | 接入统一导入命令，保留有界解码、取消及暂存所有权 |
+| 图片导入 | 工作区 [PhotoLibraryPicker](../../IMApp/IMApp/Shared/UI/PhotoLibraryPicker.swift) 已实现选择及规范化 | 接入统一导入命令，保留有界解码、取消及暂存所有权 |
 | 目录和管理能力 | 工作区已有描述/引用目录、清理计划及会话资源 query；消息接受/编辑/撤回已同事务索引，快照已接入持久分批队列；已有文件与存储入口、目录、详情与清理页面的在途代码，尚未完成本轮运行验收 | 补齐索引覆盖、统一任务读模型、页面验证和偏好策略；不能把已有基础当作产品完成 |
 
 ## 3. 用户界面与交互
@@ -661,7 +661,7 @@ OSS `OSSUploadTransport` 当前声明 `.httpPut`、最大 256 MiB；有效上限
 - [Apple 文件系统](https://developer.apple.com/documentation/foundation/using-the-file-system-effectively)：按持久性选择目录；项目对应 AccountStorageScope 和 FileStore。
 - [OSS GetObject](https://help.aliyun.com/zh/oss/developer-reference/getobject)：Range 和条件请求；项目对应 RangeDownloadTransport、DownloadCache。
 - [SQLite 原子提交](https://www.sqlite.org/atomiccommit.html)、[WAL](https://www.sqlite.org/wal.html)：数据库事务边界和单 writer。项目的文件操作 journal、短事务和快照合批是基于这些边界的设计。
-- 当前代码入口：[ResourceCenter](../../IMClientKit/Sources/IMClientKit/Resources/ResourceCenter.swift)、[任务读模型](../../IMClientKit/Sources/IMClientKit/Resources/ResourceTransfers.swift)、[任务查询和命令](../../IMClientKit/Sources/IMClientKit/Resources/GRDBResourceTransfers.swift)、[管理页面](../../IMApp/IMApp/Features/Resources/ResourceViews.swift)、[OSS能力](../../IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift)。
+- 当前代码入口：[ResourceCenter](../../IMClientKit/Sources/IMClientKit/Resources/ResourceCenter.swift)、[任务读模型](../../IMClientKit/Sources/IMClientKit/Resources/ResourceTransfers.swift)、[任务查询和命令](../../IMClientKit/Sources/IMClientKit/Resources/GRDBResourceTransfers.swift)、[管理页面](../../IMApp/IMApp/Features/Resources/Center/ResourceCenterView.swift)、[OSS能力](../../IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift)。
 
 
 ## 22. 前台重试实施状态补充

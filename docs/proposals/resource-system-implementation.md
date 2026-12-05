@@ -275,7 +275,7 @@ NIO 返回入队、暂时拥塞或丢弃三种结果。暂时拥塞只发生在�
 
 `cachedSnapshot` 原子返回当前资料、展示截止与独立头像能力截止。HTTP 路径也扣除整个往返耗时，过期字节能力不延长或清除仍有效的名称 lease。每个 activation 最多一个 `.bufferingNewest(1)` 失效订阅；内容/权限上下文改变、拒绝或展示期限缩短会通知现有消费者。相同内容的签名 URL 轮换或 lease 延长不会导致可见行相互触发 HTTP 刷新。
 
-App 的 [`AuthorPresentationPageScope`](../../IMApp/IMApp/Features/AuthorPresentationPageScope.swift) 已接入群和私聊页面、实时运行时工厂和账户的 `AvatarPipeline`。页面负责激活和资料观察，标题及可见行只借用同页兴趣；不同房间、独立资料入口与新页面不能复用该页证明。仓库通知合并后，页面读取完整的可见 key 失效版本快照，分别刷新受影响行。多个前台页面保留各自 HTTP 展示能力，最近选择的一个群页面持有可选作者通道；私聊尚未接入该群订阅协议。
+App 的 [`AuthorPresentationPageScope`](../../IMApp/IMApp/Shared/Avatar/AuthorPresentationPageScope.swift) 已接入群和私聊页面、实时运行时工厂和账户的 `AvatarPipeline`。页面负责激活和资料观察，标题及可见行只借用同页兴趣；不同房间、独立资料入口与新页面不能复用该页证明。仓库通知合并后，页面读取完整的可见 key 失效版本快照，分别刷新受影响行。多个前台页面保留各自 HTTP 展示能力，最近选择的一个群页面持有可选作者通道；私聊尚未接入该群订阅协议。
 
 ### 私聊作者权限上下文
 
@@ -287,11 +287,11 @@ App 的 [`AuthorPresentationPageScope`](../../IMApp/IMApp/Features/AuthorPresent
 
 ### 搜索、收藏与目标选择器的名称
 
-ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最多处理 100 个房间，通过三次集合查询读取群标题或私聊对端 ID；不读取、返回私聊缓存昵称及头像。查询结果只是下一次授权的路由事实，不授予展示权限。App 的 [`ConversationLabel`](../../IMApp/IMApp/Features/ConversationLabel.swift) 区分群标题、完整个人资料查询 key 与未知占位；收藏、转发和附件复制目标不再把私聊名称存为普通标题字符串。
+ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最多处理 100 个房间，通过三次集合查询读取群标题或私聊对端 ID；不读取、返回私聊缓存昵称及头像。查询结果只是下一次授权的路由事实，不授予展示权限。App 的 [`ConversationLabel`](../../IMApp/IMApp/Features/Chat/Shared/ConversationLabel.swift) 区分群标题、完整个人资料查询 key 与未知占位；收藏、转发和附件复制目标不再把私聊名称存为普通标题字符串。
 
 搜索筛选依据选中消息的原房间选择作者 context，房间内搜索固定使用当前房间。群和私聊作者都使用原房间的 `.room`，私聊只接受已知对端与本人；未知房间和不匹配主体不猜测关系。筛选代次隔离迟到的本地查询，包括 A→B→A 的重新选择与清除操作。名称和 VoiceOver 标签都由限期展示组件产生，不再读 `profileView` 缓存字符串。
 
-[`AuthorizedProfileNameView`](../../IMApp/IMApp/Features/AvatarPipeline.swift) 与头像视图共用权限、失效、前后台及账户关闭逻辑；纯名称路径不下载或解码图片。当前统一资料 HTTP 仍可能返回头像能力，名称组件忽略这些字节计划，本轮没有增加省略签名的请求字段。展示快照绑定完整资料 key，视图切换主体/上下文时立即拒绝旧值，无需等待异步 task 清空状态。名称允许两行，并保留现有选择控件的 identifier、按钮语义和选中状态。
+[`AuthorizedProfileNameView`](../../IMApp/IMApp/Shared/Avatar/AvatarPipeline.swift) 与头像视图共用权限、失效、前后台及账户关闭逻辑；纯名称路径不下载或解码图片。当前统一资料 HTTP 仍可能返回头像能力，名称组件忽略这些字节计划，本轮没有增加省略签名的请求字段。展示快照绑定完整资料 key，视图切换主体/上下文时立即拒绝旧值，无需等待异步 task 清空状态。名称允许两行，并保留现有选择控件的 identifier、按钮语义和选中状态。
 
 搜索、收藏、转发和附件复制选择页各自拥有独立的 list activation，不继承被模态页遮挡的聊天页面权限；同页重复目标合并读取。每个 key 仍独立授权，列表不能跨 viewer/context 共用访问决定，也不会打开群作者推送订阅。附件复制改为可持续更新名称的目标选择页，保存操作由页面 task 持有；缺少持久复制服务时明确失败，不把可选调用未执行解释为成功。已有导入、journal 与原操作恢复合同保持有效。
 

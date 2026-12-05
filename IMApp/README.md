@@ -81,23 +81,23 @@ OSS 与 ClamAV 适配；本地文件系统 provider 和 EICAR 无害扫描夹具
 
 ## 会话状态边界
 
-详情页持有独立的 [在线与输入状态 Store](IMApp/Features/ConversationActivityStore.swift) 和
-[群消息已读名单 Store](IMApp/Features/GroupReadReceiptStore.swift)，视图直接观察各自状态。
+详情页持有独立的 [在线与输入状态 Store](IMApp/Features/Chat/Shared/ConversationActivityStore.swift) 和
+[群消息已读名单 Store](IMApp/Features/Chat/Shared/GroupReadReceiptStore.swift)，视图直接观察各自状态。
 前者管理本页订阅消费者、输入租约和远端到期任务；页面观察任务退出时释放自己的共享订阅，
 线路订阅仍由 `RoomSubscriptionCoordinator` 统一持有，不影响其他订阅消费者。
 后者持有分页游标、请求身份和取消中的读取；切换消息或刷新先等待旧读取结束，再启动新请求，
 迟到结果不能覆盖新名单，已读成员窗口继续限制在 1,000 人。
 群公告、权限恢复、成员目录及管理确认统一由
-[群管理 Store](IMApp/Features/GroupManagementStore.swift)持有，群页面直接观察同一份权限与成员基线。
+[群管理 Store](IMApp/Features/Groups/Management/GroupManagementStore.swift)持有，群页面直接观察同一份权限与成员基线。
 群信息读取有独立的代次，时间线刷新不能废弃正在读取的权限；群信息失败只显示群管理反馈，
 不把可用的消息时间线标为失败。公告提交后只刷新群信息，不重新读取时间线。
-普通消息操作与群置顶共享[在途操作状态](IMApp/Features/ConversationMessageActionActivity.swift)，
+普通消息操作与群置顶共享[在途操作状态](IMApp/Features/Chat/Shared/ConversationMessageActionActivity.swift)，
 保持同一消息的互斥边界。持久操作仍由账户服务拥有，页面退出只停止观察。
-[输入与发送 Store](IMApp/Features/ConversationComposerStore.swift) 独立持有草稿、回复、提及、
+[输入与发送 Store](IMApp/Features/Chat/ChatRoom/ConversationComposerStore.swift) 独立持有草稿、回复、提及、
 附件选择以及发送进度观察。附件草稿通过页面独立任务恢复；发送前恢复草稿后再次检查导入状态，
 防止等待期间新开始的导入被跳过。发送权限读取采用独立代次，失败保留已确认限制并显示输入区反馈，
 不影响消息时间线。详情页只协调文本提交后的投影刷新；持久发送和文件交接仍由账户服务负责。
-[运行组装](IMApp/Features/AppRealtimeRuntime.swift)的主体是持有不可变服务引用的组合根，
+[运行组装](IMApp/App/AppRealtimeRuntime.swift)的主体是持有不可变服务引用的组合根，
 同文件中的操作适配器和连接覆盖状态各有自己的类型；账户运行任务由 runtime 管理。
 连接的策略恢复、消息恢复、覆盖状态、发布设置和设备进度循环由
 `DefaultClientRuntimeActivity` 统一运行：任一循环失败会取消其余循环并等待收尾，

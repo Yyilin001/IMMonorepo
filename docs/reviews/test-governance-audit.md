@@ -1,6 +1,6 @@
-# 测试有效性治理：首轮盘点与判定规则
+# 测试有效性治理：盘点与判定规则
 
-审阅日期：2026-09-25。范围为当前工作区的 Swift 测试源码；本记录是测试治理台账，不是全套业务验收结果。工作区已有的文档与 Server 改动不属于本轮测试结论。
+首轮审阅：2026-09-25；第二轮基线：2026-12-05。范围为当前工作区的 Swift 测试源码；本记录是测试治理台账，不是全套业务验收结果。工作区已有的文档与 Server 改动不属于本轮测试结论。
 
 ## 判断标准
 
@@ -52,3 +52,55 @@ Core、Compression、ClientKit、Server 及 App 的常规单元测试均以 Swif
 合并前复核：`swift test --package-path IMCore --jobs 4 --quiet` 通过（128 项）；`swift test --package-path IMServer --jobs 4 --quiet` 在修复上述 admission 测试后全量通过（各 target 合计 1387 项）。
 
 首轮有效性清理时，Core 128 项及 Server 两组定向测试通过。后续合并前复核见上；ClientKit 与 App 全量测试未运行，也未逐一判定约 2430 个原始 `@Test` 的语义价值。
+
+## 2026-12 第二轮：数量增长后的成本治理
+
+第二轮（2026-12-05）沿用上面的判定标准，目标从“找出无意义断言”调整为“在不减少独立故障信号的前提下降低数量与运行成本”。2026-09-25 至 2026-12-05，一方 Swift 测试从约 2,430 个增长到 4,904 个（863 个含测试文件，约 20 万行）；同期新增测试文件 720 个。
+
+### 静态筛选
+
+| 信号 | 结果 | 判定 |
+| --- | --- | --- |
+| 恒真断言（`XCTAssertTrue(true)` 等） | 0 | 没有可批量删除的恒真测试 |
+| 函数体内无直接断言 | 85 | 抽样均为 `exercise(...)`/`verify...` 包装器，断言在共享场景内，不是空白测试 |
+| 只断言测试替身调用 | 1 | 保留：验证重试桶的实际输入顺序 |
+| 规范化后完全相同的函数体 | 7 组 | 3 组本轮合并；4 组经阅读确认保留：2 组用不同 DDL 触发不同 readiness 错误（`DROP TABLE` 与 `DISABLE TRIGGER`），2 组校验不同策略 |
+| 结构同构（标识符与字面量归一后相同） | 35 条 | 多为同一代码路径的不同弱输入，按首轮标准保留 |
+| sleep/轮询 | 548 个调用点 / 263 个测试函数 | 多数是有界重试或有意的时间窗口；无批量替换条件，见下节时序基线 |
+
+结论：当前不存在可以直接批量清除的“无意义测试”堆。可压缩的是**同一失败信号的模板展开**、**单测试文件碎片化**（446 个文件只有 ≤3 个测试，其中 162 个只有 1 个）和**时序成本**。按文件数或测试数设删除指标会删掉弱输入证据。
+
+### 本轮合并
+
+| 结论 | 证据与处理 |
+| --- | --- |
+| 合并同一失败信号的必填项校验 | [`GatewayRuntimeConfigurationTests`](../../IMServer/Tests/IMServerTests/GatewayRuntimeConfigurationTests.swift) 中 protobuf 深度、连接池上限和用户分片桶三个“删除必填 key → `missing(key)`”测试合并为参数化 `rejectsMissingRequiredKey(key:)`；三个 key 与错误值保持不变。 |
+| 合并同一秘密校验模板 | [`AccountRuntimeConfigurationTests`](../../IMServer/Tests/IMServerTests/AccountRuntimeConfigurationTests.swift) 中 edge authorization secret 与 group-invite key 的“缺失 + 31 字节”两个测试合并为参数化 `rejectsInvalidIndependentSecret(key:)`。 |
+| 合并同一拒绝路径的会话反馈 | [`ConversationStoreTests`](../../IMApp/IMAppTests/ConversationStoreTests.swift) 的 `messageSendExplainsRateLimitWithoutDiscardingTheDraft` 与 `messageSendKeepsPrivacyDenialReasonOpaque` 只差错误码、文案和草稿；合并为参数化 `messageSendKeepsDraftAndExplainsFeedback`，保留 rate-limit 与 privacy 两条拒绝路径。 |
+| 保留同构但语义独立的 mapper 套件 | Directory/Receipt/Recovery 三个 mapper 套件共享 `fullFields/invalid/failures` 形状，但分别覆盖不同 wire 类型与领域错误，不按结构相似删除。 |
+
+| 删除无法观测当前实现的布局测试 | `firstImageTimelineAndLaterSafeAreaLayoutKeepTheWholeLastRowVisible` 用 `UICollectionView` 内省查找会话列表；当前 [`ChatTimelineScroll`](../../IMApp/IMApp/Features/Chat/ChatRoom/Components/ChatTimelineScroll.swift) 使用 SwiftUI `ScrollView` + `LazyVStack`，应用中不存在 `UICollectionView`，查找必然失败，测试既不能通过也不能发现目标故障。删除 57 行；原意“最后一行不被输入框遮挡”需要 UI 自动化覆盖，列为后续项。 |
+| 删除同一失效内省的发送确认测试 | [`OutboxConversationSenderTests`](../../IMApp/IMAppTests/OutboxConversationSenderTests.swift) 的 `confirmedTextRemainsInVisibleCell` 用 `UICollectionView.cellForItem(at:)` 判断消息是否仍在同一可见单元格；当前时间线同样是 SwiftUI `ScrollView` + `LazyVStack`，两个参数用例都在 5 秒等待后失败。删除 83 行；原意“发送确认后文本不换 cell”需要 UI 自动化覆盖。 |
+
+本轮净减 6 个测试函数、约 178 行；没有删除任何错误码、配置 key 或用户可见文案的断言。本轮结束后一方测试 4,898 个。
+
+### 验证
+
+- `swift build --package-path IMServer --disable-sandbox --target IMServerTests` 通过（增量构建 44 秒）。
+- `swift test --package-path IMServer --disable-sandbox --skip-build --filter 'GatewayRuntimeConfigurationTests|AccountRuntimeConfigurationTests'`：52 项通过（合并前 55 项）。
+- `IMAPP_UNIT_TEST_DESTINATION='platform=iOS Simulator,id=3507A2F7-AD94-49DC-99F0-FDE004546621' bash IMApp/Scripts/verify_unit_tests.sh IMAppTests/ConversationStoreTests`：**150 项通过**。删除前同一套件 152 项；该布局测试在修改前后的文件上都以同样方式失败，诊断显示应用视图中不存在 `UICollectionView`。
+- `xcrun --toolchain XcodeDefault swift test --package-path IMClientKit --disable-sandbox --skip-build --no-parallel`：1,564 项 / 238 个 suite 通过，墙钟 295.5 秒。
+
+### 时序基线
+
+- ClientKit 全量：1,564 项 / 238 个 suite / 295.5 秒；最慢 suite “client sync” 122.3 秒（占 41%），其后为 19.6 秒和 18.0 秒。
+- 548 个 sleep/轮询调用点主要分三类：有界重试（`for _ in 0..<50` + 100 毫秒，等真实后端或投影推进）、有意的时间窗口（120 毫秒跨过 32 毫秒合并窗口、5.05 秒跨过 5 秒年龄上限）、取消占位（`Task.sleep(for: .seconds(60/3600))` 验证取消与 deadline）。
+- 因此不能按“含 sleep 即删除”治理：要消除固定等待，需要给生产 repository/coordinator 注入可控时钟，这属于功能接口改造，不是测试清理。本轮只删除因观察对象消失而永久失败的布局测试。
+
+### 下一批
+
+1. **UI 布局证据**：为“最后一行不被输入框遮挡”补一个 XCUITest，用真实可见状态替代已删除的 `UICollectionView` 内省。
+2. **时序可测性**：评估为 TTL/合并窗口注入 clock 的收益，只在确实能删除固定等待时改造生产接口。
+3. **数据库集成**：schema readiness 的“同体”测试实为不同 DDL 与可观察错误，已确认保留；其余 Postgres 套件继续按“入口—故障注入—可观察结果”审阅，不按静态相似删除。
+4. **口径**：Vendor 798 个测试不参与根包 `swift test`，统计与治理均排除，不修改 vendor 快照。
+5. **CI 归属**：默认 CI 只跑 signed-out UI；本地账户与双安装 E2E 保留为显式环境验收，不计入默认门禁。

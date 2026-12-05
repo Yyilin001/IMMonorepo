@@ -43,18 +43,18 @@ App 基线为 iOS 26；ClientKit 当前为 Swift tools 6.2、iOS 26/macOS 15，C
 | 认证恢复 | [AuthSession](../../IMClientKit/Sources/IMClientKit/AuthSession.swift) 已持久化 refresh operation、单飞、串行凭据 I/O；另有签发/撤销恢复 store | 复用当前设备凭据协议，不另建通用 OAuth 体系，不把凭据写入业务 operation 表 |
 | 账户存储 | [AccountLocalStoreOwner](../../IMClientKit/Sources/IMClientKit/AccountLocalStoreOwner.swift) 按账号散列和 incarnation 定位目录；普通 close 保留数据库与 outbox | 复用同账号恢复和具体 store 对象关闭；显式擦除与普通退出分开 |
 | 实时连接 | [TLSFrameConnection](../../IMClientKit/Sources/IMClientKit/TLSFrameConnection.swift) 有 generation/waiter 栅栏、请求硬截止、在途上限与帧上限 | 保留；增加每类请求 deadline、调度许可与细分连接观测 |
-| 命令调度 | [OperationWorkDispatcher](../../IMClientKit/Sources/IMClientKit/OperationWorkDispatcher.swift) 从持久队首认领有界领域步骤；[App 装配](../../IMApp/IMApp/Features/AppStore.swift) 注册领域 handler；叶子请求由 [AccountWorkScheduler](../../IMClientKit/Sources/IMClientKit/Networking/AccountWorkScheduler.swift) 分配网络许可 | 验证同 orderingKey 串行、不同实体并发、取消排空与全 App 故障链路 |
+| 命令调度 | [OperationWorkDispatcher](../../IMClientKit/Sources/IMClientKit/OperationWorkDispatcher.swift) 从持久队首认领有界领域步骤；[App 装配](../../IMApp/IMApp/App/AppStore.swift) 注册领域 handler；叶子请求由 [AccountWorkScheduler](../../IMClientKit/Sources/IMClientKit/Networking/AccountWorkScheduler.swift) 分配网络许可 | 验证同 orderingKey 串行、不同实体并发、取消排空与全 App 故障链路 |
 | 重试唤醒 | [CommandRetryScheduler](../../IMClientKit/Sources/IMClientKit/CommandRetryScheduler.swift) 先订阅后查询、按持久时间唤醒 | 保留此可靠唤醒模式，扩展到 HTTP 操作、资源和查询，不增加固定轮询 |
 | 消息执行 | [MessageSendWork](../../IMClientKit/Sources/IMClientKit/MessageSendWork.swift) 复用稳定 clientMessageID；SendIntent 原子移交公共 work | 最新生命周期/容量测试与全量 App 验收；不保留旧发送执行引擎 |
 | 操作恢复 | [消息变更恢复](../../IMClientKit/Sources/IMClientKit/MessageMutationWork.swift) 与发送已接公共执行事实；群头像保留专属恢复 | 验证原身份、首次期限、原回执与关闭竞争；未知不得写成拒绝 |
 | 过期处理 | [GRDB 操作存储](../../IMClientKit/Sources/IMClientKit/GRDBOperationWorkStore.swift) 在 claim 时区分未发送过期与已提交后的原身份核对；[策略](../../IMCore/Sources/IMCore/IdempotencyPolicy.swift) 为客户端 30 天/服务端最少 35 天 | 验证首次受理期限、重放窗口和结果查询在各领域的一致性；未知结果不能写成拒绝 |
-| 个人资料 | [资料页](../../IMApp/IMApp/Features/PublicIdentitySettingsUI.swift) 已有持久 ProfileIntent 与冲突处理；[HTTP client](../../IMClientKit/Sources/IMClientKit/HTTPOwnProfileClient.swift) 已支持 operationID/revision | 保留意图、原操作恢复及上传依赖；补完整故障链路验收 |
+| 个人资料 | [资料页](../../IMApp/IMApp/Features/Profile/Identity/PublicIdentitySettingsUI.swift) 已有持久 ProfileIntent 与冲突处理；[HTTP client](../../IMClientKit/Sources/IMClientKit/HTTPOwnProfileClient.swift) 已支持 operationID/revision | 保留意图、原操作恢复及上传依赖；补完整故障链路验收 |
 | 资料服务端 | [PostgresProfileUpdateStore](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift) 事务写资料、不可变操作回执和资料传播 outbox；支持 query/close | 保留原操作回执与当前实体快照的区分，验证提交与关闭竞争 |
 | 资料/头像展示 | [ProfilePresentationRepository](../../IMClientKit/Sources/IMClientKit/ProfilePresentationRepository.swift) 已有可见兴趣、请求合并、lease、并发/容量限制 | 复用，不绕过；统一调度只提供资源许可，展示授权仍归领域 Repository |
 | 上传恢复 | [ResourceTransferEngine](../../IMClientKit/Sources/IMClientKit/ResourceTransferEngine.swift) 持久 journal、短步骤调度、状态核对；支持 whole PUT 与本地 multipart | 持久化 part 级进度，按服务能力选择模式；Ready 之前不得绑定业务成功 |
 | 下载 | [MediaTransfer](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift) 已有 Range journal、完整 GET 回退、长度与 SHA-256 核验 | 验证真实 provider 与重启恢复；不把「文件任务可重新发起」称为字节续传 |
-| App 资源循环 | [DurableConversationSendService](../../IMApp/IMApp/Features/DurableConversationSendService.swift) 已改持久到期与订阅唤醒；资源上传有独立账户 activity | 验证空闲无扫描、依赖就绪唤醒、预算与冷却跨重启、唯一所有者 |
-| 重连/启动 | [AppStore](../../IMApp/IMApp/Features/AppStore.swift) 已有账户运行时与离线只读入口；[ClientRuntime](../../IMClientKit/Sources/IMClientKit/ClientRuntime.swift) 已分开连接就绪与追赶，仍须全入口生命周期验收 | 重连归账户运行时；认证连接就绪与历史追赶分开，循环及时启动 |
+| App 资源循环 | [DurableConversationSendService](../../IMApp/IMApp/Features/Chat/ChatRoom/DurableConversationSendService.swift) 已改持久到期与订阅唤醒；资源上传有独立账户 activity | 验证空闲无扫描、依赖就绪唤醒、预算与冷却跨重启、唯一所有者 |
+| 重连/启动 | [AppStore](../../IMApp/IMApp/App/AppStore.swift) 已有账户运行时与离线只读入口；[ClientRuntime](../../IMClientKit/Sources/IMClientKit/ClientRuntime.swift) 已分开连接就绪与追赶，仍须全入口生命周期验收 | 重连归账户运行时；认证连接就绪与历史追赶分开，循环及时启动 |
 
 额外核对：当前默认不依赖 Redis 或 NATS；NATS 只作可丢失提示。服务端已经有 RoomRef/activation fence、按工作类型隔离的数据库预算，不应再引入一套绕过 owner 的全局写服务。
 

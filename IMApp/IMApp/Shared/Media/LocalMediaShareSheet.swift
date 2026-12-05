@@ -1,0 +1,49 @@
+import Foundation
+import IMClientKit
+import IMCore
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+struct LocalMediaShareSheet: UIViewControllerRepresentable {
+    let lease: ConversationMediaFileLease
+    func makeCoordinator() -> Coordinator { Coordinator(lease: lease) }
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        // UIKit vends its native URL representation and sandbox extension.
+        // This is a named FileStore export lease, never a provider/signed URL
+        // or the canonical cache path. The coordinator survives nested export.
+        let controller = UIActivityViewController(activityItems: [lease.fileURL], applicationActivities: nil)
+        let coordinator = context.coordinator
+        controller.completionWithItemsHandler = { _, _, _, _ in coordinator.finish() }
+        return controller
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) { }
+    static func prepareLease(_ original: ConversationMediaFileLease, kind: MediaPresentation.Kind,
+                             contentType: String, displayName: ResourceDisplayName?) async throws -> ConversationMediaFileLease {
+        do {
+            let ext = (UTType(mimeType: contentType) ?? .data).preferredFilenameExtension ?? "dat"
+            let name = try ResourceExportFileName(displayName?.value ?? (title(for: kind) + "." + ext))
+            let exported = try await original.forExport(fileName: name)
+            await original.release()
+            return exported
+        } catch { await original.release(); throw error }
+    }
+    private static func title(for kind: MediaPresentation.Kind) -> String {
+        switch kind { case .image: "图片"; case .animatedImage: "动图"; case .video: "视频"; case .audio: "音频"; case .file: "文件" }
+    }
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: Coordinator) {
+        // An account/page removal also terminates the presented controller.
+        // Do not release merely because the source row has disappeared.
+        if controller.presentingViewController != nil {
+            controller.dismiss(animated: false) { coordinator.finish() }
+        } else { coordinator.finish() }
+    }
+    @MainActor final class Coordinator {
+        private var lease: ConversationMediaFileLease?
+        init(lease: ConversationMediaFileLease) { self.lease = lease }
+        func finish() {
+            let retained = lease; lease = nil
+            Task { await retained?.release() }
+        }
+    }
+}

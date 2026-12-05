@@ -56,9 +56,9 @@
 3. **完成通知不等于对象验证。** [当前 complete](../../IMServer/Sources/IMServerInfrastructure/PostgresMediaStore.swift)根据 grant 和数据库状态进入 scanning；生产还需要核验存储里的精确对象版本、大小和摘要。
 4. **普通上传与多 owner 存在拓扑缺口。** [Account 装配](../../IMServer/Sources/IMAccountServerApp/main.swift)将上传 metadata 写入 control/default database；[消息接受](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteMediaAcceptance.swift)检查 room owner 本地 `media_objects`。已查路径没有普通上传到异库房间的导入协议；已有跨库导入属于转发流程。
 5. **临时寿命与资源寿命混用。** `expires_at` 既用于临时资源又参与再次引用检查；已有消息的下载与保留另有条件。应拆成上传到期、未绑定清理期限、绑定保留期限。
-6. **客户端任务尚不持久。** [附件服务](../../IMApp/IMApp/Features/ConversationAttachmentService.swift)重试生成新 ID，重启会清理没有持久记录的 staging；[传输器](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)明确只支持前台。现有消息 outbox 不覆盖上传之前的任务。
-7. **缓存没有形成完整命中路径。** [下载服务](../../IMApp/IMApp/Features/ConversationMediaDownloadService.swift)重新授权后仍下载文件；[展示模型](../../IMCore/Sources/IMCore/MediaReference.swift)只有类别、MIME 和大小，缺尺寸、时长、内容摘要和 variants。
-8. **聊天展示尚未接入作者资料。** [消息 UI 转换](../../IMApp/IMApp/Features/ConversationDataSource.swift)只用 sender ID 判断是否自己发送；消息气泡、会话列表头像仍需实现。群名册每页最多 100 人，只包含公开名称等基础身份。
+6. **客户端任务尚不持久。** [附件服务](../../IMApp/IMApp/Features/Chat/ChatRoom/ConversationAttachmentService.swift)重试生成新 ID，重启会清理没有持久记录的 staging；[传输器](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)明确只支持前台。现有消息 outbox 不覆盖上传之前的任务。
+7. **缓存没有形成完整命中路径。** [下载服务](../../IMApp/IMApp/Features/Chat/Shared/ConversationMediaDownloadService.swift)重新授权后仍下载文件；[展示模型](../../IMCore/Sources/IMCore/MediaReference.swift)只有类别、MIME 和大小，缺尺寸、时长、内容摘要和 variants。
+8. **聊天展示尚未接入作者资料。** [消息 UI 转换](../../IMApp/IMApp/Features/Chat/Shared/ConversationDataSource.swift)只用 sender ID 判断是否自己发送；消息气泡、会话列表头像仍需实现。群名册每页最多 100 人，只包含公开名称等基础身份。
 9. **草案基线中的资料变化仅覆盖部分私聊受众。** 原公开资料 worker枚举已有消息的私聊对端，不做全群分发；草案基线的群昵称写入没有对应群日志变更事件。当前工作区将普通修改改为作者变更发布，并以[安全失效 worker](../../IMServer/Sources/IMServerInfrastructure/ProfileSecurityInvalidationWorker.swift)承接停用/隐藏的持久失效；验证与剩余边界见[作者资料实施记录](author-presentation-implementation.md)。
 10. **客户端资料缓存缺少上下文。** [资料仓储](../../IMClientKit/Sources/IMClientKit/ProfileRepository.swift)尚无跨调用合并、TTL 或 in-flight 共享；本地资料按 user ID 存储，不能作为所有上下文的访问资格。
 11. **草案基线中的资料查询缺少跨库授权。** 旧查询曾在 control 库读取本地房间成员关系，现已退役；当前 [资料展示接线](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/ResourceProfilePresentationWiring.swift)组合控制域合批读取与房间 Actor 授权，当前边界及验收见[实施记录](resource-system-implementation.md)。

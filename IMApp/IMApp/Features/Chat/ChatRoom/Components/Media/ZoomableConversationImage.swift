@@ -1,0 +1,77 @@
+import Foundation
+import IMClientKit
+import IMCore
+import SwiftUI
+import UIKit
+
+struct ZoomableConversationImage: View {
+    let image: UIImage
+    var loadOriginal: (@MainActor () async -> UIImage?)? = nil
+    @Namespace private var transition
+    @State private var selection: Selection?
+
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let image: UIImage
+    }
+
+    var body: some View {
+        Button { selection = Selection(image: image) } label: {
+            Image(uiImage: image).resizable().scaledToFit()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看大图")
+        .accessibilityIdentifier("im.message.image.open")
+        .imageTransition(transition, source: true)
+        .fullScreenCover(item: $selection) { selected in
+            NavigationStack {
+                ConversationOriginalImageView(preview: selected.image, loadOriginal: loadOriginal)
+                    .ignoresSafeArea()
+                    .background(.black)
+                    .navigationTitle("图片")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarColorScheme(.dark, for: .navigationBar)
+                    .toolbarBackground(.hidden, for: .navigationBar)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("关闭", systemImage: "xmark") { selection = nil }
+                                .accessibilityIdentifier("im.message.image.close")
+                        }
+                    }
+            }
+            .imageTransition(transition, source: false)
+        }
+    }
+}
+
+/// Open immediately with the thumbnail. Original transfer belongs to this
+/// presentation's task and never changes the chat row's dimensions or pixels.
+private struct ConversationOriginalImageView: View {
+    let preview: UIImage
+    let loadOriginal: (@MainActor () async -> UIImage?)?
+    @State private var original: UIImage?
+    @State private var failed = false
+    @State private var retry = 0
+    var body: some View {
+        ConversationImageZoomView(image: original ?? preview)
+            .overlay(alignment: .bottom) {
+                if failed { Button("重试加载原图") { retry += 1 }.padding().tint(.white) }
+            }
+            .task(id: retry) {
+                guard let loadOriginal else { return }
+                failed = false
+                let value = await loadOriginal()
+                guard !Task.isCancelled else { return }
+                original = value; failed = value == nil
+            }
+    }
+}
+
+private extension View {
+    @ViewBuilder func imageTransition(_ namespace: Namespace.ID, source: Bool) -> some View {
+        if #available(iOS 18, *) {
+            if source { matchedTransitionSource(id: "image", in: namespace) }
+            else { navigationTransition(.zoom(sourceID: "image", in: namespace)) }
+        } else { self }
+    }
+}

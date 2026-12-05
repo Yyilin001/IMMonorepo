@@ -192,7 +192,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 | [SessionHTTPAuthorization](../../IMClientKit/Sources/IMClientKit/SessionHTTPAuthorization.swift) | 保留 epoch/token 栅栏；提供刷新结果给语义执行器，清楚区分普通 401 与会话终止 |
 | [HTTPAuthTransport](../../IMClientKit/Sources/IMClientKit/HTTPAuthTransport.swift) 及 HTTP clients | 归一化状态码、错误码、Retry-After、协议失败；不再压成无信息 networkFailure |
 | ClientKit 新 Networking 区域 | HTTPExecutor、AccountWorkScheduler、QueryCoordinator、QualityObserver、NetworkMetrics |
-| [AppStore](../../IMApp/IMApp/Features/AppStore.swift) 与 [AppRealtimeRuntime](../../IMApp/IMApp/Features/AppRealtimeRuntime.swift) | 新 AccountRuntime 装配；网络恢复所有权移出 UI；HTTP/TCP 独立可用 |
+| [AppStore](../../IMApp/IMApp/App/AppStore.swift) 与 [AppRealtimeRuntime](../../IMApp/IMApp/App/AppRealtimeRuntime.swift) | 新 AccountRuntime 装配；网络恢复所有权移出 UI；HTTP/TCP 独立可用 |
 | [ClientSessionBootstrapper](../../IMClientKit/Sources/IMClientKit/ClientSessionBootstrapper.swift) 与 [AccountLocalStoreOwner](../../IMClientKit/Sources/IMClientKit/AccountLocalStoreOwner.swift) | 本地只读恢复与在线认证激活分开；Keychain/安装/退出标记仍是开启本地投影的前提 |
 | [ClientRuntime](../../IMClientKit/Sources/IMClientKit/ClientRuntime.swift) | 连接就绪与追赶分开，及时启动心跳/reader，等待者取消不取消整个账户运行时 |
 
@@ -216,7 +216,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 ### 修改落点
 
-- [PublicIdentitySettingsUI](../../IMApp/IMApp/Features/PublicIdentitySettingsUI.swift)：store 只维护编辑草稿、观察保存 intent；生成 operation 的逻辑移到持久化 Service。
+- [PublicIdentitySettingsUI](../../IMApp/IMApp/Features/Profile/Identity/PublicIdentitySettingsUI.swift)：store 只维护编辑草稿、观察保存 intent；生成 operation 的逻辑移到持久化 Service。
 - [HTTPOwnProfileClient](../../IMClientKit/Sources/IMClientKit/HTTPOwnProfileClient.swift)：字段 patch、原回执/当前快照分离、recover/close，统一错误。
 - 新 `ProfileIntent`/`ProfileIntentEngine`/GRDB payload：原子保存意图、附件引用及公共 work；同 profile 顺序。
 - [VaporProfileUpdateRoutes](../../IMServer/Sources/IMServerHTTP/VaporProfileUpdateRoutes.swift)、[PostgresProfileUpdateStore](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift)：提交与关闭共享锁，写不可变原回执和确定终态；保持资源绑定/GC 事务。
@@ -305,7 +305,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 | W5.1 | `ResourceUploadControlling` 扩展有界 part target/status/finalize；provider adapter 返回实际能力 | 本地参考 multipart adapter 合同与重复 part/finalize 组件测试 |
 | W5.2 | [HTTPResourceUploadClient](../../IMClientKit/Sources/IMClientKit/HTTPResourceUploadClient.swift)、[ResourceTransferEngine](../../IMClientKit/Sources/IMClientKit/ResourceTransferEngine.swift) + part journal | 中断/重启只上传缺失 part；签名过期不丢进度；服务端原生 part 状态为权威 |
 | W5.3 | [MediaTransfer](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift) + download journal + local Range adapter | 206/200/416、换版本、摘要失败、落盘中断与最终 rename 恢复 |
-| W5.4 | [DurableConversationSendService](../../IMApp/IMApp/Features/DurableConversationSendService.swift) 拆出短步骤、事件唤醒和独立状态查询 | 无每 5 秒全量扫描；慢上传不挡群头像核对；所有直接重试入口经 scheduler |
+| W5.4 | [DurableConversationSendService](../../IMApp/IMApp/Features/Chat/ChatRoom/DurableConversationSendService.swift) 拆出短步骤、事件唤醒和独立状态查询 | 无每 5 秒全量扫描；慢上传不挡群头像核对；所有直接重试入口经 scheduler |
 | W5.5 | 新后台 coordinator、AppDelegate 事件桥接、专用暂存保护策略 | task 映射/孤儿恢复/晚回调/登出隔离组件测试；平台实测另列 |
 | W5.6 | Server 狭义后台对象授权、逐计划资格、撤销与 provider 限制 | 不延长普通 presentation/activation lease；过期/撤销/越界 part 均拒绝 |
 | W5.7 | 现存系统任务计入 scheduler、锁屏结果交接和暂存容量 | 前后台无重复 owner；无完成回包按原 session 核对；锁屏不死等业务库 |

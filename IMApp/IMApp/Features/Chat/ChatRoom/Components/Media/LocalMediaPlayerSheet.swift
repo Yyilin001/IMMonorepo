@@ -1,0 +1,63 @@
+import AVKit
+import Foundation
+import IMClientKit
+import IMCore
+import Observation
+import SwiftUI
+import UIKit
+
+@MainActor
+struct LocalMediaPlayerSheet: View {
+    let downloaded: DownloadedConversationMedia
+    let kind: MediaPresentation.Kind
+    let accessibilityIdentifier: String
+    let onUnavailable: @MainActor () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model = LocalMediaPlayerModel()
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if kind == .video, let player = model.player {
+                    VideoPlayer(player: player)
+                        .accessibilityLabel("视频播放器")
+                } else {
+                    VStack(spacing: 20) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 44))
+                            .accessibilityHidden(true)
+                        Button(model.isPlaying ? "暂停音频" : "播放音频", systemImage: model.isPlaying ? "pause.circle.fill" : "play.circle.fill") {
+                            model.togglePlayback()
+                        }
+                        .font(.title2)
+                        .disabled(model.player == nil)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityValue(model.isPlaying ? "正在播放" : "已暂停")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .accessibilityIdentifier(accessibilityIdentifier)
+            .navigationTitle(kind == .video ? "视频" : "音频")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { model.stop(); return }
+            switch await model.prepare(downloaded) {
+            case .unavailable:
+                onUnavailable(); dismiss()
+            case .ready, .cancelled, .failed:
+                break
+            }
+        }
+        .onDisappear { model.stop() }
+    }
+}
+
+/// A system share has a file lifetime independent from the source list row.

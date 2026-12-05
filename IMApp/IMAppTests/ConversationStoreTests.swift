@@ -37,53 +37,6 @@ struct ConversationStoreTests {
         #expect(try !centerIsRed(outgoing: false))
     }
 
-    @Test func firstImageTimelineAndLaterSafeAreaLayoutKeepTheWholeLastRowVisible() async throws {
-        await UITestWindowOwnership.acquire()
-        defer { UITestWindowOwnership.release() }
-        let messages = try (0..<9).map { index in
-            let media = MediaReference(mediaID: .init(uuid: UUID()))
-            return ConversationMessageItem(id: UUID().uuidString, roomSequence: UInt64(index + 1), revision: 1,
-                text: "Photo \(index)", media: [media],
-                mediaPresentations: [try .init(mediaID: media.mediaID, kind: .image, contentType: "image/png", byteCount: 4)],
-                createdAt: Date(timeIntervalSince1970: Double(index)), isOutgoing: true, isWithdrawn: false)
-        }
-        let store = makeConversationDetailStore(dataSource: ConversationDataSourceFake(summaries: [], messages: messages),
-            sender: nil, userID: UUID().uuidString, roomID: UUID().uuidString)
-        await store.refresh()
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previous = scene.windows.first(where: \.isKeyWindow)
-        let host = UIHostingController(rootView: NavigationStack { ConversationDetailView(store: store) })
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = host; window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        func collection(in view: UIView) -> UICollectionView? {
-            if let result = view as? UICollectionView, result.numberOfSections > 0,
-               result.numberOfItems(inSection: 0) == messages.count { return result }
-            for child in view.subviews { if let result = collection(in: child) { return result } }
-            return nil
-        }
-        func settledTail() async throws {
-            var stableFrames = 0
-            let deadline = ContinuousClock.now + .seconds(5)
-            while ContinuousClock.now < deadline {
-                window.layoutIfNeeded(); host.view.layoutIfNeeded()
-                if let list = collection(in: host.view), list.bounds.height > 0,
-                   let last = list.layoutAttributesForItem(at: .init(item: messages.count - 1, section: 0)) {
-                    let edge = list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom
-                    let gap = max(0, edge - list.contentOffset.y)
-                    let tailIsVisible = last.frame.maxY <= list.bounds.maxY - list.adjustedContentInset.bottom + 1
-                    stableFrames = gap <= 1 && tailIsVisible ? stableFrames + 1 : 0
-                    if stableFrames >= 5 { return }
-                }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            Issue.record("Last image row must settle completely above the composer and safe area")
-        }
-        try await settledTail()
-        host.additionalSafeAreaInsets.bottom = 80
-        try await settledTail()
-    }
-
     @Test func initialMessageSnapshotDoesNotWaitForImageAuthorizationOrDecode() async throws {
         let media = MediaReference(mediaID: .init(uuid: UUID()))
         let message = ConversationMessageItem(id: UUID().uuidString, revision: 1, text: "",
@@ -1082,40 +1035,28 @@ struct ConversationStoreTests {
         #expect(store.composer.sendFeedback == nil)
     }
 
-    @Test func messageSendExplainsRateLimitWithoutDiscardingTheDraft() async {
+    @Test("message send keeps the draft and explains a policy rejection", arguments: [
+        ("RATE_LIMITED", "发送失败：发送频率已达上限，请稍后再试。", "稍后再发"),
+        ("FORBIDDEN", "当前无法向此会话发送消息。", "陌生消息"),
+    ])
+    func messageSendKeepsDraftAndExplainsFeedback(
+        code: String, feedback: String, draft: String
+    ) async {
         let source = ConversationDataSourceFake(summaries: [], messages: [])
-        let sender = ConversationSenderFake(result: .rejected(code: "RATE_LIMITED"))
+        let sender = ConversationSenderFake(result: .rejected(code: code))
         let store = makeConversationDetailStore(
             dataSource: source,
             sender: sender,
             userID: "current-user",
             roomID: "room-a"
         )
-        store.composer.draft = "稍后再发"
+        store.composer.draft = draft
 
         await store.sendDraft()
 
-        #expect(store.composer.draft == "稍后再发")
-        #expect(store.composer.sendFeedback == "发送失败：发送频率已达上限，请稍后再试。")
-        #expect(await sender.sentMessages() == [.init(text: "稍后再发", roomID: "room-a")])
-    }
-
-    @Test func messageSendKeepsPrivacyDenialReasonOpaque() async {
-        let source = ConversationDataSourceFake(summaries: [], messages: [])
-        let sender = ConversationSenderFake(result: .rejected(code: "FORBIDDEN"))
-        let store = makeConversationDetailStore(
-            dataSource: source,
-            sender: sender,
-            userID: "current-user",
-            roomID: "room-a"
-        )
-        store.composer.draft = "陌生消息"
-
-        await store.sendDraft()
-
-        #expect(store.composer.draft == "陌生消息")
-        #expect(store.composer.sendFeedback == "当前无法向此会话发送消息。")
-        #expect(await sender.sentMessages() == [.init(text: "陌生消息", roomID: "room-a")])
+        #expect(store.composer.draft == draft)
+        #expect(store.composer.sendFeedback == feedback)
+        #expect(await sender.sentMessages() == [.init(text: draft, roomID: "room-a")])
     }
 
     @Test func attachmentOnlyMessageFreezesIntentAndTransfersFileOwnership() async throws {

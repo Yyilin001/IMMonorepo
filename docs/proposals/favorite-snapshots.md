@@ -43,7 +43,7 @@
 | PostgreSQL 与房间链路 | 从 [schema](../../IM/sql/schema.sql) 删除 `user_message_favorites`、旧索引及指向消息和房间的外键。删除[原会话偏好存储](../../IMServer/Sources/IMServerInfrastructure/PostgresConversationCapabilitiesStore.swift) 的收藏提交分支，以及 RoomRef administration、Gateway、偏好恢复接口、回执与用户投影中的旧收藏分支。创建时仍可调用已有的授权读取能力。 |
 | 协议与生成物 | 从 [Protobuf 源文件](../../Protocol/im_realtime/realtime.proto) 和 Core 模型删除 `SetMessageFavorite`、`MessageFavoriteChanged`、旧收藏命令、偏好枚举与回执变体。移除网络注册、编解码与旧事件类型，重新生成两端代码。退役字段号不复用，不留下接受旧请求的处理器。 |
 | SQLite 与 iOS 客户端库 | 删除 `message_favorites`、收藏专属索引、旧投影写入，以及[原本地消息存储中的关联分页](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift)。删除时间线的 `favoritedMessageIDs` 批量查询、`isFavorited`、`setFavorite(..., isFavorited:)` 和个人偏好队列里的收藏分支。由 `IMClientKit` 提供快照操作。 |
-| iOS | 删除「收藏设置 → 设为收藏 / 取消收藏」、聊天星标、收藏专属「待同步设置」条目和收藏页跳回消息的导航。所有收藏入口统一打开快照列表及详情。更新 [iOS 适配器](../../IMApp/IMApp/Features/AppRealtimeRuntime.swift)及页面调用。保留搜索等其他功能的消息定位。 |
+| iOS | 删除「收藏设置 → 设为收藏 / 取消收藏」、聊天星标、收藏专属「待同步设置」条目和收藏页跳回消息的导航。所有收藏入口统一打开快照列表及详情。更新 [iOS 适配器](../../IMApp/IMApp/App/AppRealtimeRuntime.swift)及页面调用。保留搜索等其他功能的消息定位。 |
 | 初始化、测试与文档 | 更新服务端 schema readiness、SQL 合同、客户端建库及重建逻辑、同步全量快照、测试替身和生成脚本。删除只证明旧收藏开关、反向定位和偏好回执的用例，替换为下表验收项。已将[原偏好合同](personal-preference-operation-contract.md)收窄为会话偏好，并更新对应能力清单。 |
 
 **清理边界。** 置顶会话、隐藏、静音继续使用现有个人偏好队列、回执表和恢复接口。只删除其中的收藏分支及旧收藏记录。群置顶消息、搜索跳转、公共离线任务调度、用户同步日志和资源回收仍有其他调用方，不整套删除。

@@ -104,32 +104,20 @@ struct AccountRuntimeConfigurationTests {
         }
     }
 
-    @Test("account service rejects a missing or undersized edge authorization secret")
-    func rejectsInvalidEdgeAuthorizationSecret() {
+    @Test("account service fails closed without an independent 256-bit secret", arguments: [
+        "IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64",
+        "IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64",
+    ])
+    func rejectsInvalidIndependentSecret(key: String) {
         var missingValues = values
-        missingValues.removeValue(forKey: "IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64")
-        #expect(throws: GatewayRuntimeConfigurationError.missing("IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64")) {
+        missingValues.removeValue(forKey: key)
+        #expect(throws: GatewayRuntimeConfigurationError.missing(key)) {
             _ = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(missingValues))
         }
 
         var undersizedValues = values
-        undersizedValues["IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64"] = Data(repeating: 5, count: 31).base64EncodedString()
-        #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64")) {
-            _ = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(undersizedValues))
-        }
-    }
-
-    @Test("account service fails closed without an independent group-invite key")
-    func rejectsInvalidGroupInviteKey() {
-        var missingValues = values
-        missingValues.removeValue(forKey: "IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64")
-        #expect(throws: GatewayRuntimeConfigurationError.missing("IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64")) {
-            _ = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(missingValues))
-        }
-
-        var undersizedValues = values
-        undersizedValues["IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64"] = Data(repeating: 5, count: 31).base64EncodedString()
-        #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64")) {
+        undersizedValues[key] = Data(repeating: 5, count: 31).base64EncodedString()
+        #expect(throws: GatewayRuntimeConfigurationError.invalid(key)) {
             _ = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(undersizedValues))
         }
     }

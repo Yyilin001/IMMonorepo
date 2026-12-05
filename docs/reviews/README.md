@@ -14,7 +14,8 @@
 | --- | --- |
 | 如何逐项审核设计、实现与体验（执行计划，非通过证明） | [设计与实现质量审核蓝图](design-implementation-review-blueprint.md) |
 | 房间实时投递与账户在线覆盖 | [房间 Relay 实现](room-subscription-relay-implementation.zh-CN.md)、[账户成员覆盖](account-membership-incremental-audit.md) |
-| 如何判断测试是否有独立验证价值（首轮治理台账） | [测试有效性治理](test-governance-audit.md) |
+| 如何判断测试是否有独立验证价值（两轮治理台账） | [测试有效性治理](test-governance-audit.md) |
+| 哪些 View 只做渲染、哪些持有状态或副作用 | [View 职责核查](view-responsibility-audit.md) |
 | 账号密码变更、离线恢复码、断言版本与登录限流 | [账号认证生命周期](account-authentication-lifecycle.md) |
 | 系统由哪些组件组成、消息怎么流动 | [当前系统架构](../current-system-map.md) |
 | 现在有哪些能力、证据到什么等级 | [当前实现与发布证据](../../IM/docs/implementation-status.md) |

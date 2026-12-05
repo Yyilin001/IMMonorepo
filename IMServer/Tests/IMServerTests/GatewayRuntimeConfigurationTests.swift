@@ -439,11 +439,15 @@ struct GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("runtime requires an explicit protobuf nesting limit")
-    func rejectsMissingProtobufNestingLimit() {
+    @Test("runtime requires explicit configuration keys", arguments: [
+        "IM_MAX_PROTOBUF_MESSAGE_DEPTH",
+        "IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP",
+        "IM_USER_SHARD_BUCKET",
+    ])
+    func rejectsMissingRequiredKey(key: String) {
         var values = runtimeValues
-        values.removeValue(forKey: "IM_MAX_PROTOBUF_MESSAGE_DEPTH")
-        #expect(throws: GatewayRuntimeConfigurationError.missing("IM_MAX_PROTOBUF_MESSAGE_DEPTH")) {
+        values.removeValue(forKey: key)
+        #expect(throws: GatewayRuntimeConfigurationError.missing(key)) {
             _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
         }
     }
@@ -460,15 +464,6 @@ struct GatewayRuntimeConfigurationTests {
             _ = try GatewayRuntimeConfiguration(
                 environment: DictionaryRuntimeEnvironment(values)
             )
-        }
-    }
-
-    @Test("runtime requires an explicit PostgreSQL pool ceiling")
-    func rejectsMissingDatabasePoolCeiling() {
-        var values = runtimeValues
-        values.removeValue(forKey: "IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")
-        #expect(throws: GatewayRuntimeConfigurationError.missing("IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")) {
-            _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
         }
     }
 
@@ -782,15 +777,6 @@ struct GatewayRuntimeConfigurationTests {
             _ = try GatewayRuntimeConfiguration(
                 environment: DictionaryRuntimeEnvironment(values)
             )
-        }
-    }
-
-    @Test("runtime requires a user store ID")
-    func rejectsMissingUserStoreID() {
-        var missingBucket = runtimeValues
-        missingBucket.removeValue(forKey: "IM_USER_SHARD_BUCKET")
-        #expect(throws: GatewayRuntimeConfigurationError.missing("IM_USER_SHARD_BUCKET")) {
-            _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(missingBucket))
         }
     }
 

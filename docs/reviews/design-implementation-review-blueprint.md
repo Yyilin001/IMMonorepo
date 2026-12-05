@@ -50,10 +50,10 @@
 | --- | ---: | --- |
 | [GRDBLocalSyncStore](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift) | 5,261 | 投影归并、事务与恢复职责是否清楚 |
 | [PostgresRoomWriteStore](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteStore.swift) | 4,051 | 权限、准入、幂等和事务的组合是否可追踪 |
-| [ConversationUI](../../IMApp/IMApp/Features/ConversationUI.swift) | 2,580 | 页面渲染与业务编排边界 |
+| [Chat 共享模型](../../IMApp/IMApp/Features/Chat/Shared/ConversationModels.swift) | 421 | 页面渲染与业务编排边界 |
 | [ProtobufSyncTransport](../../IMClientKit/Sources/IMClientKit/ProtobufSyncTransport.swift) | 2,068 | 请求生命周期、映射与错误传播 |
 | [ServerApp main](../../IMServer/Sources/IMServerApp/IMServerApp.swift) | 1,837 | 依赖组装、任务所有权与停机顺序 |
-| [ConversationDetailStore](../../IMApp/IMApp/Features/ConversationDetailStore.swift) | 1,800 | 状态所有权、并发动作与页面身份 |
+| [ConversationDetailStore](../../IMApp/IMApp/Features/Chat/ChatRoom/ConversationDetailStore.swift) | 1,800 | 状态所有权、并发动作与页面身份 |
 
 上表保留摸底时的基线行数。当前 Gateway 入口已拆分：从 [IMServerApp.swift](../../IMServer/Sources/IMServerApp/IMServerApp.swift) 进入，依次审核 [GatewayRuntime](../../IMServer/Sources/IMServerApp/GatewayRuntime.swift) 的启动与关闭顺序、[GatewayComposition](../../IMServer/Sources/IMServerApp/GatewayComposition.swift) 的依赖组装、[GatewayDatabaseTopology](../../IMServer/Sources/IMServerApp/GatewayDatabaseTopology.swift) 的连接池与就绪校验，以及 [GatewayBackgroundWorkers](../../IMServer/Sources/IMServerApp/GatewayBackgroundWorkers.swift) 和 `Gateway*Workers.swift` 的任务生命周期。
 
