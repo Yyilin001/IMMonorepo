@@ -200,12 +200,6 @@ extension GRDBLocalSyncStore {
         }
     }
 
-    public func sendIntentRoom(_ id:UUID) throws -> RoomID {
-        try databasePool.read { db in
-            guard let intent=try Self.readSendIntent(id,db:db) else { throw ResourceJournalError.invalidRecord }
-            return intent.roomID
-        }
-    }
     public func submittedSendIntents(in roomID:RoomID,limit:Int=64,offset:Int=0) throws -> [SubmittedSendIntent] {
         guard (1...256).contains(limit), offset >= 0, offset <= Int.max - limit else { throw ResourceJournalError.invalidRecord }
         return try databasePool.read { db in

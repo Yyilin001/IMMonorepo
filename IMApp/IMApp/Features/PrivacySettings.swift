@@ -24,7 +24,7 @@ final class UserBlockSettingsStore {
     private(set) var socialPending:[SocialOperationPending]=[]
     private(set) var socialProposals:[SocialOperationProposal]=[]
     var socialConfirmation:SocialConfirmationProposal?
-    private let changer: any UserBlockChanging
+    private let socialOperations: any SocialOperationManaging
     private let currentUserID: UserID
 
     private(set) var isChanging = false
@@ -32,7 +32,7 @@ final class UserBlockSettingsStore {
 
     init(
         resolver: any PublicIdentityResolving,
-        changer: any UserBlockChanging,
+        socialOperations: any SocialOperationManaging,
         currentUserID: UserID,
         localStore: GRDBLocalSyncStore? = nil,
         contacts: ContactService? = nil,
@@ -42,7 +42,7 @@ final class UserBlockSettingsStore {
         self.localStore = localStore
         self.projectionChangeNotifier = projectionChangeNotifier
         self.resolver = resolver
-        self.changer = changer
+        self.socialOperations = socialOperations
         self.currentUserID = currentUserID
     }
 
@@ -62,43 +62,38 @@ final class UserBlockSettingsStore {
         catch { feedback = "暂时无法读取已屏蔽用户。" }
     }
     func unblockKnownUser(_ user: UserID) async {
-        guard !isChanging, let manager = changer as? any SocialOperationManaging else { return }
+        guard !isChanging else { return }
         isChanging = true
         defer { isChanging = false }
         do {
-            let baseline = try await manager.socialBaseline(target: user)
+            let baseline = try await socialOperations.socialBaseline(target: user)
             guard baseline.isBlocked else { await loadBlockedUsers(); return }
-            try await manager.enqueueSocial(action: .userBlock(.unblock), snapshot: baseline)
+            try await socialOperations.enqueueSocial(action: .userBlock(.unblock), snapshot: baseline)
             feedback = "正在解除屏蔽…"
         } catch { feedback = "无法解除屏蔽，请重试。" }
     }
 
     func observeSocialProposals() async {
-        guard let manager=changer as? any SocialOperationManaging else { return }
-        do { for try await values in await manager.socialProposals() { guard !Task.isCancelled else {return};socialProposals=values } } catch is CancellationError {} catch {feedback="保存的联系人提案暂不可读。"}
+        do { for try await values in await socialOperations.socialProposals() { guard !Task.isCancelled else {return};socialProposals=values } } catch is CancellationError {} catch {feedback="保存的联系人提案暂不可读。"}
     }
     func prepareSocialProposal(_ proposal:SocialOperationProposal) async {
-        guard let manager=changer as? any SocialOperationManaging else {return}
-        do { let baseline=try await manager.socialBaseline(target:proposal.targetUserID);socialConfirmation = .init(snapshot:baseline,action:proposal.action,proposalID:proposal.id) } catch {feedback="提案已保留，读取权威基线后才能确认。"}
+        do { let baseline=try await socialOperations.socialBaseline(target:proposal.targetUserID);socialConfirmation = .init(snapshot:baseline,action:proposal.action,proposalID:proposal.id) } catch {feedback="提案已保留，读取权威基线后才能确认。"}
     }
     func discardSocialProposal(_ id:UUID) async {
-        guard let manager=changer as? any SocialOperationManaging else {return}
-        do {try await manager.discardSocialProposal(id:id)} catch {feedback="无法取消提案。"}
+        do {try await socialOperations.discardSocialProposal(id:id)} catch {feedback="无法取消提案。"}
     }
     func observeSocialOperations() async {
-        guard let manager=changer as? any SocialOperationManaging else { return }
-        do { for try await values in await manager.socialUpdates() { guard !Task.isCancelled else { return };socialPending=values.filter { $0.work.identity.kind == .userBlock }; await loadBlockedUsers() } }
+        do { for try await values in await socialOperations.socialUpdates() { guard !Task.isCancelled else { return };socialPending=values.filter { $0.work.identity.kind == .userBlock }; await loadBlockedUsers() } }
         catch is CancellationError {} catch { feedback="屏蔽操作状态暂时无法读取。" }
     }
     func confirmSocialOperation() async {
-        guard let proposal=socialConfirmation,let manager=changer as? any SocialOperationManaging else { return };socialConfirmation=nil
+        guard let proposal=socialConfirmation else { return };socialConfirmation=nil
         guard proposal.expiresAt > .now else { feedback="确认基线已过期，请重新读取后确认。";return }
-        do { if let id=proposal.proposalID {try await manager.confirmSocialProposal(id:id,snapshot:proposal.snapshot)} else {try await manager.enqueueSocial(action:proposal.action,snapshot:proposal.snapshot)};feedback="原屏蔽操作已保存，正在核对。" }
+        do { if let id=proposal.proposalID {try await socialOperations.confirmSocialProposal(id:id,snapshot:proposal.snapshot)} else {try await socialOperations.enqueueSocial(action:proposal.action,snapshot:proposal.snapshot)};feedback="原屏蔽操作已保存，正在核对。" }
         catch { feedback="无法保存屏蔽操作，请重新读取后确认。" }
     }
     func resumeSocialOperation(_ id:UUID) async {
-        guard let manager=changer as? any SocialOperationManaging else { return }
-        do { try await manager.resumeSocialConfirmation(workID:id) } catch { feedback="无法继续核对原屏蔽操作。" }
+        do { try await socialOperations.resumeSocialConfirmation(workID:id) } catch { feedback="无法继续核对原屏蔽操作。" }
     }
     func changeBlock(handle: String, action: UserBlockAction) async {
         guard !isChanging else { return }
@@ -118,28 +113,10 @@ final class UserBlockSettingsStore {
                 feedback = "不能屏蔽自己。"
                 return
             }
-            if let manager=changer as? any SocialOperationManaging {
-                let id=try await manager.saveSocialProposal(action:.userBlock(action),target:identity.userID)
-                let baseline=try await manager.socialBaseline(target:identity.userID)
-                socialConfirmation = .init(snapshot:baseline,action:.userBlock(action),proposalID:id)
-                return
-            }
-            let outcome = try await HTTPRequestDeadline.$current.withValue(confirmationDeadline) {
-                try await self.changer.changeBlock(targetUserID:identity.userID.rawValue,action:action)
-            }
+            let id = try await socialOperations.saveSocialProposal(action: .userBlock(action), target: identity.userID)
+            let baseline = try await socialOperations.socialBaseline(target: identity.userID)
             try Task.checkCancellation()
-            switch outcome {
-            case .accepted:
-                feedback = action == .block ? "已屏蔽该用户。" : "已解除屏蔽。"
-            case .queuedForRetry:
-                feedback = action == .block
-                    ? "屏蔽请求已安全保存，连接恢复后会同步。"
-                    : "解除屏蔽请求已安全保存，连接恢复后会同步。"
-            case .rejected:
-                // Do not disclose whether a target exists, has blocked this
-                // user, or another privacy policy caused the rejection.
-                feedback = "无法完成此用户设置。"
-            }
+            socialConfirmation = .init(snapshot: baseline, action: .userBlock(action), proposalID: id)
         } catch is CancellationError {
             return
         } catch {

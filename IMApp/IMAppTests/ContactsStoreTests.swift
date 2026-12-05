@@ -15,8 +15,8 @@ struct ContactsStoreTests {
         let friend = try makeIdentity(userID: "00000000-0000-0000-0000-000000000802", handle: "alice", displayName: "Alice")
         let source = ContactsDataSourceFake(projections: [.init(userID: friend.userID, state: .accepted,
             requestedByUserID: account, updatedAt: .now, publicIdentity: friend)], hydratedProfiles: [:])
-        let changer = RelationshipChangerFake(outcome: .accepted)
-        let store = makeStore(dataSource: source, currentUserID: account, relationshipChanger: changer)
+        let changer = SocialOperationManagerFake(accountID: account)
+        let store = makeStore(dataSource: source, currentUserID: account, socialOperations: changer)
         await store.refresh()
         let item = try #require(store.friends.first)
         await source.setReadFailure(.init(kind: denied ? .httpStatus : .transport, service: "contacts", statusCode: denied ? 403 : nil))
@@ -36,7 +36,7 @@ struct ContactsStoreTests {
         #expect(store.readFeedback == nil)
         #expect(store.canUseContactActions)
         await store.remove(item)
-        #expect(await changer.actions() == [.remove])
+        #expect(await changer.actions() == [.relationship(.remove)])
     }
 
     @Test func refreshGroupsRelationshipProjectionsAndHydratesMissingContactCards() async throws {
@@ -70,23 +70,23 @@ struct ContactsStoreTests {
         let target = try makeIdentity(userID: "00000000-0000-0000-0000-000000000812", handle: "target", displayName: "目标用户")
         let source = ContactsDataSourceFake(projections: [], hydratedProfiles: [:])
         let resolver = PublicIdentityResolverFake(identity: target, actorUserID: currentUserID)
-        let changer = RelationshipChangerFake(outcome: .accepted)
+        let changer = SocialOperationManagerFake(accountID: currentUserID)
         let store = makeStore(
             dataSource: source,
             currentUserID: currentUserID,
             identityResolver: resolver,
-            relationshipChanger: changer
+            socialOperations: changer
         )
         store.addFriendHandle = "@target"
 
         await store.resolveAddFriend()
         await store.sendFriendRequest()
 
-        #expect(await changer.actions() == [.request])
+        #expect(await changer.actions() == [.relationship(.request)])
         #expect(store.friends.isEmpty)
         #expect(store.incomingRequests.isEmpty)
         #expect(store.outgoingRequests.isEmpty)
-        #expect(store.feedback == "请求已提交，正在同步。")
+        #expect(store.feedback == "正在处理…")
     }
 
     @Test(arguments: [false, true])
@@ -181,9 +181,9 @@ struct ContactsStoreTests {
     func discoveryResultCannotSubmitAfterInvalidation(kind: String) async throws {
         let actor = try UserID("00000000-0000-0000-0000-000000000811")
         let identity = try makeIdentity(userID: "00000000-0000-0000-0000-000000000812", handle: "target", displayName: "Target")
-        let changer = RelationshipChangerFake(outcome: .accepted)
+        let changer = SocialOperationManagerFake(accountID: actor)
         let store = makeStore(dataSource: ContactsDataSourceFake(projections: [], hydratedProfiles: [:]), currentUserID: actor,
-            identityResolver: PublicIdentityResolverFake(identity: identity, actorUserID: actor), relationshipChanger: changer)
+            identityResolver: PublicIdentityResolverFake(identity: identity, actorUserID: actor), socialOperations: changer)
         store.addFriendHandle = "@target"
         await store.resolveAddFriend()
         let result = try #require(store.resolvedAddFriend)
@@ -686,15 +686,14 @@ struct ContactsStoreTests {
         dataSource: any ContactsReading,
         currentUserID: UserID,
         identityResolver: any PublicIdentityPresentationResolving = PublicIdentityResolverFake(identity: nil),
-        relationshipChanger: any RelationshipChanging = RelationshipChangerFake(outcome: .accepted),
+        socialOperations: (any SocialOperationManaging)? = nil,
         directConversationOpener: any DirectConversationOpening = DirectConversationOpenerFake(roomID: "00000000-0000-0000-0000-000000000899"),
         projectionChangeNotifier: ProjectionChangeNotifier? = nil
     ) -> ContactsStore {
         ContactsStore(
             dataSource: dataSource,
             identityResolver: identityResolver,
-            relationshipChanger: relationshipChanger,
-            userBlockChanger: UserBlockChangerFake(),
+            socialOperations: socialOperations ?? SocialOperationManagerFake(accountID: currentUserID),
             directConversationOpener: directConversationOpener,
             currentUserID: currentUserID,
             projectionChangeNotifier: projectionChangeNotifier
@@ -907,26 +906,55 @@ private actor AuthorizedContactProjectionReader: ProfilePresentationReading {
     }
 }
 
-private actor RelationshipChangerFake: RelationshipChanging {
-    private let outcome: RelationshipChangeOutcome
-    private var recordedActions: [RelationshipAction] = []
-
-    init(outcome: RelationshipChangeOutcome) {
-        self.outcome = outcome
+actor SocialOperationManagerFake: SocialOperationManaging {
+    struct Proposal: Equatable, Sendable {
+        let action: SocialOperationAction
+        let target: UserID
     }
 
-    func changeRelationship(targetUserID _: String, action: RelationshipAction) async throws -> RelationshipChangeOutcome {
+    private let accountID: UserID
+    private let loadBaseline: (@Sendable (UserID) async throws -> SocialOperationSnapshot)?
+    private var recordedActions: [SocialOperationAction] = []
+    private var recordedProposals: [Proposal] = []
+    private var pendingProposals: [UUID: Proposal] = [:]
+
+    init(accountID: UserID,
+         loadBaseline: (@Sendable (UserID) async throws -> SocialOperationSnapshot)? = nil) {
+        self.accountID = accountID
+        self.loadBaseline = loadBaseline
+    }
+
+    func socialBaseline(target: UserID) async throws -> SocialOperationSnapshot {
+        if let loadBaseline { return try await loadBaseline(target) }
+        return try .init(actorUserID: accountID, targetUserID: target, relationshipState: .none,
+                         requestedByUserID: nil, relationshipRevision: 0, isBlocked: false, blockRevision: 0)
+    }
+
+    func enqueueSocial(action: SocialOperationAction, snapshot: SocialOperationSnapshot) async throws {
         recordedActions.append(action)
-        return outcome
     }
 
-    func actions() -> [RelationshipAction] { recordedActions }
-}
-
-private actor UserBlockChangerFake: UserBlockChanging {
-    func changeBlock(targetUserID _: String, action _: UserBlockAction) async throws -> UserBlockChangeOutcome {
-        .accepted
+    func saveSocialProposal(action: SocialOperationAction, target: UserID) async throws -> UUID {
+        let id = UUID()
+        let proposal = Proposal(action: action, target: target)
+        recordedProposals.append(proposal)
+        pendingProposals[id] = proposal
+        return id
     }
+
+    func confirmSocialProposal(id: UUID, snapshot: SocialOperationSnapshot) async throws {
+        guard let proposal = pendingProposals.removeValue(forKey: id), proposal.target == snapshot.targetUserID else {
+            throw OperationWorkError.invalidRecord
+        }
+        try await enqueueSocial(action: proposal.action, snapshot: snapshot)
+    }
+
+    func discardSocialProposal(id: UUID) async throws { pendingProposals.removeValue(forKey: id) }
+    func socialProposals() async -> AsyncThrowingStream<[SocialOperationProposal], any Error> { .init { $0.finish() } }
+    func socialUpdates() async -> AsyncThrowingStream<[SocialOperationPending], any Error> { .init { $0.finish() } }
+    func resumeSocialConfirmation(workID: UUID) async throws { }
+    func actions() -> [SocialOperationAction] { recordedActions }
+    func proposals() -> [Proposal] { recordedProposals }
 }
 
 private actor DirectConversationOpenerFake: DirectConversationOpening {

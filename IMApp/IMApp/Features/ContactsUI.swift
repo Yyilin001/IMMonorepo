@@ -151,8 +151,7 @@ final class ContactsStore {
     private(set) var socialPending:[SocialOperationPending]=[]
     private(set) var socialProposals:[SocialOperationProposal]=[]
     var socialConfirmation:SocialConfirmationProposal?
-    private let relationshipChanger: any RelationshipChanging
-    private let userBlockChanger: any UserBlockChanging
+    private let socialOperations: any SocialOperationManaging
     private let directConversationOpener: any DirectConversationOpening
     private let currentUserID: UserID
     private let projectionChangeNotifier: ProjectionChangeNotifier?
@@ -207,8 +206,7 @@ final class ContactsStore {
     init(
         dataSource: any ContactsReading,
         identityResolver: any PublicIdentityPresentationResolving,
-        relationshipChanger: any RelationshipChanging,
-        userBlockChanger: any UserBlockChanging,
+        socialOperations: any SocialOperationManaging,
         directConversationOpener: any DirectConversationOpening,
         currentUserID: UserID,
         projectionChangeNotifier: ProjectionChangeNotifier? = nil,
@@ -217,8 +215,7 @@ final class ContactsStore {
     ) {
         self.dataSource = dataSource
         self.identityResolver = identityResolver
-        self.relationshipChanger = relationshipChanger
-        self.userBlockChanger = userBlockChanger
+        self.socialOperations = socialOperations
         self.directConversationOpener = directConversationOpener
         self.currentUserID = currentUserID
         self.projectionChangeNotifier = projectionChangeNotifier
@@ -243,8 +240,8 @@ final class ContactsStore {
     }
 
     func profileActions(for target: UserID) -> UserProfileActionStore? {
-        guard target != currentUserID, let manager = relationshipChanger as? any SocialOperationManaging else { return nil }
-        return .init(target: target, manager: manager, notifier: projectionChangeNotifier)
+        guard target != currentUserID else { return nil }
+        return .init(target: target, manager: socialOperations, notifier: projectionChangeNotifier)
     }
 
     func item(userID: String) -> ContactListItem? {
@@ -544,23 +541,12 @@ final class ContactsStore {
         defer { updatingUserIDs.remove(item.userID) }
         feedback = nil
         do {
-            if let manager=userBlockChanger as? any SocialOperationManaging {
-                let confirmationGeneration = refreshingGeneration
-                let id=try await manager.saveSocialProposal(action:.userBlock(.block),target:item.userID)
-                let baseline=try await manager.socialBaseline(target:item.userID)
-                try Task.checkCancellation()
-                guard confirmationGeneration == refreshingGeneration, canUseContactActions else { return }
-                socialConfirmation = .init(snapshot:baseline,action:.userBlock(.block),proposalID:id)
-                return
-            }
-            switch try await userBlockChanger.changeBlock(targetUserID: item.userID.rawValue, action: .block) {
-            case .accepted:
-                feedback = "屏蔽请求已提交，正在同步。"
-            case .queuedForRetry:
-                feedback = "屏蔽请求已安全保存，连接恢复后会同步。"
-            case .rejected:
-                feedback = "无法完成该联系人操作。"
-            }
+            let confirmationGeneration = refreshingGeneration
+            let id=try await socialOperations.saveSocialProposal(action:.userBlock(.block),target:item.userID)
+            let baseline=try await socialOperations.socialBaseline(target:item.userID)
+            try Task.checkCancellation()
+            guard confirmationGeneration == refreshingGeneration, canUseContactActions else { return }
+            socialConfirmation = .init(snapshot:baseline,action:.userBlock(.block),proposalID:id)
         } catch is CancellationError {
             return
         } catch {
@@ -617,20 +603,19 @@ final class ContactsStore {
     }
 
     func observeSocialProposals() async {
-        guard let manager=relationshipChanger as? any SocialOperationManaging else { return }
-        do { for try await values in await manager.socialProposals() { guard !Task.isCancelled else {return};socialProposals=values } } catch is CancellationError {} catch {feedback="保存的联系人提案暂不可读。"}
+        do { for try await values in await socialOperations.socialProposals() { guard !Task.isCancelled else {return};socialProposals=values } } catch is CancellationError {} catch {feedback="保存的联系人提案暂不可读。"}
     }
     private func canConfirmSocialAction(_ action: SocialOperationAction) -> Bool {
         if case .relationship(.request) = action { return !isStale && state != .failed }
         return canUseContactActions
     }
     func prepareSocialProposal(_ proposal:SocialOperationProposal) async {
-        guard canConfirmSocialAction(proposal.action), let manager=relationshipChanger as? any SocialOperationManaging else {
+        guard canConfirmSocialAction(proposal.action) else {
             feedback="请刷新联系人后再确认，提案已保留。"; return
         }
         let confirmationGeneration = refreshingGeneration
         do {
-            let baseline=try await manager.socialBaseline(target:proposal.targetUserID)
+            let baseline=try await socialOperations.socialBaseline(target:proposal.targetUserID)
             try Task.checkCancellation()
             guard confirmationGeneration == refreshingGeneration, canConfirmSocialAction(proposal.action) else { return }
             socialConfirmation = .init(snapshot:baseline,action:proposal.action,proposalID:proposal.id)
@@ -638,25 +623,22 @@ final class ContactsStore {
         catch {feedback="提案已保留，读取权威基线后才能确认。"}
     }
     func discardSocialProposal(_ id:UUID) async {
-        guard let manager=relationshipChanger as? any SocialOperationManaging else {return}
-        do {try await manager.discardSocialProposal(id:id)} catch {feedback="无法取消提案。"}
+        do {try await socialOperations.discardSocialProposal(id:id)} catch {feedback="无法取消提案。"}
     }
     func observeSocialOperations() async {
-        guard let manager=relationshipChanger as? any SocialOperationManaging else { return }
-        do { for try await values in await manager.socialUpdates() { guard !Task.isCancelled else { return };socialPending=values } }
+        do { for try await values in await socialOperations.socialUpdates() { guard !Task.isCancelled else { return };socialPending=values } }
         catch is CancellationError {} catch { feedback="联系人操作状态暂时无法读取。" }
     }
     func confirmSocialOperation() async {
-        guard let proposal=socialConfirmation,let manager=relationshipChanger as? any SocialOperationManaging else { return }
+        guard let proposal=socialConfirmation else { return }
         socialConfirmation=nil
         guard canConfirmSocialAction(proposal.action) else { feedback="请刷新联系人后再确认，提案已保留。"; return }
         guard proposal.expiresAt > .now else { feedback="确认基线已过期，请重新读取后确认。";return }
-        do { if let id=proposal.proposalID {try await manager.confirmSocialProposal(id:id,snapshot:proposal.snapshot)} else {try await manager.enqueueSocial(action:proposal.action,snapshot:proposal.snapshot)};feedback="原联系人操作已保存，正在核对。" }
+        do { if let id=proposal.proposalID {try await socialOperations.confirmSocialProposal(id:id,snapshot:proposal.snapshot)} else {try await socialOperations.enqueueSocial(action:proposal.action,snapshot:proposal.snapshot)};feedback="原联系人操作已保存，正在核对。" }
         catch { feedback="无法保存联系人操作，请重新读取后确认。" }
     }
     func resumeSocialOperation(_ id:UUID) async {
-        guard let manager=relationshipChanger as? any SocialOperationManaging else { return }
-        do { try await manager.resumeSocialConfirmation(workID:id) } catch { feedback="无法继续核对原联系人操作。" }
+        do { try await socialOperations.resumeSocialConfirmation(workID:id) } catch { feedback="无法继续核对原联系人操作。" }
     }
     private func changeRelationship(target: UserID, action: RelationshipAction) async {
         guard action == .request || canUseContactActions else {
@@ -668,23 +650,12 @@ final class ContactsStore {
         defer { updatingUserIDs.remove(target) }
         feedback = nil
         do {
-            if let manager=relationshipChanger as? any SocialOperationManaging {
-                let confirmationGeneration = refreshingGeneration
-                let baseline=try await manager.socialBaseline(target:target)
-                try Task.checkCancellation()
-                guard confirmationGeneration == refreshingGeneration, canConfirmSocialAction(.relationship(action)) else { return }
-                try await manager.enqueueSocial(action: .relationship(action), snapshot: baseline)
-                feedback = "正在处理…"
-                return
-            }
-            switch try await relationshipChanger.changeRelationship(targetUserID: target.rawValue, action: action) {
-            case .accepted:
-                feedback = "请求已提交，正在同步。"
-            case .queuedForRetry:
-                feedback = "请求已安全保存，连接恢复后会同步。"
-            case .rejected:
-                feedback = "无法完成该联系人操作。"
-            }
+            let confirmationGeneration = refreshingGeneration
+            let baseline=try await socialOperations.socialBaseline(target:target)
+            try Task.checkCancellation()
+            guard confirmationGeneration == refreshingGeneration, canConfirmSocialAction(.relationship(action)) else { return }
+            try await socialOperations.enqueueSocial(action: .relationship(action), snapshot: baseline)
+            feedback = "正在处理…"
         } catch is CancellationError {
             return
         } catch {

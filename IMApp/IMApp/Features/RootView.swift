@@ -37,81 +37,12 @@ struct RootView: View {
         #endif
     }
 
-    @ViewBuilder private var rootContent: some View {
+    private var rootContent: some View {
         ZStack {
-            Group {
-                switch store.route {
-                case .launching:
-                    // Keep the native launch background until local account data
-                    // is ready; authentication recovery never becomes a page.
-                    Color(uiColor: .systemBackground).ignoresSafeArea()
-                        .accessibilityIdentifier("im.launch.local-bootstrap")
-                case .signedOut, .authenticating:
-                    signedOutContent
-                        .disabled(store.route == .authenticating)
-                case .localReadOnly:
-                    if store.offlineStartupPresentation == .restoringSession {
-                        ProgressView("正在恢复 会话…")
-                    } else if let presentation = store.offlinePresentation {
-                        OfflineRootView(presentation: presentation,
-                            retryOnline: { await store.retryOnlineFromLocalReadOnly() }, signOut: { store.requestSignOut() })
-                    } else { ProgressView("正在打开本地内容…") }
-                case .signedIn:
-                    if let conversationStore = store.conversationStore,
-                       let contactsStore = store.contactsStore,
-                       let privacySettingsStore = store.privacySettingsStore {
-                        SignedInRootView(
-                            appStore: store,
-                            conversationStore: conversationStore,
-                            contactsStore: contactsStore,
-                            privacySettingsStore: privacySettingsStore,
-                            userBlockSettingsStore: store.userBlockSettingsStore,
-                            publicIdentitySettingsStore: store.publicIdentitySettingsStore,
-                            pushWakeSettingsStore: store.pushWakeSettingsStore,
-                            deviceSessionsStore: store.deviceSessionsStore,
-                            groupInvitationStore: store.groupInvitationStore,
-                            pendingGroupInvitationURL: $pendingGroupInvitationURL,
-                            localE2EConversationLaunchFixture: configuration.localE2EConversationLaunchFixture,
-                            passwordLifecycleClient: store.passwordLifecycleClient(),
-                            signOut: { store.requestSignOut() }
-                        )
-                        .environment(\.mediaThumbnailCache, store.mediaThumbnailCache)
-                        .environment(\.avatarPipeline, store.avatarPipeline)
-                    } else {
-                        ProgressView("正在打开本地会话…")
-                    }
-                case .uiTestingLiveLocalAccountCleanupCompleted:
-                    Text("本地 E2E 测试数据已清理")
-                        .accessibilityIdentifier("im.local-e2e.cleanup.completed")
-                case .protectedDataUnavailable:
-                    VStack(spacing: 16) {
-                        ContentUnavailableView(
-                            "受保护凭据暂不可用",
-                            systemImage: "lock.trianglebadge.exclamationmark",
-                            description: Text("请解锁设备后重试。")
-                        )
-                        Button("重试") {
-                            protectedDataRetryTask?.cancel()
-                            protectedDataRetryTask = Task { await store.retryProtectedDataAccess() }
-                        }
-                        .accessibilityIdentifier("im.protected-data.retry")
-                    }
-                case .signOutPendingCredentialDeletion:
-                    VStack(spacing: 16) {
-                        ContentUnavailableView(
-                            "正在完成退出登录",
-                            systemImage: "lock.trianglebadge.exclamationmark",
-                            description: Text("请解锁设备后重试，以保存退出任务并删除本机登录凭据。")
-                        )
-                        Button("重试") {
-                            protectedDataRetryTask?.cancel()
-                            protectedDataRetryTask = Task { await store.retryPendingCredentialDeletion() }
-                        }
-                        .accessibilityIdentifier("im.sign-out.pending.retry")
-                    }
-                case .unavailable(let message):
-                    ContentUnavailableView("暂不可用", systemImage: "exclamationmark.triangle", description: Text(message))
-                }
+            if store.route.showsAccount {
+                accountContent
+            } else {
+                signInEntry
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -135,6 +66,91 @@ struct RootView: View {
             Logger(subsystem: "com.stskcxfz.imapp", category: "GroupInvitationRouting")
                 .info("Invitation URL received; scene active: \(scenePhase == .active, privacy: .public)")
             pendingGroupInvitationURL = url
+        }
+    }
+
+    @ViewBuilder private var accountContent: some View {
+        if case .localReadOnly = store.route {
+            if store.offlineStartupPresentation == .restoringSession {
+                ProgressView("正在恢复 会话…")
+            } else if let presentation = store.offlinePresentation {
+                OfflineRootView(
+                    presentation: presentation,
+                    retryOnline: { await store.retryOnlineFromLocalReadOnly() },
+                    signOut: { store.requestSignOut() }
+                )
+            } else {
+                ProgressView("正在打开本地内容…")
+            }
+        } else if let conversationStore = store.conversationStore,
+                  let contactsStore = store.contactsStore,
+                  let privacySettingsStore = store.privacySettingsStore {
+            SignedInRootView(
+                appStore: store,
+                conversationStore: conversationStore,
+                contactsStore: contactsStore,
+                privacySettingsStore: privacySettingsStore,
+                userBlockSettingsStore: store.userBlockSettingsStore,
+                publicIdentitySettingsStore: store.publicIdentitySettingsStore,
+                pushWakeSettingsStore: store.pushWakeSettingsStore,
+                deviceSessionsStore: store.deviceSessionsStore,
+                groupInvitationStore: store.groupInvitationStore,
+                pendingGroupInvitationURL: $pendingGroupInvitationURL,
+                localE2EConversationLaunchFixture: configuration.localE2EConversationLaunchFixture,
+                passwordLifecycleClient: store.passwordLifecycleClient(),
+                signOut: { store.requestSignOut() }
+            )
+            .environment(\.mediaThumbnailCache, store.mediaThumbnailCache)
+            .environment(\.avatarPipeline, store.avatarPipeline)
+        } else {
+            ProgressView("正在打开本地会话…")
+        }
+    }
+
+    @ViewBuilder private var signInEntry: some View {
+        if let interruption = store.route.signInInterruption {
+            signInStatus(interruption)
+        } else {
+            signedOutContent.disabled(store.route == .authenticating)
+        }
+    }
+
+    @ViewBuilder private func signInStatus(_ interruption: AppStore.SignInInterruption) -> some View {
+        switch interruption {
+        case .launching:
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+                .accessibilityIdentifier("im.launch.local-bootstrap")
+        case .retry(let retry):
+            accountAccessNotice(retry)
+        case .unavailable(let message):
+            ContentUnavailableView("暂不可用", systemImage: "exclamationmark.triangle", description: Text(message))
+        case .testCleanupCompleted:
+            Text("本地 E2E 测试数据已清理")
+                .accessibilityIdentifier("im.local-e2e.cleanup.completed")
+        }
+    }
+
+    private func accountAccessNotice(_ retry: AppStore.AccountAccessRetry) -> some View {
+        let isSignOut = retry == .signOut
+        return VStack(spacing: 16) {
+            ContentUnavailableView(
+                isSignOut ? "正在完成退出登录" : "受保护凭据暂不可用",
+                systemImage: "lock.trianglebadge.exclamationmark",
+                description: Text(isSignOut
+                    ? "请解锁设备后重试，以保存退出任务并删除本机登录凭据。"
+                    : "请解锁设备后重试。")
+            )
+            Button("重试") {
+                protectedDataRetryTask?.cancel()
+                protectedDataRetryTask = Task {
+                    if isSignOut {
+                        await store.retryPendingCredentialDeletion()
+                    } else {
+                        await store.retryProtectedDataAccess()
+                    }
+                }
+            }
+            .accessibilityIdentifier(isSignOut ? "im.sign-out.pending.retry" : "im.protected-data.retry")
         }
     }
 

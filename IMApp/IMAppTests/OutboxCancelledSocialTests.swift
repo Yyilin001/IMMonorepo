@@ -17,16 +17,18 @@ struct OutboxCancelledSocialTests {
         do {
             let service=SocialOperationService(accountID:account,store:store,client:UnexpectedSocialOperationClient())
             let preferences=AccountPreferenceService(accountID:account,store:store,client:UnexpectedAccountPreferenceClient())
-            let relationship=OperationRelationshipChanger(service:service),block=OperationUserBlockChanger(service:service)
+            let social = SocialOperationAdapter(service: .init(service: service))
             let stranger=OperationStrangerMessagePreferenceUpdater(service:preferences)
             let userAdd=OperationUserAddPreferenceUpdater(service:preferences)
             let receipts=OperationReadReceiptPreferenceUpdater(service:preferences)
             let target = UserID(uuid: UUID())
+            let baseline = try SocialOperationSnapshot(actorUserID: account, targetUserID: target,
+                relationshipState: .none, requestedByUserID: nil, relationshipRevision: 0, isBlocked: false, blockRevision: 0)
             let task = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
                 switch kind {
-                case "relationship": _ = try await relationship.changeRelationship(targetUserID: target.rawValue, action: .request)
-                case "block": _ = try await block.changeBlock(targetUserID: target.rawValue, action: .block)
+                case "relationship": try await social.enqueueSocial(action: .relationship(.request), snapshot: baseline)
+                case "block": try await social.enqueueSocial(action: .userBlock(.block), snapshot: baseline)
                 case "stranger": _ = try await stranger.update(allowsStrangerMessages: false)
                 case "user-add": _ = try await userAdd.update(allowsBeingAdded: false)
                 default: _ = try await receipts.update(allowsDirectReadReceipts: false, allowsGroupReadReceipts: false)

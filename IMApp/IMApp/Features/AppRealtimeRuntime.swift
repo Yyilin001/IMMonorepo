@@ -242,32 +242,6 @@ protocol ReadReceiptPreferenceUpdating: Sendable {
     func update(allowsDirectReadReceipts: Bool, allowsGroupReadReceipts: Bool) async throws -> ReadReceiptPreferenceUpdateOutcome
 }
 
-enum UserBlockChangeOutcome: Equatable, Sendable {
-    case accepted
-    case queuedForRetry
-    case rejected(code: String)
-}
-
-/// 面向界面的用户拉黑名单边界。
-///
-/// 命令在传输之前先持久化；收到的社交投影仍是权威来源。
-protocol UserBlockChanging: Sendable {
-    func changeBlock(targetUserID: String, action: UserBlockAction) async throws -> UserBlockChangeOutcome
-}
-
-enum RelationshipChangeOutcome: Equatable, Sendable {
-    case accepted
-    case queuedForRetry
-    case rejected(code: String)
-}
-
-/// 面向界面的好友关系变更边界。
-///
-/// 可见关系状态仍由同步投影驱动；该边界只负责保存并尝试执行用户的持久化意图。
-protocol RelationshipChanging: Sendable {
-    func changeRelationship(targetUserID: String, action: RelationshipAction) async throws -> RelationshipChangeOutcome
-}
-
 enum GroupModerationOutcome: Equatable, Sendable {
     case accepted
     case queuedForRetry
@@ -756,29 +730,9 @@ protocol SocialOperationManaging:Sendable {
     func socialUpdates() async -> AsyncThrowingStream<[SocialOperationPending],any Error>
     func resumeSocialConfirmation(workID:UUID) async throws
 }
-actor OperationUserBlockChanger:UserBlockChanging,SocialOperationManaging {
-    let service:RelationshipService
-    init(service:RelationshipService) { self.service=service }
-    init(service:SocialOperationService) { self.service = .init(service: service) }
-    func changeBlock(targetUserID:String,action:UserBlockAction) async throws -> UserBlockChangeOutcome {
-        _ = try await service.enqueue(action:.userBlock(action),targetUserID:.init(targetUserID));return .queuedForRetry
-    }
-    func socialProposals() async -> AsyncThrowingStream<[SocialOperationProposal],any Error> { await service.proposalUpdates() }
-    func saveSocialProposal(action:SocialOperationAction,target:UserID) async throws -> UUID { try await service.saveProposal(action:action,target:target) }
-    func confirmSocialProposal(id:UUID,snapshot:SocialOperationSnapshot) async throws { try await service.confirmProposal(id:id,snapshot:snapshot) }
-    func discardSocialProposal(id:UUID) async throws { try await service.discardProposal(id:id) }
-    func socialBaseline(target:UserID) async throws -> SocialOperationSnapshot { try await service.baseline(targetUserID:target) }
-    func enqueueSocial(action:SocialOperationAction,snapshot:SocialOperationSnapshot) async throws { _ = try await service.enqueue(action:action,snapshot:snapshot) }
-    func socialUpdates() async -> AsyncThrowingStream<[SocialOperationPending],any Error> { await service.updates() }
-    func resumeSocialConfirmation(workID:UUID) async throws { try await service.resumeConfirmation(workID:workID) }
-}
-actor OperationRelationshipChanger:RelationshipChanging,SocialOperationManaging {
-    let service:RelationshipService
-    init(service:RelationshipService) { self.service=service }
-    init(service:SocialOperationService) { self.service = .init(service: service) }
-    func changeRelationship(targetUserID:String,action:RelationshipAction) async throws -> RelationshipChangeOutcome {
-        _ = try await service.enqueue(action:.relationship(action),targetUserID:.init(targetUserID));return .queuedForRetry
-    }
+struct SocialOperationAdapter: SocialOperationManaging {
+    let service: RelationshipService
+
     func socialProposals() async -> AsyncThrowingStream<[SocialOperationProposal],any Error> { await service.proposalUpdates() }
     func saveSocialProposal(action:SocialOperationAction,target:UserID) async throws -> UUID { try await service.saveProposal(action:action,target:target) }
     func confirmSocialProposal(id:UUID,snapshot:SocialOperationSnapshot) async throws { try await service.confirmProposal(id:id,snapshot:snapshot) }
@@ -1351,8 +1305,7 @@ struct AppRealtimeRuntime {
         let liveActivityPreferenceService = OperationLiveActivityPreferenceUpdater(service:accountPreferences)
         liveActivityPreferenceUpdater = liveActivityPreferenceService
         liveActivityPreferenceReader = liveActivityPreferenceService
-        userBlockChanger = OperationUserBlockChanger(service:contacts.relationships)
-        relationshipChanger = OperationRelationshipChanger(service:contacts.relationships)
+        self.socialOperations = SocialOperationAdapter(service: contacts.relationships)
     }
 
     let directConversationOpener: any DirectConversationOpening
@@ -1366,8 +1319,7 @@ struct AppRealtimeRuntime {
     let readReceiptPreferenceUpdater: any ReadReceiptPreferenceUpdating
     let liveActivityPreferenceUpdater: any LiveActivityPreferenceUpdating
     let liveActivityPreferenceReader: any LiveActivityPreferenceReading
-    let userBlockChanger: any UserBlockChanging
-    let relationshipChanger: any RelationshipChanging
+    let socialOperations: SocialOperationAdapter
 }
 
 protocol AccountPreferenceManaging:Sendable {

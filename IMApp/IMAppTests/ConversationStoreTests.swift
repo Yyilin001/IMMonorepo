@@ -2710,74 +2710,76 @@ struct ConversationStoreTests {
 
     @Test func userBlockResolvesAPublicHandleThenPersistsTheDurableCommand() async throws {
         let targetID = "00000000-0000-0000-0000-000000000e03"
-        let expectedTargetID = try UserID(targetID).rawValue
+        let target = try UserID(targetID)
+        let account = try UserID("00000000-0000-0000-0000-000000000e02")
         let resolver = UserBlockPublicIdentityResolverFake(values: ["blocked_user": targetID])
-        let changer = UserBlockChangerFake(result: .queuedForRetry)
-        let store = UserBlockSettingsStore(
-            resolver: resolver,
-            changer: changer,
-            currentUserID: try .init("00000000-0000-0000-0000-000000000e02")
-        )
+        let manager = SocialOperationManagerFake(accountID: account)
+        let store = UserBlockSettingsStore(resolver: resolver, socialOperations: manager, currentUserID: account)
 
         await store.changeBlock(handle: "  @BLOCKED_USER  ", action: .block)
 
         #expect(await resolver.requestedHandles() == ["@BLOCKED_USER"])
-        #expect(await changer.requests() == [.init(targetUserID: expectedTargetID, action: .block)])
-        #expect(store.feedback == "屏蔽请求已安全保存，连接恢复后会同步。")
+        #expect(await manager.proposals() == [.init(action: .userBlock(.block), target: target)])
+        #expect(await manager.actions().isEmpty)
+        #expect(store.socialConfirmation?.snapshot.targetUserID == target)
+        await store.confirmSocialOperation()
+        #expect(await manager.actions() == [.userBlock(.block)])
+        #expect(store.feedback == "原屏蔽操作已保存，正在核对。")
         #expect(!store.isChanging)
     }
 
     @Test func userBlockRejectsSelfBeforeWritingACommand() async throws {
         let currentUserID = "00000000-0000-0000-0000-000000000e02"
+        let account = try UserID(currentUserID)
         let resolver = UserBlockPublicIdentityResolverFake(values: ["self_user": currentUserID])
-        let changer = UserBlockChangerFake(result: .accepted)
-        let store = UserBlockSettingsStore(
-            resolver: resolver,
-            changer: changer,
-            currentUserID: try .init(currentUserID)
-        )
+        let manager = SocialOperationManagerFake(accountID: account)
+        let store = UserBlockSettingsStore(resolver: resolver, socialOperations: manager, currentUserID: account)
 
         await store.changeBlock(handle: "@self_user", action: .block)
 
-        #expect(await changer.requests().isEmpty)
+        #expect(await manager.proposals().isEmpty)
+        #expect(await manager.actions().isEmpty)
         #expect(store.feedback == "不能屏蔽自己。")
         #expect(!store.isChanging)
     }
 
     @Test func userBlockDoesNotExposeTheServerRejectionCode() async throws {
+        let account = try UserID("00000000-0000-0000-0000-000000000e02")
         let resolver = UserBlockPublicIdentityResolverFake(values: ["blocked_user": "00000000-0000-0000-0000-000000000e03"])
-        let changer = UserBlockChangerFake(result: .rejected(code: "TARGET_POLICY"))
-        let store = UserBlockSettingsStore(
-            resolver: resolver,
-            changer: changer,
-            currentUserID: try .init("00000000-0000-0000-0000-000000000e02")
-        )
+        let manager = SocialOperationManagerFake(accountID: account) { _ in
+            throw HTTPFailure(kind: .httpStatus, service: "accountAPI", statusCode: 403)
+        }
+        let store = UserBlockSettingsStore(resolver: resolver, socialOperations: manager, currentUserID: account)
 
         await store.changeBlock(handle: "@blocked_user", action: .unblock)
 
-        #expect(store.feedback == "无法完成此用户设置。")
+        #expect(store.feedback == "无法解析公开 ID 或保存设置，请稍后重试。")
+        #expect(store.socialConfirmation == nil)
+        #expect(await manager.actions().isEmpty)
         #expect(!store.isChanging)
     }
 
     @Test func userBlockIgnoresLateSuccessAfterCancellation() async throws {
-        let resolver = UserBlockPublicIdentityResolverFake(
-            values: ["blocked_user": "00000000-0000-0000-0000-000000000e03"]
-        )
-        let changer = LateUserBlockChanger()
-        let store = UserBlockSettingsStore(
-            resolver: resolver,
-            changer: changer,
-            currentUserID: try .init("00000000-0000-0000-0000-000000000e02")
-        )
+        let account = try UserID("00000000-0000-0000-0000-000000000e02")
+        let resolver = UserBlockPublicIdentityResolverFake(values: ["blocked_user": "00000000-0000-0000-0000-000000000e03"])
+        let gate = UserBlockBaselineGate()
+        let manager = SocialOperationManagerFake(accountID: account) { target in
+            await gate.waitForResponse()
+            return try .init(actorUserID: account, targetUserID: target, relationshipState: .none,
+                             requestedByUserID: nil, relationshipRevision: 0, isBlocked: false, blockRevision: 0)
+        }
+        let store = UserBlockSettingsStore(resolver: resolver, socialOperations: manager, currentUserID: account)
 
         let change = Task { await store.changeBlock(handle: "@blocked_user", action: .block) }
-        await changer.waitUntilResponseIsPending()
+        await gate.waitUntilResponseIsPending()
         change.cancel()
-        await changer.resumeAccepted()
+        await gate.resume()
         await change.value
 
         #expect(!store.isChanging)
         #expect(store.feedback == nil)
+        #expect(store.socialConfirmation == nil)
+        #expect(await manager.actions().isEmpty)
     }
 
     @Test func visibleHybridGroupPollStopsForANonHybridRoomWithoutNetworkLoop() async {
@@ -4889,29 +4891,6 @@ private actor UserBlockPublicIdentityResolverFake: PublicIdentityResolving {
     }
 }
 
-private actor UserBlockChangerFake: UserBlockChanging {
-    struct Request: Equatable, Sendable {
-        let targetUserID: String
-        let action: UserBlockAction
-    }
-
-    private let result: UserBlockChangeOutcome
-    private var requestsValue: [Request] = []
-
-    init(result: UserBlockChangeOutcome) {
-        self.result = result
-    }
-
-    func changeBlock(targetUserID: String, action: UserBlockAction) async throws -> UserBlockChangeOutcome {
-        requestsValue.append(.init(targetUserID: targetUserID, action: action))
-        return result
-    }
-
-    func requests() -> [Request] {
-        requestsValue
-    }
-}
-
 private struct UnusedGroupEventTransportFake: ClientGroupEventTransport {
     func pullGroupEvents(
         roomID _: RoomID,
@@ -4957,11 +4936,11 @@ private struct UnusedGroupEventWakeSourceFake: GroupEventAvailabilityHintSource 
     }
 }
 
-private actor LateUserBlockChanger: UserBlockChanging {
-    private var responseWaiter: CheckedContinuation<UserBlockChangeOutcome, Never>?
+private actor UserBlockBaselineGate {
+    private var responseWaiter: CheckedContinuation<Void, Never>?
     private var responseReadyWaiter: CheckedContinuation<Void, Never>?
 
-    func changeBlock(targetUserID _: String, action _: UserBlockAction) async throws -> UserBlockChangeOutcome {
+    func waitForResponse() async {
         await withCheckedContinuation { continuation in
             responseWaiter = continuation
             responseReadyWaiter?.resume()
@@ -4974,10 +4953,10 @@ private actor LateUserBlockChanger: UserBlockChanging {
         await withCheckedContinuation { responseReadyWaiter = $0 }
     }
 
-    func resumeAccepted() {
+    func resume() {
         guard let responseWaiter else { return }
         self.responseWaiter = nil
-        responseWaiter.resume(returning: .accepted)
+        responseWaiter.resume()
     }
 }
 

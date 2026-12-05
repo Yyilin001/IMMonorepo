@@ -159,6 +159,36 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
         case signOutPendingCredentialDeletion
         case uiTestingLiveLocalAccountCleanupCompleted
         case unavailable(message: String)
+
+        var showsAccount: Bool {
+            switch self {
+            case .signedIn, .localReadOnly: true
+            default: false
+            }
+        }
+
+        var signInInterruption: SignInInterruption? {
+            switch self {
+            case .launching: .launching
+            case .protectedDataUnavailable: .retry(.protectedData)
+            case .signOutPendingCredentialDeletion: .retry(.signOut)
+            case .unavailable(let message): .unavailable(message)
+            case .uiTestingLiveLocalAccountCleanupCompleted: .testCleanupCompleted
+            case .signedOut, .authenticating, .localReadOnly, .signedIn: nil
+            }
+        }
+    }
+
+    enum SignInInterruption {
+        case launching
+        case retry(AccountAccessRetry)
+        case unavailable(String)
+        case testCleanupCompleted
+    }
+
+    enum AccountAccessRetry {
+        case protectedData
+        case signOut
     }
 
     enum OfflineStartupPresentation: Equatable { case restoringSession, localContent }
@@ -1100,8 +1130,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
             let contacts = ContactsStore(
                 dataSource: contactsDataSource,
                 identityResolver: publicIdentityDirectory,
-                relationshipChanger: realtime.relationshipChanger,
-                userBlockChanger: realtime.userBlockChanger,
+                socialOperations: realtime.socialOperations,
                 directConversationOpener: realtime.directConversationOpener,
                 currentUserID: userID,
                 projectionChangeNotifier: conversationBusiness.changes,
@@ -1109,7 +1138,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
             )
             let userBlockSettings = UserBlockSettingsStore(
                 resolver: publicIdentityDirectory,
-                changer: realtime.userBlockChanger,
+                socialOperations: realtime.socialOperations,
                 currentUserID: userID,
                 localStore: localStore, contacts: realtime.contacts,
                 projectionChangeNotifier: conversationBusiness.changes
