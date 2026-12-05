@@ -8,7 +8,7 @@
 
 ## 部署准备
 
-服务端使用 Swift 6.4.2，macOS 环境要求 macOS 27 或更高版本，并固定使用 Vapor 5.0.0-beta.5。Linux 编译和 CI 使用同一份 Swift 6.4.2 Jammy 镜像，部署使用同版本的 Jammy slim 运行镜像。数据库所有权、关闭顺序、依赖边界与验证要求见 [Vapor 5 迁移合同](../IMV2/docs/00-foundation/vapor5-migration.md)。
+服务端使用 Swift 6.4.2，macOS 环境要求 macOS 27 或更高版本，并固定使用 Vapor 5.0.0-beta.6。Linux 编译和 CI 使用同一份 Swift 6.4.2 Jammy 镜像，部署使用同版本的 Jammy slim 运行镜像。数据库所有权、关闭顺序、依赖边界与验证要求见 [Vapor 5 迁移合同](../IMV2/docs/00-foundation/vapor5-migration.md)。
 
 服务端构建依赖 `pkg-config` 和 `libpq` 开发头文件。Linux 构建使用 `libpq-dev`，运行镜像使用 `libpq5`。macOS 可使用 Homebrew 的 `libpq`，并通过 `pkg-config --modversion libpq` 确认构建能找到它。
 

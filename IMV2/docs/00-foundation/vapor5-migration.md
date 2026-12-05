@@ -4,12 +4,19 @@
 
 ## 工具链与依赖
 
-- Server 使用 Swift 6.4.2。Vapor `5.0.0-beta.5` 的包清单要求 macOS 27，Linux 继续使用 Swift 6.4.2 Jammy。客户端 SDK 的最低系统版本保持不变。
+- Server 使用 Swift 6.4.2。Vapor `5.0.0-beta.6` 的包清单要求 macOS 27，Linux 继续使用 Swift 6.4.2 Jammy。客户端 SDK 的最低系统版本保持不变。
 - 服务端锁定 Swift HTTP Server 0.6.0、SwiftNIO 2.104.0、FluentKit 1.57.0 和 Swift Crypto 5.2.0。HTTP/3 的 `UnstableHTTP3` trait 保持关闭。
 - 独立 Core 允许 Swift Crypto 3.9 至 6.0 之前的版本。Core 和 ClientKit 的独立锁文件继续使用 Crypto 3.15.1。
 - 本地 PostgresNIO 1.33.1 保留消息写入路径补丁，包清单允许 Crypto 5。源码校验见 `UPSTREAM.json`，各项修改见[驱动补丁说明](../../../IMV2Server/Vendor/postgres-nio/PATCHES.md)。本次解析使用 Swift Collections 1.7.6 和 Swift Async Algorithms 1.1.7。
 - Docker 和 CI 的构建镜像为 `swift:6.4.2-jammy`，部署使用 `swift:6.4.2-jammy-slim`。两个镜像的摘要分别固定在 [Dockerfile](../../Dockerfile.account) 中。
 - 正常构建与测试使用 `--disable-automatic-resolution`。升级 beta 或其依赖时必须显式更新锁文件，再执行本页的验证。
+
+## beta.6 升级验证（2026-12-05）
+
+- 服务端精确固定到 [Vapor `5.0.0-beta.6`](https://github.com/vapor/vapor/releases/tag/5.0.0-beta.6)（`52603874`）。MultipartKit 从 `5.0.0-beta.2` 升到上游要求的 `5.0.0-beta.3`。上游为规避 SwiftPM 问题精确固定了 Swift Collections `1.7.6`，与仓库原有锁定版本一致。其余依赖版本没有变化。
+- `Vapor.File.data` 现使用 Foundation 的 `Data`。现有本地媒体上传路由通过 `request.body.forEachChunk` 读取请求体，不使用该类型，本次无需改变媒体协议、请求体大小限制或存储实现。
+- macOS 27.2.1 arm64 和 Linux Jammy arm64 均使用 Swift 6.4.2 与锁文件完成整个服务端包的 Release 构建。两个平台各通过 29 组、108 项 Debug 定向回归，涵盖真实 HTTP、认证路由、流式媒体上传下载和请求体大小限制。
+- 两端均在独立 PostgreSQL 16 数据库中先加载 [服务端表结构](../../sql/schema.sql)，再运行普通与分片上传的续签、确认和归属隔离测试。Linux 上另行尝试编译 Release 测试模块时超出 20 GiB 虚拟机的可用内存。此次未运行真实 OSS 或吞吐压测。
 
 ## beta.5 升级验证（2026-12-03）
 
@@ -107,7 +114,7 @@ Linux 的 NIO FileSystem 可以用 `O_TMPFILE` 写入匿名暂存文件，上传
 
 ## 上游依据
 
-- [Vapor beta.5 发布说明](https://github.com/vapor/vapor/releases/tag/5.0.0-beta.5)
-- [Application 生命周期](https://github.com/vapor/vapor/blob/5.0.0-beta.5/Sources/Vapor/Application.swift)
-- [VaporTesting](https://github.com/vapor/vapor/tree/5.0.0-beta.5/Sources/VaporTesting)
+- [Vapor beta.6 完整变更](https://github.com/vapor/vapor/compare/5.0.0-beta.5...5.0.0-beta.6)
+- [Application 生命周期](https://github.com/vapor/vapor/blob/5.0.0-beta.6/Sources/Vapor/Application.swift)
+- [VaporTesting](https://github.com/vapor/vapor/tree/5.0.0-beta.6/Sources/VaporTesting)
 - [FluentKit 1.57.0](https://github.com/vapor/fluent-kit/tree/1.57.0)
