@@ -113,14 +113,12 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
     }
 
     public static func start(configuration: V2RoomActorApplicationConfiguration,
-                             ownerRouter: any V2RoomShardRouting,
-                             roomDatabases: [String: any Database],
                              factory: V2RoomServerActivationFactory? = nil,
                              qualification: V2ActorServiceQualification? = nil,
                              policyServices: V2PolicyHostedServices? = nil,
                              singleCoreEpoch: UInt64? = nil,
                              recoveryAdmission: V2DatabaseWorkAdmissionController? = nil,
-                             localForwardExecutors: [String: V2ActorForwardPairDomainExecutor] = [:]) async throws -> V2RoomActorApplication {
+                             localForwardExecutor: V2ActorForwardPairDomainExecutor? = nil) async throws -> V2RoomActorApplication {
         if let services = policyServices {
             guard configuration.hostIdentity != nil, configuration.policyPlacement == services.placement,
                   factory != nil else { throw V2RoomActorApplicationError.invalidRole }
@@ -136,12 +134,14 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         let node: Node
         let runtimeHost: V2RoomActivationHost<V2RoomRequest, V2RoomResponse>?
         let runtimeBudget: V2RoomCommandBudget?
-        let pairService = policyServices?.forwardPairs ?? (localForwardExecutors.isEmpty ? nil : V2RoomForwardPairService(executors: localForwardExecutors))
+        let pairService: V2RoomForwardPairService?
         if let identity = configuration.hostIdentity {
-            guard let factory, let qualification,
-                  configuration.allowedShards.isSubset(of: Set(roomDatabases.keys)) else {
+            guard let factory, let qualification, configuration.allowedShards == [factory.shardID] else {
                 throw V2RoomActorApplicationError.invalidRole
             }
+            let database = factory.database, shardID = factory.shardID
+            let ownerRouter = V2PostgresRoomShardRouter(database: database)
+            pairService = policyServices?.forwardPairs ?? localForwardExecutor.map { V2RoomForwardPairService(shardID: shardID, executor: $0) }
             let runtime = configuration.runtime
             let budget = V2RoomCommandBudget(configuration: runtime)
             guard let singleCoreEpoch else { throw V2RoomActorApplicationError.invalidRole }
@@ -152,7 +152,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                 placement: roomPlacement, configuration: runtime, budget: budget,
                 classify: { $0.turnSchedulingClass }, factory: factory.runtimeFactory(), qualification: qualification)
             let addressing = V2RoomCoreAddressing(host: host, owners: V2RoomServerOwnerResolver(router: ownerRouter), limits: runtime) { request, owner, deadline in
-                guard let db = roomDatabases[owner.shardID] else { throw V2RoomCallFailure.notAccepted(.unavailable) }
+                guard owner.shardID == shardID else { throw V2RoomCallFailure.notAccepted(.unavailable) }
                 if let recoveryAdmission {
                     switch await recoveryAdmission.acquire(.interactiveRead, callerDeadline: deadline) {
                     case .admitted: break
@@ -164,7 +164,7 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
                 do {
                     try Task.checkCancellation()
                     let result = try await V2RoomSQLDeadline.withDeadline(deadline) {
-                        try await PostgresV2MessageSendOperationStore.queryRecovery(request, database: db)
+                        try await PostgresV2MessageSendOperationStore.queryRecovery(request, database: database)
                     }
                     await recoveryAdmission?.release(.interactiveRead)
                     return result
@@ -209,7 +209,8 @@ public actor V2RoomActorApplication: V2RoomRuntimeMetricsReading {
         } else {
             runtimeHost = nil
             runtimeBudget = nil
-            guard factory == nil else { throw V2RoomActorApplicationError.invalidRole }
+            pairService = nil
+            guard factory == nil, localForwardExecutor == nil else { throw V2RoomActorApplicationError.invalidRole }
             let caller = V2RoomClusterClientNode(configuration: try .init(name: configuration.name,
                 host: configuration.address, port: configuration.port, tls: configuration.tls,
                 threadPoolSize: configuration.threadPoolSize), signer: configuration.signer,

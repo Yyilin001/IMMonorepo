@@ -199,7 +199,7 @@ struct V2RoomProfileCohortPostgresTests {
                     maxCommandsPerWindow: 100, retryAfterSeconds: 3)),
                 messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
                 contentReviewMode: .disabled, queryBatchConfiguration: .init(), databaseWorkAdmission: admission)
-            let factory = try V2RoomServerActivationFactory(owners: [token.owner.shardID: owner.usingFixturePolicyAuthorizations(endpoint: token.owner.shardID)], safetyActorUserID: nil)
+            let factory = try V2RoomServerActivationFactory(shardID: token.owner.shardID, resources: owner.usingFixturePolicyAuthorizations(endpoint: token.owner.shardID), safetyActorUserID: nil)
             let executor = factory.runtimeFactory().make(token)
             let restorationDeadline = ContinuousClock.now + .seconds(10)
             try await executor.restore(.init(token: token, deadline: restorationDeadline,

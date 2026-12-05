@@ -2,6 +2,7 @@ import FluentKit
 import FluentPostgresDriver
 import Foundation
 import IMV2Core
+import IMV2ServerContracts
 @testable import IMV2ServerInfrastructure
 import Logging
 import NIOPosix
@@ -12,6 +13,74 @@ import Testing
 
 @Suite("Room CDC PostgreSQL transport", .serialized)
 struct PostgresV2RoomCDCTests {
+    @Test("Only independent direct-message components may project concurrently")
+    func directComponentsPreserveOrder() throws {
+        let timestamp = try V2PersistenceTimestamp(microseconds: 0)
+        let shared = UserID(uuid: UUID())
+        func fact(_ room: RoomID, _ sender: UserID, _ recipient: UserID?, _ seq: UInt64) -> V2RoomDispatchFact {
+            .init(eventID: UUID(), messageID: UUID(), roomID: room, roomSequence: seq,
+                  membershipRevision: 0, senderID: sender, directRecipientID: recipient,
+                  mentionedUserIDs: [], mentionsEveryone: false, createdAtTimestamp: timestamp)
+        }
+        let rooms = (0..<96).map { _ in RoomID(uuid: UUID()) }
+        let users = (0..<96).map { _ in UserID(uuid: UUID()) }
+        var events = rooms.indices.map { fact(rooms[$0], users[$0], $0 < 3 ? shared : UserID(uuid: UUID()), 1) }
+        events.append(fact(rooms[15], users[7], users[0], 2))
+        let lanes = PostgresV2RoomCDCDelivery.independentDirectBatches(events, limit: 4)
+        #expect(lanes.count > 1 && lanes.count <= 4)
+        #expect(Set(lanes.flatMap { $0.map(\.eventID) }).count == events.count)
+        for (i, lane) in lanes.enumerated() {
+            let other = lanes.indices.filter { $0 != i }.flatMap { lanes[$0] }
+            let ids = Set(lane.map(\.eventID))
+            #expect(events.filter { ids.contains($0.eventID) } == lane)
+            #expect(Set(lane.map(\.roomID)).isDisjoint(with: other.map(\.roomID)))
+            #expect(Set(lane.flatMap { [$0.senderID, $0.directRecipientID].compactMap { $0 } })
+                .isDisjoint(with: other.flatMap { [$0.senderID, $0.directRecipientID].compactMap { $0 } }))
+        }
+        events.append(fact(rooms[0], shared, nil, 3))
+        #expect(PostgresV2RoomCDCDelivery.independentDirectBatches(events, limit: 4) == [events])
+    }
+
+    @Test("Parallel direct projection remains idempotent on WAL replay",
+          .enabled(if: ProcessInfo.processInfo.environment["IMV2_ROOM_CDC_TEST_DATABASE_URL"] != nil))
+    func replayIndependentDirectRooms() async throws {
+        let url = try #require(ProcessInfo.processInfo.environment["IMV2_ROOM_CDC_TEST_DATABASE_URL"])
+        try await withV2DatabaseTestResources { resources in
+            resources.databases.use(try .postgres(url: url, maxConnectionsPerEventLoop: 4), as: .psql)
+            let db = resources.database(.psql)
+            let sql = try #require(db as? any SQLDatabase)
+            let rooms = (0..<80).map { _ in UUID() }, senders = rooms.map { _ in UUID() }, peers = rooms.map { _ in UUID() }
+            try await sql.raw("""
+                INSERT INTO im_v2.rooms(room_id, room_shard_id,capacity_profile_id)
+                SELECT r,'cdc-test','cdc-test' FROM unnest(\(bind: rooms)::uuid[]) r
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im_v2.room_memberships(room_id,user_id,joined_revision)
+                SELECT room_id,user_id,0 FROM unnest(\(bind: rooms + rooms)::uuid[],\(bind: senders + peers)::uuid[]) t(room_id,user_id)
+                """).run()
+            let stamp = try V2PersistenceTimestamp(date: .now)
+            let facts = (1...2).flatMap { seq in
+                rooms.indices.map { i in V2RoomDispatchFact(eventID: UUID(), messageID: UUID(), roomID: RoomID(uuid: rooms[i]),
+                    roomSequence: UInt64(seq), membershipRevision: 0, senderID: UserID(uuid: senders[i]),
+                    directRecipientID: UserID(uuid: peers[i]), mentionedUserIDs: [], mentionsEveryone: false, createdAtTimestamp: stamp) }
+            }
+            let delivery = try PostgresV2RoomCDCDelivery(database: db, concurrentWriters: 4)
+            try await delivery.persist(facts)
+            try await delivery.persist(facts)
+            let ids = facts.map(\.eventID)
+            let row = try #require(try await sql.raw("""
+                SELECT (SELECT count(*) FROM im_v2.user_sync_log WHERE source_event_id=ANY(\(bind: ids)::uuid[])
+                    AND user_sync_sequence=(payload->>'room_sequence')::bigint) AS logs,
+                    (SELECT count(*) FROM im_v2.account_notification_outbox WHERE source_event_id=ANY(\(bind: ids)::uuid[])) AS notifications,
+                    (SELECT count(*) FROM im_v2.room_dispatch_progress WHERE room_id=ANY(\(bind: rooms)::uuid[])
+                      AND pending_through=2 AND delivered_through=2) AS caught_up
+                """).first())
+            #expect(try row.decode(column: "logs", as: Int.self) == 320)
+            #expect(try row.decode(column: "notifications", as: Int.self) == 160)
+            #expect(try row.decode(column: "caught_up", as: Int.self) == 80)
+        }
+    }
+
     @Test("Exported snapshot and committed binary stream meet at the same boundary",
           .enabled(if: ProcessInfo.processInfo.environment["IMV2_ROOM_CDC_TEST_DATABASE_URL"] != nil))
     func committedStreamAndResume() async throws {

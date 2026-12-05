@@ -63,11 +63,13 @@ extension PostgresV2UserStateEventProjector {
             """).run()
         loan?.setSQLPhase(.roomCDCAccountSequenceLock)
         let locked = try await sql.raw("""
-            SELECT user_id FROM \(unsafeRaw: schema).user_sync_sequences
-            WHERE user_id=ANY(\(bind: users)::uuid[])
-            ORDER BY user_id FOR UPDATE
-            """).all()
-        guard locked.count == users.count else { throw V2RoomDispatchError.corruptPersistence }
+            SELECT count(*) AS n FROM (
+                SELECT user_id FROM \(unsafeRaw: schema).user_sync_sequences
+                WHERE user_id=ANY(\(bind: users)::uuid[])
+                ORDER BY user_id FOR UPDATE
+            ) AS locked
+            """).first()
+        guard try locked?.decode(column: "n", as: Int64.self) == Int64(users.count) else { throw V2RoomDispatchError.corruptPersistence }
         loan?.setSQLPhase(.roomCDCAccountAppend)
         let result = try await sql.raw("""
             WITH input AS MATERIALIZED (
@@ -122,8 +124,7 @@ extension PostgresV2UserStateEventProjector {
                      sender_user_id,is_mention,created_at,next_attempt_at)
                 SELECT i.user_id,i.source_event_id,i.message_id,i.room_id,i.room_sequence,i.membership_revision,
                        i.sender_user_id,i.is_mention,i.created_at,i.created_at
-                FROM input i JOIN logged l USING(user_id,source_event_id)
-                WHERE i.requires_notification
+                FROM fresh i WHERE i.requires_notification
             )
             SELECT (SELECT count(*) FROM prior WHERE prior_payload IS NOT NULL
                       AND (prior_payload<>payload OR prior_sequence IS NULL OR prior_sequence<=0)) AS conflicts,

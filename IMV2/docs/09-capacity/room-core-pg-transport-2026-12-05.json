@@ -1,0 +1,578 @@
+{
+  "scope": "macOS colocated prepared TCP sends with real PostgreSQL commit; foreground delivery excluded",
+  "target": {
+    "online": 50000,
+    "rooms": 25000,
+    "rate": 15000,
+    "seconds": 60,
+    "messageWriteConnections": 16,
+    "pipelineDepth": 2,
+    "crossRoomLimit": 32
+  },
+  "runs": [
+    {
+      "id": "im-p15.yxGxM2",
+      "revision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+      "sourceDiff": "1dd69c76d517bfb8c8d61531fe401963246cc4290a95dfa6c45ec3e700d2cb8c",
+      "server": "1517b6b7dfd0eaae61ae70a0e806c1d084331c8d5e1fcf69469f4c864732f023",
+      "loadGenerator": "71e4a9cb0ff2976749dedbebd5805796b2730103736d5fa2bca952d818e3601b",
+      "fixture": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "transport": "tcp",
+      "elapsed": 60.006,
+      "acknowledged": 72506,
+      "ackPerSecond": 1208.2923658906461,
+      "ackByTenSeconds": [
+        72478,
+        24,
+        4,
+        0,
+        0,
+        0
+      ],
+      "online": {
+        "samples": 60,
+        "minimum": 49393,
+        "maximum": 50000
+      },
+      "serverTrace": {
+        "samples": 7703,
+        "perNode": [
+          3837,
+          3866
+        ],
+        "p50": 4.186,
+        "p95": 269.2,
+        "p99": 595.033,
+        "p99ByTenSeconds": [
+          348.997,
+          35.606,
+          13.967,
+          30017.904,
+          519.022,
+          1211.44
+        ],
+        "sampleSizeByTenSeconds": [
+          2412,
+          1757,
+          1313,
+          1043,
+          779,
+          399
+        ]
+      },
+      "windowLatency": {
+        "messageLatency": {
+          "count": 72506,
+          "p50": 251,
+          "p95": 2696,
+          "p99": 4799,
+          "p99UpperBoundExclusiveMilliseconds": 4800,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 19976.45
+        },
+        "messageEndToEndLatency": {
+          "count": 72506,
+          "p50": 273,
+          "p95": 2715,
+          "p99": 4817,
+          "p99UpperBoundExclusiveMilliseconds": 4818,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 19985.76
+        },
+        "heartbeatLatency": {
+          "count": 53978,
+          "p50": 856,
+          "p95": 10000,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 35932.88
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "cohort": {
+        "complete": false,
+        "messagesSent": 342680,
+        "messagesAcknowledged": 99583,
+        "attribution": "original_scheduled_phase"
+      },
+      "pg": {
+        "databaseObservedAt": "2026-12-05T03:23:56.735286+08:00",
+        "messages": 171320,
+        "distinctMessageKeys": 171320,
+        "permanentReceipts": 171320,
+        "acceptedReceipts": 171320,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 171320,
+        "roomSequenceSum": 171320
+      },
+      "roomCDC": {
+        "sourceRooms": 25000,
+        "roomsBehind": 0,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": true
+      },
+      "qualityPassed": false
+    },
+    {
+      "id": "im-txdiag.e3Dhud",
+      "revision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+      "sourceDiff": "1dd69c76d517bfb8c8d61531fe401963246cc4290a95dfa6c45ec3e700d2cb8c",
+      "server": "1517b6b7dfd0eaae61ae70a0e806c1d084331c8d5e1fcf69469f4c864732f023",
+      "loadGenerator": "71e4a9cb0ff2976749dedbebd5805796b2730103736d5fa2bca952d818e3601b",
+      "fixture": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "transport": "tcp",
+      "elapsed": 60.015,
+      "acknowledged": 217505,
+      "ackPerSecond": 3624.1772890110806,
+      "ackByTenSeconds": [
+        140132,
+        77337,
+        31,
+        5,
+        0,
+        0
+      ],
+      "online": {
+        "samples": 60,
+        "minimum": 49568,
+        "maximum": 50000
+      },
+      "serverTrace": {
+        "samples": 9023,
+        "perNode": [
+          5666,
+          3357
+        ],
+        "p50": 37.806,
+        "p95": 242.164,
+        "p99": 1358.629,
+        "p99ByTenSeconds": [
+          267.885,
+          1346.087,
+          32.457,
+          10.527,
+          30016.236,
+          447.775
+        ],
+        "sampleSizeByTenSeconds": [
+          2481,
+          2752,
+          1026,
+          865,
+          851,
+          1048
+        ]
+      },
+      "windowLatency": {
+        "messageLatency": {
+          "count": 217505,
+          "p50": 184,
+          "p95": 2664,
+          "p99": 5267,
+          "p99UpperBoundExclusiveMilliseconds": 5268,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 19005.71
+        },
+        "messageEndToEndLatency": {
+          "count": 217505,
+          "p50": 198,
+          "p95": 2693,
+          "p99": 5285,
+          "p99UpperBoundExclusiveMilliseconds": 5286,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 19627.93
+        },
+        "heartbeatLatency": {
+          "count": 76310,
+          "p50": 464,
+          "p95": 10000,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 31919.98
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "cohort": {
+        "complete": false,
+        "messagesSent": 473526,
+        "messagesAcknowledged": 248013,
+        "attribution": "original_scheduled_phase"
+      },
+      "pg": {
+        "databaseObservedAt": "2026-12-05T03:36:43.74337+08:00",
+        "messages": 318585,
+        "distinctMessageKeys": 318585,
+        "permanentReceipts": 318585,
+        "acceptedReceipts": 318585,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 318585,
+        "roomSequenceSum": 318585
+      },
+      "roomCDC": {
+        "sourceRooms": 25000,
+        "roomsBehind": 5149,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": false
+      },
+      "qualityPassed": false
+    },
+    {
+      "id": "im-txunix.RisL3W",
+      "revision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+      "sourceDiff": "1dd69c76d517bfb8c8d61531fe401963246cc4290a95dfa6c45ec3e700d2cb8c",
+      "server": "1517b6b7dfd0eaae61ae70a0e806c1d084331c8d5e1fcf69469f4c864732f023",
+      "loadGenerator": "71e4a9cb0ff2976749dedbebd5805796b2730103736d5fa2bca952d818e3601b",
+      "fixture": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "transport": "unix",
+      "elapsed": 60.005,
+      "acknowledged": 774695,
+      "ackPerSecond": 12910.507457711858,
+      "ackByTenSeconds": [
+        149509,
+        149581,
+        150369,
+        127174,
+        93268,
+        104794
+      ],
+      "online": {
+        "samples": 60,
+        "minimum": 50000,
+        "maximum": 50000
+      },
+      "serverTrace": {
+        "samples": 17592,
+        "perNode": [
+          8968,
+          8624
+        ],
+        "p50": 41.733,
+        "p95": 178.102,
+        "p99": 587.637,
+        "p99ByTenSeconds": [
+          85.146,
+          149.284,
+          84.646,
+          687.277,
+          941.753,
+          598.433
+        ],
+        "sampleSizeByTenSeconds": [
+          2241,
+          2355,
+          2320,
+          2357,
+          3757,
+          4562
+        ]
+      },
+      "windowLatency": {
+        "messageLatency": {
+          "count": 774695,
+          "p50": 48,
+          "p95": 5099,
+          "p99": 9300,
+          "p99UpperBoundExclusiveMilliseconds": 9301,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 16072.63
+        },
+        "messageEndToEndLatency": {
+          "count": 774695,
+          "p50": 55,
+          "p95": 5626,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 19965.85
+        },
+        "heartbeatLatency": {
+          "count": 99913,
+          "p50": 2,
+          "p95": 39,
+          "p99": 67,
+          "p99UpperBoundExclusiveMilliseconds": 68,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 149.66
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "cohort": {
+        "complete": false,
+        "messagesSent": 850263,
+        "messagesAcknowledged": 823737,
+        "attribution": "original_scheduled_phase"
+      },
+      "pg": {
+        "databaseObservedAt": "2026-12-05T03:41:27.108765+08:00",
+        "messages": 885737,
+        "distinctMessageKeys": 885737,
+        "permanentReceipts": 885737,
+        "acceptedReceipts": 885737,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 885737,
+        "roomSequenceSum": 885737
+      },
+      "roomCDC": {
+        "sourceRooms": 25000,
+        "roomsBehind": 20110,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": false
+      },
+      "qualityPassed": false
+    },
+    {
+      "id": "im-txfix.7PcgHH",
+      "revision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+      "sourceDiff": "65a7202183200a079b84c5066e587a09aad9951beeda9a9f5a479a290603e75c",
+      "server": "66a02d09af7f3f3019af4f3d87e2e0fd793a26abef39c831e6d2a81db641ecae",
+      "loadGenerator": "71e4a9cb0ff2976749dedbebd5805796b2730103736d5fa2bca952d818e3601b",
+      "fixture": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "transport": "unix-pools",
+      "elapsed": 60.005,
+      "acknowledged": 899439,
+      "ackPerSecond": 14989.400883259728,
+      "ackByTenSeconds": [
+        148983,
+        150271,
+        150155,
+        149936,
+        149875,
+        150219
+      ],
+      "online": {
+        "samples": 60,
+        "minimum": 50000,
+        "maximum": 50000
+      },
+      "serverTrace": {
+        "samples": 13932,
+        "perNode": [
+          7015,
+          6917
+        ],
+        "p50": 40.753,
+        "p95": 79.221,
+        "p99": 106.451,
+        "p99ByTenSeconds": [
+          103.984,
+          97.473,
+          95.737,
+          104.898,
+          116.369,
+          104.656
+        ],
+        "sampleSizeByTenSeconds": [
+          2342,
+          2267,
+          2317,
+          2326,
+          2338,
+          2341
+        ]
+      },
+      "windowLatency": {
+        "messageLatency": {
+          "count": 899439,
+          "p50": 42,
+          "p95": 85,
+          "p99": 114,
+          "p99UpperBoundExclusiveMilliseconds": 115,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 2655.38
+        },
+        "messageEndToEndLatency": {
+          "count": 899439,
+          "p50": 49,
+          "p95": 93,
+          "p99": 123,
+          "p99UpperBoundExclusiveMilliseconds": 124,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 2665.37
+        },
+        "heartbeatLatency": {
+          "count": 99966,
+          "p50": 2,
+          "p95": 17,
+          "p99": 33,
+          "p99UpperBoundExclusiveMilliseconds": 34,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 80.57
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "cohort": {
+        "complete": true,
+        "messagesSent": 900000,
+        "messagesAcknowledged": 900000,
+        "attribution": "original_scheduled_phase"
+      },
+      "pg": {
+        "databaseObservedAt": "2026-12-05T03:50:57.193213+08:00",
+        "messages": 962000,
+        "distinctMessageKeys": 962000,
+        "permanentReceipts": 962000,
+        "acceptedReceipts": 962000,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 962000,
+        "roomSequenceSum": 962000
+      },
+      "roomCDC": {
+        "sourceRooms": 25000,
+        "roomsBehind": 17673,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": false
+      },
+      "qualityPassed": false
+    }
+  ],
+  "validation": {
+    "swiftFocusedTests": 46,
+    "benchmarkRunnerTests": 34
+  }
+}

@@ -49,30 +49,11 @@ public protocol V2RoomShardRouting: Sendable {
     /// - Returns: 分片标识与路由代次。
     /// - Throws: 房间不存在、路由无效或底层目录查询错误。
     func route(for roomID: RoomID) async throws -> V2RoomShardRoute
-    /// 批量解析房间归属，默认实现逐个查询去重后的房间。
-    ///
-    /// - Parameter roomIDs: 待解析标识，可含重复项；调用方负责限制批次规模。
-    /// - Returns: 不同房间到路由的映射，空输入返回空字典。
-    /// - Throws: 任一房间解析失败时抛错，不返回部分结果。
-    func routes(for roomIDs: [RoomID]) async throws -> [RoomID: V2RoomShardRoute]
 }
 
-public extension V2RoomShardRouting {
-    /// 为不支持集合查询的路由器提供顺序批量适配。
-    ///
-    /// - Parameter roomIDs: 原始请求标识，重复项在首次查询成功后跳过。
-    /// - Returns: 每个不同房间对应的路由；不会并行发起查询。
-    /// - Throws: 第一个失败的单房间查询错误，其前面已经发生的读取不会回滚。
-    func routes(for roomIDs: [RoomID]) async throws -> [RoomID: V2RoomShardRoute] {
-        var routes: [RoomID: V2RoomShardRoute] = [:]
-        routes.reserveCapacity(roomIDs.count)
-        for roomID in roomIDs {
-            if routes[roomID] == nil {
-                routes[roomID] = try await route(for: roomID)
-            }
-        }
-        return routes
-    }
+/// 批量读取已存在的房间。只省略缺失项，目录不可用或数据损坏时抛错。
+public protocol V2ForwardRoomDirectory: Sendable {
+    func existingRoutes(for roomIDs: Set<RoomID>) async throws -> [RoomID: V2RoomShardRoute]
 }
 
 /// 在尚无房间标识的私聊创建阶段，为用户对选择稳定归属并保护目录登记。

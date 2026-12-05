@@ -132,8 +132,7 @@ enum IMV2AdminServerApp {
             try await deployment.verifyExisting(V2PolicyOwnerPlacement(placement))
             // 独立管理身份只调用受权 Policy Owner，保持原有禁用事务边界。
             stage = "admin_policy_caller"
-            let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration,
-                ownerRouter: V2PostgresRoomShardRouter(database: database), roomDatabases: [storage.shardID: database])
+            let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration)
             policyCaller = caller
             let store = PostgresV2AdminStore(database: database)
             try await store.verifySchema()

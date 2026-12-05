@@ -1,0 +1,1240 @@
+{
+  "historical": {
+    "run": "im-cdc10.Mogga0",
+    "condition": {
+      "rate": 10000,
+      "seconds": 60,
+      "connections": 50000,
+      "fixtureSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "binarySHA256": "a38947e7e6606abeabc0a675e9d99071f2d358becf724210dc2a56ed82ee4a3a",
+      "loaderSHA256": "208b3ee6707140d2304061d77746287fc6bc85addac17125aebe89d330672208",
+      "writeConnections": 16,
+      "coreDeliveryConnections": 8,
+      "crossRoomMax": 32,
+      "pipelineDepth": 2,
+      "sendTraceMode": "sampled"
+    },
+    "minOnline": 50000,
+    "onlineCheckSeconds": 60,
+    "ackPerSecond": 9991.46695110163,
+    "server": {
+      "samples": 9329,
+      "p99MS": 104.544,
+      "p99Per10sMS": [
+        84.585,
+        98.217,
+        181.525,
+        90.039,
+        96.685,
+        108.999
+      ],
+      "samplesPer10s": [
+        1578,
+        1523,
+        1538,
+        1534,
+        1563,
+        1593
+      ]
+    },
+    "window": {
+      "messages_scheduled": 600000,
+      "messages_sent": 600000,
+      "messages_ack": 599508,
+      "room_event_live_applied": 291728,
+      "room_event_local_echoes": 308183,
+      "room_event_records": 3396,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "drain20": {
+      "messages_scheduled": 0,
+      "messages_sent": 0,
+      "messages_ack": 502,
+      "room_event_live_applied": 286998,
+      "room_event_local_echoes": 270935,
+      "room_event_records": 6315,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "windows10": [
+      {
+        "messages_scheduled": 100000,
+        "messages_sent": 100000,
+        "messages_ack": 99474,
+        "room_event_live_applied": 47887,
+        "room_event_local_echoes": 57696,
+        "room_event_records": 150,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99983,
+        "messages_sent": 99983,
+        "messages_ack": 99887,
+        "room_event_live_applied": 50709,
+        "room_event_local_echoes": 53725,
+        "room_event_records": 285,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99917,
+        "messages_sent": 99917,
+        "messages_ack": 100167,
+        "room_event_live_applied": 47748,
+        "room_event_local_echoes": 49272,
+        "room_event_records": 451,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100045,
+        "messages_sent": 100045,
+        "messages_ack": 99849,
+        "room_event_live_applied": 48377,
+        "room_event_local_echoes": 49277,
+        "room_event_records": 389,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100055,
+        "messages_sent": 100055,
+        "messages_ack": 99978,
+        "room_event_live_applied": 44147,
+        "room_event_local_echoes": 44784,
+        "room_event_records": 990,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100000,
+        "messages_sent": 100000,
+        "messages_ack": 100153,
+        "room_event_live_applied": 52860,
+        "room_event_local_echoes": 53429,
+        "room_event_records": 1131,
+        "messages_overflowed": 0,
+        "missed": 0
+      }
+    ],
+    "durable": {
+      "databaseObservedAt": "2026-12-05T11:19:11.969624+08:00",
+      "messages": 662000,
+      "distinctMessageKeys": 662000,
+      "permanentReceipts": 662000,
+      "acceptedReceipts": 662000,
+      "otherOrMalformedReceipts": 0,
+      "unmatchedMessageFacts": 0,
+      "orphanAcceptedReceipts": 0,
+      "completions": 662000,
+      "roomSequenceSum": 662000
+    },
+    "cdc": {
+      "sourceRooms": 25000,
+      "roomsBehind": 0,
+      "pendingRooms": 0,
+      "unfinishedPages": 0,
+      "slotUsable": true,
+      "passed": true
+    },
+    "finalViewers": {
+      "checkedForegroundViewers": 50000,
+      "missing": 0,
+      "behindCommittedHead": 0,
+      "aheadOfCommittedHead": 0,
+      "passed": true,
+      "caughtUp": 50000
+    },
+    "harnessExit": 0,
+    "workloadFailed": 0,
+    "quality": true,
+    "cleanup": {
+      "settled": true,
+      "exitFailureCount": 0,
+      "forcedKillCount": 0
+    },
+    "measurementCohort": {
+      "complete": true,
+      "messagesSent": 600000,
+      "messagesAcknowledged": 600000,
+      "attribution": "original_scheduled_phase"
+    },
+    "clientScheduledAckP99MS": 122,
+    "cdcSampleAtStopAndAfter": [
+      {
+        "second": 60.0,
+        "rooms": 512,
+        "behind": 239,
+        "head": 13363,
+        "projected": 11761,
+        "maxGap": 32,
+        "replicationIsUnix": true,
+        "walLag": 1734395344
+      },
+      {
+        "second": 65.0,
+        "rooms": 512,
+        "behind": 3,
+        "head": 13370,
+        "projected": 13366,
+        "maxGap": 2,
+        "replicationIsUnix": true,
+        "walLag": 980205576
+      },
+      {
+        "second": 70.0,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 9990696
+      },
+      {
+        "second": 75.0,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 33796176
+      },
+      {
+        "second": 80.01,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 7970424
+      }
+    ]
+  },
+  "diagnostic": {
+    "run": "im-live10a.hWZClY",
+    "condition": {
+      "rate": 10000,
+      "seconds": 60,
+      "connections": 50000,
+      "fixtureSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "binarySHA256": "c73c639545abd873b2e889fbc9e42b24a2e7efec454e6aef153dfd4e4a84a0a9",
+      "loaderSHA256": "fe4ea7454644b2f6bb79e8bed957092644efe6089b02b657159665744bd442b5",
+      "writeConnections": 16,
+      "coreDeliveryConnections": 8,
+      "crossRoomMax": 32,
+      "pipelineDepth": 2,
+      "sendTraceMode": "sampled"
+    },
+    "minOnline": 50000,
+    "onlineCheckSeconds": 60,
+    "ackPerSecond": 9437.16147525957,
+    "server": {
+      "samples": 10421,
+      "p99MS": 620.85,
+      "p99Per10sMS": [
+        96.841,
+        1464.423,
+        235.247,
+        272.581,
+        228.056,
+        773.186
+      ],
+      "samplesPer10s": [
+        1589,
+        1409,
+        1982,
+        1526,
+        1752,
+        2163
+      ]
+    },
+    "window": {
+      "messages_scheduled": 599963,
+      "messages_sent": 595414,
+      "messages_ack": 566258,
+      "room_event_live_applied": 277333,
+      "room_event_local_echoes": 294903,
+      "room_event_records": 4949,
+      "messages_overflowed": 1455,
+      "missed": 0
+    },
+    "drain20": {
+      "messages_scheduled": 37,
+      "messages_sent": 3129,
+      "messages_ack": 32285,
+      "room_event_live_applied": 247832,
+      "room_event_local_echoes": 233072,
+      "room_event_records": 10969,
+      "messages_overflowed": 2,
+      "missed": 0
+    },
+    "windows10": [
+      {
+        "messages_scheduled": 100000,
+        "messages_sent": 100000,
+        "messages_ack": 99314,
+        "room_event_live_applied": 45438,
+        "room_event_local_echoes": 55825,
+        "room_event_records": 117,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100000,
+        "messages_sent": 99697,
+        "messages_ack": 85138,
+        "room_event_live_applied": 37602,
+        "room_event_local_echoes": 40554,
+        "room_event_records": 137,
+        "messages_overflowed": 5,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99958,
+        "messages_sent": 99880,
+        "messages_ack": 114281,
+        "room_event_live_applied": 39365,
+        "room_event_local_echoes": 41862,
+        "room_event_records": 852,
+        "messages_overflowed": 375,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99895,
+        "messages_sent": 99891,
+        "messages_ack": 94392,
+        "room_event_live_applied": 48634,
+        "room_event_local_echoes": 49747,
+        "room_event_records": 759,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100147,
+        "messages_sent": 100152,
+        "messages_ack": 106032,
+        "room_event_live_applied": 50235,
+        "room_event_local_echoes": 50726,
+        "room_event_records": 1079,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99963,
+        "messages_sent": 95794,
+        "messages_ack": 67101,
+        "room_event_live_applied": 56059,
+        "room_event_local_echoes": 56189,
+        "room_event_records": 2005,
+        "messages_overflowed": 1075,
+        "missed": 0
+      }
+    ],
+    "durable": {
+      "databaseObservedAt": "2026-12-05T11:34:49.994453+08:00",
+      "messages": 660543,
+      "distinctMessageKeys": 660543,
+      "permanentReceipts": 660543,
+      "acceptedReceipts": 660543,
+      "otherOrMalformedReceipts": 0,
+      "unmatchedMessageFacts": 0,
+      "orphanAcceptedReceipts": 0,
+      "completions": 660543,
+      "roomSequenceSum": 660543
+    },
+    "cdc": {
+      "sourceRooms": 25000,
+      "roomsBehind": 0,
+      "pendingRooms": 0,
+      "unfinishedPages": 0,
+      "slotUsable": true,
+      "passed": true
+    },
+    "finalViewers": {
+      "checkedForegroundViewers": 50000,
+      "missing": 0,
+      "behindCommittedHead": 3887,
+      "aheadOfCommittedHead": 0,
+      "passed": false,
+      "caughtUp": 46113
+    },
+    "harnessExit": 1,
+    "workloadFailed": 0,
+    "quality": false,
+    "cleanup": {
+      "settled": true,
+      "exitFailureCount": 6,
+      "forcedKillCount": 0
+    },
+    "pairedTrace": {
+      "byCommit10s": [
+        {
+          "committed": 362,
+          "peerBodyByStop": 362
+        },
+        {
+          "committed": 280,
+          "peerBodyByStop": 227
+        },
+        {
+          "committed": 350,
+          "peerBodyByStop": 183
+        },
+        {
+          "committed": 365,
+          "peerBodyByStop": 72
+        },
+        {
+          "committed": 325,
+          "peerBodyByStop": 32
+        },
+        {
+          "committed": 225,
+          "peerBodyByStop": 14
+        }
+      ],
+      "clock": "host Unix microseconds",
+      "cohort": "first post-commit observation in the common rate-10000 window",
+      "counts": {
+        "committed": 1907,
+        "first_live": 1669,
+        "first_pull": 1,
+        "missingPeerBody": 237,
+        "peerBodyAfterStop": 780,
+        "peerBodyByStop": 890,
+        "peerBodyMoreThan1sAfterStop": 692
+      },
+      "endUnixUS": 1796441661824000,
+      "sampledRoomPrefix": "00",
+      "sampledRooms": 75,
+      "stages": {
+        "bodyToCursor": {
+          "n": 1670,
+          "p50MS": 0.004,
+          "p95MS": 0.021,
+          "p99MS": 0.049
+        },
+        "commitToBody": {
+          "n": 1670,
+          "p50MS": 22594.019,
+          "p95MS": 45862.455,
+          "p99MS": 53256.047
+        },
+        "commitToCursor": {
+          "n": 1670,
+          "p50MS": 22594.022,
+          "p95MS": 45862.511,
+          "p99MS": 53256.051
+        },
+        "commitToGateway": {
+          "n": 1669,
+          "p50MS": 22611.896,
+          "p95MS": 45852.749,
+          "p99MS": 53255.627
+        },
+        "commitToLive": {
+          "n": 1669,
+          "p50MS": 22612.696,
+          "p95MS": 45862.455,
+          "p99MS": 53256.047
+        },
+        "commitToOwner": {
+          "n": 1906,
+          "p50MS": 1.147,
+          "p95MS": 24.097,
+          "p99MS": 57.003
+        },
+        "commitToSend": {
+          "n": 1669,
+          "p50MS": 22610.979,
+          "p95MS": 45851.983,
+          "p99MS": 53255.138
+        },
+        "gatewayToLive": {
+          "n": 1669,
+          "p50MS": 1.085,
+          "p95MS": 16.307,
+          "p99MS": 43.08
+        },
+        "gatewayToOffer": {
+          "n": 1669,
+          "p50MS": 0.47,
+          "p95MS": 1.014,
+          "p99MS": 1.661
+        },
+        "offerToLive": {
+          "n": 1669,
+          "p50MS": 0.5,
+          "p95MS": 15.581,
+          "p99MS": 42.412
+        },
+        "ownerToSend": {
+          "n": 1669,
+          "p50MS": 22592.514,
+          "p95MS": 45849.306,
+          "p99MS": 53254.02
+        },
+        "sendToGateway": {
+          "n": 1669,
+          "p50MS": 0.852,
+          "p95MS": 13.094,
+          "p99MS": 18.462
+        }
+      },
+      "startUnixUS": 1796441601822000
+    },
+    "measurementCohort": {
+      "complete": true,
+      "messagesSent": 598543,
+      "messagesAcknowledged": 598543,
+      "attribution": "original_scheduled_phase"
+    },
+    "clientScheduledAckP99MS": 5291,
+    "cdcSampleAtStopAndAfter": [
+      {
+        "second": 60.0,
+        "rooms": 512,
+        "behind": 302,
+        "head": 12724,
+        "projected": 9948,
+        "maxGap": 47,
+        "replicationIsUnix": true,
+        "walLag": 2274291824
+      },
+      {
+        "second": 65.0,
+        "rooms": 512,
+        "behind": 288,
+        "head": 13358,
+        "projected": 10876,
+        "maxGap": 44,
+        "replicationIsUnix": true,
+        "walLag": 2504849392
+      },
+      {
+        "second": 70.01,
+        "rooms": 512,
+        "behind": 200,
+        "head": 13362,
+        "projected": 12375,
+        "maxGap": 19,
+        "replicationIsUnix": true,
+        "walLag": 1869529752
+      },
+      {
+        "second": 75.0,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13362,
+        "projected": 13362,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 1274253552
+      },
+      {
+        "second": 80.01,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13362,
+        "projected": 13362,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 21834800
+      }
+    ]
+  },
+  "pipelined": {
+    "run": "im-live10b.WD1uzs",
+    "condition": {
+      "rate": 10000,
+      "seconds": 60,
+      "connections": 50000,
+      "fixtureSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "binarySHA256": "3c0d930471fc5a0f68421e62f32d90b3b9c8021aecd1220980c87b1ce53e1a9c",
+      "loaderSHA256": "87644a81c4d86fd63f82f856becec356d0e2fa67ebc28660281c91284d07348f",
+      "writeConnections": 16,
+      "coreDeliveryConnections": 8,
+      "crossRoomMax": 32,
+      "pipelineDepth": 2,
+      "sendTraceMode": "sampled"
+    },
+    "minOnline": 50000,
+    "onlineCheckSeconds": 60,
+    "ackPerSecond": 9984.116931384477,
+    "server": {
+      "samples": 9358,
+      "p99MS": 161.535,
+      "p99Per10sMS": [
+        140.891,
+        177.326,
+        151.525,
+        188.889,
+        132.039,
+        167.595
+      ],
+      "samplesPer10s": [
+        1646,
+        1539,
+        1511,
+        1577,
+        1541,
+        1544
+      ]
+    },
+    "window": {
+      "messages_scheduled": 599902,
+      "messages_sent": 599902,
+      "messages_ack": 599057,
+      "room_event_live_applied": 604092,
+      "room_event_local_echoes": 590258,
+      "room_event_records": 3912,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "drain20": {
+      "messages_scheduled": 98,
+      "messages_sent": 98,
+      "messages_ack": 943,
+      "room_event_live_applied": 1447,
+      "room_event_local_echoes": 1155,
+      "room_event_records": 0,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "windows10": [
+      {
+        "messages_scheduled": 99984,
+        "messages_sent": 99984,
+        "messages_ack": 99304,
+        "room_event_live_applied": 97273,
+        "room_event_local_echoes": 97011,
+        "room_event_records": 560,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100016,
+        "messages_sent": 100016,
+        "messages_ack": 99857,
+        "room_event_live_applied": 100215,
+        "room_event_local_echoes": 99065,
+        "room_event_records": 768,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99900,
+        "messages_sent": 99900,
+        "messages_ack": 100001,
+        "room_event_live_applied": 100220,
+        "room_event_local_echoes": 100080,
+        "room_event_records": 1005,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100000,
+        "messages_sent": 100000,
+        "messages_ack": 99967,
+        "room_event_live_applied": 99287,
+        "room_event_local_echoes": 99541,
+        "room_event_records": 1093,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100064,
+        "messages_sent": 100064,
+        "messages_ack": 99902,
+        "room_event_live_applied": 104423,
+        "room_event_local_echoes": 97131,
+        "room_event_records": 267,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99938,
+        "messages_sent": 99938,
+        "messages_ack": 100026,
+        "room_event_live_applied": 102674,
+        "room_event_local_echoes": 97430,
+        "room_event_records": 219,
+        "messages_overflowed": 0,
+        "missed": 0
+      }
+    ],
+    "durable": {
+      "databaseObservedAt": "2026-12-05T11:42:07.132042+08:00",
+      "messages": 662000,
+      "distinctMessageKeys": 662000,
+      "permanentReceipts": 662000,
+      "acceptedReceipts": 662000,
+      "otherOrMalformedReceipts": 0,
+      "unmatchedMessageFacts": 0,
+      "orphanAcceptedReceipts": 0,
+      "completions": 662000,
+      "roomSequenceSum": 662000
+    },
+    "cdc": {
+      "sourceRooms": 25000,
+      "roomsBehind": 0,
+      "pendingRooms": 0,
+      "unfinishedPages": 0,
+      "slotUsable": true,
+      "passed": true
+    },
+    "finalViewers": {
+      "checkedForegroundViewers": 50000,
+      "missing": 0,
+      "behindCommittedHead": 0,
+      "aheadOfCommittedHead": 0,
+      "passed": true,
+      "caughtUp": 50000
+    },
+    "harnessExit": 0,
+    "workloadFailed": 0,
+    "quality": true,
+    "cleanup": {
+      "settled": true,
+      "exitFailureCount": 0,
+      "forcedKillCount": 0
+    },
+    "pairedTrace": {
+      "byCommit10s": [
+        {
+          "committed": 358,
+          "peerBodyByStop": 358
+        },
+        {
+          "committed": 318,
+          "peerBodyByStop": 318
+        },
+        {
+          "committed": 326,
+          "peerBodyByStop": 326
+        },
+        {
+          "committed": 376,
+          "peerBodyByStop": 376
+        },
+        {
+          "committed": 312,
+          "peerBodyByStop": 312
+        },
+        {
+          "committed": 334,
+          "peerBodyByStop": 332
+        }
+      ],
+      "clock": "host Unix microseconds",
+      "cohort": "first post-commit observation in the common rate-10000 window",
+      "counts": {
+        "committed": 2024,
+        "first_live": 2017,
+        "first_pull": 7,
+        "peerBodyAfterStop": 2,
+        "peerBodyByStop": 2022,
+        "peerBodyMoreThan1sAfterStop": 0
+      },
+      "endUnixUS": 1796442089092000,
+      "sampledRoomPrefix": "00",
+      "sampledRooms": 75,
+      "stages": {
+        "bodyToCursor": {
+          "n": 2024,
+          "p50MS": 0.013,
+          "p95MS": 0.054,
+          "p99MS": 0.066
+        },
+        "commitToBody": {
+          "n": 2024,
+          "p50MS": 161.663,
+          "p95MS": 308.427,
+          "p99MS": 393.349
+        },
+        "commitToCursor": {
+          "n": 2024,
+          "p50MS": 161.693,
+          "p95MS": 308.431,
+          "p99MS": 393.354
+        },
+        "commitToGateway": {
+          "n": 2021,
+          "p50MS": 153.869,
+          "p95MS": 301.417,
+          "p99MS": 382.272
+        },
+        "commitToLive": {
+          "n": 2021,
+          "p50MS": 161.663,
+          "p95MS": 308.427,
+          "p99MS": 396.766
+        },
+        "commitToOwner": {
+          "n": 2021,
+          "p50MS": 29.209,
+          "p95MS": 134.331,
+          "p99MS": 208.874
+        },
+        "commitToSend": {
+          "n": 2021,
+          "p50MS": 143.864,
+          "p95MS": 291.218,
+          "p99MS": 374.793
+        },
+        "gatewayToLive": {
+          "n": 2021,
+          "p50MS": 2.442,
+          "p95MS": 27.049,
+          "p99MS": 38.702
+        },
+        "gatewayToOffer": {
+          "n": 2021,
+          "p50MS": 0.694,
+          "p95MS": 2.114,
+          "p99MS": 3.293
+        },
+        "offerToLive": {
+          "n": 2021,
+          "p50MS": 1.359,
+          "p95MS": 26.292,
+          "p99MS": 37.757
+        },
+        "ownerToSend": {
+          "n": 2021,
+          "p50MS": 97.722,
+          "p95MS": 231.204,
+          "p99MS": 281.098
+        },
+        "sendToGateway": {
+          "n": 2021,
+          "p50MS": 9.802,
+          "p95MS": 14.905,
+          "p99MS": 24.909
+        }
+      },
+      "startUnixUS": 1796442029091000
+    },
+    "measurementCohort": {
+      "complete": true,
+      "messagesSent": 600000,
+      "messagesAcknowledged": 600000,
+      "attribution": "original_scheduled_phase"
+    },
+    "clientScheduledAckP99MS": 184,
+    "cdcSampleAtStopAndAfter": [
+      {
+        "second": 60.0,
+        "rooms": 512,
+        "behind": 313,
+        "head": 13365,
+        "projected": 9726,
+        "maxGap": 64,
+        "replicationIsUnix": true,
+        "walLag": 2790796488
+      },
+      {
+        "second": 65.01,
+        "rooms": 512,
+        "behind": 261,
+        "head": 13370,
+        "projected": 11423,
+        "maxGap": 32,
+        "replicationIsUnix": true,
+        "walLag": 2476578392
+      },
+      {
+        "second": 70.01,
+        "rooms": 512,
+        "behind": 53,
+        "head": 13370,
+        "projected": 13240,
+        "maxGap": 6,
+        "replicationIsUnix": true,
+        "walLag": 1820933040
+      },
+      {
+        "second": 75.0,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 14837136
+      },
+      {
+        "second": 80.0,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 31072864
+      }
+    ]
+  },
+  "messageOnlyWake": {
+    "run": "im-live10c.oBKazR",
+    "condition": {
+      "rate": 10000,
+      "seconds": 60,
+      "connections": 50000,
+      "fixtureSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+      "binarySHA256": "69fe1de629e81a9baaaeda80a1648f231ba6d55db222182eb6c6debaf5c53cf4",
+      "loaderSHA256": "609421b88fa0d22d1c1f3f7abcb732fc896637340925c64f5c546be2ebff2f62",
+      "writeConnections": 16,
+      "coreDeliveryConnections": 8,
+      "crossRoomMax": 32,
+      "pipelineDepth": 2,
+      "sendTraceMode": "sampled"
+    },
+    "minOnline": 50000,
+    "onlineCheckSeconds": 60,
+    "ackPerSecond": 9990.466825552909,
+    "server": {
+      "samples": 9243,
+      "p99MS": 131.319,
+      "p99Per10sMS": [
+        114.357,
+        139.571,
+        126.409,
+        131.319,
+        145.865,
+        128.916
+      ],
+      "samplesPer10s": [
+        1480,
+        1535,
+        1563,
+        1569,
+        1543,
+        1553
+      ]
+    },
+    "window": {
+      "messages_scheduled": 599910,
+      "messages_sent": 599910,
+      "messages_ack": 599438,
+      "room_event_live_applied": 617821,
+      "room_event_local_echoes": 580122,
+      "room_event_records": 712,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "drain20": {
+      "messages_scheduled": 100,
+      "messages_sent": 100,
+      "messages_ack": 572,
+      "room_event_live_applied": 884,
+      "room_event_local_echoes": 646,
+      "room_event_records": 0,
+      "messages_overflowed": 0,
+      "missed": 0
+    },
+    "windows10": [
+      {
+        "messages_scheduled": 99877,
+        "messages_sent": 99877,
+        "messages_ack": 99181,
+        "room_event_live_applied": 101064,
+        "room_event_local_echoes": 95720,
+        "room_event_records": 102,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100083,
+        "messages_sent": 100083,
+        "messages_ack": 99997,
+        "room_event_live_applied": 98721,
+        "room_event_local_echoes": 98603,
+        "room_event_records": 292,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100046,
+        "messages_sent": 100046,
+        "messages_ack": 100241,
+        "room_event_live_applied": 102401,
+        "room_event_local_echoes": 100610,
+        "room_event_records": 98,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99928,
+        "messages_sent": 99928,
+        "messages_ack": 99930,
+        "room_event_live_applied": 102952,
+        "room_event_local_echoes": 97050,
+        "room_event_records": 87,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 100050,
+        "messages_sent": 100050,
+        "messages_ack": 100001,
+        "room_event_live_applied": 105842,
+        "room_event_local_echoes": 94673,
+        "room_event_records": 95,
+        "messages_overflowed": 0,
+        "missed": 0
+      },
+      {
+        "messages_scheduled": 99926,
+        "messages_sent": 99926,
+        "messages_ack": 100088,
+        "room_event_live_applied": 106841,
+        "room_event_local_echoes": 93466,
+        "room_event_records": 38,
+        "messages_overflowed": 0,
+        "missed": 0
+      }
+    ],
+    "durable": {
+      "databaseObservedAt": "2026-12-05T11:56:59.257242+08:00",
+      "messages": 662000,
+      "distinctMessageKeys": 662000,
+      "permanentReceipts": 662000,
+      "acceptedReceipts": 662000,
+      "otherOrMalformedReceipts": 0,
+      "unmatchedMessageFacts": 0,
+      "orphanAcceptedReceipts": 0,
+      "completions": 662000,
+      "roomSequenceSum": 662000
+    },
+    "cdc": {
+      "sourceRooms": 25000,
+      "roomsBehind": 0,
+      "pendingRooms": 0,
+      "unfinishedPages": 0,
+      "slotUsable": true,
+      "passed": true
+    },
+    "finalViewers": {
+      "checkedForegroundViewers": 50000,
+      "missing": 0,
+      "behindCommittedHead": 0,
+      "aheadOfCommittedHead": 0,
+      "passed": true,
+      "caughtUp": 50000
+    },
+    "harnessExit": 0,
+    "workloadFailed": 0,
+    "quality": true,
+    "cleanup": {
+      "settled": true,
+      "exitFailureCount": 0,
+      "forcedKillCount": 0
+    },
+    "pairedTrace": {
+      "byCommit10s": [
+        {
+          "committed": 358,
+          "peerBodyByStop": 358
+        },
+        {
+          "committed": 319,
+          "peerBodyByStop": 319
+        },
+        {
+          "committed": 325,
+          "peerBodyByStop": 325
+        },
+        {
+          "committed": 375,
+          "peerBodyByStop": 375
+        },
+        {
+          "committed": 313,
+          "peerBodyByStop": 313
+        },
+        {
+          "committed": 334,
+          "peerBodyByStop": 334
+        }
+      ],
+      "clock": "host Unix microseconds",
+      "cohort": "first post-commit observation in the common rate-10000 window",
+      "counts": {
+        "committed": 2024,
+        "first_live": 2021,
+        "first_pull": 3,
+        "peerBodyByStop": 2024,
+        "peerBodyMoreThan1sAfterStop": 0
+      },
+      "endUnixUS": 1796442981154000,
+      "sampledRoomPrefix": "00",
+      "sampledRooms": 75,
+      "stages": {
+        "bodyToCursor": {
+          "n": 2024,
+          "p50MS": 0.013,
+          "p95MS": 0.049,
+          "p99MS": 0.063
+        },
+        "commitToBody": {
+          "n": 2024,
+          "p50MS": 99.542,
+          "p95MS": 343.365,
+          "p99MS": 404.34
+        },
+        "commitToCursor": {
+          "n": 2024,
+          "p50MS": 99.645,
+          "p95MS": 343.386,
+          "p99MS": 404.363
+        },
+        "commitToGateway": {
+          "n": 2023,
+          "p50MS": 92.933,
+          "p95MS": 336.071,
+          "p99MS": 394.493
+        },
+        "commitToLive": {
+          "n": 2023,
+          "p50MS": 99.542,
+          "p95MS": 343.232,
+          "p99MS": 404.34
+        },
+        "commitToOwner": {
+          "n": 2023,
+          "p50MS": 0.959,
+          "p95MS": 21.37,
+          "p99MS": 49.409
+        },
+        "commitToSend": {
+          "n": 2023,
+          "p50MS": 83.295,
+          "p95MS": 324.226,
+          "p99MS": 387.896
+        },
+        "gatewayToLive": {
+          "n": 2023,
+          "p50MS": 2.892,
+          "p95MS": 27.598,
+          "p99MS": 37.269
+        },
+        "gatewayToOffer": {
+          "n": 2023,
+          "p50MS": 0.691,
+          "p95MS": 1.964,
+          "p99MS": 2.949
+        },
+        "offerToLive": {
+          "n": 2023,
+          "p50MS": 1.829,
+          "p95MS": 26.597,
+          "p99MS": 36.891
+        },
+        "ownerToSend": {
+          "n": 2023,
+          "p50MS": 78.346,
+          "p95MS": 315.527,
+          "p99MS": 385.705
+        },
+        "sendToGateway": {
+          "n": 2023,
+          "p50MS": 10.186,
+          "p95MS": 14.512,
+          "p99MS": 20.047
+        }
+      },
+      "startUnixUS": 1796442921154000
+    },
+    "measurementCohort": {
+      "complete": true,
+      "messagesSent": 600000,
+      "messagesAcknowledged": 600000,
+      "attribution": "original_scheduled_phase"
+    },
+    "clientScheduledAckP99MS": 154,
+    "cdcSampleAtStopAndAfter": [
+      {
+        "second": 60.0,
+        "rooms": 512,
+        "behind": 317,
+        "head": 13367,
+        "projected": 9591,
+        "maxGap": 66,
+        "replicationIsUnix": true,
+        "walLag": 2899735784
+      },
+      {
+        "second": 65.0,
+        "rooms": 512,
+        "behind": 266,
+        "head": 13370,
+        "projected": 11328,
+        "maxGap": 34,
+        "replicationIsUnix": true,
+        "walLag": 2628156528
+      },
+      {
+        "second": 70.0,
+        "rooms": 512,
+        "behind": 121,
+        "head": 13370,
+        "projected": 12947,
+        "maxGap": 10,
+        "replicationIsUnix": true,
+        "walLag": 1905349760
+      },
+      {
+        "second": 75.01,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 11574184
+      },
+      {
+        "second": 80.01,
+        "rooms": 512,
+        "behind": 0,
+        "head": 13370,
+        "projected": 13370,
+        "maxGap": 0,
+        "replicationIsUnix": true,
+        "walLag": 50749800
+      }
+    ],
+    "ackSegmentsByTraceStartInRateWindow": {
+      "gateway/gateway_to_result_ready": {
+        "n": 9241,
+        "p99MS": 122.53,
+        "slowAckLinkedN": 645,
+        "slowAckLinkedP99MS": 166.97
+      },
+      "room_actor/room_queue_wait": {
+        "n": 9240,
+        "p99MS": 53.85,
+        "slowAckLinkedN": 645,
+        "slowAckLinkedP99MS": 85.45
+      },
+      "room_actor/owner_cross_room_head_to_commit": {
+        "n": 713,
+        "p99MS": 45.42,
+        "slowAckLinkedN": 52,
+        "slowAckLinkedP99MS": 85.71
+      },
+      "gateway/result_ready_to_ack_write": {
+        "n": 9241,
+        "p99MS": 24.31,
+        "slowAckLinkedN": 645,
+        "slowAckLinkedP99MS": 34.79
+      }
+    }
+  }
+}

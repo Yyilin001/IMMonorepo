@@ -48,9 +48,14 @@ struct V2IndependentRoomSQLDatabase: SQLDatabase {
         } catch { return eventLoop.makeFailedFuture(error) }
         let timeline = V2OwnerConnectionTimeline.current
         let start = ContinuousClock.now
-        timeline?.sqlStarted(at: start)
+        let loan = (base as? any V2ObservedDatabaseHandle)?.loanObservation
+        let token = loan?.startSQL(phase: .messageAppend)
+        if token == nil { timeline?.sqlStarted(at: start) }
         let result = connection.independentQuery(query)
-        result.whenComplete { _ in timeline?.sqlFinished(label: .write, startedAt: start, at: .now) }
+        result.whenComplete { _ in
+            if let loan, let token { loan.finishSQL(token) }
+            else { timeline?.sqlFinished(label: .write, startedAt: start, at: .now) }
+        }
         return result.map { for row in $0.rows { onRow(row.sql()) } }
     }
     func execute(sql expression: any SQLExpression,

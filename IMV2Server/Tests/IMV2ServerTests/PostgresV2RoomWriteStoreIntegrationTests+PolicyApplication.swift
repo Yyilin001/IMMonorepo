@@ -46,13 +46,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 receiptProjectionDelivery: SuccessfulProjectionDelivery(), capacityProfile: profile,
                 messageLimits: limits, maximumEditBytes: 128, contentReviewMode: .disabled, queryBatchConfiguration: .init())
                 .usingPolicyAuthorizations(policies)
-            let pairs = V2RoomForwardPairService(executors: ["room-a": V2ActorForwardPairDomainExecutor(database: database,
-                write: writes, capacityProfile: profile, limits: limits).usingPolicyAuthorizations(policies)])
+            let pairs = V2RoomForwardPairService(shardID: "room-a", executor: V2ActorForwardPairDomainExecutor(database: database,
+                write: writes, capacityProfile: profile, limits: limits).usingPolicyAuthorizations(policies))
             let hosted = V2PolicyHostedServices(placement: document,
                 ownership: V2PolicyOwnershipService(owners: owners, endpoint: "room-a"),
                 mutations: V2PolicyMutationService(owners: owners, endpoint: "room-a"))
                 .bindingClient(binding).servingForwardPairs(pairs)
-            let router = V2PostgresRoomShardRouter(database: database)
             let sourceRoom = RoomID(uuid: roomUUID)
             try await sql.raw("UPDATE im_v2.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let now = Date()
@@ -66,13 +65,11 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             var phase = "application start"
             do {
                 let hostApp = try await V2RoomActorApplication.start(configuration: hostConfiguration,
-                    ownerRouter: router, roomDatabases: ["room-a": database],
-                    factory: .init(owners: ["room-a": resources], safetyActorUserID: senderID),
+                    factory: .init(shardID: "room-a", resources: resources, safetyActorUserID: senderID),
                     qualification: .init(localNodeID: "gateway"),
                     policyServices: hosted, singleCoreEpoch: 1)
                 host = hostApp
-                let callerApp = try await V2RoomActorApplication.start(configuration: callerConfiguration,
-                    ownerRouter: router, roomDatabases: ["room-a": database])
+                let callerApp = try await V2RoomActorApplication.start(configuration: callerConfiguration)
                 caller = callerApp
                 #expect(await hostApp.readiness())
                 #expect(await callerApp.readiness())

@@ -529,8 +529,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             func coordinator(database: any Database, write: PostgresV2RoomWriteStore, shard: String) throws -> V2ActorForwardingCoordinator {
                 let executor = V2ActorForwardPairDomainExecutor(database: database, write: write,
                     capacityProfile: profile, limits: limits, now: { now })
-                return try .init(router: V2PostgresRoomShardRouter(database: database),
-                    physicalStoreKeyByShard: [shard: shard], pair: .init { pair, deadline in
+                return try .init(shardID: shard,
+                    directory: V2PostgresRoomShardRouter(database: database), pair: .init { pair, deadline in
                         #expect(pair.source.roomID == pair.targetRoomID)
                         return try await withRoomActivation(database: database, roomID: pair.source.roomID, shardID: shard) { token in
                             try await executor.execute(pair, activationTokens: [token], deadline: deadline)
@@ -543,6 +543,12 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 .init(roomID: roomID, messageID: sourceA.messageID, revision: .init(1)),
                 .init(roomID: roomBID, messageID: sourceB.messageID, revision: .init(1))
             ], targetRoomIDs: [roomID, roomBID])
+            let directory = V2PostgresRoomShardRouter(database: databaseA)
+            #expect(try await directory.existingRoutes(for: []).isEmpty)
+            let opaque = try RoomID("non-uuid-room")
+            await #expect(throws: V2RoomShardRouteError.corruptPersistenceState) {
+                try await directory.existingRoutes(for: [roomID, opaque])
+            }
             let primary = try coordinator(database: databaseA, write: writeA, shard: "room-a")
             let secondary = try coordinator(database: databaseB, write: writeB, shard: "room-b")
             let primaryResults = try await primary.forward(actorUserID: senderID, command: command)

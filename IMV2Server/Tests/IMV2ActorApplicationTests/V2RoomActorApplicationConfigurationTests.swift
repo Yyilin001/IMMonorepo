@@ -95,7 +95,7 @@ struct V2RoomActorApplicationConfigurationTests {
         #expect(largerConfiguration.runtime.maximumActiveRooms == 20_834)
         #expect(largerConfiguration.discovery.peers.first?.maximumRooms == 20_834)
         do {
-            _ = try await V2RoomActorApplication.start(configuration: prepared, ownerRouter: UnusedPolicyStartupRouter(), roomDatabases: [:])
+            _ = try await V2RoomActorApplication.start(configuration: prepared)
             Issue.record("Policy placement started without its authorization services")
         } catch V2RoomActorApplicationError.invalidRole {}
         var missingRole = object
@@ -161,8 +161,4 @@ struct V2RoomActorApplicationConfigurationTests {
     private struct EmptyEnvironment: V2RuntimeEnvironment {
         func value(for key: String) -> String? { nil }
     }
-}
-
-private struct UnusedPolicyStartupRouter: V2RoomShardRouting {
-    func route(for roomID: RoomID) async throws -> V2RoomShardRoute { throw V2RoomActorApplicationError.invalidRole }
 }

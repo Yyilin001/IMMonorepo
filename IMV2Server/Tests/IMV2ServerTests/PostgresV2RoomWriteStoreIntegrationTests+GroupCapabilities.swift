@@ -76,7 +76,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im_v2.rooms x WHERE room_id=\(bind: room.uuidValue!)").first(decoding: StringValueRow.self)?.value == before)
             #expect(try await ownerSQL.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value == sequenceBefore)
             try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
-            let cached = V2FrozenTestRoomRoutes(values: try await router.routes(for: [room]))
+            let cached = V2FrozenTestRoomRoutes(values: try await router.existingRoutes(for: [room]))
             let outcomes = try await withThrowingTaskGroup(of: String.self) { tasks in
                 for _ in 0..<10 { tasks.addTask { try await run(router, on: owner, operationID: operation) } }
                 var values: [String] = []
@@ -183,7 +183,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im_v2.messages x WHERE message_id=\(bind: message.messageID.uuidValue!)").first(decoding: StringValueRow.self)?.value == before)
             #expect(try await ownerSQL.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value == sequenceBefore)
             try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
-            let cached = V2FrozenTestRoomRoutes(values: try await router.routes(for: [room]))
+            let cached = V2FrozenTestRoomRoutes(values: try await router.existingRoutes(for: [room]))
             let outcomes = try await withThrowingTaskGroup(of: String.self) { tasks in
                 for _ in 0..<10 { tasks.addTask { try await run(router, on: owner, operationID: operation) } }
                 var values: [String] = []
@@ -277,7 +277,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await count("im_v2.room_memberships WHERE left_revision IS NULL", on: ownerSQL) == 3)
             #expect(try await count("im_v2.room_events", on: ownerSQL) == 0)
             try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
-            let cachedRouter = V2FrozenTestRoomRoutes(values: try await router.routes(for: [room]))
+            let cachedRouter = V2FrozenTestRoomRoutes(values: try await router.existingRoutes(for: [room]))
             let cached = client(cachedRouter, database: owner)
             guard case .admitted(let admission) = try await routed.admitMembershipOperation(intent) else { throw V2MembershipOperationValidationError.invalidAdmission }
             let command = try V2MembershipOperationCommand(intent: intent, admission: admission)

@@ -82,6 +82,12 @@ public actor V2RoomSubscriptionDeliveryPump {
         return !closed && bindingFlights[key] == nil
     }
     public func signal(_ key: Key) async { await controls.signal(key); await messages.signal(key) }
+
+    // The Owner has already applied the message-only prefix under its
+    // membership fence; subscriptions without an exact binding use signal().
+    nonisolated func signalCommittedMessages(_ keys: [Key]) async {
+        if !keys.isEmpty { await messages.signal(keys) }
+    }
     public func baselineInstalled(_ key: Key) async { await controls.baselineInstalled(key); await messages.baselineInstalled(key) }
     public func unbind(_ key: Key) async {
         _ = await bindingFlights[key]?.value
@@ -143,7 +149,9 @@ private actor V2RoomSubscriptionLanePump {
     private var bindingTasks: [Binding: Task<Void, Never>] = [:]
     private var bindingFences: [Binding: V2RoomSubscriptionFence] = [:]
     private var retrying: [Group: Task<Void, Never>] = [:]
-    private var activePeers: Set<V2GatewayRealtimeIdentity> = []
+    private let maximumCallsPerPeer: Int
+    private var activePeers: [V2GatewayRealtimeIdentity: Int] = [:]
+    private var signaledWhileReserved: Set<Key> = []
     private var queue: [Group] = []
     private var queueIndex = 0
     private var queued: Set<Group> = []
@@ -166,6 +174,7 @@ private actor V2RoomSubscriptionLanePump {
         self.maximumEntries = maximumEntries; self.maximumCalls = maximumCalls
         self.maximumBatchItems = maximumBatchItems; self.maximumBatchBytes = maximumBatchBytes
         self.lane = lane; self.sendBatch = sendBatch
+        maximumCallsPerPeer = lane == .authorization ? 1 : V2RealtimeTransportLimits.messageCallsPerPeer(global: maximumCalls)
     }
     func reserveBinding(_ key: Key) -> Bool {
         guard !closed else { return false }
@@ -203,14 +212,23 @@ private actor V2RoomSubscriptionLanePump {
         entries[key] = Entry(id: UUID(), relay: relay, descriptor: descriptor, shardID: sourceShardID)
     }
     public func signal(_ key: Key) {
-        guard !closed, let entry = entries[key], !entry.waitingBaseline else { return }
+        if markReady(key) { wakes.continuation.yield(()) }
+    }
+    func signal(_ keys: [Key]) {
+        var changed = false
+        for key in keys where markReady(key) { changed = true }
+        if changed { wakes.continuation.yield(()) }
+    }
+    private func markReady(_ key: Key) -> Bool {
+        guard !closed, let entry = entries[key], !entry.waitingBaseline else { return false }
+        if activeKeys.contains(key) { signaledWhileReserved.insert(key); return false }
         // A queued key already owns a wake. Completion/retry wakes blocked
         // groups explicitly, so repeated room signals need no extra hop.
-        guard queuedKeys.insert(key).inserted else { return }
+        guard queuedKeys.insert(key).inserted else { return false }
         let group = Group(gateway: key.gateway, shardID: entry.shardID)
         groupKeys[group, default: .init()].insert(key)
         enqueue(group)
-        wakes.continuation.yield(())
+        return true
     }
     private func enqueue(_ group: Group) {
         if queued.insert(group).inserted { queue.append(group) }
@@ -265,6 +283,7 @@ private actor V2RoomSubscriptionLanePump {
         let actualCall = bindingTasks.removeValue(forKey: binding)
         let waiters = bindingWaiters.removeValue(forKey: binding) ?? []
         for waiter in waiters { waiter.resume(returning: actualCall) }
+        if signaledWhileReserved.remove(key) != nil { signal(key) }
     }
 
     public func start() {
@@ -277,17 +296,23 @@ private actor V2RoomSubscriptionLanePump {
         }
         wakes.continuation.yield(())
     }
+    private func releasePeer(_ peer: V2GatewayRealtimeIdentity) {
+        precondition(activePeers[peer, default: 0] > 0)
+        activePeers[peer, default: 0] -= 1
+        if activePeers[peer] == 0 { activePeers.removeValue(forKey: peer) }
+    }
     private func admit() async {
         // Visit each originally queued peer/shard group at most once. Blocked peers return
         // to the tail, without starving a fast peer beyond the first quantum.
         let visits = queue.count - queueIndex
         var removedIdleWork = false
+        var launched = false
         for ordinal in 0..<visits {
             if ordinal > 0, ordinal % 64 == 0 { await Task.yield() }
             guard !closed, active.count < maximumCalls, queueIndex < queue.count else { break }
             let group = queue[queueIndex]; queueIndex += 1; queued.remove(group)
             guard groupKeys[group]?.isEmpty == false else { continue }
-            if activePeers.contains(group.gateway) || retrying[group] != nil {
+            if activePeers[group.gateway, default: 0] >= maximumCallsPerPeer || retrying[group] != nil {
                 // Wait for a real peer completion instead of waking our own
                 // stream repeatedly while that peer is unavailable.
                 enqueue(group)
@@ -298,7 +323,7 @@ private actor V2RoomSubscriptionLanePump {
             var descriptor: V2GatewayRealtimeDescriptor?
             let candidates = min(groupKeys[group]?.count ?? 0, maximumBatchItems)
             work.reserveCapacity(candidates)
-            activePeers.insert(group.gateway)
+            activePeers[group.gateway, default: 0] += 1
             for _ in 0..<candidates {
                 guard !closed, builder.count < maximumBatchItems,
                       let key = groupKeys[group]?.popFirst() else { break }
@@ -339,8 +364,9 @@ private actor V2RoomSubscriptionLanePump {
             if groupKeys[group]?.isEmpty == false { enqueue(group) }
             guard !closed, let descriptor, !work.isEmpty else {
                 for item in work { releaseReservation(item.key, entryID: item.entry.id) }
-                activePeers.remove(group.gateway); continue
+                releasePeer(group.gateway); continue
             }
+            launched = true
             let batch = builder.finish()
             let callID = UUID()
             let admittedWork = work
@@ -370,7 +396,7 @@ private actor V2RoomSubscriptionLanePump {
         // A bounded pass may find only already-drained rooms, leaving no RPC
         // completion to wake the remaining prefix. Continue after real removal;
         // passes containing only reserved, active or retry-blocked groups stop.
-        if !closed, removedIdleWork, queueIndex < queue.count { wakes.continuation.yield(()) }
+        if !closed, removedIdleWork || (launched && active.count < maximumCalls), queueIndex < queue.count { wakes.continuation.yield(()) }
     }
     private func waitForBaseline(_ key: Key, entry: Entry) {
         guard entries[key]?.id == entry.id else { return }
@@ -379,7 +405,7 @@ private actor V2RoomSubscriptionLanePump {
     private func complete(_ callID: UUID, group: Group, work: [Work],
                           result: Result<V2RoomSubscriptionBatchResult, any Error>) async {
         defer {
-            active.removeValue(forKey: callID); activePeers.remove(group.gateway)
+            active.removeValue(forKey: callID); releasePeer(group.gateway)
             for item in work { releaseReservation(item.key, entryID: item.entry.id) }
             wakes.continuation.yield(())
         }
@@ -388,7 +414,7 @@ private actor V2RoomSubscriptionLanePump {
         if case .success(let response) = result {
             receipts = validatedReceipts(response, work: work)
         } else { receipts = nil }
-        if case .failure = result {
+        if case .failure = result, retrying[group] == nil {
             // One retry owner per peer/shard batch, rather than one sleeping
             // task for every room that happened to share the failed call.
             retrying[group] = Task { [weak self] in
@@ -400,9 +426,11 @@ private actor V2RoomSubscriptionLanePump {
             let key = item.key, entry = item.entry
             guard !closed, entries[key]?.id == entry.id else { continue }
             if let receipts, case .appliedThrough(let through) = receipts[item.last.fence], through == item.last.deliverySequence {
-                do { try await entry.relay.acknowledge(gateway: key.gateway, fence: item.last.fence, through: through, lane: lane) }
-                catch { /* A newer baseline owns its own exact fence. */ }
-                signal(key)
+                do {
+                    if try await entry.relay.acknowledge(gateway: key.gateway, fence: item.last.fence, through: through, lane: lane) {
+                        signal(key)
+                    }
+                } catch { signal(key) }
             } else if lane == .message, let receipts, case .stale = receipts[item.last.fence] {
                 try? await entry.relay.recoverRejectedMessages(gateway: key.gateway, fence: item.last.fence,
                     through: item.last.deliverySequence)

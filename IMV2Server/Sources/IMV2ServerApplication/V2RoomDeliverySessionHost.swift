@@ -165,6 +165,15 @@ public actor V2RoomDeliverySessionHost {
     public nonisolated func guardedSender(_ sendBatch: @escaping V2RoomSubscriptionDeliveryPump.SendBatch) -> V2RoomSubscriptionDeliveryPump.SendBatch {
         { batch, shard, gateway in
             do {
+                if V2BenchmarkDeliveryTrace.enabled {
+                    for item in batch.deliveries where V2BenchmarkDeliveryTrace.samples(item.fence.roomID.rawValue) {
+                        switch item.payload {
+                        case .broadcast(let e), .event(let e, _):
+                            V2BenchmarkDeliveryTrace.record("send", e.roomID.rawValue, e.roomSequence, item.fence.subscriptionID.uuidString)
+                        default: break
+                        }
+                    }
+                }
                 let result = try await sendBatch(batch, shard, gateway)
                 if batch.deliveries.contains(where: { $0.payload.isAuthorizationControl }),
                    result.receipts.contains(where: { receipt in

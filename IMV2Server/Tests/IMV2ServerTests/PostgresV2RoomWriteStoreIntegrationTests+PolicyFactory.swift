@@ -231,16 +231,13 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
                 contentReviewMode: .disabled, queryBatchConfiguration: .init())
             #expect(throws: V2ActorContractError.invalidConfiguration("room policy authorization required")) {
-                try V2RoomServerActivationFactory(owners: ["room-b": baseResources], safetyActorUserID: senderID)
+                try V2RoomServerActivationFactory(shardID: "room-b", resources: baseResources, safetyActorUserID: senderID)
             }
             let resources = try baseResources.usingPolicyAuthorizations(policies)
-            #expect(throws: V2ActorContractError.invalidConfiguration("physical owner policy authorization aliases")) {
-                try V2RoomServerActivationFactory(owners: ["room-b": resources, "room-alias": baseResources], safetyActorUserID: senderID)
-            }
             let identity = V2ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
             try await withTestRoomCoreAdmission(host: identity, shardID: "room-b") { nativeControl in
             let placement = try await nativeControl.acquire(identity, shard: "room-b")
-            let factory = try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory()
+            let factory = try V2RoomServerActivationFactory(shardID: "room-b", resources: resources, safetyActorUserID: senderID).runtimeFactory()
             let configuration = try V2RoomRuntimeConfiguration()
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(identity: identity,
                 placement: placement.routing, configuration: configuration, budget: .init(configuration: configuration),

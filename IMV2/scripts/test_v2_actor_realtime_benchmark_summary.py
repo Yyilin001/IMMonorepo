@@ -390,6 +390,22 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             self.assertEqual(values['IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'], '1')
             mapping = json.loads(values['IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON'])
             self.assertEqual(mapping, {values['IM_V2_DATABASE_URL']: '/tmp/imv2-socket-test/pg-socket/.s.PGSQL.24533'})
+            self.assertNotIn('IM_V2_DATABASE_POOL_UNIX_SOCKET', values)
+            args.candidate_message_write_transport = 'unix-pools'
+            values = benchmark.gateway_env(args, 'test_database', 0, root, manifest)
+            self.assertEqual(values['IM_V2_DATABASE_POOL_UNIX_SOCKET'], '/tmp/imv2-socket-test/pg-socket/.s.PGSQL.24533')
+            self.assertNotIn('IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON', values)
+            args.candidate_cdc_unix_socket = True
+            args.candidate_core_delivery_connections = 8
+            core = benchmark.gateway_env(args, 'test_database', 2, root, manifest, node_name='room-core')
+            self.assertEqual(core['IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP'], '8')
+            self.assertEqual(benchmark.urllib.parse.parse_qs(benchmark.urllib.parse.urlsplit(core['IM_V2_ROOM_CDC_DATABASE_URL']).query)['host'],
+                             ['/tmp/imv2-socket-test/pg-socket'])
+            self.assertEqual(values['IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP'], '1')
+            self.assertNotIn('IM_V2_ROOM_CDC_DATABASE_URL', values)
+            args.server_deployment = Path('/remote')
+            with self.assertRaises(ValueError): benchmark.candidate_message_write_socket(args)
+            args.server_deployment = None
             args.shared_postgres = True
             with self.assertRaises(ValueError): benchmark.candidate_message_write_socket(args)
             args.candidate_message_write_transport = 'tcp'

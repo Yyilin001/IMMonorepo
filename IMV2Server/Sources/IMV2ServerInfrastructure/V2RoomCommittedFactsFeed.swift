@@ -110,6 +110,11 @@ public final class V2RoomCommittedFactsFeed: V2CommittedMessageBatchObserving, S
     }
 
     public func observeCommittedMessages(_ outcomes: [V2SendMessageOutcome], activation: V2RoomActivationToken) {
+        if V2BenchmarkDeliveryTrace.samples(activation.roomID.rawValue) {
+            for case .accepted(let message) in outcomes {
+                V2BenchmarkDeliveryTrace.record("commit", activation.roomID.rawValue, message.roomSequence, message.senderUserID.rawValue)
+            }
+        }
         downstream?.observeCommittedMessages(outcomes, activation: activation)
         let changed = state.withLock { value -> Bool in
             guard !value.finished, var room = value.rooms[activation.roomID], room.activation == activation else { return false }

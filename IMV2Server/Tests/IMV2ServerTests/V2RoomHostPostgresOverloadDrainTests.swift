@@ -257,7 +257,7 @@ private func overloadHost(database: any Database,
         capacityProfile: fixture.forwardImportTestProfile(),
         messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
         contentReviewMode: .disabled, queryBatchConfiguration: .init())
-    let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
+    let factory = try V2RoomServerActivationFactory(shardID: "room-a", resources: resources.usingFixturePolicyAuthorizations(endpoint: "room-a"),
         safetyActorUserID: senderID).runtimeFactory()
     let budget = V2RoomCommandBudget(configuration: configuration)
     return .init(host: .init(identity: identity, placement: placement.routing,

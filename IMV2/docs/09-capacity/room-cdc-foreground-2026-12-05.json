@@ -1,0 +1,1005 @@
+{
+  "runs": [
+    {
+      "run": "im-cdc15.g2brHE",
+      "evidence": {
+        "candidateRevision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+        "candidateWorkingDiffSHA256": "ec4939ba258416e35f51186cacc6a09c06028d2bd7968054aa0823c44d5c8522",
+        "candidateBinarySHA256": "a38947e7e6606abeabc0a675e9d99071f2d358becf724210dc2a56ed82ee4a3a",
+        "loaderBinarySHA256": "208b3ee6707140d2304061d77746287fc6bc85addac17125aebe89d330672208",
+        "fixtureManifestSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+        "candidateCoreDeliveryConnections": 8,
+        "candidateMessageWriteDatabaseTransport": "unix-pools",
+        "candidateCDCTransport": "tcp"
+      },
+      "authenticated": 50000,
+      "acknowledgedMessagesPerSecond": 2400.0766590007665,
+      "measurementWallWindowSeconds": 60.006,
+      "workloadFailed": 266704,
+      "heartbeatMissed": 35953,
+      "coverageProofPassed": false,
+      "steadyStateCommonWindowPassed": true,
+      "capacityCompleted": false,
+      "drained": false,
+      "qualityPassed": false,
+      "measurementMessageCohort": {
+        "complete": false,
+        "messagesSent": 415534,
+        "messagesAcknowledged": 148830,
+        "attribution": "original_scheduled_phase"
+      },
+      "messageTransportEvents": {
+        "ACCEPTED": 210830,
+        "ATTEMPT_TIMEOUT": 314749,
+        "DEFERRED_admissionUnavailable": 920947,
+        "LATE_RESPONSE": 241941,
+        "OUTCOME_UNKNOWN": 266068,
+        "OUTCOME_UNKNOWN_CONNECTION_CLOSED": 636,
+        "SERVER_REJECTED_SERVER_BUSY": 64870,
+        "SERVER_REJECTED_UNAVAILABLE": 240,
+        "UNRESOLVED": 6066,
+        "WIRE_RECOVERY_QUERY": 352763,
+        "WIRE_SUBMIT": 1165424
+      },
+      "measurementWindowLatency": {
+        "messageLatency": {
+          "count": 144019,
+          "p50": 140,
+          "p95": 2543,
+          "p99": 4669,
+          "p99UpperBoundExclusiveMilliseconds": 4670,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 22126.23
+        },
+        "messageEndToEndLatency": {
+          "count": 144019,
+          "p50": 151,
+          "p95": 2555,
+          "p99": 4679,
+          "p99UpperBoundExclusiveMilliseconds": 4680,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 22140.62
+        },
+        "heartbeatLatency": {
+          "count": 76871,
+          "p50": 823,
+          "p95": 10000,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 30030.67
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 1886,
+          "p50": 106,
+          "p95": 777,
+          "p99": 1064,
+          "p99UpperBoundExclusiveMilliseconds": 1065,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 29979.89
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "roomEventLivePayloadsApplied": 99659,
+      "roomEventRecordsReceived": 21732,
+      "ackInWindow": 144019,
+      "sentInWindow": 325979,
+      "overflowInWindow": 483558,
+      "windows": {
+        "10": {
+          "messages_ack": 129629,
+          "messages_sent": 148639,
+          "messages_scheduled": 149773,
+          "room_event_live_applied": 25319,
+          "room_event_local_echoes": 40466,
+          "room_event_records": 11229,
+          "messages_overflowed": 205,
+          "online": 50000,
+          "partitions": 6
+        },
+        "20": {
+          "messages_ack": 14386,
+          "messages_sent": 74634,
+          "messages_scheduled": 150077,
+          "room_event_live_applied": 2040,
+          "room_event_local_echoes": 2987,
+          "room_event_records": 4140,
+          "messages_overflowed": 42262,
+          "online": 50000,
+          "partitions": 6
+        },
+        "30": {
+          "messages_ack": 0,
+          "messages_sent": 32343,
+          "messages_scheduled": 150150,
+          "room_event_live_applied": 0,
+          "room_event_local_echoes": 0,
+          "room_event_records": 0,
+          "messages_overflowed": 100076,
+          "online": 49993,
+          "partitions": 6
+        },
+        "40": {
+          "messages_ack": 4,
+          "messages_sent": 24525,
+          "messages_scheduled": 149846,
+          "room_event_live_applied": 0,
+          "room_event_local_echoes": 0,
+          "room_event_records": 60,
+          "messages_overflowed": 108812,
+          "online": 49793,
+          "partitions": 6
+        },
+        "50": {
+          "messages_ack": 0,
+          "messages_sent": 22782,
+          "messages_scheduled": 149027,
+          "room_event_live_applied": 39,
+          "room_event_local_echoes": 34,
+          "room_event_records": 2,
+          "messages_overflowed": 113269,
+          "online": 49560,
+          "partitions": 6
+        },
+        "60": {
+          "messages_ack": 0,
+          "messages_sent": 23056,
+          "messages_scheduled": 150355,
+          "room_event_live_applied": 2,
+          "room_event_local_echoes": 2,
+          "room_event_records": 0,
+          "messages_overflowed": 118934,
+          "online": 49403,
+          "partitions": 6
+        }
+      },
+      "foreground": {
+        "checkedForegroundViewers": 50000,
+        "missing": 729,
+        "behindCommittedHead": 28527,
+        "aheadOfCommittedHead": 0,
+        "passed": false,
+        "caughtUp": 20744
+      },
+      "server": {
+        "samples": 10680,
+        "p99MS": 284.813,
+        "p99Per10sMS": [
+          271.512,
+          328.338,
+          12.298,
+          21.144,
+          30006.395,
+          25.313
+        ],
+        "samplesPer10s": [
+          2463,
+          2291,
+          1880,
+          1584,
+          1245,
+          1217
+        ]
+      },
+      "source": {
+        "databaseObservedAt": "2026-12-05T11:00:53.141979+08:00",
+        "messages": 214948,
+        "distinctMessageKeys": 214948,
+        "permanentReceipts": 214948,
+        "acceptedReceipts": 214948,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 214948,
+        "roomSequenceSum": 214948
+      },
+      "cdc": {
+        "sourceRooms": 25000,
+        "roomsBehind": 0,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": true
+      },
+      "sample512": [
+        {
+          "second": 0.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 1232,
+          "projected": 1232,
+          "maxGap": 0,
+          "walLag": 527576
+        },
+        {
+          "second": 5.01,
+          "rooms": 512,
+          "behind": 215,
+          "head": 2696,
+          "projected": 1598,
+          "maxGap": 23,
+          "walLag": 149222400
+        },
+        {
+          "second": 10.01,
+          "rooms": 512,
+          "behind": 279,
+          "head": 3931,
+          "projected": 2015,
+          "maxGap": 43,
+          "walLag": 432880288
+        },
+        {
+          "second": 15.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2218,
+          "maxGap": 43,
+          "walLag": 482623680
+        },
+        {
+          "second": 20.0,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2218,
+          "maxGap": 43,
+          "walLag": 508207696
+        },
+        {
+          "second": 25.0,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 547344664
+        },
+        {
+          "second": 30.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 585675352
+        },
+        {
+          "second": 35.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 605823888
+        },
+        {
+          "second": 40.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 662006456
+        },
+        {
+          "second": 45.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 716216088
+        },
+        {
+          "second": 50.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 752490072
+        },
+        {
+          "second": 55.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 780459280
+        },
+        {
+          "second": 60.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 820369480
+        },
+        {
+          "second": 65.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 858449536
+        },
+        {
+          "second": 70.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 907785920
+        },
+        {
+          "second": 75.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 954457752
+        },
+        {
+          "second": 80.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 982978376
+        },
+        {
+          "second": 85.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1001629040
+        },
+        {
+          "second": 90.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1018808440
+        },
+        {
+          "second": 95.0,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1034755840
+        },
+        {
+          "second": 100.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1051181424
+        },
+        {
+          "second": 105.01,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1062313176
+        },
+        {
+          "second": 110.0,
+          "rooms": 512,
+          "behind": 290,
+          "head": 4245,
+          "projected": 2221,
+          "maxGap": 43,
+          "walLag": 1072288144
+        }
+      ],
+      "cdcProjected": [
+        [
+          -7.74,
+          54230
+        ],
+        [
+          -2.64,
+          59320
+        ],
+        [
+          2.56,
+          71095
+        ],
+        [
+          7.92,
+          90119
+        ],
+        [
+          69.14,
+          110079
+        ]
+      ]
+    },
+    {
+      "run": "im-cdcuds.pXi7MB",
+      "evidence": {
+        "candidateRevision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+        "candidateWorkingDiffSHA256": "72b1ab60a523067a97ecd2f854b2802ce6a85c2646e2669960889bc585ad512c",
+        "candidateBinarySHA256": "a38947e7e6606abeabc0a675e9d99071f2d358becf724210dc2a56ed82ee4a3a",
+        "loaderBinarySHA256": "208b3ee6707140d2304061d77746287fc6bc85addac17125aebe89d330672208",
+        "fixtureManifestSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+        "candidateCoreDeliveryConnections": 8,
+        "candidateMessageWriteDatabaseTransport": "unix-pools",
+        "candidateCDCTransport": "unix"
+      },
+      "authenticated": 50000,
+      "acknowledgedMessagesPerSecond": 5690.625781184901,
+      "measurementWallWindowSeconds": 60.005,
+      "workloadFailed": 229754,
+      "heartbeatMissed": 20348,
+      "coverageProofPassed": false,
+      "steadyStateCommonWindowPassed": true,
+      "capacityCompleted": false,
+      "drained": false,
+      "qualityPassed": false,
+      "measurementMessageCohort": {
+        "complete": false,
+        "messagesSent": 575418,
+        "messagesAcknowledged": 345664,
+        "attribution": "original_scheduled_phase"
+      },
+      "messageTransportEvents": {
+        "ACCEPTED": 407664,
+        "ATTEMPT_TIMEOUT": 193291,
+        "DEFERRED_admissionUnavailable": 1102448,
+        "LATE_RESPONSE": 152358,
+        "OUTCOME_UNKNOWN": 229299,
+        "OUTCOME_UNKNOWN_CONNECTION_CLOSED": 455,
+        "SERVER_REJECTED_SERVER_BUSY": 77582,
+        "UNRESOLVED": 5400,
+        "WIRE_RECOVERY_QUERY": 236711,
+        "WIRE_SUBMIT": 1551310,
+        "SERVER_REJECTED_UNAVAILABLE": 1240
+      },
+      "measurementWindowLatency": {
+        "messageLatency": {
+          "count": 341466,
+          "p50": 275,
+          "p95": 8249,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 20890.08
+        },
+        "messageEndToEndLatency": {
+          "count": 341466,
+          "p50": 599,
+          "p95": 8894,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 23248.26
+        },
+        "heartbeatLatency": {
+          "count": 86325,
+          "p50": 55,
+          "p95": 5716,
+          "p99": 10000,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 26603.11
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 674,
+          "p50": 106,
+          "p95": 229,
+          "p99": 259,
+          "p99UpperBoundExclusiveMilliseconds": 260,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 440.03
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "roomEventLivePayloadsApplied": 188090,
+      "roomEventRecordsReceived": 14142,
+      "ackInWindow": 341466,
+      "sentInWindow": 505380,
+      "overflowInWindow": 324189,
+      "windows": {
+        "10": {
+          "messages_ack": 116088,
+          "messages_sent": 144551,
+          "messages_scheduled": 149997,
+          "room_event_live_applied": 29794,
+          "room_event_local_echoes": 44717,
+          "room_event_records": 2263,
+          "messages_overflowed": 1845,
+          "online": 50000,
+          "partitions": 6
+        },
+        "20": {
+          "messages_ack": 103303,
+          "messages_sent": 121967,
+          "messages_scheduled": 149978,
+          "room_event_live_applied": 28198,
+          "room_event_local_echoes": 32849,
+          "room_event_records": 4394,
+          "messages_overflowed": 20217,
+          "online": 50000,
+          "partitions": 6
+        },
+        "30": {
+          "messages_ack": 106484,
+          "messages_sent": 118644,
+          "messages_scheduled": 149697,
+          "room_event_live_applied": 22350,
+          "room_event_local_echoes": 25122,
+          "room_event_records": 3073,
+          "messages_overflowed": 29322,
+          "online": 50000,
+          "partitions": 6
+        },
+        "40": {
+          "messages_ack": 15575,
+          "messages_sent": 60784,
+          "messages_scheduled": 150081,
+          "room_event_live_applied": 3251,
+          "room_event_local_echoes": 3596,
+          "room_event_records": 567,
+          "messages_overflowed": 63567,
+          "online": 50000,
+          "partitions": 6
+        },
+        "50": {
+          "messages_ack": 16,
+          "messages_sent": 33752,
+          "messages_scheduled": 150246,
+          "room_event_live_applied": 0,
+          "room_event_local_echoes": 0,
+          "room_event_records": 0,
+          "messages_overflowed": 101929,
+          "online": 49995,
+          "partitions": 6
+        },
+        "60": {
+          "messages_ack": 0,
+          "messages_sent": 25681,
+          "messages_scheduled": 149668,
+          "room_event_live_applied": 0,
+          "room_event_local_echoes": 0,
+          "room_event_records": 0,
+          "messages_overflowed": 107309,
+          "online": 49823,
+          "partitions": 6
+        }
+      },
+      "foreground": {
+        "checkedForegroundViewers": 50000,
+        "missing": 667,
+        "behindCommittedHead": 35155,
+        "aheadOfCommittedHead": 0,
+        "passed": false,
+        "caughtUp": 14178
+      },
+      "server": {
+        "samples": 16591,
+        "p99MS": 282.133,
+        "p99Per10sMS": [
+          267.954,
+          300.336,
+          302.235,
+          262.286,
+          15.26,
+          25.687
+        ],
+        "samplesPer10s": [
+          2905,
+          3875,
+          4387,
+          2153,
+          1789,
+          1482
+        ]
+      },
+      "source": {
+        "databaseObservedAt": "2026-12-05T11:07:40.236904+08:00",
+        "messages": 410468,
+        "distinctMessageKeys": 410468,
+        "permanentReceipts": 410468,
+        "acceptedReceipts": 410468,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 410468,
+        "roomSequenceSum": 410468
+      },
+      "cdc": {
+        "sourceRooms": 25000,
+        "roomsBehind": 0,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": true
+      },
+      "sample512": [
+        {
+          "second": 0.0,
+          "rooms": 512,
+          "behind": 1,
+          "head": 1233,
+          "projected": 1232,
+          "maxGap": 1,
+          "replicationIsUnix": true,
+          "walLag": 555000
+        },
+        {
+          "second": 5.01,
+          "rooms": 512,
+          "behind": 195,
+          "head": 2542,
+          "projected": 1740,
+          "maxGap": 18,
+          "replicationIsUnix": true,
+          "walLag": 197831304
+        },
+        {
+          "second": 10.01,
+          "rooms": 512,
+          "behind": 262,
+          "head": 3650,
+          "projected": 2213,
+          "maxGap": 29,
+          "replicationIsUnix": true,
+          "walLag": 386916712
+        },
+        {
+          "second": 15.0,
+          "rooms": 512,
+          "behind": 306,
+          "head": 4771,
+          "projected": 2676,
+          "maxGap": 30,
+          "replicationIsUnix": true,
+          "walLag": 402865896
+        },
+        {
+          "second": 20.01,
+          "rooms": 512,
+          "behind": 338,
+          "head": 5808,
+          "projected": 3039,
+          "maxGap": 39,
+          "replicationIsUnix": true,
+          "walLag": 692627000
+        },
+        {
+          "second": 25.01,
+          "rooms": 512,
+          "behind": 361,
+          "head": 6913,
+          "projected": 3449,
+          "maxGap": 42,
+          "replicationIsUnix": true,
+          "walLag": 889374384
+        },
+        {
+          "second": 30.0,
+          "rooms": 512,
+          "behind": 373,
+          "head": 8032,
+          "projected": 3965,
+          "maxGap": 52,
+          "replicationIsUnix": true,
+          "walLag": 1170190128
+        },
+        {
+          "second": 35.01,
+          "rooms": 512,
+          "behind": 344,
+          "head": 8345,
+          "projected": 5493,
+          "maxGap": 42,
+          "replicationIsUnix": true,
+          "walLag": 1229613744
+        },
+        {
+          "second": 40.01,
+          "rooms": 512,
+          "behind": 274,
+          "head": 8345,
+          "projected": 7232,
+          "maxGap": 19,
+          "replicationIsUnix": true,
+          "walLag": 1308109296
+        },
+        {
+          "second": 45.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 670076248
+        },
+        {
+          "second": 50.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 14406024
+        },
+        {
+          "second": 55.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 4980824
+        },
+        {
+          "second": 60.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 22163888
+        },
+        {
+          "second": 65.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 6463072
+        },
+        {
+          "second": 70.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 10146872
+        },
+        {
+          "second": 75.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 8690416
+        },
+        {
+          "second": 80.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 32432752
+        },
+        {
+          "second": 85.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 7201080
+        },
+        {
+          "second": 90.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 16646264
+        },
+        {
+          "second": 95.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 3298120
+        },
+        {
+          "second": 100.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 24412224
+        },
+        {
+          "second": 105.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 3953456
+        },
+        {
+          "second": 110.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 8345,
+          "projected": 8345,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 26530768
+        }
+      ],
+      "cdcProjected": [
+        [
+          -7.74,
+          54230
+        ],
+        [
+          -2.66,
+          59320
+        ],
+        [
+          2.48,
+          74305
+        ],
+        [
+          8.06,
+          100234
+        ],
+        [
+          13.27,
+          122527
+        ],
+        [
+          18.55,
+          143043
+        ],
+        [
+          23.81,
+          162275
+        ],
+        [
+          29.07,
+          190191
+        ]
+      ]
+    }
+  ],
+  "retainedDirectReplay": {
+    "1": {
+      "facts": 24576,
+      "first": "01A2429B-5227-7CC9-B360-E716F291A1FF",
+      "last": "01A2429B-4D3C-7C97-B8D0-85420CCFC007",
+      "seconds": 10.554046459,
+      "factsPerSecond": 2328.59,
+      "verifiedAccountReceipts": 49152
+    },
+    "7": {
+      "facts": 24576,
+      "first": "01A2429B-5227-7CC9-B360-E716F291A1FF",
+      "last": "01A2429B-4D3C-7C97-B8D0-85420CCFC007",
+      "seconds": 5.315067042,
+      "factsPerSecond": 4623.84,
+      "verifiedAccountReceipts": 49152
+    }
+  },
+  "priorSendOnly": {
+    "roomsBehind": 17673,
+    "sourceRooms": 25000,
+    "pendingRooms": 0,
+    "unfinishedPages": 0,
+    "slotUsable": true,
+    "fromSecond": 2.42,
+    "toSecond": 59.33,
+    "durableFactsStart": 66476,
+    "durableFactsEnd": 248405,
+    "projectionSeconds": 48.11,
+    "accountAppendSeconds": 34.2
+  },
+  "beforePlanWarm": {
+    "Triggers": [
+      {
+        "Trigger Name": "user_sync_log_enqueue_wake",
+        "Relation": "user_sync_log",
+        "Time": 6.491,
+        "Calls": 1
+      },
+      {
+        "Trigger Name": "user_sync_log_projection_effect_v4",
+        "Relation": "user_sync_log",
+        "Time": 1.735,
+        "Calls": 1
+      },
+      {
+        "Trigger Name": "user_sync_log_snapshot_v8_projection",
+        "Relation": "user_sync_log",
+        "Time": 8.753,
+        "Calls": 1
+      }
+    ],
+    "Execution Time": 36.956
+  }
+}

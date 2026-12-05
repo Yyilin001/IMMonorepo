@@ -88,10 +88,10 @@ struct V2RoomSubscriptionOwnerTests {
             }
             let four = try fact(4, revision: 0, in: room, body: offersBody)
             let result = try await service.consumeCommittedMessages(.init(activation: token, facts: [one, two, four],
-                dirtyHighWatermark: nil), token: token, deadline: deadline)
+                dirtyHighWatermark: nil), token: token, deadline: deadline, messagePump: pump)
             #expect(result.hasMore && result.consumedThrough == 2 && result.observedHighWatermark == 4)
             #expect(await source.reads.count == beforeReads)
-            await service.signalDelivery()
+            // The bound message lane wakes without a manual control-lane signal.
             while !received.withLock({ $0.contains(.head(highWatermark: 2)) }) {
                 try #require(ContinuousClock.now < deadline)
                 try await Task.sleep(for: .milliseconds(1))
@@ -109,7 +109,7 @@ struct V2RoomSubscriptionOwnerTests {
             let changedMembership = try fact(3, revision: 1, in: room, body: offersBody)
             await #expect(throws: V2RoomSubscriptionSourceError.snapshotRequired) {
                 try await service.consumeCommittedMessages(.init(activation: token, facts: [changedMembership],
-                    dirtyHighWatermark: nil), token: token, deadline: deadline)
+                    dirtyHighWatermark: nil), token: token, deadline: deadline, messagePump: pump)
             }
             #expect(!received.withLock { $0.contains(.head(highWatermark: 3)) || $0.contains(.head(highWatermark: 4)) })
             try await service.close(); await pump.close()

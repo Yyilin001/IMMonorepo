@@ -524,6 +524,7 @@ public actor V2RealtimeClusterSender {
     private var sessionPeers: Set<V2GatewayRealtimeIdentity> = []
     private var authorizationCalls = 0
     private var authorizationPeers: [V2GatewayRealtimeIdentity: Int] = [:]
+    private var messagePeers: [V2GatewayRealtimeIdentity: Int] = [:]
     private var peerActive: [V2GatewayRealtimeIdentity: Int] = [:]
     private var sessions: [V2GatewayRealtimeDescriptor: Session] = [:]
     private var openings: [V2GatewayRealtimeDescriptor: Task<Session, Error>] = [:]
@@ -659,10 +660,10 @@ public actor V2RealtimeClusterSender {
         try trust.validateRealtimeReceiver(target.identity)
         let authorization = batch.deliveries.allSatisfy { $0.payload.isAuthorizationControl }
         if authorization { try acquireAuthorization(to: target.identity) }
-        else { try acquireCallback(to: target.identity) }
+        else { try acquireRoomMessages(to: target.identity) }
         defer {
             if authorization { releaseAuthorization(to: target.identity) }
-            else { releaseCallback(to: target.identity) }
+            else { releaseRoomMessages(to: target.identity) }
         }
         if let local, target == local.descriptor {
             let serviceID = signer.serviceID
@@ -754,6 +755,17 @@ public actor V2RealtimeClusterSender {
         precondition(active > 0 && peerActive[peer, default: 0] > 0)
         active -= 1; peerActive[peer, default: 0] -= 1
         if peerActive[peer] == 0 { peerActive.removeValue(forKey: peer) }
+    }
+    func acquireRoomMessages(to peer: V2GatewayRealtimeIdentity) throws {
+        guard !stopped, active < limits.maximumConcurrentCalls,
+              messagePeers[peer, default: 0] < V2RealtimeTransportLimits.messageCallsPerPeer(global: limits.maximumConcurrentCalls)
+        else { throw V2ActorAuthenticationError.overloaded }
+        active += 1; messagePeers[peer, default: 0] += 1
+    }
+    func releaseRoomMessages(to peer: V2GatewayRealtimeIdentity) {
+        precondition(active > 0 && messagePeers[peer, default: 0] > 0)
+        active -= 1; messagePeers[peer, default: 0] -= 1
+        if messagePeers[peer] == 0 { messagePeers.removeValue(forKey: peer) }
     }
     private func acquireAuthorization(to peer: V2GatewayRealtimeIdentity) throws {
         guard !stopped, authorizationCalls < 8, authorizationPeers[peer, default: 0] < 2 else { throw V2ActorAuthenticationError.overloaded }

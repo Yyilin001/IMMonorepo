@@ -85,6 +85,15 @@ struct V2RoomSubscriptionNetworkTests {
             trust: keys.trust, limits: .init(maximumConcurrentCalls: 16))
         let peers = (0..<9).map { V2GatewayRealtimeIdentity(nodeID: "peer-\($0)",
             serviceID: "gateway", incarnationID: UUID()) }
+        // A message prefix on the same Gateway cannot consume an ordinary
+        // per-peer slot. All actual calls still consume a global slot.
+        for _ in 0..<4 { try await sender.acquireRoomMessages(to: peers[0]) }
+        await #expect(throws: V2ActorAuthenticationError.overloaded) {
+            try await sender.acquireRoomMessages(to: peers[0])
+        }
+        try await sender.acquireCallback(to: peers[0])
+        await sender.releaseCallback(to: peers[0])
+        for _ in 0..<4 { await sender.releaseRoomMessages(to: peers[0]) }
         for peer in peers.prefix(8) {
             try await sender.acquireCallback(to: peer)
             try await sender.acquireCallback(to: peer)

@@ -55,7 +55,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(
                 identity: identity, placement: placement.routing,
                 configuration: configuration, budget: .init(configuration: configuration), classify: { $0.turnSchedulingClass },
-                factory: try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory())
+                factory: try V2RoomServerActivationFactory(shardID: "room-b", resources: resources, safetyActorUserID: senderID).runtimeFactory())
             await host.start()
             @Sendable func stopHost() async throws {
                 let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)

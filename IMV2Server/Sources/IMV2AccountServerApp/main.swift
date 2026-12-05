@@ -206,15 +206,13 @@ enum IMV2AccountServerApp {
             let roomRouter = V2PostgresRoomShardRouter(database: database)
             let actorConfiguration = try V2RoomActorApplicationConfiguration(
                 environment: ProcessRuntimeEnvironment(), hostsRooms: false,
-                configuredShardIDs: Set(roomDatabases.keys))
+                configuredShardIDs: [storage.room.shardID])
             guard let placement = actorConfiguration.policyPlacement else {
                 throw V2RoomActorApplicationConfigurationError.invalidConfiguration
             }
             try await PostgresV2PolicyDeploymentPlacementStore(database: database).require(
                 V2PolicyOwnerPlacement(placement))
-            let actor = try await V2RoomActorApplication.start(
-                configuration: actorConfiguration, ownerRouter: roomRouter,
-                roomDatabases: roomDatabases)
+            let actor = try await V2RoomActorApplication.start(configuration: actorConfiguration)
             roomActor = actor
             let policies = try await actor.policyMutationExecutor()
             let socialOperations = PostgresV2SocialRelationshipStore(database: database,

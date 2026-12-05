@@ -91,7 +91,7 @@ struct GatewayPolicyAssembly: Sendable {
                 && document.owners.first?.hostID == hostID,
             sendOperationMetrics: owner.resources.sendOperationMetrics)
         let bound = try owner.resources.usingPolicyAuthorizations(service)
-        let pairService = V2RoomForwardPairService(executors: [alias: owner.forwardPair.usingPolicyAuthorizations(service)])
+        let pairService = V2RoomForwardPairService(shardID: alias, executor: owner.forwardPair.usingPolicyAuthorizations(service))
         let hosted = V2PolicyHostedServices(placement: document,
             ownership: V2PolicyOwnershipService(owners: owners, endpoint: endpoint, cache: cache),
             mutations: V2PolicyMutationService(owners: owners, endpoint: endpoint))

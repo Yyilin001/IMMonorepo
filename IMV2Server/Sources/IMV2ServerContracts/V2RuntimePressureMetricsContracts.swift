@@ -153,6 +153,7 @@ public enum V2DatabaseLoanObservationMetricSQLPhase: String, CaseIterable, Senda
     case readBody = "read_body"
     case transactionControl = "transaction_control"
     case other
+    case messageAppend = "message_append"
     case roomCDCAudience = "room_cdc_audience"
     case roomCDCPendingRead = "room_cdc_pending_read"
     case roomCDCAccountSequenceEnsure = "room_cdc_account_sequence_ensure"

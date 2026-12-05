@@ -42,7 +42,13 @@ struct V2IndependentPostgresIntegrationTests {
                 let ordinary = try await pinned.sql.raw("SELECT count(*) AS count FROM independent_cycle_test").first()
                 #expect(try ordinary?.decode(column: "count", as: Int64.self) == 3)
                 // Exact message-path binding types, including binary data and typed NULL.
-                let adapter = V2IndependentRoomSQLDatabase(base: pinned.sql, connection: pinned.physical)
+                let registry = V2DatabaseLoanObservationRegistry()
+                let loan = registry.make(source: .durableOwner, at: .now)
+                loan.granted(at: .now)
+                loan.driverEntered()
+                defer { loan.finish() }
+                let base = try #require(v2ObserveBorrowedDatabase(pinned.borrowed, observation: loan) as? any SQLDatabase)
+                let adapter = V2IndependentRoomSQLDatabase(base: base, connection: pinned.physical)
                 let id = UUID(), bytes = Data([0, 1, 255]), absent: UUID? = nil
                 let bound = try await adapter.raw("""
                     /* imv2_plain_direct_append */ SELECT \(bind: id)::uuid AS id,
@@ -51,6 +57,13 @@ struct V2IndependentPostgresIntegrationTests {
                 #expect(try bound?.decode(column: "id", as: UUID.self) == id)
                 #expect(try bound?.decode(column: "bytes", as: Data.self) == bytes)
                 #expect(try bound?.decode(column: "absent", as: Bool.self) == true)
+                #expect(registry.snapshot()[.durableOwner]?.sqlPhases[.messageAppend]?.count == 1)
+                do {
+                    try await adapter.raw("/* imv2_plain_direct_append */ SELECT 1 / 0").run()
+                    Issue.record("division by zero unexpectedly succeeded")
+                } catch let error as PSQLError { #expect(error.serverInfo?[.sqlState] == "22012") }
+                #expect(registry.snapshot()[.durableOwner]?.sqlPhases[.messageAppend]?.count == 2)
+                #expect(registry.snapshot()[.durableOwner]?.stages[.betweenSQL]?.active == 1)
             }
             try await resources.shutdown()
         } catch { try? await resources.shutdown(); throw error }

@@ -15,13 +15,75 @@ package struct PostgresV2RoomCDCDelivery: Sendable {
     private static let roomsPerPageBatch = 8
     static let maximumFactsPerTransaction = 512
 
-    package init(database: any Database) throws {
+    let concurrentWriters: Int
+
+    package init(database: any Database, concurrentWriters: Int = 1) throws {
+        self.concurrentWriters = max(1, min(8, concurrentWriters))
         self.database = database
         progress = .init(database: database)
         projector = try .init(database: database)
     }
 
     package func persist(_ facts: [V2RoomDispatchFact]) async throws {
+        let lanes = Self.independentDirectBatches(facts, limit: concurrentWriters)
+        guard lanes.count > 1 else { return try await persistSerial(facts) }
+        // The replication loop waits for every transaction before confirming the LSN.
+        // A failed lane leaves the entire window replayable via the durable room cursors.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for lane in lanes { group.addTask { try await self.persistSerial(lane) } }
+            try await group.waitForAll()
+        }
+    }
+
+    /// Group by the transitive closure of shared rooms and both direct participants.
+    /// Unknown/group audiences are barriers. Each component keeps WAL order.
+    static func independentDirectBatches(_ facts: [V2RoomDispatchFact], limit: Int) -> [[V2RoomDispatchFact]] {
+        guard limit > 1, facts.count >= 32 else { return [facts] }
+        var parents = Array(facts.indices)
+        var size = Array(repeating: 1, count: facts.count)
+        func root(_ i: Int) -> Int {
+            var j = i
+            while parents[j] != j {
+                parents[j] = parents[parents[j]]
+                j = parents[j]
+            }
+            return j
+        }
+        func join(_ i: Int, _ j: Int?) {
+            guard let j else { return }
+            var a = root(i), b = root(j)
+            guard a != b else { return }
+            if size[a] < size[b] { swap(&a, &b) }
+            parents[b] = a
+            size[a] += size[b]
+        }
+        var rooms: [RoomID: Int] = [:], users: [UserID: Int] = [:]
+        for (i, fact) in facts.enumerated() {
+            guard fact.messageID != nil, fact.groupCapacityClass == nil,
+                  let sender = fact.senderID, let recipient = fact.directRecipientID else { return [facts] }
+            join(i, rooms.updateValue(i, forKey: fact.roomID))
+            join(i, users.updateValue(i, forKey: sender))
+            join(i, users.updateValue(i, forKey: recipient))
+        }
+        let count = min(limit, (facts.count + 31) / 32)
+        var lanes = Array(repeating: [V2RoomDispatchFact](), count: count)
+        var weights = Array(repeating: 0, count: count)
+        var assignments: [Int: Int] = [:]
+        for i in facts.indices {
+            let component = root(i)
+            let lane: Int
+            if let assigned = assignments[component] { lane = assigned }
+            else {
+                lane = weights.indices.min { weights[$0] < weights[$1] } ?? 0
+                assignments[component] = lane
+                weights[lane] += size[component]
+            }
+            lanes[lane].append(facts[i])
+        }
+        return lanes.filter { !$0.isEmpty }
+    }
+
+    private func persistSerial(_ facts: [V2RoomDispatchFact]) async throws {
         var start = 0
         while start < facts.count {
             try Task.checkCancellation()

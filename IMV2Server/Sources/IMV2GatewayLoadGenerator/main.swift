@@ -88,6 +88,24 @@ private enum RoomLogReadTrigger: String, Sendable {
     #if VolatileSendBenchmark
     case volatilePaired = "volatile_paired"
     #endif
+
+    func needsSendWarmup(precomputed: Bool) -> Bool {
+        #if VolatileSendBenchmark
+        if self == .volatilePaired { return true }
+        #endif
+        return precomputed && self == .availabilityHint
+    }
+
+    var hasFixedPairedTarget: Bool {
+        switch self {
+        case .availabilityHint: return true
+        case .messageAcknowledgement: return false
+        #if VolatileSendBenchmark
+        case .volatilePaired: return true
+        #endif
+        }
+    }
+
 }
 
 /// 场景中的对等端可以组成沿历史邻接关系构成的环，也可以组成互不相交的配对。
@@ -1564,8 +1582,7 @@ private struct LoadRun: Sendable {
             }
             if let scenario = configuration.scenario {
                 if !configuration.onlineOnly { try await waitForRoomWarmup(scenario: scenario, statistics: statistics) }
-                #if VolatileSendBenchmark
-                if configuration.roomLogReadTrigger == .volatilePaired {
+                if configuration.roomLogReadTrigger.needsSendWarmup(precomputed: scenario.precomputePairedSends == true) {
                     let channels = slots.filter { $0.credential.benchmarkSendEligible != false }.compactMap(\.channel)
                     let start = statistics.snapshot()
                     var issued = 0
@@ -1586,7 +1603,6 @@ private struct LoadRun: Sendable {
                         try await Task.sleep(for: .milliseconds(40))
                     }
                 }
-                #endif
                 if configuration.recoveryBurst {
                     recoveryBurstReport = try await runRecoveryBurst(slots: slots, group: group,
                         sslContext: sslContext, statistics: statistics)
@@ -1982,8 +1998,7 @@ private struct LoadRun: Sendable {
     private func preparePairedSends(_ scenario: LoadScenario, slots: [LoadConnectionSlot],
                                     assignments: ScenarioAssignments) throws -> [PreparedPairedSend]? {
         guard scenario.precomputePairedSends == true else { return nil }
-        #if VolatileSendBenchmark
-        guard configuration.roomLogReadTrigger == .volatilePaired, configuration.visibilityRunID == nil,
+        guard configuration.roomLogReadTrigger.hasFixedPairedTarget, configuration.visibilityRunID == nil,
               !slots.isEmpty, slots.count == configuration.connections,
               scenario.phases.allSatisfy({ $0.roomLogReadsPerSecond == 0 && $0.syncPullsPerSecond == 0 &&
                   $0.effectiveReadReceiptsPerSecond == 0 && $0.effectiveRoomSyncStateBatchesPerSecond == 0 &&
@@ -2029,9 +2044,7 @@ private struct LoadRun: Sendable {
         }
         print("prepared_paired_sends count=\(plan.count) wall=\(started.duration(to: .now)) cpu_seconds=\(Double(clock()-cpuStart)/Double(CLOCKS_PER_SEC))")
         return plan
-        #else
-        throw LoadError.invalidScenario("precomputePairedSends requires VolatileSendBenchmark")
-        #endif
+
     }
 
     private func runScenario(
@@ -2501,7 +2514,7 @@ private struct LoadRun: Sendable {
 
     private func printScenarioProgress(phase: String, second: Int, statistics: LoadStatistics) {
         let snapshot = statistics.snapshot()
-        print("scenario phase=\(phase) second=\(second) active=\(snapshot.active) messages_scheduled=\(snapshot.scenarioMessagesScheduled) messages_sent=\(snapshot.messagesSent) messages_queued=\(snapshot.queuedScenarioMessages) messages_overflowed=\(snapshot.scenarioMessageQueueOverflowed) heartbeat_ack=\(snapshot.heartbeatAcknowledged) missed=\(snapshot.heartbeatMissed) messages_ack=\(snapshot.messagesAcknowledged) room_event_local_echoes=\(snapshot.roomEventLocalEchoesApplied) room_event_local_echo_gaps=\(snapshot.roomEventLocalEchoGapsDetected) room_event_pulls=\(snapshot.roomEventPullsSent) room_event_records=\(snapshot.roomEventRecordsReceived) read_receipts_ack=\(snapshot.readReceiptsAcknowledged) read_receipts_coalesced=\(snapshot.readReceiptsCoalesced) sync_records=\(snapshot.syncRecordsReceived) room_sync_state_success_rooms=\(snapshot.roomSyncStateBatch.successfulRooms) room_sync_state_retry_rooms=\(snapshot.roomSyncStateBatch.retryRooms) room_sync_state_unavailable_rooms=\(snapshot.roomSyncStateBatch.unavailableRooms) room_latest_visible_success_rooms=\(snapshot.roomLatestVisibleBatch.successfulRooms) room_latest_visible_retry_rooms=\(snapshot.roomLatestVisibleBatch.retryRooms) room_latest_visible_unavailable_rooms=\(snapshot.roomLatestVisibleBatch.unavailableRooms) workload_failed=\(snapshot.workloadFailed) rss_mb=\(snapshot.maximumRSSBytes / 1_048_576)")
+        print("scenario phase=\(phase) second=\(second) active=\(snapshot.active) messages_scheduled=\(snapshot.scenarioMessagesScheduled) messages_sent=\(snapshot.messagesSent) messages_queued=\(snapshot.queuedScenarioMessages) messages_overflowed=\(snapshot.scenarioMessageQueueOverflowed) heartbeat_ack=\(snapshot.heartbeatAcknowledged) missed=\(snapshot.heartbeatMissed) messages_ack=\(snapshot.messagesAcknowledged) room_event_live_applied=\(snapshot.roomEventLivePayloadsApplied) room_event_local_echoes=\(snapshot.roomEventLocalEchoesApplied) room_event_local_echo_gaps=\(snapshot.roomEventLocalEchoGapsDetected) room_event_pulls=\(snapshot.roomEventPullsSent) room_event_records=\(snapshot.roomEventRecordsReceived) read_receipts_ack=\(snapshot.readReceiptsAcknowledged) read_receipts_coalesced=\(snapshot.readReceiptsCoalesced) sync_records=\(snapshot.syncRecordsReceived) room_sync_state_success_rooms=\(snapshot.roomSyncStateBatch.successfulRooms) room_sync_state_retry_rooms=\(snapshot.roomSyncStateBatch.retryRooms) room_sync_state_unavailable_rooms=\(snapshot.roomSyncStateBatch.unavailableRooms) room_latest_visible_success_rooms=\(snapshot.roomLatestVisibleBatch.successfulRooms) room_latest_visible_retry_rooms=\(snapshot.roomLatestVisibleBatch.retryRooms) room_latest_visible_unavailable_rooms=\(snapshot.roomLatestVisibleBatch.unavailableRooms) workload_failed=\(snapshot.workloadFailed) rss_mb=\(snapshot.maximumRSSBytes / 1_048_576)")
     }
 
     private func startWorkloads(channels: [Channel]) async throws {
@@ -3019,7 +3032,7 @@ private struct ScenarioRandom {
 
 private final class LoadConnectionHandler: ChannelInboundHandler {
     // SHA256 of this exact common algorithm source with the hash literal normalized.
-    static let algorithmSourceSHA256 = "b937b39eb159555236e04061b0a4a1f13095472af1bd4eda9ea53204d7ed97ed"
+    static let algorithmSourceSHA256 = "ec8e99e6f3fdcab11418a21d8178c2f96d56cbbcf24b50b2d407b1a11d047497"
     static let messageAttemptTimeoutSeconds: Int64 = 20
     static let messageOperationTimeoutSeconds: Int64 = 60
     // Keep the load operation inside the server's 24-hour admission ceiling even
@@ -4016,6 +4029,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     }
     private func observeVisibilityBody(_ data: Data, roomID: String, sequence: UInt64,
                                       source: V2LoadVisibilityObservation.BodySource) {
+        V2BenchmarkDeliveryTrace.record(source == .realtimePush ? "live" : "pull", roomID, sequence, credential.userID)
         guard let domain = statistics.visibilityClockDomain, let runID = statistics.visibilityRunID,
               let stamp = V2LoadVisibilityStamp.fromMessagePayload(data, roomID: roomID,
                   sequence: sequence, excludingSender: credential.userID) else { return }
@@ -4049,6 +4063,9 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 through = progress.cursor
             }
             if before == through {
+                if through > roomEventCursors[roomID, default: 0] {
+                    V2BenchmarkDeliveryTrace.record("cursor", roomID, through, credential.userID)
+                }
                 if var observed = visibilityObservations[roomID] {
                     statistics.recordVisibilityApplied(
                         observed.applied(through: through, at: NIODeadline.now().uptimeNanoseconds), roomID: roomID)

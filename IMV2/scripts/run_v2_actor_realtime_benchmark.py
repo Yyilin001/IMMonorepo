@@ -26,6 +26,7 @@ import subprocess
 import threading
 import time
 import uuid
+import urllib.parse
 import urllib.request
 import v2_benchmark_ingress as ingress
 from v2_benchmark_capacity_10k import (capacity_10k_report, capacity_window_offset,
@@ -252,8 +253,8 @@ def verify_fixture(path):
 def candidate_message_write_socket(args):
     if getattr(args, 'candidate_message_write_transport', 'tcp') == 'tcp':
         return None
-    if args.shared_postgres:
-        raise ValueError('Unix message writes require an owned candidate-only PostgreSQL cluster')
+    if args.shared_postgres or getattr(args, 'server_deployment', None):
+        raise ValueError('Unix transport requires an owned, colocated candidate PostgreSQL cluster')
     return owned_postgres_socket_path(args)
 
 
@@ -323,22 +324,32 @@ def gateway_env(args, database, index, actors, manifest, *, node_name=None):
     values['IM_V2_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'] = str(getattr(args, 'candidate_message_write_pipeline_depth', 2))
     socket = candidate_message_write_socket(args)
     values.pop('IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON', None)
-    if socket is not None:
+    values.pop('IM_V2_DATABASE_POOL_UNIX_SOCKET', None)
+    if socket is not None and args.candidate_message_write_transport == 'unix-pools':
+        values['IM_V2_DATABASE_POOL_UNIX_SOCKET'] = str(socket)
+    elif socket is not None:
         values['IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON'] = json.dumps({values['IM_V2_DATABASE_URL']: str(socket)})
+    if node_name == 'room-core' and getattr(args, 'candidate_cdc_unix_socket', False):
+        if args.shared_postgres or getattr(args, 'server_deployment', None):
+            raise ValueError('Unix logical replication requires an owned, colocated PostgreSQL cluster')
+        directory = owned_postgres_socket_path(args).parent
+        values['IM_V2_ROOM_CDC_DATABASE_URL'] = (values['IM_V2_DATABASE_URL'] + '&'
+            + urllib.parse.urlencode({'host': str(directory)}))
     # Keep non-message workload roles fixed; the dedicated policy pool can vary independently.
     node_message_connections = getattr(args, 'candidate_message_write_connections', 8)
     loops = getattr(args, 'candidate_event_loop_threads', 4)
     message_connections = node_message_connections // loops
     sync_connections = getattr(args, 'candidate_sync_connections', 1)
+    delivery_connections = getattr(args, 'candidate_core_delivery_connections', 1) if node_name == 'room-core' else 1
     values.update(IM_V2_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP=str(getattr(args, 'candidate_policy_control_connections', 4)),
                   IM_V2_DATABASE_EVENT_LOOP_THREADS=str(loops),
                   IM_V2_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS='1',
                   IM_V2_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='true',
                   IM_V2_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP=str(message_connections),
-                  IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP=str(8 + message_connections + sync_connections),
+                  IM_V2_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP=str(7 + delivery_connections + message_connections + sync_connections),
                   IM_V2_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
                   IM_V2_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP=str(sync_connections),
-                  IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP='1',
+                  IM_V2_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP=str(delivery_connections),
                   IM_V2_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='2',
                   IM_V2_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP='1',
                   IM_V2_INTERACTIVE_READ_DATABASE_WORK_LIMIT='2',
@@ -1758,7 +1769,9 @@ def run_revision(args, actors, counts, manifest):
                 command[command.index('--server-name')+1] = hostname(args, 'ingress')
             if args.visibility_run_id is not None:
                 command += ['--visibility-run-id', str(args.visibility_run_id)]
-            if args.volatile_send_benchmark or args.prepared_durable_send:
+            if args.prepared_durable_foreground:
+                command[command.index('--sync-reads')+1] = '0'
+            elif args.volatile_send_benchmark or args.prepared_durable_send:
                 for option, value in {'--sync-reads':'0','--room-log-reads':'0','--room-log-initial-cursor':'zero','--room-log-read-trigger':'volatile_paired'}.items():
                     command[command.index(option)+1] = value
             if args.online_only:
@@ -1901,9 +1914,18 @@ def run_revision(args, actors, counts, manifest):
             result['workloadKind'] = 'prepared_send_with_durable_commit'
             result['durableSendFacts'] = prepared_durable_snapshot(args, database, directory)
             result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
-            result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
-            # Diagnostic only. A snapshot cannot prove individual client ACKs.
-            result['qualityPassed'] = False
+            if args.prepared_durable_foreground:
+                result['foregroundDelivery'] = verify_foreground_cursors(args, database, directory, manifest.get('hotGroup'))
+                result['workloadKind'] = 'prepared_durable_foreground'
+                # Keep the original throughput, cohort, coverage and failure gates.
+                facts = result['durableSendFacts']
+                result['qualityPassed'] = (result['qualityPassed'] and result['foregroundDelivery']['passed']
+                    and result['roomCDCDrain']['passed'] and facts.get('messages') == result['messagesAcknowledged']
+                    and facts.get('acceptedReceipts') == facts.get('messages') and facts.get('unmatchedMessageFacts') == 0
+                    and facts.get('orphanAcceptedReceipts') == 0)
+            else:
+                result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+                result['qualityPassed'] = False
         elif args.online_only:
             result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True,
                 status='not_applicable_no_room_subscriptions')
@@ -2025,7 +2047,12 @@ def run_revision(args, actors, counts, manifest):
                         failed_result['workloadKind'] = 'prepared_send_with_durable_commit'
                         failed_result['durableSendFacts'] = prepared_durable_snapshot(args, database, directory)
                         failed_result['roomCDCDrain'] = verify_room_cdc_drain(args, database, directory)
-                        failed_result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
+                        if args.prepared_durable_foreground:
+                            proof_path = directory/'foreground-delivery-proof.json'
+                            failed_result['foregroundDelivery'] = (json.loads(proof_path.read_text()) if proof_path.exists()
+                                else verify_foreground_cursors(args, database, directory, manifest.get('hotGroup')))
+                        else:
+                            failed_result['foregroundDelivery'] = dict(status='excluded', checkedForegroundViewers=0)
                     elif args.online_only:
                         failed_result['foregroundDelivery'] = dict(checkedForegroundViewers=0, passed=True, status='not_applicable_no_room_subscriptions')
                     elif not (directory/'foreground-delivery-proof.json').exists():
@@ -2054,6 +2081,10 @@ def run_revision(args, actors, counts, manifest):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--volatile-active-rooms', type=int, help='restrict prepared sends and preflight warmup to this many distinct real paired rooms while keeping all TLS connections online')
+    parser.add_argument('--prepared-durable-foreground', action='store_true',
+                        help='verify real foreground subscriptions and receiver cursors with precomputed PG sends')
+    parser.add_argument('--candidate-cdc-unix-socket', action='store_true', help='use the owned local PostgreSQL socket for logical replication')
+    parser.add_argument('--candidate-core-delivery-connections', type=int, choices=range(1,17), default=1)
     parser.add_argument('--prepared-durable-send', action='store_true',
                         help='diagnostic: same precomputed send-only workload against real PG and CDC; no receiver capacity claim')
     parser.add_argument('--volatile-send-benchmark', action='store_true',
@@ -2114,8 +2145,8 @@ def main():
                         help='candidate sync pool and admission slots per Gateway (one non-message EventLoop)')
     parser.add_argument('--candidate-message-write-pipeline-depth', type=int, choices=(1, 2), default=2,
                         help='bounded independent SQL cycles per real write connection; 1 disables pipelining')
-    parser.add_argument('--candidate-message-write-transport', choices=('tcp', 'unix'), default='tcp',
-                        help='message-write pool transport; unix requires candidate-only owned PostgreSQL')
+    parser.add_argument('--candidate-message-write-transport', choices=('tcp', 'unix', 'unix-pools'), default='tcp',
+                        help='unix routes message writes locally; unix-pools routes all Gateway/Core SQL pools locally. Replication and Account are unchanged.')
     parser.add_argument('--candidate-policy-control-connections', type=int, default=4,
                         help='candidate-only policy control connections per node (one control loop); default: 4')
     parser.add_argument('--candidate-authorization-mode', choices=('memory',), default='memory',
@@ -2167,6 +2198,10 @@ def main():
     parser.add_argument('--app-tls-key', type=Path)
     parser.add_argument('--planned-reconnect-inflight-canary', action='store_true', help='explicit lost-ACK injection; requires small canary <=500 users; never capacity mode')
     args=parser.parse_args()
+    if args.candidate_cdc_unix_socket and (not args.dedicated_room_core or args.shared_postgres or args.server_deployment or not args.prepared_durable_send):
+        parser.error('--candidate-cdc-unix-socket needs local prepared durable send with a dedicated Core')
+    if args.prepared_durable_foreground and not args.prepared_durable_send:
+        parser.error("--prepared-durable-foreground requires --prepared-durable-send")
     if args.volatile_active_rooms is not None and (not args.volatile_send_benchmark
             or not args.scenario or json.loads(args.scenario.read_text()).get('precomputePairedSends') is not True):
         parser.error('active room subsets require the precomputed volatile workload')
@@ -2411,6 +2446,9 @@ def main():
                       args.loader_local_port_base + LOADER_LOCAL_PORT_COUNT - 1]
                       if not app_canary_enabled(args) and not automatic_source_ports else None,
                   preparedDurableSend=args.prepared_durable_send,
+                  preparedDurableForeground=args.prepared_durable_foreground,
+                  candidateCDCTransport='unix' if args.candidate_cdc_unix_socket else 'tcp',
+                  candidateCoreDeliveryConnections=args.candidate_core_delivery_connections,
                   candidateWorkingDiffSHA256=hashlib.sha256(subprocess.check_output(['git','-C',str(ROOT),'diff','--binary','HEAD'])).hexdigest(),
                   receiverVisibilityRunID=str(args.visibility_run_id) if args.visibility_run_id else None,
                   candidateSourceFilesSHA256={str(p.relative_to(ROOT)):sha(p) for source in ('IMV2Server/Sources', 'IMV2Core/Sources/IMV2RealtimeProtocol')

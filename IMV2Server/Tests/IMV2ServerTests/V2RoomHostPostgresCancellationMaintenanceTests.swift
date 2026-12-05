@@ -520,7 +520,7 @@ private func cancelMaintenanceHost(database: any Database,
         messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
         contentReviewMode: contentReviewMode, queryBatchConfiguration: .init(),
         databaseWorkAdmission: admission)
-    let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
+    let factory = try V2RoomServerActivationFactory(shardID: "room-a", resources: resources.usingFixturePolicyAuthorizations(endpoint: "room-a"),
         safetyActorUserID: senderID, now: now).runtimeFactory()
     let placement = try await control.acquire(identity, shard: "room-a")
     return .init(host: .init(identity: identity, placement: placement.routing,

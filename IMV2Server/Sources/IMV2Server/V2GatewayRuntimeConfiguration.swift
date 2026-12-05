@@ -68,6 +68,8 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
     public let databaseURL: String
     package let roomCDCDatabaseURL: String
     /// Explicit canonical database URL -> local message-write socket mapping.
+    /// Explicit local endpoint for Gateway and Room Core SQL pools. Logical replication has its own URL.
+    public let databasePoolUnixSocket: String?
     public let messageWriteUnixSockets: [String: String]
     public let messageWriteCrossRoomLimit: Int
     public let messageWritePipelineDepth: Int
@@ -319,6 +321,18 @@ public struct V2GatewayRuntimeConfiguration: Sendable {
             }
             messageWriteUnixSockets = paths
         } else { messageWriteUnixSockets = [:] }
+        let poolSocketKey = "IM_V2_DATABASE_POOL_UNIX_SOCKET"
+        databasePoolUnixSocket = Self.optional(poolSocketKey, environment: environment)
+        if let path = databasePoolUnixSocket {
+            let endpoint = URLComponents(string: databaseURL)
+            let tlsOptions = endpoint?.queryItems?.filter { ["ssl", "tls", "sslmode", "tlsmode"].contains($0.name.lowercased()) }
+            guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count <= 103,
+                  ["127.0.0.1", "localhost", "[::1]", "::1"].contains(endpoint?.host?.lowercased() ?? ""),
+                  tlsOptions?.count == 1, ["disable", "false"].contains(tlsOptions?.first?.value ?? ""),
+                  messageWriteUnixSockets.isEmpty else {
+                throw V2GatewayRuntimeConfigurationError.invalid(poolSocketKey)
+            }
+        }
         messageWriteCrossRoomLimit = try Self.positiveWithDefault(
             "IM_V2_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 32,
             maximum: V2SendOperationSchedulingConfiguration.supportedCrossRoomMessageLimit.upperBound, environment: environment)

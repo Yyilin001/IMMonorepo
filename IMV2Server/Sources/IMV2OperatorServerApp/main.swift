@@ -102,7 +102,6 @@ enum IMV2OperatorServerApp {
             }
             try await deployment.require(V2PolicyOwnerPlacement(placement))
             let roomID = storage.room.shardID
-            let roomDatabases: [String: any Database] = [roomID: database]
             let userStateReplayStores: [String: any V2DurableWorkReplayStore] = [roomID: PostgresV2DurableWorkReplayStore(database: database)]
             let forwardReplayStores: [String: any V2ForwardWorkReplayStore] = [roomID: PostgresV2ForwardWorkReplayStore(database: database)]
             let userShardStorage = try V2StaticUserShardStorageRegistry(locations: [
@@ -112,8 +111,7 @@ enum IMV2OperatorServerApp {
             // Queue replay remains local; policy changes use the authenticated
             // caller only when owner authorization is configured.
             stage = "operator_policy_caller"
-            let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration,
-                ownerRouter: V2PostgresRoomShardRouter(database: database), roomDatabases: roomDatabases)
+            let caller = try await V2RoomActorApplication.start(configuration: policyConfiguration)
             policyCaller = caller
             let forwardReplay = try V2ForwardWorkOperatorReplayService(stores: forwardReplayStores,
                 operatorPrincipal: configuration.operatorPrincipal)

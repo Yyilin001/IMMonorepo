@@ -22,7 +22,6 @@ struct GatewayDatabaseTopology {
     let roomIdentityControlDatabase: any Database
     let projectionLocation: V2UserShardStorageLocation
     let maintenanceLocation: V2UserShardStorageLocation
-    let roomShardDatabases: [String: any Database]
     let syncUserShardStorage: V2StaticUserShardStorageRegistry
     let deliveryUserShardStorage: V2StaticUserShardStorageRegistry
     let maintenanceUserShardStorage: V2StaticUserShardStorageRegistry
@@ -142,7 +141,7 @@ struct GatewayDatabaseTopology {
                     applicationName: applicationName,
                     maximumConnectionsPerEventLoop: capacity,
                     sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil,
-                    unixSocketPath: role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil,
+                    unixSocketPath: configuration.databasePoolUnixSocket ?? (role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil),
                     prepareRoomQueries: (role == .messageWrite || role == .foreground)
                         && ProcessInfo.processInfo.environment["IM_V2_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED"] != "false",
                     prepareSyncQueries: role == .sync ||
@@ -173,7 +172,8 @@ struct GatewayDatabaseTopology {
         let initializationID = DatabaseID(string: "gateway-initialization-pool-0")
         initializationResources.databases.use(try postgresDatabaseConfiguration(url: url,
             policy: configuration.databasePolicy, applicationName: applicationName,
-            maximumConnectionsPerEventLoop: configuration.initializationConnectionsPerEventLoop), as: initializationID)
+            maximumConnectionsPerEventLoop: configuration.initializationConnectionsPerEventLoop,
+            unixSocketPath: configuration.databasePoolUnixSocket), as: initializationID)
         let initializationPool = try V2EventLoopDatabasePool(databases: initializationResources.databases, logger: logger,
             identifier: initializationID, eventLoops: initializationLoops,
             loanPolicy: .init(maximumConnections: configuration.initializationConnectionsPerEventLoop,
@@ -196,7 +196,7 @@ struct GatewayDatabaseTopology {
             url: configuration.databaseURL,
             policy: configuration.databasePolicy,
             applicationName: applicationName,
-            maximumConnectionsPerEventLoop: 1
+            maximumConnectionsPerEventLoop: 1, unixSocketPath: configuration.databasePoolUnixSocket
         ), as: userStateRouteDatabaseID)
         let userStateRoutePool = try V2EventLoopDatabasePool(
             databases: resources.databases, logger: logger, identifier: userStateRouteDatabaseID, eventLoops: controlEventLoops
@@ -210,7 +210,8 @@ struct GatewayDatabaseTopology {
         resources.databases.use(try postgresDatabaseConfiguration(url: configuration.databaseURL,
             policy: configuration.databasePolicy,
             applicationName: applicationName,
-            maximumConnectionsPerEventLoop: configuration.directSendControlConnectionsPerEventLoop),
+            maximumConnectionsPerEventLoop: configuration.directSendControlConnectionsPerEventLoop,
+            unixSocketPath: configuration.databasePoolUnixSocket),
             as: directSendControlID)
         let directSendControlPool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger,
             identifier: directSendControlID, eventLoops: controlEventLoops,
@@ -226,7 +227,8 @@ struct GatewayDatabaseTopology {
         // Owner databases no longer allocate authorization resolution pools.
         let identityID = DatabaseID(string: "gateway-room-identity-control")
         resources.databases.use(try postgresDatabaseConfiguration(url: configuration.databaseURL,
-            policy: configuration.databasePolicy, applicationName: applicationName, maximumConnectionsPerEventLoop: 1), as: identityID)
+            policy: configuration.databasePolicy, applicationName: applicationName, maximumConnectionsPerEventLoop: 1,
+            unixSocketPath: configuration.databasePoolUnixSocket), as: identityID)
         let identityPool = try V2EventLoopDatabasePool(databases: resources.databases, logger: logger,
             identifier: identityID, eventLoops: controlEventLoops)
         for member in identityPool.eventLoopDatabases {
@@ -244,7 +246,6 @@ struct GatewayDatabaseTopology {
         }
         let projectionLocation = try location(databasesByRole[.projection] ?? database)
         let maintenanceLocation = try location(maintenanceDatabase)
-        let roomShardDatabases: [String: any Database] = [configuration.fixedStorage.room.shardID: database]
         let syncUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [location(syncControlDatabase)])
         let deliveryUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [location(deliveryDatabase)])
         let maintenanceUserShardStorage = try V2StaticUserShardStorageRegistry(locations: [maintenanceLocation])
@@ -261,7 +262,6 @@ struct GatewayDatabaseTopology {
             roomIdentityControlDatabase: roomIdentityControlDatabase,
             projectionLocation: projectionLocation,
             maintenanceLocation: maintenanceLocation,
-            roomShardDatabases: roomShardDatabases,
             syncUserShardStorage: syncUserShardStorage,
             deliveryUserShardStorage: deliveryUserShardStorage,
             maintenanceUserShardStorage: maintenanceUserShardStorage

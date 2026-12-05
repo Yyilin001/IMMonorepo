@@ -1461,14 +1461,14 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             try await withFixturePolicyOwners(database: control,
                 projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             func routed(database: any Database) async throws -> V2ActorForwardingCoordinator {
-                let directory = V2FrozenTestRoomRoutes(values: try await V2PostgresRoomShardRouter(database: owner).routes(for: [sourceRoom, target.roomID]))
+                let directory = V2FrozenTestRoomRoutes(values: try await V2PostgresRoomShardRouter(database: owner).existingRoutes(for: [sourceRoom, target.roomID]))
                 let executor = V2ActorForwardPairDomainExecutor(database: database,
                     write: PostgresV2RoomWriteStore(database: database).usingControlDatabase(control), capacityProfile: profile,
                     limits: limits, now: { now })
                 let cross = try V2ActorCrossOwnerForwardService(shardID: "room-b", receipts: PostgresV2ForwardReceiptStore(database: database),
                         jobs: PostgresV2ForwardDeliveryStore(database: database),
                     sourceCommand: forwardSourceCommandUnexpected, deadline: { .now + .seconds(30) })
-                return try .init(router: directory, physicalStoreKeyByShard: ["room-b": "owner"],
+                return try .init(shardID: "room-b", directory: directory,
                     pair: .init { pair, deadline in
                         let rooms = [pair.source.roomID, pair.targetRoomID].sorted { $0.rawValue < $1.rawValue }
                         let first = try await directory.route(for: rooms[0])
@@ -1774,7 +1774,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             #expect(try await ownerSQL.raw("SELECT room_sequence AS value FROM im_v2.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value == sequenceBefore)
             #expect(try await ownerSQL.raw("SELECT COUNT(*) AS value FROM im_v2.moderation_audit_entries").first(decoding: CountRow.self)?.value == 0)
             try await sql.raw("UPDATE im_v2.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
-            let cached = V2FrozenTestRoomRoutes(values: try await router.routes(for: [room]))
+            let cached = V2FrozenTestRoomRoutes(values: try await router.existingRoutes(for: [room]))
             let outcomes = try await withThrowingTaskGroup(of: String.self) { tasks in
                 for _ in 0..<10 { tasks.addTask { try await run(router, on: owner, operationID: operation) } }
                 var values: [String] = []

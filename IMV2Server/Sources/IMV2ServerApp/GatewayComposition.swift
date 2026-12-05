@@ -96,7 +96,7 @@ struct GatewayComposition {
             let actorFactory = try actorConfiguration.hostIdentity.map { _ in
                 guard let resources = durableOwnerResources else { throw V2RoomActorApplicationError.invalidRole }
                 return try V2RoomServerActivationFactory(
-                    owners: [prepared.roomOwners.shard: resources],
+                    shardID: prepared.roomOwners.shard, resources: resources,
                     safetyActorUserID: configuration.contentReviewSafetyActorUserID)
             }
             let nodeID = configuration.gatewayNodeID
@@ -120,13 +120,11 @@ struct GatewayComposition {
             }
             let actors = try await V2RoomActorApplication.start(
                 configuration: prepared.roomOwners.actorConfiguration,
-                ownerRouter: V2PostgresRoomShardRouter(database: prepared.topology.database),
-                roomDatabases: prepared.topology.roomShardDatabases,
                 factory: actorFactory,
                 qualification: serviceQualification, policyServices: policies?.hosted,
                 singleCoreEpoch: roomCoreAuthority?.epoch,
                 recoveryAdmission: prepared.frontdoor.databaseWorkAdmission,
-                localForwardExecutors: prepared.roomOwners.hosted.map { [prepared.roomOwners.shard: $0.forwardPair] } ?? [:]
+                localForwardExecutor: prepared.roomOwners.hosted?.forwardPair
             )
             // 从这里开始，后续任何抛错都必须先排空已启动的房间 Actor。
             roomActorApplication = actors

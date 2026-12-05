@@ -968,6 +968,34 @@ struct V2GatewayRuntimeConfigurationTests {
         }
     }
 
+    @Test
+    func localDatabasePoolSocketRequiresAnExplicitLocalNonTLSEndpoint() throws {
+        let key = "IM_V2_DATABASE_POOL_UNIX_SOCKET"
+        let url = "postgresql://bench@127.0.0.1:55432/rooms?sslmode=disable"
+        let socket = "/private/tmp/db/.s.PGSQL.55432"
+        var values = runtimeValues
+        values["IM_V2_DATABASE_URL"] = url
+        #expect(try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values)).databasePoolUnixSocket == nil)
+        values[key] = socket
+        let local = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
+        #expect(local.databasePoolUnixSocket == socket)
+        #expect(local.roomCDCDatabaseURL == url)
+        for (endpoint, path) in [(url, "relative"), (url, "/tmp/\u{0}bad"), (url, "/" + String(repeating: "a", count: 103)),
+            (url.replacingOccurrences(of: "127.0.0.1", with: "db"), socket),
+            (url.replacingOccurrences(of: "disable", with: "require"), socket), (url + "&tlsmode=require", socket)] {
+            var invalid = values
+            invalid["IM_V2_DATABASE_URL"] = endpoint
+            invalid[key] = path
+            #expect(throws: V2GatewayRuntimeConfigurationError.invalid(key)) {
+                _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(invalid))
+            }
+        }
+        values["IM_V2_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON"] = String(decoding: try JSONEncoder().encode([url: socket]), as: UTF8.self)
+        #expect(throws: V2GatewayRuntimeConfigurationError.invalid(key)) {
+            _ = try V2GatewayRuntimeConfiguration(environment: V2DictionaryRuntimeEnvironment(values))
+        }
+    }
+
     private var runtimeValues: [String: String] {
         [
             "IM_V2_DATABASE_URL": "postgres://v2:password@db/im_v2",

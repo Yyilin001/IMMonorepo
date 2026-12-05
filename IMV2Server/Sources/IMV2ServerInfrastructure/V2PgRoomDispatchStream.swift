@@ -5,11 +5,11 @@ extension V2PgLogicalConnection {
     /// only after the facts are durably projected or retained for paged delivery.
     /// An error in any chunk leaves the source position untouched.
     package nonisolated(nonsending) func consumeCommittedRoomFacts(
-        startingAt position: UInt64,
+        startingAt position: UInt64, concurrentWriters: Int = 1,
         persist: @Sendable ([V2RoomDispatchFact]) async throws -> Void
     ) async throws {
-        let factLimit = PostgresV2RoomCDCDelivery.maximumFactsPerTransaction
-        let batchDelay = Duration.milliseconds(8)
+        let factLimit = PostgresV2RoomCDCDelivery.maximumFactsPerTransaction * min(4, max(1, concurrentWriters))
+        let batchDelay = Duration.milliseconds(concurrentWriters > 1 ? 16 : 8)
         let feedbackDelay = Duration.seconds(1)
         var decoder = V2PgOutputRoomDispatchDecoder()
         var queue: [V2RoomDispatchFact] = []

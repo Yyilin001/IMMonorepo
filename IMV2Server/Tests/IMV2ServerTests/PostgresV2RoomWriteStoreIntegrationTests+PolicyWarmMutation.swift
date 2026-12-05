@@ -76,7 +76,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 let host = V2RoomActivationHost<V2RoomRequest, V2RoomResponse>(
                     identity: identity, placement: placement.routing,
                     configuration: configuration, budget: .init(configuration: configuration), classify: { $0.turnSchedulingClass },
-                    factory: try V2RoomServerActivationFactory(owners: ["room-b": resources], safetyActorUserID: senderID).runtimeFactory())
+                    factory: try V2RoomServerActivationFactory(shardID: "room-b", resources: resources, safetyActorUserID: senderID).runtimeFactory())
                 await host.start()
                 let hidden = ["public_user_profiles", "special_accounts", "account_disables", "user_blocks",
                     "user_relationships", "user_stranger_message_preferences"]

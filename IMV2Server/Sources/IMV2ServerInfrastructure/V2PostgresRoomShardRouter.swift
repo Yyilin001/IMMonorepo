@@ -7,7 +7,7 @@ import IMV2ActorContracts
 import SQLKit
 
 /// Reads room ownership from the room itself.
-public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
+public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting, V2ForwardRoomDirectory {
     private let database: any Database
     public init(database: any Database) { self.database = database }
 
@@ -28,47 +28,23 @@ public struct V2PostgresRoomShardRouter: V2DirectRoomShardRouting {
         throw V2RoomShardRouteError.roomNotFound
     }
 
-    /// 通过一次集合查询批量解析显式目录中的路由。
-    ///
-    /// 两次读取未包裹在本方法创建的统一事务中，不保证跨查询的同一时刻快照。
-    ///
-    /// - Parameter roomIDs: 可重复的 UUID 房间标识，空输入不访问数据库。
-    /// - Returns: 所有不同房间的完整路由映射，分片和代次均来自显式目录。
-    /// - Throws: 缺失任一请求房间时抛出 `roomNotFound`；标识、SQL 能力、JSON 编码、
-    ///   路由校验及查询错误按实际失败路径传播。
-    public func routes(for roomIDs: [RoomID]) async throws -> [RoomID: V2RoomShardRoute] {
+    /// 一次读取所有存在的房间，缺失项由转发协调器按配对返回。
+    public func existingRoutes(for roomIDs: Set<RoomID>) async throws -> [RoomID: V2RoomShardRoute] {
         guard !roomIDs.isEmpty else { return [:] }
         #if VolatileSendBenchmark
         try V2VolatileBenchmarkFixture.requirePreparedRoute()
         #endif
-        let uniqueRoomIDs = Array(Set(roomIDs))
-        let requestedRoomIDs: [(roomID: RoomID, uuid: UUID)] = try uniqueRoomIDs.map { roomID in
-            guard let uuid = UUID(uuidString: roomID.rawValue) else {
-                throw V2RoomShardRouteError.corruptPersistenceState
-            }
-            return (roomID, uuid)
-        }
-        guard let sql = database as? any SQLDatabase else {
+        let ids = roomIDs.compactMap(\.uuidValue)
+        guard ids.count == roomIDs.count, let sql = database as? any SQLDatabase else {
             throw V2RoomShardRouteError.corruptPersistenceState
         }
-        let requestedJSON = try roomRouteUUIDJSON(requestedRoomIDs.map(\.uuid))
-        let explicitRows = try await sql.raw("""
-            SELECT route.room_id, route.room_shard_id, route.owner_epoch AS route_epoch
-            FROM im_v2.rooms AS route
-            INNER JOIN jsonb_array_elements_text(\(bind: requestedJSON)::jsonb) AS requested(room_id)
-              ON route.room_id = requested.room_id::uuid
+        let rows = try await sql.raw("""
+            SELECT room_id, room_shard_id, owner_epoch AS route_epoch
+            FROM im_v2.rooms WHERE room_id = ANY(\(bind: ids)::uuid[])
             """).all(decoding: RoutedRoomRow.self)
-        var routes: [RoomID: V2RoomShardRoute] = [:]
-        routes.reserveCapacity(requestedRoomIDs.count)
-        for row in explicitRows {
-            routes[try RoomID(row.roomID.uuidString)] = try .init(
-                shardID: row.roomShardID, epoch: row.routeEpoch
-            )
-        }
-        guard routes.count == requestedRoomIDs.count else {
-            throw V2RoomShardRouteError.roomNotFound
-        }
-        return routes
+        return try Dictionary(uniqueKeysWithValues: rows.map {
+            (RoomID(uuid: $0.roomID), try V2RoomShardRoute(shardID: $0.roomShardID, epoch: $0.routeEpoch))
+        })
     }
 
     /// Serializes direct-room creation and reuses the route from the existing pair.
@@ -158,11 +134,6 @@ private func canonicalPair(_ first: UUID, _ second: UUID) -> CanonicalDirectPair
     first.uuidString.lowercased() < second.uuidString.lowercased()
         ? .init(lower: first, higher: second)
         : .init(lower: second, higher: first)
-}
-
-/// 将 UUID 数组编码为供 SQL 集合查询展开的 JSON 文本，编码错误向上传播。
-private func roomRouteUUIDJSON(_ values: [UUID]) throws -> String {
-    String(decoding: try JSONEncoder().encode(values.map(\.uuidString)), as: UTF8.self)
 }
 
 /// 生成用户对的稳定控制面建议锁键，与归属存储的用户对锁命名空间分离。

@@ -113,10 +113,11 @@ public actor V2RoomSubscriptionOwner {
     /// Committed facts are an acceleration of the same continuous event stream.
     /// Missing controls/sequence or unsupported bodies request durable repair;
     /// they never borrow a current membership snapshot for an older event.
-    public func consumeCommittedMessages(_ batch: V2RoomCommittedFactsBatch, token: V2RoomActivationToken, deadline: ContinuousClock.Instant) async throws -> DrainReport {
+    public func consumeCommittedMessages(_ batch: V2RoomCommittedFactsBatch, token: V2RoomActivationToken, deadline: ContinuousClock.Instant, messagePump: V2RoomSubscriptionDeliveryPump? = nil) async throws -> DrainReport {
         try enter(token: token, deadline: deadline); defer { leave() }
         guard batch.activation == activation else { throw V2RoomSubscriptionOwnerError.stale }
-        var cursor = await relay.committedSequence()
+        let before = await relay.committedSequence()
+        var cursor = before
         let head = max(batch.dirtyHighWatermark ?? cursor, batch.facts.map(\.roomSequence).max() ?? cursor)
         guard batch.facts.count <= 64 else { throw V2RoomSubscriptionOwnerError.overloaded }
         var prefix: [(header: V2CommittedRoomMessageHeader, body: Data?)] = []
@@ -129,6 +130,7 @@ public actor V2RoomSubscriptionOwner {
             let body: Data?
             switch fact {
             case .body(let message):
+                V2BenchmarkDeliveryTrace.record("owner", roomID.rawValue, message.roomSequence)
                 guard let metadata = V2CommittedRoomMessageHeader(message),
                       let encoded = V2DirectRoomLogPayloadCodec.encode(message) else { break consumeFacts }
                 header = metadata
@@ -142,7 +144,6 @@ public actor V2RoomSubscriptionOwner {
         }
         do {
             try checkDeadline()
-            let before = await relay.committedSequence()
             if !prefix.isEmpty {
                 // A gap can leave later facts beyond a membership change.
                 // Only advertise the prefix whose records the Relay validates.
@@ -155,9 +156,18 @@ public actor V2RoomSubscriptionOwner {
                         hasOnlineBody: item.body != nil, membershipControl: nil, recipientPolicy: .currentAuthorized)
                 }
                 try await relay.ingest(.init(roomID: roomID, owner: owner, afterRoomSequence: before, highWatermark: cursor, records: records))
-                changed = true
+                // A contiguous committed-message page cannot contain a grant or
+                // revoke. The relay has checked the revision and advanced exactly
+                // through cursor in one turn. Wake the bound data lane once.
+                if let messagePump, emptyGateways.isEmpty, !changed,
+                   gateways.count == deliveryBindings.count,
+                   deliveryBindings.values.allSatisfy({ $0 === messagePump }) {
+                    await messagePump.signalCommittedMessages(deliveryBindings.keys.map { .init(roomID: roomID, gateway: $0) })
+                } else {
+                    changed = true
+                }
             }
-            return .init(consumedThrough: await relay.committedSequence(), observedHighWatermark: head)
+            return .init(consumedThrough: cursor, observedHighWatermark: head)
         } catch V2RoomSubscriptionSourceError.snapshotRequired {
             return try await reconcileMissingControl()
         } catch { await failClosedIfNeeded(error); throw error }

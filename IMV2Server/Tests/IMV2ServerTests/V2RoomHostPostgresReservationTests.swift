@@ -278,7 +278,7 @@ private func makePairHost(database: any Database, profile: V2CapacityProfile,
         messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
         contentReviewMode: .disabled, queryBatchConfiguration: .init(),
         databaseWorkAdmission: admission)
-    let factory = try V2RoomServerActivationFactory(owners: ["room-a": resources.usingPolicyAuthorizations(policies)],
+    let factory = try V2RoomServerActivationFactory(shardID: "room-a", resources: resources.usingPolicyAuthorizations(policies),
         safetyActorUserID: senderID).runtimeFactory()
     return .init(host: .init(identity: identity, placement: placement.routing,
         configuration: config, budget: budget,

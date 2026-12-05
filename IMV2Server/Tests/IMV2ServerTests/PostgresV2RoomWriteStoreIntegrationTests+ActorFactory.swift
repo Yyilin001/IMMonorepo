@@ -43,11 +43,19 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
                 contentReviewMode: .disabled, queryBatchConfiguration: .init(),
                 databaseWorkAdmission: admission)
-            let factory = try V2RoomServerActivationFactory(owners: ["room-a": ownerResources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
+            let factory = try V2RoomServerActivationFactory(shardID: "room-a", resources: ownerResources.usingFixturePolicyAuthorizations(endpoint: "room-a"),
                 safetyActorUserID: senderID, now: { now }).runtimeFactory()
             let configuration = try V2RoomRuntimeConfiguration()
             let owner = try V2RoomDataOwner(shardID: "room-a", epoch: 0)
             let firstIdentity = V2ActorHostIdentity(hostID: try .init("factory-host"), incarnationID: UUID())
+            let foreignToken = try V2RoomActivationToken(roomID: roomID, owner: .init(shardID: "foreign", epoch: 0),
+                activationEpoch: .init(1), host: firstIdentity)
+            let recover = try #require(factory.recoveryBatch)
+            let wrongRoom = await recover([.init(token: foreignToken,
+                query: .init(roomID: roomID, actorUserID: senderID, kind: .state), deadline: .now + .seconds(1))])
+            guard case .rolledBack(.invalidRequest) = wrongRoom else {
+                Issue.record("A foreign shard token reached room recovery"); return
+            }
             let nextIdentity = V2ActorHostIdentity(hostID: firstIdentity.hostID, incarnationID: UUID())
             try await withTestRoomCoreAdmission(host: firstIdentity, shardID: owner.shardID) { control in
             let firstPlacement = try await control.acquire(firstIdentity, shard: owner.shardID)
@@ -231,7 +239,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 databaseWorkAdmission: admission
             )
             let factory = try V2RoomServerActivationFactory(
-                owners: ["room-b": resources.usingFixturePolicyAuthorizations(controlDatabase: control, endpoint: "room-b")], safetyActorUserID: senderID, now: { now }
+                shardID: "room-b", resources: resources.usingFixturePolicyAuthorizations(controlDatabase: control, endpoint: "room-b"), safetyActorUserID: senderID, now: { now }
             ).runtimeFactory()
             let configuration = try V2RoomRuntimeConfiguration()
             let identity = V2ActorHostIdentity(hostID: try .init("remote-send-host"), incarnationID: UUID())

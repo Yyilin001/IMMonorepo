@@ -15,8 +15,8 @@ struct V2RoomActorForwardingCoordinatorTests {
         let seen = ForwardPairCalls(), checks = Mutex<Int>(0)
         let route = try V2RoomShardRoute(shardID: "same", epoch: 0)
         let coordinator = try V2ActorForwardingCoordinator(
-            router: ForwardTestRoutes(values: [room: route, target: route]),
-            physicalStoreKeyByShard: ["same": "db"], pair: .init { pair, _ in
+            shardID: "same",
+            directory: V2FrozenTestRoomRoutes(values: [room: route, target: route]), pair: .init { pair, _ in
                 await seen.append(pair)
                 return .init(sourceMessageID: pair.source.messageID, targetRoomID: pair.targetRoomID,
                     messageID: .init(uuid: UUID()), roomSequence: 1, errorCode: nil)
@@ -37,8 +37,8 @@ struct V2RoomActorForwardingCoordinatorTests {
         let room = RoomID(uuid: UUID()), target = RoomID(uuid: UUID()), seen = ForwardPairCalls()
         let route = try V2RoomShardRoute(shardID: "same", epoch: 0)
         let coordinator = try V2ActorForwardingCoordinator(
-            router: ForwardTestRoutes(values: [room: route, target: route]),
-            physicalStoreKeyByShard: ["same": "db"], pair: .init { pair, _ in
+            shardID: "same",
+            directory: V2FrozenTestRoomRoutes(values: [room: route, target: route]), pair: .init { pair, _ in
                 await seen.append(pair)
                 throw V2ForwardInboxError.corruptPersistenceState
             }, crossOwner: ForwardPendingTarget(), requiresImport: { _, _, _, _, _ in
@@ -52,23 +52,23 @@ struct V2RoomActorForwardingCoordinatorTests {
         #expect(await seen.values().isEmpty)
     }
 
-    @Test func pendingTargetDoesNotCancelSameOwnerSibling() async throws {
+    @Test func pendingImportDoesNotCancelSameRoomSibling() async throws {
         let actor = UserID(uuid: UUID())
         let sourceRoom = RoomID(uuid: UUID())
         let remote = RoomID(uuid: UUID())
         let source = V2ForwardMessageReference(roomID: sourceRoom,
             messageID: MessageID(uuid: UUID()), revision: try .init(1))
         let seen = ForwardPairCalls()
-        let routes = ForwardTestRoutes(values: [sourceRoom: try .init(shardID: "owner-a", epoch: 0),
-                                                remote: try .init(shardID: "owner-b", epoch: 0)])
-        let coordinator = try V2ActorForwardingCoordinator(router: routes,
-            physicalStoreKeyByShard: ["owner-a": "db-a", "owner-b": "db-b"],
+        let routes = V2FrozenTestRoomRoutes(values: [sourceRoom: try .init(shardID: "owner-a", epoch: 0),
+                                                remote: try .init(shardID: "owner-a", epoch: 0)])
+        let coordinator = try V2ActorForwardingCoordinator(shardID: "owner-a",
+            directory: routes,
             pair: .init { pair, _ in
                 await seen.append(pair)
                 return .init(sourceMessageID: pair.source.messageID,
                     targetRoomID: pair.targetRoomID, messageID: MessageID(uuid: UUID()),
                     roomSequence: 3, errorCode: nil)
-            }, crossOwner: ForwardPendingTarget(),
+            }, crossOwner: ForwardPendingTarget(), requiresImport: { _, _, _, _, _ in true },
             deadline: { .now + .seconds(5) })
         let command = try V2ForwardMessagesCommand(operationID: .init(uuid: UUID()),
             sources: [source], targetRoomIDs: [remote, sourceRoom])
@@ -91,8 +91,8 @@ struct V2RoomActorForwardingCoordinatorTests {
         let seen = ForwardPairCalls()
         let route = try V2RoomShardRoute(shardID: "owner-a", epoch: 0)
         let coordinator = try V2ActorForwardingCoordinator(
-            router: ForwardTestRoutes(values: [roomA: route, roomB: route]),
-            physicalStoreKeyByShard: ["owner-a": "db-a"],
+            shardID: "owner-a",
+            directory: V2FrozenTestRoomRoutes(values: [roomA: route, roomB: route]),
             pair: .init { pair, _ in
                 await seen.append(pair)
                 return .init(sourceMessageID: pair.source.messageID,
@@ -119,8 +119,8 @@ struct V2RoomActorForwardingCoordinatorTests {
         let deadlines = ForwardDeadlineCalls()
         let reads = Mutex<Int>(0)
         let coordinator = try V2ActorForwardingCoordinator(
-            router: ForwardTestRoutes(values: [room: .init(shardID: "a", epoch: 0)]),
-            physicalStoreKeyByShard: ["a": "db"],
+            shardID: "a",
+            directory: V2FrozenTestRoomRoutes(values: [room: .init(shardID: "a", epoch: 0)]),
             pair: .init { pair, deadline in
                 await deadlines.append(deadline)
                 return .init(sourceMessageID: pair.source.messageID,
@@ -149,17 +149,6 @@ private actor ForwardDeadlineCalls {
     private var deadlines: [ContinuousClock.Instant] = []
     func append(_ value: ContinuousClock.Instant) { deadlines.append(value) }
     func values() -> [ContinuousClock.Instant] { deadlines }
-}
-
-private struct ForwardTestRoutes: V2RoomShardRouting {
-    let values: [RoomID: V2RoomShardRoute]
-    func route(for roomID: RoomID) async throws -> V2RoomShardRoute {
-        guard let value = values[roomID] else { throw V2RoomShardRouteError.roomNotFound }
-        return value
-    }
-    func routes(for roomIDs: [RoomID]) async throws -> [RoomID: V2RoomShardRoute] {
-        values.filter { roomIDs.contains($0.key) }
-    }
 }
 
 private struct ForwardPendingTarget: V2CrossOwnerForwarding {

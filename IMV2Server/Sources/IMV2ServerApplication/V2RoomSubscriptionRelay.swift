@@ -526,8 +526,9 @@ public actor V2RoomSubscriptionRelay {
         reportAuthorization(subscription)
     }
 
+    @discardableResult
     package func acknowledge(gateway: V2GatewayRealtimeIdentity, fence: V2RoomSubscriptionFence,
-                             through sequence: UInt64, lane: V2RoomSubscriptionLane) throws {
+                             through sequence: UInt64, lane: V2RoomSubscriptionLane) throws -> Bool {
         guard var subscription = subscriptions[gateway], subscription.fence == fence else { throw V2RoomSubscriptionRelayError.stale }
         guard sequence < subscription.nextSequence else { throw V2RoomSubscriptionRelayError.invalidInput }
         if lane == .authorization {
@@ -545,6 +546,7 @@ public actor V2RoomSubscriptionRelay {
         subscriptions[gateway] = subscription
         if lane == .message, subscription.members.isEmpty { reportAuthorization(subscription) }
         if lane == .authorization { notifyRetirementReceipts() }
+        return lane == .authorization ? !subscription.authorizationOutbox.isEmpty : !subscription.messageOutbox.isEmpty
     }
 
     /// A receiver with a newer permission cut rejects old bodies. Retire only

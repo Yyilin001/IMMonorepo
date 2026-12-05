@@ -1,0 +1,562 @@
+{
+  "runs": [
+    {
+      "run": "im-cdc10.Mogga0",
+      "evidence": {
+        "candidateRevision": "793f018c4410b2d9f4bce2d3d04a3671adca018c",
+        "candidateWorkingDiffSHA256": "f53cc744510929c4851093359969712fe1bf1faaa7aa3a05d485abcf24e0705e",
+        "candidateBinarySHA256": "a38947e7e6606abeabc0a675e9d99071f2d358becf724210dc2a56ed82ee4a3a",
+        "loaderBinarySHA256": "208b3ee6707140d2304061d77746287fc6bc85addac17125aebe89d330672208",
+        "fixtureManifestSHA256": "62a5e49013d028877cc7a834be474f26c9eccf8048d06aef29fbade16f00a734",
+        "candidateCoreDeliveryConnections": 8,
+        "candidateMessageWriteDatabaseTransport": "unix-pools",
+        "candidateCDCTransport": "unix"
+      },
+      "authenticated": 50000,
+      "acknowledgedMessagesPerSecond": 9991.46695110163,
+      "measurementWallWindowSeconds": 60.002,
+      "workloadFailed": 0,
+      "heartbeatMissed": 0,
+      "coverageProofPassed": true,
+      "steadyStateCommonWindowPassed": true,
+      "capacityCompleted": true,
+      "drained": true,
+      "qualityPassed": true,
+      "measurementMessageCohort": {
+        "complete": true,
+        "messagesSent": 600000,
+        "messagesAcknowledged": 600000,
+        "attribution": "original_scheduled_phase"
+      },
+      "messageTransportEvents": {
+        "ACCEPTED": 662000,
+        "WIRE_SUBMIT": 662192,
+        "DEFERRED_admissionUnavailable": 192
+      },
+      "measurementWindowLatency": {
+        "messageLatency": {
+          "count": 599508,
+          "p50": 42,
+          "p95": 83,
+          "p99": 113,
+          "p99UpperBoundExclusiveMilliseconds": 114,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 2613.45
+        },
+        "messageEndToEndLatency": {
+          "count": 599508,
+          "p50": 49,
+          "p95": 92,
+          "p99": 122,
+          "p99UpperBoundExclusiveMilliseconds": 123,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 2617.23
+        },
+        "heartbeatLatency": {
+          "count": 100000,
+          "p50": 2,
+          "p95": 23,
+          "p99": 36,
+          "p99UpperBoundExclusiveMilliseconds": 37,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 89
+        },
+        "syncPullLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        },
+        "roomEventPullLatency": {
+          "count": 143,
+          "p50": 23,
+          "p95": 53,
+          "p99": 73,
+          "p99UpperBoundExclusiveMilliseconds": 74,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 78.34
+        },
+        "readReceiptLatency": {
+          "count": 0,
+          "p50": 0,
+          "p95": 0,
+          "p99": 0,
+          "p99UpperBoundExclusiveMilliseconds": null,
+          "bucketWidthMilliseconds": 1,
+          "overflowLowerBoundMilliseconds": 10000,
+          "maximum": 0
+        }
+      },
+      "roomEventLivePayloadsApplied": 666424,
+      "roomEventRecordsReceived": 9927,
+      "ackInWindow": 599508,
+      "sentInWindow": 600000,
+      "overflowInWindow": 0,
+      "windows": {
+        "10": {
+          "messages_ack": 99474,
+          "messages_sent": 100000,
+          "messages_scheduled": 100000,
+          "room_event_live_applied": 47887,
+          "room_event_local_echoes": 57696,
+          "room_event_records": 150,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        },
+        "20": {
+          "messages_ack": 99887,
+          "messages_sent": 99983,
+          "messages_scheduled": 99983,
+          "room_event_live_applied": 50709,
+          "room_event_local_echoes": 53725,
+          "room_event_records": 285,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        },
+        "30": {
+          "messages_ack": 100167,
+          "messages_sent": 99917,
+          "messages_scheduled": 99917,
+          "room_event_live_applied": 47748,
+          "room_event_local_echoes": 49272,
+          "room_event_records": 451,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        },
+        "40": {
+          "messages_ack": 99849,
+          "messages_sent": 100045,
+          "messages_scheduled": 100045,
+          "room_event_live_applied": 48377,
+          "room_event_local_echoes": 49277,
+          "room_event_records": 389,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        },
+        "50": {
+          "messages_ack": 99978,
+          "messages_sent": 100055,
+          "messages_scheduled": 100055,
+          "room_event_live_applied": 44147,
+          "room_event_local_echoes": 44784,
+          "room_event_records": 990,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        },
+        "60": {
+          "messages_ack": 100153,
+          "messages_sent": 100000,
+          "messages_scheduled": 100000,
+          "room_event_live_applied": 52860,
+          "room_event_local_echoes": 53429,
+          "room_event_records": 1131,
+          "messages_overflowed": 0,
+          "online": 50000,
+          "partitions": 6
+        }
+      },
+      "foreground": {
+        "checkedForegroundViewers": 50000,
+        "missing": 0,
+        "behindCommittedHead": 0,
+        "aheadOfCommittedHead": 0,
+        "passed": true,
+        "caughtUp": 50000
+      },
+      "server": {
+        "samples": 9329,
+        "p99MS": 104.544,
+        "p99Per10sMS": [
+          84.585,
+          98.217,
+          181.525,
+          90.039,
+          96.685,
+          108.999
+        ],
+        "samplesPer10s": [
+          1578,
+          1523,
+          1538,
+          1534,
+          1563,
+          1593
+        ]
+      },
+      "source": {
+        "databaseObservedAt": "2026-12-05T11:19:11.969624+08:00",
+        "messages": 662000,
+        "distinctMessageKeys": 662000,
+        "permanentReceipts": 662000,
+        "acceptedReceipts": 662000,
+        "otherOrMalformedReceipts": 0,
+        "unmatchedMessageFacts": 0,
+        "orphanAcceptedReceipts": 0,
+        "completions": 662000,
+        "roomSequenceSum": 662000
+      },
+      "cdc": {
+        "sourceRooms": 25000,
+        "roomsBehind": 0,
+        "pendingRooms": 0,
+        "unfinishedPages": 0,
+        "slotUsable": true,
+        "passed": true
+      },
+      "sample512": [
+        {
+          "second": 0.01,
+          "rooms": 512,
+          "behind": 1,
+          "head": 1234,
+          "projected": 1232,
+          "maxGap": 2,
+          "replicationIsUnix": true,
+          "walLag": 711608
+        },
+        {
+          "second": 5.01,
+          "rooms": 512,
+          "behind": 67,
+          "head": 2264,
+          "projected": 2084,
+          "maxGap": 8,
+          "replicationIsUnix": true,
+          "walLag": 67416576
+        },
+        {
+          "second": 10.01,
+          "rooms": 512,
+          "behind": 107,
+          "head": 3325,
+          "projected": 3006,
+          "maxGap": 10,
+          "replicationIsUnix": true,
+          "walLag": 86700736
+        },
+        {
+          "second": 15.0,
+          "rooms": 512,
+          "behind": 158,
+          "head": 4332,
+          "projected": 3750,
+          "maxGap": 16,
+          "replicationIsUnix": true,
+          "walLag": 234304840
+        },
+        {
+          "second": 20.0,
+          "rooms": 512,
+          "behind": 197,
+          "head": 5374,
+          "projected": 4506,
+          "maxGap": 20,
+          "replicationIsUnix": true,
+          "walLag": 411358944
+        },
+        {
+          "second": 25.01,
+          "rooms": 512,
+          "behind": 210,
+          "head": 6313,
+          "projected": 5344,
+          "maxGap": 24,
+          "replicationIsUnix": true,
+          "walLag": 332784368
+        },
+        {
+          "second": 30.01,
+          "rooms": 512,
+          "behind": 225,
+          "head": 7364,
+          "projected": 6057,
+          "maxGap": 30,
+          "replicationIsUnix": true,
+          "walLag": 595968440
+        },
+        {
+          "second": 35.0,
+          "rooms": 512,
+          "behind": 229,
+          "head": 8378,
+          "projected": 7076,
+          "maxGap": 42,
+          "replicationIsUnix": true,
+          "walLag": 920327904
+        },
+        {
+          "second": 40.0,
+          "rooms": 512,
+          "behind": 217,
+          "head": 9469,
+          "projected": 8095,
+          "maxGap": 29,
+          "replicationIsUnix": true,
+          "walLag": 1078678504
+        },
+        {
+          "second": 45.01,
+          "rooms": 512,
+          "behind": 222,
+          "head": 10470,
+          "projected": 9027,
+          "maxGap": 38,
+          "replicationIsUnix": true,
+          "walLag": 1437090824
+        },
+        {
+          "second": 50.01,
+          "rooms": 512,
+          "behind": 232,
+          "head": 11413,
+          "projected": 9972,
+          "maxGap": 28,
+          "replicationIsUnix": true,
+          "walLag": 1363484808
+        },
+        {
+          "second": 55.0,
+          "rooms": 512,
+          "behind": 250,
+          "head": 12450,
+          "projected": 10884,
+          "maxGap": 28,
+          "replicationIsUnix": true,
+          "walLag": 1585027056
+        },
+        {
+          "second": 60.0,
+          "rooms": 512,
+          "behind": 239,
+          "head": 13363,
+          "projected": 11761,
+          "maxGap": 32,
+          "replicationIsUnix": true,
+          "walLag": 1734395344
+        },
+        {
+          "second": 65.0,
+          "rooms": 512,
+          "behind": 3,
+          "head": 13370,
+          "projected": 13366,
+          "maxGap": 2,
+          "replicationIsUnix": true,
+          "walLag": 980205576
+        },
+        {
+          "second": 70.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 9990696
+        },
+        {
+          "second": 75.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 33796176
+        },
+        {
+          "second": 80.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 7970424
+        },
+        {
+          "second": 85.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 30111168
+        },
+        {
+          "second": 90.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 7556680
+        },
+        {
+          "second": 95.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 17426928
+        },
+        {
+          "second": 100.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 6917104
+        },
+        {
+          "second": 105.01,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": true,
+          "walLag": 14891056
+        },
+        {
+          "second": 110.0,
+          "rooms": 512,
+          "behind": 0,
+          "head": 13370,
+          "projected": 13370,
+          "maxGap": 0,
+          "replicationIsUnix": null,
+          "walLag": 69456808
+        }
+      ],
+      "cdcProjected": [
+        [
+          -5.62,
+          56350
+        ],
+        [
+          -0.52,
+          61460
+        ],
+        [
+          4.62,
+          99824
+        ],
+        [
+          9.84,
+          144260
+        ],
+        [
+          15.0,
+          182689
+        ],
+        [
+          20.13,
+          221411
+        ],
+        [
+          25.3,
+          261900
+        ],
+        [
+          30.45,
+          302638
+        ],
+        [
+          35.6,
+          355468
+        ],
+        [
+          40.83,
+          405032
+        ],
+        [
+          45.98,
+          449806
+        ],
+        [
+          51.14,
+          496429
+        ],
+        [
+          56.35,
+          544893
+        ],
+        [
+          61.5,
+          598445
+        ],
+        [
+          66.62,
+          662000
+        ],
+        [
+          71.8,
+          662000
+        ],
+        [
+          76.91,
+          662000
+        ],
+        [
+          82.03,
+          662000
+        ],
+        [
+          87.13,
+          662000
+        ],
+        [
+          92.85,
+          662000
+        ],
+        [
+          97.99,
+          662000
+        ]
+      ],
+      "onlineAtOneSecondSamples": {
+        "sampleCount": 60,
+        "min": 50000,
+        "max": 50000
+      },
+      "counterDeltas": {
+        "measurement": {
+          "messages_ack": 599508,
+          "room_event_live_applied": 291728,
+          "room_event_local_echoes": 308183,
+          "room_event_records": 3396,
+          "room_event_pulls": 143
+        },
+        "first20SecondsAfterLoad": {
+          "messages_ack": 502,
+          "room_event_live_applied": 286998,
+          "room_event_local_echoes": 270935,
+          "room_event_records": 6315,
+          "room_event_pulls": 164
+        }
+      },
+      "receiverNote": "Live application is a loader event counter. Sender local echoes and events applied from pull responses are counted separately. Stable peer-visible throughput or delay cannot be inferred from final cursor equality.",
+      "serverLatencyNote": "Sampled responses written by Gateway, including deferred responses; chunk to response write. This is not receiver visibility latency."
+    }
+  ]
+}

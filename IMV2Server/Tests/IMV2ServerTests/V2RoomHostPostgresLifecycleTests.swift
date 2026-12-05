@@ -222,7 +222,7 @@ private func g2Host(database: any Database, fixture: PostgresV2RoomWriteStoreInt
         capacityProfile: fixture.forwardImportTestProfile(),
         messageLimits: .init(maxUTF8Bytes: 64), maximumEditBytes: 64,
         contentReviewMode: .disabled, queryBatchConfiguration: .init())
-    let concrete = try V2RoomServerActivationFactory(owners: ["room-a": ownerResources.usingFixturePolicyAuthorizations(endpoint: "room-a")],
+    let concrete = try V2RoomServerActivationFactory(shardID: "room-a", resources: ownerResources.usingFixturePolicyAuthorizations(endpoint: "room-a"),
         safetyActorUserID: senderID).runtimeFactory()
     let wrapped = V2RoomActivationFactory<V2RoomRequest, V2RoomResponse> { token in
         let actual = concrete.make(token)

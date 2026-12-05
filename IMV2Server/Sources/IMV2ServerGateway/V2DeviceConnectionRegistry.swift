@@ -346,6 +346,9 @@ public actor V2DeviceConnectionRegistry {
                 maximumUncompressedPayloadBytes: foregroundMaximumUncompressedPayloadBytes,
                 compressionThresholdBytes: foregroundCompressionThresholdBytes,
                 maximumExpansionRatio: foregroundMaximumCompressionExpansionRatio) else { return }
+        if V2BenchmarkDeliveryTrace.samples(event.roomID.rawValue) {
+            for p in permits { V2BenchmarkDeliveryTrace.record("offer", event.roomID.rawValue, event.roomSequence, p.userID.rawValue) }
+        }
         submitRoomSubscriptionFrame(prepared, permits: permits, authority: authority,
             hints: authorPresentationIngress.flatMap { _ in
                 event.groupMembershipRevision == nil
@@ -356,6 +359,11 @@ public actor V2DeviceConnectionRegistry {
     private nonisolated func submitRoomSubscriptionBroadcasts(_ events: [V2RealtimeRoomEvent],
         permits: [V2GatewayRoomSubscriptionAuthority.Permit]) {
         guard let authority = roomSubscriptionAuthority.withLock({ $0 }) else { return }
+        if V2BenchmarkDeliveryTrace.enabled {
+            for e in events where V2BenchmarkDeliveryTrace.samples(e.roomID.rawValue) {
+                for p in permits { V2BenchmarkDeliveryTrace.record("offer", e.roomID.rawValue, e.roomSequence, p.userID.rawValue) }
+            }
+        }
         let localEvents = events.map(\.localEvent)
         guard let prepared = V2PreparedGatewayGroupEventAvailable(groupEvents: localEvents,
             frameLimits: foregroundFrameLimits, compression: foregroundFrameCompression,

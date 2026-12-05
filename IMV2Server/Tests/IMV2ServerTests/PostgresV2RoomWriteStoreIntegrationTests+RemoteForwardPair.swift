@@ -57,7 +57,7 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
             let executor = V2ActorForwardPairDomainExecutor(database: database,
                 write: PostgresV2RoomWriteStore(database: database), capacityProfile: profile, limits: limits)
                 .usingPolicyAuthorizations(policies)
-            let pairs = V2RoomForwardPairService(executors: ["room-a": executor])
+            let pairs = V2RoomForwardPairService(shardID: "room-a", executor: executor)
             let replies = RemotePairReplyGate(service: pairs)
             let ports = [Int.random(in: 30_000...39_999), Int.random(in: 40_000...49_999), Int.random(in: 50_000...60_000)]
             let system = try await V2ActorRPCManifest.makeSystem("pair-host", settings: remotePairSettings("pair-host", port: ports[0]))

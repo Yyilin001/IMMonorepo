@@ -152,6 +152,9 @@ public struct V2RealtimeTransportLimits: Sendable {
     public let maximumPacketBytes: Int
     public let maximumBatchItems: Int
     public let maximumPeers: Int
+    /// Independent room prefixes may overlap on a peer, with capacity left
+    /// for another Gateway and for the other ordinary callback types.
+    package static func messageCallsPerPeer(global: Int) -> Int { min(4, max(1, global / 2)) }
     public let maximumConcurrentCalls: Int
     public let callTimeout: Duration
     public init(maximumPacketBytes: Int = 262_144, maximumBatchItems: Int = 64,

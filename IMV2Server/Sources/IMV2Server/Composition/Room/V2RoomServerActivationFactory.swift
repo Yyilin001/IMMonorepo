@@ -141,7 +141,6 @@ private struct V2RoomDurableOwnerContext: Sendable {
 /// A factory binds its injected clock exactly once; a second factory cannot
 /// silently reuse a store carrying a different clock or preparation witness.
 private final class V2RoomDurableOwnerHolder: Sendable {
-    let id = UUID()
     private let context = Mutex<V2RoomDurableOwnerContext?>(nil)
     var current: V2RoomDurableOwnerContext? { context.withLock { $0 } }
 
@@ -155,8 +154,7 @@ private final class V2RoomDurableOwnerHolder: Sendable {
     }
 }
 
-/// Freeze each logical owner's configured value once. Activations retain this
-/// reference instead of storing the large resource bundle in every room actor.
+/// Activations share the configured resources without copying the bundle into each room.
 private final class V2RoomServerOwnerResourceReference: Sendable {
     let value: V2RoomServerOwnerResources
     init(_ value: V2RoomServerOwnerResources) { self.value = value }
@@ -165,7 +163,9 @@ private final class V2RoomServerOwnerResourceReference: Sendable {
 /// Server 持有具体的领域处理器；Runtime 负责调度与生命周期，
 /// Cluster 负责认证与传输。后两者都不导入 Server。
 public struct V2RoomServerActivationFactory: Sendable {
-    private let owners: [String: V2RoomServerOwnerResourceReference]
+    package let shardID: String
+    private let owner: V2RoomServerOwnerResourceReference
+    package var database: any Database { owner.value.database }
     private let deliverySessions = V2RoomDeliverySessionHost()
     private let safetyActorUserID: UserID?
     private let now: @Sendable () -> Date
@@ -173,12 +173,7 @@ public struct V2RoomServerActivationFactory: Sendable {
     public func configureRoomSubscriptionDelivery(sendBatch: @escaping V2RoomSubscriptionDeliveryPump.SendBatch, sendPulse: @escaping V2RoomDeliverySessionHost.SendPulse, hostReady: @escaping @Sendable () async -> Bool, invalidations: AsyncStream<Void>, maximumCalls: Int) async throws {
         guard maximumCalls > 0 else { throw V2ActorContractError.invalidConfiguration("subscription calls") }
         await deliverySessions.configure(send: sendPulse, hostReady: hostReady, invalidations: invalidations)
-        let sessions = deliverySessions
-        var seen: Set<UUID> = []
-        for reference in owners.values where seen.insert(reference.value.durableOwner.id).inserted {
-            let resource = reference.value
-            try await resource.subscriptionHost.configure(sendBatch: sessions.guardedSender(sendBatch), maximumCalls: maximumCalls)
-        }
+        try await owner.value.subscriptionHost.configure(sendBatch: deliverySessions.guardedSender(sendBatch), maximumCalls: maximumCalls)
     }
 
     public func roomDeliveryPeerUnavailable(host: V2ActorHostIdentity, gateway: V2GatewayRealtimeIdentity) async {
@@ -188,70 +183,50 @@ public struct V2RoomServerActivationFactory: Sendable {
     public func shutdownRoomSubscriptionDelivery() async {
         let deadline = ContinuousClock.now + .seconds(5)
         await deliverySessions.close()
-        var seen: Set<UUID> = []
-        for reference in owners.values where seen.insert(reference.value.durableOwner.id).inserted {
-            await reference.value.shutdownRoomSubscriptionDelivery(deadline: deadline)
-        }
+        await owner.value.shutdownRoomSubscriptionDelivery(deadline: deadline)
     }
 
-    public init(owners: [String: V2RoomServerOwnerResources], safetyActorUserID: UserID?,
+    public init(shardID: String, resources: V2RoomServerOwnerResources, safetyActorUserID: UserID?,
                 now: @escaping @Sendable () -> Date = Date.init) throws {
-        guard !owners.isEmpty else { throw V2ActorContractError.invalidConfiguration("room owner resources") }
-        for key in owners.keys { _ = try V2RoomDataOwner(shardID: key, epoch: 0) }
-        for aliases in Dictionary(grouping: owners.values, by: { $0.durableOwner.id }).values {
-            let service = aliases.first!.policyAuthorizations
-            guard aliases.allSatisfy({ $0.policyAuthorizations === service }) else {
-                throw V2ActorContractError.invalidConfiguration("physical owner policy authorization aliases")
-            }
-        }
-        guard owners.values.allSatisfy({ $0.policyAuthorizations != nil }) else {
+        _ = try V2RoomDataOwner(shardID: shardID, epoch: 0)
+        guard let policies = resources.policyAuthorizations else {
             throw V2ActorContractError.invalidConfiguration("room policy authorization required")
         }
-        var installed: Set<UUID> = []
-        for resources in owners.values where installed.insert(resources.durableOwner.id).inserted {
-            try resources.durableOwner.install {
-                let limit = resources.durableSendSchedulingConfiguration.maximumPendingRequests
-                    .multipliedReportingOverflow(by: resources.messageLimits.maxUTF8Bytes)
-                guard !limit.overflow, limit.partialValue > 0 else {
-                    throw V2ActorContractError.invalidConfiguration("durable owner pending bytes")
-                }
-                let store = PostgresV2MessageSendOperationStore(database: resources.sendDatabase,
-                    writes: resources.writes, clock: now,
-                    committedMessageObserver: resources.committedMessageObserver,
-                    sendOperationMetrics: resources.sendOperationMetrics,
-                    initializationDatabase: resources.activationInitializationDatabase)
-                let batcher = try V2DurableSendOperationOwnerBatcher(store: store,
-                    capacityProfile: resources.capacity, now: now,
-                    configuration: resources.durableSendSchedulingConfiguration,
-                    maximumRetainedBytes: limit.partialValue)
-                guard let policies = resources.policyAuthorizations else {
-                    throw V2ActorContractError.invalidConfiguration("room policy authorization required")
-                }
-                let directPreparation: V2RoomSendPreparation = { commands, token, deadline in
-                    try await policies.prepareOwnerBatches(store: store,
-                        requests: [.init(commands: commands, token: token, deadline: deadline)],
-                        now: now)[0].get()
-                }
-                return .init(store: store, batcher: batcher, directPreparation: directPreparation)
+        try resources.durableOwner.install {
+            let limit = resources.durableSendSchedulingConfiguration.maximumPendingRequests
+                .multipliedReportingOverflow(by: resources.messageLimits.maxUTF8Bytes)
+            guard !limit.overflow, limit.partialValue > 0 else {
+                throw V2ActorContractError.invalidConfiguration("durable owner pending bytes")
             }
+            let store = PostgresV2MessageSendOperationStore(database: resources.sendDatabase,
+                writes: resources.writes, clock: now,
+                committedMessageObserver: resources.committedMessageObserver,
+                sendOperationMetrics: resources.sendOperationMetrics,
+                initializationDatabase: resources.activationInitializationDatabase)
+            let batcher = try V2DurableSendOperationOwnerBatcher(store: store,
+                capacityProfile: resources.capacity, now: now,
+                configuration: resources.durableSendSchedulingConfiguration,
+                maximumRetainedBytes: limit.partialValue)
+            let directPreparation: V2RoomSendPreparation = { commands, token, deadline in
+                try await policies.prepareOwnerBatches(store: store,
+                    requests: [.init(commands: commands, token: token, deadline: deadline)],
+                    now: now)[0].get()
+            }
+            return .init(store: store, batcher: batcher, directPreparation: directPreparation)
         }
-        self.owners = owners.mapValues(V2RoomServerOwnerResourceReference.init)
+        self.owner = V2RoomServerOwnerResourceReference(resources)
+        self.shardID = shardID
         self.safetyActorUserID = safetyActorUserID
         self.now = now
     }
 
-    /// Recorders are aggregated at the Gateway. Physical lease aliases select
-    /// one existing owner recorder, so each actual lifecycle SQL is counted once.
-    public var sqlContinuationMetricsByOwner: [String: V2SendOperationBatchMetrics] {
-        owners.mapValues { $0.value.sendOperationMetrics }
-    }
-
     public func runtimeFactory() -> V2RoomActivationFactory<V2RoomRequest, V2RoomResponse> {
         .init(recoveryBatch: { items in
-            guard let first = items.first, let resources = owners[first.token.owner.shardID]?.value,
+            guard let first = items.first, first.token.owner.shardID == shardID,
                   items.allSatisfy({ $0.token.owner == first.token.owner && $0.query.kind == .state }) else {
                 return .rolledBack(.invalidRequest)
             }
+            let resources = owner.value
             let deadline = items.map(\.deadline).min()!
             let turns = items.map {
                 V2GrantedRoomReadTurn(token: $0.token, actorUserID: $0.query.actorUserID,
@@ -284,9 +259,10 @@ public struct V2RoomServerActivationFactory: Sendable {
             } catch { return v2RoomDomainCompletion(error) }
         }, pureRoomLogPull: { token, request, deadline in
             guard case .roomLog(.pull(let query)) = request,
-                  query.roomID == token.roomID, let resources = owners[token.owner.shardID]?.value else {
+                  query.roomID == token.roomID, token.owner.shardID == shardID else {
                 return .rolledBack(.invalidRequest)
             }
+            let resources = owner.value
             do {
                 return try await V2RoomSQLDeadline.withDeadline(deadline) {
                     try await V2RoomSQLContinuationObservation.$metrics.withValue(resources.sendOperationMetrics) {
@@ -300,9 +276,10 @@ public struct V2RoomServerActivationFactory: Sendable {
                 }
             } catch { return v2RoomDomainCompletion(error) }
         }) { token in
-            let instance = V2RoomServerActivation(token: token, resources: owners[token.owner.shardID],
+            let reference = token.owner.shardID == shardID ? owner : nil
+            let instance = V2RoomServerActivation(token: token, resources: reference,
                 safetyActorUserID: safetyActorUserID, now: now, deliverySessions: deliverySessions)
-            let recorder = owners[token.owner.shardID]?.value.sendOperationMetrics
+            let recorder = reference?.value.sendOperationMetrics
             return .init(restore: { context in
                 try await V2RoomSQLContinuationObservation.$metrics.withValue(recorder) {
                     try await instance.restore(context: context)
@@ -947,10 +924,11 @@ package actor V2RoomSubscriptionHost {
         let feed = factsFeed.withLock { $0 }
         do {
             let batch = feed?.take(activation: entry.token)
+            let messagePump = pump
             let deadline = ContinuousClock.now + .seconds(10)
             let report = try await V2RoomSQLDeadline.withDeadline(deadline) {
                 if let batch {
-                    let fast = try await entry.owner.consumeCommittedMessages(batch, token: entry.token, deadline: deadline)
+                    let fast = try await entry.owner.consumeCommittedMessages(batch, token: entry.token, deadline: deadline, messagePump: messagePump)
                     if !fast.hasMore { return fast }
                 }
                 return try await entry.owner.drain(token: entry.token, deadline: deadline)

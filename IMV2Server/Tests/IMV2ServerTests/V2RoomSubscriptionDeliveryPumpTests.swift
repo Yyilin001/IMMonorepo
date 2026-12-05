@@ -412,6 +412,67 @@ struct V2RoomSubscriptionDeliveryPumpTests {
         await pump.close()
         if let failure { throw failure }
     }
+    @Test func independentRoomsPipelineOnOneGatewayAndPreserveRoomOrder() async throws {
+        let user = UserID(uuid: UUID())
+        let gateway = V2GatewayRealtimeIdentity(nodeID: "peer", serviceID: "gateway", incarnationID: UUID())
+        let gates = IndependentCalls()
+        let pump = V2RoomSubscriptionDeliveryPump(maximumCalls: 4, send: { delivery, _, _ in
+            await gates.send(delivery)
+        })
+        var relays: [V2RoomSubscriptionRelay] = []
+        for _ in 0..<3 {
+            let room = RoomID(uuid: UUID())
+            let activation = try V2RoomActivationToken(roomID: room, owner: .init(shardID: "rooms", epoch: 0),
+                activationEpoch: .init(1), host: .init(hostID: .init("host"), incarnationID: UUID()))
+            let relay = try V2RoomSubscriptionRelay(activation: activation, baselineSequence: 0,
+                members: [.init(userID: user, memberRevision: 0)])
+            try await relay.offer(.init(ownerEpoch: 0, inputSequence: 1, operation: .subscribe(gateway: gateway,
+                userID: user, memberRevision: 0, subscriptionID: UUID(), generation: 1)))
+            for n: UInt64 in 1...2 {
+                try await relay.offer(.init(ownerEpoch: 0, inputSequence: n + 1, operation: .event(.init(roomID: room,
+                    highWatermark: n, sourceEventID: EventID(uuid: UUID()), roomSequence: n,
+                    projectionKind: "message", payload: Data([1]), recipientUserIDs: [user]))))
+            }
+            #expect(await pump.bind(.init(roomID: room, gateway: gateway), relay: relay, descriptor: .init(
+                identity: gateway, endpointReference: Data([1]), address: "127.0.0.1", port: 9999), sourceShardID: "rooms"))
+            relays.append(relay)
+        }
+        await pump.start()
+        do {
+            try await waitUntil { await gates.heldCount == 2 }
+            await gates.release()
+            for relay in relays { try await waitUntil { await relay.pending(for: gateway).isEmpty } }
+            let receipts = await gates.sequences
+            #expect(receipts.count == 3 && receipts.values.allSatisfy { $0 == [2, 3] })
+            #expect(await gates.peak == 2)
+        } catch {
+            await gates.release(); await pump.close(); throw error
+        }
+        await pump.close()
+    }
+
+    private actor IndependentCalls {
+        var sequences: [RoomID: [UInt64]] = [:]
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        var heldCount: Int { waiters.count }
+        private var released = false
+        var peak = 0
+        func send(_ delivery: V2RoomSubscriptionDelivery) async -> V2RoomSubscriptionDeliveryResult {
+            if !delivery.payload.isAuthorizationControl {
+                sequences[delivery.fence.roomID, default: []].append(delivery.deliverySequence)
+                if !released {
+                    await withCheckedContinuation { waiters.append($0); peak = max(peak, waiters.count) }
+                }
+            }
+            return .appliedThrough(delivery.deliverySequence)
+        }
+        func release() {
+            released = true
+            let owned = waiters; waiters.removeAll()
+            for waiter in owned { waiter.resume() }
+        }
+    }
+
     private actor HeldMessageTransport {
         var messageHeld = false
         var revokeReceived = false

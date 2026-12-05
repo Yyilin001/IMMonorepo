@@ -39,8 +39,8 @@ struct GatewayRoomServicesAssembly {
         let importRouting = V2ResourceForwardImportRouting(shardID: roomOwners.shard, database: database)
         let pair = V2ActorForwardPairPort { try await actors.forwardPair($0, deadline: $1) }
         // 资源跨房间复制与跨归属方转发都通过 Actor 命令和持久作业完成。
-        let forwardMessages = try V2ActorForwardingCoordinator(router: projection.roomShardRouter,
-            physicalStoreKeyByShard: [roomOwners.shard: roomOwners.shard],
+        let forwardMessages = try V2ActorForwardingCoordinator(shardID: roomOwners.shard,
+            directory: projection.roomShardRouter,
             pair: pair,
             crossOwner: V2ActorCrossOwnerForwardService(shardID: roomOwners.shard, receipts: PostgresV2ForwardReceiptStore(database: database),
                 jobs: PostgresV2ForwardDeliveryStore(database: database),

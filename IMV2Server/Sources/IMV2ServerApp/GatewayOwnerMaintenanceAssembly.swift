@@ -47,7 +47,11 @@ struct GatewayOwnerMaintenanceAssembly {
         let userStateWorker = V2UserStateEventWorker(
             outbox: try PostgresV2UserStateEventOutbox(database: topology.deliveryDatabase), projector: userStateProjector)
         let roomCDC = try PostgresV2RoomCDCWorker(databaseURL: configuration.roomCDCDatabaseURL,
-            maintenanceDatabase: maintenanceDatabase, deliveryDatabase: topology.deliveryDatabase)
+            maintenanceDatabase: maintenanceDatabase, deliveryDatabase: topology.deliveryDatabase,
+            concurrentWriters: configuration.databaseWorkloadPoolIsolationEnabled
+                ? min(ProcessInfo.processInfo.activeProcessorCount,
+                      max(1, configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: .delivery)
+                          * configuration.databasePoolEventLoopCount(for: .delivery) - 1)) : 1)
         return .init(
             personalEventGCWorker: personalEventGCWorker,
             messageProjectionStateBodyCompactionWorker: messageProjectionStateBodyCompactionWorker,

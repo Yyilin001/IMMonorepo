@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import IMV2Core
 import IMV2ActorContracts
+import IMV2ServerContracts
 
 /// Authenticated Actor ingress for room-local subscriptions. Composition installs
 /// source ownership and a delivery session; packets cannot grant either.
@@ -136,6 +137,15 @@ public final class V2GatewayRoomSubscriptionIngress: V2RoomSubscriptionHandler, 
 
     public func applyRoomSubscriptionBatch(_ batch: V2ValidatedRoomSubscriptionBatch,
         authenticatedServiceID: String, sourceShardID: String) async -> V2RoomSubscriptionBatchResult {
+        if V2BenchmarkDeliveryTrace.enabled {
+            for item in batch.batch.deliveries where V2BenchmarkDeliveryTrace.samples(item.fence.roomID.rawValue) {
+                switch item.payload {
+                case .broadcast(let e), .event(let e, _):
+                    V2BenchmarkDeliveryTrace.record("gateway", e.roomID.rawValue, e.roomSequence, item.fence.subscriptionID.uuidString)
+                default: break
+                }
+            }
+        }
         // A single room needs no child task; multi-room controls stay concurrent.
         if batch.rooms.count == 1 {
             return .init(receipts: [await applyRoom(batch.rooms[0], in: batch,

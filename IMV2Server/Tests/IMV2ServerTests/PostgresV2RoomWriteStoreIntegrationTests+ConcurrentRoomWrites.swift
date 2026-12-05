@@ -654,8 +654,8 @@ extension PostgresV2RoomWriteStoreIntegrationTests {
                 sourceCommand: sourceCommand, deadline: { .now + .seconds(30) })
             let pairExecutor = V2ActorForwardPairDomainExecutor(database: database, write: writeA,
                 capacityProfile: profile, limits: limits, now: { now })
-            let router = try V2ActorForwardingCoordinator(router: V2PostgresRoomShardRouter(database: database),
-                physicalStoreKeyByShard: ["room-a": "room-a"],
+            let router = try V2ActorForwardingCoordinator(shardID: "room-a",
+                directory: V2PostgresRoomShardRouter(database: database),
                 pair: .init { pair, deadline in
                     #expect(pair.source.roomID == roomID && pair.targetRoomID == roomID)
                     return try await withRoomActivation(database: database, roomID: roomID) { token in

@@ -12,21 +12,21 @@ package struct PostgresV2RoomCDCWorker: Sendable {
     private let delivery: PostgresV2RoomCDCDelivery
     private let projectionObservation = RoomCDCProjectionObservation()
 
-    package init(databaseURL: String, maintenanceDatabase: any Database, deliveryDatabase: any Database) throws {
+    package init(databaseURL: String, maintenanceDatabase: any Database, deliveryDatabase: any Database, concurrentWriters: Int = 1) throws {
         self.databaseURL = databaseURL
         self.maintenanceDatabase = maintenanceDatabase
         let progress = PostgresV2RoomDispatchProgressStore(database: deliveryDatabase)
         recovery = .init(database: maintenanceDatabase, progress: progress)
         let accountDatabase = (deliveryDatabase as? V2EventLoopBalancedDatabase)?.usingObservationSource(.userStateProjection)
             ?? deliveryDatabase
-        delivery = try .init(database: accountDatabase)
+        delivery = try .init(database: accountDatabase, concurrentWriters: concurrentWriters)
     }
 
     package func runStream() async throws {
         let connection = try await V2PgLogicalConnection.connect(databaseURL: databaseURL, deadline: .now + .seconds(5))
         let position = try await recovery.resumePoint(on: connection)
         try await connection.startStreaming(from: position, deadline: .now + .seconds(5))
-        try await connection.consumeCommittedRoomFacts(startingAt: position) { facts in
+        try await connection.consumeCommittedRoomFacts(startingAt: position, concurrentWriters: delivery.concurrentWriters) { facts in
             let started = ContinuousClock.now
             projectionObservation.begin(facts: facts.count)
             var durable = false
