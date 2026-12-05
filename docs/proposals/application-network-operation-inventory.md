@@ -1,6 +1,6 @@
 # 应用网络操作登记（源码盘点）
 
-本清单按 2026-09-28 当前生产源码登记入口与领域恢复合同；登记存在不代表整包回归或真实平台验收通过。Core 的 `V2OperationKind` 是测试可遍历的持久业务登记；认证、瞬时信号、读取和资源控制独立注册，不能塞进普通 durable command。
+本清单按 2026-09-28 当前生产源码登记入口与领域恢复合同；登记存在不代表整包回归或真实平台验收通过。Core 的 `OperationKind` 是测试可遍历的持久业务登记；认证、瞬时信号、读取和资源控制独立注册，不能塞进普通 durable command。
 
 protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及无消费者转发响应，当前消息写入经 typed HTTP 与公共 work 恢复；消息事实响应保留。Hello 必须绑定合法 UUID 设备。此批删除、生成与调用侧已落盘并完成生产编译；合并回归及后续修复的当前证据见[实施进度](application-weak-network-progress.md)，不由本清单推定通过。
 
@@ -13,11 +13,11 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 ## 生产 protobuf / App 调度
 
-公共 operation dispatcher 处理会话偏好等持久操作。`mediaUpload`、`groupAvatar` 由 `V2ResourceTransferEngine` 与 `V2GroupAvatarIntentEngine` 负责，账号收藏使用按收藏 ID 重试的账号接口。
+公共 operation dispatcher 处理会话偏好等持久操作。`mediaUpload`、`groupAvatar` 由 `ResourceTransferEngine` 与 `GroupAvatarIntentEngine` 负责，账号收藏使用按收藏 ID 重试的账号接口。
 
 会话偏好、资料、名字、已读、发送/编辑/撤回、reaction、转发与禁言/移除成员已接账户公共 operation work dispatcher。App 已不再装配旧命令 lane；social、groupCreation 也已切公共 work。成员关系、群能力、禁言/移除旧 lane、TLS API 与待发表已删除；新链路已接生产调度，成员关系/群能力 App 生产编译通过，阶段统一回归待执行。生产装配存在不等于全部故障条件已验证。
 
-私聊创建、消息审核删除、邀请/申请/审批已接新 HTTP 原身份恢复与公共 dispatcher。审核使用 `V2MessageModerationOperationService`，原 SDK redaction outbox、TLS 51/52 写与 SQLite 旧待发表已删除；`message.redacted` 同步事实保留。邀请使用独立 Keychain secret 引用，永久回执不含 bearer；三个 kind 已在 AppStore 注册。当前确认源码接线；已知Server组件失败已有后续分批复验证据，通知及HTTP错误分类的新修改尚待统一回归；具体证据以实施进度为准，不能声明整包通过。
+私聊创建、消息审核删除、邀请/申请/审批已接新 HTTP 原身份恢复与公共 dispatcher。审核使用 `MessageModerationOperationService`，原 SDK redaction outbox、TLS 51/52 写与 SQLite 旧待发表已删除；`message.redacted` 同步事实保留。邀请使用独立 Keychain secret 引用，永久回执不含 bearer；三个 kind 已在 AppStore 注册。当前确认源码接线；已知Server组件失败已有后续分批复验证据，通知及HTTP错误分类的新修改尚待统一回归；具体证据以实施进度为准，不能声明整包通过。
 
 | kind | 原业务身份 | 首次窗口 / 合并 | 权威、顺序、投影 |
 | --- | --- | --- | --- |
@@ -57,102 +57,102 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 ## HTTP 源码注册盘点
 
-以下按当前 `V2Vapor*Routes.swift` 的直接 `routes` 注册重新提取。表中行号用于定位，不是运行时可达性证明；辅助方法或其他 receiver 的动态注册仍须结合 endpoint registry 与 composition root 核对。认证/设备 capability 不进入普通重放队列，邀请 preview POST 是读取。旧邀请五个写入口已从当前源码表移除，新操作路由列入。
+以下按当前 `Vapor*Routes.swift` 的直接 `routes` 注册重新提取。表中行号用于定位，不是运行时可达性证明；辅助方法或其他 receiver 的动态注册仍须结合 endpoint registry 与 composition root 核对。认证/设备 capability 不进入普通重放队列，邀请 preview POST 是读取。旧邀请五个写入口已从当前源码表移除，新操作路由列入。
 
 | 注册文件 | 源码行 | HTTP 注册 |
 | --- | --- | --- |
-| `V2VaporAccountDisableOperatorRoutes.swift` | 51 | `routes.post("internal", "v2", "accounts", "disable")` |
-| `V2VaporAccountPreferenceOperationRoutes.swift` | 13 | `routes.get("v2","account-preferences",":kind","baseline")` |
-| `V2VaporAccountPreferenceOperationRoutes.swift` | 20 | `routes.on(.post,"v2","account-preferences","operations","submit",maxBodySize:"4kb")` |
-| `V2VaporAccountPreferenceOperationRoutes.swift` | 26 | `routes.on(.post,"v2","account-preferences","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporDeviceCredentialRoutes.swift` | 189 | `routes.on(.post, "v2", "device-credentials", maxBodySize: "16kb")` |
-| `V2VaporDeviceCredentialRoutes.swift` | 247 | `routes.post("v2", "device-credentials", "refresh")` |
-| `V2VaporDeviceRegistrationCancellationRoutes.swift` | 50 | `routes.on(.post, "v2", "device-credentials", "cancel-registration", maxBodySize: "1kb")` |
-| `V2VaporDeviceRevocationCapabilityRoutes.swift` | 56 | `routes.on(.post, "v2", "device-credentials", "revoke", maxBodySize: "1kb")` |
-| `V2VaporDeviceSessionRoutes.swift` | 66 | `routes.get("v2", "devices")` |
-| `V2VaporDeviceSessionRoutes.swift` | 95 | `routes.get("v2","devices","revocation-baseline")` |
-| `V2VaporDeviceSessionRoutes.swift` | 101 | `routes.on(.post,"v2","devices","remote-revocations","submit",maxBodySize:"32kb")` |
-| `V2VaporDeviceSessionRoutes.swift` | 108 | `routes.on(.post,"v2","devices","remote-revocations","operations","recover",maxBodySize:"32kb")` |
-| `V2VaporDeviceSessionRoutes.swift` | 116 | `routes.post("v2", "devices", "revoke-current")` |
-| `V2VaporDeviceSnapshotResetOperatorRoutes.swift` | 57 | `routes.post("internal", "v2", "device-snapshots", "reset")` |
-| `V2VaporDirectRoomOperationRoutes.swift` | 13 | `routes.on(.post,"v2","direct-room-operations","submit",maxBodySize:"4kb")` |
-| `V2VaporDirectRoomOperationRoutes.swift` | 19 | `routes.on(.post,"v2","direct-room-operations","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporDurableWorkOperatorReplayRoutes.swift` | 129 | `routes.post("internal", "v2", "durable-work", "replay-event")` |
-| `V2VaporDurableWorkOperatorReplayRoutes.swift` | 153 | `routes.post("internal", "v2", "durable-work", "replay")` |
-| `V2VaporForwardPlanRoutes.swift` | 12 | `routes.on(.post,"v2","forward-plans","submit",maxBodySize:"64kb")` |
-| `V2VaporForwardPlanRoutes.swift` | 18 | `routes.on(.post,"v2","forward-plans","operations","recover",maxBodySize:"64kb")` |
-| `V2VaporForwardWorkOperatorReplayRoutes.swift` | 44 | `routes.post("internal", "v2", "forward-work", "replay")` |
-| `V2VaporGroupAvatarCommandRoutes.swift` | 14 | `routes.on(.post, "v2", "rooms", ":roomID", "avatar", maxBodySize: "8kb")` |
-| `V2VaporGroupAvatarPresentationRoutes.swift` | 14 | `routes.get("v2", "rooms", ":roomID", "avatar")` |
-| `V2VaporGroupAvatarRecoveryRoutes.swift` | 14 | `routes.on(.post, "v2", "rooms", ":roomID", "avatar", "recovery", maxBodySize: "8kb")` |
-| `V2VaporGroupCapabilityRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","group-capability-operations","admissions",maxBodySize:"32kb")` |
-| `V2VaporGroupCapabilityRoutes.swift` | 19 | `routes.on(.post,"v2","rooms",":roomID","group-capability-operations","submit",maxBodySize:"32kb")` |
-| `V2VaporGroupCapabilityRoutes.swift` | 25 | `routes.on(.post,"v2","rooms",":roomID","group-capability-operations","operations","recover",maxBodySize:"32kb")` |
-| `V2VaporGroupCapabilityRoutes.swift` | 31 | `routes.get("v2","rooms",":roomID","messages",":messageID","pin-baseline")` |
-| `V2VaporGroupCreationOperationRoutes.swift` | 12 | `routes.on(.post,"v2","group-creation-operations","begin",maxBodySize:"4kb")` |
-| `V2VaporGroupCreationOperationRoutes.swift` | 17 | `routes.on(.post,"v2","group-creation-operations","append",maxBodySize:"32kb")` |
-| `V2VaporGroupCreationOperationRoutes.swift` | 22 | `routes.on(.post,"v2","group-creation-operations","finalize",maxBodySize:"4kb")` |
-| `V2VaporGroupCreationOperationRoutes.swift` | 27 | `routes.on(.post,"v2","group-creation-operations","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporGroupInvitationOperationRoutes.swift` | 12 | `routes.get("v2","rooms",":roomID","invitation-operations","baseline")` |
-| `V2VaporGroupInvitationOperationRoutes.swift` | 19 | `routes.on(.post,"v2","rooms",":roomID","invitation-operations","admissions",maxBodySize:"8kb")` |
-| `V2VaporGroupInvitationOperationRoutes.swift` | 26 | `routes.on(.post,"v2","rooms",":roomID","invitation-operations","submit",maxBodySize:"8kb")` |
-| `V2VaporGroupInvitationOperationRoutes.swift` | 32 | `routes.on(.post,"v2","rooms",":roomID","invitation-operations","operations","recover",maxBodySize:"8kb")` |
-| `V2VaporGroupInvitationRoutes.swift` | 39 | `routes.get("v2", "group-invites")` |
-| `V2VaporGroupInvitationRoutes.swift` | 47 | `routes.post("v2", "group-invites", "preview")` |
-| `V2VaporGroupInvitationRoutes.swift` | 57 | `routes.get("v2", "group-join-requests")` |
-| `V2VaporLocalFilesystemMediaRoutes.swift` | 40 | `routes.on( .put, "v2", "local-media", "upload", ":mediaID", maxBodySize: ByteCount(value: maximumUploadBytes) )` |
-| `V2VaporLocalFilesystemMediaRoutes.swift` | 106 | `routes.get("v2", "local-media", "download", ":mediaID")` |
-| `V2VaporMediaEdgeRoutes.swift` | 28 | `routes.get("v2", "media", ":mediaID")` |
-| `V2VaporMemberAdministrationRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","member-administration","admissions",maxBodySize:"4kb")` |
-| `V2VaporMemberAdministrationRoutes.swift` | 20 | `routes.on(.post,"v2","rooms",":roomID","member-administration","submit",maxBodySize:"4kb")` |
-| `V2VaporMemberAdministrationRoutes.swift` | 27 | `routes.on(.post,"v2","rooms",":roomID","member-administration","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporMembershipOperationRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","membership","admissions",maxBodySize:"4kb")` |
-| `V2VaporMembershipOperationRoutes.swift` | 20 | `routes.on(.post,"v2","rooms",":roomID","membership","submit",maxBodySize:"4kb")` |
-| `V2VaporMembershipOperationRoutes.swift` | 27 | `routes.on(.post,"v2","rooms",":roomID","membership","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporMessageModerationRoutes.swift` | 13 | `routes.get("v2","rooms",":roomID","messages",":messageID","moderation-baseline")` |
-| `V2VaporMessageModerationRoutes.swift` | 21 | `routes.on(.post,"v2","rooms",":roomID","message-moderation-operations","admissions",maxBodySize:"4kb")` |
-| `V2VaporMessageModerationRoutes.swift` | 29 | `routes.on(.post,"v2","rooms",":roomID","message-moderation-operations","submit",maxBodySize:"4kb")` |
-| `V2VaporMessageModerationRoutes.swift` | 36 | `routes.on(.post,"v2","rooms",":roomID","message-moderation-operations","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporMessageMutationOperationRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","message-mutations","edit",maxBodySize:"1mb")` |
-| `V2VaporMessageMutationOperationRoutes.swift` | 18 | `routes.on(.post,"v2","rooms",":roomID","message-mutations","withdraw",maxBodySize:"4kb")` |
-| `V2VaporMessageMutationOperationRoutes.swift` | 24 | `routes.on(.post,"v2","rooms",":roomID","message-mutations","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporMessageReactionOperationRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","message-reactions","change",maxBodySize:"4kb")` |
-| `V2VaporMessageReactionOperationRoutes.swift` | 18 | `routes.on(.post,"v2","rooms",":roomID","message-reactions","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporMessageReactionOperationRoutes.swift` | 24 | `routes.on(.get,"v2","rooms",":roomID","message-reactions",":message")` |
-| `V2VaporMessageSendOperationRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","message-operations","send",maxBodySize:"1mb")` |
-| `V2VaporMessageSendOperationRoutes.swift` | 18 | `routes.on(.post,"v2","rooms",":roomID","message-operations","recover",maxBodySize:"4kb")` |
-| `V2VaporPersonalPreferenceRecoveryRoutes.swift` | 15 | `routes.on(.post, "v2", "rooms", ":roomID", "personal-preferences", "operations", "recover", maxBodySize: "4kb")` |
-| `V2VaporProfilePresentationBatchRoutes.swift` | 14 | `routes.post("v2", "profile-presentations", "batch")` |
-| `V2VaporProfilePresentationRoutes.swift` | 37 | `routes.get("v2", "profile-presentations", "contact-aliases")` |
-| `V2VaporProfilePresentationRoutes.swift` | 47 | `routes.get("v2","profile-presentations","contact-aliases",":target")` |
-| `V2VaporProfilePresentationRoutes.swift` | 51 | `routes.on(.put,"v2","profile-presentations","contact-aliases",":target",maxBodySize:"4kb")` |
-| `V2VaporProfilePresentationRoutes.swift` | 57 | `routes.on(.post,"v2","profile-presentations","contact-aliases",":target","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporProfilePresentationRoutes.swift` | 63 | `routes.get("v2", "profile-presentations", "groups", ":room", "nicknames")` |
-| `V2VaporProfilePresentationRoutes.swift` | 86 | `routes.get("v2","profile-presentations","groups",":room","nickname")` |
-| `V2VaporProfilePresentationRoutes.swift` | 90 | `routes.on(.put,"v2","profile-presentations","groups",":room","nickname",maxBodySize:"4kb")` |
-| `V2VaporProfilePresentationRoutes.swift` | 96 | `routes.on(.post,"v2","profile-presentations","groups",":room","nickname","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporProfileUpdateRoutes.swift` | 15 | `routes.get("v2", "profile", "me")` |
-| `V2VaporProfileUpdateRoutes.swift` | 19 | `routes.on(.put, "v2", "profile", "me", maxBodySize: "8kb")` |
-| `V2VaporProfileUpdateRoutes.swift` | 33 | `routes.on(.post, "v2", "profile", "me", "operations", "recover", maxBodySize: "2kb")` |
-| `V2VaporPushEndpointRoutes.swift` | 54 | `routes.put("v2", "push-endpoint")` |
-| `V2VaporPushEndpointRoutes.swift` | 70 | `routes.delete("v2", "push-endpoint")` |
-| `V2VaporPushIntentRoutes.swift` | 63 | `routes.get("v2", "push-endpoint", "session")` |
-| `V2VaporPushIntentRoutes.swift` | 70 | `routes.post("v2", "push-endpoint", "session")` |
-| `V2VaporPushIntentRoutes.swift` | 79 | `routes.put("v2", "push-endpoint", "intent")` |
-| `V2VaporReadReceiptRecoveryRoutes.swift` | 12 | `routes.on(.post,"v2","rooms",":roomID","read-receipts","operations","recover",maxBodySize:"4kb")` |
-| `V2VaporResourceByteRoutes.swift` | 10 | `routes.get("v2", "resource-bytes", ":placementID")` |
-| `V2VaporResourceImportRoutes.swift` | 12 | `routes.post("v2","resource-imports")` |
-| `V2VaporResourceImportRoutes.swift` | 17 | `routes.post("v2","resource-imports","status")` |
-| `V2VaporResourceImportRoutes.swift` | 22 | `routes.post("v2","resource-imports","cancel")` |
-| `V2VaporResourceRoutes.swift` | 14 | `routes.get("v2", "resource-capabilities")` |
-| `V2VaporResourceRoutes.swift` | 20 | `routes.post("v2", "resource-uploads")` |
-| `V2VaporResourceRoutes.swift` | 25 | `routes.post("v2", "resource-uploads", "status")` |
-| `V2VaporResourceRoutes.swift` | 30 | `routes.post("v2", "resource-uploads", "targets")` |
-| `V2VaporResourceRoutes.swift` | 35 | `routes.post("v2", "resource-uploads", "finalize")` |
-| `V2VaporResourceRoutes.swift` | 40 | `routes.post("v2", "resource-uploads", "cancel")` |
-| `V2VaporSocialOperationRoutes.swift` | 13 | `routes.get("v2","social","targets",":targetUserID","baseline")` |
-| `V2VaporSocialOperationRoutes.swift` | 20 | `routes.on(.post,"v2","social","operations","submit",maxBodySize:"4kb")` |
-| `V2VaporSocialOperationRoutes.swift` | 26 | `routes.on(.post,"v2","social","operations","recover",maxBodySize:"4kb")` |
+| `VaporAccountDisableOperatorRoutes.swift` | 51 | `routes.post("internal", "api", "accounts", "disable")` |
+| `VaporAccountPreferenceOperationRoutes.swift` | 13 | `routes.get("api","account-preferences",":kind","baseline")` |
+| `VaporAccountPreferenceOperationRoutes.swift` | 20 | `routes.on(.post,"api","account-preferences","operations","submit",maxBodySize:"4kb")` |
+| `VaporAccountPreferenceOperationRoutes.swift` | 26 | `routes.on(.post,"api","account-preferences","operations","recover",maxBodySize:"4kb")` |
+| `VaporDeviceCredentialRoutes.swift` | 189 | `routes.on(.post, "api", "device-credentials", maxBodySize: "16kb")` |
+| `VaporDeviceCredentialRoutes.swift` | 247 | `routes.post("api", "device-credentials", "refresh")` |
+| `VaporDeviceRegistrationCancellationRoutes.swift` | 50 | `routes.on(.post, "api", "device-credentials", "cancel-registration", maxBodySize: "1kb")` |
+| `VaporDeviceRevocationCapabilityRoutes.swift` | 56 | `routes.on(.post, "api", "device-credentials", "revoke", maxBodySize: "1kb")` |
+| `VaporDeviceSessionRoutes.swift` | 66 | `routes.get("api", "devices")` |
+| `VaporDeviceSessionRoutes.swift` | 95 | `routes.get("api","devices","revocation-baseline")` |
+| `VaporDeviceSessionRoutes.swift` | 101 | `routes.on(.post,"api","devices","remote-revocations","submit",maxBodySize:"32kb")` |
+| `VaporDeviceSessionRoutes.swift` | 108 | `routes.on(.post,"api","devices","remote-revocations","operations","recover",maxBodySize:"32kb")` |
+| `VaporDeviceSessionRoutes.swift` | 116 | `routes.post("api", "devices", "revoke-current")` |
+| `VaporDeviceSnapshotResetOperatorRoutes.swift` | 57 | `routes.post("internal", "api", "device-snapshots", "reset")` |
+| `VaporDirectRoomOperationRoutes.swift` | 13 | `routes.on(.post,"api","direct-room-operations","submit",maxBodySize:"4kb")` |
+| `VaporDirectRoomOperationRoutes.swift` | 19 | `routes.on(.post,"api","direct-room-operations","operations","recover",maxBodySize:"4kb")` |
+| `VaporDurableWorkOperatorReplayRoutes.swift` | 129 | `routes.post("internal", "api", "durable-work", "replay-event")` |
+| `VaporDurableWorkOperatorReplayRoutes.swift` | 153 | `routes.post("internal", "api", "durable-work", "replay")` |
+| `VaporForwardPlanRoutes.swift` | 12 | `routes.on(.post,"api","forward-plans","submit",maxBodySize:"64kb")` |
+| `VaporForwardPlanRoutes.swift` | 18 | `routes.on(.post,"api","forward-plans","operations","recover",maxBodySize:"64kb")` |
+| `VaporForwardWorkOperatorReplayRoutes.swift` | 44 | `routes.post("internal", "api", "forward-work", "replay")` |
+| `VaporGroupAvatarCommandRoutes.swift` | 14 | `routes.on(.post, "api", "rooms", ":roomID", "avatar", maxBodySize: "8kb")` |
+| `VaporGroupAvatarPresentationRoutes.swift` | 14 | `routes.get("api", "rooms", ":roomID", "avatar")` |
+| `VaporGroupAvatarRecoveryRoutes.swift` | 14 | `routes.on(.post, "api", "rooms", ":roomID", "avatar", "recovery", maxBodySize: "8kb")` |
+| `VaporGroupCapabilityRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","group-capability-operations","admissions",maxBodySize:"32kb")` |
+| `VaporGroupCapabilityRoutes.swift` | 19 | `routes.on(.post,"api","rooms",":roomID","group-capability-operations","submit",maxBodySize:"32kb")` |
+| `VaporGroupCapabilityRoutes.swift` | 25 | `routes.on(.post,"api","rooms",":roomID","group-capability-operations","operations","recover",maxBodySize:"32kb")` |
+| `VaporGroupCapabilityRoutes.swift` | 31 | `routes.get("api","rooms",":roomID","messages",":messageID","pin-baseline")` |
+| `VaporGroupCreationOperationRoutes.swift` | 12 | `routes.on(.post,"api","group-creation-operations","begin",maxBodySize:"4kb")` |
+| `VaporGroupCreationOperationRoutes.swift` | 17 | `routes.on(.post,"api","group-creation-operations","append",maxBodySize:"32kb")` |
+| `VaporGroupCreationOperationRoutes.swift` | 22 | `routes.on(.post,"api","group-creation-operations","finalize",maxBodySize:"4kb")` |
+| `VaporGroupCreationOperationRoutes.swift` | 27 | `routes.on(.post,"api","group-creation-operations","operations","recover",maxBodySize:"4kb")` |
+| `VaporGroupInvitationOperationRoutes.swift` | 12 | `routes.get("api","rooms",":roomID","invitation-operations","baseline")` |
+| `VaporGroupInvitationOperationRoutes.swift` | 19 | `routes.on(.post,"api","rooms",":roomID","invitation-operations","admissions",maxBodySize:"8kb")` |
+| `VaporGroupInvitationOperationRoutes.swift` | 26 | `routes.on(.post,"api","rooms",":roomID","invitation-operations","submit",maxBodySize:"8kb")` |
+| `VaporGroupInvitationOperationRoutes.swift` | 32 | `routes.on(.post,"api","rooms",":roomID","invitation-operations","operations","recover",maxBodySize:"8kb")` |
+| `VaporGroupInvitationRoutes.swift` | 39 | `routes.get("api", "group-invites")` |
+| `VaporGroupInvitationRoutes.swift` | 47 | `routes.post("api", "group-invites", "preview")` |
+| `VaporGroupInvitationRoutes.swift` | 57 | `routes.get("api", "group-join-requests")` |
+| `VaporLocalFilesystemMediaRoutes.swift` | 40 | `routes.on( .put, "api", "local-media", "upload", ":mediaID", maxBodySize: ByteCount(value: maximumUploadBytes) )` |
+| `VaporLocalFilesystemMediaRoutes.swift` | 106 | `routes.get("api", "local-media", "download", ":mediaID")` |
+| `VaporMediaEdgeRoutes.swift` | 28 | `routes.get("api", "media", ":mediaID")` |
+| `VaporMemberAdministrationRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","member-administration","admissions",maxBodySize:"4kb")` |
+| `VaporMemberAdministrationRoutes.swift` | 20 | `routes.on(.post,"api","rooms",":roomID","member-administration","submit",maxBodySize:"4kb")` |
+| `VaporMemberAdministrationRoutes.swift` | 27 | `routes.on(.post,"api","rooms",":roomID","member-administration","operations","recover",maxBodySize:"4kb")` |
+| `VaporMembershipOperationRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","membership","admissions",maxBodySize:"4kb")` |
+| `VaporMembershipOperationRoutes.swift` | 20 | `routes.on(.post,"api","rooms",":roomID","membership","submit",maxBodySize:"4kb")` |
+| `VaporMembershipOperationRoutes.swift` | 27 | `routes.on(.post,"api","rooms",":roomID","membership","operations","recover",maxBodySize:"4kb")` |
+| `VaporMessageModerationRoutes.swift` | 13 | `routes.get("api","rooms",":roomID","messages",":messageID","moderation-baseline")` |
+| `VaporMessageModerationRoutes.swift` | 21 | `routes.on(.post,"api","rooms",":roomID","message-moderation-operations","admissions",maxBodySize:"4kb")` |
+| `VaporMessageModerationRoutes.swift` | 29 | `routes.on(.post,"api","rooms",":roomID","message-moderation-operations","submit",maxBodySize:"4kb")` |
+| `VaporMessageModerationRoutes.swift` | 36 | `routes.on(.post,"api","rooms",":roomID","message-moderation-operations","operations","recover",maxBodySize:"4kb")` |
+| `VaporMessageMutationOperationRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","message-mutations","edit",maxBodySize:"1mb")` |
+| `VaporMessageMutationOperationRoutes.swift` | 18 | `routes.on(.post,"api","rooms",":roomID","message-mutations","withdraw",maxBodySize:"4kb")` |
+| `VaporMessageMutationOperationRoutes.swift` | 24 | `routes.on(.post,"api","rooms",":roomID","message-mutations","operations","recover",maxBodySize:"4kb")` |
+| `VaporMessageReactionOperationRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","message-reactions","change",maxBodySize:"4kb")` |
+| `VaporMessageReactionOperationRoutes.swift` | 18 | `routes.on(.post,"api","rooms",":roomID","message-reactions","operations","recover",maxBodySize:"4kb")` |
+| `VaporMessageReactionOperationRoutes.swift` | 24 | `routes.on(.get,"api","rooms",":roomID","message-reactions",":message")` |
+| `VaporMessageSendOperationRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","message-operations","send",maxBodySize:"1mb")` |
+| `VaporMessageSendOperationRoutes.swift` | 18 | `routes.on(.post,"api","rooms",":roomID","message-operations","recover",maxBodySize:"4kb")` |
+| `VaporPersonalPreferenceRecoveryRoutes.swift` | 15 | `routes.on(.post, "api", "rooms", ":roomID", "personal-preferences", "operations", "recover", maxBodySize: "4kb")` |
+| `VaporProfilePresentationBatchRoutes.swift` | 14 | `routes.post("api", "profile-presentations", "batch")` |
+| `VaporProfilePresentationRoutes.swift` | 37 | `routes.get("api", "profile-presentations", "contact-aliases")` |
+| `VaporProfilePresentationRoutes.swift` | 47 | `routes.get("api","profile-presentations","contact-aliases",":target")` |
+| `VaporProfilePresentationRoutes.swift` | 51 | `routes.on(.put,"api","profile-presentations","contact-aliases",":target",maxBodySize:"4kb")` |
+| `VaporProfilePresentationRoutes.swift` | 57 | `routes.on(.post,"api","profile-presentations","contact-aliases",":target","operations","recover",maxBodySize:"4kb")` |
+| `VaporProfilePresentationRoutes.swift` | 63 | `routes.get("api", "profile-presentations", "groups", ":room", "nicknames")` |
+| `VaporProfilePresentationRoutes.swift` | 86 | `routes.get("api","profile-presentations","groups",":room","nickname")` |
+| `VaporProfilePresentationRoutes.swift` | 90 | `routes.on(.put,"api","profile-presentations","groups",":room","nickname",maxBodySize:"4kb")` |
+| `VaporProfilePresentationRoutes.swift` | 96 | `routes.on(.post,"api","profile-presentations","groups",":room","nickname","operations","recover",maxBodySize:"4kb")` |
+| `VaporProfileUpdateRoutes.swift` | 15 | `routes.get("api", "profile", "me")` |
+| `VaporProfileUpdateRoutes.swift` | 19 | `routes.on(.put, "api", "profile", "me", maxBodySize: "8kb")` |
+| `VaporProfileUpdateRoutes.swift` | 33 | `routes.on(.post, "api", "profile", "me", "operations", "recover", maxBodySize: "2kb")` |
+| `VaporPushEndpointRoutes.swift` | 54 | `routes.put("api", "push-endpoint")` |
+| `VaporPushEndpointRoutes.swift` | 70 | `routes.delete("api", "push-endpoint")` |
+| `VaporPushIntentRoutes.swift` | 63 | `routes.get("api", "push-endpoint", "session")` |
+| `VaporPushIntentRoutes.swift` | 70 | `routes.post("api", "push-endpoint", "session")` |
+| `VaporPushIntentRoutes.swift` | 79 | `routes.put("api", "push-endpoint", "intent")` |
+| `VaporReadReceiptRecoveryRoutes.swift` | 12 | `routes.on(.post,"api","rooms",":roomID","read-receipts","operations","recover",maxBodySize:"4kb")` |
+| `VaporResourceByteRoutes.swift` | 10 | `routes.get("api", "resource-bytes", ":placementID")` |
+| `VaporResourceImportRoutes.swift` | 12 | `routes.post("api","resource-imports")` |
+| `VaporResourceImportRoutes.swift` | 17 | `routes.post("api","resource-imports","status")` |
+| `VaporResourceImportRoutes.swift` | 22 | `routes.post("api","resource-imports","cancel")` |
+| `VaporResourceRoutes.swift` | 14 | `routes.get("api", "resource-capabilities")` |
+| `VaporResourceRoutes.swift` | 20 | `routes.post("api", "resource-uploads")` |
+| `VaporResourceRoutes.swift` | 25 | `routes.post("api", "resource-uploads", "status")` |
+| `VaporResourceRoutes.swift` | 30 | `routes.post("api", "resource-uploads", "targets")` |
+| `VaporResourceRoutes.swift` | 35 | `routes.post("api", "resource-uploads", "finalize")` |
+| `VaporResourceRoutes.swift` | 40 | `routes.post("api", "resource-uploads", "cancel")` |
+| `VaporSocialOperationRoutes.swift` | 13 | `routes.get("api","social","targets",":targetUserID","baseline")` |
+| `VaporSocialOperationRoutes.swift` | 20 | `routes.on(.post,"api","social","operations","submit",maxBodySize:"4kb")` |
+| `VaporSocialOperationRoutes.swift` | 26 | `routes.on(.post,"api","social","operations","recover",maxBodySize:"4kb")` |
 
 ## 逐领域恢复与授权边界
 
@@ -169,7 +169,7 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 | 资源上传/import/download | provider 模式与 lease 约束；字节有界 | session status/finalize/Ready；业务 committed 独立 | resource journal/part/range；resource suites |
 | 只读发现、目录、展示、sync | persistent projection / business snapshot / lease / online 分开 | 读取不产生操作未执行证明 | cursor+projection 原子；query generation；sync/presentation suites |
 
-本人资料恢复生产装配位于 `IMV2AccountServerApp` 的已认证 routes group，沿用跨副本共享 PostgreSQL 限流 owner，使用独立 `profile-recovery` scope、cost 3，身份键为 user/device/scope 的 HMAC；额度跨进程保留。recover 请求硬限 2 KiB。当前没有新增永久墓碑的 lifetime 总量 quota，速率保护与终态不丢失分别处理。
+本人资料恢复生产装配位于 `IMAccountServerApp` 的已认证 routes group，沿用跨副本共享 PostgreSQL 限流 owner，使用独立 `profile-recovery` scope、cost 3，身份键为 user/device/scope 的 HMAC；额度跨进程保留。recover 请求硬限 2 KiB。当前没有新增永久墓碑的 lifetime 总量 quota，速率保护与终态不丢失分别处理。
 
 ## 已有门禁与本次验证范围
 
@@ -177,7 +177,7 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 ## 会话偏好与账号收藏
 
-`V2ConversationStateCommand` 在房间内处理置顶、归档和静音。冻结后的指纹绑定账号、房间、原操作 ID、目标状态、预期修订号和首次提交截止时间。服务端核对房间成员资格及修订号后，在同一事务内写入会话设置、原始回执和用户变更 outbox。TLS 返回 `PersonalPreferenceReceipt`，HTTP 恢复使用 `POST /v2/rooms/{roomID}/personal-preferences/operations/recover`。详情见[会话偏好合同](personal-preference-operation-contract.md)。
+`ConversationStateCommand` 在房间内处理置顶、归档和静音。冻结后的指纹绑定账号、房间、原操作 ID、目标状态、预期修订号和首次提交截止时间。服务端核对房间成员资格及修订号后，在同一事务内写入会话设置、原始回执和用户变更 outbox。TLS 返回 `PersonalPreferenceReceipt`，HTTP 恢复使用 `POST /api/rooms/{roomID}/personal-preferences/operations/recover`。详情见[会话偏好合同](personal-preference-operation-contract.md)。
 
 [账号收藏](favorite-snapshots.md)由账号 HTTP 服务创建、读取和删除。每次收藏使用新的 UUID，重试复用本次点击生成的 UUID。收藏通过账号用户同步日志发布。
 
@@ -188,12 +188,12 @@ protocol44 进一步移除旧 TCP send/edit/withdraw/reaction/forward 请求及�
 
 ### W3 已读单调恢复已实现范围
 
-`readReceipt` 保留原稳定 ID，新增 [强类型单调恢复合同](../../IMV2Core/Sources/IMV2Core/ReadReceiptRecovery.swift) 与 RoomRef owner HTTP query。原操作 receipt 与合法当前 max 满足证明分开；当前授权不可用只暂停核对，不能当作原 ID 永久拒绝。单次及群批重放都会重验当前成员与权威 head，不引入普通首次窗口或 close。详情见[单调恢复边界](application-weak-network-design.md)。
+`readReceipt` 保留原稳定 ID，新增 [强类型单调恢复合同](../../IMCore/Sources/IMCore/ReadReceiptRecovery.swift) 与 RoomRef owner HTTP query。原操作 receipt 与合法当前 max 满足证明分开；当前授权不可用只暂停核对，不能当作原 ID 永久拒绝。单次及群批重放都会重验当前成员与权威 head，不引入普通首次窗口或 close。详情见[单调恢复边界](application-weak-network-design.md)。
 
 
 ### 普通消息发送、编辑与撤回（current57 / protocol35）
 
-普通生产写入口采用 `V2MessageSendOperationCommand`、`V2MessageEditOperationCommand`、`V2MessageWithdrawalOperationCommand`。发送保留 domain v3，公共 v1 包装稳定身份与首次截止；编辑／撤回绑定目标消息和 expected revision。发送首次窗口最多二十四小时，编辑／撤回十分钟；重放原结果不受首次截止影响。永久最小回执与原正文投影分开，提交／query／close 经 RoomRef 共操作锁与 activation fence；不支持旧 DTO fallback。具体领域边界见 [发送合同](../reviews/message-send-contract.md) 与 [变更合同](../reviews/message-mutation-owner-fence-contract.md)。reaction、forward parent 和其他普通命令的当前接线另列下文。
+普通生产写入口采用 `MessageSendOperationCommand`、`MessageEditOperationCommand`、`MessageWithdrawalOperationCommand`。发送保留 domain v3，公共 v1 包装稳定身份与首次截止；编辑／撤回绑定目标消息和 expected revision。发送首次窗口最多二十四小时，编辑／撤回十分钟；重放原结果不受首次截止影响。永久最小回执与原正文投影分开，提交／query／close 经 RoomRef 共操作锁与 activation fence；不支持旧 DTO fallback。具体领域边界见 [发送合同](../reviews/message-send-contract.md) 与 [变更合同](../reviews/message-mutation-owner-fence-contract.md)。reaction、forward parent 和其他普通命令的当前接线另列下文。
 
 Reaction 已在 current58/protocol36 增补 typed own-key baseline、expectedReactionRevision、24 小时首次截止及永久原回执 query/close。每个新成功操作推进 key revision，包括目标已满足时；未知结果不能用当前聚合集合代替原证明。生产写经 RoomRef HTTP 端点，旧无截止 TLS 写入口已删除，保留同步事实。
 
@@ -212,4 +212,4 @@ Forward 父计划在 current59/protocol37 接入账户 HTTP submit/recover 与�
 
 ### 成员禁言 / 审核移除 C1 当前检查点
 
-protocol38/current60：两类操作使用 Core `V2MemberAdministrationIntent` → 当前 RoomRef 签发不可续期 admission → 冻结 command → 永久原 receipt/query/close。原点击绝对授权截止≤120秒，whole membership revision 与 target joined incarnation 冻结；初始0合法。HTTP admissions/submit/operations/recover 各4KiB，认证 actor/path room 双绑定；原 TCP 请求53/55已删除并reserved，旧成员 ledger 读写删除。真实PG已验证新纵向与外层回执写失败的原子回滚，旧业务夹具已按新入口集中迁移，联合回归仍未完整通过。详见[moderation owner合同](../reviews/moderation-owner-fence-contract.md)。
+protocol38/current60：两类操作使用 Core `MemberAdministrationIntent` → 当前 RoomRef 签发不可续期 admission → 冻结 command → 永久原 receipt/query/close。原点击绝对授权截止≤120秒，whole membership revision 与 target joined incarnation 冻结；初始0合法。HTTP admissions/submit/operations/recover 各4KiB，认证 actor/path room 双绑定；原 TCP 请求53/55已删除并reserved，旧成员 ledger 读写删除。真实PG已验证新纵向与外层回执写失败的原子回滚，旧业务夹具已按新入口集中迁移，联合回归仍未完整通过。详见[moderation owner合同](../reviews/moderation-owner-fence-contract.md)。

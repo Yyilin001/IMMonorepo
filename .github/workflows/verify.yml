@@ -23,30 +23,30 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: im_v2_test
-          POSTGRES_USER: im_v2_test
-          POSTGRES_PASSWORD: im_v2_test
+          POSTGRES_DB: im_test
+          POSTGRES_USER: im_test
+          POSTGRES_PASSWORD: im_test
           POSTGRES_INITDB_ARGS: "-c wal_level=logical"
         options: >-
-          --health-cmd "pg_isready -U im_v2_test -d im_v2_test"
+          --health-cmd "pg_isready -U im_test -d im_test"
           --health-interval 1s --health-timeout 3s --health-retries 30
       postgres-secondary:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: im_v2_test
-          POSTGRES_USER: im_v2_test
-          POSTGRES_PASSWORD: im_v2_test
+          POSTGRES_DB: im_test
+          POSTGRES_USER: im_test
+          POSTGRES_PASSWORD: im_test
         options: >-
-          --health-cmd "pg_isready -U im_v2_test -d im_v2_test"
+          --health-cmd "pg_isready -U im_test -d im_test"
           --health-interval 1s --health-timeout 3s --health-retries 30
       postgres-control:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: im_v2_test
-          POSTGRES_USER: im_v2_test
-          POSTGRES_PASSWORD: im_v2_test
+          POSTGRES_DB: im_test
+          POSTGRES_USER: im_test
+          POSTGRES_PASSWORD: im_test
         options: >-
-          --health-cmd "pg_isready -U im_v2_test -d im_v2_test"
+          --health-cmd "pg_isready -U im_test -d im_test"
           --health-interval 1s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v4
@@ -57,92 +57,92 @@ jobs:
           # This job runs inside a Swift container and cannot launch sibling
           # Docker containers. The following service-backed integration step
           # installs the canonical schema into a clean PostgreSQL database.
-          V2_SCHEMA_BOOTSTRAP_COVERED_BY_POSTGRES_INTEGRATION: "1"
+          IM_SCHEMA_BOOTSTRAP_COVERED_BY_POSTGRES_INTEGRATION: "1"
         run: |
           # The container user differs from the host checkout owner.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          bash ./scripts/run_v2_swift_tests.sh --server-packages
+          bash ./scripts/run_swift_tests.sh --server-packages
       - name: Build Linux release products
         run: |
-          for product in IMV2AccountServerApp IMV2OperatorServerApp IMV2ServerApp IMV2ResourceImageWorker IMV2LocalGatewayProbe IMV2GatewayLoadGenerator; do
-            swift build --disable-automatic-resolution --jobs 4 -c release --package-path IMV2Server --product "$product"
+          for product in IMAccountServerApp IMOperatorServerApp IMServerApp IMResourceImageWorker IMLocalGatewayProbe IMGatewayLoadGenerator; do
+            swift build --disable-automatic-resolution --jobs 4 -c release --package-path IMServer --product "$product"
           done
       - name: Run PostgreSQL integration tests
         env:
-          IMV2_POSTGRES_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_POSTGRES_TEST_SECONDARY_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres-secondary:5432/im_v2_test
-          IMV2_POSTGRES_TEST_CONTROL_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres-control:5432/im_v2_test
-          IMV2_POSTGRES_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_REQUIRE_CROSS_STORE_POSTGRES_TESTS: "1"
+          IM_POSTGRES_TEST_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_POSTGRES_TEST_SECONDARY_DATABASE_URL: postgres://im_test:im_test@postgres-secondary:5432/im_test
+          IM_POSTGRES_TEST_CONTROL_DATABASE_URL: postgres://im_test:im_test@postgres-control:5432/im_test
+          IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_REQUIRE_CROSS_STORE_POSTGRES_TESTS: "1"
           # The physical-connection deadline suite uses its own explicit
           # disposable opt-in, including a pool-borrow/COMMIT fault fixture.
-          IMV2_ACTOR_TRANSACTION_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_TRANSACTION_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_ACK_LOSS_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_ACK_LOSS_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_SHARED_SEND_ACK_LOSS_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_SHARED_SEND_ACK_LOSS_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_HOST_DRAIN_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_HOST_DRAIN_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_HOST_OVERLOAD_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_HOST_OVERLOAD_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_HOST_G2_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_HOST_G2_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_PAIR_INTERLEAVE_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_PAIR_INTERLEAVE_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_CANCEL_MAINT_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_CANCEL_MAINT_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_D2_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_D2_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_D4_CONTROL_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres-control:5432/im_v2_test
-          IMV2_ACTOR_D4_OWNER_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_D4_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_D5_OWNER_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_D5_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_D5_SOURCE_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_D5_TARGET_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres-secondary:5432/im_v2_test
-          IMV2_ACTOR_D5_IMPORT_TEST_DATABASE_IS_DISPOSABLE: "1"
-          IMV2_ACTOR_D5_MEDIA_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_test
-          IMV2_ACTOR_D5_MEDIA_TEST_DATABASE_IS_DISPOSABLE: "1"
-        run: swift test --disable-automatic-resolution --no-parallel --package-path IMV2Server
+          IM_ACTOR_TRANSACTION_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_TRANSACTION_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_ACK_LOSS_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_ACK_LOSS_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_SHARED_SEND_ACK_LOSS_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_SHARED_SEND_ACK_LOSS_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_HOST_DRAIN_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_HOST_DRAIN_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_HOST_OVERLOAD_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_HOST_OVERLOAD_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_HOST_G2_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_HOST_G2_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_PAIR_INTERLEAVE_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_PAIR_INTERLEAVE_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_CANCEL_MAINT_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_CANCEL_MAINT_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_D2_TEST_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_D2_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_D4_CONTROL_DATABASE_URL: postgres://im_test:im_test@postgres-control:5432/im_test
+          IM_ACTOR_D4_OWNER_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_D4_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_D5_OWNER_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_D5_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_D5_SOURCE_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_D5_TARGET_DATABASE_URL: postgres://im_test:im_test@postgres-secondary:5432/im_test
+          IM_ACTOR_D5_IMPORT_TEST_DATABASE_IS_DISPOSABLE: "1"
+          IM_ACTOR_D5_MEDIA_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
+          IM_ACTOR_D5_MEDIA_TEST_DATABASE_IS_DISPOSABLE: "1"
+        run: swift test --disable-automatic-resolution --no-parallel --package-path IMServer
 
       - name: Verify PostgreSQL Room Core authority and CDC
         env:
           PGHOST: postgres
           PGPORT: "5432"
-          PGUSER: im_v2_test
-          PGPASSWORD: im_v2_test
-          IMV2_ROOM_CDC_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_cdc_test?sslmode=disable
-          IMV2_ROOM_CORE_AUTHORITY_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_cdc_test?sslmode=disable
+          PGUSER: im_test
+          PGPASSWORD: im_test
+          IM_ROOM_CDC_TEST_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_cdc_test?sslmode=disable
+          IM_ROOM_CORE_AUTHORITY_TEST_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_cdc_test?sslmode=disable
         run: |
-          createdb im_v2_cdc_test
-          psql -Xq -v ON_ERROR_STOP=1 -d im_v2_cdc_test -f IMV2/sql/schema.sql -f IMV2/sql/room-dispatch-cdc.sql
-          swift test --disable-automatic-resolution --skip-build --package-path IMV2Server --filter PostgresV2RoomCDCTests
-          swift test --disable-automatic-resolution --skip-build --package-path IMV2Server --filter GatewaySingleRoomCoreAuthorityTests
+          createdb im_cdc_test
+          psql -Xq -v ON_ERROR_STOP=1 -d im_cdc_test -f IM/sql/schema.sql -f IM/sql/room-dispatch-cdc.sql
+          swift test --disable-automatic-resolution --skip-build --package-path IMServer --filter PostgresRoomCDCTests
+          swift test --disable-automatic-resolution --skip-build --package-path IMServer --filter GatewaySingleRoomCoreAuthorityTests
 
       - name: Run resource PostgreSQL integration tests
         env:
           PGHOST: postgres
           PGPORT: "5432"
-          PGUSER: im_v2_test
-          PGPASSWORD: im_v2_test
+          PGUSER: im_test
+          PGPASSWORD: im_test
         # The helper provisions the canonical schema in fresh resource databases.
-        run: bash ./scripts/test_v2_server_native_postgres.sh --skip-build --filter 'V2Resource|V2MediaScan'
+        run: bash ./scripts/test_server_native_postgres.sh --skip-build --filter 'Resource|MediaScan'
 
       - name: Run admin PostgreSQL integration tests
         env:
           PGHOST: postgres
           PGPORT: "5432"
-          PGUSER: im_v2_test
-          PGPASSWORD: im_v2_test
-          IMV2_ADMIN_TEST_DATABASE_URL: postgres://im_v2_test:im_v2_test@postgres:5432/im_v2_admin_test
-          IMV2_ADMIN_TEST_DATABASE_IS_DISPOSABLE: "1"
+          PGUSER: im_test
+          PGPASSWORD: im_test
+          IM_ADMIN_TEST_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_admin_test
+          IM_ADMIN_TEST_DATABASE_IS_DISPOSABLE: "1"
         run: |
-          createdb --template=template0 im_v2_admin_test
-          psql -Xq -v ON_ERROR_STOP=1 -d im_v2_admin_test -f ./IMV2/sql/schema.sql -f ./IMV2/sql/admin-schema.sql
-          swift test --disable-automatic-resolution --skip-build --no-parallel --package-path IMV2Server --filter IMV2AdminTests
+          createdb --template=template0 im_admin_test
+          psql -Xq -v ON_ERROR_STOP=1 -d im_admin_test -f ./IM/sql/schema.sql -f ./IM/sql/admin-schema.sql
+          swift test --disable-automatic-resolution --skip-build --no-parallel --package-path IMServer --filter IMAdminTests
 
   swift-clientkit:
     if: github.event_name != 'workflow_dispatch' || inputs.ios_ui_test_filter == ''
@@ -153,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The full suite includes URLProtocol request copying and Apple backup metadata.
-      - run: bash ./scripts/run_v2_clientkit_native_tests.sh --disable-automatic-resolution --no-parallel
+      - run: bash ./scripts/run_clientkit_native_tests.sh --disable-automatic-resolution --no-parallel
 
   operational-config:
     if: github.event_name != 'workflow_dispatch' || inputs.ios_ui_test_filter == ''
@@ -162,13 +162,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate single Core configuration with two Gateways
-        run: python3 -m unittest discover -s IMV2/scripts -p test_v2_single_core_gateway_extension.py
+        run: python3 -m unittest discover -s IM/scripts -p test_single_core_gateway_extension.py
       - name: Validate Prometheus rules and scrape configuration
-        run: bash ./scripts/check_v2_prometheus_rules.sh
+        run: bash ./scripts/check_prometheus_rules.sh
       - name: Validate local Compose environment isolation
         run: |
-          cp ./IMV2/.env.local.example ./IMV2/.env.local
-          bash ./IMV2/scripts/test_v2_local_compose_env_precedence.sh
+          cp ./IM/.env.local.example ./IM/.env.local
+          bash ./IM/scripts/test_local_compose_env_precedence.sh
 
   ios-build-for-testing:
     if: github.event_name != 'workflow_dispatch' || inputs.ios_ui_test_filter == ''

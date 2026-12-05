@@ -7,7 +7,7 @@
 
 当前新库合同为 schema 39。控制库保存 `group_join_quota_intents` 预留和恢复任务，
 `group_join_quota_aliases` 保存重复操作与原申请的绑定；房间库保存不可变的
-`group_join_submission_receipts`。当前 `V2ActorInvitationCoordinator.submitBySecret` 已接入“预留→房间 Actor 事务回执→确认”路径，
+`group_join_submission_receipts`。当前 `ActorInvitationCoordinator.submitBySecret` 已接入“预留→房间 Actor 事务回执→确认”路径，
 Account runtime 已启动有界恢复任务。提交、重复绑定、崩溃与终态恢复均已有对应专项证据。
 
 账本遵循以下规则：

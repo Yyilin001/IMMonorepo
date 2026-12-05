@@ -3,262 +3,262 @@
   "claims": [
     {
       "id": "W01",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteScalarAcceptance.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteScalarAcceptance.swift",
       "symbol": "func acceptInTransaction",
       "table_or_marker": "persist("
     },
     {
       "id": "W01",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteScalarPersistence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteScalarPersistence.swift",
       "symbol": "func persist(",
-      "table_or_marker": "im_v2.room_events"
+      "table_or_marker": "im.room_events"
     },
     {
       "id": "W03",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageMutationOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageMutationOperationStore.swift",
       "symbol": "func edit",
-      "table_or_marker": "im_v2.message_mutation_receipts"
+      "table_or_marker": "im.message_mutation_receipts"
     },
     {
       "id": "W04",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageMutationOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageMutationOperationStore.swift",
       "symbol": "func withdraw",
-      "table_or_marker": "im_v2.message_mutation_receipts"
+      "table_or_marker": "im.message_mutation_receipts"
     },
     {
       "id": "W06",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SpecialAccountMessagingService.swift",
-      "symbol": "struct PostgresV2SpecialAccountMessagingStore",
-      "table_or_marker": "im_v2.special_account_message_operations"
+      "path": "IMServer/Sources/IMServerInfrastructure/SpecialAccountMessagingService.swift",
+      "symbol": "struct PostgresSpecialAccountMessagingStore",
+      "table_or_marker": "im.special_account_message_operations"
     },
     {
       "id": "W07",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomMembershipStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomMembershipStore.swift",
       "symbol": "func change",
-      "table_or_marker": "im_v2.room_membership_operations"
+      "table_or_marker": "im.room_membership_operations"
     },
     {
       "id": "W08",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "symbol": "func setPinnedMessage",
-      "table_or_marker": "im_v2.room_pinned_messages"
+      "table_or_marker": "im.room_pinned_messages"
     },
     {
       "id": "W09",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "symbol": "func setAnnouncement",
-      "table_or_marker": "im_v2.group_announcements"
+      "table_or_marker": "im.group_announcements"
     },
     {
       "id": "W10",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "symbol": "func setRolePermissions",
-      "table_or_marker": "im_v2.group_role_permissions"
+      "table_or_marker": "im.group_role_permissions"
     },
     {
       "id": "W11",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ModerationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresModerationStore.swift",
       "symbol": "func apply",
-      "table_or_marker": "im_v2.moderation_operations"
+      "table_or_marker": "im.moderation_operations"
     },
     {
       "id": "W12",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfilePresentationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresProfilePresentationStore.swift",
       "symbol": "func updateOwnGroupNickname",
-      "table_or_marker": "im_v2.room_member_nicknames"
+      "table_or_marker": "im.room_member_nicknames"
     },
     {
       "id": "W12",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
-      "symbol": "func v2AppendGroupNicknameInvalidation",
-      "table_or_marker": "im_v2.room_events",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
+      "symbol": "func appendGroupNicknameInvalidation",
+      "table_or_marker": "im.room_events",
       "notificationEvidence": "The committed room_events INSERT creates room_event_wake_outbox through the current schema enqueue trigger."
     },
     {
       "id": "W13",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ReadReceiptStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresReadReceiptStore.swift",
       "symbol": "func record",
-      "table_or_marker": "im_v2.read_receipt_operations"
+      "table_or_marker": "im.read_receipt_operations"
     },
     {
       "id": "W29",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomReadWatermark.swift",
-      "symbol": "v2InitializeJoinedMemberReadWatermark",
-      "table_or_marker": "im_v2.room_read_receipts"
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomReadWatermark.swift",
+      "symbol": "initializeJoinedMemberReadWatermark",
+      "table_or_marker": "im.room_read_receipts"
     },
     {
       "id": "W14",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2DirectMessagingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresDirectMessagingStore.swift",
       "symbol": "func applyOpen",
-      "table_or_marker": "im_v2.direct_room_pairs"
+      "table_or_marker": "im.direct_room_pairs"
     },
     {
       "id": "W15",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupMessagingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupMessagingStore.swift",
       "symbol": "func createProvenGroup",
-      "table_or_marker": "im_v2.group_rooms"
+      "table_or_marker": "im.group_rooms"
     },
     {
       "id": "W15",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCreationOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCreationOperationStore.swift",
       "symbol": "func begin",
-      "table_or_marker": "im_v2.group_creation_operations"
+      "table_or_marker": "im.group_creation_operations"
     },
     {
       "id": "W16",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInvitationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupInvitationStore.swift",
       "symbol": "func create",
-      "table_or_marker": "im_v2.group_invite_links"
+      "table_or_marker": "im.group_invite_links"
     },
     {
       "id": "W16",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInviteDirectory.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupInviteDirectory.swift",
       "symbol": "func prepare",
-      "table_or_marker": "im_v2.group_invite_directory"
+      "table_or_marker": "im.group_invite_directory"
     },
     {
       "id": "W17",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInvitationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupInvitationStore.swift",
       "symbol": "func approve",
-      "table_or_marker": "im_v2.group_join_requests"
+      "table_or_marker": "im.group_join_requests"
     },
     {
       "id": "W18",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteCreationRecoveryWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteCreationRecoveryWorker.swift",
       "symbol": "func runOnce",
-      "table_or_marker": "V2GroupInviteCreationRecoveryWorker"
+      "table_or_marker": "GroupInviteCreationRecoveryWorker"
     },
     {
       "id": "W18",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupJoinQuotaRecoveryWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupJoinQuotaRecoveryWorker.swift",
       "symbol": "func runOnce",
-      "table_or_marker": "V2GroupJoinQuotaRecoveryWorker"
+      "table_or_marker": "GroupJoinQuotaRecoveryWorker"
     },
     {
       "id": "W19",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2ActorForwardPairDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/ActorForwardPairDomainExecutor.swift",
       "symbol": "func prepare(",
-      "table_or_marker": "INSERT INTO im_v2.message_forward_operations"
+      "table_or_marker": "INSERT INTO im.message_forward_operations"
     },
     {
       "id": "W19",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2ActorForwardPairDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/ActorForwardPairDomainExecutor.swift",
       "symbol": "func executeBounded(",
       "table_or_marker": "write.acceptActorForwardPair("
     },
     {
       "id": "W20",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2ActorForwardPairDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/ActorForwardPairDomainExecutor.swift",
       "symbol": "func replay(",
       "table_or_marker": "try await record(key"
     },
     {
       "id": "W21",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardExportStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardExportStore.swift",
       "symbol": "message_forward_exports",
-      "table_or_marker": "im_v2.message_forward_delivery_jobs"
+      "table_or_marker": "im.message_forward_delivery_jobs"
     },
     {
       "id": "W22",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardInboxStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardInboxStore.swift",
       "symbol": "message_forward_inbox",
-      "table_or_marker": "im_v2.message_forward_inbox"
+      "table_or_marker": "im.message_forward_inbox"
     },
     {
       "id": "W22",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteForwardInboxPath.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteForwardInboxPath.swift",
       "symbol": "func complete(",
-      "table_or_marker": "im_v2.message_forward_inbox"
+      "table_or_marker": "im.message_forward_inbox"
     },
     {
       "id": "W23",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardMediaImportStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardMediaImportStore.swift",
       "symbol": "message_forward_media_imports",
-      "table_or_marker": "im_v2.message_forward_media_imports"
+      "table_or_marker": "im.message_forward_media_imports"
     },
     {
       "id": "W24",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefMediaDownloadClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefMediaDownloadClient.swift",
       "symbol": "func downloadTarget",
-      "table_or_marker": "im_v2.media_download_grants"
+      "table_or_marker": "im.media_download_grants"
     },
     {
       "id": "W25",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ContentReviewWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ContentReviewWorker.swift",
       "symbol": "func claimPending",
-      "table_or_marker": "im_v2.content_review_jobs"
+      "table_or_marker": "im.content_review_jobs"
     },
     {
       "id": "W26",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomLogRetention.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomLogRetention.swift",
       "symbol": "func trimRoomLog(",
-      "table_or_marker": "im_v2.room_events"
+      "table_or_marker": "im.room_events"
     },
     {
       "id": "W27",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ControlPlaneHousekeepingWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ControlPlaneHousekeepingWorker.swift",
       "symbol": "func purgeTerminal",
       "table_or_marker": "control_housekeeping_cursor"
     },
     {
       "id": "W28",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageProjectionStateBodyCompactionWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageProjectionStateBodyCompactionWorker.swift",
       "symbol": "func runOnce",
       "table_or_marker": "message_projection_state"
     },
     {
       "id": "W29",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomReadWatermark.swift",
-      "symbol": "v2InitializeNewRoomReadWatermarks",
-      "table_or_marker": "im_v2.room_read_receipts"
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomReadWatermark.swift",
+      "symbol": "initializeNewRoomReadWatermarks",
+      "table_or_marker": "im.room_read_receipts"
     },
     {
       "id": "W30",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ModerationAuditRetentionWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ModerationAuditRetentionWorker.swift",
       "symbol": "func deleteExpiredAuditEntries",
-      "table_or_marker": "im_v2.moderation_audit_entries"
+      "table_or_marker": "im.moderation_audit_entries"
     },
     {
       "id": "W31",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "symbol": "func setAvatar",
-      "table_or_marker": "im_v2.resource_group_avatar_operations"
+      "table_or_marker": "im.resource_group_avatar_operations"
     },
     {
       "id": "W31",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "symbol": "func recoverAvatar",
-      "table_or_marker": "im_v2.resource_group_avatar_closures"
+      "table_or_marker": "im.resource_group_avatar_closures"
     },
     {
       "id": "W08",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilityOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im_v2.group_capability_receipts"
+      "table_or_marker": "im.group_capability_receipts"
     },
     {
       "id": "W09",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilityOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im_v2.group_capability_receipts"
+      "table_or_marker": "im.group_capability_receipts"
     },
     {
       "id": "W10",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilityOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "symbol": "func submit",
-      "table_or_marker": "im_v2.group_capability_receipts"
+      "table_or_marker": "im.group_capability_receipts"
     },
     {
       "id": "W12",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfilePresentationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresProfilePresentationStore.swift",
       "symbol": "case nickname = \"group_nickname_operation_receipts\"",
       "table_or_marker": "persistReceipt("
     },
     {
       "id": "W14",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2DirectMessagingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresDirectMessagingStore.swift",
       "symbol": "func insertDirectProof",
-      "table_or_marker": "im_v2.direct_room_owner_receipts"
+      "table_or_marker": "im.direct_room_owner_receipts"
     }
   ]
 }

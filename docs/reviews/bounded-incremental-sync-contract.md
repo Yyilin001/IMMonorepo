@@ -4,7 +4,7 @@ D03 保持实施中。本批已将已登录 App 的 Push handler 从完整 runti
 
 ## 同步所有权
 
-原来的 `V2SyncEngine` actor 在 pull、SQLite apply、ACK 和 reset 的 await 之间允许重入，仅靠 actor 声明不能证明完整周期串行。现在 `V2SyncOperationGate` 持有完整操作的许可，同一 engine 默认拥有一个 gate；App 的前台/后台个人同步 engine 显式共享它。
+原来的 `SyncEngine` actor 在 pull、SQLite apply、ACK 和 reset 的 await 之间允许重入，仅靠 actor 声明不能证明完整周期串行。现在 `SyncOperationGate` 持有完整操作的许可，同一 engine 默认拥有一个 gate；App 的前台/后台个人同步 engine 显式共享它。
 
 排队调用可独立取消，取消只移除自己的 continuation。当前操作继续执行；交出许可后才允许下一个周期读取 cursor 和发送 pull。取消与许可交接竞争时，取得许可的一方先检查取消并释放。持续追赶在页之间释放许可；reset 的完整导入与激活持有同一许可，防另一路个人同步穿插。
 
@@ -12,13 +12,13 @@ D03 保持实施中。本批已将已登录 App 的 Push handler 从完整 runti
 
 ## 认证等待
 
-后台截止不能无限等待共享刷新。`V2SharedOperation` 只有一个 owner task，各等待方使用可取消 continuation；离开等待不取消共享刷新或 load。认证 session 仍负责完成、保存与代次校验。
+后台截止不能无限等待共享刷新。`SharedOperation` 只有一个 owner task，各等待方使用可取消 continuation；离开等待不取消共享刷新或 load。认证 session 仍负责完成、保存与代次校验。
 
 load 的清理由 owner 完成时执行，不能因一个等待方取消就清除正在运行的 load、让另一个调用方重复发起。测试确认一个取消的刷新等待在网络仍挂起时就返回，随后同一次 rotation 继续完成并保存，只有一个刷新请求。认证 epoch、HTTP 并发刷新与 coordinator 既有回归也通过。
 
 ## 后台工作与结果
 
-`V2BackgroundSyncRunner` 拥有与前台不同的 TLS connection/coordinator。默认工作截止为 25 秒，认证等待、握手、增量页和 ACK 共享一个 ContinuousClock 截止；并发 Push 合并为同一操作。截止、前台恢复或退出时取消本次任务、关闭专用连接并等待排空，不能关闭前台 socket。
+`BackgroundSyncRunner` 拥有与前台不同的 TLS connection/coordinator。默认工作截止为 25 秒，认证等待、握手、增量页和 ACK 共享一个 ContinuousClock 截止；并发 Push 合并为同一操作。截止、前台恢复或退出时取消本次任务、关闭专用连接并等待排空，不能关闭前台 socket。
 
 默认总预算 4 页。App 每页最多请求 100 条，个人流先使用最多 2 页，剩余预算交给 room-log 有限轮转，避免热个人流耗尽全部预算。room-log 仍按持久目录进度继续；两路都在同一个时间截止内。后台不启动 heartbeat、outbox、索引、媒体或 policy recovery 等完整 runtime 循环。
 

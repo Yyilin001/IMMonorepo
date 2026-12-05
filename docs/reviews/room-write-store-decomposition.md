@@ -1,6 +1,6 @@
 # Room write Store decomposition
 
-`PostgresV2RoomWriteStore` is the PostgreSQL acceptance boundary for scalar,
+`PostgresRoomWriteStore` is the PostgreSQL acceptance boundary for scalar,
 forwarded, direct-room-log, and batch sends. The goal is to make those paths
 reviewable without changing their persistence contract or public store API.
 
@@ -52,7 +52,7 @@ part of this refactor.
 ## Implementation status
 
 - Shared integration fixtures are isolated in
-  `PostgresV2RoomWriteStoreIntegrationFixtures.swift`, including schema setup,
+  `PostgresRoomWriteStoreIntegrationFixtures.swift`, including schema setup,
   default routing, projection queries, and completion/schema assertions that
   were previously embedded in the cleanup/invitation test shard.
 - The 404-line group-join quota, crash-recovery, and invitation-cancellation
@@ -146,28 +146,28 @@ those measurements were not part of this behavior-neutral extraction.
 
 ## Current module layout and remaining acceptance
 
-The physical module move places the [Store](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteStore.swift)
-and its SQL paths in `IMV2ServerInfrastructure`. The Store still selects the
+The physical module move places the [Store](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteStore.swift)
+and its SQL paths in `IMServerInfrastructure`. The Store still selects the
 owner and activation scope, owns the acceptance transaction and authorization
 receipt, and returns committed results. The
-[transaction coordinator](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteTransactionCoordinator.swift)
+[transaction coordinator](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteTransactionCoordinator.swift)
 uses the Store's connection and finishes authorization proofs before commit;
-the [commit-effects component](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteCommitEffects.swift)
+the [commit-effects component](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteCommitEffects.swift)
 publishes caches and command credits only after a Store-owned commit.
 
-The [direct batch path](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteDirectBatchPath.swift)
+The [direct batch path](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteDirectBatchPath.swift)
 now performs locked policy, message, and projection writes on that borrowed
 connection for both the batch and warm direct path. Its
-[policy context](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteDirectPolicyContext.swift)
+[policy context](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteDirectPolicyContext.swift)
 maps the locked control and local policy facts. The
-[forward inbox path](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteForwardInboxPath.swift)
+[forward inbox path](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteForwardInboxPath.swift)
 keeps inbox, operation, then room lock order across preflight, acceptance, and
 completion. Scalar and hybrid paths remain separate Infrastructure units.
 
-[Owner selection](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteOwnerSelection.swift)
+[Owner selection](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteOwnerSelection.swift)
 now keeps routes, activation and forward source together with restricted
 construction. Same-room forwarding and activation without an explicit route
-remain supported. [Control resolution](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteControlResolution.swift)
+remain supported. [Control resolution](../../IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteControlResolution.swift)
 distinguishes unresolved reservations from prepared results, including an empty
 grant set. The Store retains the transaction and receipt ownership boundaries.
 
@@ -181,15 +181,15 @@ above describe the earlier extraction checkpoints.
 ## Scalar transaction boundary completion (2026-09-29)
 
 The Store's scalar entry now only unwraps the borrowed SQL connection and
-calls `V2RoomWriteScalarAcceptancePath`. This concrete component receives owner
+calls `RoomWriteScalarAcceptancePath`. This concrete component receives owner
 and control selections, the direct policy context, stranger and review policies,
 and a Boolean indicating whether to report admission heat. It has no Store,
 cache publisher or command-credit pool reference. Its result still carries the
 cache updates and heat observation for the existing post-commit owner.
 
-`V2RoomWriteScalarPersistencePath` performs scalar persistence with explicit SQL
+`RoomWriteScalarPersistencePath` performs scalar persistence with explicit SQL
 and review-mode inputs. Single-message direct projections use the same borrowed-
-connection component as batch projections. `V2RoomWriteSelectedOwnerGuard`
+connection component as batch projections. `RoomWriteSelectedOwnerGuard`
 centralizes the existing operation-lock, authorization-proof and owner/activation
 checks for both Store and scalar callers. The unused `acceptHotDirectRoomLog`
 entry has been removed; live fast and batch paths remain unchanged.

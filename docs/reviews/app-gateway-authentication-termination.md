@@ -4,13 +4,13 @@
 
 ## 修复
 
-Gateway 只对认证器明确返回的 `V2GatewayAuthenticationError.unauthenticated` 生成既有 protobuf Error：原 requestID、协商的协议版本、`UNAUTHENTICATED`、retryable=false。会话先关闭认证状态，byte stream 等待响应实际写出，再进入原有关闭和注销路径；同批后续请求不再执行。数据库异常和损坏持久化状态不发送终止认证响应，避免客户端误删仍有效的凭据。
+Gateway 只对认证器明确返回的 `GatewayAuthenticationError.unauthenticated` 生成既有 protobuf Error：原 requestID、协商的协议版本、`UNAUTHENTICATED`、retryable=false。会话先关闭认证状态，byte stream 等待响应实际写出，再进入原有关闭和注销路径；同批后续请求不再执行。数据库异常和损坏持久化状态不发送终止认证响应，避免客户端误删仍有效的凭据。
 
-ClientKit 的既有握手错误分类、账号 epoch/被拒 token 校验及 App 认证状态观察器因此得到明确结果，能够结束当前会话并停止实时任务。此次没有修改协议 schema 或添加新的客户端重试策略。同时补齐本地 Compose 中必填的 `IM_V2_COMMAND_DIAGNOSTIC_LOG_MAX_PER_SECOND=20`，真实原生 Gateway 此前因缺少该配置无法启动。
+ClientKit 的既有握手错误分类、账号 epoch/被拒 token 校验及 App 认证状态观察器因此得到明确结果，能够结束当前会话并停止实时任务。此次没有修改协议 schema 或添加新的客户端重试策略。同时补齐本地 Compose 中必填的 `IM_COMMAND_DIAGNOSTIC_LOG_MAX_PER_SECOND=20`，真实原生 Gateway 此前因缺少该配置无法启动。
 
 ## 真实验收边界
 
-`scripts/verify_v2_live_account_authorization.py --app-ui --gateway --output NEW_DIRECTORY` 构建当前原生 Account/Gateway，创建独立 PostgreSQL cluster、当前 schema、临时 CA 和 localhost 证书；HTTPS 代理仅注入服务端要求的可信 edge header，其余响应全部来自真实账号服务。Gateway 使用真实 TLS、数据库认证和设备撤销监听。
+`scripts/verify_live_account_authorization.py --app-ui --gateway --output NEW_DIRECTORY` 构建当前原生 Account/Gateway，创建独立 PostgreSQL cluster、当前 schema、临时 CA 和 localhost 证书；HTTPS 代理仅注入服务端要求的可信 edge header，其余响应全部来自真实账号服务。Gateway 使用真实 TLS、数据库认证和设备撤销监听。
 
 脚本新建专用 iPhone 17 / iOS 26.2 模拟器，只向该模拟器添加临时 CA；使用正常模拟器签名，使 App 实际使用 Keychain、SQLite、URLSession 和实时运行时。App 通过已有 DEBUG scope 隔离凭据和本地库。结束时执行 scoped App 清理、删除本次模拟器，并停止和删除本次服务、数据库及密钥；没有使用既有数据库、已有模拟器或生产配置。
 

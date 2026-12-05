@@ -8,7 +8,7 @@
 
 ## 凭据与用途
 
-- 独立 256 位系统随机数，格式 `imv2-revoke-v1.` 加 43 个无 padding 的规范 base64url 字符。输入长度、字母表和尾部未使用位均校验。
+- 独立 256 位系统随机数，格式 `im-revoke-v1.` 加 43 个无 padding 的规范 base64url 字符。输入长度、字母表和尾部未使用位均校验。
 - 普通字符串、反射与 dump 隐藏凭据；显式 `rawValue` 和 Codable 仅供受保护的传输/持久化边界使用。
 - `device_revocation_capabilities` 仅保存 SHA-256 摘要及绑定元数据，不保存明文，也不依赖 access/refresh HMAC 密钥或短期响应重放加密密钥。
 - 凭据绑定 user、device、会话创建时间及原绝对到期时间。到期为原会话绝对截止加固定 10 分钟收尾时间；兑换时重新读取绑定，不能通过 body 指定目标。

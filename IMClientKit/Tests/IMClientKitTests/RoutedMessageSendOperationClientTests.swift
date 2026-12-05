@@ -1,0 +1,96 @@
+import Foundation
+import IMCore
+@testable import IMClientKit
+@testable import IMClientRuntime
+@testable import IMClientNetwork
+@testable import IMClientApple
+import Testing
+
+@Suite("Routed message send operations")
+struct RoutedMessageSendOperationClientTests {
+    @Test func healthySubmitAndPersistedRecoveryPreferReadyTCP() async throws {
+        let command = try sampleCommand()
+        let tcp = RouteRealtime(account: command.command.senderUserID)
+        let router = RoutedMessageSendOperationClient(accountID: command.command.senderUserID, realtime: tcp)
+        _ = try await router.submit(command)
+        #expect(await tcp.submissions == 1)
+        let recovery = try MessageSendOperationRecoveryRequest(identity: command.identity, fingerprint: command.fingerprint,
+            domainFingerprint: command.command.fingerprint)
+        _ = try await router.recover(recovery)
+        #expect(await tcp.recoveries == 1)
+        #expect(await router.routeObservations().count == 2)
+    }
+
+    @Test func unknownNeverIssuesHiddenHTTPSubmit() async throws {
+        let command = try sampleCommand()
+        let tcp = RouteRealtime(account: command.command.senderUserID)
+        await tcp.setFailure(.outcomeUnknown)
+        let router = RoutedMessageSendOperationClient(accountID: command.command.senderUserID, realtime: tcp)
+        await #expect(throws: MessageSendTransportError.outcomeUnknown) { try await router.submit(command) }
+        #expect(await tcp.submissions == 1)
+        let recovery = try MessageSendOperationRecoveryRequest(identity: command.identity, fingerprint: command.fingerprint,
+            domainFingerprint: command.command.fingerprint)
+        _ = try await router.recover(recovery)
+        #expect(await tcp.submissions == 1)
+        #expect(await tcp.recoveries == 1)
+    }
+
+    @Test func absentSessionKeepsSameTCPRecovery() async throws {
+        let command = try sampleCommand()
+        let tcp = RouteRealtime(account: command.command.senderUserID)
+        await tcp.setReady(false)
+        let automatic = RoutedMessageSendOperationClient(accountID: command.command.senderUserID, realtime: tcp)
+        await #expect(throws: MessageSendTransportError.unavailableBeforeSubmission) { try await automatic.submit(command) }
+        let recovery = try MessageSendOperationRecoveryRequest(identity: command.identity, fingerprint: command.fingerprint,
+            domainFingerprint: command.command.fingerprint)
+        _ = try await automatic.recover(recovery)
+        #expect(await tcp.recoveries == 1)
+        let forced = RoutedMessageSendOperationClient(accountID: command.command.senderUserID, realtime: tcp)
+        await #expect(throws: MessageSendTransportError.unavailableBeforeSubmission) { try await forced.submit(command) }
+    }
+
+    @Test func negotiatedPayloadLimitRejectsWithoutHTTPFallback() async throws {
+        let command = try sampleCommand()
+        let tcp = RouteRealtime(account: command.command.senderUserID)
+        await tcp.setPayloadAllowed(false)
+        let router = RoutedMessageSendOperationClient(accountID: command.command.senderUserID, realtime: tcp)
+        await #expect(throws: MessageSendTransportError.unsupportedCapability) { try await router.submit(command) }
+        #expect(await tcp.submissions == 0)
+        #expect(await router.routeObservations().first?.reason == .payloadLimit)
+    }
+
+    private func sampleCommand() throws -> MessageSendOperationCommand {
+        let account = UserID(uuid: UUID())
+        let command = try SendMessageCommand(roomID: .init(uuid: UUID()), senderUserID: account,
+            clientMessageID: .init(uuid: UUID()), text: "routed", media: [], mentions: [], entities: [],
+            replyTo: nil, limits: .init(maxUTF8Bytes: 65_536))
+        return try .init(command: command, firstSubmissionDeadlineMilliseconds: UInt64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000))
+    }
+}
+
+private actor RouteRealtime: MessageSendRealtimeClient {
+    let account: UserID
+    var ready = true
+    var payloadAllowed = true
+    var failure: MessageSendTransportError?
+    var submissions = 0
+    var recoveries = 0
+    init(account: UserID) { self.account = account }
+    func setReady(_ value: Bool) { ready = value }
+    func setPayloadAllowed(_ value: Bool) { payloadAllowed = value }
+    func setFailure(_ value: MessageSendTransportError) { failure = value }
+    func canSubmit(_: MessageSendOperationCommand) -> Bool { payloadAllowed }
+    func readiness() -> MessageSendRealtimeReadiness? {
+        ready ? .init(generation: UUID(), accountID: account, deviceID: .init(uuid: UUID()), protocolVersion: 45, maximumPayloadBytes: 1_052_672) : nil
+    }
+    func submit(_: MessageSendOperationCommand) throws -> MessageSendOperationRecoveryResult {
+        submissions += 1
+        if let failure { throw failure }
+        guard ready else { throw MessageSendTransportError.unavailableBeforeSubmission }
+        return .unresolved
+    }
+    func recover(_: MessageSendOperationRecoveryRequest) -> MessageSendOperationRecoveryResult {
+        recoveries += 1
+        return .unresolved
+    }
+}

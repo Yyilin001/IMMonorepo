@@ -105,7 +105,7 @@
 | --- | --- |
 | 已读线单调：只前进，旧设备重放不得回退 | 已实现 |
 | 成员区间变化时把已读线推进到当时的 head | 已实现：入群与房间创建路径在事务内初始化已读线；真实 PostgreSQL 回归随 Postgres 门禁执行 |
-| 自己的已读线变化传播给该用户的全部设备 | 已实现（私聊与群聊）：水位真正前进时在源事务写入 `own_read_watermark` 个人待办，再可靠路由到目标用户分片；客户端单调保存为 `v2_room_read_watermarks`。群路径由回执 CTE 回传推进前的值来判断是否前进，重复上报同一序号不产生投影 |
+| 自己的已读线变化传播给该用户的全部设备 | 已实现（私聊与群聊）：水位真正前进时在源事务写入 `own_read_watermark` 个人待办，再可靠路由到目标用户分片；客户端单调保存为 `room_read_watermarks`。群路径由回执 CTE 回传推进前的值来判断是否前进，重复上报同一序号不产生投影 |
 
 第二条消除"离群期间的事件虚报未读"，并让重入后未读从零开始。若没有已读记录，
 入群时写入初始已读线等于当时的 head。
@@ -140,7 +140,7 @@
 **实现状态（已落地）**：客户端处于最新端时上报的已读线是**本设备已应用到的房间序号**，
 而不是最后一条可见消息的序号——房间头包含编辑、撤回、reaction、置顶、公告、角色变更
 这些非消息事件，只按消息序号上报会让"房间尾部是非消息事件"的房间未读永久停在 1。
-所有房间由 `v2_group_event_cursors.applied_room_sequence` 与只追加的 `v2_group_events`
+所有房间由 `group_event_cursors.applied_room_sequence` 与只追加的 `group_events`
 精确回答本设备已应用的位置。该序号追平服务端房间头时直接推进到 head，本地落后时只上报真实已应用
 位置。房间头取自已验证的本地房间同步状态；未知状态不能用本地推算冒充。
 
@@ -188,8 +188,8 @@ floor(room) = MIN(read_through_room_sequence)
 从头开始。游标由存储 actor 在事务成功后推进，进程重启从头扫描。计算下界前锁定
 本批房间，避免成员加入与裁剪交错造成未读历史被删除。
 
-**实现状态（已落地）**：模式与宽限由 `IM_V2_ROOM_LOG_RETENTION_MODE`
-（`permanent` 默认／`window`）与 `IM_V2_ROOM_LOG_RETENTION_WINDOW_SECONDS`（默认 30 天）
+**实现状态（已落地）**：模式与宽限由 `IM_ROOM_LOG_RETENTION_MODE`
+（`permanent` 默认／`window`）与 `IM_ROOM_LOG_RETENTION_WINDOW_SECONDS`（默认 30 天）
 配置；下界由 `rooms.log_trimmed_through_room_sequence` 承载，单调只增。裁剪是本项目里
 **唯一**允许删除房间事件的路径，触发器要求"语句显式声明这是保留裁剪"且"被删事件序号
 低于该房间的下界"，两条同时满足才放行，因此事件对普通写入路径仍然是只追加的。
@@ -198,7 +198,7 @@ floor(room) = MIN(read_through_room_sequence)
 客户端一侧：`GroupEventPage` 新增 `log_trimmed_through_room_sequence`；客户端把它落进本地
 游标行，并在"本页之前本地序号低于该下界"的那一刻置位**永久的**"历史不完整"标记
 （缺口是服务端删掉的，不可能补齐）。对话页在时间线顶部显示"更早的消息已不可用"
-（`v2.message.history-incomplete`），而不是把最近窗口当成完整历史。
+（`im.message.history-incomplete`），而不是把最近窗口当成完整历史。
 
 ### 6.2 边界规则
 
@@ -250,18 +250,18 @@ floor(room) = MIN(read_through_room_sequence)
 ## 10. 持续成立的读取与通知约束
 
 1. **所有房间内容的读取入口按历史授权收口（事件发生时成员 ∩ 当前成员）。已收口**，
-  逐入口证据如下；谓词本体是 `v2ForwardSourceVisibility(actorID:)` 与房间日志拉取里
+  逐入口证据如下；谓词本体是 `forwardSourceVisibility(actorID:)` 与房间日志拉取里
   等价的内联谓词，两处都要求"加入修订 ≤ 事件提交修订"且"离开修订 > 事件提交修订"，
   并且在分页 `LIMIT` 之前过滤。
 
    | 入口 | 谓词 |
    | --- | --- |
-   | 房间日志拉取 | 当前成员 ∩ 事件提交修订（`PostgresV2GroupEventLogStore.pull`） |
-   | 会话摘要预览 | 同上（`PostgresV2RoomLatestVisibleStore`） |
-   | 媒体授权 | `v2ForwardSourceVisibility`（`PostgresV2MediaVisibilityAuthorization`） |
-   | 转发来源 | `v2ForwardSourceVisibility`（转发、导出、媒体导入、群能力共用） |
-   | 引用与置顶目标 | `v2ForwardSourceVisibility`（`PostgresV2GroupCapabilitiesStore`） |
-   | 已读者目录 | 历史 ∩ 当前（`PostgresV2ReadReceiptStore.readers`） |
+   | 房间日志拉取 | 当前成员 ∩ 事件提交修订（`PostgresGroupEventLogStore.pull`） |
+   | 会话摘要预览 | 同上（`PostgresRoomLatestVisibleStore`） |
+   | 媒体授权 | `forwardSourceVisibility`（`PostgresMediaVisibilityAuthorization`） |
+   | 转发来源 | `forwardSourceVisibility`（转发、导出、媒体导入、群能力共用） |
+   | 引用与置顶目标 | `forwardSourceVisibility`（`PostgresGroupCapabilitiesStore`） |
+   | 已读者目录 | 历史 ∩ 当前（`PostgresReadReceiptStore.readers`） |
    | 个人快照与投影 | 仅保存该用户个人状态；公共内容通过房间日志与当前授权读取 |
 
    回归：`mediaAuthorizationFollowsTheMembershipGap` 用"加入→离开→重入"的区间夹出空档，
@@ -286,7 +286,7 @@ floor(room) = MIN(read_through_room_sequence)
    | 入队 | 意图与消息接受同事务；relay 在控制库解析设备，单条消息最多 32 名被 @ 成员、每人最多 5 台有效设备 |
    | 准入 | 复用既有推送消费侧：活动启用 + 按设备、按 UTC 整点的预算；预算缺失只把唤醒标记为 `suppressed`，不影响消息 |
    | 生命周期 | 意图和唤醒不引用可裁剪的事件；24 小时后关闭，控制回执至少保留七天 |
-   | 默认 | 未创建活动时 relay 不产生设备通知行，静默关闭；启用步骤见 [推送通知运维手册](../../IMV2/docs/10-operations/push-wake-notifications-runbook.md) |
+   | 默认 | 未创建活动时 relay 不产生设备通知行，静默关闭；启用步骤见 [推送通知运维手册](../../IM/docs/10-operations/push-wake-notifications-runbook.md) |
    | 接受凭据 | 房间事务保存不可变的消息接受凭据，不创建零目标公共消息投递计划 |
 
 ## 11. 待决定
@@ -308,10 +308,10 @@ floor(room) = MIN(read_through_room_sequence)
 
 ## 13. 当前实现与验证入口
 
-- 目录与状态：PostgresV2RoomRecoveryStore、V2UserRoomDirectoryService、V2RoomRecoveryCommandService。
-- 有效摘要：PostgresV2RoomLatestVisibleStore，当前成员与历史可见区间共同授权；摘要不推进正文游标。
-- 在线覆盖：V2AccountRoomChangeService、V2AccountRoomChangeBuffer，代际/通知序号与显式 ResyncRequired。
-- 客户端：V2RoomRecoveryEngine/Runner 统一拥有持久扫描、状态和补拉调度；实时与恢复共用投影入口。
+- 目录与状态：PostgresRoomRecoveryStore、UserRoomDirectoryService、RoomRecoveryCommandService。
+- 有效摘要：PostgresRoomLatestVisibleStore，当前成员与历史可见区间共同授权；摘要不推进正文游标。
+- 在线覆盖：AccountRoomChangeService、AccountRoomChangeBuffer，代际/通知序号与显式 ResyncRequired。
+- 客户端：RoomRecoveryEngine/Runner 统一拥有持久扫描、状态和补拉调度；实时与恢复共用投影入口。
 - 列表：本地有效活动排序；未读计数取自已验证状态；撤回允许回退，编辑和普通单侧提示不默认提升活动。
 
 已删除活动排行恢复协议、旧摘要游标和旧未读轮转。协议由当前生成物和版本文件定义，
@@ -337,12 +337,12 @@ floor(room) = MIN(read_through_room_sequence)
 ## 15. 依据
 
 - [恢复目标合同](client-owned-conversation-sync-plan.md) 与 [当前验收矩阵](client-owned-conversation-sync-acceptance.md)。
-- [目录及状态读取](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomRecoveryStore.swift)。
-- [最新可见摘要](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomLatestVisibleStore.swift)。
-- [目录游标](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2UserRoomDirectoryCursorCodec.swift)。
-- [客户端恢复调度](../../IMV2ClientKit/Sources/IMV2ClientKit/V2RoomRecoveryRunner.swift)。
-- [状态事务及待办](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2RoomRecoveryWork.swift)。
-- [schema](../../IMV2/sql/schema.sql) 与 [协议](../../Protocol/im_realtime/v2/im_v2.proto)。
+- [目录及状态读取](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomRecoveryStore.swift)。
+- [最新可见摘要](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomLatestVisibleStore.swift)。
+- [目录游标](../../IMServer/Sources/IMServerApplication/Room/UserRoomDirectoryCursorCodec.swift)。
+- [客户端恢复调度](../../IMClientKit/Sources/IMClientKit/RoomRecoveryRunner.swift)。
+- [状态事务及待办](../../IMClientKit/Sources/IMClientKit/GRDBRoomRecoveryWork.swift)。
+- [schema](../../IM/sql/schema.sql) 与 [协议](../../Protocol/im_realtime/realtime.proto)。
 
 摘要读取以所附 head 和授权状态为界，旧摘要不能覆盖更近的投影。最新有效候选失效时按授权区间补查，
 不再通过活动排行返回的房间顺序决定会话显示顺序。

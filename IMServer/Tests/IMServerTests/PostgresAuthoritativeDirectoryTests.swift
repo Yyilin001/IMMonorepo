@@ -1,0 +1,70 @@
+@testable import IMServerApplication
+@testable import IMServerContracts
+@testable import IMServerInfrastructure
+import Foundation
+import IMCore
+import SQLKit
+import Testing
+
+@Suite("Authoritative directory statement snapshot", .serialized)
+struct PostgresAuthoritativeDirectoryTests {
+    @Test("one SQL returns membership, routes and generation; empty and filtered pages retain exact scan position")
+    func boundedSnapshot() async throws {
+        try await withUserEventDatabase { database, sql, schema in
+            let user = UUID()
+            let rooms = (1...3).map { UUID(uuidString: "00000000-0000-0000-0000-00000000000\($0)")! }
+            for (index, room) in rooms.enumerated() {
+                try await sql.raw("""
+                    INSERT INTO \(unsafeRaw: schema).rooms
+                      (room_id,room_kind,room_shard_id,capacity_profile_id,membership_revision,owner_epoch)
+                    VALUES (\(bind: room),'group',\(bind: index == 1 ? "b" : "a"),'standard',1,1)
+                    """).run()
+                try await sql.raw("""
+                    INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision)
+                    VALUES (\(bind: room),\(bind: user),1)
+                    """).run()
+            }
+            let recorder = RecoveryQueryRecorder(database: database, sql: sql)
+            let source = try PostgresRoomRecoveryTopology(database: recorder, schema: schema,
+                shardID: "a", storeIdentity: "same-physical-store")
+            let first = try await source.snapshot(actorUserID: .init(uuid: user), after: nil, limit: 1)
+            #expect(recorder.snapshot().queries.count == 1)
+            #expect(first.slice.entries.map(\.roomID) == [.init(uuid: rooms[0])])
+            #expect(first.slice.scannedThrough == .init(uuid: rooms[0]) && first.slice.hasMore)
+            let filtered = try await source.snapshot(actorUserID: .init(uuid: user), after: first.slice.scannedThrough, limit: 1)
+            #expect(filtered.slice.entries.isEmpty && filtered.slice.hasMore)
+            #expect(filtered.slice.scannedThrough == .init(uuid: rooms[1]))
+            let last = try await source.snapshot(actorUserID: .init(uuid: user), after: filtered.slice.scannedThrough, limit: 1)
+            #expect(last.slice.entries.map(\.roomID) == [.init(uuid: rooms[2])])
+            #expect(!last.slice.hasMore && last.generation == first.generation)
+            let empty = try await source.snapshot(actorUserID: .init(uuid: UUID()), after: nil, limit: 10)
+            #expect(empty.slice.entries.isEmpty && empty.slice.scannedThrough == nil && !empty.slice.hasMore)
+            #expect(empty.generation == first.generation)
+            #expect(recorder.snapshot().queries.count == 4)
+            try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET owner_epoch=2 WHERE room_id=\(bind: rooms[0])").run()
+            let changed = try await source.snapshot(actorUserID: .init(uuid: user), after: nil, limit: 1)
+            #expect(changed.generation != first.generation)
+            try await sql.raw("DELETE FROM \(unsafeRaw: schema).room_recovery_topology").run()
+            await #expect(throws: RoomRecoveryReadError.corruptPersistence) {
+                try await source.snapshot(actorUserID: .init(uuid: UUID()), after: nil, limit: 1)
+            }
+            print("AUTHORITATIVE_DIRECTORY_VERIFIED queriesPerPage=1 emptyGeneration=true filteredCursor=true missingFenceRejected=true")
+        }
+    }
+    @Test("a signed cursor is rejected when the authoritative statement reports a new topology")
+    func cursorUsesReturnedGeneration() async throws {
+        try await withUserEventDatabase { database, sql, schema in
+            let user = UserID(uuid: UUID()), room = UUID()
+            let source = try PostgresRoomRecoveryTopology(database: database, schema: schema,
+                shardID: "a", storeIdentity: "cursor-store")
+            let codec = try UserRoomDirectoryCursorCodec(key: Data(repeating: 7, count: 32))
+            let before = try await source.snapshot(actorUserID: user, after: nil, limit: 1)
+            let cursor = try codec.encode(userID: user, topologyGeneration: before.generation, after: nil)
+            try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,owner_epoch,capacity_profile_id,created_at) VALUES (\(bind: room),'a',3,'standard',now())").run()
+            let service = UserRoomDirectoryService(snapshotSource: source, cursorCodec: codec)
+            await #expect(throws: RoomRecoveryReadError.topologyChanged) {
+                try await service.list(actorUserID: user, cursor: cursor, pageSize: 1)
+            }
+        }
+    }
+}

@@ -40,7 +40,7 @@
 - `scripts/generate_actor_protobuf.sh`：使用仓库解析的 SwiftProtobuf 插件生成代码。
 - `scripts/check_actor_protobuf_generated.sh`：验证生成结果没有漂移。
 - `scripts/check_actor_serialization_boundaries.py`：禁止 Actor RPC 使用 JSON，以及 Runtime 依赖 PB/JSON 编解码器。
-- 这些检查已加入 `scripts/run_v2_swift_tests.sh`。
+- 这些检查已加入 `scripts/run_swift_tests.sh`。
 
 功能验证覆盖 PB 标量、嵌套与非法输入、验签及会话绑定、原生 Cluster 传输、房间生命周期、取消、未知提交结果、订阅及预算释放。性能变化需要同配置实测，不因换成 PB 就预先承诺吞吐提升。
 
@@ -99,8 +99,8 @@ Gateway CPU 约下降 10.2%；PostgreSQL CPU 约上升 10.9%。两者平均 CPU 
 
 | 函数 | R167 | R168 |
 |---|---:|---:|
-| V2ActorProtobuf.encode（含固定字段编码） | 8.55% | 1.80% |
-| V2ActorProtobuf.decode（含固定字段解码） | 11.91% | 2.86% |
+| ActorProtobuf.encode（含固定字段编码） | 8.55% | 1.80% |
+| ActorProtobuf.decode（含固定字段解码） | 11.91% | 2.86% |
 | 通用 PBEncoder.encode | 5.20% | 0.30% |
 | 通用 PBDecoder.decode | 6.73% | 0.21% |
 

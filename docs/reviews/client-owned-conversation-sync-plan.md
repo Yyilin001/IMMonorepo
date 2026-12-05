@@ -16,17 +16,17 @@
 | --- | --- |
 | 房间日志、room_sequence、GroupEventPull/Page、裁剪下界与历史不完整标记 | 保留，作为公共内容恢复依据 |
 | 个人 outbox、receipt、用户同步、快照、成员修订与 own_read_watermark | 保留，承担个人事实和授权变化 |
-| group_event_wake_outbox、V2GroupEventWake、NATS 房间提示 | 复用房间级合并发布；确认所有公共变更均覆盖 |
-| V2RoomSubscriptionCoordinator，默认最多 128 个详细订阅 | 保留有界详细订阅，不能承担全部房间的通知覆盖 |
-| V2ConversationUnreadDirectory 的活动游标与周期淘汰 | 替换为房间状态缓存与稳定恢复游标 |
-| PostgresV2RoomSummaryStore、V2RoutedRoomSummaryStore | 拆成按用户目录、按 ID 状态和按 ID 摘要，删除活动排行查询 |
-| PostgresV2RoomMembershipDirectoryStore | 保留原用途：房间成员名册；不能冒充用户房间目录 |
+| group_event_wake_outbox、GroupEventWake、NATS 房间提示 | 复用房间级合并发布；确认所有公共变更均覆盖 |
+| RoomSubscriptionCoordinator，默认最多 128 个详细订阅 | 保留有界详细订阅，不能承担全部房间的通知覆盖 |
+| ConversationUnreadDirectory 的活动游标与周期淘汰 | 替换为房间状态缓存与稳定恢复游标 |
+| PostgresRoomSummaryStore、RoutedRoomSummaryStore | 拆成按用户目录、按 ID 状态和按 ID 摘要，删除活动排行查询 |
+| PostgresRoomMembershipDirectoryStore | 保留原用途：房间成员名册；不能冒充用户房间目录 |
 | 本地 conversation_list_entries、GRDB 投影提交和失效通知 | 保留，统一有效活动计算与批量 UI 更新 |
-| V2RealtimeSessionCoordinator | 保留认证与连接归属，不混入房间恢复业务 |
+| RealtimeSessionCoordinator | 保留认证与连接归属，不混入房间恢复业务 |
 
 ## 3. 协议与服务端读接口
 
-在 Protocol/im_realtime/v2/im_v2.proto 定义新消息并更新当前协议版本，使用 scripts/generate_v2_protobuf.sh 生成两端代码。当前协议版本为 30；接口名称已落实到协议与两端生成代码。
+在 Protocol/im_realtime/realtime.proto 定义新消息并更新当前协议版本，使用 scripts/generate_protobuf.sh 生成两端代码。当前协议版本为 30；接口名称已落实到协议与两端生成代码。
 
 ### UserRoomDirectoryList / Page
 
@@ -68,7 +68,7 @@ Ready 的协议语义固定为监听入口可用，不代表全部成员房间�
 
 ## 5. 客户端持久化与状态归属
 
-新增 V2RoomRecoveryEngine actor，统一拥有目录核对、状态批量刷新、补拉调度和账号级通知合并；可见会话与后台任务只向该引擎提交需求。认证生命周期继续由已有 coordinator 管理。复用 V2GroupEventSyncEngine 的单页拉取与事务应用，移除多个引擎各自全房间轮转的重复职责。
+新增 RoomRecoveryEngine actor，统一拥有目录核对、状态批量刷新、补拉调度和账号级通知合并；可见会话与后台任务只向该引擎提交需求。认证生命周期继续由已有 coordinator 管理。复用 GroupEventSyncEngine 的单页拉取与事务应用，移除多个引擎各自全房间轮转的重复职责。
 
 在当前新库 schema 中直接定义三类持久状态（无需历史迁移）：
 
@@ -120,18 +120,18 @@ Ready 的协议语义固定为监听入口可用，不代表全部成员房间�
 
 | 批次 | 主要文件/模块 | 交付与门禁 |
 | --- | --- | --- |
-| A 合同与类型 | im_v2.proto、Core 状态类型、新库 schema、schema/readiness 与协议生成物 | 目录游标、状态比较、授权失败结果、恢复完成语义；解析/越界/生成物一致性测试 |
+| A 合同与类型 | realtime.proto、Core 状态类型、新库 schema、schema/readiness 与协议生成物 | 目录游标、状态比较、授权失败结果、恢复完成语义；解析/越界/生成物一致性测试 |
 | B 服务端读取 | 新 UserRoomDirectoryStore/Service、RoomSyncStateStore/Service；现有 SummaryStore 拆解；GatewayDomainCommandHandler 与 main.swift | 独立分片目录、状态批量路由、按 ID 摘要；真实 DB 测试与执行计划 |
 | C 在线覆盖 | GroupEventWake、NATS broker、Gateway 会话与新账号变化路由 | 大于 128 房间、多 Gateway、安装监听期间写入、撤销、慢消费者与重连测试 |
 | D 客户端恢复 | 新 RoomRecoveryEngine、GRDB 新状态扩展、GroupEventSync、BackgroundSyncRunner、AvailabilityDrivenSyncRunner | 单一调度所有者、持久任务和公平预算；崩溃/竞态/取消/续传测试 |
-| E UI 投影接入 | V2AppRealtimeRuntime、ConversationDetailStore、本地列表与未读 reducer | 排序、未读、撤回回退、单侧提示、前后台和账号切换的 App 测试 |
+| E UI 投影接入 | AppRealtimeRuntime、ConversationDetailStore、本地列表与未读 reducer | 排序、未读、撤回回退、单侧提示、前后台和账号切换的 App 测试 |
 | F 删除与总验收 | 删除 RoomSummaryList/Page 活动接口、SummaryCursorCodec、RoutedRoomSummaryStore 排名聚合、旧 unread rotation/cycle prune；清理专用测试和配置 | 单一新协议/新库启动，全量回归、实际网关与 App E2E、故障负载、资源清理 |
 
 各批次在同一开发分支有序完成；中间实现可暂时同时存在于源码，但最终不保留双路径选择、旧协议解码或历史升级。删除接口前列出全部调用点并完成替换，最后以旧符号搜索、构建与端到端行为共同验收。
 
 执行依赖固定为 A → B → C → D → E → F。B 的完成条件包括实际物理存储去重、当前 owner 过滤、路由切换与拓扑代际的原子联动，以及网关真实请求测试。拓扑代际不能仅取启动配置的哈希；仅迁移准备或复制完成也不能视作路由已切换。读取遇到归属不确定时返回可重试，不把迁移副本当权威成员状态。C 未完成前不能声称取消周期排行后仍具备全房间实时覆盖；D 未完成前不能取消现有恢复调度；F 完成后不保留任何旧模式开关。
 
-新类型按边界拆文件。不要继续把恢复实现堆进 GRDBV2LocalSyncStore.swift、GatewayDomainCommandHandler 或已有三万行集成测试文件；采用 extension/窄服务和独立测试套件。测试注入时钟与受控挂起点，避免靠固定 sleep 判断正确性。
+新类型按边界拆文件。不要继续把恢复实现堆进 GRDBLocalSyncStore.swift、GatewayDomainCommandHandler 或已有三万行集成测试文件；采用 extension/窄服务和独立测试套件。测试注入时钟与受控挂起点，避免靠固定 sleep 判断正确性。
 
 ## 9. 必须通过的验收
 

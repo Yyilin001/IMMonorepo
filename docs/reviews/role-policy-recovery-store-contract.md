@@ -14,7 +14,7 @@
 
 ## 观察点与角色事件
 
-`v2_group_role_policy_baselines` 独立保存 room、permission revision、membership revision、room sequence 和 admin/member 两套完整集合。它不生成 sourceEventID，不把全局读取 revision 写成两个角色的历史事件 revision。
+`group_role_policy_baselines` 独立保存 room、permission revision、membership revision、room sequence 和 admin/member 两套完整集合。它不生成 sourceEventID，不把全局读取 revision 写成两个角色的历史事件 revision。
 
 读取权限时，角色事件高于观察点的版本优先；其余角色采用基线的完整值，空集合仍为明确禁止。房间全局命令 revision 不回退。基线观察点以下的迟到事件仍记录并验证 receipt，但不改变可见策略；恰好相同 revision 的事实必须与基线对应角色的集合一致。
 

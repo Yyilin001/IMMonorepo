@@ -2,7 +2,7 @@
 
 本批完成 B08 的服务端当前设备撤销入口。App 退出接线、重新登录身份轮换、完整持久 checkpoint 和离线撤销能力仍未完成，B08 保持实施中。
 
-`POST /v2/devices/revoke-current` 接受 `operationID`，只撤销已认证身份中的设备；请求提供非空 `deviceID` 时返回 400。原设备列表的 `/v2/devices/revoke` 继续禁止撤销调用者自身。成功返回 204 和 no-store；无效凭据返回 401，数据库失败返回 503。
+`POST /api/devices/revoke-current` 接受 `operationID`，只撤销已认证身份中的设备；请求提供非空 `deviceID` 时返回 400。原设备列表的 `/api/devices/revoke` 继续禁止撤销调用者自身。成功返回 204 和 no-store；无效凭据返回 401，数据库失败返回 503。
 
 服务与签发/刷新共用账号事务锁。撤销当前 auth device、所有 access/refresh、Push endpoint 资格、持久 Gateway 撤销事件和操作记录在同一事务完成。沿用既有 `revoke_device` journal 类型，不修改 PostgreSQL 25、protocol 27 或 SQLite 173/5 合同。已经鉴权的并发请求可以重放同一操作；事务提交后使用旧凭据重新请求会被认证边界拒绝。这不是离线撤销能力。
 

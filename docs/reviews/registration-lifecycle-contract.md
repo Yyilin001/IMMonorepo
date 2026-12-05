@@ -1,6 +1,6 @@
 # 注册身份与重新登录
 
-2026-09-07，B08 的客户端注册身份阶段。App 已切换至 `V2DeviceRegistrationStore`，注册成功后的新登录不再复用安装级固定 device ID；本地数据库的安装绑定仍独立存在。完整退出 checkpoint、App 当前设备撤销接线和离线补偿尚未完成，B08 保持实施中。
+2026-09-07，B08 的客户端注册身份阶段。App 已切换至 `DeviceRegistrationStore`，注册成功后的新登录不再复用安装级固定 device ID；本地数据库的安装绑定仍独立存在。完整退出 checkpoint、App 当前设备撤销接线和离线补偿尚未完成，B08 保持实施中。
 
 ## 当前合同
 

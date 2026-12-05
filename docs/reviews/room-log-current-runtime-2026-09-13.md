@@ -23,23 +23,23 @@ WAL是实例口径，用户表增量包含后台工作，均不能精确归因�
 
 ## 证据
 
-- load / 0：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-ckyt2uu0`
-- load / 20：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-jaj6gl2j`
-- load / 100000：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-2188lqkx`
-- restart / 0：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-ekm47tol`
-- restart / 100000：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-suqwy8u4`
+- load / 0：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-ckyt2uu0`
+- load / 20：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-jaj6gl2j`
+- load / 100000：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-2188lqkx`
+- restart / 0：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-ekm47tol`
+- restart / 100000：`/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-suqwy8u4`
 
-构建日志：`/tmp/imv2-current-release-build.log`；调度日志：`/tmp/imv2-current-release-acceptance.log`。
+构建日志：`/tmp/im-current-release-build.log`；调度日志：`/tmp/im-current-release-acceptance.log`。
 
-- IMV2ServerApp SHA-256：`e3fde8825dbb591ed0effa6511fbb0266cc17d9f876423718f0e5c29d1f2004a`
-- IMV2GatewayLoadGenerator SHA-256：`3a843e2f206710b054d229ec40590ba4cfb33a207c0ee8c02598b9ef20ec34af`
+- IMServerApp SHA-256：`e3fde8825dbb591ed0effa6511fbb0266cc17d9f876423718f0e5c29d1f2004a`
+- IMGatewayLoadGenerator SHA-256：`3a843e2f206710b054d229ec40590ba4cfb33a207c0ee8c02598b9ef20ec34af`
 
 ## Final personal-event and App acceptance
 
 The current Release personal-event probe deliberately rejected source acknowledgements until all 40 target receipts committed. After SIGKILL, fault removal and restart against the same database, all 40 source events were acknowledged. The complete receipt, user-log and sequence snapshots remained identical. Normal shutdown and owned-resource cleanup passed.
 
-Evidence: `/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/imv2-room-log-load-0asg1pzg/personal-restart-verification.json`: committedBeforeKill=40, unacknowledgedBeforeKill=40, allAcknowledgedAfterRestart=true, originalReceiptsLogsAndSequencesUnchanged=true. Runner log: `/tmp/imv2-personal-ack-restart-v2.log`.
+Evidence: `/var/folders/vz/w13kf0d57l55dt1696pkpj1r0000gn/T/im-room-log-load-0asg1pzg/personal-restart-verification.json`: committedBeforeKill=40, unacknowledgedBeforeKill=40, allAcknowledgedAfterRestart=true, originalReceiptsLogsAndSequencesUnchanged=true. Runner log: `/tmp/im-personal-ack-restart.log`.
 
 The full real-account/TLS/App v5 acceptance passed: three UI tests passed, one existing environment-conditional test skipped, zero failures; the separate headless-wake test passed. The private-hint test checks independent sender/receiver SQLite stores, sender-only visibility, reconnect, the actual conversation UI and App cold restore. Final persistence counts were 16 devices, 4 revoked devices, zero valid access/refresh tokens for revoked devices, and 4 revocation events. HTTP and process exit checks passed.
 
-Evidence directory: `/tmp/imv2-current-private-hint-acceptance-v5`, including app-summary.json, headless-summary.json, http-summary.json and cleanup.log. The dedicated simulator was removed; owned services and PostgreSQL stopped; temporary databases, certificates and keys were removed.
+Evidence directory: `/tmp/im-current-private-hint-acceptance-v5`, including app-summary.json, headless-summary.json, http-summary.json and cleanup.log. The dedicated simulator was removed; owned services and PostgreSQL stopped; temporary databases, certificates and keys were removed.

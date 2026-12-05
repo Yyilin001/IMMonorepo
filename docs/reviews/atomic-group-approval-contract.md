@@ -6,9 +6,9 @@
 
 ## 实现与不变量
 
-`V2GroupInvitationStore.approve` 是必需能力，`V2GroupInvitationService` 不再接收独立 membership service。Account 入口传入同库 store 和容量 profile。旧 prepare/complete/release 三阶段 API 已移除；没有运行时类型转换或退回旧流程。
+`GroupInvitationStore.approve` 是必需能力，`GroupInvitationService` 不再接收独立 membership service。Account 入口传入同库 store 和容量 profile。旧 prepare/complete/release 三阶段 API 已移除；没有运行时类型转换或退回旧流程。
 
-`PostgresV2RoomMembershipStore.change(in:)` 是事务内部原语，普通成员变更与审批复用同一份成员权限、room/shard admission、历史区间、revision/sequence、事件、冻结受众、plan、outbox、operation SQL。审批在调用它后、同一事务内递增邀请码使用量和提交 approved 决策。事务提交失败或任一步骤抛错，全部业务效果一起回滚；确定未接受的限额/成员冲突不写审批占位。
+`PostgresRoomMembershipStore.change(in:)` 是事务内部原语，普通成员变更与审批复用同一份成员权限、room/shard admission、历史区间、revision/sequence、事件、冻结受众、plan、outbox、operation SQL。审批在调用它后、同一事务内递增邀请码使用量和提交 approved 决策。事务提交失败或任一步骤抛错，全部业务效果一起回滚；确定未接受的限额/成员冲突不写审批占位。
 
 锁顺序以同一审核人/成员操作者的 operation advisory lock 开始，然后锁 room，再锁成员和申请/邀请码；内部成员变更重入已有 operation/room 锁，不开启第二个事务。创建、撤销、拒绝邀请的权限写检查也先锁 room 再锁 member，避免与普通成员写形成反向锁顺序。
 
@@ -24,7 +24,7 @@
 
 环境：macOS / Swift 6.3.3、专用 PostgreSQL 16.13，`127.0.0.1:56440/im_remediation`，迁移使用独立 `im_remediation_owner2`。均为显式可销毁测试数据库。
 
-最终 `IMV2Server` 定向 `swift test --disable-build-manifest-caching --disable-automatic-resolution --jobs 4`：10 tests / 2 suites 通过，包括参数化用例。
+最终 `IMServer` 定向 `swift test --disable-build-manifest-caching --disable-automatic-resolution --jobs 4`：10 tests / 2 suites 通过，包括参数化用例。
 
 - 在 outbox INSERT、邀请码用量 UPDATE、申请 approved UPDATE 后由真实 PostgreSQL trigger 抛错，逐字段比较 room/admission/shard/成员/申请/邀请快照及 event/plan/target/outbox/operation 数量，全部恢复原值。
 - 从 membership revision 7 / room sequence 11 审批，断言申请保存输入 revision 7，成员回执保存结果 revision 8 / sequence 12。覆盖 standard 和 hybrid 冻结受众；10 路并发同操作重放没有新增效果；随后真实成员移除及审核人失去群成员资格仍重放原决策。

@@ -4,15 +4,15 @@
 
 ## 运行前提
 
-数据库从当前 `IMV2/sql/schema.sql` 初始化，包含 `forward_work_replay_audit` 和不可变审计 trigger。启动前验证 Swift 与 SQL readiness。转发 export、任务和媒体标识的幂等约束保留；不执行旧 schema 升级。
+数据库从当前 `IM/sql/schema.sql` 初始化，包含 `forward_work_replay_audit` 和不可变审计 trigger。启动前验证 Swift 与 SQL readiness。转发 export、任务和媒体标识的幂等约束保留；不执行旧 schema 升级。
 
-接口只注册在独立、loopback 绑定的 `IMV2OperatorServerApp`，复用现有 operator replay bearer 凭据和服务配置的审计 principal，不接受普通账户或群管理员身份。运维访问沿用受控的 operator 通道。
+接口只注册在独立、loopback 绑定的 `IMOperatorServerApp`，复用现有 operator replay bearer 凭据和服务配置的审计 principal，不接受普通账户或群管理员身份。运维访问沿用受控的 operator 通道。
 
-Operator 的 `IM_V2_ROOM_SHARD_STORES_JSON` 显式登记可操作 owner，格式与 Gateway 一致：`shard_id`、`database_url`、`schema: im_v2`。数据库连接预算包含控制库、user store 和 room owner 的去重物理连接池。省略 registry 时没有可恢复的 forward owner；未知 shard 返回 404，不扫描其他数据库或回退控制库。本地 Compose 为其登记 `rooms-primary`。
+Operator 的 `IM_ROOM_SHARD_STORES_JSON` 显式登记可操作 owner，格式与 Gateway 一致：`shard_id`、`database_url`、`schema: im`。数据库连接预算包含控制库、user store 和 room owner 的去重物理连接池。省略 registry 时没有可恢复的 forward owner；未知 shard 返回 404，不扫描其他数据库或回退控制库。本地 Compose 为其登记 `rooms-primary`。
 
 ## 单次恢复请求
 
-`POST /internal/v2/forward-work/replay`，使用既有 operator bearer 认证。下面字段需替换为本次故障的真实定位与新的操作 UUID；重试同一恢复动作始终保留 operationID。
+`POST /internal/api/forward-work/replay`，使用既有 operator bearer 认证。下面字段需替换为本次故障的真实定位与新的操作 UUID；重试同一恢复动作始终保留 operationID。
 
 ```json
 {

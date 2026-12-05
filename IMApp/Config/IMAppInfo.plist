@@ -31,14 +31,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>IMDemoLoginEnabled</key>
 	<true/>
-	<key>IMV2AccountBaseURL</key>
-	<string>$(IM_V2_ACCOUNT_BASE_URL)</string>
-	<key>IMV2GatewayHost</key>
-	<string>$(IM_V2_GATEWAY_HOST)</string>
-	<key>IMV2GatewayPort</key>
-	<string>$(IM_V2_GATEWAY_PORT)</string>
-	<key>IMV2PushEnvironment</key>
-	<string>$(IM_V2_PUSH_ENVIRONMENT)</string>
+	<key>IMAccountBaseURL</key>
+	<string>$(IM_ACCOUNT_BASE_URL)</string>
+	<key>IMGatewayHost</key>
+	<string>$(IM_GATEWAY_HOST)</string>
+	<key>IMGatewayPort</key>
+	<string>$(IM_GATEWAY_PORT)</string>
+	<key>IMPushEnvironment</key>
+	<string>$(IM_PUSH_ENVIRONMENT)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>

@@ -6,7 +6,7 @@
 
 ## 请求与凭据使用同一个会话边界
 
-`V2SessionHTTPAuthorization` 同时提供业务客户端需要的凭据和 HTTP transport。App 激活账号时固定 `V2AuthSessionEpoch`，把同一个值作为这两个依赖传入公共身份查询、本人资料、设备会话、群邀请、媒体上传、媒体下载解析和资料视图客户端。Push 的现有 convenience initializer 也复用此边界，退出清理仍使用单独的清理代次。
+`SessionHTTPAuthorization` 同时提供业务客户端需要的凭据和 HTTP transport。App 激活账号时固定 `AuthSessionEpoch`，把同一个值作为这两个依赖传入公共身份查询、本人资料、设备会话、群邀请、媒体上传、媒体下载解析和资料视图客户端。Push 的现有 convenience initializer 也复用此边界，退出清理仍使用单独的清理代次。
 
 凭据获取前后、发送前及收到响应或传输错误后均复核账号代次与任务取消。旧账号请求不能获取新登录的凭据，其迟到成功、401、403 和网络错误不能作为新账号的结果返回。HTTP 边界没有实现刷新 transport 的协议，避免把刷新请求递归接回自身。
 

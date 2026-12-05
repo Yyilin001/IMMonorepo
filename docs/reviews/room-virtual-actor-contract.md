@@ -1,6 +1,6 @@
 # 房间 Actor 运行合同
 
-当前部署只有一个具备主库写入权的 Room Core。Gateway 可部署在多台服务器，通过已认证的内部连接访问固定 Core。Room Actor 在 Core 进程内串行维护房间顺序，持久化成功后返回发送回执。进程替换须排空旧实例，异常退出则按主库实例标记及旧会话完成排除。当前路径和验收标准见[房间日志及 CDC 方案](../../IMV2/docs/00-foundation/ADR-017-direct-room-event-log.md)和[单活 Core 部署](../../IMV2Server/README.md#单活-room-core-部署)。
+当前部署只有一个具备主库写入权的 Room Core。Gateway 可部署在多台服务器，通过已认证的内部连接访问固定 Core。Room Actor 在 Core 进程内串行维护房间顺序，持久化成功后返回发送回执。进程替换须排空旧实例，异常退出则按主库实例标记及旧会话完成排除。当前路径和验收标准见[房间日志及 CDC 方案](../../IM/docs/00-foundation/ADR-017-direct-room-event-log.md)和[单活 Core 部署](../../IMServer/README.md#单活-room-core-部署)。
 
 ## 已退役的多 Host 设计记录
 
@@ -10,12 +10,12 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `IMV2ActorContracts` | 逻辑房间身份、数据 Owner、完整 activation token、调用结果和资源限制 |
-| `IMV2ActorRuntime` | Directory、唯一的本地 Host、恢复、FIFO 执行、生命周期 pin、排空和回收 |
-| `IMV2ActorCluster` | 已认证集群传输、固定三投票节点的归属日志、分区迁移和归属缓存 |
-| `IMV2Server` / `IMV2ServerInfrastructure` | 领域执行器、业务 SQL、数据 Owner 校验和持久业务结果 |
-| `IMV2ActorApplication` | 节点注册、依赖组装、控制层客户端与有序停机 |
-| `IMV2PlacementControlApp` | 独立控制进程，持久化投票、日志、提交位置和快照 |
+| `IMActorContracts` | 逻辑房间身份、数据 Owner、完整 activation token、调用结果和资源限制 |
+| `IMActorRuntime` | Directory、唯一的本地 Host、恢复、FIFO 执行、生命周期 pin、排空和回收 |
+| `IMActorCluster` | 已认证集群传输、固定三投票节点的归属日志、分区迁移和归属缓存 |
+| `IMServer` / `IMServerInfrastructure` | 领域执行器、业务 SQL、数据 Owner 校验和持久业务结果 |
+| `IMActorApplication` | 节点注册、依赖组装、控制层客户端与有序停机 |
+| `IMPlacementControlApp` | 独立控制进程，持久化投票、日志、提交位置和快照 |
 
 业务入口通过逻辑 RoomID 调用 typed client。Directory 先确定数据 Owner，再按控制层已提交的分区归属定位 Actor Host。数据存放在哪个数据库，与 Actor 当前在哪个进程执行，是两种独立归属；分区迁移不会隐式迁移房间数据。
 
@@ -37,11 +37,11 @@ Host 注册绑定逻辑 HostID 和本次进程 incarnation。即使 Host 当前�
 
 ### 激活与生命周期
 
-`V2RoomActivationHost` 是生产路径中唯一的本地实例管理者。同一房间的首次恢复共享一个任务；等待者取消不会取消其他调用者仍在使用的实际恢复工作。
+`RoomActivationHost` 是生产路径中唯一的本地实例管理者。同一房间的首次恢复共享一个任务；等待者取消不会取消其他调用者仍在使用的实际恢复工作。
 
 Host 将已提交分区归属、进程 incarnation 和本地激活代次绑定到完整 token。恢复完成后重新验证执行资格，再发布 ready；旧 token 不能调用新实例。
 
-后台查询、订阅、媒体授权和维护通过 Host 签发的 `V2RoomActivationLifetime` 保留实际生命周期。token 可以参与传输和身份核对，但 token 本身不能构造这个本地能力。
+后台查询、订阅、媒体授权和维护通过 Host 签发的 `RoomActivationLifetime` 保留实际生命周期。token 可以参与传输和身份核对，但 token 本身不能构造这个本地能力。
 
 回收先关闭准入，再等待恢复、排队和执行轮次、reservation、生命周期 pin 和执行器关闭实际完成，最后移除实例。请求取消、调用超时或停机等待超时，都不能提前释放仍在执行的工作。排空未完成时，上层继续保留数据库和线程资源。
 
@@ -57,7 +57,7 @@ Host 将已提交分区归属、进程 incarnation 和本地激活代次绑定�
 
 ### 分区迁移与节点停机
 
-生产迁移入口是 `V2RoomActorApplication.transferRoomPartition`：
+生产迁移入口是 `RoomActorApplication.transferRoomPartition`：
 
 1. 确认后继 Host 的完整注册身份及数据 shard 访问资格。
 2. 在控制日志提交分区撤回，关闭旧分区的新准入。
@@ -73,7 +73,7 @@ Host 将已提交分区归属、进程 incarnation 和本地激活代次绑定�
 
 ### 崩溃排除与自动接管
 
-崩溃节点不能提供排空证明。Docker 部署使用独立 `IMV2RoomHostSupervisorApp`，持有仅含 Placement 读、写、排除权限的 caller 身份。三个独立投票进程不依赖房间 Host 的存活。手工启动且没有可信实例绑定的 Host，不能靠不可达、计时器或 gossip down 自动授予后继资格。
+崩溃节点不能提供排空证明。Docker 部署使用独立 `IMRoomHostSupervisorApp`，持有仅含 Placement 读、写、排除权限的 caller 身份。三个独立投票进程不依赖房间 Host 的存活。手工启动且没有可信实例绑定的 Host，不能靠不可达、计时器或 gossip down 自动授予后继资格。
 
 监督启动器将准确容器 ID、daemon ID、启动时间与 Host incarnation 持久绑定。Host 在启动门发布本次实际身份；绑定清单落盘后才放行数据库连接和注册。容器重启、身份变化、daemon 变化、特权或宿主 PID 模式均拒绝使用原绑定。删除只针对完整容器 ID，且必须确认实例实际不存在。
 
@@ -90,13 +90,13 @@ Gateway 在建立任何 Host 数据库连接池前生成一次 Actor 配置，�
 
 数据库收尾核对完整 incarnation、PID 与 backend start，使用等待实际退出的 `pg_terminate_backend`；信号发送成功不等于收尾完成。观察连接不得使用旧身份或事务快照。当前明确拒绝 prepared transactions，避免两阶段事务在会话结束后继续存在。数据库不可用、权限错误、取消或超时都不能推进归属。
 
-`V2RoomHostExclusionProof` 是包内原生能力，不能从 RPC 数据构造。证书绑定准确 Host/incarnation、shard、控制组及稳定操作 ID，由专用排除身份签名。旧证明重放不能退役新 incarnation；跨 shard 部分完成沿用原操作继续，不伪造跨 shard 原子提交。
+`RoomHostExclusionProof` 是包内原生能力，不能从 RPC 数据构造。证书绑定准确 Host/incarnation、shard、控制组及稳定操作 ID，由专用排除身份签名。旧证明重放不能退役新 incarnation；跨 shard 部分完成沿用原操作继续，不伪造跨 shard 原子提交。
 
 恢复日志使用 PB、SHA-256、独占文件锁、原子替换和文件/目录 fsync。正常 open 不重建丢失或损坏的历史。Supervisor 重启先收尾并退役待恢复身份，再放行显式配置的新代次，随后继续接管。新代次使用新的启动门、意图和清单；禁止手工重启旧绑定容器。全体 Host 都退役时保持不可用，清除失效后继引用后，新代次才能注册恢复。
 
-Supervisor 串行持有一个长期 `V2RoomHostControlSession`，用于检查、退役和接管。不会每轮重建 ClusterSystem；失败启动先完整关闭再重试，正常退出先取消并等待实际工作、关闭控制会话，再释放库存、日志、HTTP 和 SQL 资源。运维 CLI 的独立短期检查仍在自己的进程内创建并关闭客户端。
+Supervisor 串行持有一个长期 `RoomHostControlSession`，用于检查、退役和接管。不会每轮重建 ClusterSystem；失败启动先完整关闭再重试，正常退出先取消并等待实际工作、关闭控制会话，再释放库存、日志、HTTP 和 SQL 资源。运维 CLI 的独立短期检查仍在自己的进程内创建并关闭客户端。
 
-部署步骤和完整配置见 [Host 监督部署说明](../../IMV2/docs/10-operations/room-host-supervision.md)。Docker Engine 的 Unix socket HTTP 请求显式提供 Host 头；该 JSON 属于部署 API，不进入 Actor 消息协议。
+部署步骤和完整配置见 [Host 监督部署说明](../../IM/docs/10-operations/room-host-supervision.md)。Docker Engine 的 Unix socket HTTP 请求显式提供 Host 头；该 JSON 属于部署 API，不进入 Actor 消息协议。
 
 ### 控制历史与容量
 
@@ -110,7 +110,7 @@ Supervisor 串行持有一个长期 `V2RoomHostControlSession`，用于检查、
 
 检查点仍有 65,536 份记录和 16 MiB 的防御性上限。状态机为新生命周期工作预留终止记录和编码空间，容量不足拒绝新控制步骤；已承诺的收尾及回执证明仍保留。拒绝结果与 barrier 不进入成功归档。业务消息的持久成功结果不受此控制归档回收影响。
 
-`IMV2PlacementControlApp --inspect` 从真实多数派输出每个 shard 的归属、注册、迁移及归档数量/字节/终止预留。占用加预留达到任一上限 80% 时标记 `nearCapacity`；不能用落后副本或 Gateway 缓存替代成功结果。各 shard 单独线性一致，不构成跨 shard 原子读取。
+`IMPlacementControlApp --inspect` 从真实多数派输出每个 shard 的归属、注册、迁移及归档数量/字节/终止预留。占用加预留达到任一上限 80% 时标记 `nearCapacity`；不能用落后副本或 Gateway 缓存替代成功结果。各 shard 单独线性一致，不构成跨 shard 原子读取。
 
 监督代次记录回收已接入：成功监控轮次后仅处理已被新实例替换、且不再被注册/Owner/迁移/待恢复意图引用的旧代次。重新核对 Docker 不可逆排除和全部 SQL 会话收尾后，原子修改可写私有部署文档，记录完整绑定及稳定删除 ID；关闭实际文件工作后删除准确旧文件并同步目录。中途重启先继续删除队列，再放行启动。当前和待删除条目合计上限 256，已完成历史不持续累积。最新文件占用拒删及两种删除中断检查通过。
 
@@ -135,6 +135,6 @@ Supervisor 串行持有一个长期 `V2RoomHostControlSession`，用于检查、
 | 控制日志按载荷压缩 | 未满条数时可按载荷压缩；未完成的回复阻止压缩，恢复后保留原成功证明 |
 | 全部 Host 已退役且待迁移后继失效 | 不授予虚假归属；取消失效引用后，新代次注册并接管，针对性检查通过 |
 
-历史多 Host 崩溃演练曾使用 `IMV2/scripts/test_v2_native_host_crash.py`，该脚本随多 Host 入口退役。原演练要求随机独立 `colima-imv2-native-*` context、固定源快照及三个成功构建的 Linux Release 产品摘要。[2026-11-01 结果](../verification/native-host-crash-20261101.json)中的崩溃接管、Supervisor 重启续作、代次替换、旧记录回收和短暂断网不授予归属均通过。三个 Placement 投票进程、两个 Host、Supervisor、PostgreSQL 与探针运行在同一隔离 Linux 虚拟机；故障由实际进程强杀、数据库暂停和 Docker 网络断开触发。该证据不替代生产多机分区、主机失效、持续负载或真实 App/Gateway 全链路验收。演练容器、网络和私有配置已清理；此前保留的虚拟机与构建缓存已在后续 G06/G10 验证完成后删除，最终清理记录见[Linux 读取证据](../verification/local-media-linux-20261101.json)。
+历史多 Host 崩溃演练曾使用 `IM/scripts/test_native_host_crash.py`，该脚本随多 Host 入口退役。原演练要求随机独立 `colima-im-native-*` context、固定源快照及三个成功构建的 Linux Release 产品摘要。[2026-11-01 结果](../verification/native-host-crash-20261101.json)中的崩溃接管、Supervisor 重启续作、代次替换、旧记录回收和短暂断网不授予归属均通过。三个 Placement 投票进程、两个 Host、Supervisor、PostgreSQL 与探针运行在同一隔离 Linux 虚拟机；故障由实际进程强杀、数据库暂停和 Docker 网络断开触发。该证据不替代生产多机分区、主机失效、持续负载或真实 App/Gateway 全链路验收。演练容器、网络和私有配置已清理；此前保留的虚拟机与构建缓存已在后续 G06/G10 验证完成后删除，最终清理记录见[Linux 读取证据](../verification/local-media-linux-20261101.json)。
 
-之前通过的数据库边界证据为 `/private/tmp/imv2-native-database-edges-20261012/edge-result/result.json`；完整 Linux 正常停机及应用栈证据为 `/private/tmp/imv2-native-linux-app-20261012/runs/run-bed1a6c43f4b4ac199a0e7e3e6ffecab/result.json`。它们分别证明自己的场景；当前崩溃证据单独取得，不由旧正常退出结果推导。
+之前通过的数据库边界证据为 `/private/tmp/im-native-database-edges-20261012/edge-result/result.json`；完整 Linux 正常停机及应用栈证据为 `/private/tmp/im-native-linux-app-20261012/runs/run-bed1a6c43f4b4ac199a0e7e3e6ffecab/result.json`。它们分别证明自己的场景；当前崩溃证据单独取得，不由旧正常退出结果推导。

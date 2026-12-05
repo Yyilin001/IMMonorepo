@@ -1,0 +1,3 @@
+import IMServerContracts
+
+extension ActorInvitationCoordinator: GroupInvitationOperationHandling {}

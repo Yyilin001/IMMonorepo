@@ -4,7 +4,7 @@
 
 ## 持久顺序
 
-`V2AuthSession` 的终态删除在原有串行 credential IO 所有者内完成四步：读取旧凭据；将稳定的 `pendingRevocationOperationID` 写入同一个凭据记录；把旧 user/device/capability/deadline/operation 写入独立撤销队列；最后删除登录凭据。队列保存成功是删除前置条件，过程不调用网络、不刷新令牌。
+`AuthSession` 的终态删除在原有串行 credential IO 所有者内完成四步：读取旧凭据；将稳定的 `pendingRevocationOperationID` 写入同一个凭据记录；把旧 user/device/capability/deadline/operation 写入独立撤销队列；最后删除登录凭据。队列保存成功是删除前置条件，过程不调用网络、不刷新令牌。
 
 - 原凭据标记保存失败：保留凭据，App 更早保存的文件退出标记继续禁止恢复。
 - 标记成功、队列失败：保留标记和凭据，冷启动只重试交接，不恢复登录态。
@@ -17,7 +17,7 @@
 
 ## 独立队列
 
-一个凭据 service 对应一个 `V2DeviceRevocationStore` owner。队列只保存撤销能力及其旧身份，不保存 access/refresh token，不引用新会话或 `V2AuthSession`。App 生产组装必须注入真实队列；旧签名的便利初始化器只存在于测试 target，并显式使用内存假实现。
+一个凭据 service 对应一个 `DeviceRevocationStore` owner。队列只保存撤销能力及其旧身份，不保存 access/refresh token，不引用新会话或 `AuthSession`。App 生产组装必须注入真实队列；旧签名的便利初始化器只存在于测试 target，并显式使用内存假实现。
 
 Keychain account 为 `device-revocation-outbox-v1`，版本为 1，最多 256 条。保存通过单个 Keychain item 的同步替换完成；损坏、版本错误、容量溢出和同操作/同设备冲突均失败并保留原数据。一个 owner 内没有跨 await 的读改写窗口。
 

@@ -12,8 +12,8 @@
 一次性准备 SDK：
 
 ```sh
-python3 scripts/prepare_v2_linux_sdk.py --docker-context colima-imv2-x86
-python3 scripts/build_v2_linux_release.py --check
+python3 scripts/prepare_linux_sdk.py --docker-context colima-im-x86
+python3 scripts/build_linux_release.py --check
 ```
 
 如果 SDK 已安装且校验通过，准备脚本不启动 Docker、不重新下载。首次生成时需要可用的 Docker、Git 和网络；生成器从固定的官方仓库 revision 构建，再从固定镜像提取 Linux 头文件和运行库。它不会在容器里编译业务源码。其他电脑可使用自己的 Docker context。
@@ -21,7 +21,7 @@ python3 scripts/build_v2_linux_release.py --check
 ## 编译与增量缓存
 
 ```sh
-python3 scripts/build_v2_linux_release.py
+python3 scripts/build_linux_release.py
 ```
 
 默认构建八个部署程序，使用 8 个 SwiftPM 并发任务，持久缓存位于仓库 `.build-linux-glibc-6.4.2`。Swift 优化器内部还可能使用额外线程；`--jobs` 不是进程的硬性 CPU 上限。
@@ -31,7 +31,7 @@ python3 scripts/build_v2_linux_release.py
 只验证一个产品时可以使用：
 
 ```sh
-python3 scripts/build_v2_linux_release.py --product IMV2AccountServerApp
+python3 scripts/build_linux_release.py --product IMAccountServerApp
 ```
 
 部分产品构建不会覆盖完整镜像的 `current.json`。源码变更、工具链、SDK、构建参数和依赖补丁都可能使受影响模块重新编译；不保证任意变更都只需几秒。
@@ -48,17 +48,17 @@ SwiftNIO 2.104.0 中四处 `fts/stat` 使用在这个交叉 SDK 下需要显式�
 
 ```sh
 release_context="$(python3 -c 'import json; print(json.load(open("build/native-linux-release/current.json"))["run"])')"
-docker build --platform linux/amd64 -t imv2localaccount-v2server \
+docker build --platform linux/amd64 -t imlocalaccount-server \
   -f "$release_context/Dockerfile" "$release_context"
-python3 scripts/verify_v2_linux_release.py "$release_context" \
-  --runtime-image imv2localaccount-v2server
+python3 scripts/verify_linux_release.py "$release_context" \
+  --runtime-image imlocalaccount-server
 ```
 
 Dockerfile 不运行 `swift build`，保留现有镜像内程序路径、ImageMagick 限制和运行环境。打包时检查八个 ELF 的动态库，并运行图片 worker 自检。
 
 独立验证脚本复核产物哈希，在无网络的临时 Linux amd64 容器内检查运行库、八个程序的加载依赖，并实际生成 320/1280 两档 PNG 预览和源尺寸信息。它只清理自己创建的临时容器，不操作数据库或线上服务。结果写入产物目录的 `runtime-verification.json`。这证明 Linux 加载与 worker 路径可运行，不代替数据库、选举、鉴权和消息收发的完整验收。
 
-Apple Silicon 上的 `IMV2/scripts/run_v2_local_account_stack.sh` 已接入相同构建脚本；其他宿主机保留原有 Linux 容器构建路径。该脚本会启动本地环境，单纯编译请使用上面的 Python 构建命令。
+Apple Silicon 上的 `IM/scripts/run_local_account_stack.sh` 已接入相同构建脚本；其他宿主机保留原有 Linux 容器构建路径。该脚本会启动本地环境，单纯编译请使用上面的 Python 构建命令。
 
 构建成功不会自动上传镜像、更新 ECS 或发布 TestFlight；部署继续使用独立的健康检查与回滚流程。
 

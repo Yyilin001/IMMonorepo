@@ -86,7 +86,7 @@ B/C/D/E 可以按文件所有权分工；Core/schema 和 App 装配分别由固�
 
 ### 1.2 备注与群昵称的具体纵向合同
 
-- 备注：`GET/PUT /v2/profile-presentations/contact-aliases/{target}`；昵称：`GET/PUT /v2/profile-presentations/groups/{room}/nickname`；各自在同路径下 `POST operations/recover`。
+- 备注：`GET/PUT /api/profile-presentations/contact-aliases/{target}`；昵称：`GET/PUT /api/profile-presentations/groups/{room}/nickname`；各自在同路径下 `POST operations/recover`。
 - GET 返回本人可编辑字段的 typed snapshot，包含 actor、scope、可空 value/revision；它不是目标公开资料的展示 lease。当前关系/成员资格仍由服务端检查。
 - PUT 的不可变 command 包含 actor/scope/operationID、expectedRevision、规范化目标值、firstSubmissionDeadline；回执校验身份、指纹、目标值及提交 revision。nil 基线表示此前没有该字段记录，不能表示“忽略版本”。
 - 备注/昵称在保存时按编辑器已观察基线立即冻结 command，与公共 work 同事务入库；不在队首自动替换 expectedRevision。未知结果先 query；close 与 execute 同锁。后继不会越过未知前序。冲突后显式刷新仅更新基线并保留输入，用户重新应用才建立新 operation。
@@ -116,9 +116,9 @@ B/C/D/E 可以按文件所有权分工；Core/schema 和 App 装配分别由固�
 
 | 次序 | 落点 | 完成条件 |
 | --- | --- | --- |
-| 1 | Core `MemberAdministrationOperation`、Server `PostgresV2MemberAdministrationStore` | 已有类型/store 编译检查；补当前 schema/readiness、目标成员代次、原回执与权限检查顺序，真实 PostgreSQL 事务回滚与关闭竞争测试 |
+| 1 | Core `MemberAdministrationOperation`、Server `PostgresMemberAdministrationStore` | 已有类型/store 编译检查；补当前 schema/readiness、目标成员代次、原回执与权限检查顺序，真实 PostgreSQL 事务回滚与关闭竞争测试 |
 | 2 | RoomRef、账户 HTTP composition root、route registry | admission/submit/recover 三入口真正可达；提交重验权限和 CAS；账户服务不绕过 owner 直接写房间 |
-| 3 | ClientKit `V2MemberAdministrationWork` 与准备服务 | 已有 draft/store/client；补固定确认窗口、跨 activation 处置、原子冻结、观察流、公共 dispatcher，重启不续期 |
+| 3 | ClientKit `MemberAdministrationWork` 与准备服务 | 已有 draft/store/client；补固定确认窗口、跨 activation 处置、原子冻结、观察流、公共 dispatcher，重启不续期 |
 | 4 | App 群管理 Store/Service/View 与 Runtime | stale 禁新动作、原操作独立核对、明确重新确认；离页不撤销持久操作；UI 只从持久事实显示完成 |
 | 5 | 旧 lane/API/表字段及 Gateway 分派 | 新纵向通过后删除 mute/remove 旧执行；旧无 admission 请求明确拒绝且不调用领域写入；测试改验拒绝而非删除覆盖 |
 | 6 | SQLite/PostgreSQL、Core/ClientKit/Server/App 回归 | 满额、磁盘失败、失权、成员离群再加入、截止前后、提交与关闭竞争、提交成功后丢响应、重启及 owner 切换逐项有证据 |
@@ -155,14 +155,14 @@ B/C/D/E 可以按文件所有权分工；Core/schema 和 App 装配分别由固�
 
 ### 修改落点
 
-- [IMV2Core](../../IMV2Core/Sources/IMV2Core)：新增 operation 身份/结果/恢复合同、确定性指纹编码、策略强类型。
-- [协议](../../Protocol/im_realtime/v2/im_v2.proto)：登记修改后的 command/result/recovery shape；同次更新 protocol version 与两端生成代码。
-- [schema.sql](../../IMV2/sql/schema.sql)、[V2LocalSchema](../../IMV2ClientKit/Sources/IMV2ClientKit/V2LocalSchema.swift)：画出目标字段/约束与去除项，先完成实际 schema diff。
-- [V2SchemaReadiness](../../IMV2Server/Sources/IMV2ServerInfrastructure/V2SchemaReadiness.swift)：为新增表、索引、函数及不变量登记 readiness。
+- [IMCore](../../IMCore/Sources/IMCore)：新增 operation 身份/结果/恢复合同、确定性指纹编码、策略强类型。
+- [协议](../../Protocol/im_realtime/realtime.proto)：登记修改后的 command/result/recovery shape；同次更新 protocol version 与两端生成代码。
+- [schema.sql](../../IM/sql/schema.sql)、[LocalSchema](../../IMClientKit/Sources/IMClientKit/LocalSchema.swift)：画出目标字段/约束与去除项，先完成实际 schema diff。
+- [SchemaReadiness](../../IMServer/Sources/IMServerInfrastructure/SchemaReadiness.swift)：为新增表、索引、函数及不变量登记 readiness。
 
 ### 必须产出的端点登记清单
 
-对 `V2Vapor*Routes`、Gateway 命令分发和所有 App service 调用交叉盘点，建立测试可读的穷尽注册，而不是只列 URL。每项必须登记：
+对 `Vapor*Routes`、Gateway 命令分发和所有 App service 调用交叉盘点，建立测试可读的穷尽注册，而不是只列 URL。每项必须登记：
 
 ```text
 kind / HTTP或protobuf入口 / 生产装配调用方
@@ -188,13 +188,13 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 | 现有文件/区域 | 动作 |
 | --- | --- |
-| [V2SecureURLSession](../../IMV2ClientKit/Sources/IMV2ClientNetwork/V2SecureURLSession.swift) | 保留安全配置，扩展 metrics delegate、按任务取消与有界响应收集 |
-| [V2SessionHTTPAuthorization](../../IMV2ClientKit/Sources/IMV2ClientKit/V2SessionHTTPAuthorization.swift) | 保留 epoch/token 栅栏；提供刷新结果给语义执行器，清楚区分普通 401 与会话终止 |
-| [V2HTTPAuthTransport](../../IMV2ClientKit/Sources/IMV2ClientKit/V2HTTPAuthTransport.swift) 及 HTTP clients | 归一化状态码、错误码、Retry-After、协议失败；不再压成无信息 networkFailure |
-| ClientKit 新 Networking 区域 | V2HTTPExecutor、V2AccountWorkScheduler、V2QueryCoordinator、V2QualityObserver、V2NetworkMetrics |
-| [V2AppStore](../../IMApp/IMApp/V2/V2AppStore.swift) 与 [V2AppRealtimeRuntime](../../IMApp/IMApp/V2/V2AppRealtimeRuntime.swift) | 新 V2AccountRuntime 装配；网络恢复所有权移出 UI；HTTP/TCP 独立可用 |
-| [V2ClientSessionBootstrapper](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ClientSessionBootstrapper.swift) 与 [V2AccountLocalStoreOwner](../../IMV2ClientKit/Sources/IMV2ClientKit/V2AccountLocalStoreOwner.swift) | 本地只读恢复与在线认证激活分开；Keychain/安装/退出标记仍是开启本地投影的前提 |
-| [V2ClientRuntime](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ClientRuntime.swift) | 连接就绪与追赶分开，及时启动心跳/reader，等待者取消不取消整个账户运行时 |
+| [SecureURLSession](../../IMClientKit/Sources/IMClientNetwork/SecureURLSession.swift) | 保留安全配置，扩展 metrics delegate、按任务取消与有界响应收集 |
+| [SessionHTTPAuthorization](../../IMClientKit/Sources/IMClientKit/SessionHTTPAuthorization.swift) | 保留 epoch/token 栅栏；提供刷新结果给语义执行器，清楚区分普通 401 与会话终止 |
+| [HTTPAuthTransport](../../IMClientKit/Sources/IMClientKit/HTTPAuthTransport.swift) 及 HTTP clients | 归一化状态码、错误码、Retry-After、协议失败；不再压成无信息 networkFailure |
+| ClientKit 新 Networking 区域 | HTTPExecutor、AccountWorkScheduler、QueryCoordinator、QualityObserver、NetworkMetrics |
+| [AppStore](../../IMApp/IMApp/Features/AppStore.swift) 与 [AppRealtimeRuntime](../../IMApp/IMApp/Features/AppRealtimeRuntime.swift) | 新 AccountRuntime 装配；网络恢复所有权移出 UI；HTTP/TCP 独立可用 |
+| [ClientSessionBootstrapper](../../IMClientKit/Sources/IMClientKit/ClientSessionBootstrapper.swift) 与 [AccountLocalStoreOwner](../../IMClientKit/Sources/IMClientKit/AccountLocalStoreOwner.swift) | 本地只读恢复与在线认证激活分开；Keychain/安装/退出标记仍是开启本地投影的前提 |
+| [ClientRuntime](../../IMClientKit/Sources/IMClientKit/ClientRuntime.swift) | 连接就绪与追赶分开，及时启动心跳/reader，等待者取消不取消整个账户运行时 |
 
 调度器先支持 query 与一个独立测试 command lane；W2/W3 将实际业务全部接入。不能在底层包装库和调度器各重试一层。
 
@@ -216,10 +216,10 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 ### 修改落点
 
-- [V2PublicIdentitySettingsUI](../../IMApp/IMApp/V2/V2PublicIdentitySettingsUI.swift)：store 只维护编辑草稿、观察保存 intent；生成 operation 的逻辑移到持久化 Service。
-- [V2HTTPOwnProfileClient](../../IMV2ClientKit/Sources/IMV2ClientKit/V2HTTPOwnProfileClient.swift)：字段 patch、原回执/当前快照分离、recover/close，统一错误。
-- 新 `V2ProfileIntent`/`V2ProfileIntentEngine`/GRDB payload：原子保存意图、附件引用及公共 work；同 profile 顺序。
-- [V2VaporProfileUpdateRoutes](../../IMV2Server/Sources/IMV2ServerHTTP/V2VaporProfileUpdateRoutes.swift)、[PostgresV2ProfileUpdateStore](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfileUpdateStore.swift)：提交与关闭共享锁，写不可变原回执和确定终态；保持资源绑定/GC 事务。
+- [PublicIdentitySettingsUI](../../IMApp/IMApp/Features/PublicIdentitySettingsUI.swift)：store 只维护编辑草稿、观察保存 intent；生成 operation 的逻辑移到持久化 Service。
+- [HTTPOwnProfileClient](../../IMClientKit/Sources/IMClientKit/HTTPOwnProfileClient.swift)：字段 patch、原回执/当前快照分离、recover/close，统一错误。
+- 新 `ProfileIntent`/`ProfileIntentEngine`/GRDB payload：原子保存意图、附件引用及公共 work；同 profile 顺序。
+- [VaporProfileUpdateRoutes](../../IMServer/Sources/IMServerHTTP/VaporProfileUpdateRoutes.swift)、[PostgresProfileUpdateStore](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift)：提交与关闭共享锁，写不可变原回执和确定终态；保持资源绑定/GC 事务。
 - 现有 resource journal：个人头像消费者加入文件保护/释放谓词，不能仅在消息和群头像完成时判断文件可删。
 
 ### UI 完成状态
@@ -245,7 +245,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 ### 本地存储与执行
 
-以 [GRDBV2OperationWorkStore](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2OperationWorkStore.swift) 的持久执行状态、claim 与 `operationWorkRetrySchedule`，以及 [V2CommandRetryScheduler](../../IMV2ClientKit/Sources/IMV2ClientKit/V2CommandRetryScheduler.swift) 的订阅后查询唤醒为当前落点，继续核对各领域 `V2*Outbox`：
+以 [GRDBOperationWorkStore](../../IMClientKit/Sources/IMClientKit/GRDBOperationWorkStore.swift) 的持久执行状态、claim 与 `operationWorkRetrySchedule`，以及 [CommandRetryScheduler](../../IMClientKit/Sources/IMClientKit/CommandRetryScheduler.swift) 的订阅后查询唤醒为当前落点，继续核对各领域 `V2*Outbox`：
 
 - 公共执行状态/claim/计数/nextActionAt 同源，领域 engine 改为单步执行器。
 - 所有剩余旧 lane 及独立业务入口全部接调度；HTTP profile/群头像/邀请/备注/群昵称等写入也登记。
@@ -282,9 +282,9 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 ### 修改落点
 
-- [V2ProfileRepository](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfileRepository.swift) 与新增 own-profile snapshot：缓存用途/保留合同、版本保护、失效。
-- [V2ProfilePresentationRepository](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfilePresentationRepository.swift)、[V2GroupAvatarPresentationRepository](../../IMV2ClientKit/Sources/IMV2ClientKit/V2GroupAvatarPresentationRepository.swift)：保留合并/lease/activation，在网络发起处接 shared permit。
-- [V2RoomRecoveryRunner](../../IMV2ClientKit/Sources/IMV2ClientKit/V2RoomRecoveryRunner.swift)、[V2SyncEngine](../../IMV2ClientKit/Sources/IMV2ClientKit/V2SyncEngine.swift)：可见域优先、有界页面、独立启动，不改变数据+cursor 原子提交。
+- [ProfileRepository](../../IMClientKit/Sources/IMClientKit/ProfileRepository.swift) 与新增 own-profile snapshot：缓存用途/保留合同、版本保护、失效。
+- [ProfilePresentationRepository](../../IMClientKit/Sources/IMClientKit/ProfilePresentationRepository.swift)、[GroupAvatarPresentationRepository](../../IMClientKit/Sources/IMClientKit/GroupAvatarPresentationRepository.swift)：保留合并/lease/activation，在网络发起处接 shared permit。
+- [RoomRecoveryRunner](../../IMClientKit/Sources/IMClientKit/RoomRecoveryRunner.swift)、[SyncEngine](../../IMClientKit/Sources/IMClientKit/SyncEngine.swift)：可见域优先、有界页面、独立启动，不改变数据+cursor 原子提交。
 - App 会话/联系人/本人资料/成员目录/搜索 stores：已有内容刷新失败保留，草稿独立，局部错误，稳定 queryGeneration。
 
 ### 验收
@@ -302,10 +302,10 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 | 子任务 | 实施内容 | 完成证据 |
 | --- | --- | --- |
-| W5.1 | `V2ResourceUploadControlling` 扩展有界 part target/status/finalize；provider adapter 返回实际能力 | 本地参考 multipart adapter 合同与重复 part/finalize 组件测试 |
-| W5.2 | [V2HTTPResourceUploadClient](../../IMV2ClientKit/Sources/IMV2ClientKit/V2HTTPResourceUploadClient.swift)、[V2ResourceTransferEngine](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ResourceTransferEngine.swift) + part journal | 中断/重启只上传缺失 part；签名过期不丢进度；服务端原生 part 状态为权威 |
-| W5.3 | [V2MediaTransfer](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MediaTransfer.swift) + download journal + local Range adapter | 206/200/416、换版本、摘要失败、落盘中断与最终 rename 恢复 |
-| W5.4 | [V2DurableConversationSendService](../../IMApp/IMApp/V2/V2DurableConversationSendService.swift) 拆出短步骤、事件唤醒和独立状态查询 | 无每 5 秒全量扫描；慢上传不挡群头像核对；所有直接重试入口经 scheduler |
+| W5.1 | `ResourceUploadControlling` 扩展有界 part target/status/finalize；provider adapter 返回实际能力 | 本地参考 multipart adapter 合同与重复 part/finalize 组件测试 |
+| W5.2 | [HTTPResourceUploadClient](../../IMClientKit/Sources/IMClientKit/HTTPResourceUploadClient.swift)、[ResourceTransferEngine](../../IMClientKit/Sources/IMClientKit/ResourceTransferEngine.swift) + part journal | 中断/重启只上传缺失 part；签名过期不丢进度；服务端原生 part 状态为权威 |
+| W5.3 | [MediaTransfer](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift) + download journal + local Range adapter | 206/200/416、换版本、摘要失败、落盘中断与最终 rename 恢复 |
+| W5.4 | [DurableConversationSendService](../../IMApp/IMApp/Features/DurableConversationSendService.swift) 拆出短步骤、事件唤醒和独立状态查询 | 无每 5 秒全量扫描；慢上传不挡群头像核对；所有直接重试入口经 scheduler |
 | W5.5 | 新后台 coordinator、AppDelegate 事件桥接、专用暂存保护策略 | task 映射/孤儿恢复/晚回调/登出隔离组件测试；平台实测另列 |
 | W5.6 | Server 狭义后台对象授权、逐计划资格、撤销与 provider 限制 | 不延长普通 presentation/activation lease；过期/撤销/越界 part 均拒绝 |
 | W5.7 | 现存系统任务计入 scheduler、锁屏结果交接和暂存容量 | 前后台无重复 owner；无完成回包按原 session 核对；锁屏不死等业务库 |
@@ -329,7 +329,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 下列替代路径须在生产装配中消失；保留测试 fixture 不代表可以保留双运行模式。
 
 - AppStore 自有指数重连循环 → 账户 runtime 重连调度。
-- 已退役的 `V2FairDurableCommandScheduler` 逐条等待总循环 → 当前 `V2OperationWorkDispatcher` 有界并发执行；不恢复两套入口。
+- 已退役的 `FairDurableCommandScheduler` 逐条等待总循环 → 当前 `OperationWorkDispatcher` 有界并发执行；不恢复两套入口。
 - 各 outbox 的固定重试算法/重复调度状态 → 公共 policy/work；领域特有结果逻辑保留。
 - 个人资料页面临时 operationID 与上传后直接 PUT → durable profile intent。
 - 固定五秒资源恢复扫描及占槽轮询 → 持久 nextActionAt + DB wake + 单步执行。
@@ -372,7 +372,7 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 按用户最新要求，F18 本次单机连接恢复验收规模调整为 1,000；不再以 10,000 连接作为本次交付门槛。客户端 2k backlog、公平调度、真实非空积压及原游标追赶要求保持。F18 的客户端调度部分可在开发门禁完成，单机连接恢复另列容量证据；交付报告必须分别列实现完成度、已通过层级与未验证能力。既有 10k 尝试保留为历史记录，不改写成 1k 通过，也不据单机结果宣称部署容量。
 
-现有 Gateway load generator 已补[显式同步恢复模式](../../IMV2/docs/09-capacity/gateway-recovery-burst-driver.md)：可让最多10k连接各自参与同一启动屏障，保留断线前游标，记录实际启动分布、认证结果及权威目标追赶。此模式尚未运行验收；不覆盖App持久工作调度，也不能把连接成功或无积压恢复计为完整F18通过。
+现有 Gateway load generator 已补[显式同步恢复模式](../../IM/docs/09-capacity/gateway-recovery-burst-driver.md)：可让最多10k连接各自参与同一启动屏障，保留断线前游标，记录实际启动分布、认证结果及权威目标追赶。此模式尚未运行验收；不覆盖App持久工作调度，也不能把连接成功或无积压恢复计为完整F18通过。
 
 ## 10. 仓库验证入口
 
@@ -380,12 +380,12 @@ retry预算 / recovery入口 / 终态证明 / 资源上限
 
 ```sh
 # 集中收口时的文档/合同检查
-bash scripts/check_v2_document_links.sh
-bash scripts/check_v2_document_structure.sh
+bash scripts/check_document_links.sh
+bash scripts/check_document_structure.sh
 git diff --check
 
 # ClientKit：先按脚本支持的参数选择专项，最终跑相关完整产品
-bash scripts/run_v2_clientkit_native_tests.sh
+bash scripts/run_clientkit_native_tests.sh
 
 # App 构建与组件/交互回归
 bash IMApp/Scripts/verify_generic_simulator_build.sh
@@ -393,19 +393,19 @@ bash IMApp/Scripts/verify_unit_tests.sh
 bash IMApp/Scripts/verify_ui_tests.sh
 
 # 协议/schema 变化
-bash scripts/check_v2_protobuf_generated.sh
-python3 scripts/check_v2_protocol_documentation.py
-bash scripts/check_v2_schema_readiness_tables.sh
-bash scripts/test_v2_postgres_schema_bootstrap.sh
+bash scripts/check_protobuf_generated.sh
+python3 scripts/check_protocol_documentation.py
+bash scripts/check_schema_readiness_tables.sh
+bash scripts/test_postgres_schema_bootstrap.sh
 
 # 服务端与一次性数据库组件集成
-bash scripts/run_v2_swift_tests.sh
-bash scripts/run_v2_postgres_integration.sh
+bash scripts/run_swift_tests.sh
+bash scripts/run_postgres_integration.sh
 ```
 
 最终执行时按以下去重原则组织一个回归批次，不能把上面所有入口无区别连续运行：
 
-- `run_v2_swift_tests.sh` 已包含 Core、ClientKit、Server 三套及多个门禁；若选择按包分别执行，则不再追加此聚合脚本重跑同一批代码。
+- `run_swift_tests.sh` 已包含 Core、ClientKit、Server 三套及多个门禁；若选择按包分别执行，则不再追加此聚合脚本重跑同一批代码。
 - Server 的 PostgreSQL 集成脚本会执行整个 Server 测试包。准备好明确一次性的数据库后集中运行，避免先跑无数据库的整包再重复整包；不同schema安装用例保持串行。
 - App 的 generic build 脚本实际执行 `build-for-testing`，包含测试target。需要仅检查生产装配时使用 `xcodebuild build`；统一夹具迁移完成后再构建/运行测试target。相同源码和配置可复用构建产物，不为每个业务入口重建。
 - 测试期间仅修复实际失败并重跑受影响范围；相关检查已通过且没有新增源码变化时，不重复整包。未执行的平台、供应商或容量项目单独登记，不能用模拟器/单元结果代替。

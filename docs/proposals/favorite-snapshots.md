@@ -25,13 +25,13 @@
 
 对外只提供**创建、分页列表、详情、按 ID 删除**四种操作。账号从认证会话取得。首次创建由服务端校验用户对具体消息及其内容版本的可见性，从可信数据构造快照；不接受客户端任意提交正文或资源 ID 来取得权限。列表、详情和删除只按本账号及收藏 ID 访问，禁止关联原消息来补正文、检查成员资格或加载附件。
 
-[账号 HTTP 服务](../../IMV2Server/Sources/IMV2ServerHTTP/V2VaporFavoriteRoutes.swift) 提供 `PUT /v2/me/favorites/{favoriteID}`、`GET /v2/me/favorites`、`GET /v2/me/favorites/{favoriteID}` 和 `DELETE /v2/me/favorites/{favoriteID}`。列表默认返回 50 项，单页最多 100 项；下一页同时传 `beforeMS` 和 `beforeID`。`PUT` 只允许首次创建或重放，不能覆盖已有内容。客户端平时从 SQLite 读列表和详情，网络接口用于提交与补取，无需再实现一套 Gateway 收藏命令。
+[账号 HTTP 服务](../../IMServer/Sources/IMServerHTTP/VaporFavoriteRoutes.swift) 提供 `PUT /api/me/favorites/{favoriteID}`、`GET /api/me/favorites`、`GET /api/me/favorites/{favoriteID}` 和 `DELETE /api/me/favorites/{favoriteID}`。列表默认返回 50 项，单页最多 100 项；下一页同时传 `beforeMS` 和 `beforeID`。`PUT` 只允许首次创建或重放，不能覆盖已有内容。客户端平时从 SQLite 读列表和详情，网络接口用于提交与补取，无需再实现一套 Gateway 收藏命令。
 
 ## 3. 创建、离线和多端同步
 
-1. **点击即保存本机意图。** 共享 SDK 在一个 SQLite 事务中写入 `favoriteID`、用户看到的来源版本和本地预览。离线时显示「待同步」，可以继续收藏同一消息。无需让用户管理确认轮次或手动恢复原操作。
+1. **点击即保存本机意图。** iOS 客户端库 在一个 SQLite 事务中写入 `favoriteID`、用户看到的来源版本和本地预览。离线时显示「待同步」，可以继续收藏同一消息。无需让用户管理确认轮次或手动恢复原操作。
 2. **服务端先判定重试，再检查来源。** 同一账号、同一 ID、相同创建请求返回既有结果，即使原消息后来撤回。相同 ID 携带不同来源或版本则返回冲突。首次创建时若版本已变且无法授权读取点选的版本，明确返回「原消息已变化，未能收藏」；不静默保存新版，也不承诺离线预览已经上云。
-3. **附件就绪后再确认成功。** [账号收藏存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2AccountFavoriteStore.swift) 在固定的 PostgreSQL 库内读出有权访问的来源及资源，锁定当前可用的文件代次。在同一事务中写入快照、每个附件的账号引用和 `user_sync_log` 中的 `favorite_snapshot` 变更。多份收藏分别持有引用，共用底层文件，不复制字节，也不需要跨库导入任务。任一附件不可用时整笔回滚；变更超过现有全量同步单项编码上限时返回 HTTP 413。下载时用账号设备凭据重新申请短期授权，全程无需房间或消息 ID。资源回收会检查所有仍有效的收藏引用。
+3. **附件就绪后再确认成功。** [账号收藏存储](../../IMServer/Sources/IMServerInfrastructure/PostgresAccountFavoriteStore.swift) 在固定的 PostgreSQL 库内读出有权访问的来源及资源，锁定当前可用的文件代次。在同一事务中写入快照、每个附件的账号引用和 `user_sync_log` 中的 `favorite_snapshot` 变更。多份收藏分别持有引用，共用底层文件，不复制字节，也不需要跨库导入任务。任一附件不可用时整笔回滚；变更超过现有全量同步单项编码上限时返回 HTTP 413。下载时用账号设备凭据重新申请短期授权，全程无需房间或消息 ID。资源回收会检查所有仍有效的收藏引用。
 4. **设备按账号同步。** 在现有用户同步链路中发布收藏新增和删除，仅发给本人设备。新设备或游标失效时，从带同步水位的账号快照重建本地列表，再续接该水位后的增量。删除立即隐藏该条目。未发出的本地创建可以直接取消；已经可能提交的创建用同一 ID 发删除。删除先到也要记录；同一账号和收藏 ID 的创建、删除由事务互斥，迟到创建遇到删除标记返回 HTTP 410。标记在账号存续期间保留，清除正文和附件，使迟到的创建不能复活快照。
 
 普通撤回属于聊天生命周期。若产品另有强制内容移除策略，应在收藏读取和资源分发时单独执行，不把普通撤回等同于强制移除。
@@ -40,17 +40,17 @@
 
 | 层 | 替换内容 |
 | --- | --- |
-| PostgreSQL 与房间链路 | 从 [schema](../../IMV2/sql/schema.sql) 删除 `user_message_favorites`、旧索引及指向消息和房间的外键。删除[原会话偏好存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ConversationCapabilitiesStore.swift) 的收藏提交分支，以及 RoomRef administration、Gateway、偏好恢复接口、回执与用户投影中的旧收藏分支。创建时仍可调用已有的授权读取能力。 |
-| 协议与生成物 | 从 [Protobuf 源文件](../../Protocol/im_realtime/v2/im_v2.proto) 和 Core 模型删除 `SetMessageFavorite`、`MessageFavoriteChanged`、旧收藏命令、偏好枚举与回执变体。移除网络注册、编解码与旧事件类型，重新生成两端代码。退役字段号不复用，不留下接受旧请求的处理器。 |
-| SQLite 与共享 SDK | 删除 `v2_message_favorites`、收藏专属索引、旧投影写入，以及[原本地消息存储中的关联分页](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2LocalSyncStore.swift)。删除时间线的 `favoritedMessageIDs` 批量查询、`isFavorited`、`setFavorite(..., isFavorited:)` 和个人偏好队列里的收藏分支。在 `IMV2SharedRuntime` 统一提供快照操作，平台绑定只传值。 |
-| iOS、Android、Flutter | 删除「收藏设置 → 设为收藏 / 取消收藏」、聊天星标、收藏专属「待同步设置」条目和收藏页跳回消息的导航。所有收藏入口统一打开快照列表及详情。替换 [iOS 适配器](../../IMApp/IMApp/V2/V2AppRealtimeRuntime.swift)、[共享移动接口](../../IMV2ClientKit/Sources/IMV2SharedRuntime/V2MobileClient.swift)、Android 绑定及 API 基线、Flutter Pigeon 源定义、桥接生成物及页面调用。保留搜索等其他功能的消息定位。 |
+| PostgreSQL 与房间链路 | 从 [schema](../../IM/sql/schema.sql) 删除 `user_message_favorites`、旧索引及指向消息和房间的外键。删除[原会话偏好存储](../../IMServer/Sources/IMServerInfrastructure/PostgresConversationCapabilitiesStore.swift) 的收藏提交分支，以及 RoomRef administration、Gateway、偏好恢复接口、回执与用户投影中的旧收藏分支。创建时仍可调用已有的授权读取能力。 |
+| 协议与生成物 | 从 [Protobuf 源文件](../../Protocol/im_realtime/realtime.proto) 和 Core 模型删除 `SetMessageFavorite`、`MessageFavoriteChanged`、旧收藏命令、偏好枚举与回执变体。移除网络注册、编解码与旧事件类型，重新生成两端代码。退役字段号不复用，不留下接受旧请求的处理器。 |
+| SQLite 与 iOS 客户端库 | 删除 `message_favorites`、收藏专属索引、旧投影写入，以及[原本地消息存储中的关联分页](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift)。删除时间线的 `favoritedMessageIDs` 批量查询、`isFavorited`、`setFavorite(..., isFavorited:)` 和个人偏好队列里的收藏分支。由 `IMClientKit` 提供快照操作。 |
+| iOS | 删除「收藏设置 → 设为收藏 / 取消收藏」、聊天星标、收藏专属「待同步设置」条目和收藏页跳回消息的导航。所有收藏入口统一打开快照列表及详情。更新 [iOS 适配器](../../IMApp/IMApp/Features/AppRealtimeRuntime.swift)及页面调用。保留搜索等其他功能的消息定位。 |
 | 初始化、测试与文档 | 更新服务端 schema readiness、SQL 合同、客户端建库及重建逻辑、同步全量快照、测试替身和生成脚本。删除只证明旧收藏开关、反向定位和偏好回执的用例，替换为下表验收项。已将[原偏好合同](personal-preference-operation-contract.md)收窄为会话偏好，并更新对应能力清单。 |
 
 **清理边界。** 置顶会话、隐藏、静音继续使用现有个人偏好队列、回执表和恢复接口。只删除其中的收藏分支及旧收藏记录。群置顶消息、搜索跳转、公共离线任务调度、用户同步日志和资源回收仍有其他调用方，不整套删除。
 
 ## 5. 实施与切换
 
-- 收藏快照随[当前数据库结构](../../IMV2/sql/schema.sql)在空库中安装。
+- 收藏快照随[当前数据库结构](../../IM/sql/schema.sql)在空库中安装。
 - **清理范围**包括旧收藏表、收藏专属任务和回执、旧收藏投影，以及受影响账号的同步令牌和临时快照。其他偏好、聊天记录和无关账号的状态保留。本机 SQLite 在检测到旧表时删除旧收藏和旧收藏任务，并请求账号快照重建。
 - **发布要求**为账号服务、Gateway 和新版客户端协调切换。部署前告知用户旧星标不会出现在新收藏夹。此次代码改造不自动部署或清理线上环境。
 - **生命周期**上，删除单份收藏会清空权威记录的正文并释放引用，保留其 ID 以防重放。注销账号会清理该账号的收藏及引用。已经发布的同步日志和既有备份仍遵循各自的保留策略。
@@ -63,11 +63,10 @@
 | 编辑、撤回、退群、清理聊天 | 编辑前后收藏分别保留 A/B。清掉本地聊天正文后仍能从收藏夹读取；成功收藏后普通撤回或退群，仍能打开详情并删除，无任何聊天定位请求。 |
 | 离线及乱序 | 待同步可见；版本已不可读时明确失败。设备 A 创建，设备 B 删除，A 的迟到重试不会复活它。重装或增量游标过期后结果一致。 |
 | 文件与授权 | 两条收藏引用同一文件；删一份，另一份可下载。原聊天资源释放后仍可下载。最后一份引用释放后，只有在没有其他有效引用时才允许回收。其他账号即使知道收藏 ID 或附件 ID 也读不到。 |
-| 清理及回归 | 在手写源码、生成物、运行时路由和最终 schema 中检查 `SetMessageFavorite`、`MessageFavoriteChanged`、`isFavorited`、`v2_message_favorites`、`user_message_favorites` 等退役符号，无旧执行路径。仅清理脚本可引用退役表名。会话置顶、静音、隐藏及搜索定位的原有测试通过。 |
+| 清理及回归 | 在手写源码、生成物、运行时路由和最终 schema 中检查 `SetMessageFavorite`、`MessageFavoriteChanged`、`isFavorited`、`message_favorites`、`user_message_favorites` 等退役符号，无旧执行路径。仅清理脚本可引用退役表名。会话置顶、静音、隐藏及搜索定位的原有测试通过。 |
 
 ## 7. 验证入口
 
-- [账号存储集成测试](../../IMV2Server/Tests/IMV2ServerTests/PostgresV2AccountFavoriteTests.swift)在独立 PostgreSQL 库验证两份快照、重复请求、编辑/撤回、退群、删除抢先到达和账号删除。附件用真实文件，走下载授权与兑换流程，逐字节比对，并检查旧授权在最后一份收藏删除后不能兑换。
-- [HTTP 路由测试](../../IMV2Server/Tests/IMV2ServerTests/V2FavoriteHTTPRouteTests.swift)覆盖四个账号入口、错误响应与禁用缓存。[全量投影测试](../../IMV2Server/Tests/IMV2ServerTests/PostgresV2FavoriteProjectionTests.swift)验证另一设备按已有同步机制重建收藏。
-- [共享 SDK 测试](../../IMV2ClientKit/Tests/IMV2ClientKitTests/V2FavoriteSnapshotTests.swift)覆盖真实 SQLite 文件、离线队列、丢失回执后重启、远端删除、分页及定向清理。
-- [Flutter 页面测试](../../FlutterIM/test/sdk_favorite_snapshots_test.dart)与[插件契约测试](../../FlutterIM/packages/im_flutter_sdk/test/favorite_snapshots_test.dart)分别验证用户操作和平台桥接。构建成功不等于已在物理设备或生产服务验证。
+- [账号存储集成测试](../../IMServer/Tests/IMServerTests/PostgresAccountFavoriteTests.swift)在独立 PostgreSQL 库验证两份快照、重复请求、编辑/撤回、退群、删除抢先到达和账号删除。附件用真实文件，走下载授权与兑换流程，逐字节比对，并检查旧授权在最后一份收藏删除后不能兑换。
+- [HTTP 路由测试](../../IMServer/Tests/IMServerTests/FavoriteHTTPRouteTests.swift)覆盖四个账号入口、错误响应与禁用缓存。[全量投影测试](../../IMServer/Tests/IMServerTests/PostgresFavoriteProjectionTests.swift)验证另一设备按已有同步机制重建收藏。
+- [iOS 客户端库 测试](../../IMClientKit/Tests/IMClientKitTests/FavoriteSnapshotTests.swift)覆盖真实 SQLite 文件、离线队列、丢失回执后重启、远端删除、分页及定向清理。

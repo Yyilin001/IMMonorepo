@@ -3,1721 +3,1721 @@
   "phase": "Implementation inventory; exclusive editing coordinated by the integration owner; not evidence of production coverage",
   "files": [
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RealtimeJournalPublisher.swift",
+      "path": "IMServer/Sources/IMServerApplication/RealtimeJournalPublisher.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2/docker-compose.isolated-tests.yml",
+      "path": "IM/docker-compose.isolated-tests.yml",
       "owner": "V1"
     },
     {
-      "path": "IMV2/docker-compose.local-account.yml",
+      "path": "IM/docker-compose.local-account.yml",
       "owner": "I1"
     },
     {
-      "path": "IMV2/docker-compose.virtual-actor-linux-bind.yml",
+      "path": "IM/docker-compose.virtual-actor-linux-bind.yml",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/assess_v2_virtual_actor_capacity.py",
+      "retiredPath": "IM/scripts/assess_virtual_actor_capacity.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/current_v2_schema_contract.sql",
+      "path": "IM/scripts/current_schema_contract.sql",
       "owner": "R1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/freeze_v2_virtual_actor_capacity_calibration.py",
+      "retiredPath": "IM/scripts/freeze_virtual_actor_capacity_calibration.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/prepare_v2_room_actor_configuration.py",
+      "path": "IM/scripts/prepare_room_actor_configuration.py",
       "owner": "I1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/prepare_v2_virtual_actor_capacity_fixture.py",
+      "retiredPath": "IM/scripts/prepare_virtual_actor_capacity_fixture.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/run_v2_gateway_load_guarded.sh",
+      "path": "IM/scripts/run_gateway_load_guarded.sh",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/run_v2_high_active_10000.sh",
+      "path": "IM/scripts/run_high_active_10000.sh",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/run_v2_local_account_stack.sh",
+      "path": "IM/scripts/run_local_account_stack.sh",
       "owner": "I1"
     },
     {
-      "path": "IMV2/scripts/run_v2_virtual_actor_linux.sh",
+      "path": "IM/scripts/run_virtual_actor_linux.sh",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_prepare_v2_virtual_actor_capacity_fixture.py",
+      "retiredPath": "IM/scripts/test_prepare_virtual_actor_capacity_fixture.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_application_stack.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_application_stack.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/test_v2_virtual_actor_bind_paths.py",
+      "path": "IM/scripts/test_virtual_actor_bind_paths.py",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_business_probe.sh",
+      "retiredPath": "IM/scripts/test_virtual_actor_business_probe.sh",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_capacity_canary.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_capacity_canary_runner.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_capacity_canary_runner.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_v2_virtual_actor_database_edges.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_database_edges.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_assessment.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_capacity_assessment.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_lifecycle.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_capacity_lifecycle.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/test_virtual_actor_capacity_measurement.py",
+      "retiredPath": "IM/scripts/test_virtual_actor_capacity_measurement.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/v2_virtual_actor_bind_paths.py",
+      "path": "IM/scripts/virtual_actor_bind_paths.py",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/v2_virtual_actor_linux_runner.sh",
+      "path": "IM/scripts/virtual_actor_linux_runner.sh",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/validate_v2_virtual_actor_capacity.sh",
+      "path": "IM/scripts/validate_virtual_actor_capacity.sh",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/verify_v2_local_account_stack.sh",
+      "path": "IM/scripts/verify_local_account_stack.sh",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/verify_v2_virtual_actor_http_paths.py",
+      "retiredPath": "IM/scripts/verify_virtual_actor_http_paths.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/scripts/virtual-actor-fixtures/capacity-hot-write-v1.json",
+      "path": "IM/scripts/virtual-actor-fixtures/capacity-hot-write-v1.json",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/virtual-actor-fixtures/capacity-main-v1.json",
+      "path": "IM/scripts/virtual-actor-fixtures/capacity-main-v1.json",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/virtual-actor-fixtures/capacity-recovery-canary-v1.json",
+      "path": "IM/scripts/virtual-actor-fixtures/capacity-recovery-canary-v1.json",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/virtual-actor-fixtures/mixed-send-roomlog-receipt-canary.json",
+      "path": "IM/scripts/virtual-actor-fixtures/mixed-send-roomlog-receipt-canary.json",
       "owner": "V1"
     },
     {
-      "path": "IMV2/scripts/virtual-actor-fixtures/send-one-canary.json",
+      "path": "IM/scripts/virtual-actor-fixtures/send-one-canary.json",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/virtual_actor_capacity_lifecycle.py",
+      "retiredPath": "IM/scripts/virtual_actor_capacity_lifecycle.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2/scripts/virtual_actor_capacity_measurement.py",
+      "retiredPath": "IM/scripts/virtual_actor_capacity_measurement.py",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2/sql/schema.sql",
+      "path": "IM/sql/schema.sql",
       "owner": "R1"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/ConversationCapabilities.swift",
+      "path": "IMCore/Sources/IMCore/ConversationCapabilities.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarCommandResponse.swift",
+      "path": "IMCore/Sources/IMCore/GroupAvatarCommandResponse.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarPresentation.swift",
+      "path": "IMCore/Sources/IMCore/GroupAvatarPresentation.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarRecovery.swift",
+      "path": "IMCore/Sources/IMCore/GroupAvatarRecovery.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/GroupMessaging.swift",
+      "path": "IMCore/Sources/IMCore/GroupMessaging.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/ProfilePresentation.swift",
+      "path": "IMCore/Sources/IMCore/ProfilePresentation.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageAcceptance.swift",
+      "path": "IMCore/Sources/IMCore/SendMessageAcceptance.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Core/Tests/IMV2CoreTests/GroupAvatarContractTests.swift",
+      "path": "IMCore/Tests/IMCoreTests/GroupAvatarContractTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Package.resolved",
+      "path": "IMServer/Package.resolved",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Package.swift",
+      "path": "IMServer/Package.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2AccountServerApp/main.swift",
+      "path": "IMServer/Sources/IMAccountServerApp/main.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorApplication/V2RoomActorApplication.swift",
+      "path": "IMServer/Sources/IMActorApplication/RoomActorApplication.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorApplication/V2RoomActorApplicationConfiguration.swift",
+      "path": "IMServer/Sources/IMActorApplication/RoomActorApplicationConfiguration.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Authentication/V2ActorAuthenticatedWire.swift",
+      "path": "IMServer/Sources/IMActorCluster/Authentication/ActorAuthenticatedWire.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Authentication/V2ActorLocalPayload.swift",
+      "path": "IMServer/Sources/IMActorCluster/Authentication/ActorLocalPayload.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Authentication/V2ActorSessionAuthenticator.swift",
+      "path": "IMServer/Sources/IMActorCluster/Authentication/ActorSessionAuthenticator.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Authentication/V2ActorTrust.swift",
+      "path": "IMServer/Sources/IMActorCluster/Authentication/ActorTrust.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Discovery/V2RoomClusterDiscovery.swift",
+      "path": "IMServer/Sources/IMActorCluster/Discovery/RoomClusterDiscovery.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Hosting/V2RoomClusterEndpoint.swift",
+      "path": "IMServer/Sources/IMActorCluster/Hosting/RoomClusterEndpoint.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Lifecycle/V2RoomClusterClientNode.swift",
+      "path": "IMServer/Sources/IMActorCluster/Lifecycle/RoomClusterClientNode.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Lifecycle/V2RoomClusterNode.swift",
+      "path": "IMServer/Sources/IMActorCluster/Lifecycle/RoomClusterNode.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorCluster/Transport/V2RoomClusterClient.swift",
+      "path": "IMServer/Sources/IMActorCluster/Transport/RoomClusterClient.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomActivationIdentity.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomActivationIdentity.swift",
       "owner": "C0"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ActorContracts/V2RoomActivationLeaseStore.swift",
+      "retiredPath": "IMServer/Sources/IMActorContracts/RoomActivationLeaseStore.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ActorContracts/V2RoomActorPlacement.swift",
-        "IMV2Server/Sources/IMV2ActorContracts/V2RoomActivationIdentity.swift"
+        "IMServer/Sources/IMActorContracts/RoomActorPlacement.swift",
+        "IMServer/Sources/IMActorContracts/RoomActivationIdentity.swift"
       ],
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomActorPlacement.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomActorPlacement.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomCallFailure.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomCallFailure.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomReservation.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomReservation.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomRuntimeConfiguration.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomRuntimeConfiguration.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomRuntimeMetrics.swift",
+      "path": "IMServer/Sources/IMActorContracts/RoomRuntimeMetrics.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Administration/V2ActorAdministrationFailureWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Administration/ActorAdministrationFailureWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Administration/V2RoomAdministrationCommandWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Administration/RoomAdministrationCommandWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Administration/V2RoomAdministrationResultWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Administration/RoomAdministrationResultWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Creation/V2ActorRoomCreationWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Creation/ActorRoomCreationWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Forwarding/V2ActorRoomForwardWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Forwarding/ActorRoomForwardWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Invitations/V2ActorRoomInvitationWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Invitations/ActorRoomInvitationWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Maintenance/V2RoomMaintenanceWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Maintenance/RoomMaintenanceWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/MediaAuthorization/V2ActorRoomMediaAuthorizationWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/MediaAuthorization/ActorRoomMediaAuthorizationWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Messaging/V2ActorMessagingErrorWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Messaging/ActorMessagingErrorWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Messaging/V2ActorSpecialAccountAuditWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Messaging/ActorSpecialAccountAuditWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Messaging/V2RoomMessagingCommand.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Messaging/RoomMessagingCommand.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Messaging/V2RoomMessagingResult.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Messaging/RoomMessagingResult.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Queries/V2ActorRoomDirectoryWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Queries/ActorRoomDirectoryWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Queries/V2ActorRoomLogWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Queries/ActorRoomLogWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Queries/V2ActorRoomRecoveryWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Queries/ActorRoomRecoveryWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Receipts/V2ActorRoomReceiptWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Receipts/ActorRoomReceiptWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Shared/V2ActorAdmissionUnavailableWire.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Shared/ActorAdmissionUnavailableWire.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/V2RoomRequest.swift",
+      "path": "IMServer/Sources/IMActorContracts/Wire/RoomRequest.swift",
       "owner": "C0"
     },
     {
       "owner": "R3",
-      "retiredPath": "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomDirectory.swift",
+      "retiredPath": "IMServer/Sources/IMActorRuntime/Client/RoomDirectory.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomCoreCommands.swift"
+        "IMServer/Sources/IMActorRuntime/Client/RoomCoreCommands.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Coordination/V2RoomReservationCoordinator.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Coordination/RoomReservationCoordinator.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Hosting/V2RoomActivationFactory.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Hosting/RoomActivationFactory.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Lifecycle/V2RoomActivationHost.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Lifecycle/RoomActivationHost.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Scheduling/V2RoomCommandBudget.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Scheduling/RoomCommandBudget.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Scheduling/V2RoomTurnLane.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Scheduling/RoomTurnLane.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2OperatorServerApp/main.swift",
+      "path": "IMServer/Sources/IMOperatorServerApp/main.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/Composition/Room/V2GatewayRoomActorServices.swift",
+      "path": "IMServer/Sources/IMServer/Composition/Room/GatewayRoomActorServices.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/Composition/Room/V2RoomServerActivationFactory.swift",
+      "path": "IMServer/Sources/IMServer/Composition/Room/RoomServerActivationFactory.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/Composition/V2ForwardDeliveryRuntime.swift",
+      "path": "IMServer/Sources/IMServer/Composition/ForwardDeliveryRuntime.swift",
       "owner": "D5"
     },
     {
       "owner": "I1",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/RoomClients/V2GatewayRoomCreationClients.swift",
+      "retiredPath": "IMServer/Sources/IMServer/RoomClients/GatewayRoomCreationClients.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2Server/Composition/Room/V2GatewayRoomActorServices.swift"
+        "IMServer/Sources/IMServer/Composition/Room/GatewayRoomActorServices.swift"
       ]
     },
     {
       "owner": "D4",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/RoomCoordination/Creation/V2ActorRoomCreationCoordinator.swift",
+      "retiredPath": "IMServer/Sources/IMServer/RoomCoordination/Creation/ActorRoomCreationCoordinator.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomBootstrapDomainExecutor.swift"
+        "IMServer/Sources/IMServerApplication/Room/RoomBootstrapDomainExecutor.swift"
       ]
     },
     {
       "owner": "D6",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/RoomMaintenance/V2ActorRoomMaintenance.swift",
+      "retiredPath": "IMServer/Sources/IMServer/RoomMaintenance/ActorRoomMaintenance.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomMaintenanceExecutor.swift",
-        "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomActorMaintenanceWorker.swift",
-        "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Maintenance/PostgresV2RoomMaintenanceScanner.swift",
-        "IMV2Server/Sources/IMV2ServerContracts/V2RoomMaintenanceCapabilities.swift"
+        "IMServer/Sources/IMServerApplication/Room/ActorRoomMaintenanceExecutor.swift",
+        "IMServer/Sources/IMServerApplication/Room/RoomActorMaintenanceWorker.swift",
+        "IMServer/Sources/IMServerInfrastructure/Room/Maintenance/PostgresRoomMaintenanceScanner.swift",
+        "IMServer/Sources/IMServerContracts/RoomMaintenanceCapabilities.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/V2DatabaseResources.swift",
+      "path": "IMServer/Sources/IMServer/DatabaseResources.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/V2GatewayRuntimeConfiguration.swift",
+      "path": "IMServer/Sources/IMServer/GatewayRuntimeConfiguration.swift",
       "owner": "C0"
     },
     {
       "owner": "D4",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/V2GroupAudienceImportService.swift",
+      "retiredPath": "IMServer/Sources/IMServer/GroupAudienceImportService.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCreationOperationStore.swift",
-        "IMV2Server/Sources/IMV2ServerContracts/V2HTTPOperationHandling.swift"
+        "IMServer/Sources/IMServerInfrastructure/PostgresGroupCreationOperationStore.swift",
+        "IMServer/Sources/IMServerContracts/HTTPOperationHandling.swift"
       ]
     },
     {
       "owner": "D3",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/V2GroupEventWake.swift",
+      "retiredPath": "IMServer/Sources/IMServer/GroupEventWake.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/V2RealtimeJournalPublisher.swift"
+        "IMServer/Sources/IMServerApplication/RealtimeJournalPublisher.swift"
       ]
     },
     {
       "owner": "I1",
-      "retiredPath": "IMV2Server/Sources/IMV2Server/V2RoomShardRouter.swift",
+      "retiredPath": "IMServer/Sources/IMServer/RoomShardRouter.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerContracts/V2RoomShardRouting.swift",
-        "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresRoomShardRouter.swift"
+        "IMServer/Sources/IMServerContracts/RoomShardRouting.swift",
+        "IMServer/Sources/IMServerInfrastructure/PostgresRoomShardRouter.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApp/GatewayAuthorPresentationAssembly.swift",
+      "path": "IMServer/Sources/IMServerApp/GatewayAuthorPresentationAssembly.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApp/IMV2ServerApp.swift",
+      "path": "IMServer/Sources/IMServerApp/IMServerApp.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2AuthorPresentationIngress.swift",
+      "path": "IMServer/Sources/IMServerApplication/Resources/Application/AuthorPresentationIngress.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2AuthorPresentationRuntime.swift",
+      "path": "IMServer/Sources/IMServerApplication/Resources/Application/AuthorPresentationRuntime.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2ResourceGroupAvatarCommandService.swift",
+      "path": "IMServer/Sources/IMServerApplication/Resources/Application/ResourceGroupAvatarCommandService.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2ResourceGroupAvatarPresentationService.swift",
+      "path": "IMServer/Sources/IMServerApplication/Resources/Application/ResourceGroupAvatarPresentationService.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/Invitations/V2ActorGroupInvitationClient.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/Invitations/ActorGroupInvitationClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/Invitations/V2ActorInvitationCoordinator.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/Invitations/ActorInvitationCoordinator.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/Invitations/V2ActorRoomInvitationWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/Invitations/ActorRoomInvitationWireMapping.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/MediaAuthorization/V2ActorRoomMediaAuthorizationPort.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/MediaAuthorization/ActorRoomMediaAuthorizationPort.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorAdministrationCommandMapper.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorAdministrationCommandMapper.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorAdministrationResultMapper.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorAdministrationResultMapper.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorAdmissionUnavailableMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorAdmissionUnavailableMapping.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorCrossOwnerForwardService.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorCrossOwnerForwardService.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorForwardFailureMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorForwardFailureMapping.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorForwardImportEndpoint.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorForwardImportEndpoint.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorForwardWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorForwardWireMapping.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorForwardingCoordinator.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorForwardingCoordinator.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorGroupCreationStore.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorGroupCreationStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorMessagingErrorWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorMessagingErrorWireMapping.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorMessagingMapper.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorMessagingMapper.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorMessagingOutcomeMapper.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorMessagingOutcomeMapper.swift",
       "owner": "D1"
     },
     {
       "owner": "D4",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationErrorWireMapping.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/Room/ActorRoomCreationErrorWireMapping.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "移除了未接入的建房错误转换。"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomCreationWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorRoomCreationWireMapping.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomDirectoryWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorRoomDirectoryWireMapping.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomLogWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorRoomLogWireMapping.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomMaintenanceExecutor.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorRoomMaintenanceExecutor.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorRoomReceiptWireMapping.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/ActorRoomReceiptWireMapping.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2GroupRoomCreationManifest.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/GroupRoomCreationManifest.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomActorMaintenanceWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/RoomActorMaintenanceWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomAdministrationDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/RoomAdministrationDomainExecutor.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomBootstrapDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/RoomBootstrapDomainExecutor.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMediaAuthorizationDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/RoomMediaAuthorizationDomainExecutor.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMessagingExecutor.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/RoomMessagingExecutor.swift",
       "owner": "D1"
     },
     {
       "owner": "D1",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/Room/V2SendMessageService.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/Room/SendMessageService.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMessagingExecutor.swift"
+        "IMServer/Sources/IMServerApplication/Room/RoomMessagingExecutor.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2UserRoomDirectoryCursorCodec.swift",
+      "path": "IMServer/Sources/IMServerApplication/Room/UserRoomDirectoryCursorCodec.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2AdmittedRoomDatabaseWork.swift",
+      "path": "IMServer/Sources/IMServerApplication/AdmittedRoomDatabaseWork.swift",
       "owner": "I1"
     },
     {
       "owner": "D3",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2AggregatedReadReceiptBatchMetrics.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/AggregatedReadReceiptBatchMetrics.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "单 Core 直接读取唯一回执工作器的指标。"
     },
     {
       "owner": "I1",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2CachedRoomShardRouter.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/CachedRoomShardRouter.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresRoomShardRouter.swift"
+        "IMServer/Sources/IMServerInfrastructure/PostgresRoomShardRouter.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "owner": "D6"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2CrossOwnerForwardService.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/CrossOwnerForwardService.swift",
       "owner": "D5",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorCrossOwnerForwardService.swift"
+        "IMServer/Sources/IMServerApplication/Room/ActorCrossOwnerForwardService.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DirectMessagingService.swift",
+      "path": "IMServer/Sources/IMServerApplication/DirectMessagingService.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DirectRoomLogPayloadCodec.swift",
+      "path": "IMServer/Sources/IMServerApplication/DirectRoomLogPayloadCodec.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ForwardImportEndpoint.swift",
+      "path": "IMServer/Sources/IMServerApplication/ForwardImportEndpoint.swift",
       "owner": "D5"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2ForwardMessagesService.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/ForwardMessagesService.swift",
       "owner": "D5",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2ActorForwardPairDomainExecutor.swift"
+        "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/ActorForwardPairDomainExecutor.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ForwardWorkOperatorReplay.swift",
+      "path": "IMServer/Sources/IMServerApplication/ForwardWorkOperatorReplay.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupCapabilitiesService.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupCapabilitiesService.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupEventLogService.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupEventLogService.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteCreationRecoveryWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteCreationRecoveryWorker.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteDirectory.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteDirectory.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupJoinQuotaRecoveryWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupJoinQuotaRecoveryWorker.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupMessagingService.swift",
+      "path": "IMServer/Sources/IMServerApplication/GroupMessagingService.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MediaEdgeDownloadService.swift",
+      "path": "IMServer/Sources/IMServerApplication/MediaEdgeDownloadService.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MediaProviderSessionService.swift",
+      "path": "IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageEditOutcomes.swift",
+      "path": "IMServer/Sources/IMServerApplication/MessageEditOutcomes.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageReactionOutcomes.swift",
+      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageWithdrawalOutcomes.swift",
+      "path": "IMServer/Sources/IMServerApplication/MessageWithdrawalOutcomes.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ModerationService.swift",
+      "path": "IMServer/Sources/IMServerApplication/ModerationService.swift",
       "owner": "D2"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2OwnerValidatedMessageMutationStores.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/OwnerValidatedMessageMutationStores.swift",
       "owner": "I1",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresMessageEditPersistence.swift",
-        "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresMessageWithdrawalPersistence.swift"
+        "IMServer/Sources/IMServerInfrastructure/PostgresMessageEditPersistence.swift",
+        "IMServer/Sources/IMServerInfrastructure/PostgresMessageWithdrawalPersistence.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ProfilePresentationService.swift",
+      "path": "IMServer/Sources/IMServerApplication/ProfilePresentationService.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RoomActorMetrics.swift",
+      "path": "IMServer/Sources/IMServerApplication/RoomActorMetrics.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RoomMembershipService.swift",
+      "path": "IMServer/Sources/IMServerApplication/RoomMembershipService.swift",
       "owner": "D2"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerApplication/V2RoutedContentReviewWorker.swift",
+      "retiredPath": "IMServer/Sources/IMServerApplication/RoutedContentReviewWorker.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift"
+        "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift"
       ],
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RuntimePressureMetrics.swift",
+      "path": "IMServer/Sources/IMServerApplication/RuntimePressureMetrics.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2SharedGroupEventWakeInterests.swift",
+      "path": "IMServer/Sources/IMServerApplication/SharedGroupEventWakeInterests.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2SyncHousekeepingWorker.swift",
+      "path": "IMServer/Sources/IMServerApplication/SyncHousekeepingWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2UserRoomDirectoryService.swift",
+      "path": "IMServer/Sources/IMServerApplication/UserRoomDirectoryService.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardExport.swift",
+      "path": "IMServer/Sources/IMServerContracts/ForwardExport.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardTerminalReceipt.swift",
+      "path": "IMServer/Sources/IMServerContracts/ForwardTerminalReceipt.swift",
       "owner": "D5"
     },
     {
       "owner": "D3",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventWakeContracts.swift",
+      "retiredPath": "IMServer/Sources/IMServerContracts/GroupEventWakeContracts.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "未接入的群事件唤醒路径已移除。"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRolePolicyBaseline.swift",
+      "path": "IMServer/Sources/IMServerContracts/GroupRolePolicyBaseline.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationIntent.swift",
+      "path": "IMServer/Sources/IMServerContracts/GroupRoomCreationIntent.swift",
       "owner": "D4"
     },
     {
       "owner": "I1",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationSelection.swift",
+      "retiredPath": "IMServer/Sources/IMServerContracts/GroupRoomCreationSelection.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "建房直接使用启动时已校验的房间存储。"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2HTTPOperationHandling.swift",
+      "path": "IMServer/Sources/IMServerContracts/HTTPOperationHandling.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2MessageEditReplacement.swift",
+      "path": "IMServer/Sources/IMServerContracts/MessageEditReplacement.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2MessageProjectionState.swift",
+      "path": "IMServer/Sources/IMServerContracts/MessageProjectionState.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomKind.swift",
+      "path": "IMServer/Sources/IMServerContracts/RoomKind.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomMaintenanceCapabilities.swift",
+      "path": "IMServer/Sources/IMServerContracts/RoomMaintenanceCapabilities.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomRecoveryReading.swift",
+      "path": "IMServer/Sources/IMServerContracts/RoomRecoveryReading.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomShardRouting.swift",
+      "path": "IMServer/Sources/IMServerContracts/RoomShardRouting.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/Gateway/V2AccountRoomChangeService.swift",
+      "path": "IMServer/Sources/IMServerGateway/Gateway/AccountRoomChangeService.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2AuthenticatedGatewayAdmission.swift",
+      "path": "IMServer/Sources/IMServerGateway/AuthenticatedGatewayAdmission.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2GatewayByteStream.swift",
+      "path": "IMServer/Sources/IMServerGateway/GatewayByteStream.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2GatewayDomainCommandHandler.swift",
+      "path": "IMServer/Sources/IMServerGateway/GatewayDomainCommandHandler.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2GatewaySession.swift",
+      "path": "IMServer/Sources/IMServerGateway/GatewaySession.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2NIOGatewayChannelHandler.swift",
+      "path": "IMServer/Sources/IMServerGateway/NIOGatewayChannelHandler.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2PreparedGroupEventPageCache.swift",
+      "path": "IMServer/Sources/IMServerGateway/PreparedGroupEventPageCache.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2RoomLatestVisibleCommandService.swift",
+      "path": "IMServer/Sources/IMServerGateway/RoomLatestVisibleCommandService.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2RoomRecoveryCommandService.swift",
+      "path": "IMServer/Sources/IMServerGateway/RoomRecoveryCommandService.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerGateway/V2TLSGatewayServer.swift",
+      "path": "IMServer/Sources/IMServerGateway/TLSGatewayServer.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2HTTPService.swift",
+      "path": "IMServer/Sources/IMServerHTTP/HTTPService.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2MediaEdgeHTTPHandler.swift",
+      "path": "IMServer/Sources/IMServerHTTP/MediaEdgeHTTPHandler.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporForwardWorkOperatorReplayRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporForwardWorkOperatorReplayRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporGroupAvatarCommandRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporGroupAvatarCommandRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporGroupAvatarPresentationRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporGroupAvatarPresentationRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporGroupAvatarRecoveryRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporGroupAvatarRecoveryRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporGroupInvitationRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporGroupInvitationRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporMediaEdgeRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporMediaEdgeRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerHTTP/V2VaporProfilePresentationRoutes.swift",
+      "path": "IMServer/Sources/IMServerHTTP/VaporProfilePresentationRoutes.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Forwarding/ForwardMediaFileIO.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Forwarding/ForwardMediaFileIO.swift",
       "owner": "D5"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/Forwarding/PostgresV2ForwardPersistence.swift",
+      "retiredPath": "IMServer/Sources/IMServerInfrastructure/Forwarding/PostgresForwardPersistence.swift",
       "owner": "D5",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardExportStore.swift",
-        "IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteForwardInboxPath.swift"
+        "IMServer/Sources/IMServerInfrastructure/PostgresForwardExportStore.swift",
+        "IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteForwardInboxPath.swift"
       ]
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ContentWriteAuthorization.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresContentWriteAuthorization.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2DirectMessagingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresDirectMessagingStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardDeliveryStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardDeliveryStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardExportCompactor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardExportCompactor.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardExportStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardExportStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardInboxCompactor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardInboxCompactor.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardInboxStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardInboxStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardMediaImportStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardMediaImportStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardReceiptStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardReceiptStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardSourceAuthorization.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardSourceAuthorization.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ForwardWorkReplayStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresForwardWorkReplayStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilitiesStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilitiesStore.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCapabilityOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCapabilityOperationStore.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupCreationOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupCreationOperationStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupEventLogStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupEventLogStore.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInvitationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupInvitationStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInviteDirectory.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupInviteDirectory.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupJoinQuotaStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupJoinQuotaStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupMessagingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupMessagingStore.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupPermissionResolution.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresGroupPermissionResolution.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MediaDownloadSessionStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMediaDownloadSessionStore.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MediaVisibilityAuthorization.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMediaVisibilityAuthorization.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresMessageEditPersistence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageEditPersistence.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageMutationOperationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageMutationOperationStore.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageProjectionStateBodyCompactionWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageProjectionStateBodyCompactionWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageProjectionStateGCWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageProjectionStateGCWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MessageProjectionStateRepository.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageProjectionStateRepository.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresMessageWithdrawalPersistence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresMessageWithdrawalPersistence.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ModerationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresModerationStore.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfilePresentationStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresProfilePresentationStore.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ReadReceiptStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresReadReceiptStore.swift",
       "owner": "D3"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomActivationStore.swift",
+      "retiredPath": "IMServer/Sources/IMServerInfrastructure/PostgresRoomActivationStore.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ActorRuntime/Lifecycle/V2RoomActivationHost.swift",
-        "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomActivationRestoration.swift"
+        "IMServer/Sources/IMActorRuntime/Lifecycle/RoomActivationHost.swift",
+        "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomActivationRestoration.swift"
       ],
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomActivationRestoration.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomActivationRestoration.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomLatestVisibleStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomLatestVisibleStore.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomMembershipDirectoryStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomMembershipDirectoryStore.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomMembershipStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomMembershipStore.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomReadWatermark.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomReadWatermark.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomRecoveryStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomRecoveryStore.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomRecoveryTopology.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomRecoveryTopology.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteScalarAcceptance.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteScalarAcceptance.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteScalarPersistence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteScalarPersistence.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteStore.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2SendCompletion.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresSendCompletion.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2UserStateEventGCWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresUserStateEventGCWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomActivationTransaction.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomActivationTransaction.swift",
       "owner": "R1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomActivationWriteScope.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomActivationWriteScope.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomSQLDeadline.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomSQLDeadline.swift",
       "owner": "R1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Activation/V2RoomServerPlacement.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Activation/RoomServerPlacement.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Invitations/V2RoomInvitationDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Invitations/RoomInvitationDomainExecutor.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Maintenance/PostgresV2RoomBookkeepingStore.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Maintenance/PostgresRoomBookkeepingStore.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Maintenance/PostgresV2RoomMaintenanceScanner.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Maintenance/PostgresRoomMaintenanceScanner.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Queries/V2ActorRoomQueryExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Queries/ActorRoomQueryExecutor.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/Room/Receipts/V2ActorRoomReceiptExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/Room/Receipts/ActorRoomReceiptExecutor.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefAdministrationClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefAdministrationClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefGroupEventLogClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefGroupEventLogClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefMediaDownloadClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefMediaDownloadClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefMessagingClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefMessagingClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefProfilePresentationClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefProfilePresentationClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomClients/V2RoomRefQueryClient.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomClients/RoomRefQueryClient.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2ActorForwardPairDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/ActorForwardPairDomainExecutor.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2RoomForwardDomainExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/RoomForwardDomainExecutor.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding/V2RoomRefForwardPorts.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding/RoomRefForwardPorts.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Invitations/V2ActorInvitationErrorWireMapping.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Invitations/ActorInvitationErrorWireMapping.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Invitations/V2ActorInvitationRoomRefPort.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/Invitations/ActorInvitationRoomRefPort.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/MediaAuthorization/V2RoomRefMediaAuthorizationPort.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomCoordination/MediaAuthorization/RoomRefMediaAuthorizationPort.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Administration/V2ActorAdministrationFailureMapping.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Administration/ActorAdministrationFailureMapping.swift",
       "owner": "D2"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Messaging/V2ActorSpecialAccountAuditMapper.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Messaging/ActorSpecialAccountAuditMapper.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Messaging/V2RoomSpecialAccountAuditExecutor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Messaging/RoomSpecialAccountAuditExecutor.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Queries/V2ActorRoomRecoveryWireMapping.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Queries/ActorRoomRecoveryWireMapping.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Queries/V2HostRoomRecoveryQueryBatcher.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Queries/HostRoomRecoveryQueryBatcher.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/Receipts/V2HostRoomReceiptBatcher.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/Receipts/HostRoomReceiptBatcher.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomDomain/V2RoomTransactionAttempt.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomDomain/RoomTransactionAttempt.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomMaintenance/V2RoomRefMaintenanceInvoker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomMaintenance/RoomRefMaintenanceInvoker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/RoomWrite/V2RoomWriteForwardInboxPath.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteForwardInboxPath.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ContentReviewWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ContentReviewWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ControlPlaneHousekeepingWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ControlPlaneHousekeepingWorker.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectReadReceiptPolicy.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/DirectReadReceiptPolicy.swift",
       "owner": "D3"
     },
     {
       "owner": "D1",
-      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectRoomLogEventCache.swift",
+      "retiredPath": "IMServer/Sources/IMServerInfrastructure/DirectRoomLogEventCache.swift",
       "removedIn": "bb2390a381ae91a82851a6d1475a338518701c51",
       "retirementReason": "房间日志读取使用当前可见性查询，不再使用旧缓存。"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ProfileSecurityInvalidationWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ProfileSecurityInvalidationWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2DirectSendPolicyCache.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/DirectSendPolicyCache.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ForwardDeliveryWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ForwardDeliveryWorker.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ForwardMediaImportWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ForwardMediaImportWorker.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2GroupInvitationIdentityReader.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/GroupInvitationIdentityReader.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2GroupInviteCreationRecoveryWorker+Actor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/GroupInviteCreationRecoveryWorker+Actor.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2GroupJoinPageCursor.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/GroupJoinPageCursor.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2GroupJoinQuotaRecoveryWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/GroupJoinQuotaRecoveryWorker.swift",
       "owner": "D4"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2MembershipIdentitySnapshotValidator.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/MembershipIdentitySnapshotValidator.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2MessageAcceptanceFact.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/MessageAcceptanceFact.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2MessageMediaOwner.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/MessageMediaOwner.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ModerationAuditRetentionWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ModerationAuditRetentionWorker.swift",
       "owner": "D6"
     },
     {
-      "retiredPath": "IMV2Server/Sources/IMV2ServerInfrastructure/V2OwnerModerationAuditRetentionStore.swift",
+      "retiredPath": "IMServer/Sources/IMServerInfrastructure/OwnerModerationAuditRetentionStore.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMV2ServerInfrastructure/V2ModerationAuditRetentionWorker.swift"
+        "IMServer/Sources/IMServerInfrastructure/ModerationAuditRetentionWorker.swift"
       ],
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ForwardRoomOwnerFence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ForwardRoomOwnerFence.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresRoomShardRouter.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresRoomShardRouter.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2PostgresTransientFailure.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/PostgresTransientFailure.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomReceiptBatchConfiguration.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomReceiptBatchConfiguration.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ReadReceiptPreferencePropagationWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/ReadReceiptPreferencePropagationWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomLogRetention.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomLogRetention.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomOwnerTransactionFence.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomOwnerTransactionFence.swift",
       "owner": "R1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomShardStorageRegistry.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomShardStorageRegistry.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SchemaReadiness.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/SchemaReadiness.swift",
       "owner": "R1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SpecialAccountMessagingService.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/SpecialAccountMessagingService.swift",
       "owner": "D1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SyncHousekeepingWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/SyncHousekeepingWorker.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2UserSyncLogCompactionWorker.swift",
+      "path": "IMServer/Sources/IMServerInfrastructure/UserSyncLogCompactionWorker.swift",
       "owner": "D6"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
+      "retiredPath": "IMServer/Sources/VirtualActorBusinessProbe/DatabaseEdgeProbe.swift",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
       "owner": "I1",
-      "retiredPath": "IMV2Server/Sources/VirtualActorBusinessProbe/main.swift",
+      "retiredPath": "IMServer/Sources/VirtualActorBusinessProbe/main.swift",
       "removedIn": "2d0ad719d5bcce5dd3aeb2c3099e6d215488980f",
       "retirementReason": "多 Room Host 压测和运行探针已随单 Core 部署移除。"
     },
     {
-      "path": "IMV2Server/Sources/VirtualActorCompatibilityProbe/main.swift",
+      "path": "IMServer/Sources/VirtualActorCompatibilityProbe/main.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorApplicationTests/V2RoomActorApplicationConfigurationTests.swift",
+      "path": "IMServer/Tests/IMActorApplicationTests/RoomActorApplicationConfigurationTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorClusterTests/V2ActorAuthenticationTests.swift",
+      "path": "IMServer/Tests/IMActorClusterTests/ActorAuthenticationTests.swift",
       "owner": "R3"
     },
     {
       "owner": "R3",
-      "retiredPath": "IMV2Server/Tests/IMV2ActorClusterTests/V2MembershipGossipRestartTests.swift",
+      "retiredPath": "IMServer/Tests/IMActorClusterTests/MembershipGossipRestartTests.swift",
       "replacedBy": [
-        "IMV2Server/Tests/IMV2ActorClusterTests/V2RoomClusterDiscoveryTests.swift"
+        "IMServer/Tests/IMActorClusterTests/RoomClusterDiscoveryTests.swift"
       ]
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorClusterTests/V2RoomClusterBridgeTests.swift",
+      "path": "IMServer/Tests/IMActorClusterTests/RoomClusterBridgeTests.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorClusterTests/V2RoomClusterDiscoveryTests.swift",
+      "path": "IMServer/Tests/IMActorClusterTests/RoomClusterDiscoveryTests.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorClusterTests/V2RoomLocalCapabilityIntegrationTests.swift",
+      "path": "IMServer/Tests/IMActorClusterTests/RoomLocalCapabilityIntegrationTests.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorCreationWireContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorCreationWireContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorInvitationWireContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorInvitationWireContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorMessagingContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorMessagingContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorRoomDirectoryContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorRoomDirectoryContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorRoomReceiptContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorRoomReceiptContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ActorRoomRecoveryContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ActorRoomRecoveryContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2RoomActivationContractTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/RoomActivationContractTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2RoomRequestTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/RoomRequestTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomActivationHostTests.swift",
+      "path": "IMServer/Tests/IMActorRuntimeTests/RoomActivationHostTests.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomCommandBudgetTests.swift",
+      "path": "IMServer/Tests/IMActorRuntimeTests/RoomCommandBudgetTests.swift",
       "owner": "R2"
     },
     {
       "owner": "R2",
-      "retiredPath": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomDirectoryTests.swift",
+      "retiredPath": "IMServer/Tests/IMActorRuntimeTests/RoomDirectoryTests.swift",
       "replacedBy": [
-        "IMV2Server/Tests/IMV2ServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift"
+        "IMServer/Tests/IMServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift"
       ]
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomReservationCoordinatorTests.swift",
+      "path": "IMServer/Tests/IMActorRuntimeTests/RoomReservationCoordinatorTests.swift",
       "owner": "R2"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomTurnLaneTests.swift",
+      "path": "IMServer/Tests/IMActorRuntimeTests/RoomTurnLaneTests.swift",
       "owner": "R2"
     },
     {
-      "retiredPath": "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomActivationTests.swift",
+      "retiredPath": "IMServer/Tests/IMServerTests/PostgresRoomActivationTests.swift",
       "replacedBy": [
-        "IMV2Server/Tests/IMV2ActorRuntimeTests/V2RoomActivationHostTests.swift",
-        "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+Activation.swift"
+        "IMServer/Tests/IMActorRuntimeTests/RoomActivationHostTests.swift",
+        "IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+Activation.swift"
       ],
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+Activation.swift",
+      "path": "IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+Activation.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+ActorBatching.swift",
+      "path": "IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+ActorBatching.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+ActorFactory.swift",
+      "path": "IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+ActorFactory.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+HostReceipts.swift",
+      "path": "IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+HostReceipts.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorAdministrationExecutorTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorAdministrationExecutorTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorAdministrationPostgresFenceTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorAdministrationPostgresFenceTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorAdministrationWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorAdministrationWireTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorCreationWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorCreationWireTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorInvitationWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorInvitationWireTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorMessagingErrorWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorMessagingErrorWireTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorMessagingMapperTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorMessagingMapperTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorRoomDirectoryMapperTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorRoomDirectoryMapperTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorRoomLogWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorRoomLogWireTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorRoomQueryExecutorIntegrationTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorRoomQueryExecutorIntegrationTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorRoomReceiptMapperTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorRoomReceiptMapperTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ActorRoomRecoveryMapperTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ActorRoomRecoveryMapperTests.swift",
       "owner": "I1"
     },
     {
       "owner": "D3",
-      "retiredPath": "IMV2Server/Tests/IMV2ServerTests/V2AggregatedReadReceiptBatchMetricsTests.swift",
+      "retiredPath": "IMServer/Tests/IMServerTests/AggregatedReadReceiptBatchMetricsTests.swift",
       "removedIn": "82035a2a3c05342b4061a521cd081e341e7bfda9",
       "retirementReason": "不再汇总多个回执工作器的指标。"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2AuthorPresentationIngressTests.swift",
+      "path": "IMServer/Tests/IMServerTests/AuthorPresentationIngressTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2AuthorPresentationRuntimeTests.swift",
+      "path": "IMServer/Tests/IMServerTests/AuthorPresentationRuntimeTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2GatewayRoomActorCompositionTests.swift",
+      "path": "IMServer/Tests/IMServerTests/GatewayRoomActorCompositionTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2HostDatabaseWorkAdmissionTests.swift",
+      "path": "IMServer/Tests/IMServerTests/HostDatabaseWorkAdmissionTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2HostRoomReceiptBatcherTests.swift",
+      "path": "IMServer/Tests/IMServerTests/HostRoomReceiptBatcherTests.swift",
       "owner": "D3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ModerationAuditRetentionWorkerTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ModerationAuditRetentionWorkerTests.swift",
       "owner": "D6"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2PostgresCommitAckLossProxy.swift",
+      "path": "IMServer/Tests/IMServerTests/PostgresCommitAckLossProxy.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2ResourceGroupAvatarPostgresTests.swift",
+      "path": "IMServer/Tests/IMServerTests/ResourceGroupAvatarPostgresTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActivationCommitAckLossTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActivationCommitAckLossTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActivationTransactionDeadlineTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActivationTransactionDeadlineTests.swift",
       "owner": "R1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorCreationTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorCreationTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorForwardImportDatabaseTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorForwardImportDatabaseTests.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorForwardWireTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorForwardWireTests.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorForwardingCoordinatorTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorForwardingCoordinatorTests.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorForwardingDatabaseTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorForwardingDatabaseTests.swift",
       "owner": "D5"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorInvitationTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorInvitationTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorMaintenanceTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorMaintenanceTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorMediaAuthorizationDatabaseTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorMediaAuthorizationDatabaseTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorMediaAuthorizationPortTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorMediaAuthorizationPortTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomActorMetricsTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomActorMetricsTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostPostgresCancellationMaintenanceTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomHostPostgresCancellationMaintenanceTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostPostgresDrainTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomHostPostgresDrainTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostPostgresLifecycleTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomHostPostgresLifecycleTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostPostgresOverloadDrainTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomHostPostgresOverloadDrainTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostPostgresReservationTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomHostPostgresReservationTests.swift",
       "owner": "V1"
     },
     {
       "owner": "V1",
-      "retiredPath": "IMV2Server/Tests/IMV2ServerTests/V2RoomHostSharedSendCommitAckLossTests.swift",
+      "retiredPath": "IMServer/Tests/IMServerTests/RoomHostSharedSendCommitAckLossTests.swift",
       "replacedBy": [
-        "IMV2Server/Tests/IMV2ServerTests/V2SharedRoomSendCommitAckLossTests.swift"
+        "IMServer/Tests/IMServerTests/SharedRoomSendCommitAckLossTests.swift"
       ]
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomRecoveryBatcherLifecycleTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomRecoveryBatcherLifecycleTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomRefClientsTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomRefClientsTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomRefMediaDownloadClientIntegrationTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomRefMediaDownloadClientIntegrationTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomRefMessagingClientTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomRefMessagingClientTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2RoomTransactionAttemptTests.swift",
+      "path": "IMServer/Tests/IMServerTests/RoomTransactionAttemptTests.swift",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerTests/V2SharedRoomSendCommitAckLossTests.swift",
+      "path": "IMServer/Tests/IMServerTests/SharedRoomSendCommitAckLossTests.swift",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Tests/VirtualActorCompatibilityProbe/compose.yml",
+      "path": "IMServer/Tests/VirtualActorCompatibilityProbe/compose.yml",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/VirtualActorCompatibilityProbe/oversized-tls-header.py",
+      "path": "IMServer/Tests/VirtualActorCompatibilityProbe/oversized-tls-header.py",
       "owner": "I1"
     },
     {
-      "path": "IMV2Server/Tests/VirtualActorCompatibilityProbe/run-linux-release.sh",
+      "path": "IMServer/Tests/VirtualActorCompatibilityProbe/run-linux-release.sh",
       "owner": "I1"
     },
     {
       "owner": "R3",
-      "retiredPath": "IMV2Server/Vendor/swift-distributed-actors/Sources/DistributedCluster/Cluster/MembershipGossip/Cluster+MembershipGossip+Serialization.swift",
+      "retiredPath": "IMServer/Vendor/swift-distributed-actors/Sources/DistributedCluster/Cluster/MembershipGossip/Cluster+MembershipGossip+Serialization.swift",
       "replacedBy": [
-        "IMV2Server/Sources/IMActorTransport/IMTransport.swift"
+        "IMServer/Sources/IMActorTransport/IMTransport.swift"
       ]
     },
     {
-      "path": "scripts/check_v2_document_links.sh",
+      "path": "scripts/check_document_links.sh",
       "owner": "V1"
     },
     {
-      "path": "scripts/generate_v2_protobuf.sh",
+      "path": "scripts/generate_protobuf.sh",
       "owner": "V1"
     },
     {
-      "path": "IMV2Server/Sources/IMV2Server/V2EnvironmentParsing.swift",
+      "path": "IMServer/Sources/IMServer/EnvironmentParsing.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Protobuf/V2HotProfileProtobuf.swift",
+      "path": "IMServer/Sources/IMActorContracts/Protobuf/HotProfileProtobuf.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ActorContractsTests/V2ProfileProtobufTests.swift",
+      "path": "IMServer/Tests/IMActorContractsTests/ProfileProtobufTests.swift",
       "owner": "C0"
     },
     {
-      "path": "IMV2Server/Sources/IMActorWire/IMWire.swift",
+      "path": "IMServer/Sources/IMActorWire/IMWire.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMActorTransport/IMTransport.swift",
+      "path": "IMServer/Sources/IMActorTransport/IMTransport.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMActorTransport/IMConnection.swift",
+      "path": "IMServer/Sources/IMActorTransport/IMConnection.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMActorSystem/IMActorSystem.swift",
+      "path": "IMServer/Sources/IMActorSystem/IMActorSystem.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMActorSystem/IMInvocation.swift",
+      "path": "IMServer/Sources/IMActorSystem/IMInvocation.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Sources/IMV2ActorRuntime/Client/V2RoomCoreCommands.swift",
+      "path": "IMServer/Sources/IMActorRuntime/Client/RoomCoreCommands.swift",
       "owner": "R3"
     },
     {
-      "path": "IMV2Server/Tests/IMV2ServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift",
+      "path": "IMServer/Tests/IMServerAppTests/GatewaySingleRoomCoreAuthorityTests.swift",
       "owner": "R2"
     }
   ]

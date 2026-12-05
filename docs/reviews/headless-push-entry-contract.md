@@ -2,7 +2,7 @@
 
 本批补齐已有生产实现的集成证据，未修改 App/ClientKit/Server 生产 Swift 代码。D02/D03 保持实施中。
 
-测试在 iOS App 测试宿主中创建独立 delegate/store，不给这个 store 创建 `V2RootView`，也不调用 scene active。宿主本身仍具有系统启动设施，因此这不是操作系统无 scene 冷启动或 APNs 投递测试。
+测试在 iOS App 测试宿主中创建独立 delegate/store，不给这个 store 创建 `RootView`，也不调用 scene active。宿主本身仍具有系统启动设施，因此这不是操作系统无 scene 冷启动或 APNs 投递测试。
 
 ## 实际链路
 

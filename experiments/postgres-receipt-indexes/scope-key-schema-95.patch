@@ -4,7 +4,7 @@
      WHERE event_type = 'message.accepted';
  
  
-+CREATE TABLE im_v2.message_send_scopes (
++CREATE TABLE im.message_send_scopes (
 +    room_id uuid NOT NULL,
 +    sender_user_id uuid NOT NULL,
 +    scope_id bigint GENERATED ALWAYS AS IDENTITY (CACHE 32),
@@ -12,17 +12,17 @@
 +    UNIQUE (scope_id)
 +);
 +
-+CREATE FUNCTION im_v2.assign_message_send_scope() RETURNS trigger
++CREATE FUNCTION im.assign_message_send_scope() RETURNS trigger
 +LANGUAGE plpgsql AS $$
 +BEGIN
-+    SELECT s.scope_id INTO NEW.scope_id FROM im_v2.message_send_scopes AS s
++    SELECT s.scope_id INTO NEW.scope_id FROM im.message_send_scopes AS s
 +    WHERE (s.room_id,s.sender_user_id) = (NEW.room_id,NEW.sender_user_id);
 +    IF NOT FOUND THEN
-+        INSERT INTO im_v2.message_send_scopes (room_id,sender_user_id)
++        INSERT INTO im.message_send_scopes (room_id,sender_user_id)
 +        VALUES (NEW.room_id,NEW.sender_user_id)
 +        ON CONFLICT (room_id,sender_user_id) DO NOTHING RETURNING scope_id INTO NEW.scope_id;
 +        IF NOT FOUND THEN
-+            SELECT s.scope_id INTO STRICT NEW.scope_id FROM im_v2.message_send_scopes AS s
++            SELECT s.scope_id INTO STRICT NEW.scope_id FROM im.message_send_scopes AS s
 +            WHERE (s.room_id,s.sender_user_id) = (NEW.room_id,NEW.sender_user_id);
 +        END IF;
 +    END IF;
@@ -35,7 +35,7 @@
  -- make an acknowledged operation eligible for acceptance a second time.
  -- Its primary key is the operation uniqueness boundary. The acceptance
  -- transaction writes the body and its completion together.
- CREATE TABLE im_v2.message_send_completions (
+ CREATE TABLE im.message_send_completions (
 +    scope_id bigint NOT NULL,
      room_id uuid NOT NULL,
      sender_user_id uuid NOT NULL,
@@ -55,7 +55,7 @@
  $$;
 +
 +-- Keep the operation namespace stable even after message content or room deletion.
-+CREATE FUNCTION im_v2.reject_message_send_scope_mutation() RETURNS trigger
++CREATE FUNCTION im.reject_message_send_scope_mutation() RETURNS trigger
 +LANGUAGE plpgsql AS $$
 +BEGIN
 +    RAISE EXCEPTION 'send operation scopes are immutable' USING ERRCODE = '23514';
@@ -63,21 +63,21 @@
 +$$;
 +
 +CREATE TRIGGER message_send_scopes_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
-+    ON im_v2.message_send_scopes FOR EACH STATEMENT
-+    EXECUTE FUNCTION im_v2.reject_message_send_scope_mutation();
++    ON im.message_send_scopes FOR EACH STATEMENT
++    EXECUTE FUNCTION im.reject_message_send_scope_mutation();
 +
-+CREATE TRIGGER completions_assign_scope BEFORE INSERT ON im_v2.message_send_completions
-+    FOR EACH ROW EXECUTE FUNCTION im_v2.assign_message_send_scope();
++CREATE TRIGGER completions_assign_scope BEFORE INSERT ON im.message_send_completions
++    FOR EACH ROW EXECUTE FUNCTION im.assign_message_send_scope();
 +
 +-- Project the external keys from the dictionary so exact-key reads seek both primary keys.
-+CREATE VIEW im_v2.scoped_message_send_completions AS
++CREATE VIEW im.scoped_message_send_completions AS
 +    SELECT s.room_id, s.sender_user_id, c.client_message_id, c.fingerprint_version,
 +           c.request_fingerprint, c.message_id, c.event_id, c.room_sequence, c.timeline_sequence,
 +           c.accepted_membership_revision, c.group_capacity_class, c.direct_recipient_user_id,
 +           c.dispatch_mentioned_user_ids, c.dispatch_mentions_everyone, c.created_at,
 +           c.operation_fingerprint, c.operation_resolved_at_ms, c.rejection_code
-+    FROM im_v2.message_send_scopes s
-+    JOIN im_v2.message_send_completions c ON c.scope_id = s.scope_id;
++    FROM im.message_send_scopes s
++    JOIN im.message_send_completions c ON c.scope_id = s.scope_id;
  
  CREATE TRIGGER message_send_completions_immutable
-     BEFORE UPDATE OR DELETE ON im_v2.message_send_completions
+     BEFORE UPDATE OR DELETE ON im.message_send_completions

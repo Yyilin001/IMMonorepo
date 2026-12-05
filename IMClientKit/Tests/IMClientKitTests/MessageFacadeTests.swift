@@ -1,0 +1,69 @@
+import Foundation
+import Testing
+import IMCore
+@testable import IMClientRuntime
+@testable import IMClientKit
+
+@Suite(.timeLimit(.minutes(1))) struct MessageFacadeTests {
+    @Test func sendsAndRepliesFreezeBeforeDeliveryAndSurviveFacadeClose() async throws {
+        let f = try Fixture(); try await f.seed()
+        let id = try await f.service.send(in: f.room, text: "offline reply", replyTo: .init(messageID: f.message))
+        let before = try await f.store.pendingResourceSendSnapshot(in: f.room, page: 0)
+        #expect(before.submitted.contains { $0.id == id })
+        await f.service.close()
+        await #expect(throws: MessageServiceError.self) { try await f.service.send(in: f.room, text: "late") }
+        let after = try await f.store.pendingResourceSendSnapshot(in: f.room, page: 0)
+        #expect(after.submitted.map(\.id) == before.submitted.map(\.id))
+        try await f.close()
+    }
+    @Test func mutationAdmissionPreservesIdentityAndRejectsStaleOrForeignReferences() async throws {
+        let f = try Fixture(); try await f.seed()
+        let first = try await f.service.edit(in: f.room, messageID: f.message, expectedRevision: 1, text: "edited")
+        let second = try await f.service.edit(in: f.room, messageID: f.message, expectedRevision: 1, text: "edited")
+        #expect(first == second)
+        await #expect(throws: MessageServiceError.self) { try await f.service.withdraw(in: f.room, messageID: f.message, expectedRevision: 2) }
+        await #expect(throws: MessageServiceError.self) { try await f.service.edit(in: RoomID(uuid: UUID()), messageID: f.message, expectedRevision: 1, text: "wrong room") }
+        var updates = await f.service.mutationUpdates(in: f.room).makeAsyncIterator()
+        #expect(try await updates.next()?.map(\.work.id) == [first])
+        try await f.close()
+    }
+    @Test func forwardUsesDurablePlan() async throws {
+        let f = try Fixture(); try await f.seed()
+        let plan = try await f.service.forward(sources: [.init(roomID: f.room, messageID: f.message, revision: .init(1))], to: [f.room])
+        #expect(try await f.store.forwardPlanSnapshot(workID: plan).command.actorUserID == f.user)
+        try await f.service.cancelForward(plan)
+        #expect(try await f.store.forwardPlanSnapshot(workID: plan).cancellationRequested)
+        try await f.close()
+    }
+}
+
+private struct Fixture: Sendable {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("message-facade-" + UUID().uuidString)
+    let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID())
+    let store: GRDBLocalSyncStore
+    let service: MessageService
+    let remote = OfflineRemote()
+    init() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        store = try GRDBLocalSyncStore(databaseURL: root.appendingPathComponent("local.sqlite"), installationBinding: .init(value: UUID()), userID: user)
+        service = .init(accountID: user, store: store,
+            sends: .init(accountID: user, store: store, client: remote), mutations: .init(accountID: user, store: store, client: remote),
+            forwards: .init(accountID: user, store: store, client: remote))
+    }
+    func seed() async throws {
+        try await store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO room_profile_projections(room_id,source_event_id,title,owner_user_id,capacity_class,created_at) VALUES (?, ?, 'Group', ?, 'standard', 1)", arguments: [room.rawValue, UUID().uuidString, user.rawValue])
+            try db.execute(sql: "INSERT INTO room_event_authorizations VALUES (?, 1)", arguments: [room.rawValue])
+            try db.execute(sql: "INSERT INTO message_projections(message_id,source_event_id,room_id,room_sequence,timeline_sequence,message_revision,sender_user_id,text_body,server_created_at) VALUES (?, ?, ?, 1, 1, 1, ?, 'source', 1)", arguments: [message.rawValue, UUID().uuidString, room.rawValue, user.rawValue])
+        }
+    }
+    func close() async throws { await service.close(); try await store.close(); try FileManager.default.removeItem(at: root) }
+}
+private actor OfflineRemote: MessageSendOperationClient, MessageMutationOperationClient, ForwardPlanOperationClient {
+    func submit(_ command: MessageSendOperationCommand) throws -> MessageSendOperationRecoveryResult { throw URLError(.notConnectedToInternet) }
+    func recover(_ request: MessageSendOperationRecoveryRequest) throws -> MessageSendOperationRecoveryResult { throw URLError(.notConnectedToInternet) }
+    func submit(_ payload: MessageMutationPayload) throws -> MessageMutationRecoveryResult { throw URLError(.notConnectedToInternet) }
+    func recover(_ request: MessageMutationRecoveryRequest) throws -> MessageMutationRecoveryResult { throw URLError(.notConnectedToInternet) }
+    func submit(_ command: ForwardPlanOperationCommand) throws -> ForwardPlanRecoveryResult { throw URLError(.notConnectedToInternet) }
+    func recover(_ command: ForwardPlanOperationCommand, action: ForwardPlanRecoveryAction) throws -> ForwardPlanRecoveryResult { throw URLError(.notConnectedToInternet) }
+}

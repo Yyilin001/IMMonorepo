@@ -37,7 +37,7 @@
 
 ## 2. 仓库现状与需要补齐的部分
 
-当前系统与证据等级以[系统图](../current-system-map.md)、[implementation status](../../IMV2/docs/implementation-status.md)为准。媒体的已接受基线见 [ADR-002](../../IMV2/docs/05-domain/ADR-002-social-media-mention-policy.md)，下载边界见[媒体授权合同](../reviews/legacy-media-authorization-contract.md)。
+当前系统与证据等级以[系统图](../current-system-map.md)、[implementation status](../../IM/docs/implementation-status.md)为准。媒体的已接受基线见 [ADR-002](../../IM/docs/05-domain/ADR-002-social-media-mention-policy.md)，下载边界见[媒体授权合同](../reviews/legacy-media-authorization-contract.md)。
 
 | 主题 | 已存在 | 本次设计要补齐 |
 | --- | --- | --- |
@@ -51,18 +51,18 @@
 
 以下是设计开始前的代码级发现；部分问题已在工作分支修复，当前进度与运行证据见[实施记录](resource-system-implementation.md)，不要把此清单当作最新缺陷状态：
 
-1. **头像保留遗漏。** [Profile 更新](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfileUpdateStore.swift)写入 `avatar_media_id`，而 [retention](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MediaRetentionStore.swift)的候选判断保护消息引用和转发工作，没有保护头像引用。完整资源系统应使所有业务引用对 GC 可见。
-2. **上传意图幂等不足以恢复传输。** [当前上传会话](../../IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Infrastructure/PostgresV2ResourceLifecycleStore.swift)持久保存目标与代次，目标签发可重复进行；签发成功但响应丢失时，仍须为同一会话取得新目标，不消费一次性的上传 grant。
-3. **完成通知不等于对象验证。** [当前 complete](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2MediaStore.swift)根据 grant 和数据库状态进入 scanning；生产还需要核验存储里的精确对象版本、大小和摘要。
-4. **普通上传与多 owner 存在拓扑缺口。** [Account 装配](../../IMV2Server/Sources/IMV2AccountServerApp/main.swift)将上传 metadata 写入 control/default database；[消息接受](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteMediaAcceptance.swift)检查 room owner 本地 `media_objects`。已查路径没有普通上传到异库房间的导入协议；已有跨库导入属于转发流程。
+1. **头像保留遗漏。** [Profile 更新](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift)写入 `avatar_media_id`，而 [retention](../../IMServer/Sources/IMServerInfrastructure/PostgresMediaRetentionStore.swift)的候选判断保护消息引用和转发工作，没有保护头像引用。完整资源系统应使所有业务引用对 GC 可见。
+2. **上传意图幂等不足以恢复传输。** [当前上传会话](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/PostgresResourceLifecycleStore.swift)持久保存目标与代次，目标签发可重复进行；签发成功但响应丢失时，仍须为同一会话取得新目标，不消费一次性的上传 grant。
+3. **完成通知不等于对象验证。** [当前 complete](../../IMServer/Sources/IMServerInfrastructure/PostgresMediaStore.swift)根据 grant 和数据库状态进入 scanning；生产还需要核验存储里的精确对象版本、大小和摘要。
+4. **普通上传与多 owner 存在拓扑缺口。** [Account 装配](../../IMServer/Sources/IMAccountServerApp/main.swift)将上传 metadata 写入 control/default database；[消息接受](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteMediaAcceptance.swift)检查 room owner 本地 `media_objects`。已查路径没有普通上传到异库房间的导入协议；已有跨库导入属于转发流程。
 5. **临时寿命与资源寿命混用。** `expires_at` 既用于临时资源又参与再次引用检查；已有消息的下载与保留另有条件。应拆成上传到期、未绑定清理期限、绑定保留期限。
-6. **客户端任务尚不持久。** [附件服务](../../IMApp/IMApp/V2/V2ConversationAttachmentService.swift)重试生成新 ID，重启会清理没有持久记录的 staging；[传输器](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MediaTransfer.swift)明确只支持前台。现有消息 outbox 不覆盖上传之前的任务。
-7. **缓存没有形成完整命中路径。** [下载服务](../../IMApp/IMApp/V2/V2ConversationMediaDownloadService.swift)重新授权后仍下载文件；[展示模型](../../IMV2Core/Sources/IMV2Core/MediaReference.swift)只有类别、MIME 和大小，缺尺寸、时长、内容摘要和 variants。
-8. **聊天展示尚未接入作者资料。** [消息 UI 转换](../../IMApp/IMApp/V2/V2ConversationDataSource.swift)只用 sender ID 判断是否自己发送；消息气泡、会话列表头像仍需实现。群名册每页最多 100 人，只包含公开名称等基础身份。
-9. **草案基线中的资料变化仅覆盖部分私聊受众。** 原公开资料 worker枚举已有消息的私聊对端，不做全群分发；草案基线的群昵称写入没有对应群日志变更事件。当前工作区将普通修改改为作者变更发布，并以[安全失效 worker](../../IMV2Server/Sources/IMV2ServerInfrastructure/V2ProfileSecurityInvalidationWorker.swift)承接停用/隐藏的持久失效；验证与剩余边界见[作者资料实施记录](author-presentation-implementation.md)。
-10. **客户端资料缓存缺少上下文。** [资料仓储](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfileRepository.swift)尚无跨调用合并、TTL 或 in-flight 共享；本地资料按 user ID 存储，不能作为所有上下文的访问资格。
-11. **草案基线中的资料查询缺少跨库授权。** 旧查询曾在 control 库读取本地房间成员关系，现已退役；当前 [资料展示接线](../../IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Infrastructure/V2ResourceProfilePresentationWiring.swift)组合控制域合批读取与房间 Actor 授权，当前边界及验收见[实施记录](resource-system-implementation.md)。
-12. **已有 provider 接口尚不足以隔离运营商。** [下载 provider](../../IMV2Server/Sources/IMV2ServerApplication/V2MediaProviderSessionService.swift)按 MediaID 签目标，通用头策略包含厂商前缀；[客户端传输](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MediaTransfer.swift)固定 PUT/GET。需要补精确 blob placement、后端绑定及声明式传输计划，保证切换默认后端不影响旧对象与进行中的会话。
+6. **客户端任务尚不持久。** [附件服务](../../IMApp/IMApp/Features/ConversationAttachmentService.swift)重试生成新 ID，重启会清理没有持久记录的 staging；[传输器](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)明确只支持前台。现有消息 outbox 不覆盖上传之前的任务。
+7. **缓存没有形成完整命中路径。** [下载服务](../../IMApp/IMApp/Features/ConversationMediaDownloadService.swift)重新授权后仍下载文件；[展示模型](../../IMCore/Sources/IMCore/MediaReference.swift)只有类别、MIME 和大小，缺尺寸、时长、内容摘要和 variants。
+8. **聊天展示尚未接入作者资料。** [消息 UI 转换](../../IMApp/IMApp/Features/ConversationDataSource.swift)只用 sender ID 判断是否自己发送；消息气泡、会话列表头像仍需实现。群名册每页最多 100 人，只包含公开名称等基础身份。
+9. **草案基线中的资料变化仅覆盖部分私聊受众。** 原公开资料 worker枚举已有消息的私聊对端，不做全群分发；草案基线的群昵称写入没有对应群日志变更事件。当前工作区将普通修改改为作者变更发布，并以[安全失效 worker](../../IMServer/Sources/IMServerInfrastructure/ProfileSecurityInvalidationWorker.swift)承接停用/隐藏的持久失效；验证与剩余边界见[作者资料实施记录](author-presentation-implementation.md)。
+10. **客户端资料缓存缺少上下文。** [资料仓储](../../IMClientKit/Sources/IMClientKit/ProfileRepository.swift)尚无跨调用合并、TTL 或 in-flight 共享；本地资料按 user ID 存储，不能作为所有上下文的访问资格。
+11. **草案基线中的资料查询缺少跨库授权。** 旧查询曾在 control 库读取本地房间成员关系，现已退役；当前 [资料展示接线](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/ResourceProfilePresentationWiring.swift)组合控制域合批读取与房间 Actor 授权，当前边界及验收见[实施记录](resource-system-implementation.md)。
+12. **已有 provider 接口尚不足以隔离运营商。** [下载 provider](../../IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift)按 MediaID 签目标，通用头策略包含厂商前缀；[客户端传输](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift)固定 PUT/GET。需要补精确 blob placement、后端绑定及声明式传输计划，保证切换默认后端不影响旧对象与进行中的会话。
 
 这些发现指导工作优先级。当前纯消息发送/恢复容量证据不能证明头像、资料查询和 CDN 的组合容量。
 
@@ -174,7 +174,7 @@ flowchart TB
 以下 Swift 为接口设计草图，名称和 DTO 在实现时与现有 media 类型统一，不是已提交的可编译 API：
 
 ```swift
-protocol V2ObjectStorage: Sendable {
+protocol ObjectStorage: Sendable {
     func inspect(_ object: StoredObjectReference) async throws -> StoredObjectFacts
     func seal(_ request: SealObjectRequest) async throws -> SealedObjectReceipt
     func read(_ request: ObjectReadRequest) async throws -> ResourceByteStream
@@ -183,7 +183,7 @@ protocol V2ObjectStorage: Sendable {
     func delete(_ request: ExactObjectDeleteRequest) async throws -> DeleteReceipt
 }
 
-protocol V2UploadTransport: Sendable {
+protocol UploadTransport: Sendable {
     func begin(_ request: BeginUploadRequest) async throws -> BackendUploadState
     func plan(_ request: UploadPlanRequest) async throws -> UploadTransferPlan
     func status(_ request: UploadStatusRequest) async throws -> BackendUploadStatus
@@ -191,15 +191,15 @@ protocol V2UploadTransport: Sendable {
     func abort(_ request: AbortUploadRequest) async throws -> UploadAbortReceipt
 }
 
-protocol V2ResourceDelivery: Sendable {
+protocol ResourceDelivery: Sendable {
     func issue(_ request: AuthorizedDeliveryRequest) async throws -> DownloadTransferPlan
 }
 
-protocol V2ResourceScanner: Sendable {
+protocol ResourceScanner: Sendable {
     func scan(_ request: ScanRequest) async throws -> ScanReceipt
 }
 
-protocol V2ResourceTransformer: Sendable {
+protocol ResourceTransformer: Sendable {
     func transform(_ request: TransformRequest) async throws -> TransformReceipt
 }
 ```
@@ -260,9 +260,9 @@ protocol V2ResourceTransformer: Sendable {
 
 ### 4.6 代码落点与抽象验收
 
-在 IMV2Server 内先按 `Resources/Application`、`Resources/Ports`、`Resources/Infrastructure` 和 `Resources/Adapters/<implementation>` 组织。IMV2Core 只含供应商无关的业务/传输协议值类型；SDK import、原生错误、签名、bucket/key 编解码只允许在适配器与装配边界。后续确有依赖隔离需要再提取 SwiftPM target，业务服务的测试替身注入不应依赖整套云 SDK。
+在 IMServer 内先按 `Resources/Application`、`Resources/Ports`、`Resources/Infrastructure` 和 `Resources/Adapters/<implementation>` 组织。IMCore 只含供应商无关的业务/传输协议值类型；SDK import、原生错误、签名、bucket/key 编解码只允许在适配器与装配边界。后续确有依赖隔离需要再提取 SwiftPM target，业务服务的测试替身注入不应依赖整套云 SDK。
 
-演进现有 `V2MediaObjectProvider` 为独立 delivery，`V2MediaUploadObjectProvider` 为 upload transport；scan/purge/copy 改为接收精确 blob placement。保留现有 claim/lease/outbox/retry 框架，新增 placement catalog、registry 和 adapter state codec。下载领域与 HTTP 统一使用 `V2ResourceTransferPlan`；下载响应仅含必需的 `plan`，要求完整 GET、明确字节数和 SHA-256。旧 URL/headers 响应不再支持，上传暂存目标与下载计划分型，避免混用读写能力。
+演进现有 `MediaObjectProvider` 为独立 delivery，`MediaUploadObjectProvider` 为 upload transport；scan/purge/copy 改为接收精确 blob placement。保留现有 claim/lease/outbox/retry 框架，新增 placement catalog、registry 和 adapter state codec。下载领域与 HTTP 统一使用 `ResourceTransferPlan`；下载响应仅含必需的 `plan`，要求完整 GET、明确字节数和 SHA-256。旧 URL/headers 响应不再支持，上传暂存目标与下载计划分型，避免混用读写能力。
 
 每个实现共用合同测试：不可变身份、超时后结果核对、取消晚完成、可信摘要、精确删除、流式内存边界、业务 token 不外泄、cache hit 鉴权及冷回源。用本地确定性实现与 HTTP 假后端验证替换边界，再对实际生产 adapter 跑集成测试；本地通过不等于云端能力已验收。增加“同一 owner 混用 A/B、新默认切 B 后 A 的旧资源及 session 仍可用、迁移与下载/GC 并发”的专项验收。接入新运营商原则上只新增适配器、配置及该合同测试；若必须修改聊天领域模型才能接入，说明抽象边界仍有泄漏。
 
@@ -347,7 +347,7 @@ Matrix 的媒体/thumbnail API 可参考 ID 与访问目标分离、衍生资源
 
 1. 网关从已认证连接取得 actor/device，收集完整 context keys；公开 API 只允许同一 actor 的有界批量请求。
 2. 按 room owner 分组，在 owner 侧集合查询消息、成员/历史阅读权、绑定及 owner fence；在 control/profile 权威侧集合查询设备、屏蔽、profile 可见性与当前头像。字段来自各自权威，不能假定房间关系仍在 control 库。
-3. **新增内部多接收者批处理器**，允许把不同已认证连接的请求按 owner 合批。每行保留独立 actor/device/context 并逐行判断；不能把第一个成员的结果发给其余成员。当前 `/v2/profile-views/batch` 不是这一能力。
+3. **新增内部多接收者批处理器**，允许把不同已认证连接的请求按 owner 合批。每行保留独立 actor/device/context 并逐行判断；不能把第一个成员的结果发给其余成员。当前 `/api/profile-views/batch` 不是这一能力。
 4. 候选资料内容可按 `(user, revision, viewClass)` 共享加载；访问决定不可跨 viewer/context 共享。内部请求由可信连接身份构造，不能开放客户端任填 viewer 的接口。
 5. 完成本次涉及的 device、owner、room/access、profile/visibility/block 与绑定版本的最终复核后，签发精确对象、变体和用途的短期能力。签名在内存完成，不为每份 capability 新写 PostgreSQL grant，不为每次签名远程调用 KMS；密钥通过受控加载、轮换与 `kid` 管理。
 6. 过载按项返回 retryable/pending，附带合理的 retry-after；访问不允许与暂时不可用必须分开，避免把网络失败负缓存为永久拒绝。
@@ -437,10 +437,10 @@ tombstone 只能阻止逻辑状态复活，不能阻止失去租约的 worker �
 
 | 模块 | 资源职责 |
 | --- | --- |
-| IMV2Core | ID、用途上下文、descriptor、variant、状态和错误语义，不含本地路径或 URLSession |
-| IMV2ClientKit | 传输任务 journal、调度 actor、授权与缓存 repository、重试/限流/进度、消息 outbox 依赖 |
+| IMCore | ID、用途上下文、descriptor、variant、状态和错误语义，不含本地路径或 URLSession |
+| IMClientKit | 传输任务 journal、调度 actor、授权与缓存 repository、重试/限流/进度、消息 outbox 依赖 |
 | IMApp | Photos/文件/相机/录音导入、文件保护与平台生命周期适配、统一 Avatar/Media/File 展示 |
-| IMV2Server | scope 路由、资源用例、owner 内 SQL、授权、provider adapter、后台作业 |
+| IMServer | scope 路由、资源用例、owner 内 SQL、授权、provider adapter、后台作业 |
 
 客户端新增持久 `TransferJob` 和 `SendIntent`：
 
@@ -520,14 +520,14 @@ PresentationPending { requestedKeys, retryNotBefore }
 
 ### 9.2 客户端调度和界面接入
 
-- 展示入口统一为 `V2ProfilePresentationRepository`，接收完整 context 并返回有期限的 `AuthorizedProfilePresentation`；feature 不能仅用 `profileView(userID:)` 决定显示。`V2ProfileRepository` 只补全本地检索/路由内容，通过共享展示仓库校验远端回复并丢弃 lease 和字节计划；页面仍要独立授权。内容缓存仅对服务器明确等价的 viewClass 共享；权限、negative cache 和 in-flight 均包含 context 与 account epoch。
+- 展示入口统一为 `ProfilePresentationRepository`，接收完整 context 并返回有期限的 `AuthorizedProfilePresentation`；feature 不能仅用 `profileView(userID:)` 决定显示。`ProfileRepository` 只补全本地检索/路由内容，通过共享展示仓库校验远端回复并丢弃 lease 和字节计划；页面仍要独立授权。内容缓存仅对服务器明确等价的 viewClass 共享；权限、negative cache 和 in-flight 均包含 context 与 account epoch。
 - profile revision、visibility revision、room access revision 分别比较。A context 的 unavailable 不能清掉 B 的合法资料；迟到响应不能覆盖更新版本或在切账号后复活。
 - 前台聊天页先创建共享 activation，可见行通过独立令牌借用同一作者的兴趣；最后一行离开只移除该 key 的可见需求，新页面仍重新授权。已授权的 delta 可能早于消息行出现，须在同页、同 nonce 内有界暂存，初始上限 64 项 / 256 KiB / 5 秒，同时受原展示与 view 期限限制。暂存不能启动图片下载、写入持久消息或成为其他页面的授权；拒绝记录淘汰后仍须阻止旧 nonce 恢复访问。完整的按 key 失效版本快照用于吸收合并通知，不能只保留最后一个变化 key。
 - 保留现有 timeline 80 条分页、最多 800 条窗口；资料和头像按“可见行 + 一屏预取”调度。管理页成员列表每页 100，但增加 500～1,000 项保留窗口及服务端搜索，不为聊天气泡加载全群名册。Matrix 的 lazy-loading 同样以正在展示的事件发送者为重要加载集合，可作为访问模式参考。[Matrix lazy-loading](https://spec.matrix.org/latest/client-server-api/#lazy-loading-room-members)。
 - 成员目录和已读目录只交付获准披露的成员/读者标识、角色与分页事实，不附带无期限的个人资料。可见行使用 `.room(roomID)` 经共享资料管线取得名称和头像；管理菜单、确认页与辅助功能同样遵守展示期限。目录读取资格、阅读披露偏好、资料展示资格与管理写入权限分别核验；拥有目录结果不能绕过资料拒绝。当前实现保留最多 1,000 个已读者，返回开头时重新查询；其余服务端搜索与完整 UI 验收见实施记录。
-- 新建统一 `V2AvatarPipeline`/`V2MediaCacheRepository`，按资源版本共享字节下载、按像素尺寸共享解码。一个页面取消只移除自己的等待者；其他页面仍使用时不取消底层任务。文件正在分享、预览或播放时持有独立且幂等释放的本地 lease，清理器不得删除。重新下载发布新的本地文件代次，不能覆盖正在使用的字节；替代/撤回先停止新借用与迟到发布，再于最后一个使用者退出后删除。账户关闭先移除使用界面，再排空实际使用者；本地 lease 不代替服务端授权，用户已经导出的外部副本不能远程收回。当前落地与平台验收范围见实施记录。
+- 新建统一 `AvatarPipeline`/`MediaCacheRepository`，按资源版本共享字节下载、按像素尺寸共享解码。一个页面取消只移除自己的等待者；其他页面仍使用时不取消底层任务。文件正在分享、预览或播放时持有独立且幂等释放的本地 lease，清理器不得删除。重新下载发布新的本地文件代次，不能覆盖正在使用的字节；替代/撤回先停止新借用与迟到发布，再于最后一个使用者退出后删除。账户关闭先移除使用界面，再排空实际使用者；本地 lease 不代替服务端授权，用户已经导出的外部副本不能远程收回。当前落地与平台验收范围见实施记录。
 - 缓存命中后先检查上下文资格，再复用 verified 文件；昵称变更不下载头像，头像新资源才加载新图。ImageIO 降采样在主线程外执行，UI 只在约 50 ms 的合并批次更新受影响可见行，避免每个头像变化重查整个 timeline。
-- `V2ConversationMessageItem` 保留 senderUserID 与 authorPresentationKey；统一 AvatarView 接入会话列表、消息气泡、联系人、成员列表和资料页。打开页面的 title 改为资料/群状态派生值，不能保留永不更新的初始常量。
+- `ConversationMessageItem` 保留 senderUserID 与 authorPresentationKey；统一 AvatarView 接入会话列表、消息气泡、联系人、成员列表和资料页。打开页面的 title 改为资料/群状态派生值，不能保留永不更新的初始常量。
 - staging 导入采用受保护随机临时文件 → 分块复制/摘要 → 原子 rename → journal 登记。重启只清理无 durable 引用且超过宽限期的孤儿，不再把所有 staging 当作可删缓存。上传进度与未提交 SendIntent 是本地 pending 状态，不能伪装成服务器已接受消息。
 
 staging 与下载缓存各自有预算，并受设备可用空间总预算约束。开始 I/O 前按可信预期大小预留空间；partial、URLSession 临时文件、原子替换期间双份峰值和被 lease 固定的文件都计入，不只统计完成文件。传输中检查实际字节上限与磁盘余量，完成/取消幂等结算和释放。所有可淘汰文件已清理仍不足时排队/拒绝新请求，优先丢预取，不突破硬边界。真机验收系统下载临时目录的额外占用；无法精确控制时保留保守峰值余量并降低并发。
@@ -538,16 +538,16 @@ staging 与下载缓存各自有预算，并受设备可用空间总预算约束
 
 | 接口 | 请求/响应要点 | 约束 |
 | --- | --- | --- |
-| `GET /v2/resource-capabilities` | 用途支持、档位、大小、上传方式、当前协议能力 | 配置提示，不代替服务端校验 |
-| `POST /v2/resource-uploads` | usage、大小、声明类型/摘要、operation → session/resource/status | 同指纹重试同结果；按 home 路由 |
-| `GET /v2/resource-uploads/:id` | 携带 home；返回当前阶段、可信进度、有限分页 parts、下次查询时间 | 仅上传主体；不泄露 provider secret |
-| `POST /v2/resource-uploads/:id/targets` | home + 当前 generation，为有限 parts 续签目标 | 每批建议 ≤ 16 parts；不延长 session 自身寿命 |
-| `POST /v2/resource-uploads/:id/finalize` | home + parts/摘要声明 → processing/completed | provider 事实验证；幂等异步推进 |
-| `POST /v2/resource-uploads/:id/cancel` | home + operation → 终态或明确完成冲突 | 不撤回业务消息 |
-| `POST /v2/resources/describe-batch` | 完整 context keys → descriptors/variant states | 同 actor，≤ 100 项，限制去重 room 数 |
-| `POST /v2/resources/access-batch` | context + 精确变体 → 临时能力或 per-item 状态 | 同 actor；不得批量授予目录/桶范围权限 |
-| `POST /v2/profile-presentations/batch` | 有界资料 lookup + 展示 lease + 当前版本，可选小头像 access | 同 actor/device；跨 room 权威路由；每项独立授权；旧 `/v2/profile-views/batch` 返回 410 |
-| `POST /v2/resource-imports`、状态查询 | source context/version + target usage + operation；状态查询带 targetHome | durable hold/inbox/receipt，不靠重试新建副本 |
+| `GET /api/resource-capabilities` | 用途支持、档位、大小、上传方式、当前协议能力 | 配置提示，不代替服务端校验 |
+| `POST /api/resource-uploads` | usage、大小、声明类型/摘要、operation → session/resource/status | 同指纹重试同结果；按 home 路由 |
+| `GET /api/resource-uploads/:id` | 携带 home；返回当前阶段、可信进度、有限分页 parts、下次查询时间 | 仅上传主体；不泄露 provider secret |
+| `POST /api/resource-uploads/:id/targets` | home + 当前 generation，为有限 parts 续签目标 | 每批建议 ≤ 16 parts；不延长 session 自身寿命 |
+| `POST /api/resource-uploads/:id/finalize` | home + parts/摘要声明 → processing/completed | provider 事实验证；幂等异步推进 |
+| `POST /api/resource-uploads/:id/cancel` | home + operation → 终态或明确完成冲突 | 不撤回业务消息 |
+| `POST /api/resources/describe-batch` | 完整 context keys → descriptors/variant states | 同 actor，≤ 100 项，限制去重 room 数 |
+| `POST /api/resources/access-batch` | context + 精确变体 → 临时能力或 per-item 状态 | 同 actor；不得批量授予目录/桶范围权限 |
+| `POST /api/profile-presentations/batch` | 有界资料 lookup + 展示 lease + 当前版本，可选小头像 access | 同 actor/device；跨 room 权威路由；每项独立授权；旧 `/api/profile-views/batch` 返回 410 |
+| `POST /api/resource-imports`、状态查询 | source context/version + target usage + operation；状态查询带 targetHome | durable hold/inbox/receipt，不靠重试新建副本 |
 | 内部 presentation/access batch | 多条可信 viewer/device/context → 独立决定 | 不对公网暴露；限制项数、字节、owner fan-out 和 deadline |
 
 HTTP API 同时限制解析前 body 大小、数组项数、字符串长度、去重 room 数、输出字节。建议 batch 100 keys、去重 room 与私聊目标数之和最多 8、owner RPC 并发 4，超出时客户端拆批；数组去重之后仍要计入解析/鉴权成本。所有资料入口统一使用新合同，资源装配缺失时不能返回无展示 lease 的响应。实时补充必须受协议实际 frame 大小约束，不假设 HTTP 大小限制等于 WebSocket frame 限制。
@@ -692,8 +692,8 @@ roomID/userID 不作为常态 metrics 标签；使用受限 trace/sample 排查�
 
 | 步骤 | 具体交付与主要位置 | 前置 / 完成标志 |
 | --- | --- | --- |
-| 1. 领域合同 | IMV2Core 的用途/home/blob/variant/descriptor、错误、传输计划与临时展示 DTO；server ports、后端绑定/能力合同；消息未接受操作的终态查询/封闭；协议版本/fixtures | 明确权限、状态机、历史作者政策及供应商隔离边界；本地/HTTP 假后端合同通过 |
-| 2. owner 与绑定修复 | IMV2Server 路由装配、`PostgresV2RoomWriteMediaAcceptance`、profile/group binding、retention；canonical SQL | 依赖 1；两个 owner 上发送/头像/GC 竞争通过 |
+| 1. 领域合同 | IMCore 的用途/home/blob/variant/descriptor、错误、传输计划与临时展示 DTO；server ports、后端绑定/能力合同；消息未接受操作的终态查询/封闭；协议版本/fixtures | 明确权限、状态机、历史作者政策及供应商隔离边界；本地/HTTP 假后端合同通过 |
+| 2. owner 与绑定修复 | IMServer 路由装配、`PostgresRoomWriteMediaAcceptance`、profile/group binding、retention；canonical SQL | 依赖 1；两个 owner 上发送/头像/GC 竞争通过 |
 | 3. 可恢复上传 | upload session store、targets/status/finalize/cancel、稳定 operation、固定后端绑定/adapter state、最小额度预留 | 依赖 2；响应丢失不换资源 ID；切默认后端后原 session 仍可恢复 |
 | 4. 生产字节与处理 | 首个生产 storage/upload adapter、placement catalog、不可变 finalize、scanner/transformer、variants/output intents、全 owner workers；基础跨 home import/既有 forward 适配 | 依赖 3；供应商共用合同、hold/独立副本/回执/孤儿恢复通过后才启用对应用途 |
 | 5. 客户端 durable 前台 | ClientKit SQLite journal、transfer engine、SendIntentCoordinator；App 附件接入 | 与 4 并行；依赖 3 合同；重启/outbox 原子交接通过 |
@@ -706,7 +706,7 @@ roomID/userID 不作为常态 metrics 标签；使用受限 trace/sample 排查�
 
 步骤 1～5 是资源基础里程碑，6～9 是大群展示里程碑，10～11 是扩展里程碑。每个步骤保持可运行纵向链路；在用多个 PR 实现时，title/body 说明新合同是否已启用及尚未闭合的依赖。
 
-关键客户端落点为 `V2LocalSchema`、`GRDBV2LocalSyncStore`、`V2ProfileRepository`、`V2MediaTransfer`、`V2CommandOutbox`，新增独立 transfer job/access store，避免把全部逻辑塞进现有 GRDB 大文件；IMApp 改造 `V2ConversationAttachmentService`、`V2ConversationMediaDownloadService`、`V2ConversationDataSource` 与详情状态。服务端按用例/owner store/provider/worker 边界拆分，避免把 provider I/O 放进 SQL 事务或 room actor。
+关键客户端落点为 `LocalSchema`、`GRDBLocalSyncStore`、`ProfileRepository`、`MediaTransfer`、`CommandOutbox`，新增独立 transfer job/access store，避免把全部逻辑塞进现有 GRDB 大文件；IMApp 改造 `ConversationAttachmentService`、`ConversationMediaDownloadService`、`ConversationDataSource` 与详情状态。服务端按用例/owner store/provider/worker 边界拆分，避免把 provider I/O 放进 SQL 事务或 room actor。
 
 项目当前未上线，服务端采用当前协议和全新 canonical schema。实现时协调 protobuf/version、Core、SQL/bootstrap/readiness、ClientKit 本地迁移和当前合同，不自行指定未经分配的下一版号码，也不额外引入仓库明确不支持的历史服务端迁移。本文中的新能力不会因为文档更新就成为当前已接受合同。
 

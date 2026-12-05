@@ -4,7 +4,7 @@
 
 ## 调度和失败隔离
 
-`V2RolePolicyRecoveryRunner` 每批发现并处理至多 16 个房间（可配置 1–100）。它复用 `V2CommandRetryScheduler`：先订阅 GRDB ValueObservation，再读下次到期时间，避免发现房间或提交重试时间时丢失唤醒。首次启动、房间投影变化、恢复请求变化及 reset 完成都能触发重新检查，不依赖额外 availability 提示。
+`RolePolicyRecoveryRunner` 每批发现并处理至多 16 个房间（可配置 1–100）。它复用 `CommandRetryScheduler`：先订阅 GRDB ValueObservation，再读下次到期时间，避免发现房间或提交重试时间时丢失唤醒。首次启动、房间投影变化、恢复请求变化及 reset 完成都能触发重新检查，不依赖额外 availability 提示。
 
 `scheduleRolePolicyRecovery` 追加迁移保存 attempt_count、next_attempt_at 和 pending/paused 状态，并增加到期索引。旧请求 ID、账号和成员/代次栅栏保持不变，默认立即可执行。主 schema 为 **171** 个对象，搜索库为 **5**，主库指纹 **0x87a3b2175e9448e3**。
 
@@ -14,7 +14,7 @@
 
 ## 连接生命周期
 
-`V2ClientRuntime` 在初始认证、同步和优先命令完成后启动独立恢复任务。显式 stop 取消并等待该任务；后台故障也取消它。App 的 loop 闭包每次创建新的 runner，避免已取消的旧连接执行器占有替代连接。
+`ClientRuntime` 在初始认证、同步和优先命令完成后启动独立恢复任务。显式 stop 取消并等待该任务；后台故障也取消它。App 的 loop 闭包每次创建新的 runner，避免已取消的旧连接执行器占有替代连接。
 
 执行器在网络调用前、响应返回后和写入前检查取消；store 在成功或失败处理入口同样检查取消。取消不写成重试或权限撤销。即使测试传输忽略取消并晚到，旧结果也不能写入。账号、成员和代次栅栏继续由持久 store 在事务中检查；网络设备授权仍由认证连接和服务器承担。
 

@@ -1,6 +1,6 @@
 # D01：旧连接回调与新连接隔离
 
-验收对象是同一个 `V2TLSFrameConnection` actor 中，旧连接的接收、发送或取消回调晚于新连接建立时，是否会清理新连接或污染它的帧解码/请求关联。本文对应当前工作区，不代表生产 TLS 证书或部署配置验收。
+验收对象是同一个 `TLSFrameConnection` actor 中，旧连接的接收、发送或取消回调晚于新连接建立时，是否会清理新连接或污染它的帧解码/请求关联。本文对应当前工作区，不代表生产 TLS 证书或部署配置验收。
 
 ## 实现边界
 
@@ -25,7 +25,7 @@
 
 ## 验证与复现
 
-证据及精确运行结果见 [manifest](../../docs/reviews/verification-records.md#20260906-network-generation-fencing)。`client-run.sh --filter V2TLSFrameConnectionLifecycleTests` 可复现生命周期套件。
+证据及精确运行结果见 [manifest](../../docs/reviews/verification-records.md#20260906-network-generation-fencing)。`client-run.sh --filter TLSFrameConnectionLifecycleTests` 可复现生命周期套件。
 
 `negative-check.py` 会临时移除唯一的 generation close guard，运行上述实际网络测试，并在 `finally` 中恢复原文件。不要与构建或源文件编辑并行执行。此反向控制用来确认测试确实能发现旧 reader 误关新连接；不代表重新发现了当前生产实现中的缺陷。
 

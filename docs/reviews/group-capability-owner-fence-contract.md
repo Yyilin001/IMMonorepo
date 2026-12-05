@@ -1,6 +1,6 @@
 # 公告、置顶、权限与成员角色的 owner 事务栅栏
 
-当前实现（2026-10-11）：生产房间写入由 `PostgresV2GroupCapabilityOperationStore` 提供 activation scope，旧 Owner 路由协议及四个重复入口已删除。下文保留 2026-09-06 的修复背景和历史验证，不能作为当前接口清单。
+当前实现（2026-10-11）：生产房间写入由 `PostgresGroupCapabilityOperationStore` 提供 activation scope，旧 Owner 路由协议及四个重复入口已删除。下文保留 2026-09-06 的修复背景和历史验证，不能作为当前接口清单。
 
 ## 群主转让与解散（2026-11-01）
 
@@ -14,7 +14,7 @@ J26 增加两类群能力操作：`groupOwnership` 和 `groupDissolution`。它�
 
 App 在成员菜单提供“转让群主”，群主页面提供“解散群聊”，确认页显示接任者或不可恢复的解散后果。提交使用确认页所见成员版本；版本变化时要求重新确认。服务端的权限提交同时更新实时收发许可，不能仅隐藏客户端按钮。
 
-本轮更改当前新库 schema 为 `im-v2-current-80`，不增加历史兼容迁移。大群采用集合 SQL，定向功能用例不代表满容量压测或生产部署验收。
+本轮更改当前新库 schema 为 `im-current-80`，不增加历史兼容迁移。大群采用集合 SQL，定向功能用例不代表满容量压测或生产部署验收。
 
 定向验证通过：服务端 1 个方法 / 2 种群模式、ClientKit 2 个方法 / 6 个场景、App 2 个方法 / 5 个场景，以及 schema80 建库、漂移与导出恢复。App 覆盖权限和确认版本，未做新增确认页的视觉或真机验收；详见[本轮证据](../verification/group-lifecycle-20261101.json)。
 
@@ -24,15 +24,15 @@ App 在成员菜单提供“转让群主”，群主页面提供“解散群聊�
 
 ## 已复现的问题
 
-V2RoutedGroupCapabilitiesStore 原来在选择 store 后丢弃 route epoch，共享物理库时直接跳过路由。PostgreSQL 四类操作均先读取幂等回执，再锁 room，也未比较实际 owner。成员角色还会在取得操作锁之前因 self-target 返回 alreadyInDesiredState。
+RoutedGroupCapabilitiesStore 原来在选择 store 后丢弃 route epoch，共享物理库时直接跳过路由。PostgreSQL 四类操作均先读取幂等回执，再锁 room，也未比较实际 owner。成员角色还会在取得操作锁之前因 self-target 返回 alreadyInDesiredState。
 
 在真实双库测试中，control 为 epoch 1、目标 owner 为 epoch 0，普通群和大群的公告、置顶、角色权限和成员角色都发生了实际提交；8 个场景共 32 个失败断言检查旧 owner 的操作回执、room 状态和序号。不是编译失败或仅检查调用参数。
 
 ## 实现边界
 
-新增 V2OwnerValidatedGroupCapabilitiesStore，四个方法的 ownerRoute 都为必传参数。路由 wrapper 保留完整 route 并校验显式注册表，单 shard 与多个 shard 共用一库均不可绕过。Gateway 单库和多 owner 的组装都使用路由能力；复用现有 PostgreSQL 连接池，未增加跨库事务。
+新增 OwnerValidatedGroupCapabilitiesStore，四个方法的 ownerRoute 都为必传参数。路由 wrapper 保留完整 route 并校验显式注册表，单 shard 与多个 shard 共用一库均不可绕过。Gateway 单库和多 owner 的组装都使用路由能力；复用现有 PostgreSQL 连接池，未增加跨库事务。
 
-操作事务遵循以下顺序：actor/operation advisory lock → room FOR UPDATE 并核对 shard/owner_epoch → 已有回执或业务分支 → 当前成员/权限、revision、admission → 原有原子消息控制状态、room event、outbox、回执。复用消息变更批的 v2RequireRoomOwner；等待 room 锁后再核对实际返回行。
+操作事务遵循以下顺序：actor/operation advisory lock → room FOR UPDATE 并核对 shard/owner_epoch → 已有回执或业务分支 → 当前成员/权限、revision、admission → 原有原子消息控制状态、room event、outbox、回执。复用消息变更批的 requireRoomOwner；等待 room 锁后再核对实际返回行。
 
 成功回执及 self-role 的提前返回同样经过栅栏。所选 owner 不匹配、未知 shard 或误配物理库不会触达另一个 owner。已成功操作在当前 owner 上仍可返回旧结果；新操作保留既有授权和 revision 条件。公共领域命令和协议没有增加路由字段；Gateway ownerChanged 使用已有 UNAVAILABLE、retryable=true。
 

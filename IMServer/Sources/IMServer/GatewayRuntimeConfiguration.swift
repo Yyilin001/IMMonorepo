@@ -1,0 +1,1085 @@
+import IMServerInfrastructure
+import IMServerApplication
+import IMServerContracts
+import Foundation
+import IMCompression
+import IMCore
+import IMServerGateway
+import NIOCore
+
+/// 指标刻意只绑定到 loopback 监听器。
+///
+/// 采集器必须运行在同一主机或 Pod 命名空间内；
+/// 禁止通过公开的实时或媒体监听器暴露这些运行细节。
+public struct MetricsListenerConfiguration: Equatable, Sendable {
+    public let host: String
+    public let port: Int
+
+    public init(host: String, port: Int) throws {
+        guard host == "127.0.0.1" || host == "::1", (1...65_535).contains(port) else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_METRICS_HOST/IM_METRICS_PORT")
+        }
+        self.host = host
+        self.port = port
+    }
+}
+
+/// 推送运行时配置。
+///
+/// 在每组 APNs 密钥与主题都显式配置之前，推送保持关闭。
+/// 端点加密密钥只在真正为提供方请求解析端点明文的那一个进程中是必需的。
+public enum PushRuntimeConfiguration: Sendable {
+    case disabled
+    case apns(APNSRuntimeConfiguration)
+}
+
+public struct APNSRuntimeConfiguration: Sendable {
+    public let teamID: String
+    public let keyID: String
+    public let privateKeyRawBase64: String
+    public let topic: String
+    public let endpointEnvelopeKey: PushEndpointEnvelopeKey
+
+    init(
+        teamID: String,
+        keyID: String,
+        privateKeyRawBase64: String,
+        topic: String,
+        endpointEnvelopeKey: PushEndpointEnvelopeKey
+    ) {
+        self.teamID = teamID
+        self.keyID = keyID
+        self.privateKeyRawBase64 = privateKeyRawBase64
+        self.topic = topic
+        self.endpointEnvelopeKey = endpointEnvelopeKey
+    }
+}
+
+/// 所有会影响生产行为的 取值都是显式的。
+///
+/// 对凭据、帧/队列上限或容量策略刻意不提供开发默认值：
+/// 一个不完整的部署必须在打开公开端口之前失败。
+public struct GatewayRuntimeConfiguration: Sendable {
+    /// 窗口模式下读者不再钉住日志下界的默认宽限秒数（30 天）。
+    ///
+    /// 只在部署显式选择 `window` 模式时生效；默认的 `permanent` 模式不裁剪任何历史。
+    public static let defaultRoomLogRetentionWindowSeconds: TimeInterval = 30 * 24 * 60 * 60
+
+    public let databaseURL: String
+    package let roomCDCDatabaseURL: String
+    /// Explicit canonical database URL -> local message-write socket mapping.
+    /// Explicit local endpoint for Gateway and Room Core SQL pools. Logical replication has its own URL.
+    public let databasePoolUnixSocket: String?
+    public let messageWriteUnixSockets: [String: String]
+    public let messageWriteCrossRoomLimit: Int
+    public let messageWritePipelineDepth: Int
+    public let databasePolicy: PostgresRuntimePolicy
+    package let databaseAllocatedConnectionLimit: Int
+    public let databaseWorkloadPoolBudget: PostgresWorkloadPoolBudget
+    public let databaseWorkloadPoolIsolationEnabled: Bool
+    /// Control/background group size when pool isolation is enabled.
+    /// In shared mode this remains the cap for non-message pool handles.
+    public let databaseNonMessagePoolEventLoopThreads: Int
+    public func databasePoolEventLoopCount(for role: PostgresWorkloadPoolBudget.Role) -> Int {
+        role == .messageWrite ? databasePolicy.eventLoopThreads : databaseNonMessagePoolEventLoopThreads
+    }
+    /// 独立的权威私聊发送连接池；容量与每个 EventLoop 的前台连接池相匹配。
+    public let directSendControlConnectionsPerEventLoop: Int
+    /// Dedicated membership initialization budget, independent of sync and writes.
+    public let initializationConnectionsPerEventLoop: Int
+    /// 每个事件循环允许的数据库连接数。
+    ///
+    /// Fluent 默认每个事件循环只用一个 PostgreSQL 连接。
+    /// 网关在同一进程中同时运行前台命令与持久后台工作，
+    /// 因此部署必须显式设定该值，避免后台事务在某个事件循环上饿死同步或命令工作。
+    public var databaseMaxConnectionsPerEventLoop: Int {
+        databasePolicy.maximumConnectionsPerEventLoop
+    }
+    public let tls: TLSListenerConfiguration
+    /// Per-process TCP I/O budget, separate from database and Actor loops.
+    public let tcpEventLoopThreads: Int
+    public let groupInviteSecretIssuer: GroupInviteSecretIssuer
+    public let accessTokenKey: AccessTokenHMACKey
+    public let capacityProfile: CapacityProfile
+    public let messageLimits: MessageCommandLimits
+    public let frameLimits: FrameLimits
+    public let messageSendOperationsEnabled: Bool
+    public let messageSendMaximumInFlightPerConnection: Int
+    public let messageSendMaximumInFlightProcess: Int
+    public let messageSendMaximumInFlightBytesPerConnection: Int
+    public let messageSendMaximumInFlightBytesProcess: Int
+    public let maximumProtobufMessageDepth: Int
+    /// Optional author supplements require the complete configured resource
+    /// reader/delivery runtime. Disabled by default for deployment rollout.
+    public let authorPresentationsEnabled: Bool
+    public let frameCompression: NegotiatedFrameCompression?
+    public let frameCompressionThresholdBytes: Int
+    public let frameCompressionMaximumExpansionRatio: Int
+    /// 群组已读游标仍各自幂等且持久，但相互独立的操作可以共享同一个有界的 PostgreSQL 事务。
+    ///
+    /// 这些部署控制项把延迟与吞吐之间的取舍显式化，
+    /// 而不是把某个基准测试专用值硬编码进 `main`。
+    public let readReceiptBatchSize: Int
+    public let readReceiptBatchMaximumDelayMilliseconds: Int
+    public let readReceiptBatchMaximumInFlightBatches: Int
+    public let readReceiptBatchMaximumPendingRequests: Int
+    public let preparedGroupEventPageCacheMaximumEntries: Int
+    public let preparedGroupEventPageCacheMaximumBytes: Int
+    public let preparedGroupEventPageCacheShardCount: Int
+    public let connectionLimits: ConnectionLimits
+    /// 进程本地准入的硬上限，包含尚未认证的 TLS 套接字。
+    ///
+    /// 它为每连接队列、actor 与 TLS 状态设界。
+    public let maximumConnections: Int
+    /// 在线成员覆盖按房间及用户／房间关系计数，与物理连接数独立。
+    public let onlineDeliveryMaximumRooms: Int
+    public let onlineDeliveryMaximumRelations: Int
+    /// TLS 监听器请求的内核监听队列长度。
+    ///
+    /// 显式设置可避免 SwiftNIO 那个刻意保守的默认值 128——
+    /// 对于高在线 IM 网关上的集中重连，128 太小。
+    /// 实际生效值仍受宿主机的 somaxconn 限制。
+    public let listenBacklog: Int
+    /// 单次监听器可读就绪事件中最多接受的套接字数。
+    ///
+    /// SwiftNIO 默认是 4，刻意保守，
+    /// 但会在重连期间让一个较长的监听队列排空得过慢。
+    public let acceptBatchSize: Int
+    public let authenticatedConnectionAdmissionPolicy: AuthenticatedConnectionAdmissionPolicy
+    public let livePresenceRenewalBatchSize: Int
+    public let livePresenceRenewalMaximumDelayMilliseconds: Int
+    public let commandRateLimitPolicy: GatewayCommandRateLimitPolicy
+    public let maximumQueuedInboundBytes: Int
+    /// 与字节上限互补，使一串单字节 TCP 分片不会制造出无界数量的排队 `Data` 分配。
+    public let maximumQueuedInboundChunks: Int
+    /// 从接受通道到会话完成认证的绝对时限。
+    ///
+    /// 与空闲超时不同，它无法通过挤牙膏式地发送字节来延长。
+    public let authenticationTimeoutMilliseconds: Int
+    public let idleTimeoutMilliseconds: Int
+    /// 公开监听器关闭之后允许的最大协作排空时间。
+    ///
+    /// 硬性截止时间可防止某个未观察到取消的数据库操作超出容器终止宽限期。
+    public let shutdownGraceMilliseconds: Int
+    public let capabilityProfile: String
+    public let workerBatchSize: Int
+    public let workerPollIntervalMilliseconds: Int
+    /// 每个唯一用户 schema 各自的独立投影认领循环数量。
+    ///
+    /// 多个 schema 可以共享同一个物理数据库连接池；
+    /// 启动时的连接预算会为每个 schema 的工作者及其快照构建器计入开销。
+    /// 检查点的 `SKIP LOCKED` 围栏为每个用户保持一条有序流。
+    public let userProjectionConcurrency: Int
+    /// 繁忙的投影事务会背靠背执行，
+    /// 但这两个独立预算会在持续积压时强制协作式地让出执行器。
+    public let userProjectionMaximumConsecutiveBusyPasses: Int
+    public let userProjectionBusyDrainBudgetMilliseconds: Int
+    /// 进程本地数据库准入上限会在请求花费漫长得多的 Fluent 连接池超时等待槽位之前就拒绝过载。
+    ///
+    /// 持久消息写入、控制面写入与交互式读取各自独立预留容量。
+    /// 它们之和会针对同一个物理前台连接池进行校验；这是准入隔离，而不是额外的数据库连接。
+    public let foregroundWriteDatabaseWorkLimit: Int
+    public let foregroundControlWriteDatabaseWorkLimit: Int
+    public let interactiveReadDatabaseWorkLimit: Int
+    public let syncDatabaseWorkLimit: Int
+    public let foregroundWriteDatabaseWorkMaximumQueued: Int
+    public let foregroundControlWriteDatabaseWorkMaximumQueued: Int
+    public let interactiveReadDatabaseWorkMaximumQueued: Int
+    public let syncDatabaseWorkMaximumQueued: Int
+    public let databaseWorkAdmissionTimeoutMilliseconds: Int
+    public let syncDatabaseWorkAdmissionTimeoutMilliseconds: Int
+    public let databaseWorkAdmissionEnabled: Bool
+    /// 尽力而为的同步提示按用户合并；游标拉取仍是权威恢复机制。
+    public let syncWakeCoalescingMilliseconds: Int
+    public let syncWakeMaximumPendingUsers: Int
+    public let syncWakeDeliveryConcurrency: Int
+    public let syncWakeCoalescingEnabled: Bool
+    /// 成功命令日志独立于完整的 Prometheus 记账进行采样。
+    ///
+    /// 慢命令、被拒绝命令与失败命令的日志会为每种结果保留一小的突发量，
+    /// 但整体有界，使过载不会把 stdout 格式化变成正反馈循环。
+    public let commandSuccessLogSamplePermille: Int
+    public let commandSlowLogThresholdMilliseconds: Int
+    public let commandDiagnosticLogMaximumPerSecond: Int
+    public let durableRetryPolicy: DurableRetryPolicy
+    /// 持久混合群组元数据唤醒的节律。
+    ///
+    /// 完整前台载荷走各自独立的低延迟路径；
+    /// 这个合并发件箱是恢复提示，刻意落后于该路径，
+    /// 以免让每个活跃客户端都去修复一次短暂的跨 Gateway 发布缺口。
+    public let groupEventWakePollIntervalMilliseconds: Int
+    public let maintenancePollIntervalMilliseconds: Int
+    /// 高吞吐的保留表使用单独的积压排空循环。
+    ///
+    /// 繁忙轮次会在这些协作预算内背靠背运行；
+    /// 空轮次则回退到独立配置的闲时轮询间隔。
+    public let backlogMaintenanceIdlePollIntervalMilliseconds: Int
+    public let backlogMaintenanceMaximumConsecutiveBusyPasses: Int
+    public let backlogMaintenanceBusyDrainBudgetMilliseconds: Int
+    public let mediaWithdrawnRetentionSeconds: Int
+    /// 服务端重放结果的保留时长会超过第一方客户端的重试窗口。
+    ///
+    /// 部署可以延长保留时间，但绝不能缩短这道协议围栏，
+    /// 否则一个延迟的客户端可能会执行一条已完成的命令。
+    public let idempotencyRetentionSeconds: Int
+    /// 房间日志的保留模式。默认 `permanent`：计入全部历史读者，与既有行为一致，
+    /// 也就是不裁剪任何历史。
+    public let roomLogRetentionMode: RoomLogRetentionMode
+    /// 窗口模式下读者不再钉住日志下界的宽限秒数；永久模式不使用该值。
+    public let roomLogRetentionWindowSeconds: TimeInterval
+    /// 每个物理 Owner 保留的发送请求上限，独立于其他数据库工作队列。
+    public let directRoomLogAppendMaximumPendingRequests: Int
+    /// 房间轮次收集已有兼容请求的最大等待时间。
+    public let roomTurnBatchMaximumDelayMilliseconds: Int
+    /// 稳定单聊策略快照的有界 LRU 容量。
+    ///
+    /// 该缓存只是加速提示；每次 PostgreSQL 追加仍保留持久的修订围栏。
+    public let directSendPolicyCacheMaximumEntries: Int
+    /// 未被引用的不可变修订在该宽限期内仍可恢复。
+    ///
+    /// 默认是七天；部署可以独立于用户投影的 MVCC 保留策略单独延长它。
+    public let messageProjectionStateRetentionSeconds: Int
+    public let metrics: MetricsListenerConfiguration
+    public let metricsMinimumRefreshIntervalMilliseconds: Int
+    public let metricsRefreshTimeoutMilliseconds: Int
+    public let gatewayNodeID: String
+    /// 用于进程本地唤醒路由的显式部署拓扑围栏。
+    ///
+    /// 同一逻辑部署的所有副本必须收到相同的值。
+    public let gatewayReplicaCount: Int
+    public let userShardRoute: UserShardRoute
+    public let fixedStorage: FixedShardSources
+    public let strangerMessagePolicy: StrangerMessagePolicy
+    public let push: PushRuntimeConfiguration
+    /// 该模式控制持久任务的创建与工作者的启动。
+    ///
+    /// 运行工作者还需要一个单独认证的审核主体。
+    /// 词表属于部署策略而非客户端输入；更丰富的 AI/OCR 提供方使用同一个工作者边界。
+    public let contentReviewMode: ContentReviewMode
+    public let contentReviewSafetyActorUserID: UserID?
+    public let contentReviewViolationTerms: [String]
+    public let contentReviewEscalationTerms: [String]
+
+    /// Only bounds retained work; physical write connections determine concurrency.
+    public func durableSendSchedulingConfiguration() -> SendOperationSchedulingConfiguration {
+        .init(maximumPendingRequests: directRoomLogAppendMaximumPendingRequests, pipelineDepth: messageWritePipelineDepth,
+              maximumCrossRoomMessages: messageWriteCrossRoomLimit)
+    }
+
+    /// Persistent message workers require an exclusive message-write pool;
+    /// occupying the general foreground pool would starve initialization/control.
+    public func requirePersistentMessageWritePool() throws {
+        guard databaseWorkloadPoolIsolationEnabled else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED")
+        }
+        guard databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop > 0 else {
+            throw GatewayRuntimeConfigurationError.missing("IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP")
+        }
+    }
+
+    public let allocatedCPUCount: Int
+
+    public init(environment: any RuntimeEnvironment) throws {
+        try self.init(environment: environment, allocatedCPUCount: Self.effectiveCPUCount)
+    }
+
+    package static var effectiveCPUCount: Int {
+        let quota = System.coreCount
+        #if os(Linux)
+        // NIO may use the cgroup quota before checking the process's allowed CPUs.
+        if let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8),
+           let affinity = linuxAffinityCPUCount(status) {
+            return min(quota, affinity)
+        }
+        #endif
+        return quota
+    }
+
+    static func linuxAffinityCPUCount(_ status: String) -> Int? {
+        let prefix = "Cpus_allowed:"
+        guard let line = status.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        var count = 0
+        for character in line.dropFirst(prefix.count) where character != "," && !character.isWhitespace {
+            guard let digit = character.hexDigitValue else { return nil }
+            count += digit.nonzeroBitCount
+        }
+        return count > 0 ? count : nil
+    }
+
+    init(environment: any RuntimeEnvironment, allocatedCPUCount: Int) throws {
+        let cpus = max(1, allocatedCPUCount)
+        self.allocatedCPUCount = cpus
+        databaseURL = try requiredEnvironmentValue("IM_DATABASE_URL", environment: environment)
+        roomCDCDatabaseURL = Self.optional("IM_ROOM_CDC_DATABASE_URL", environment: environment) ?? databaseURL
+        if let raw = Self.optional("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON", environment: environment) {
+            guard let data = raw.data(using: .utf8),
+                  let paths = try? JSONDecoder().decode([String: String].self, from: data),
+                  !paths.isEmpty, paths.count <= 64,
+                  paths.allSatisfy({ !$0.key.isEmpty && $0.value.hasPrefix("/")
+                      && !$0.value.utf8.contains(0) && $0.value.utf8.count <= 103 }) else {
+                throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON")
+            }
+            messageWriteUnixSockets = paths
+        } else { messageWriteUnixSockets = [:] }
+        let poolSocketKey = "IM_DATABASE_POOL_UNIX_SOCKET"
+        databasePoolUnixSocket = Self.optional(poolSocketKey, environment: environment)
+        if let path = databasePoolUnixSocket {
+            let endpoint = URLComponents(string: databaseURL)
+            let tlsOptions = endpoint?.queryItems?.filter { ["ssl", "tls", "sslmode", "tlsmode"].contains($0.name.lowercased()) }
+            guard path.hasPrefix("/"), !path.utf8.contains(0), path.utf8.count <= 103,
+                  ["127.0.0.1", "localhost", "[::1]", "::1"].contains(endpoint?.host?.lowercased() ?? ""),
+                  tlsOptions?.count == 1, ["disable", "false"].contains(tlsOptions?.first?.value ?? ""),
+                  messageWriteUnixSockets.isEmpty else {
+                throw GatewayRuntimeConfigurationError.invalid(poolSocketKey)
+            }
+        }
+        messageWriteCrossRoomLimit = try Self.positiveWithDefault(
+            "IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT", defaultValue: 32,
+            maximum: SendOperationSchedulingConfiguration.supportedCrossRoomMessageLimit.upperBound, environment: environment)
+        if let raw = Self.optional("IM_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH", environment: environment) {
+            guard let depth = Int(raw), (1...2).contains(depth) else {
+                throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH")
+            }
+            messageWritePipelineDepth = depth
+        } else { messageWritePipelineDepth = 2 }
+
+        databaseWorkloadPoolIsolationEnabled = try Self.explicitBoolean(
+            "IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED", environment: environment
+        )
+        let automaticDatabaseThreads = environment.value(for: "IM_DATABASE_EVENT_LOOP_THREADS") == nil
+        let writeLoopBudget = min(8, max(1, cpus - 2))
+        databasePolicy = try .init(environment: environment, defaultEventLoopThreads:
+            databaseWorkloadPoolIsolationEnabled ? writeLoopBudget : 1)
+        databaseWorkloadPoolBudget = try .init(environment: environment, automaticMessageWriteConnections:
+            automaticDatabaseThreads && databaseWorkloadPoolIsolationEnabled ? min(3, max(1, cpus / 2)) : 0,
+            maximumConnectionsPerEventLoop: databasePolicy.maximumConnectionsPerEventLoop)
+        if let raw = Self.optional("IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS", environment: environment) {
+            guard let count = Int(raw), count > 0, count <= databasePolicy.eventLoopThreads,
+                  databaseWorkloadPoolIsolationEnabled || count == databasePolicy.eventLoopThreads else {
+                throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS")
+            }
+            databaseNonMessagePoolEventLoopThreads = count
+        } else {
+            databaseNonMessagePoolEventLoopThreads = automaticDatabaseThreads ? 1 : databasePolicy.eventLoopThreads
+        }
+        if let raw = Self.optional("IM_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP", environment: environment) {
+            guard let count = Int(raw), count > 0 else {
+                throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP")
+            }
+            directSendControlConnectionsPerEventLoop = count
+        } else {
+            directSendControlConnectionsPerEventLoop = databaseWorkloadPoolIsolationEnabled
+                ? databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
+                : databasePolicy.maximumConnectionsPerEventLoop
+        }
+        initializationConnectionsPerEventLoop = try Self.positiveWithDefault(
+            "IM_DATABASE_INITIALIZATION_CONNECTIONS_PER_EVENT_LOOP", defaultValue: 4,
+            maximum: 256, environment: environment)
+        if let raw = Self.optional("IM_TCP_EVENT_LOOP_THREADS", environment: environment) {
+            guard let count = Int(raw), (1...256).contains(count) else {
+                throw GatewayRuntimeConfigurationError.invalid("IM_TCP_EVENT_LOOP_THREADS")
+            }
+            tcpEventLoopThreads = count
+        } else { tcpEventLoopThreads = min(256, max(1, cpus - 1)) }
+        tls = try .init(
+            host: try requiredEnvironmentValue("IM_TLS_HOST", environment: environment),
+            port: try requiredEnvironmentInteger("IM_TLS_PORT", environment: environment),
+            certificateChainPath: try requiredEnvironmentValue("IM_TLS_CERTIFICATE_CHAIN_PATH", environment: environment),
+            privateKeyPath: try requiredEnvironmentValue("IM_TLS_PRIVATE_KEY_PATH", environment: environment)
+        )
+        groupInviteSecretIssuer = try .init(base64EncodedKey: requiredEnvironmentValue("IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64", environment: environment))
+        accessTokenKey = try .init(base64Encoded: try requiredEnvironmentValue("IM_ACCESS_TOKEN_HMAC_KEY_BASE64", environment: environment))
+        capabilityProfile = try requiredEnvironmentValue("IM_CAPABILITY_PROFILE", environment: environment)
+        messageLimits = try .init(maxUTF8Bytes: try requiredEnvironmentInteger("IM_MAX_MESSAGE_UTF8_BYTES", environment: environment))
+        frameLimits = try .init(maximumPayloadBytes: try requiredEnvironmentInteger("IM_MAX_FRAME_BYTES", environment: environment), acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
+        messageSendOperationsEnabled = try Self.optional("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment)
+            .map { _ in try Self.explicitBoolean("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment) } ?? true
+        messageSendMaximumInFlightPerConnection = try Self.positiveWithDefault(
+            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 4, maximum: 64, environment: environment)
+        messageSendMaximumInFlightProcess = try Self.positiveWithDefault(
+            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS", defaultValue: max(256, min(cpus, 64) * 192),
+            maximum: 1_048_576, environment: environment)
+        messageSendMaximumInFlightBytesPerConnection = try Self.positiveWithDefault(
+            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION", defaultValue: 4_194_304,
+            maximum: 67_108_864, environment: environment)
+        messageSendMaximumInFlightBytesProcess = try Self.positiveWithDefault(
+            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PROCESS", defaultValue: 67_108_864,
+            maximum: 1_073_741_824, environment: environment)
+        guard messageSendMaximumInFlightBytesPerConnection >= frameLimits.maximumMessageSendPayloadBytes,
+              messageSendMaximumInFlightBytesProcess >= messageSendMaximumInFlightBytesPerConnection else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION")
+        }
+        maximumProtobufMessageDepth = try Self.positive("IM_MAX_PROTOBUF_MESSAGE_DEPTH", environment: environment)
+        if Self.optional("IM_AUTHOR_PRESENTATIONS_ENABLED", environment: environment) != nil {
+            authorPresentationsEnabled = try Self.explicitBoolean("IM_AUTHOR_PRESENTATIONS_ENABLED", environment: environment)
+        } else { authorPresentationsEnabled = false }
+        switch Self.optional("IM_FRAME_COMPRESSION", environment: environment)?.lowercased() {
+        case nil, "none", "disabled": frameCompression = nil
+        case "zlib": frameCompression = .zlib
+        default: throw GatewayRuntimeConfigurationError.invalid("IM_FRAME_COMPRESSION")
+        }
+        frameCompressionThresholdBytes = try Self.nonNegativeWithDefault(
+            "IM_FRAME_COMPRESSION_THRESHOLD_BYTES",
+            defaultValue: ServerProtobufFrameCodec.defaultCompressionThresholdBytes,
+            maximum: frameLimits.maximumPayloadBytes,
+            environment: environment
+        )
+        let parsedMaximumExpansionRatio = try Self.nonNegativeWithDefault(
+            "IM_FRAME_COMPRESSION_MAX_EXPANSION_RATIO",
+            defaultValue: ZlibFrameCompression.defaultMaximumExpansionRatio,
+            maximum: 1_024,
+            environment: environment
+        )
+        guard parsedMaximumExpansionRatio > 0 else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_FRAME_COMPRESSION_MAX_EXPANSION_RATIO")
+        }
+        frameCompressionMaximumExpansionRatio = parsedMaximumExpansionRatio
+        preparedGroupEventPageCacheMaximumEntries = try Self.nonNegativeWithDefault(
+            "IM_PREPARED_GROUP_EVENT_PAGE_CACHE_MAX_ENTRIES",
+            defaultValue: 0,
+            maximum: 1_000_000,
+            environment: environment
+        )
+        preparedGroupEventPageCacheMaximumBytes = try Self.nonNegativeWithDefault(
+            "IM_PREPARED_GROUP_EVENT_PAGE_CACHE_MAX_BYTES",
+            defaultValue: 0,
+            maximum: 2_147_483_648,
+            environment: environment
+        )
+        preparedGroupEventPageCacheShardCount = try Self.nonNegativeWithDefault(
+            "IM_PREPARED_GROUP_EVENT_PAGE_CACHE_SHARDS",
+            defaultValue: 0,
+            maximum: 64,
+            environment: environment
+        )
+        let preparedCacheFields = [
+            preparedGroupEventPageCacheMaximumEntries,
+            preparedGroupEventPageCacheMaximumBytes,
+            preparedGroupEventPageCacheShardCount,
+        ]
+        guard preparedCacheFields.allSatisfy({ $0 == 0 }) ||
+                (preparedCacheFields.allSatisfy({ $0 > 0 }) &&
+                 preparedGroupEventPageCacheShardCount <= preparedGroupEventPageCacheMaximumEntries &&
+                 preparedGroupEventPageCacheShardCount <= preparedGroupEventPageCacheMaximumBytes)
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_PREPARED_GROUP_EVENT_PAGE_CACHE_MAX_ENTRIES/IM_PREPARED_GROUP_EVENT_PAGE_CACHE_MAX_BYTES/IM_PREPARED_GROUP_EVENT_PAGE_CACHE_SHARDS"
+            )
+        }
+        connectionLimits = try .init(maximumInFlightRequests: try requiredEnvironmentInteger("IM_MAX_IN_FLIGHT_REQUESTS", environment: environment))
+        maximumConnections = try Self.boundedPositive("IM_MAX_CONNECTIONS", maximum: 1_000_000, environment: environment)
+        onlineDeliveryMaximumRooms = try Self.positiveWithDefault("IM_ONLINE_DELIVERY_MAX_ROOMS", defaultValue: 65_536, maximum: 1_000_000, environment: environment)
+        onlineDeliveryMaximumRelations = try Self.positiveWithDefault("IM_ONLINE_DELIVERY_MAX_RELATIONS", defaultValue: 262_144, maximum: 1_000_000, environment: environment)
+        listenBacklog = try Self.boundedPositive("IM_LISTEN_BACKLOG", maximum: 1_000_000, environment: environment)
+        acceptBatchSize = try Self.boundedPositive("IM_ACCEPT_BATCH_SIZE", maximum: 4_096, environment: environment)
+        let maximumConnectionsPerDevice = try Self.boundedPositive(
+            "IM_MAX_CONNECTIONS_PER_DEVICE", maximum: 64, environment: environment
+        )
+        let maximumConnectionsPerUser = try Self.boundedPositive(
+            "IM_MAX_CONNECTIONS_PER_USER", maximum: 1_024, environment: environment
+        )
+        guard maximumConnectionsPerUser >= maximumConnectionsPerDevice else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_MAX_CONNECTIONS_PER_DEVICE/IM_MAX_CONNECTIONS_PER_USER"
+            )
+        }
+        authenticatedConnectionAdmissionPolicy = .init(
+            maximumConnectionsPerDevice: maximumConnectionsPerDevice,
+            maximumConnectionsPerUser: maximumConnectionsPerUser
+        )
+        let parsedLivePresenceRenewalBatchSize = try Self.nonNegativeWithDefault(
+            "IM_LIVE_PRESENCE_RENEWAL_BATCH_SIZE",
+            defaultValue: 256,
+            maximum: 1_024,
+            environment: environment
+        )
+        guard parsedLivePresenceRenewalBatchSize > 0 else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_LIVE_PRESENCE_RENEWAL_BATCH_SIZE"
+            )
+        }
+        livePresenceRenewalBatchSize = parsedLivePresenceRenewalBatchSize
+        livePresenceRenewalMaximumDelayMilliseconds = try Self.nonNegativeWithDefault(
+            "IM_LIVE_PRESENCE_RENEWAL_MAX_DELAY_MS",
+            defaultValue: 2,
+            maximum: 100,
+            environment: environment
+        )
+        let deviceCommandsPerSecond = try Self.boundedPositive(
+            "IM_DEVICE_COMMANDS_PER_SECOND", maximum: 100_000, environment: environment
+        )
+        let deviceCommandBurst = try Self.boundedPositive(
+            "IM_DEVICE_COMMAND_BURST", maximum: 100_000, environment: environment
+        )
+        let userCommandsPerSecond = try Self.boundedPositive(
+            "IM_USER_COMMANDS_PER_SECOND", maximum: 1_000_000, environment: environment
+        )
+        let userCommandBurst = try Self.boundedPositive(
+            "IM_USER_COMMAND_BURST", maximum: 1_000_000, environment: environment
+        )
+        let maximumTrackedRateLimitIdentities = try Self.boundedPositive(
+            "IM_RATE_LIMIT_MAX_TRACKED_IDENTITIES", maximum: 2_000_000, environment: environment
+        )
+        let (minimumTrackedIdentities, trackedOverflow) = maximumConnections.multipliedReportingOverflow(by: 2)
+        guard !trackedOverflow,
+              userCommandsPerSecond >= deviceCommandsPerSecond,
+              userCommandBurst >= deviceCommandBurst,
+              maximumTrackedRateLimitIdentities >= minimumTrackedIdentities
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_DEVICE_COMMANDS_PER_SECOND/IM_DEVICE_COMMAND_BURST/IM_USER_COMMANDS_PER_SECOND/IM_USER_COMMAND_BURST/IM_RATE_LIMIT_MAX_TRACKED_IDENTITIES"
+            )
+        }
+        commandRateLimitPolicy = .init(
+            deviceCommandsPerSecond: deviceCommandsPerSecond,
+            deviceBurst: deviceCommandBurst,
+            userCommandsPerSecond: userCommandsPerSecond,
+            userBurst: userCommandBurst,
+            maximumTrackedIdentities: maximumTrackedRateLimitIdentities
+        )
+        maximumQueuedInboundBytes = try Self.positive("IM_MAX_QUEUED_INBOUND_BYTES", environment: environment)
+        maximumQueuedInboundChunks = try Self.boundedPositive("IM_MAX_QUEUED_INBOUND_CHUNKS", maximum: 4_096, environment: environment)
+        guard maximumQueuedInboundBytes >= 2 * Frame.headerLength, maximumQueuedInboundChunks >= 2 else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_MAX_QUEUED_INBOUND_BYTES/IM_MAX_QUEUED_INBOUND_CHUNKS")
+        }
+        authenticationTimeoutMilliseconds = try Self.boundedPositive("IM_AUTHENTICATION_TIMEOUT_MS", maximum: 300_000, environment: environment)
+        idleTimeoutMilliseconds = try Self.boundedPositive("IM_IDLE_TIMEOUT_MS", maximum: GatewayConnectionTimeouts.maximumMilliseconds, environment: environment)
+        shutdownGraceMilliseconds = try Self.nonNegativeWithDefault(
+            "IM_SHUTDOWN_GRACE_MS",
+            defaultValue: 20_000,
+            maximum: 120_000,
+            environment: environment
+        )
+        guard shutdownGraceMilliseconds > 0 else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_SHUTDOWN_GRACE_MS")
+        }
+        workerBatchSize = try Self.positive("IM_WORKER_BATCH_SIZE", environment: environment)
+        workerPollIntervalMilliseconds = try Self.positive("IM_WORKER_POLL_INTERVAL_MS", environment: environment)
+        userProjectionConcurrency = try Self.boundedPositive(
+            "IM_USER_PROJECTION_CONCURRENCY", maximum: 16, environment: environment
+        )
+        userProjectionMaximumConsecutiveBusyPasses = try Self.boundedPositive(
+            "IM_USER_PROJECTION_MAX_CONSECUTIVE_BUSY_PASSES",
+            maximum: 1_024,
+            environment: environment
+        )
+        userProjectionBusyDrainBudgetMilliseconds = try Self.boundedPositive(
+            "IM_USER_PROJECTION_BUSY_DRAIN_BUDGET_MS",
+            maximum: 60_000,
+            environment: environment
+        )
+        foregroundWriteDatabaseWorkLimit = try Self.boundedPositive(
+            "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT", maximum: 100_000, environment: environment
+        )
+        foregroundControlWriteDatabaseWorkLimit = try Self.nonNegativeWithDefault(
+            "IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT",
+            defaultValue: 0,
+            maximum: 100_000,
+            environment: environment
+        )
+        interactiveReadDatabaseWorkLimit = try Self.boundedPositive(
+            "IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT", maximum: 100_000, environment: environment
+        )
+        syncDatabaseWorkLimit = try Self.boundedPositive(
+            "IM_SYNC_DATABASE_WORK_LIMIT", maximum: 100_000, environment: environment
+        )
+        foregroundWriteDatabaseWorkMaximumQueued = try Self.boundedPositive(
+            "IM_FOREGROUND_WRITE_DATABASE_WORK_MAX_QUEUED",
+            maximum: 1_000_000,
+            environment: environment
+        )
+        foregroundControlWriteDatabaseWorkMaximumQueued = try Self.nonNegativeWithDefault(
+            "IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_MAX_QUEUED",
+            defaultValue: 0,
+            maximum: 1_000_000,
+            environment: environment
+        )
+        interactiveReadDatabaseWorkMaximumQueued = try Self.boundedPositive(
+            "IM_INTERACTIVE_READ_DATABASE_WORK_MAX_QUEUED",
+            maximum: 1_000_000,
+            environment: environment
+        )
+        syncDatabaseWorkMaximumQueued = try Self.boundedPositive(
+            "IM_SYNC_DATABASE_WORK_MAX_QUEUED",
+            maximum: 1_000_000,
+            environment: environment
+        )
+        let rawReadReceiptBatchSize = Self.optional(
+            "IM_READ_RECEIPT_BATCH_SIZE", environment: environment
+        ) ?? "32"
+        guard let parsedReadReceiptBatchSize = Int(rawReadReceiptBatchSize),
+              (2 ... 128).contains(parsedReadReceiptBatchSize)
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_READ_RECEIPT_BATCH_SIZE"
+            )
+        }
+        readReceiptBatchSize = parsedReadReceiptBatchSize
+        let rawReadReceiptBatchDelay = Self.optional(
+            "IM_READ_RECEIPT_BATCH_MAX_DELAY_MS", environment: environment
+        ) ?? "2"
+        guard let parsedReadReceiptBatchDelay = Int(rawReadReceiptBatchDelay),
+              (1 ... 25).contains(parsedReadReceiptBatchDelay)
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_READ_RECEIPT_BATCH_MAX_DELAY_MS"
+            )
+        }
+        readReceiptBatchMaximumDelayMilliseconds = parsedReadReceiptBatchDelay
+        let maximumReadReceiptBatchConcurrency = min(
+            128,
+            databasePolicy.eventLoopThreads * foregroundWriteDatabaseWorkLimit
+        )
+        let rawReadReceiptBatchMaximumInFlight = Self.optional(
+            "IM_READ_RECEIPT_BATCH_MAX_IN_FLIGHT", environment: environment
+        )
+        if let rawReadReceiptBatchMaximumInFlight {
+            guard let parsed = Int(rawReadReceiptBatchMaximumInFlight),
+                  (1 ... maximumReadReceiptBatchConcurrency).contains(parsed)
+            else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_READ_RECEIPT_BATCH_MAX_IN_FLIGHT"
+                )
+            }
+            readReceiptBatchMaximumInFlightBatches = parsed
+        } else {
+            readReceiptBatchMaximumInFlightBatches = min(
+                8, maximumReadReceiptBatchConcurrency
+            )
+        }
+        let rawReadReceiptBatchMaximumPending = Self.optional(
+            "IM_READ_RECEIPT_BATCH_MAX_PENDING_REQUESTS",
+            environment: environment
+        )
+        if let rawReadReceiptBatchMaximumPending {
+            guard let parsed = Int(rawReadReceiptBatchMaximumPending),
+                  (readReceiptBatchSize ... 1_048_576).contains(parsed)
+            else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_READ_RECEIPT_BATCH_MAX_PENDING_REQUESTS"
+                )
+            }
+            readReceiptBatchMaximumPendingRequests = parsed
+        } else {
+            readReceiptBatchMaximumPendingRequests = max(
+                readReceiptBatchSize,
+                foregroundWriteDatabaseWorkMaximumQueued
+            )
+        }
+        databaseWorkAdmissionTimeoutMilliseconds = try Self.boundedPositive(
+            "IM_DATABASE_WORK_ADMISSION_TIMEOUT_MS", maximum: 5_000, environment: environment
+        )
+        syncDatabaseWorkAdmissionTimeoutMilliseconds = environment.value(for: "IM_SYNC_DATABASE_WORK_ADMISSION_TIMEOUT_MS") == nil
+            ? max(1_000, databaseWorkAdmissionTimeoutMilliseconds)
+            : try Self.boundedPositive("IM_SYNC_DATABASE_WORK_ADMISSION_TIMEOUT_MS", maximum: 5_000, environment: environment)
+        databaseWorkAdmissionEnabled = try Self.explicitBoolean(
+            "IM_DATABASE_WORK_ADMISSION_ENABLED", environment: environment
+        )
+        syncWakeCoalescingMilliseconds = try Self.boundedPositive(
+            "IM_SYNC_WAKE_COALESCING_MS", maximum: 1_000, environment: environment
+        )
+        syncWakeMaximumPendingUsers = try Self.boundedPositive(
+            "IM_SYNC_WAKE_MAX_PENDING_USERS", maximum: 1_000_000, environment: environment
+        )
+        syncWakeDeliveryConcurrency = try Self.boundedPositive(
+            "IM_SYNC_WAKE_DELIVERY_CONCURRENCY",
+            maximum: 1_024,
+            environment: environment
+        )
+        syncWakeCoalescingEnabled = try Self.explicitBoolean(
+            "IM_SYNC_WAKE_COALESCING_ENABLED", environment: environment
+        )
+        commandSuccessLogSamplePermille = try requiredEnvironmentInteger(
+            "IM_COMMAND_SUCCESS_LOG_SAMPLE_PERMILLE", environment: environment
+        )
+        guard (0 ... 1_000).contains(commandSuccessLogSamplePermille) else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_COMMAND_SUCCESS_LOG_SAMPLE_PERMILLE"
+            )
+        }
+        commandSlowLogThresholdMilliseconds = try Self.boundedPositive(
+            "IM_COMMAND_SLOW_LOG_THRESHOLD_MS", maximum: 300_000, environment: environment
+        )
+        commandDiagnosticLogMaximumPerSecond = try Self.boundedPositive(
+            "IM_COMMAND_DIAGNOSTIC_LOG_MAX_PER_SECOND",
+            maximum: 10_000,
+            environment: environment
+        )
+        // 房间日志保留窗口。默认永久 = 不裁剪，保持既有行为；切到 window 需要同时给出
+        // 宽限秒数（默认 30 天），并明确知晓"超出窗口的读者返回时会看到历史不完整"。
+        let rawRoomLogRetention = Self.optional(
+            "IM_ROOM_LOG_RETENTION_MODE", environment: environment
+        )?.lowercased() ?? RoomLogRetentionMode.permanent.rawValue
+        guard let parsedRoomLogRetention = RoomLogRetentionMode(rawValue: rawRoomLogRetention) else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_ROOM_LOG_RETENTION_MODE")
+        }
+        roomLogRetentionMode = parsedRoomLogRetention
+        let rawRetentionWindow = Self.optional(
+            "IM_ROOM_LOG_RETENTION_WINDOW_SECONDS", environment: environment
+        ) ?? "\(Int(GatewayRuntimeConfiguration.defaultRoomLogRetentionWindowSeconds))"
+        guard let retentionWindow = TimeInterval(rawRetentionWindow), retentionWindow > 0 else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_ROOM_LOG_RETENTION_WINDOW_SECONDS")
+        }
+        roomLogRetentionWindowSeconds = retentionWindow
+        guard environment.value(for: "IM_DIRECT_ROOM_LOG_ADMISSION_MODE") == nil else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_DIRECT_ROOM_LOG_ADMISSION_MODE"
+            )
+        }
+        let rawDirectRoomLogAppendMaximumPending = Self.optional(
+            "IM_DIRECT_ROOM_LOG_APPEND_MAX_PENDING_REQUESTS",
+            environment: environment
+        )
+        if let rawDirectRoomLogAppendMaximumPending {
+            guard let parsedDirectRoomLogAppendMaximumPending = Int(
+                      rawDirectRoomLogAppendMaximumPending
+                  ),
+                  (1 ... 1_048_576).contains(
+                      parsedDirectRoomLogAppendMaximumPending
+                  )
+            else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_DIRECT_ROOM_LOG_APPEND_MAX_PENDING_REQUESTS"
+                )
+            }
+            directRoomLogAppendMaximumPendingRequests =
+                parsedDirectRoomLogAppendMaximumPending
+        } else {
+            // 除非部署根据实测突发量显式调整消息请求暂存队列，
+            // 否则保留已有上限。
+            directRoomLogAppendMaximumPendingRequests =
+                foregroundWriteDatabaseWorkMaximumQueued
+        }
+        let rawRoomTurnBatchDelay = Self.optional(
+            "IM_ROOM_TURN_BATCH_MAX_DELAY_MS", environment: environment
+        ) ?? "2"
+        guard let parsedRoomTurnBatchDelay = Int(rawRoomTurnBatchDelay),
+              (1 ... 25).contains(parsedRoomTurnBatchDelay)
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_ROOM_TURN_BATCH_MAX_DELAY_MS"
+            )
+        }
+        roomTurnBatchMaximumDelayMilliseconds = parsedRoomTurnBatchDelay
+        let rawDirectSendPolicyCacheMaximumEntries = Self.optional(
+            "IM_DIRECT_SEND_POLICY_CACHE_MAX_ENTRIES", environment: environment
+        ) ?? "50000"
+        guard let parsedDirectSendPolicyCacheMaximumEntries = Int(
+            rawDirectSendPolicyCacheMaximumEntries
+        ), (1 ... 1_048_576).contains(parsedDirectSendPolicyCacheMaximumEntries) else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_DIRECT_SEND_POLICY_CACHE_MAX_ENTRIES"
+            )
+        }
+        directSendPolicyCacheMaximumEntries = parsedDirectSendPolicyCacheMaximumEntries
+        let rawProjectionStateRetention = Self.optional(
+            "IM_MESSAGE_PROJECTION_STATE_RETENTION_SECONDS",
+            environment: environment
+        ) ?? "604800"
+        guard let projectionStateRetention = Int(rawProjectionStateRetention),
+              (86_400 ... 365 * 86_400).contains(projectionStateRetention)
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_MESSAGE_PROJECTION_STATE_RETENTION_SECONDS"
+            )
+        }
+        messageProjectionStateRetentionSeconds = projectionStateRetention
+        let retryInitialDelayMilliseconds = try Self.positive("IM_DURABLE_RETRY_INITIAL_DELAY_MS", environment: environment)
+        let retryMaximumDelayMilliseconds = try Self.positive("IM_DURABLE_RETRY_MAX_DELAY_MS", environment: environment)
+        guard retryMaximumDelayMilliseconds >= retryInitialDelayMilliseconds else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_DURABLE_RETRY_MAX_DELAY_MS")
+        }
+        durableRetryPolicy = try .init(
+            initialDelay: TimeInterval(retryInitialDelayMilliseconds) / 1_000,
+            maximumDelay: TimeInterval(retryMaximumDelayMilliseconds) / 1_000,
+            maximumAttempts: Self.positive("IM_DURABLE_RETRY_MAX_ATTEMPTS", environment: environment),
+            jitterFraction: Self.percentage("IM_DURABLE_RETRY_JITTER_PERCENT", environment: environment)
+        )
+        gatewayReplicaCount = try Self.positive("IM_GATEWAY_REPLICA_COUNT", environment: environment)
+        _ = try requiredEnvironmentValue("IM_ROOM_ACTOR_CONFIGURATION_FILE", environment: environment)
+        groupEventWakePollIntervalMilliseconds = try Self.positiveWithDefault(
+            "IM_GROUP_EVENT_WAKE_POLL_INTERVAL_MS",
+            defaultValue: 500,
+            maximum: 2_000,
+            environment: environment
+        )
+        maintenancePollIntervalMilliseconds = try Self.positive("IM_MAINTENANCE_POLL_INTERVAL_MS", environment: environment)
+        backlogMaintenanceIdlePollIntervalMilliseconds = try Self.boundedPositive(
+            "IM_BACKLOG_MAINTENANCE_IDLE_POLL_INTERVAL_MS",
+            maximum: 2_000,
+            environment: environment
+        )
+        backlogMaintenanceMaximumConsecutiveBusyPasses = try Self.boundedPositive(
+            "IM_BACKLOG_MAINTENANCE_MAX_CONSECUTIVE_BUSY_PASSES",
+            maximum: 1_024,
+            environment: environment
+        )
+        backlogMaintenanceBusyDrainBudgetMilliseconds = try Self.boundedPositive(
+            "IM_BACKLOG_MAINTENANCE_BUSY_DRAIN_BUDGET_MS",
+            maximum: 60_000,
+            environment: environment
+        )
+        mediaWithdrawnRetentionSeconds = try Self.positive("IM_MEDIA_WITHDRAWN_RETENTION_SECONDS", environment: environment)
+        idempotencyRetentionSeconds = try Self.boundedPositive(
+            "IM_IDEMPOTENCY_RETENTION_SECONDS",
+            maximum: 10 * 365 * 86_400,
+            environment: environment
+        )
+        guard TimeInterval(idempotencyRetentionSeconds) >= IdempotencyPolicy.minimumServerRetention else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_IDEMPOTENCY_RETENTION_SECONDS")
+        }
+        metrics = try .init(
+            host: requiredEnvironmentValue("IM_METRICS_HOST", environment: environment),
+            port: requiredEnvironmentInteger("IM_METRICS_PORT", environment: environment)
+        )
+        metricsRefreshTimeoutMilliseconds = try Self.boundedPositive(
+            "IM_METRICS_REFRESH_TIMEOUT_MS", maximum: 60_000, environment: environment
+        )
+        metricsMinimumRefreshIntervalMilliseconds = try Self.boundedPositive(
+            "IM_METRICS_MINIMUM_REFRESH_INTERVAL_MS", maximum: 3_600_000, environment: environment
+        )
+        guard metricsRefreshTimeoutMilliseconds <= databasePolicy.statementTimeoutMilliseconds,
+              metricsRefreshTimeoutMilliseconds <= metricsMinimumRefreshIntervalMilliseconds
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_METRICS_REFRESH_TIMEOUT_MS/IM_METRICS_MINIMUM_REFRESH_INTERVAL_MS/IM_DATABASE_STATEMENT_TIMEOUT_MS"
+            )
+        }
+        gatewayNodeID = try Self.gatewayNodeID(environment: environment)
+        userShardRoute = try .init(
+            bucket: requiredEnvironmentValue("IM_USER_SHARD_BUCKET", environment: environment),
+            observedRouterEpoch: 1
+        )
+        fixedStorage = try .init(primaryURL: databaseURL,
+            roomJSON: Self.optional("IM_ROOM_SHARD_STORES_JSON", environment: environment),
+            userJSON: Self.optional("IM_USER_SHARD_STORES_JSON", environment: environment),
+            defaultRoomID: configuredRoomShardID(environment: environment), defaultBucket: userShardRoute.bucket)
+        guard databaseWorkloadPoolBudget.totalConnectionsPerEventLoop <=
+                databasePolicy.maximumConnectionsPerEventLoop
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_DATABASE_WORKLOAD_POOL_BUDGET"
+            )
+        }
+        let foregroundPoolCapacity = databaseNonMessagePoolEventLoopThreads * (
+            databaseWorkloadPoolIsolationEnabled
+                ? databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
+                : databasePolicy.maximumConnectionsPerEventLoop
+        )
+        let syncPoolCapacity = databaseNonMessagePoolEventLoopThreads * (
+            databaseWorkloadPoolIsolationEnabled
+                ? databaseWorkloadPoolBudget.syncConnectionsPerEventLoop
+                : databasePolicy.maximumConnectionsPerEventLoop
+        )
+        if databaseWorkloadPoolIsolationEnabled {
+            let messageWriteCapacity = databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
+            guard (messageWriteCapacity > 0 ? foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit :
+                    foregroundWriteDatabaseWorkLimit + foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit) <= foregroundPoolCapacity,
+                  syncDatabaseWorkLimit <= syncPoolCapacity
+            else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT/IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT/IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT/IM_SYNC_DATABASE_WORK_LIMIT"
+                )
+            }
+            let projectionPoolCapacity = databaseNonMessagePoolEventLoopThreads *
+                databaseWorkloadPoolBudget.projectionConnectionsPerEventLoop
+            // Projection lanes and the snapshot builder share this pool.
+            guard userProjectionConcurrency < projectionPoolCapacity else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_USER_PROJECTION_CONCURRENCY/IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"
+                )
+            }
+        } else {
+            // 准入必须在等待 Fluent 连接池之前完成。
+            // 两个获准通道共用一个物理连接池，其余连接留给持久 worker。
+            guard foregroundWriteDatabaseWorkLimit + foregroundControlWriteDatabaseWorkLimit +
+                    interactiveReadDatabaseWorkLimit +
+                    syncDatabaseWorkLimit <=
+                    foregroundPoolCapacity
+            else {
+                throw GatewayRuntimeConfigurationError.invalid(
+                    "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT/IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT/IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT/IM_SYNC_DATABASE_WORK_LIMIT"
+                )
+            }
+        }
+        let (baseDedicated, baseOverflow) = directSendControlConnectionsPerEventLoop.addingReportingOverflow(1)
+        let (dedicatedPerLoop, dedicatedOverflow) = baseDedicated.addingReportingOverflow(1)
+        let (dedicatedConnections, dedicatedTotalOverflow) = databaseNonMessagePoolEventLoopThreads.multipliedReportingOverflow(by: dedicatedPerLoop)
+        guard !baseOverflow, !dedicatedOverflow, !dedicatedTotalOverflow else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")
+        }
+        let initializationConnectionCount = databaseNonMessagePoolEventLoopThreads * initializationConnectionsPerEventLoop
+        let (allDedicatedConnections, initializationOverflow) = dedicatedConnections.addingReportingOverflow(initializationConnectionCount)
+        guard !initializationOverflow else { throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS") }
+        guard Set(messageWriteUnixSockets.keys).isSubset(of: [databaseURL]) else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON")
+        }
+        let workloadPerLoop = databaseWorkloadPoolIsolationEnabled
+            ? databaseWorkloadPoolBudget.totalConnectionsPerEventLoop
+            : databasePolicy.maximumConnectionsPerEventLoop
+        let workloadPerDatabase = databaseWorkloadPoolIsolationEnabled
+            ? databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
+                + databaseNonMessagePoolEventLoopThreads * (workloadPerLoop - databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop)
+            : databasePolicy.eventLoopThreads * workloadPerLoop
+        try databasePolicy.validateConnectionBudget(
+            connectionsPerEventLoop: workloadPerLoop,
+            additionalConnections: allDedicatedConnections,
+            workloadConnections: workloadPerDatabase
+        )
+        databaseAllocatedConnectionLimit = workloadPerDatabase + allDedicatedConnections
+        strangerMessagePolicy = try .init(
+            maximumMessagesPerWindow: try Self.positive("IM_STRANGER_MESSAGE_MAX_PER_WINDOW", environment: environment),
+            window: TimeInterval(try Self.positive("IM_STRANGER_MESSAGE_WINDOW_SECONDS", environment: environment))
+        )
+        let rawContentReviewMode = try requiredEnvironmentValue("IM_CONTENT_REVIEW_MODE", environment: environment).lowercased()
+        guard let parsedContentReviewMode = ContentReviewMode(rawValue: rawContentReviewMode) else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_CONTENT_REVIEW_MODE")
+        }
+        contentReviewMode = parsedContentReviewMode
+        if let rawSafetyActor = Self.optional("IM_CONTENT_REVIEW_SAFETY_ACTOR_USER_ID", environment: environment) {
+            do {
+                guard UUID(uuidString: rawSafetyActor) != nil else {
+                    throw GatewayRuntimeConfigurationError.invalid("IM_CONTENT_REVIEW_SAFETY_ACTOR_USER_ID")
+                }
+                contentReviewSafetyActorUserID = try .init(rawSafetyActor)
+            }
+            catch { throw GatewayRuntimeConfigurationError.invalid("IM_CONTENT_REVIEW_SAFETY_ACTOR_USER_ID") }
+        } else {
+            contentReviewSafetyActorUserID = nil
+        }
+        contentReviewViolationTerms = Self.csv("IM_CONTENT_REVIEW_VIOLATION_TERMS", environment: environment)
+        contentReviewEscalationTerms = Self.csv("IM_CONTENT_REVIEW_ESCALATION_TERMS", environment: environment)
+        switch Self.optional("IM_PUSH_PROVIDER", environment: environment)?.lowercased() {
+        case nil, "disabled":
+            push = .disabled
+        case "apns":
+            let endpointKey = try PushEndpointEnvelopeKey(
+                base64Encoded: requiredEnvironmentValue("IM_PUSH_ENDPOINT_ENVELOPE_KEY_BASE64", environment: environment)
+            )
+            let apnsTeamID = try requiredEnvironmentValue("IM_APNS_TEAM_ID", environment: environment)
+            let apnsKeyID = try requiredEnvironmentValue("IM_APNS_KEY_ID", environment: environment)
+            let apnsPrivateKey = try requiredEnvironmentValue("IM_APNS_PRIVATE_KEY_RAW_BASE64", environment: environment)
+            let apnsTopic = try requiredEnvironmentValue("IM_APNS_TOPIC", environment: environment)
+            let apns = try APNSJWTAuthorizer(
+                teamID: apnsTeamID,
+                keyID: apnsKeyID,
+                privateKeyRawBase64: apnsPrivateKey
+            )
+            _ = apns
+            push = .apns(.init(
+                teamID: apnsTeamID,
+                keyID: apnsKeyID,
+                privateKeyRawBase64: apnsPrivateKey,
+                topic: apnsTopic,
+                endpointEnvelopeKey: endpointKey
+            ))
+        default:
+            throw GatewayRuntimeConfigurationError.invalid("IM_PUSH_PROVIDER")
+        }
+        capacityProfile = try .init(
+            id: try requiredEnvironmentValue("IM_CAPACITY_PROFILE_ID", environment: environment),
+            limits: .init(
+                maxEligibleMembers: try requiredEnvironmentInteger("IM_MAX_ELIGIBLE_MEMBERS", environment: environment),
+                maxCommandsPerWindow: try requiredEnvironmentInteger("IM_MAX_COMMANDS_PER_WINDOW", environment: environment),
+
+                retryAfterSeconds: try requiredEnvironmentInteger("IM_RATE_LIMIT_RETRY_AFTER_SECONDS", environment: environment)
+            )
+        )
+    }
+
+    private static func optional(_ key: String, environment: any RuntimeEnvironment) -> String? {
+        guard let value = environment.value(for: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty
+        else { return nil }
+        return value
+    }
+
+    private static func csv(_ key: String, environment: any RuntimeEnvironment) -> [String] {
+        guard let raw = optional(key, environment: environment) else { return [] }
+        return raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private static func positive(_ key: String, environment: any RuntimeEnvironment) throws -> Int {
+        let result = try requiredEnvironmentInteger(key, environment: environment)
+        guard result > 0 else { throw GatewayRuntimeConfigurationError.invalid(key) }
+        return result
+    }
+
+    private static func boundedPositive(
+        _ key: String,
+        maximum: Int,
+        environment: any RuntimeEnvironment
+    ) throws -> Int {
+        let result = try positive(key, environment: environment)
+        guard result <= maximum else { throw GatewayRuntimeConfigurationError.invalid(key) }
+        return result
+    }
+
+    private static func nonNegativeWithDefault(
+        _ key: String,
+        defaultValue: Int,
+        maximum: Int,
+        environment: any RuntimeEnvironment
+    ) throws -> Int {
+        guard let raw = optional(key, environment: environment) else { return defaultValue }
+        guard let value = Int(raw), (0...maximum).contains(value) else {
+            throw GatewayRuntimeConfigurationError.invalid(key)
+        }
+        return value
+    }
+
+    private static func positiveWithDefault(
+        _ key: String,
+        defaultValue: Int,
+        maximum: Int,
+        environment: any RuntimeEnvironment
+    ) throws -> Int {
+        precondition(defaultValue > 0 && defaultValue <= maximum)
+        guard let raw = optional(key, environment: environment) else {
+            return defaultValue
+        }
+        guard let value = Int(raw), (1...maximum).contains(value) else {
+            throw GatewayRuntimeConfigurationError.invalid(key)
+        }
+        return value
+    }
+
+    private static func nonNegative(_ key: String, environment: any RuntimeEnvironment) throws -> Int64 {
+        let result = try requiredEnvironmentInteger(key, environment: environment)
+        guard result >= 0 else { throw GatewayRuntimeConfigurationError.invalid(key) }
+        return Int64(result)
+    }
+
+    /// 读取并校验网关节点 ID。
+    ///
+    /// 持久吊销游标以该值为键。因此把它限制为一个有界的部署标识符，
+    /// 使一次环境变量拼写错误不会演变成游标表无界增长或不安全的 SQL/日志元数据。
+    ///
+    /// - Parameter environment: 运行时环境变量来源。
+    /// - Returns: 合法且已规范化的节点 ID。
+    /// - Throws: 变量缺失或格式非法时抛出。
+    private static func gatewayNodeID(environment: any RuntimeEnvironment) throws -> String {
+        let value = try requiredEnvironmentValue("IM_GATEWAY_NODE_ID", environment: environment)
+        guard value.range(of: "^[A-Za-z0-9._:-]{1,128}$", options: .regularExpression) != nil else {
+            throw GatewayRuntimeConfigurationError.invalid("IM_GATEWAY_NODE_ID")
+        }
+        return value
+    }
+
+    private static func percentage(_ key: String, environment: any RuntimeEnvironment) throws -> Double {
+        let result = try requiredEnvironmentInteger(key, environment: environment)
+        guard (0...100).contains(result) else { throw GatewayRuntimeConfigurationError.invalid(key) }
+        return Double(result) / 100
+    }
+
+    private static func explicitBoolean(
+        _ key: String,
+        environment: any RuntimeEnvironment
+    ) throws -> Bool {
+        switch try requiredEnvironmentValue(key, environment: environment).lowercased() {
+        case "true", "1": return true
+        case "false", "0": return false
+        default: throw GatewayRuntimeConfigurationError.invalid(key)
+        }
+    }
+}

@@ -5,7 +5,7 @@
 
 ## 当前范围核对（后续更新）
 
-此表以当前 `GRDBV2LocalSyncStore` 的转换/聚合/排序调用链为本轮范围，不把文本搜索结果当作全仓完整性证明。
+此表以当前 `GRDBLocalSyncStore` 的转换/聚合/排序调用链为本轮范围，不把文本搜索结果当作全仓完整性证明。
 历史段落的“本批”及 schema 39 指原批次；当前仓库 schema 为 42，协议为 30。
 
 | 范围 | 当前结论 | 证据或后续动作 |
@@ -22,7 +22,7 @@
 | `applyRolePolicy` 全局版本 | 已在收据和版本排序前检查实际正 integer | 较新/重复/迟到 × 两种 REAL，共 6 个新增场景 |
 | `roomAppliedRoomSequence` | 已补八来源原始值检查及精确聚合结果读取 | 16 个异常场景及空/NULL/零/最大值通过；后续稀疏异常索引与序号索引消除候选扫描，本机三档测量通过 |
 | `completeRolePolicyBaseline` 全局版本与角色观察 | 已在写入/排序前验证全局修订及角色修订/可选序号 | 三字段 × 相同/较新基线 × 两种 REAL，共 12 场景，待办保留和修复后重试通过 |
-| `GRDBV2RoomUnreadSnapshot.roomUnreadSnapshot` | 已补六个状态字段、成员资格过滤前版本和独立水位聚合检查 | 十位置 × 两种 REAL，20 场景；空/缺失水位、撤权及账号隔离回归通过 |
+| `GRDBRoomUnreadSnapshot.roomUnreadSnapshot` | 已补六个状态字段、成员资格过滤前版本和独立水位聚合检查 | 十位置 × 两种 REAL，20 场景；空/缺失水位、撤权及账号隔离回归通过 |
 | `advanceForwardPlan` | 本次源码核对：同一 Row 先经 decodeForwardMessagesPlan → validatedForwardChunkProgress 验证实际整数和计数范围 | 后续直接读取与 +1 受该检查约束；本次未改、未重跑转发专项 |
 | `decodePendingGroupRoomCreation` 上传计数 | 本次源码核对：参数类型是 DatabaseValue，经 commandNonnegativeInteger 检查实际 integer | 不是先转 Int 的未保护读取；本次未改 |
 | 公告/角色权限快照收据 | 已在保留版本筛选前验证相关 live 与 shadow 收据 | 两类 × 两侧 × 修订/来源序号 × 两种 REAL，共 16 场景 |
@@ -41,24 +41,24 @@
 | 恢复扫描换号/绑定边界 | 身份变化时重建 scan 与调度计数；同身份保留 service_sequence | 用户/绑定/同身份 × 普通/最大计数，6 场景；新身份从 0 开始且可继续调度 |
 | 其他快照与派生 SQL | 完整普通表/派生查询映射仍开放 | 已识别路径通过不代替剩余入口核对 |
 | Core 帧长度及已识别算术边界 | 帧配置拒绝超出 UInt32 和帧头加法可表达范围；核对预算/发送/指纹与版本转换前置条件 | 40 项、10 套件通过；不等同全部 Core/Server 调用链完成 |
-| Gateway 帧配置与重试时间边界 | 环境配置经过 V2FrameLimits；时间窗口使用精确转换及 PostgreSQL 截止点检查 | 40 项、3 套件通过，新增配置层 6 个边界值；未运行数据库工作器整链 |
+| Gateway 帧配置与重试时间边界 | 环境配置经过 FrameLimits；时间窗口使用精确转换及 PostgreSQL 截止点检查 | 40 项、3 套件通过，新增配置层 6 个边界值；未运行数据库工作器整链 |
 | 其他 ClientKit 文件、Core/Server/App 转换及 SQL 运算 | B01 全范围映射仍未完成 | 既有批次证据保留；按调用链逐项补充，不由本文件的搜索结果推断关闭 |
 
 ## 本批修复
 
-`V2MessageProjectionState` 的消息修订、房间接受序号和时间线序号统一限制为 `1...Int64.max`。
+`MessageProjectionState` 的消息修订、房间接受序号和时间线序号统一限制为 `1...Int64.max`。
 构造接受消息、JSON 解码和恢复修订都经过同一初始化校验；不会把超界数值截断或钳制为最大值。
 
 编辑和撤回允许从最大值减一推进到最大值；最大值本身仍可编码、解码和读取，但不能继续递增。
-`V2StoredMessageProjectionState.state` 在将存储修订转换成 UInt64 之前检查正值，负数和零返回
+`StoredMessageProjectionState.state` 在将存储修订转换成 UInt64 之前检查正值，负数和零返回
 `corruptPersistence`，不再可能在有符号转换处终止进程。
 
 ## 实际验证
 
 - 修复前新增两项测试：JSON 的三个字段各含五个边界值，恢复含两个超界值；共有八个
-  “应抛错却未抛错”的失败，见 `/tmp/imv2-b01-projection-before.log`。
-- 修复后 `V2MessageProjectionStateTests`、`V2SnapshotResponseBoundsTests`、
-  `V2PreparedGroupResponseBoundsTests` 共 16 项 / 3 套件通过，见 `/tmp/imv2-b01-projection-after.log`。
+  “应抛错却未抛错”的失败，见 `/tmp/im-b01-projection-before.log`。
+- 修复后 `MessageProjectionStateTests`、`SnapshotResponseBoundsTests`、
+  `PreparedGroupResponseBoundsTests` 共 16 项 / 3 套件通过，见 `/tmp/im-b01-projection-after.log`。
 - 覆盖零、最大值减一、最大值、最大值加一、UInt64.max，以及存储负修订；
   保留原消息编辑、撤回、不可变信封、时间戳与序列化回归。
 - 本批为纯状态及响应边界测试，没有运行真实 PostgreSQL、客户端或全仓测试。
@@ -94,7 +94,7 @@
 | 尚未完成的入口映射 | 服务端其他派生入口、客户端非共享 outbox/持久化解码、分页响应转换的完整映射 | B01 继续开放；已核验入口不再笼统列为未处理 |
 
 当前状态以[治理总表](status.md)为准；本批日志和源码摘要见
-`/tmp/imv2-b01-projection-sources-20260919.json`，不把这些局部证据扩大为整个 B01 已关闭。
+`/tmp/im-b01-projection-sources-20260919.json`，不把这些局部证据扩大为整个 B01 已关闭。
 
 
 ## 后续：快照约束核验与发送序号耗尽
@@ -103,47 +103,47 @@
 该推测不成立：数据库约束已经同时限制计数下界和协议上界，单页大小也有界。
 本轮没有为了制造失败而删除这些约束，也没有增加重复的快照算法分支。
 
-`PostgresV2SnapshotCounterBoundsTests` 使用真实 PostgreSQL 验证三个计数各有“恰好达到上限”和
+`PostgresSnapshotCounterBoundsTests` 使用真实 PostgreSQL 验证三个计数各有“恰好达到上限”和
 “已到上限、下一页被拒绝”两种场景。数据库拒绝负值、协议上界加一和 Int64.max；
 失败时没有新增页面，构建租约释放，pending token 与重置记录删除，设备游标回到前一代 ready。
 测试以合成的累计计数定位算术边界，不代表实际生成了百万条或 256 MiB 数据；既有分页续传、发布、
-空账号及构建失败恢复另在同轮验证。三项测试 / 两套件通过，日志 `/tmp/imv2-b01-snapshot-counts.log`。
+空账号及构建失败恢复另在同轮验证。三项测试 / 两套件通过，日志 `/tmp/im-b01-snapshot-counts.log`。
 
-Core 的 `V2SendMessageReducer` 原先只在注释中要求调用方保证安全递增。本轮增加明确的
+Core 的 `SendMessageReducer` 原先只在注释中要求调用方保证安全递增。本轮增加明确的
 `invalidRoomSequence` 错误：新提交的序号为零或超出 Int64 上界时拒绝接受；最后一个合法序号仍可成功，
 后继状态表示耗尽，原操作重放和输入冲突判定仍优先执行。接受逻辑与指纹共 14 项 / 两套件通过，
-日志 `/tmp/imv2-b01-send-sequence.log`。这是共享 Core API 的修复，不声称生产 PostgreSQL 写库此前都缺少边界保护。
+日志 `/tmp/im-b01-send-sequence.log`。这是共享 Core API 的修复，不声称生产 PostgreSQL 写库此前都缺少边界保护。
 
 本轮未运行全仓套件；B01 仍开放，剩余范围为其他入口和缓存/worker 派生调用链的完整核对。
-源码与日志摘要：`/tmp/imv2-b01-snapshot-sequence-sources-20260919.json`。
+源码与日志摘要：`/tmp/im-b01-snapshot-sequence-sources-20260919.json`。
 
 ## 缓存提交顺序与后台计数证据
 
-`PostgresV2RoomWriteStore` 的单条回复标记与批量回复标记更新均带
+`PostgresRoomWriteStore` 的单条回复标记与批量回复标记更新均带
 `direct_policy_revision < Int64.max` 条件，未成功更新时不派生缓存修订。
 两类缓存的对端更新都要求预期旧修订一致且尚未回复；推进到最大值后，旧回调和携带新修订的重复回调
 均保持整个条目不变。这里验证生产调用链的前置条件，不声称内部 Entry 可以接受任意伪造的提交回调。
 
-`V2DirectSendPolicyCacheTests` 与 `V2DirectRoomLogFastAppendCacheTests` 新增最大值减一的参数，
-保留普通修订、字段保持、旧回调、重复回调断言。`V2DurableWorkFailureClassificationTests`
+`DirectSendPolicyCacheTests` 与 `DirectRoomLogFastAppendCacheTests` 新增最大值减一的参数，
+保留普通修订、字段保持、旧回调、重复回调断言。`DurableWorkFailureClassificationTests`
 增加 Int32.max、Int.max - 1、Int.max 的尝试次数，验证瞬时错误始终重试且延迟不超过配置上限。
 
 与现有 `pushWakeRetryCounterBoundary`、`migrationRetentionRetryCounterBoundary`、
 `mediaSessionRetryCounterBoundary` 同轮运行，共 16 项 / 4 套件通过，耗时 17.941 秒。
-其中真实 PostgreSQL 分别有 6、6、12 个参数场景。日志 `/tmp/imv2-b01-cache-worker-boundaries.log`；
+其中真实 PostgreSQL 分别有 6、6、12 个参数场景。日志 `/tmp/im-b01-cache-worker-boundaries.log`；
 详细范围见[验证记录](verification-records.md#20260919-cache-worker-integer-bounds)。
 本批仅扩展测试和校正证据，没有修改已具备保护的生产算法；B01 继续开放。
 
 ## 客户端恢复整数证据
 
-新增 `V2RoomRecoveryIntegerBoundsTests`，验证恢复调度序号从 Int64.max - 1 推进到最大值，
+新增 `RoomRecoveryIntegerBoundsTests`，验证恢复调度序号从 Int64.max - 1 推进到最大值，
 下一次重试拒绝且回滚先前对 next_attempt_at 的写入；待办标识与旧重试时间保留。
 这是明确的耗尽错误行为，不声称达到上限后调度仍能继续。
 
 同时验证完整房间状态各字段的最大合法值写入/读回、数据库对六个负状态字段的约束，
 以及两个超界通知目标拒绝后待办不变。未关闭 SQLite 约束来构造不可能的负状态。
 与持久恢复、投影恢复、重置游标和待执行命令恢复套件合跑，共 26 项 / 5 套件通过，0.430 秒。
-日志 `/tmp/imv2-b01-client-recovery-integers.log`；新增两项使用真实 SQLite，旧 Row 解码参数用例
+日志 `/tmp/im-b01-client-recovery-integers.log`；新增两项使用真实 SQLite，旧 Row 解码参数用例
 与旧关闭/重开用例分别按自身范围计证据。无生产代码变更，未运行全仓、App 或真机测试。
 
 ## 恢复表真实存储类型修复
@@ -152,13 +152,13 @@ Core 的 `V2SendMessageReducer` 原先只在注释中要求调用方保证安全
 SQLite 实际存储类型为 integer。1.5 和 Double(Int64.max) 都可在不关闭约束的情况下写入
 恢复表；不能把此前“负整数被拒绝”的结论扩大为任意存储类型都安全。
 
-`GRDBV2RoomRecoveryWork` 现统一通过 `DatabaseValue.storage` 检查非负 int64，再读取
+`GRDBRoomRecoveryWork` 现统一通过 `DatabaseValue.storage` 检查非负 int64，再读取
 target_head、service_sequence 和房间状态的六个整数。异常返回 invalidWork，避免强制转换失败或
 非精确读取；没有截断或覆盖异常原值，也没有修改 schema 或增加自动数据修复策略。
 
 新增 5 个字段 × 2 种 REAL 值的真实 SQLite 场景，验证拒绝、原值及类型保留、重试时间不变，
 并在显式修复测试数据后恢复正常读取。与恢复持久化、恢复引擎及两个 outbox 计数测试合跑，
-48 项 / 4 套件通过，1.779 秒；日志 `/tmp/imv2-b01-recovery-storage-types.log`。
+48 项 / 4 套件通过，1.779 秒；日志 `/tmp/im-b01-recovery-storage-types.log`。
 范围仅为上述入口，不将这次精确类型检查外推为所有 SQLite 表已经审计完成。
 
 ## 成员资格与摘要读取的精确整数检查
@@ -172,13 +172,13 @@ target_head、service_sequence 和房间状态的六个整数。异常返回 inv
 全部报错且保留待办；另新增六个摘要字段 × 两种 REAL 的 Row 解码场景。
 它们证明异常数据的拒绝边界，不代表生产正常写入会生成这些数据，也不声称自动修复损坏存储。
 恢复整数、持久恢复与恢复引擎共 48 项 / 3 套件通过，1.783 秒；
-日志 `/tmp/imv2-b01-recovery-authority-integers-after.log`。B01 仍开放。
+日志 `/tmp/im-b01-recovery-authority-integers-after.log`。B01 仍开放。
 
 ## 共享命令重试与本地分页调用点
 
-`GRDBV2LocalCommandStore` 的发送、成员、撤回、移除、禁言、移出成员、编辑、已读、表情、
+`GRDBLocalCommandStore` 的发送、成员、撤回、移除、禁言、移出成员、编辑、已读、表情、
 会话偏好、收藏、群能力、转发、转发分块、社交、建群共 16 个重试存储入口，均调用
-`GRDBV2CommandRetryCount.scheduleCommandRetry`。它先检查有限重试时间，读取非负 integer，
+`GRDBCommandRetryCount.scheduleCommandRetry`。它先检查有限重试时间，读取非负 integer，
 用 addingReportingOverflow 计算，再验证 Int64 可表示并在同一事务更新；异常不执行计数写入。
 现有消息 outbox 的整数与 REAL 恢复专项在恢复存储类型批次中通过，其他业务入口本轮只核对调用关系。
 
@@ -189,14 +189,14 @@ target_head、service_sequence 和房间状态的六个整数。异常返回 inv
 
 ## 其余后台任务计数专项
 
-- `V2DirectRoomProfilePropagationWorker` 与 `V2ReadReceiptPreferencePropagationWorker`：24 场景，
+- `DirectRoomProfilePropagationWorker` 与 `ReadReceiptPreferencePropagationWorker`：24 场景，
   覆盖零/最大值减一/最大值、过期认领和失败恢复；检查接收方效果不重复。
-- `V2ContentReviewWorker`：12 场景，检查 Int32 计数饱和、决策和暂停策略、旧租约隔离。
-- `PostgresV2GroupEventWakeStore`：12 场景，含本地/路由两种入口，检查新修订保留与认领恢复。
-- `PostgresV2MediaScanStore` / `PostgresV2MediaPurgeStore`：24 场景，含 pending/过期租约、成功/瞬时失败，
+- `ContentReviewWorker`：12 场景，检查 Int32 计数饱和、决策和暂停策略、旧租约隔离。
+- `PostgresGroupEventWakeStore`：12 场景，含本地/路由两种入口，检查新修订保留与认领恢复。
+- `PostgresMediaScanStore` / `PostgresMediaPurgeStore`：24 场景，含 pending/过期租约、成功/瞬时失败，
   检查 Int64 计数饱和、不误暂停、健康任务完成和延迟重试。
 
-四项测试 / 一套件共 72 个参数场景通过，50.695 秒，日志 `/tmp/imv2-b01-remaining-worker-integers.log`。
+四项测试 / 一套件共 72 个参数场景通过，50.695 秒，日志 `/tmp/im-b01-remaining-worker-integers.log`。
 沿用现有真实 PostgreSQL 专项，本批没有新增测试或改动生产计数逻辑。
 群唤醒测试的历史展示名仍含 Hybrid，实际执行当前房间日志代码；不恢复旧投递模式。
 
@@ -212,7 +212,7 @@ target_head、service_sequence 和房间状态的六个整数。异常返回 inv
 失败后原请求及异常值保留；显式修复测试数据后相同待办可完成。不是自动数据修复功能。
 
 恢复边界组 9 项通过（0.366 秒），正常持久恢复、权限投影和运行器补充组 10 项通过（0.278 秒）。
-日志 `/tmp/imv2-b01-role-policy-storage.log`、`/tmp/imv2-b01-role-policy-regression.log`。
+日志 `/tmp/im-b01-role-policy-storage.log`、`/tmp/im-b01-role-policy-regression.log`。
 B01 仍开放，本轮未运行全仓、App 或真机测试。
 
 ## 待执行命令的修订与序号恢复
@@ -224,10 +224,10 @@ DatabaseValue.storage 为 int64，再沿用 UInt64 精确转换；只有可选�
 本轮替换 17 个可选、4 个必填读取点，涉及接受序号、编辑、撤回、移除、禁言、移出成员、
 成员命令、表情和已读回执。没有把非法值钳制到零，没有修改合法零值及现有领域规则。
 
-`V2PendingCommandRecoveryBoundsTests` 保留 14 字段 × 5 整数的原断言，新增同字段 × 2 REAL
+`PendingCommandRecoveryBoundsTests` 保留 14 字段 × 5 整数的原断言，新增同字段 × 2 REAL
 （1.5 与 Double(Int64.max)）必须返回 commandConflict。它们是 Row 解码测试，并非数据库重开场景。
 加上受影响 outbox 正常行为，共 41 项 / 10 套件通过，0.462 秒；
-日志 `/tmp/imv2-b01-command-storage-types.log`。未运行全仓，B01 仍开放。
+日志 `/tmp/im-b01-command-storage-types.log`。未运行全仓，B01 仍开放。
 
 ## 投影与同步 Row 转换
 
@@ -238,8 +238,8 @@ DatabaseValue.storage。覆盖消息/时间线/修订/控制序号，快照 tota
 合法整数范围和领域约束不变，不对异常值取整或补零。
 
 新增消息/时间线/修订/控制序号 × 1.5/Double(Int64.max) 共 8 个 Row 解码场景。
-因共享转换影响同步流程，本轮运行 V2SyncEngineTests 全套，以及投影边界、资料仓库与群能力响应专项，
-共 130 项 / 4 套件通过，2.301 秒，日志 `/tmp/imv2-b01-projection-storage-types.log`。
+因共享转换影响同步流程，本轮运行 SyncEngineTests 全套，以及投影边界、资料仓库与群能力响应专项，
+共 130 项 / 4 套件通过，2.301 秒，日志 `/tmp/im-b01-projection-storage-types.log`。
 这不是全仓、App 或设备验证；新增场景是 Row 解码而非数据库关闭/重开。
 
 ## 快照导入清单与进度的存储类型
@@ -257,7 +257,7 @@ total_bytes、next_page_index、applied_items、applied_bytes 八个字段。
 验证所有相关入口拒绝、原 REAL 值/类型及游标保留；只恢复注入字段后，同一快照可继续应用与切换。
 本批未增加数据库关闭/重开场景，不把它描述为进程恢复验收。
 
-同步套件 124 项通过，3.600 秒，日志 `/tmp/imv2-b01-snapshot-storage-types-after.log`。
+同步套件 124 项通过，3.600 秒，日志 `/tmp/im-b01-snapshot-storage-types-after.log`。
 初轮日志为新增测试宏内缺少 try 的编译失败，修正测试后重跑；没有降低生产检查或断言。
 
 本次搜索同时定位了后续审计入口：本地命令重复提交的期望修订/已读序号读取、
@@ -277,7 +277,7 @@ attempt_count 的既有 numeric CHECK 允许 1.5，因此此字段的分数场�
 读取、检查、重试和新 owner 激活都必须返回 invalidState；原值/类型、owner 和重试时间保持。
 除 attempt_count=1.5 外，其余注入明确绕过 CHECK 来模拟异常存储，不声称正常业务写入可突破约束。
 显式恢复测试字段后原意图完整一致，重试计数可继续增加。
-本地 Push 与协调器两套件 14 项通过，1.275 秒，日志 `/tmp/imv2-b01-push-storage-types.log`。
+本地 Push 与协调器两套件 14 项通过，1.275 秒，日志 `/tmp/im-b01-push-storage-types.log`。
 这补齐上述五个 Push 入口的类型读取，不等同真实 APNs 或 B16/D02/D03 的设备生命周期验收。
 命令重复提交、群能力/已读偏好及搜索索引的剩余读取入口仍需核对，B01 保持开放。
 
@@ -295,7 +295,7 @@ attempt_count 的既有 numeric CHECK 允许 1.5，因此此字段的分数场�
 水位只允许序号 9 入队一次。没有改变 schema，也没有在生产中自动修复异常记录。
 
 命令存储专项、既有命令恢复边界及四种 outbox 共 17 项 / 6 套件通过，0.171 秒；
-日志 `/tmp/imv2-b01-command-duplicate-storage.log`。本批不是数据库重开测试，重启行为仅沿用相关 outbox 原有回归。
+日志 `/tmp/im-b01-command-duplicate-storage.log`。本批不是数据库重开测试，重启行为仅沿用相关 outbox 原有回归。
 命令重复比较的上述入口已对应；B01 仍需完成群能力/已读偏好、搜索索引及其余入口范围核对。
 
 ## 私聊发送能力与已读可见性版本
@@ -310,12 +310,12 @@ attempt_count 的既有 numeric CHECK 允许 1.5，因此此字段的分数场�
 新的同步批次不能覆盖异常值或推进游标；适用的公开读取接口也明确返回 storageRangeExceeded。
 修复测试字段后重放同一批次，发送能力/偏好/已读进度按预期更新。
 新专项、私聊已读可见性与同步引擎三套件共 127 项通过，3.679 秒；
-日志 `/tmp/imv2-b01-social-storage-types.log`。未改 schema，未跑全仓、App 或真机。
+日志 `/tmp/im-b01-social-storage-types.log`。未改 schema，未跑全仓、App 或真机。
 B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射与核对。
 
 ## 搜索状态、任务和命中核验
 
-`GRDBV2LocalMessageSearchIndex` 的索引状态观察/读取、generation、index_version、任务期望修订、
+`GRDBLocalMessageSearchIndex` 的索引状态观察/读取、generation、index_version、任务期望修订、
 主库实际修订、重建文档的消息序号/修订、派生候选的序号/修订/代次以及命中主库复核，
 现统一要求实际正 integer，再执行原代次/修订比较。LEFT JOIN 找不到主消息时仍以 NULL 表示缺失，
 不将真实缺失误判为类型错误；SQLite 自身提供的 rowid 保留原读取。
@@ -324,7 +324,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 新增七类位置 × 1.5/Double(Int64.max) 共 14 个真实 SQLite 场景，未关闭 CHECK。
 索引状态的观察流和搜索读取都明确报错；待处理任务遇到异常主库修订/序号或任务修订时不删除任务；
 命中候选的异常序号/修订也被拒绝。派生文档可由正常 rebuild 修复；主库记录只在测试显式修复后重试。
-搜索与同步两套件 135 项通过，3.868 秒；日志 `/tmp/imv2-b01-search-storage-types.log`。
+搜索与同步两套件 135 项通过，3.868 秒；日志 `/tmp/im-b01-search-storage-types.log`。
 未改 schema、未跑全仓/App/真机。B01 仍开放。
 
 后续搜索定位到的待审计项包括 reset 回滚游标、快照清理代次、成员/角色效果收据的重复比较，
@@ -341,7 +341,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 只有回滚 acknowledged_sequence 注入需临时绕过它不超过 applied_sequence 的关系约束，其余保留 CHECK。
 验证异常返回 storageRangeExceeded，游标不变、已导入页保留、activation_prepared 仍为 0、回滚记录仍在；
 修复测试字段后取消重置恢复原代次/零进度，或完成原快照切换至序号 10。
-同步与搜索两套件 136 项通过，3.957 秒；日志 `/tmp/imv2-b01-reset-fence-storage.log`。
+同步与搜索两套件 136 项通过，3.957 秒；日志 `/tmp/im-b01-reset-fence-storage.log`。
 没有新增数据库重开或进程中断场景，未改 schema、未跑全仓，B01 的其余投影内部比较与范围映射继续开放。
 
 ## 公告与角色权限效果的重复比较
@@ -355,7 +355,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 这属于受控测试构造，不宣称运行了同步日志实际裁剪任务。
 异常时原字段/类型、同步游标和效果收据数量保持；针对基线或当前投影的失败也回滚本轮已插入的新收据。
 恢复注入字段后同一事件可继续提交，重复事实不增加效果收据。
-同步与成员恢复两套件 130 项通过，3.977 秒，日志 `/tmp/imv2-b01-effect-storage-types.log`。
+同步与成员恢复两套件 130 项通过，3.977 秒，日志 `/tmp/im-b01-effect-storage-types.log`。
 未改 schema、未跑全仓/App/真机。成员效果历史聚合以及其他投影内部比较仍需审计，B01 未关闭。
 
 ## 成员效果历史的整数聚合
@@ -368,7 +368,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 历史场景先保留合法版本 4，再污染版本 2 并投递版本 5，验证小数不能被较大版本掩盖；
 重复场景只移除独立同步投递 fixture，保留成员效果账本，不代表执行了真实日志裁剪。
 异常时游标、角色、历史记录数与异常原值保持；修复字段后重试原事件成功。
-同步与成员恢复两套件 131 项通过，3.942 秒；日志 `/tmp/imv2-b01-member-storage-types.log`。
+同步与成员恢复两套件 131 项通过，3.942 秒；日志 `/tmp/im-b01-member-storage-types.log`。
 未改 schema、未跑全仓/App/真机，未新增快照或跨进程异常场景；其他投影内部比较及完整入口映射仍开放。
 
 ## 时间线、审核与群资料的版本比较
@@ -381,7 +381,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 正常 CHECK 保持开启；重复投递只移除独立同步日志 fixture，以到达原投影的重复比较，不宣称执行了实际裁剪。
 验证 storageRangeExceeded、游标/原始字段与 REAL 类型保留、新投递记录回滚；修复字段后同一批次成功，
 重复事实保持序号 1，新状态推进到序号/修订 2。
-同步、成员恢复与本专项共 132 项、3 套件通过，3.997 秒，日志 `/tmp/imv2-b01-room-projection-storage.log`。
+同步、成员恢复与本专项共 132 项、3 套件通过，3.997 秒，日志 `/tmp/im-b01-room-projection-storage.log`。
 未改 schema、未跑全仓/App/真机；私聊身份与个人资料版本、消息效果/墓碑等内部比较仍待完整核对，B01 未关闭。
 
 ## 消息效果、墓碑与旧式编辑的修订比较
@@ -394,7 +394,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 仅收据重复场景移除独立同步日志 fixture，保留消息效果账本；不宣称执行真实裁剪。
 失败时游标、异常原值/类型、效果/投影/墓碑/搜索任务数量保持不变；修复字段后相同事件成功。
 墓碑先到的消息补回、完整替换与旧式编辑迟到都保持撤回状态，不恢复正文；正常旧式编辑仍可推进文本。
-同步与搜索两套件共 138 项通过，4.025 秒；日志 `/tmp/imv2-b01-message-effect-storage.log`。
+同步与搜索两套件共 138 项通过，4.025 秒；日志 `/tmp/im-b01-message-effect-storage.log`。
 未改 schema，未跑全仓/App/真机；个人资料、反应及其他尚未映射的入口仍需核对，B01 未关闭。
 
 ## 消息反应的来源序号与排序
@@ -405,7 +405,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 重复路径只移除独立同步投递 fixture，保留效果收据；不代表执行实际裁剪。
 失败时游标、原字段/类型、效果收据数与反应可见状态保持；修复后原事件可重试，重复不新增收据，
 较新移除删除反应、旧添加保留已移除状态。既有跨流、重开及快照回归同套件通过。
-同步套件 128 项通过，3.833 秒；日志 `/tmp/imv2-b01-reaction-storage.log`。
+同步套件 128 项通过，3.833 秒；日志 `/tmp/im-b01-reaction-storage.log`。
 未改 schema、未跑全仓/App/真机，也未新增快照损坏注入；个人资料及剩余入口映射仍开放，B01 未关闭。
 
 ## 资料缓存与失效记录的版本读取
@@ -419,7 +419,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 先通过真实私聊资料/失效同步建立资料 1 与刷新要求 2，再注入异常，尝试资料 3 或隐藏通知 3。
 失败时原字段/类型、游标、资料显示名、私聊投影及刷新记录数量保持；修复字段后原操作成功，
 资料更新清除已满足要求，隐藏通知删除私聊投影并保留要求 3。
-资料存储、资料仓储及同步三套件共 132 项通过，3.959 秒；日志 `/tmp/imv2-b01-profile-storage.log`。
+资料存储、资料仓储及同步三套件共 132 项通过，3.959 秒；日志 `/tmp/im-b01-profile-storage.log`。
 未改 schema、未跑全仓/App/真机；未新增快照/进程中断异常场景，B01 的完整入口映射继续开放。
 
 ## 本人资格与他人成员变更的入口检查
@@ -428,7 +428,7 @@ B01 继续开放；搜索索引及其余恢复、比较入口仍需完成映射�
 他人成员事件写入来源历史后，读取已有群资料版本也先检查实际正 integer，避免在 persist 的检查前提前返回。
 两字段 × 1.5/Double(Int64.max) 共 4 个正常 CHECK 下的 SQLite 场景验证 invalidMessagePayload、
 游标/原值/类型/成员效果数量不变；群资料检查失败会回滚刚插入的来源历史。修复字段后原批次成功。
-同步与成员恢复两套件 134 项通过，4.079 秒；日志 `/tmp/imv2-b01-membership-entry-storage.log`。
+同步与成员恢复两套件 134 项通过，4.079 秒；日志 `/tmp/im-b01-membership-entry-storage.log`。
 未改 schema、未跑全仓或真机；本轮剩余范围见文首表，B01 未关闭。
 
 ## 有效已读水位聚合与更新
@@ -440,7 +440,7 @@ applyOwnReadWatermark 在 SQL 合并旧水位前检查实际正 integer，避免
 新增持久水位、pending 请求、acknowledged 结果、旧水位更新四路径 × 1.5/Double(Int64.max)，共 8 个 SQLite 场景。
 正常 CHECK 保持开启，同时保留合法水位 8；验证单房间及批量读取拒绝异常、未知房间仍为空、空输入仍为空，
 异常更新不推进同步游标且原值/类型保留。修复字段后读取为 8，同一新水位 9 批次成功并推进游标。
-命令重复、同步和已读 outbox 三套件共 135 项通过，3.881 秒；日志 `/tmp/imv2-b01-effective-watermark-storage.log`。
+命令重复、同步和已读 outbox 三套件共 135 项通过，3.881 秒；日志 `/tmp/im-b01-effective-watermark-storage.log`。
 未改 schema、未跑全仓/App/真机；本轮没有新增快照/进程中断场景，B01 其他入口继续开放。
 
 ## 置顶事件及快照保留的来源序号
@@ -452,7 +452,7 @@ pinShouldReplace 与 applyPinnedMessage 的可选 room_sequence 经 optionalEffe
 六处 × 1.5/Double(Int64.max) 共 12 个正常 CHECK 下 SQLite 场景：增量重复收据/当前状态，快照 live 状态/收据、shadow 状态/收据。
 失败时游标、异常原值/类型、live 收据数量与置顶状态保持；修复字段后原增量或快照准备/切换成功。
 重复 fixture 只移除独立同步投递记录；快照使用真实导入和准备入口，未模拟服务端 ACK 或进程强杀。
-同步套件 129 项通过，4.125 秒；日志 `/tmp/imv2-b01-pin-storage.log`。既有 NULL 来源补齐、取消置顶、跨流及重开回归同轮通过。
+同步套件 129 项通过，4.125 秒；日志 `/tmp/im-b01-pin-storage.log`。既有 NULL 来源补齐、取消置顶、跨流及重开回归同轮通过。
 未改 schema、未跑全仓/App/真机；权限快照、审核解码与全范围映射仍开放。
 
 ## 角色权限快照的两侧版本检查
@@ -464,7 +464,7 @@ live/current 的四处 Swift 读取改为 effectInteger/optionalEffectInteger；
 六个位置（两侧角色修订、来源序号、全局权限修订）× 快照版本 1/2/3 对 live 版本 2 × 1.5/Double(Int64.max)，共 36 个正常 CHECK 下 SQLite 场景。
 异常时游标、原字段/类型、live 收据数保持，activation_prepared 为 false；修复字段后同一快照准备/切换成功，
 角色修订与全局修订保持 max(2, snapshotRevision)。既有权限空集、跨流、基线和来源冲突回归同轮通过。
-同步套件 130 项通过，5.132 秒；日志 `/tmp/imv2-b01-policy-snapshot-storage.log`。
+同步套件 130 项通过，5.132 秒；日志 `/tmp/im-b01-policy-snapshot-storage.log`。
 未改 schema、未跑全仓/App/真机或新增进程中断；增量全局权限 MAX 写入及其他 SQL 复制仍须纳入完整入口审计，不能由本次快照检查推断全部安全。
 
 ## 增量权限全局版本与审核记录公开读取
@@ -475,7 +475,7 @@ applyRolePolicy 在重复收据、迟到/较新版本分支前检查已有全局
 失败时游标、原值/类型和收据数量保留，修复后分别推进到版本 3 或保持版本 2。
 审核解码改为 effectInteger 后转换 UInt64，复用 moderation 两个异常 fixture 验证公开 moderationActions 报 invalidMessagePayload，修复后读取序号 1。
 
-同步与房间投影两套件 131 项通过，5.175 秒；日志 `/tmp/imv2-b01-policy-global-moderation-storage.log`。
+同步与房间投影两套件 131 项通过，5.175 秒；日志 `/tmp/im-b01-policy-global-moderation-storage.log`。
 未改 schema、未跑全仓/App/真机；进一步调用链检查定位 roomAppliedRoomSequence 聚合和 completeRolePolicyBaseline 的全局 MAX，已加入文首开放范围。
 
 ## 房间已应用序号的八来源聚合
@@ -488,15 +488,15 @@ roomAppliedRoomSequence 不再对各来源先 MAX 再转可选 Int64；改为对
 八来源 × 1.5/Double(Int64.max) 共 16 个正常 CHECK 下 SQLite 场景通过。
 事件与消息各有 100/200 两行，其他来源保留合法大值，覆盖同表及跨来源 MAX 掩盖小数；异常读取保持原值，修复后恢复 200。
 所有场景还核验未知房间 0、Int64.max 及 NULL/零语义。
-命令 `swift test --package-path IMV2ClientKit --jobs 4 --filter 'V2SyncEngineTests|V2RoomRecoveryRunnerTests'` 实际匹配同步套件 131 项、1 套件，5.288 秒；
-没有名为 V2RoomRecoveryRunnerTests 的匹配套件，不能声称额外执行了恢复 runner 套件。日志 `/tmp/imv2-b01-room-applied-storage.log`。
+命令 `swift test --package-path IMClientKit --jobs 4 --filter 'SyncEngineTests|RoomRecoveryRunnerTests'` 实际匹配同步套件 131 项、1 套件，5.288 秒；
+没有名为 RoomRecoveryRunnerTests 的匹配套件，不能声称额外执行了恢复 runner 套件。日志 `/tmp/im-b01-room-applied-storage.log`。
 
 成本边界：新检查读取房间原始候选，不能沿用旧 MAX 的索引极值成本；调用点为 App 的 roomReadCheckpoint。
 需测量大历史房间及处理必要的性能问题后再收口；本轮没有容量测量，未跑全仓/App/真机，B01 仍开放。
 
 ## 已应用序号查询成本与索引修复
 
-使用 [测量脚本](../../scripts/measure_v2_room_applied.py) 从当前 Swift 文件提取查询及八张相关表和索引。
+使用 [测量脚本](../../scripts/measure_room_applied.py) 从当前 Swift 文件提取查询及八张相关表和索引。
 临时 SQLite 保留正常 CHECK，构造目标/无关两个房间，每房间各有 1 千/1 万/10 万条事件、消息、反应，
 最多 1 万成员，事件载荷 1 KiB、消息文本 256 字节。七次热缓存读取取中位数；不是完整 App、冷缓存或设备测量。
 
@@ -512,14 +512,14 @@ roomAppliedRoomSequence 不再对各来源先 MAX 再转可选 Int64；改为对
 | 100,000 | 0.0054 | 24.5485 | 1,874.7 / 1,753.6 | 413,720,576 / 408,657,920 |
 
 最终读取每次小于进度回调的 1,000 VM 指令计量粒度；不是零指令。
-最终及无索引 JSON 分别为 `/tmp/imv2-b01-room-applied-cost-final.json`、`/tmp/imv2-b01-room-applied-cost-no-index.json`；
-最初遍历/旧 MAX 对比为 `/tmp/imv2-b01-room-applied-cost.json`。
+最终及无索引 JSON 分别为 `/tmp/im-b01-room-applied-cost-final.json`、`/tmp/im-b01-room-applied-cost-no-index.json`；
+最初遍历/旧 MAX 对比为 `/tmp/im-b01-room-applied-cost.json`。
 写入只测一个批次，约 7%/1.2% 的耗时/空间增长仅对应 10 万档此样本，不能当作稳定性能比例或生产容量。
 
 验证：同步 131 项（包含新增快照切换后的断言）通过，5.341 秒；同轮 schema 两项因旧对象数/指纹失败。
 独立核对新库 211 对象，排除新增 11 索引后恰好恢复旧 200 对象及旧指纹 ec990167f156cd49，
 更新预期为 42eabdd87f0a886d 后仅重跑 schema 两项，通过，0.047 秒。
-日志 `/tmp/imv2-b01-room-applied-indexed-final.log`、`/tmp/imv2-b01-room-applied-schema-after.log` 保留该通过/失败顺序。
+日志 `/tmp/im-b01-room-applied-indexed-final.log`、`/tmp/im-b01-room-applied-schema-after.log` 保留该通过/失败顺序。
 未新增旧布局升级；没有这些索引的既有数据库仍能执行正确查询，但不能继承新库成本结果。
 服务端 schema/协议版本不变，未跑全仓、App 或真机；B01 剩余权限基线及完整入口映射继续开放。
 
@@ -529,7 +529,7 @@ completeRolePolicyBaseline 在当前请求匹配后，先检查全局权限修�
 避免版本相等 SQL 把异常角色跳过，也不让全局 MAX 吞掉异常后清除恢复待办；仍保留不匹配旧请求返回 false 的规则。
 三字段 × 相同基线 8 / 较新基线 9 × 1.5/Double(Int64.max)，共 12 个正常 CHECK 下 SQLite 场景通过。
 异常返回 invalidMessagePayload，待办、游标、原字段/类型和基线 8 保持；修复后同一请求完成，待办删除且全局修订为对应 8/9。
-同步套件 132 项通过，5.519 秒；日志 `/tmp/imv2-b01-policy-completion-storage.log`。
+同步套件 132 项通过，5.519 秒；日志 `/tmp/im-b01-policy-completion-storage.log`。
 未改 schema、未跑全仓/App/真机。跨文件核对新增未读快照聚合入口，具体剩余范围见文首表；B01 未关闭。
 
 ## 未读快照的状态、水位与成员过滤
@@ -543,7 +543,7 @@ roomUnreadSnapshot 六个状态字段使用 storageUnsigned(Row,column:) 精确�
 只有 head=1.5 及三个子序号的超大 REAL 注入绕过 head/子序号 CHECK，其余正常 CHECK；注入后立即恢复 CHECK。
 验证单批包含重复/未知房间时抛 storageRangeExceeded、异常原值/类型不变、空输入/未知房间仍为空；
 修复后服务端未读 5、本地水位 10、展示未读 2，最初无候选时 localReadWatermark 为 nil。
-恢复持久化、未读模型与命令重复三套件 26 项通过，0.531 秒；日志 `/tmp/imv2-b01-unread-snapshot-storage.log`。
+恢复持久化、未读模型与命令重复三套件 26 项通过，0.531 秒；日志 `/tmp/im-b01-unread-snapshot-storage.log`。
 既有撤权、外部账号绑定及回执回归同轮通过；未跑全仓、App、真机或容量专项。B01 的其他 SQL 复制与完整跨模块映射仍开放。
 
 ## 成员快照来源历史的整数筛选
@@ -556,7 +556,7 @@ membership_revision 与 projection_sequence 必须为正 integer，room_sequence
 先通过同步/房间流保存角色 2 及移除 3，快照携带旧角色 2；注入异常后准备返回 invalidMessagePayload，
 游标、房间序号 20、异常原值/类型与 live 无角色状态保持，activation_prepared 为 false。
 修复字段后同一快照切换至代次 2，房间序号仍为 20，旧角色不恢复。
-成员恢复与同步两套件 139 项通过，5.989 秒；日志 `/tmp/imv2-b01-member-snapshot-storage.log`。
+成员恢复与同步两套件 139 项通过，5.989 秒；日志 `/tmp/im-b01-member-snapshot-storage.log`。
 未改 schema、未跑全仓/App/真机；公告/权限/反应效果及普通房间行的其他 SQL 复制仍须核对，B01 未关闭。
 
 ## 公告与角色权限快照历史收据
@@ -568,7 +568,7 @@ membership_revision 与 projection_sequence 必须为正 integer，room_sequence
 两类收据 × 两侧 × 修订/来源序号 × 1.5/Double(Int64.max)，共 16 个正常 CHECK 下 SQLite 场景。
 live 为版本 2、snapshot 为版本 3；失败保留原值/类型、live 版本 2、游标，activation_prepared 为 false。
 修复字段后同一快照切换到代次 2、投影版本 3，并保留旧/新两条收据。
-同步套件 133 项通过，5.961 秒；日志 `/tmp/imv2-b01-snapshot-receipt-storage.log`。
+同步套件 133 项通过，5.961 秒；日志 `/tmp/im-b01-snapshot-receipt-storage.log`。
 未改 schema、未跑全仓/App/真机；反应效果、权限基线筛选与普通房间行复制仍待核对，B01 未关闭。
 
 ## 反应快照状态与收据的整数检查
@@ -580,7 +580,7 @@ preserveReactionEffectsInSnapshot 在序号保留条件前检查 shadow 版本�
 live 状态复制/live 收据/shadow 状态/shadow 收据四路径 × 两种 REAL，共 8 个正常 CHECK 下场景。
 测试使用相同合法反应事实，异常时游标、原值/类型和 live 可见反应保留，activation_prepared 为 false；
 修复后同一快照切换到代次 2，版本 2 和一条收据保留。
-同步套件 134 项通过，6.135 秒；日志 `/tmp/imv2-b01-reaction-snapshot-storage.log`。
+同步套件 134 项通过，6.135 秒；日志 `/tmp/im-b01-reaction-snapshot-storage.log`。
 本批只证明整数检查，不证明新旧添加/移除交错时可见表与版本表合并一致，后者仍需专项核对。
 未改 schema、未跑全仓/App/真机；B01 其他复制路径及 B06 快照组合继续开放。
 
@@ -640,7 +640,7 @@ copyRoomRows 对三个明确调用点增加实际正 integer 序号检查：mode
 
 ## 快照初始化与准备的本人成员状态
 
-初始化会复制整个 v2_room_membership_states，其中包括撤权历史；不能仅验证传入快照出现的房间。
+初始化会复制整个 room_membership_states，其中包括撤权历史；不能仅验证传入快照出现的房间。
 在创建影子表前检查 live membership_revision 为实际正 integer，准备阶段在复制/撤权过滤前再次检查 shadow 全表。
 8 场景覆盖 begin/prepare、成员/已移除及两种 REAL；失败保持游标和原值，初始化失败不留下影子表或导入记录，准备失败保持未准备标记。
 修复原值后可继续同快照、关闭重开保留修订 2 及成员标记，再处理修订 3 的新授予。
@@ -662,7 +662,7 @@ applyGroupEventPageReportingChanges 曾两次直接将 Row 的 applied_room_sequ
 
 ## 最新可见摘要的消息最大序号
 
-GRDBV2RoomLatestVisible.latestVisibleIsCurrent 原仅验证 MAX 返回值；当 1.5 与合法 20 共存时，摘要读取/提交会误判有效并清除摘要待办。
+GRDBRoomLatestVisible.latestVisibleIsCurrent 原仅验证 MAX 返回值；当 1.5 与合法 20 共存时，摘要读取/提交会误判有效并清除摘要待办。
 改为同一 SQL 中先检查目标房间所有非法序号，非法返回 -1 交给 recoveryInteger 拒绝，再按索引取最大合法序号；空集合仍为零。
 存在性子查询选择 message_id，使本机 SQLite 计划使用现有稀疏异常索引，而不是优先使用普通 room/sequence 覆盖索引扫描候选。
 4 场景验证 1.5/2^63、目标/无关房间，异常目标不能完成摘要待办；修复值后原请求可继续。大值的缓存删除沿用原触发器，未要求它返回已删除缓存。
@@ -710,7 +710,7 @@ beginRoomRecoveryScan 原在账号或安装绑定变化时清空待办/摘要/�
 
 ## Core 帧长度配置及算术入口核对
 
-V2FrameLimits 原允许 Int.max 配置，但 Data/NIO 编码器会把 payload.count 转为 UInt32；配置未建立编码依赖的线格式上界。
+FrameLimits 原允许 Int.max 配置，但 Data/NIO 编码器会把 payload.count 转为 UInt32；配置未建立编码依赖的线格式上界。
 构造器现要求 UInt32(exactly:) 成功，且为 headerLength 加法保留 Int 空间，非法配置抛 invalidLimits。
 新增负值、UInt32.max+1、Int.max 拒绝场景及三个合法配置下最大声明长度测试；使用 18 字节帧头，不分配 4 GiB 包体。
 64 位当前平台允许 UInt32.max 配置；不足最大声明长度时拒绝，最大配置下作为未完成帧保留并在 finish 时报告截断。
@@ -720,10 +720,10 @@ App 与本地探针的 65_536 配置位于范围内；Gateway 环境值经 throw
 | --- | --- |
 | CapacityWindow / PushAdmission | 非负不可变输入；先判断剩余额度或严格小于上限，再递增，不能越过 Int.max |
 | SendMessageAcceptance | 新发送先检查 1...Int64.max，递增后的 UInt64 可表示耗尽哨兵；重放分支保留原结果 |
-| SendMessageFingerprint | 内部入口接受命令已验证实体；V2RichMessageContent 重查合成 Codable 字段并用 addingReportingOverflow 检查区间 |
+| SendMessageFingerprint | 内部入口接受命令已验证实体；RichMessageContent 重查合成 Codable 字段并用 addingReportingOverflow 检查区间 |
 | Revisions / ProfileRevision | 有符号构造边界或失败 RawRepresentable 构造保护转换；既有 Profile Codable 越界测试同轮通过 |
 | ShardAdmissionLease | Core 代次不是 Int64 领域包装；本轮核对的 Server 两个命令额度池使用 Int64(exactly:)；不据此推断所有租约调用者已查完 |
-| V2FrameDecoder | 当前 64 位平台 UInt32 声明转 Int 安全，声明长度先检查；头部偏移在已缓存长度检查后访问 |
+| FrameDecoder | 当前 64 位平台 UInt32 声明转 Int 安全，声明长度先检查；头部偏移在已缓存长度检查后访问 |
 
 40 项、10 套件通过，0.004 秒；[证据](verification-records.md#20260920-core-boundary-audit)。
 未跑 Server/App/全仓或真实超大内存包体；跨模块剩余入口映射继续，B01 未关闭。
@@ -731,15 +731,15 @@ App 与本地探针的 65_536 配置位于范围内；Gateway 环境值经 throw
 
 ## Gateway 配置接入与服务端时间边界
 
-[Gateway 配置](../../IMV2Server/Sources/IMV2Server/V2GatewayRuntimeConfiguration.swift) 的 IM_V2_MAX_FRAME_BYTES 直接经过 V2FrameLimits。
-新增配置级测试拒绝 -1、UInt32.max+1、Int.max，允许 0、65_536、UInt32.max；错误沿用 V2FrameCodecError.invalidLimits。
+[Gateway 配置](../../IMServer/Sources/IMServer/GatewayRuntimeConfiguration.swift) 的 IM_MAX_FRAME_BYTES 直接经过 FrameLimits。
+新增配置级测试拒绝 -1、UInt32.max+1、Int.max，允许 0、65_536、UInt32.max；错误沿用 FrameCodecError.invalidLimits。
 这是上一批核心修复的实际环境配置入口验证，本轮没有重复修改编码器或服务端业务源码。
 
 | 本轮服务端源码核对 | 结论与边界 |
 | --- | --- |
-| v2RateLimitRetryAfterSeconds | 窗口使用 Int(exactly:)；检查 PostgreSQL 时间戳后用 lower + (upper-lower)/2 二分，无先加后检的 Int 溢出 |
-| V2DurableRetryPolicy | attempt 正值前置条件后才减一，指数最多 30；持久化时间可表示性由工作器调用点另行保护，不能仅靠策略得出全工作器安全结论 |
-| PostgresV2UserProjectionWorker.recordFailure | failure_count 为 PostgreSQL bigint 且 schema CHECK >=0；递增前检查 <Int64.max。retry 时间写入前经过 v2PostgresFutureTimestamp；本轮仅核对调用链，未跑该工作器数据库场景 |
+| rateLimitRetryAfterSeconds | 窗口使用 Int(exactly:)；检查 PostgreSQL 时间戳后用 lower + (upper-lower)/2 二分，无先加后检的 Int 溢出 |
+| DurableRetryPolicy | attempt 正值前置条件后才减一，指数最多 30；持久化时间可表示性由工作器调用点另行保护，不能仅靠策略得出全工作器安全结论 |
+| PostgresUserProjectionWorker.recordFailure | failure_count 为 PostgreSQL bigint 且 schema CHECK >=0；递增前检查 <Int64.max。retry 时间写入前经过 postgresFutureTimestamp；本轮仅核对调用链，未跑该工作器数据库场景 |
 | Gateway nonNegative 配置转换 | 文本先经失败式 Int 解析和非负检查；当前 64 位平台转 Int64 可表达。其他平台和所有配置调用者不在本轮结论内 |
 
 40 项、3 套件通过，0.004 秒，含配置、账户限流时间和 PostgreSQL 时间戳边界；[证据](verification-records.md#20260920-server-boundary-audit)。
@@ -748,7 +748,7 @@ App 与本地探针的 65_536 配置位于范围内；Gateway 环境值经 throw
 
 ## 跨归属内容审核汇总预算
 
-`V2RoutedContentReviewWorker` 原先只检查单个归属预算为正，多个归属的计数汇总可超出 Int。
+`RoutedContentReviewWorker` 原先只检查单个归属预算为正，多个归属的计数汇总可超出 Int。
 现于任何工作启动前要求 `limitPerOwner <= Int.max / workers.count`，超限沿用 invalidLimit；构造器已保证归属数非零。
 生产审核工作器经 PostgreSQL LIMIT 认领，每条租约各项计数至多递增一次，因此每项报告不超过单归属预算；推进协议同步注明此约束。
 测试使用替身计数，不分配巨量任务：2/3 归属拒绝超上界且不调用工作器，1/2/3 归属的最大合法预算可精确汇总。
@@ -757,7 +757,7 @@ App 与本地探针的 65_536 配置位于范围内；Gateway 环境值经 throw
 
 ## 分片发送准入自适应阈值
 
-`V2ShardedSendMessageAdmissionBatcher` 将自适应窗口阈值分配到各通道时，原用 `(value + divisor - 1) / divisor`。
+`ShardedSendMessageAdmissionBatcher` 将自适应窗口阈值分配到各通道时，原用 `(value + divisor - 1) / divisor`。
 配置允许 `minimumRequestsInWindow` 与 `maximumPendingRequests` 为 Int.max，因此即使只创建两个通道，中间加法也会溢出。
 现改为商加非零余数对应的 1，保留向上取整和每通道至少 2 个样本的语义。
 新增测试通过实际构造器覆盖 2/3/128 个通道与 Int.max-1/Int.max 阈值，读取空运行快照；不分配阈值数量的任务。
@@ -773,11 +773,11 @@ App 与本地探针的 65_536 配置位于范围内；Gateway 环境值经 throw
 
 | 已核对入口 | 保护与证据边界 |
 | --- | --- |
-| V2SharedSendMessagePendingCapacity.tryReserve | 仅在 current < maximum 时加一，maximum 为正 Int；释放依赖每个已取得令牌恰好释放一次，重复释放属于前置条件失败，不据此声称调用者全审计完成 |
+| SharedSendMessagePendingCapacity.tryReserve | 仅在 current < maximum 时加一，maximum 为正 Int；释放依赖每个已取得令牌恰好释放一次，重复释放属于前置条件失败，不据此声称调用者全审计完成 |
 | 发送准入 / 数据库准入耗时指标 | 单调时钟非正耗时返回零；秒转毫秒使用 multipliedReportingOverflow，汇总使用饱和加法；本轮为源码核对，未伪造时钟运行边界测试 |
 | 分片发送准入 UInt64 指标汇总 | addingReportingOverflow 后饱和到 UInt64.max；不涵盖各通道所有累计指标自身的长期回绕语义 |
 | Server / ClientKit protobuf 编码 | 压缩预算先检查正值；膨胀比乘法前使用 Int.max / ratio 验证，上界不可表示时回退未压缩帧；本轮仅源码核对，未跑两端协议套件 |
-| V2ZlibFrameCompression | 非正预算拒绝；压缩输入和解压输出预算分别验证；膨胀比乘积不可表示按既有合同抛 expansionRatioExceeded |
+| ZlibFrameCompression | 非正预算拒绝；压缩输入和解压输出预算分别验证；膨胀比乘积不可表示按既有合同抛 expansionRatioExceeded |
 
 新增测试覆盖负值/零预算、最大可表示膨胀比乘积与越界一步、Int.max 倍数、精确字节预算及少一字节。
 压缩模块 8 项测试通过，含原有黄金向量、往返、损坏输入和资源上限；[证据](verification-records.md#20260920-compression-boundaries)。
@@ -820,8 +820,8 @@ SQLite 数值排序在文本/二进制之前；MAX 可发现隐藏在正常数�
 
 | 转换位置 | 已有保护及结论 |
 | --- | --- |
-| PostgresV2ReadReceiptStore.appendPreferenceProjection | setPreferences 在新写入前校验 now；偏好时间由该值写入。幂等返回也校验持久化时间。毫秒转换位于 PostgreSQL 微秒可表示范围内。 |
-| V2ConversationCapabilitiesService 的会话状态与收藏投影 | 新操作先校验 now，可空 muteUntil 单独校验；重放校验持久化时间。无需再为私有投影方法新增一套时间策略。 |
-| PostgresV2DirectMessagingStore.appendDirectRoomProfileProjection | 方法内先校验 profile.updatedAt 和正 revision，再构造毫秒及修订投影。 |
-| PostgresV2MessageProjectionStateRepository 状态构造 | Int64(state.messageRevision) 前已有 UInt64(Int64.max) 上界检查。 |
-| PostgresV2SnapshotArtifactBuilder 累加及返回转换 | 当前 schema 将 next_page_index 限定为 0…4096、item_count 为 0…1000000、total_bytes 为 0…268435456；既有 PostgresV2SnapshotCounterBoundsTests 验证真实约束拒绝越界。不能仅见到加法就重复新增饱和计数器；本结论依赖当前 schema 就绪要求，不支持绕过约束的数据库。 |
+| PostgresReadReceiptStore.appendPreferenceProjection | setPreferences 在新写入前校验 now；偏好时间由该值写入。幂等返回也校验持久化时间。毫秒转换位于 PostgreSQL 微秒可表示范围内。 |
+| ConversationCapabilitiesService 的会话状态与收藏投影 | 新操作先校验 now，可空 muteUntil 单独校验；重放校验持久化时间。无需再为私有投影方法新增一套时间策略。 |
+| PostgresDirectMessagingStore.appendDirectRoomProfileProjection | 方法内先校验 profile.updatedAt 和正 revision，再构造毫秒及修订投影。 |
+| PostgresMessageProjectionStateRepository 状态构造 | Int64(state.messageRevision) 前已有 UInt64(Int64.max) 上界检查。 |
+| PostgresSnapshotArtifactBuilder 累加及返回转换 | 当前 schema 将 next_page_index 限定为 0…4096、item_count 为 0…1000000、total_bytes 为 0…268435456；既有 PostgresSnapshotCounterBoundsTests 验证真实约束拒绝越界。不能仅见到加法就重复新增饱和计数器；本结论依赖当前 schema 就绪要求，不支持绕过约束的数据库。 |

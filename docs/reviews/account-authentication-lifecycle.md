@@ -1,6 +1,6 @@
 # Account authentication lifecycle
 
-The current branch adds account security to the password-based V2 deployment.
+The current branch adds account security to the password-based deployment.
 Passkey remains an extension point, with no public WebAuthn verifier advertised.
 
 ## Account factors
@@ -38,7 +38,7 @@ shared address budget, no-store responses and an 8 KiB request limit. They retur
 empty 204 on success; 401 means factor rejection, 400 invalid input, 429 throttling,
 and 503 unavailable or bounded KDF saturation. No endpoint returns secrets.
 
-| Endpoint under `/v2/account-auth/password/` | Factor | Effect |
+| Endpoint under `/api/account-auth/password/` | Factor | Effect |
 | --- | --- | --- |
 | `change` | Login name + current password | Set new password, advance revision, clear recovery code, revoke every device |
 | `recovery-code` | Login name + current password | Replace the recovery code digest |
@@ -80,7 +80,7 @@ Do not log passwords, recovery codes, request bodies or hashes.
 Password credentials carry a positive credential revision and nullable recovery
 HMAC, and password audit outcomes are bounded to the lifecycle operations above.
 The project is not yet launched: installations are created directly from
-`IMV2/sql/schema.sql`, and no historical schema upgrade script is provided.
+`IM/sql/schema.sql`, and no historical schema upgrade script is provided.
 Unversioned assertions are rejected; interrupted initial logins retry.
 
 ## Verification

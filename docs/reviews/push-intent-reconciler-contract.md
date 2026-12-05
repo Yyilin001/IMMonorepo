@@ -4,7 +4,7 @@
 
 ## 执行与输入
 
-`V2PushIntentReconciler` 为一个账号/安装/设备 owner 服务。activate 读取旧记录并比较接管，不自动重试过期接管；调用方仍须在此前后确认当前认证生命周期。
+`PushIntentReconciler` 为一个账号/安装/设备 owner 服务。activate 读取旧记录并比较接管，不自动重试过期接管；调用方仍须在此前后确认当前认证生命周期。
 
 本地输入由独立任务合并：保存完整 preference/desired/tokenReference 并比较旧状态，成功后递增 revision；若其间有新输入则继续保存最新输入。它不等待 HTTP 完成，因此旧注册悬挂时仍可先持久保存关闭意图。HTTP 每次 flush 最多发送一个请求，所有并发 flush 调用共享一个任务；单个 UI 等待者取消不取消这项共享操作。
 
@@ -12,7 +12,7 @@ APNs token 只存在执行器内存和正在发送的请求中。新 token 对�
 
 ## 自动调度
 
-GRDB ValueObservation 观察当前账号/安装/device/owner 的待办时间，缓冲一项更新。查询仅选取未确认、未暂停且能够构造请求的记录；启用但未取得 token 的状态等待系统回调。任务先订阅后读取，沿用 V2CommandRetryScheduler 的单调睡眠与壁钟重查，每次请求完成后重新读持久状态。
+GRDB ValueObservation 观察当前账号/安装/device/owner 的待办时间，缓冲一项更新。查询仅选取未确认、未暂停且能够构造请求的记录；启用但未取得 token 的状态等待系统回调。任务先订阅后读取，沿用 CommandRetryScheduler 的单调睡眠与壁钟重查，每次请求完成后重新读持久状态。
 
 步骤为读取当前服务器 epoch、持久保存 claim、发送原 claim、保存授予的 epoch、发布当前版本并确认。丢失 claim ACK 后重试相同 ID/expectedEpoch，不重新申请。每轮只发送一个请求，失败先保存下次尝试时间。
 

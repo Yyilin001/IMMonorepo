@@ -58,7 +58,7 @@ Dispatcher 同时维护连接到作者集合、作者到连接集合的反向索
 
 ## 持久资料和关系变更
 
-Schema 74 引入、当前 `im-v2-current-76` 保留：公共资料 outbox 和 `author_presentation_control_changes` 共用
+Schema 74 引入、当前 `im-current-76` 保留：公共资料 outbox 和 `author_presentation_control_changes` 共用
 单行 `author_presentation_change_head`。序号分配与业务修改在同一事务；head 行锁
 保留至提交，回滚同时撤销序号分配，后来的发布不能越过尚未提交的变更。私人备注、
 好友关系和两个拉黑方向通过 deferred constraint trigger 在提交阶段登记，避免先

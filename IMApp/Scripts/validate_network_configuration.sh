@@ -17,20 +17,20 @@ import sys
 from pathlib import Path
 
 Path(sys.argv[1]).write_bytes(plistlib.dumps({
-    "IMV2AccountBaseURL": "$(IM_V2_ACCOUNT_BASE_URL)",
-    "IMV2GatewayHost": "$(IM_V2_GATEWAY_HOST)",
-    "IMV2GatewayPort": "$(IM_V2_GATEWAY_PORT)",
-    "IMV2PushEnvironment": "$(IM_V2_PUSH_ENVIRONMENT)",
+    "IMAccountBaseURL": "$(IM_ACCOUNT_BASE_URL)",
+    "IMGatewayHost": "$(IM_GATEWAY_HOST)",
+    "IMGatewayPort": "$(IM_GATEWAY_PORT)",
+    "IMPushEnvironment": "$(IM_PUSH_ENVIRONMENT)",
 }))
 PY
 
   INFO_PLIST="${test_plist}" \
     IMAPP_NETWORK_CONFIG_SELF_TEST=false \
     IMAPP_NETWORK_CONFIG_MODE=production \
-    IM_V2_ACCOUNT_BASE_URL=https://account.prod-domain.com \
-    IM_V2_GATEWAY_HOST=gateway.prod-domain.com \
-    IM_V2_GATEWAY_PORT=7443 \
-    IM_V2_PUSH_ENVIRONMENT=production \
+    IM_ACCOUNT_BASE_URL=https://account.prod-domain.com \
+    IM_GATEWAY_HOST=gateway.prod-domain.com \
+    IM_GATEWAY_PORT=7443 \
+    IM_PUSH_ENVIRONMENT=production \
       bash "${BASH_SOURCE[0]}" >/dev/null
 
   expect_failure() {
@@ -51,32 +51,32 @@ PY
     }
   }
 
-  expect_failure production_v2_account_requires_https \
-    env IM_V2_ACCOUNT_BASE_URL=http://account.prod-domain.com IM_V2_GATEWAY_HOST=gateway.prod-domain.com IM_V2_GATEWAY_PORT=7443 IM_V2_PUSH_ENVIRONMENT=production
-  expect_failure production_v2_account_host_requires_domain \
-    env IM_V2_ACCOUNT_BASE_URL=https://127.0.0.1 IM_V2_GATEWAY_HOST=127.0.0.1 IM_V2_GATEWAY_PORT=7443 IM_V2_PUSH_ENVIRONMENT=production
-  expect_failure production_v2_gateway_host_requires_domain \
-    env IM_V2_ACCOUNT_BASE_URL=https://account.prod-domain.com IM_V2_GATEWAY_HOST=127.0.0.1 IM_V2_GATEWAY_PORT=7443 IM_V2_PUSH_ENVIRONMENT=production
-  expect_failure production_v2_push_environment_requires_production \
-    env IM_V2_ACCOUNT_BASE_URL=https://account.prod-domain.com IM_V2_GATEWAY_HOST=gateway.prod-domain.com IM_V2_GATEWAY_PORT=7443 IM_V2_PUSH_ENVIRONMENT=development
+  expect_failure production_account_requires_https \
+    env IM_ACCOUNT_BASE_URL=http://account.prod-domain.com IM_GATEWAY_HOST=gateway.prod-domain.com IM_GATEWAY_PORT=7443 IM_PUSH_ENVIRONMENT=production
+  expect_failure production_account_host_requires_domain \
+    env IM_ACCOUNT_BASE_URL=https://127.0.0.1 IM_GATEWAY_HOST=127.0.0.1 IM_GATEWAY_PORT=7443 IM_PUSH_ENVIRONMENT=production
+  expect_failure production_gateway_host_requires_domain \
+    env IM_ACCOUNT_BASE_URL=https://account.prod-domain.com IM_GATEWAY_HOST=127.0.0.1 IM_GATEWAY_PORT=7443 IM_PUSH_ENVIRONMENT=production
+  expect_failure production_push_environment_requires_production \
+    env IM_ACCOUNT_BASE_URL=https://account.prod-domain.com IM_GATEWAY_HOST=gateway.prod-domain.com IM_GATEWAY_PORT=7443 IM_PUSH_ENVIRONMENT=development
 
   INFO_PLIST="${test_plist}" \
     IMAPP_NETWORK_CONFIG_SELF_TEST=false \
     IMAPP_NETWORK_CONFIG_MODE=testflight \
-    IM_V2_ACCOUNT_BASE_URL=https://120.77.66.38 \
-    IM_V2_GATEWAY_HOST=120.77.66.38 \
-    IM_V2_GATEWAY_PORT=7443 \
-    IM_V2_PUSH_ENVIRONMENT=production \
+    IM_ACCOUNT_BASE_URL=https://120.77.66.38 \
+    IM_GATEWAY_HOST=120.77.66.38 \
+    IM_GATEWAY_PORT=7443 \
+    IM_PUSH_ENVIRONMENT=production \
       bash "${BASH_SOURCE[0]}" >/dev/null
 
   for test_url in http://120.77.66.38 https://127.0.0.1 https://10.0.0.1; do
     if INFO_PLIST="${test_plist}" \
       IMAPP_NETWORK_CONFIG_SELF_TEST=false \
       IMAPP_NETWORK_CONFIG_MODE=testflight \
-      IM_V2_ACCOUNT_BASE_URL="${test_url}" \
-      IM_V2_GATEWAY_HOST=120.77.66.38 \
-      IM_V2_GATEWAY_PORT=7443 \
-      IM_V2_PUSH_ENVIRONMENT=production \
+      IM_ACCOUNT_BASE_URL="${test_url}" \
+      IM_GATEWAY_HOST=120.77.66.38 \
+      IM_GATEWAY_PORT=7443 \
+      IM_PUSH_ENVIRONMENT=production \
         bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
       printf 'network-config-self-test result=fail reason=unsafe_testflight_url\n' >&2
       exit 1
@@ -86,8 +86,8 @@ PY
   # Direct device installs use a development profile, even with Release
   # optimization. Keep public HTTPS rules while matching its APNs environment.
   device_environment=(env IMAPP_NETWORK_CONFIG_MODE=device-test
-    IM_V2_ACCOUNT_BASE_URL=https://120.77.66.38 IM_V2_GATEWAY_HOST=120.77.66.38
-    IM_V2_GATEWAY_PORT=7443 IM_V2_PUSH_ENVIRONMENT=development APS_ENVIRONMENT=development)
+    IM_ACCOUNT_BASE_URL=https://120.77.66.38 IM_GATEWAY_HOST=120.77.66.38
+    IM_GATEWAY_PORT=7443 IM_PUSH_ENVIRONMENT=development APS_ENVIRONMENT=development)
   INFO_PLIST="${test_plist}" IMAPP_NETWORK_CONFIG_SELF_TEST=false \
     "${device_environment[@]}" bash "${BASH_SOURCE[0]}" >/dev/null
   expect_failure device_test_requires_matching_development_push_environment \
@@ -95,15 +95,15 @@ PY
   expect_failure device_test_requires_matching_development_push_environment \
     "${device_environment[@]}" APS_ENVIRONMENT=
   expect_failure device_test_requires_matching_development_push_environment \
-    "${device_environment[@]}" IM_V2_PUSH_ENVIRONMENT=production
-  expect_failure production_v2_account_requires_https \
-    "${device_environment[@]}" IM_V2_ACCOUNT_BASE_URL=http://120.77.66.38
-  expect_failure production_v2_account_host_requires_domain \
-    "${device_environment[@]}" IM_V2_ACCOUNT_BASE_URL=https://10.0.0.1
-  expect_failure production_v2_gateway_host_requires_domain \
-    "${device_environment[@]}" IM_V2_GATEWAY_HOST=127.0.0.1
-  expect_failure production_v2_account_requires_default_https_port \
-    "${device_environment[@]}" IM_V2_ACCOUNT_BASE_URL=https://120.77.66.38:8443
+    "${device_environment[@]}" IM_PUSH_ENVIRONMENT=production
+  expect_failure production_account_requires_https \
+    "${device_environment[@]}" IM_ACCOUNT_BASE_URL=http://120.77.66.38
+  expect_failure production_account_host_requires_domain \
+    "${device_environment[@]}" IM_ACCOUNT_BASE_URL=https://10.0.0.1
+  expect_failure production_gateway_host_requires_domain \
+    "${device_environment[@]}" IM_GATEWAY_HOST=127.0.0.1
+  expect_failure production_account_requires_default_https_port \
+    "${device_environment[@]}" IM_ACCOUNT_BASE_URL=https://120.77.66.38:8443
 
   printf 'network-config-self-test result=pass\n'
   exit 0
@@ -157,34 +157,34 @@ def config_value(env_key, plist_key):
         return env_value.strip(), f"env:{env_key}"
     return str(payload.get(plist_key) or "").strip(), f"plist:{plist_key}"
 
-account_base_url, account_base_url_source = config_value("IM_V2_ACCOUNT_BASE_URL", "IMV2AccountBaseURL")
-gateway_host, gateway_host_source = config_value("IM_V2_GATEWAY_HOST", "IMV2GatewayHost")
-gateway_port_raw, gateway_port_source = config_value("IM_V2_GATEWAY_PORT", "IMV2GatewayPort")
-push_environment, push_environment_source = config_value("IM_V2_PUSH_ENVIRONMENT", "IMV2PushEnvironment")
+account_base_url, account_base_url_source = config_value("IM_ACCOUNT_BASE_URL", "IMAccountBaseURL")
+gateway_host, gateway_host_source = config_value("IM_GATEWAY_HOST", "IMGatewayHost")
+gateway_port_raw, gateway_port_source = config_value("IM_GATEWAY_PORT", "IMGatewayPort")
+push_environment, push_environment_source = config_value("IM_PUSH_ENVIRONMENT", "IMPushEnvironment")
 errors = []
 
 if not account_base_url:
-    errors.append("missing_IMV2AccountBaseURL")
+    errors.append("missing_IMAccountBaseURL")
 if not gateway_host:
-    errors.append("missing_IMV2GatewayHost")
+    errors.append("missing_IMGatewayHost")
 if not gateway_port_raw:
-    errors.append("missing_IMV2GatewayPort")
+    errors.append("missing_IMGatewayPort")
 if not push_environment:
-    errors.append("missing_IMV2PushEnvironment")
+    errors.append("missing_IMPushEnvironment")
 if "$(" in account_base_url or ")" in account_base_url:
-    errors.append(f"unresolved_IMV2AccountBaseURL:{account_base_url}")
+    errors.append(f"unresolved_IMAccountBaseURL:{account_base_url}")
 if "$(" in gateway_host or ")" in gateway_host:
-    errors.append(f"unresolved_IMV2GatewayHost:{gateway_host}")
+    errors.append(f"unresolved_IMGatewayHost:{gateway_host}")
 if "$(" in gateway_port_raw or ")" in gateway_port_raw:
-    errors.append(f"unresolved_IMV2GatewayPort:{gateway_port_raw}")
+    errors.append(f"unresolved_IMGatewayPort:{gateway_port_raw}")
 if "$(" in push_environment or ")" in push_environment:
-    errors.append(f"unresolved_IMV2PushEnvironment:{push_environment}")
+    errors.append(f"unresolved_IMPushEnvironment:{push_environment}")
 
 push_environment = push_environment.lower()
 if push_environment and push_environment not in {"development", "production"}:
-    errors.append(f"invalid_IMV2PushEnvironment:{push_environment}")
+    errors.append(f"invalid_IMPushEnvironment:{push_environment}")
 if mode in production_modes - {"device-test"} and push_environment != "production":
-    errors.append(f"production_v2_push_environment_requires_production:{push_environment or '<missing>'}")
+    errors.append(f"production_push_environment_requires_production:{push_environment or '<missing>'}")
 if mode == "device-test" and (
     push_environment != "development" or os.environ.get("APS_ENVIRONMENT") != "development"
 ):
@@ -193,39 +193,39 @@ if mode == "device-test" and (
 account_url = urlsplit(account_base_url) if account_base_url else None
 if account_url is not None:
     if not account_url.scheme or not account_url.hostname:
-        errors.append(f"invalid_IMV2AccountBaseURL:{account_base_url}")
+        errors.append(f"invalid_IMAccountBaseURL:{account_base_url}")
     if mode in production_modes and account_url.scheme != "https":
-        errors.append(f"production_v2_account_requires_https:{account_base_url}")
+        errors.append(f"production_account_requires_https:{account_base_url}")
     if mode in production_modes and account_url.scheme == "https" and account_url.port not in (None, 443):
-        errors.append(f"production_v2_account_requires_default_https_port:{account_base_url}")
+        errors.append(f"production_account_requires_default_https_port:{account_base_url}")
     if mode in production_modes and account_url.hostname:
         host_reason = public_host_policy_reason(account_url.hostname)
         if host_reason != "ok":
-            errors.append(f"production_v2_account_host_requires_domain:{account_url.hostname}:{host_reason}")
+            errors.append(f"production_account_host_requires_domain:{account_url.hostname}:{host_reason}")
 
 try:
     gateway_port = int(gateway_port_raw)
 except ValueError:
-    errors.append(f"invalid_IMV2GatewayPort:{gateway_port_raw}")
+    errors.append(f"invalid_IMGatewayPort:{gateway_port_raw}")
 else:
     if gateway_port < 1 or gateway_port > 65535:
-        errors.append(f"invalid_IMV2GatewayPort:{gateway_port_raw}")
+        errors.append(f"invalid_IMGatewayPort:{gateway_port_raw}")
 if mode in production_modes:
     gateway_reason = public_host_policy_reason(gateway_host)
     if gateway_reason != "ok":
-        errors.append(f"production_v2_gateway_host_requires_domain:{gateway_host}:{gateway_reason}")
+        errors.append(f"production_gateway_host_requires_domain:{gateway_host}:{gateway_reason}")
 if errors:
     print(
         "network-config result=fail "
         f"mode={mode} path={info_plist} "
-        f"v2AccountBaseURL={account_base_url or '<missing>'} "
-        f"v2AccountBaseURLSource={account_base_url_source} "
-        f"v2GatewayHost={gateway_host or '<missing>'} "
-        f"v2GatewayHostSource={gateway_host_source} "
-        f"v2GatewayPort={gateway_port_raw or '<missing>'} "
-        f"v2GatewayPortSource={gateway_port_source} "
-        f"v2PushEnvironment={push_environment or '<missing>'} "
-        f"v2PushEnvironmentSource={push_environment_source} "
+        f"accountBaseURL={account_base_url or '<missing>'} "
+        f"accountBaseURLSource={account_base_url_source} "
+        f"gatewayHost={gateway_host or '<missing>'} "
+        f"gatewayHostSource={gateway_host_source} "
+        f"gatewayPort={gateway_port_raw or '<missing>'} "
+        f"gatewayPortSource={gateway_port_source} "
+        f"pushEnvironment={push_environment or '<missing>'} "
+        f"pushEnvironmentSource={push_environment_source} "
         f"errors={','.join(errors)}",
         file=sys.stderr,
     )
@@ -234,9 +234,9 @@ if errors:
 print(
     "network-config result=pass "
     f"mode={mode} path={info_plist} "
-    f"v2AccountBaseURL={account_base_url} v2AccountBaseURLSource={account_base_url_source} "
-    f"v2GatewayHost={gateway_host} v2GatewayHostSource={gateway_host_source} "
-    f"v2GatewayPort={gateway_port_raw} v2GatewayPortSource={gateway_port_source} "
-    f"v2PushEnvironment={push_environment} v2PushEnvironmentSource={push_environment_source}"
+    f"accountBaseURL={account_base_url} accountBaseURLSource={account_base_url_source} "
+    f"gatewayHost={gateway_host} gatewayHostSource={gateway_host_source} "
+    f"gatewayPort={gateway_port_raw} gatewayPortSource={gateway_port_source} "
+    f"pushEnvironment={push_environment} pushEnvironmentSource={push_environment_source}"
 )
 PY

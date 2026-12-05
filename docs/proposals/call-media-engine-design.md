@@ -18,13 +18,13 @@ flowchart LR
 
 | 位置 | 负责什么 | 交给哪一层 |
 | --- | --- | --- |
-| `IMV2Core` 和 IM 协议 | 定义项目自己的通话 ID、类型、参与角色、状态、结束原因和回执 | 公开业务类型只引用 IM 类型 |
-| `IMV2SharedRuntime` | 由账号会话持有拟新增的 `V2CallService`，处理拨号、接听、状态订阅、重连恢复和退出清理 | 通过注入的媒体能力执行连接，向页面提供业务快照 |
+| `IMCore` 和 IM 协议 | 定义项目自己的通话 ID、类型、参与角色、状态、结束原因和回执 | 公开业务类型只引用 IM 类型 |
+| `IMClientKit` | 由账号会话持有拟新增的 `CallService`，处理拨号、接听、状态订阅、重连恢复和退出清理 | 通过注入的媒体能力执行连接，向页面提供业务快照 |
 | Apple / Android 平台适配与宿主 | 组合媒体 SDK，接入系统通话、权限、音频路由和视频渲染。iOS 直接使用共享 Swift 服务，Android 通过现有 C ABI / JNI 绑定 | Kotlin 负责 Android 媒体与系统 API，通话规则只写在共享 Swift |
 | IM 服务端 | 私聊 Room Owner 校验权限、串行裁决呼叫，PostgreSQL 保存通话和回执。Gateway 向目标账号设备送达状态提示 | 独立的媒体适配器为获准设备签发入场材料并清理媒体会话 |
 | 自建媒体设施 | LiveKit SFU 转发媒体，内置 TURN 提供受限网络接入。替换方案以自建 coturn 中继两端 WebRTC 媒体 | 媒体数据由客户端媒体 SDK 直接收发，IM Gateway 只传控制消息 |
 
-沿用仓库的会话所有权和平台注入方向。具体引擎依赖放在可选的平台模块和服务端基础设施模块，按构建目标链接。Android 通过 JNI 传递命令、事件和句柄，视频帧留在原生渲染层。macOS 可复用 Apple 适配，Windows 仍需独立解决共享 SDK、媒体设备、UI 和分发验证。[共享运行时与平台边界](../../IMV2ClientKit/README.md) · [账号会话实现](../../IMV2ClientKit/Sources/IMV2SharedRuntime/V2SharedSession.swift) · [房间权限与投递](../current-system-map.md)
+沿用仓库的会话所有权和平台注入方向。具体引擎依赖放在可选的平台模块和服务端基础设施模块，按构建目标链接。当前方案以 iOS 为实施范围。未来平台分别接入媒体、设备、界面和分发能力。[iOS 客户端库](../../IMClientKit/README.md) · [账号会话实现](../../IMClientKit/Sources/IMClientFacade/ClientSession.swift) · [房间权限与投递](../current-system-map.md)
 
 ## 2. 哪些接口要稳定
 
@@ -32,7 +32,7 @@ flowchart LR
 
 | 调用方 | 接口 | 最小能力 |
 | --- | --- | --- |
-| 页面、系统来电适配器 → `V2CallService` | 业务 API | 发起语音或视频、接听、拒接、挂断，设置静音和摄像头，切换摄像头，订阅 `CallSnapshot`。系统和页面可以对同一来电发出重复操作 |
+| 页面、系统来电适配器 → `CallService` | 业务 API | 发起语音或视频、接听、拒接、挂断，设置静音和摄像头，切换摄像头，订阅 `CallSnapshot`。系统和页面可以对同一来电发出重复操作 |
 | 共享 Swift → 平台媒体适配器 | `CallMediaSession`，每个本地通话实例持有一个 | 使用入场材料连接、设置麦克风和摄像头、离开，报告连接中、已就绪、重连中、轨道变化和失败。归一化错误，例如权限不足、网络中断、媒体服务不可用 |
 | 平台页面 → 平台渲染适配器 | 本地预览、远端画面的挂接与解除 | 页面传入本地通话句柄和画面角色，适配器在平台 UI 线程绑定具体轨道。页面销毁时解绑画面，账号会话拥有通话生命周期 |
 | IM 服务端 → 媒体服务适配器 | `CallMediaBackend` | 按已裁定的通话和设备准备接入，签发或更新短期入场材料，按该通话的唯一映射结束媒体会话。创建和清理均可用同一操作键重试 |
@@ -51,7 +51,7 @@ flowchart LR
 
 业务状态取 `ringing → accepted → ended(reason)`，未接通时允许从 `ringing` 直接结束。结束原因区分未接、拒接、取消、正常挂断和连接失败。接受与实际媒体接通各有时间戳。建议在获准两端均报告媒体就绪时记录首次接通时间，展示时长从该时刻计算。接听后始终连不上时显示连接失败。媒体重连只更新本端连接状态，恢复过程不新建一通电话。
 
-修改命令携带操作 ID，服务端在已认证主体范围内校验操作指纹并返回原回执。账号设备只接受更高版本的通话快照，重连、乱序和响应丢失时，以 `GetCall(callID)` 或按账号查询仍有效的呼叫进行恢复。拨号和接听设置短截止时间，过期后只查询结果，重连恢复时不会再次拨号或响铃。系统推送只触发来电处理，入场授权始终由认证连接取得。[现有命令回执语义](../reviews/message-send-contract.md) · [移动生命周期与推送边界](../../IMV2/docs/00-foundation/ADR-008-mobile-lifecycle-and-push.md)
+修改命令携带操作 ID，服务端在已认证主体范围内校验操作指纹并返回原回执。账号设备只接受更高版本的通话快照，重连、乱序和响应丢失时，以 `GetCall(callID)` 或按账号查询仍有效的呼叫进行恢复。拨号和接听设置短截止时间，过期后只查询结果，重连恢复时不会再次拨号或响铃。系统推送只触发来电处理，入场授权始终由认证连接取得。[现有命令回执语义](../reviews/message-send-contract.md) · [移动生命周期与推送边界](../../IM/docs/00-foundation/ADR-008-mobile-lifecycle-and-push.md)
 
 ## 4. 数据与引擎路由
 
@@ -79,14 +79,14 @@ flowchart LR
 
 ## 6. 真机、部署与运行
 
-- **移动端来电。** iOS 对真实 VoIP 推送及时上报 CallKit，同时恢复 IM 状态，已过期或已结束则结束系统来电。Android 接入目标发行渠道可用的推送和系统通话能力，验证锁屏接听、麦克风权限和后台通话。推送仅含必要标识和展示字段。推送平台承载提醒，音视频始终走自建节点。[Apple 来电处理](https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit) · [Android Core-Telecom](https://developer.android.com/develop/connectivity/telecom/voip-app/telecom) · [仓库 Android 接入范围](../../IMAndroid/README.md)
+- **移动端来电。** iOS 对真实 VoIP 推送及时上报 CallKit，同时恢复 IM 状态，已过期或已结束则结束系统来电。Android 接入目标发行渠道可用的推送和系统通话能力，验证锁屏接听、麦克风权限和后台通话。推送仅含必要标识和展示字段。推送平台承载提醒，音视频始终走自建节点。[Apple 来电处理](https://developer.apple.com/documentation/pushkit/responding-to-voip-notifications-from-pushkit) · [Android Core-Telecom](https://developer.android.com/develop/connectivity/telecom/voip-app/telecom)
 - **设备与账号生命周期。** 登录会话持有通话，关闭聊天页只解绑画面。切网给媒体适配器有界恢复时间。重连前向 IM 确认通话仍有效。锁屏、电话打断、蓝牙耳机切换、摄像头拒权分别验收。退出登录立即释放本地麦克风、摄像头和媒体连接。设备凭据撤销及通话中拉黑触发服务端终止与清理。
 - **自托管拓扑。** 原型采用一套自有公网 SFU 和 TURN/TLS、受信证书及独立于 IM 的媒体端口。生产按目标地区、接通率和带宽测量扩容。LiveKit 多节点模式需要 Redis，每个媒体房间落在一个节点。维护时先停止为该节点分配新通话，再排空已有房间。固定服务端及 SDK 版本，保留配套镜像、依赖、许可证和可回滚配置。[自托管部署](https://docs.livekit.io/transport/self-hosting/deployment/) · [多节点与排空](https://docs.livekit.io/transport/self-hosting/distributed/)
 - **容量与质量。** 同时有 N 路一对一视频、每台设备平均上传 b Mbps 时，SFU 媒体出口的粗估是 2 × N × b Mbps，另外预算音频、协议、重传和 TURN 网络开销。分平台、网络和引擎记录接通率、接听到首个远端音频/视频的 P50/P95、切网恢复耗时、异常结束率、TURN 使用率和出口带宽。以用户同意接听的有效样本计算媒体接通率，将拒接、无人接听与连接故障分开。上线指标阈值由目标地区真机基线和产品要求确定。
 
 ## 7. 如何切换与回滚
 
-1. **先发布通用通话协议。** 首次新增 IM 命令、事件和历史投影时，按仓库现行协议升级和数据库部署规则配套发布。涉及真实用户数据迁移或多版本 IM 协议共存时，依 ADR-000 重新确定升级合同。系统先识别版本化媒体能力，再启用首个引擎。后续的媒体灰度只在已满足同一 IM 协议要求的版本之间进行。[实时协议](../../Protocol/im_realtime/v2/im_v2.proto) · [部署与版本合同](../../IMV2/docs/00-foundation/ADR-000-greenfield-cutover.md)
+1. **先发布通用通话协议。** 首次新增 IM 命令、事件和历史投影时，按仓库现行协议升级和数据库部署规则配套发布。涉及真实用户数据迁移或多版本 IM 协议共存时，依 ADR-000 重新确定升级合同。系统先识别版本化媒体能力，再启用首个引擎。后续的媒体灰度只在已满足同一 IM 协议要求的版本之间进行。[实时协议](../../Protocol/im_realtime/realtime.proto) · [部署与版本合同](../../IM/docs/00-foundation/ADR-000-greenfield-cutover.md)
 2. **增加替换实现。** 用同一套验收用例接入 B（原生 WebRTC）并保留 A（LiveKit）。能同时链接时，发布支持 A+B 的客户端。先验证两套原生媒体库在 iOS 的符号和 Android 的 JNI/动态库、包体与发布构建能共存。若确实冲突，可用独立测试构建验证 B，生产按双方都已升级的设备群发布。仅 A 对仅 B 返回不可用。全用户互通若为发布要求，则须先解决共存或设计服务端媒体互通。
 3. **只迁移新呼叫。** A 对 A+B 继续选 A，支持 B 的双方按灰度选择 B。每通电话只使用一个引擎。已建立的 A 通话、入场续期和待清理记录继续走 A，直至结束。可以按 `callID` 对照路由、媒体质量与唯一聊天摘要。
 4. **回滚和下线。** 关闭 B 的新通话分配，仍兼容 A 的设备恢复使用 A，既有 B 通话按 B 排空。只支持 B 的设备在 B 停用期间明确显示不可用。待旧客户端覆盖符合产品要求、旧通话和清理任务归零、旧凭据失效后，再下线 A 的媒体节点、密钥和客户端依赖。旧通话历史继续通过 IM 投影读取。

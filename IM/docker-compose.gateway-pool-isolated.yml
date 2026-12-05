@@ -1,0 +1,6 @@
+services:
+  gateway:
+    environment:
+      # Preserve fixed capacity for foreground commands, Sync, durable
+      # Delivery, projection, and maintenance during mixed-load A/B runs.
+      IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED: "true"

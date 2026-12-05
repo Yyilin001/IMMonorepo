@@ -3,12 +3,12 @@
 from pathlib import Path
 import re
 import sys
-root = Path(__file__).resolve().parents[1] / 'IMV2Server/Sources'
+root = Path(__file__).resolve().parents[1] / 'IMServer/Sources'
 failures = []
-for target in ('IMV2ActorContracts', 'IMV2ActorCluster', 'IMV2ActorRuntime', 'IMActorWire', 'IMActorTransport', 'IMActorSystem'):
+for target in ('IMActorContracts', 'IMActorCluster', 'IMActorRuntime', 'IMActorWire', 'IMActorTransport', 'IMActorSystem'):
     forbidden = r'\b(?:JSONEncoder|JSONDecoder|JSONSerialization)\b'
-    if target == 'IMV2ActorRuntime':
-        forbidden = r'\b(?:JSONEncoder|JSONDecoder|JSONSerialization|V2ActorProtobuf)\b'
+    if target == 'IMActorRuntime':
+        forbidden = r'\b(?:JSONEncoder|JSONDecoder|JSONSerialization|ActorProtobuf)\b'
     for path in sorted((root / target).rglob('*.swift')):
         for index, line in enumerate(path.read_text().splitlines(), 1):
             if not line.lstrip().startswith('//') and re.search(forbidden, line):

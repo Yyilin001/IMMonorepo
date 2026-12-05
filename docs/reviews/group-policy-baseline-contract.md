@@ -8,15 +8,15 @@
 
 ## 已实现的数据与读取合同
 
-`V2GroupRolePolicyBaseline` 包含 room ID、读取点的 permission revision、membership revision、room sequence，以及 admin/member 的完整有效权限集合。两个角色都必须提供；空集合表示禁止全部权限。permission revision 为正数；membership revision 和房间序号可以为零，三者都受 Int64 范围限制。
+`GroupRolePolicyBaseline` 包含 room ID、读取点的 permission revision、membership revision、room sequence，以及 admin/member 的完整有效权限集合。两个角色都必须提供；空集合表示禁止全部权限。permission revision 为正数；membership revision 和房间序号可以为零，三者都受 Int64 范围限制。
 
 基线的 permission revision 表示观察完整房间策略的读取点，不表示两个角色都在这一版本产生了修改事件。后续客户端必须用它建立基线下限，不能把它伪装成两个 sourceEventID 或历史 room event。
 
-`PostgresV2GroupRolePolicyBaselineStore` 用一条 SQL 读取房间版本、当前成员资格、持久显式策略标记和权限行，因此这些值来自同一个 PostgreSQL MVCC snapshot。仅 group room 可以读取；非当前成员不能取得返回值。上层仍须认证设备，本接口不把裸 actor ID 当作设备认证证明。
+`PostgresGroupRolePolicyBaselineStore` 用一条 SQL 读取房间版本、当前成员资格、持久显式策略标记和权限行，因此这些值来自同一个 PostgreSQL MVCC snapshot。仅 group room 可以读取；非当前成员不能取得返回值。上层仍须认证设备，本接口不把裸 actor ID 当作设备认证证明。
 
 有效权限按当前授权 resolver 的语义生成：有非空行时返回这些权限；有显式策略标记但没有权限行时返回空集合；两者都没有时才使用默认权限。读取不依赖可清理的幂等操作回执、用户投影 worker 或过滤后的历史事件。未知角色/权限、重复条目和非法版本作为持久化错误拒绝。
 
-`V2RoutedGroupRolePolicyBaselineStore` 的公共构造器接收控制库，并直接创建不缓存的 PostgreSQL router；普通缓存路由提示不能满足恢复读取的版本检查。它使用当前 room owner，传递原 actor 和 room，并验证返回 room。读取结束后再次查询控制库、比较 owner/epoch；变化时返回 route conflict，不尝试旧 owner 或默认 owner。内部 router 注入仅用于确定性测试。此处只保证这次读的选址检查，未宣称完成整个 owner 迁移协议。
+`RoutedGroupRolePolicyBaselineStore` 的公共构造器接收控制库，并直接创建不缓存的 PostgreSQL router；普通缓存路由提示不能满足恢复读取的版本检查。它使用当前 room owner，传递原 actor 和 room，并验证返回 room。读取结束后再次查询控制库、比较 owner/epoch；变化时返回 route conflict，不尝试旧 owner 或默认 owner。内部 router 注入仅用于确定性测试。此处只保证这次读的选址检查，未宣称完成整个 owner 迁移协议。
 
 ## 后续客户端接入要求
 

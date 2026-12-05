@@ -1,6 +1,6 @@
 # 可授权完整编辑与版本缺口
 
-对应 B03/B06/D07，承接[历史读取与扫描游标](message-mutation-read-contract.md)。当成员看到 rev1、离群错过 rev2、重入后有权看到 rev3 时，普通文本增量无法证明 rev3 足以替换本地状态。本批让新编辑明确携带完整状态，并统一服务端个人投影与 ClientKit 的处理；不补发离群期间内容。
+对应 B03/B06/D07，承接[历史读取与扫描游标](message-mutation-read-contract.md)。当成员看到 rev1、离群错过 re、重入后有权看到 rev3 时，普通文本增量无法证明 rev3 足以替换本地状态。本批让新编辑明确携带完整状态，并统一服务端个人投影与 ClientKit 的处理；不补发离群期间内容。
 
 ## protocol 27 合同
 

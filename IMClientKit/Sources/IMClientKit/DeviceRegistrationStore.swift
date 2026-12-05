@@ -1,0 +1,333 @@
+import Foundation
+import Crypto
+import IMCore
+
+/// 待执行注册取消的不可变快照，保留完整证明、失败次数、重试时间及暂停原因。
+public struct DeviceRegistrationCancellationJob: Codable, Equatable, Sendable {
+    /// 停止自动重试的原因：请求无效或响应无效，需显式恢复。
+    public enum PauseReason: String, Codable, Sendable { case invalidRequest, invalidResponse }
+    /// 签发前保存且重试中不变的取消材料。
+    public let cancellation: DeviceRegistrationCancellation
+    /// 已记录失败次数，达到 UInt32 最大值后保持饱和。
+    public let attempts: UInt32
+    /// 未暂停时允许再次执行的时间。
+    public let nextAttemptAt: Date
+    /// 非空时停止自动调度。
+    public let pauseReason: PauseReason?
+}
+
+/// 按账户作用域管理待注册身份与取消任务。
+///
+/// 与安装身份和已建立的认证凭证分开持有。每次账本读改写通过同步存储完成，无挂起点；同一应用凭证命名空间应仅有一个所有者。
+/// 容量为 256 项。
+public actor DeviceRegistrationStore {
+    /// 同步替换完整账本的存储边界。
+    private let persistence: any DeviceRegistrationPersisting
+    /// 为新注册生成设备与操作身份的可注入工厂。
+    private let makeUUID: @Sendable () -> UUID
+    /// 准备与检查签发截止时间的时钟。
+    private let now: @Sendable () -> Date
+    /// 保存成功后唤醒调度器的变更订阅。
+    private var observers: [UUID: AsyncThrowingStream<Void, any Error>.Continuation] = [:]
+    /// 只接收取消队列聚合状态的展示订阅。
+    private var statusObservers: [UUID: AsyncThrowingStream<DeviceRevocationQueueStatus, any Error>.Continuation] = [:]
+
+
+    /// 注入同步存储、UUID 工厂与时钟，便于隔离验证注册及恢复流程。
+    public init(persistence: any DeviceRegistrationPersisting, makeUUID: @escaping @Sendable () -> UUID = UUID.init, now: @escaping @Sendable () -> Date = Date.init) {
+        self.persistence = persistence
+        self.makeUUID = makeUUID
+        self.now = now
+    }
+
+    /// 在取得账户断言前保存注册身份，为同一账户复用尚未过期的操作。
+    ///
+    /// - Parameter accountHandle: 用于本地作用域映射的账户名，先转小写再验证字符集和长度。
+    /// - Returns: 绑定本次精确操作的不可变注册句柄，兼作设备身份与操作存储接口。
+    /// - Throws: 账户名无效、容量不足、取消材料构造或持久化错误。
+    ///
+    /// 相同作用域的过期操作先转入取消队列，再创建新的设备 UUID 与操作 UUID。不同账户不会覆盖彼此的待注册记录。
+    public func prepare(accountHandle: String) throws -> PreparedDeviceRegistration {
+        let scope = try Self.scope(accountHandle)
+        var ledger = try load()
+        let registration: PendingDeviceCredentialRegistration
+        if let pending = ledger.pending[scope], pending.cancellation.issueBefore > now() {
+            registration = pending
+        } else {
+            if let expired = ledger.pending.removeValue(forKey: scope) {
+                try abandon(expired.cancellation, in: &ledger)
+            }
+            guard ledger.count < 256 else {
+                throw DeviceCredentialRegistrationOperationStoreError.capacityExceeded
+            }
+            registration = try .prepare(deviceID: DeviceID(makeUUID().uuidString), operationID: makeUUID(), now: now())
+            ledger.pending[scope] = registration
+            try save(ledger)
+        }
+        return .init(registration: registration, scope: scope, owner: self)
+    }
+
+    /// 将全部待注册操作转入取消队列，再清空待注册集合并整体保存。
+    ///
+    /// 调用方须先使交互认证失效并完成本地退出。取消材料保留至服务端确认，迟到完成者不能删除后续不同操作。
+    /// - Throws: 材料冲突、账本读取或保存错误。
+    public func discardPendingRegistrations() throws {
+        var ledger = try load()
+        for pending in ledger.pending.values { try abandon(pending.cancellation, in: &ledger) }
+        ledger.pending.removeAll()
+        try save(ledger)
+    }
+
+    /// 读取按操作 UUID 排序的完整取消材料，包括暂停和未到期任务，不改变重试状态。
+    public func pendingCancellations() throws -> [DeviceRegistrationCancellation] {
+        try cancellationJobs().map(\.cancellation)
+    }
+
+    /// 仅在持久化取消材料完全匹配时删除任务，缺失或不匹配则返回。
+    ///
+    /// - Parameter cancellation: 已取得服务端终结结果的材料。
+    /// - Throws: 账本读取或保存错误。
+    ///
+    /// 此入口比较取消身份，不比较尝试次数与暂停状态；执行器使用完整任务快照的完成入口。
+    public func completeCancellation(_ cancellation: DeviceRegistrationCancellation) throws {
+        var ledger = try load()
+        guard ledger.abandoned[cancellation.operationID.uuidString]?.cancellation == cancellation else { return }
+        ledger.abandoned[cancellation.operationID.uuidString] = nil
+        try save(ledger)
+    }
+
+    /// 在冷启动、允许交互注册之前清理中断的待注册记录。
+    ///
+    /// - Parameter record: 已持久化的认证记录；无待撤销标记且设备相同则视为已接纳，不将该操作转入取消队列。
+    /// - Throws: 账本或取消材料保存错误。
+    ///
+    /// 本实现依赖设备身份是唯一服务端会话身份且不复用，不额外比较用户或操作 UUID。处理完后清空全部待注册记录，未归属记录仍在取消队列中。
+    public func recoverUnclaimed(ownedBy record: AuthCredentialRecord?) throws {
+        var ledger = try load()
+        guard !ledger.pending.isEmpty else { return }
+        for pending in ledger.pending.values {
+            let owned = record?.pendingRevocationOperationID == nil && record?.credentials.deviceID == pending.deviceID
+            if !owned { try abandon(pending.cancellation, in: &ledger) }
+        }
+        ledger.pending.removeAll()
+        try save(ledger)
+    }
+
+    /// 读取完整取消任务快照，按操作 UUID 字符串排序，包括暂停及未到期任务。
+    public func cancellationJobs() throws -> [DeviceRegistrationCancellationJob] {
+        try load().abandoned.values.sorted { $0.cancellation.operationID.uuidString < $1.cancellation.operationID.uuidString }
+    }
+
+    /// 要求有限调度时间，选择未暂停且已到重试时间的最多四项，按重试时间及操作 UUID 排序；不以本地签发期限自动完成。
+    func dueCancellations(at now: Date) throws -> [DeviceRegistrationCancellationJob] {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { throw DeviceCredentialRegistrationOperationStoreError.malformedRecord }
+        return Array(try cancellationJobs().filter { $0.pauseReason == nil && $0.nextAttemptAt <= now }.sorted {
+            if $0.nextAttemptAt != $1.nextAttemptAt { return $0.nextAttemptAt < $1.nextAttemptAt }
+            return $0.cancellation.operationID.uuidString < $1.cancellation.operationID.uuidString
+        }.prefix(4))
+    }
+
+    /// 检查取消并仅删除仍与输入完整快照相同的任务，避免迟到结果清除已更新任务。
+    func completeCancellationJob(_ job: DeviceRegistrationCancellationJob) throws {
+        try Task.checkCancellation()
+        var ledger = try load()
+        let key = job.cancellation.operationID.uuidString
+        guard ledger.abandoned[key] == job else { return }
+        ledger.abandoned[key] = nil
+        try save(ledger)
+    }
+
+    /// 检查取消与有限重试日期，仅更新仍匹配的任务快照；失败次数饱和递增，保留稳定取消身份。
+    func recordCancellationFailure(_ job: DeviceRegistrationCancellationJob, retryAt: Date,
+        pauseReason: DeviceRegistrationCancellationJob.PauseReason? = nil) throws {
+        try Task.checkCancellation()
+        guard retryAt.timeIntervalSinceReferenceDate.isFinite else { throw DeviceCredentialRegistrationOperationStoreError.malformedRecord }
+        var ledger = try load()
+        let key = job.cancellation.operationID.uuidString
+        guard ledger.abandoned[key] == job else { return }
+        ledger.abandoned[key] = .init(cancellation: job.cancellation, attempts: job.attempts == .max ? .max : job.attempts + 1,
+            nextAttemptAt: retryAt, pauseReason: pauseReason)
+        try save(ledger)
+    }
+
+    /// 响应显式恢复操作，解除全部暂停并设为立即可执行，保留失败次数；普通退避任务不变，没有变化时不写入。
+    public func retryPausedCancellations() throws {
+        try Task.checkCancellation()
+        var ledger = try load()
+        var changed = false
+        for (key, job) in ledger.abandoned where job.pauseReason != nil {
+            ledger.abandoned[key] = .init(cancellation: job.cancellation, attempts: job.attempts, nextAttemptAt: .distantPast, pauseReason: nil)
+            changed = true
+        }
+        if changed { try save(ledger) }
+    }
+
+    /// 订阅取消队列聚合状态，立即发送初始快照，只缓冲最新一项。
+    ///
+    /// - Returns: 不含设备或证明的状态流；初始账本读取失败时以错误结束。
+    ///
+    /// 初始读取与观察者注册处于同一 actor 执行段；pending 注册不计入此队列状态。
+    public func cancellationStatusUpdates() -> AsyncThrowingStream<DeviceRevocationQueueStatus, any Error> {
+        let id = UUID()
+        let stream = AsyncThrowingStream<DeviceRevocationQueueStatus, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        do {
+            let ledger = try load()
+            statusObservers[id] = stream.continuation
+            stream.continuation.yield(status(ledger))
+            stream.continuation.onTermination = { [weak self] _ in Task { await self?.removeStatusObserver(id) } }
+        } catch { stream.continuation.finish(throwing: error) }
+        return stream.stream
+    }
+
+    /// 移除结束的展示订阅，不改变账本。
+    private func removeStatusObserver(_ id: UUID) { statusObservers[id] = nil }
+    /// 仅统计 abandoned 取消队列；空为 empty，任一暂停为 paused，否则为 pending。
+    private func status(_ ledger: Ledger) -> DeviceRevocationQueueStatus {
+        if ledger.abandoned.isEmpty { return .empty }
+        return ledger.abandoned.values.contains { $0.pauseReason != nil } ? .paused : .pending
+    }
+
+    /// 提供未暂停取消任务的最早执行时间及保存后的变更流，交给通用重试调度器。
+    func cancellationRetrySchedule() -> CommandRetrySchedule {
+        .init(nextAttemptAt: { try await self.cancellationJobs().filter { $0.pauseReason == nil }.map(\.nextAttemptAt).min() },
+            updates: { await self.updates() })
+    }
+
+    /// 注册只保留最新提示的调度流，不发送初始事件；最早执行时间由调度器另行读取。
+    private func updates() -> AsyncThrowingStream<Void, any Error> {
+        let id = UUID()
+        let stream = AsyncThrowingStream<Void, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        observers[id] = stream.continuation
+        stream.continuation.onTermination = { [weak self] _ in Task { await self?.removeObserver(id) } }
+        return stream.stream
+    }
+    /// 移除结束的调度订阅。
+    private func removeObserver(_ id: UUID) { observers[id] = nil }
+
+    /// 在内存账本中加入立即可执行的取消任务；相同操作材料重复加入时保留已有退避与暂停状态，冲突则抛出 malformedRecord。
+    private func abandon(_ cancellation: DeviceRegistrationCancellation, in ledger: inout Ledger) throws {
+        let key = cancellation.operationID.uuidString
+        if let prior = ledger.abandoned[key] {
+            guard prior.cancellation == cancellation else { throw DeviceCredentialRegistrationOperationStoreError.malformedRecord }
+            return // Preserve an existing job's retry and pause state.
+        }
+        ledger.abandoned[key] = .init(cancellation: cancellation, attempts: 0, nextAttemptAt: .distantPast, pauseReason: nil)
+    }
+
+    /// 要求持久化作用域仍对应同一完整待注册操作，否则报告 malformedRecord。
+    fileprivate func requirePending(_ registration: PendingDeviceCredentialRegistration, scope: String) throws {
+        guard try load().pending[scope] == registration else {
+            throw DeviceCredentialRegistrationOperationStoreError.malformedRecord
+        }
+    }
+
+    /// 仅移除仍与输入相同的待注册操作，旧句柄不能清除后续注册。
+    fileprivate func finish(_ registration: PendingDeviceCredentialRegistration, scope: String) throws {
+        var ledger = try load()
+        guard ledger.pending[scope] == registration else { return }
+        ledger.pending[scope] = nil
+        try save(ledger)
+    }
+
+    /// 读取并校验账本，缺失时返回空版本 3 账本。
+    ///
+    /// 验证总数最多 256、作用域格式、取消任务键及有限重试时间；其他版本或格式一律拒绝。
+    /// - Throws: 格式或容量约束不满足时报告 malformedRecord，存储错误直接传播。
+    private func load() throws -> Ledger {
+        guard let data = try persistence.load() else { return .init() }
+        guard let ledger = try? JSONDecoder().decode(Ledger.self, from: data), ledger.version == 3,
+              ledger.count <= 256, ledger.pending.keys.allSatisfy(Self.validScope),
+              ledger.abandoned.allSatisfy({ $0.key == $0.value.cancellation.operationID.uuidString && $0.value.nextAttemptAt.timeIntervalSinceReferenceDate.isFinite })
+        else { throw DeviceCredentialRegistrationOperationStoreError.malformedRecord }
+        return ledger
+    }
+
+    /// 保存完整版本化账本，三类记录均为空时删除项目；持久化成功后才通知调度及聚合状态观察者。
+    private func save(_ ledger: Ledger) throws {
+        if ledger.count == 0 { try persistence.delete() }
+        else { try persistence.save(JSONEncoder().encode(ledger)) }
+        for observer in observers.values { observer.yield(()) }
+        let snapshot = status(ledger)
+        for observer in statusObservers.values { observer.yield(snapshot) }
+    }
+
+    /// 验证本地作用域键为 64 个小写十六进制 ASCII 字符。
+    private static func validScope(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    /// 将账户名小写化，要求 3 到 64 字节且仅含小写字母、数字、下划线或连字符，再生成带用途前缀的 SHA256 十六进制键。
+    ///
+    /// 账本不保存明文账户名；此摘要仅用于本地查找，不是认证证明，也不保证账户名不可被猜测。
+    private static func scope(_ accountHandle: String) throws -> String {
+        let canonical = accountHandle.lowercased()
+        let bytes = Array(canonical.utf8)
+        guard (3 ... 64).contains(bytes.count), bytes.allSatisfy({
+            (97 ... 122).contains($0) || (48 ... 57).contains($0) || $0 == 95 || $0 == 45
+        }) else { throw AccountAuthenticationError.invalidAccountHandle }
+        // Account handles are not persisted in plaintext. This digest is only
+        // a local lookup key; it is not an authentication or privacy proof.
+        return SHA256.hash(data: Data(("password-account-v1\0" + canonical).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 版本 3 账本，分别保存待注册操作和带重试状态的取消任务。
+    private struct Ledger: Codable {
+        var version = 3
+        var pending: [String: PendingDeviceCredentialRegistration] = [:]
+        var abandoned: [String: DeviceRegistrationCancellationJob] = [:]
+        var count: Int { pending.count + abandoned.count }
+    }
+}
+
+/// 账户因子与凭证签发器共享的不可变注册句柄。
+///
+/// 每次设备读取和操作存储调用都绑定精确待注册尝试；后续替换或清理后旧句柄不能接管新记录。
+public struct PreparedDeviceRegistration: DeviceIdentityProvider, DeviceCredentialRegistrationOperationStore {
+    /// 本句柄不可变的待注册快照。
+    private let registration: PendingDeviceCredentialRegistration
+    /// 账户查找摘要键。
+    private let scope: String
+    /// 串行比较与保存注册账本的所有者。
+    private let owner: DeviceRegistrationStore
+
+    /// 由注册所有者创建绑定精确快照和作用域的句柄。
+    fileprivate init(registration: PendingDeviceCredentialRegistration, scope: String, owner: DeviceRegistrationStore) {
+        self.registration = registration
+        self.scope = scope
+        self.owner = owner
+    }
+
+    /// 确认待注册快照仍有效后返回设备身份，否则抛出存储错误。
+    public func deviceID() async throws -> DeviceID {
+        try await owner.requirePending(registration, scope: scope)
+        return registration.deviceID
+    }
+
+    /// 校验句柄后返回固定注册快照，失效时抛出错误而不是返回 nil。
+    public func load() async throws -> PendingDeviceCredentialRegistration? {
+        try await owner.requirePending(registration, scope: scope)
+        return registration
+    }
+
+    /// 仅接受与本句柄相同的注册值并核对持久化所有权；不重复写入或替换注册。
+    public func save(_ pending: PendingDeviceCredentialRegistration) async throws {
+        guard pending == registration else { throw DeviceCredentialRegistrationOperationStoreError.malformedRecord }
+        try await owner.requirePending(registration, scope: scope)
+    }
+
+    /// 条件完成当前句柄对应注册，旧句柄不会删除不同的后续记录。
+    public func delete() async throws {
+        try await owner.finish(registration, scope: scope)
+    }
+}
+
+/// 同步完整账本存储边界，使 actor 能在无 await 的执行段内完成读取、比较和写入。
+public protocol DeviceRegistrationPersisting: Sendable {
+    /// 读取完整账本字节，不存在返回 nil，失败抛出错误。
+    func load() throws -> Data?
+    /// 同步保存完整账本，返回成功后才可发布状态变更。
+    func save(_ data: Data) throws
+    /// 删除整个账本存储项，缺失项应视为成功。
+    func delete() throws
+}

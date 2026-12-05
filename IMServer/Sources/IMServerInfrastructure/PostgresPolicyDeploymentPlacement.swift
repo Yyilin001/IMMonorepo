@@ -1,0 +1,106 @@
+import Crypto
+import Foundation
+import FluentKit
+import IMActorCluster
+import IMActorContracts
+import SQLKit
+
+package struct PolicyOwnerPlacement: Sendable {
+    package enum Failure: Error, Equatable { case invalidScope, deploymentChanged, corruptPersistence }
+    package let configuration: PolicyOwnerPlacementConfiguration
+    package let digest: Data
+    private let assignments: [PolicyOwnerPlacementConfiguration.Owner]
+    package init(_ configuration: PolicyOwnerPlacementConfiguration) throws {
+        self.configuration = configuration
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        digest = Data(SHA256.hash(data: Data("im-policy-placement-sha256-v1\u{0}".utf8) + (try encoder.encode(configuration))))
+        var slots = Array<PolicyOwnerPlacementConfiguration.Owner?>(repeating: nil, count: configuration.partitionCount)
+        for owner in configuration.owners { for partition in owner.partitions { slots[partition] = owner } }
+        assignments = slots.map { $0! } // Validated DTO covers every slot exactly once.
+    }
+    package func partition(for key: String) throws -> Int {
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3,
+              let first = UUID(uuidString: String(parts[1])), first.uuidString.lowercased() == parts[1] else { throw Failure.invalidScope }
+        if parts[0] == "account" || parts[0] == "stranger" {
+            guard parts.count == 2 else { throw Failure.invalidScope }
+        } else if parts[0] == "pair" {
+            guard parts.count == 3, let second = UUID(uuidString: String(parts[2])),
+                  second.uuidString.lowercased() == parts[2], parts[1] < parts[2] else { throw Failure.invalidScope }
+        } else { throw Failure.invalidScope }
+        // Fixed bytes and byte order, independent of Swift's randomized Hasher.
+        let bytes = SHA256.hash(data: Data(("im-policy-scope-v1\u{0}" + key).utf8))
+        let value = bytes.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        return Int(value & UInt64(configuration.partitionCount - 1))
+    }
+    package func assignment(for key: String) throws -> PolicyOwnerPlacementConfiguration.Owner {
+        assignments[try partition(for: key)]
+    }
+    package func owns(_ key: String, hostID: UUID) -> Bool { (try? assignment(for: key).hostID) == hostID }
+}
+
+/// First startup records the control database's immutable deployment contract.
+/// A conflicting mapping cannot silently start competing policy owners.
+package struct PostgresPolicyDeploymentPlacementStore: Sendable {
+    private let database: any Database
+    private let schema: String
+    package init(database: any Database, schema: String = "im") {
+        preconditionSQLSchema(schema); self.database = database; self.schema = schema
+    }
+    /// A caller joining an existing deployment must not initialize or change its placement.
+    package func verifyExisting(_ placement: PolicyOwnerPlacement) async throws {
+        guard let sql = database as? any SQLDatabase,
+              let row = try await sql.raw("""
+                SELECT revision,snapshot_digest FROM \(unsafeRaw: schema).policy_owner_deployment
+                WHERE deployment_id='active'
+                """).first(decoding: DeploymentRow.self) else {
+            throw PolicyOwnerPlacement.Failure.corruptPersistence
+        }
+        try row.verify(placement)
+    }
+    package func require(_ placement: PolicyOwnerPlacement) async throws {
+        try await database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw PolicyOwnerPlacement.Failure.corruptPersistence }
+            try await sql.raw("""
+                INSERT INTO \(unsafeRaw: schema).policy_owner_deployment(deployment_id,revision,snapshot_digest)
+                VALUES('active',\(bind: placement.configuration.revision),\(bind: placement.digest)) ON CONFLICT DO NOTHING
+                """).run()
+            guard let row = try await sql.raw("""
+                SELECT revision,snapshot_digest FROM \(unsafeRaw: schema).policy_owner_deployment
+                WHERE deployment_id='active' FOR SHARE
+                """).first(decoding: DeploymentRow.self) else { throw PolicyOwnerPlacement.Failure.corruptPersistence }
+            try row.verify(placement)
+        }
+    }
+    private struct DeploymentRow: Decodable {
+        let revision: Int64
+        let snapshot_digest: Data
+
+        func verify(_ placement: PolicyOwnerPlacement) throws {
+            guard revision == placement.configuration.revision, snapshot_digest == placement.digest else {
+                throw PolicyOwnerPlacement.Failure.deploymentChanged
+            }
+        }
+    }
+}
+
+package struct PostgresPolicyDeploymentRoutes: Sendable {
+    private let placement: PolicyOwnerPlacement
+    private let client: RoomClusterClient
+    package init(placement: PolicyOwnerPlacement, client: RoomClusterClient) {
+        self.placement = placement; self.client = client
+    }
+    package func resolveScopes(_ keys: [String]) throws -> [PostgresRemotePolicyOwners.Route] {
+        let snapshot = client.routingSnapshot()
+        return try keys.map { key in
+            let target = try placement.assignment(for: key)
+            let host = try snapshot.resolvePolicyHost(hostID: .init(uuid: target.hostID), endpoint: target.endpoint)
+            return .init(host: host, endpoint: target.endpoint)
+        }
+    }
+    package func resolveScope(_ key: String) throws -> PostgresRemotePolicyOwners.Route {
+        let target = try placement.assignment(for: key)
+        let host = try client.resolvePolicyHost(hostID: .init(uuid: target.hostID), endpoint: target.endpoint)
+        return .init(host: host, endpoint: target.endpoint)
+    }
+}

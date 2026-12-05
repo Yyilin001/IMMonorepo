@@ -6,7 +6,7 @@
 
 `completed/rejected` 是不可变终态证据，后来的成员变化或 epoch 切换不撤销该事实。相同绑定的终态重复读取不触发新的目标消息、投影或完成更新，仍可用于源端终态确认及保留释放。
 
-`accepted` 表示目标消息与 inbox 接受回执已提交，但后处理/完成标记尚未结束。它仍是活跃工作。旧 owner 不能仅凭已有 message receipt 绕过当前 owner 检查，继续执行后处理或发布 completed。owner 变化应抛出 `V2ForwardInboxError.ownerChanged`，保留 accepted；不改写为 rejected，也不伪造终态证据。
+`accepted` 表示目标消息与 inbox 接受回执已提交，但后处理/完成标记尚未结束。它仍是活跃工作。旧 owner 不能仅凭已有 message receipt 绕过当前 owner 检查，继续执行后处理或发布 completed。owner 变化应抛出 `ForwardInboxError.ownerChanged`，保留 accepted；不改写为 rejected，也不伪造终态证据。
 
 ## 三处事务约束
 

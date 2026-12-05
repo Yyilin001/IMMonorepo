@@ -1,0 +1,90 @@
+import IMServerContracts
+import HTTPTypes
+import Foundation
+import IMCore
+import IMServerInfrastructure
+import IMServerHTTP
+import Testing
+import Vapor
+import VaporTesting
+
+@Suite("Password lifecycle HTTP contract", .serialized)
+struct PasswordLifecycleRoutesTests {
+    @Test("all actions map to the service and return empty no-store confirmation", arguments: ["change", "recover", "recovery-code"])
+    func success(_ action: String) async throws {
+        try await withApp { app in
+            let service = LifecycleSpy()
+            PasswordLifecycleRoutes(service: service).register(on: app)
+            try await app.testing { client in
+                let response = try await client.send(.post, to: URI(string: "api/account-auth/password/\(action)"), beforeSend: { request in
+                try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString,
+                    "currentPassword": "current-password", "newPassword": "replacement-password", "recoveryCode": String(repeating: "a", count: 64)])
+            })
+                #expect(response.status == .noContent)
+                #expect((try await response.body.data() ?? Data()).isEmpty)
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
+            #expect(await service.action == action)
+        }
+    }
+
+    @Test("missing factor fields are rejected before service invocation")
+    func missingInput() async throws {
+        try await withApp { app in
+            let service = LifecycleSpy()
+            PasswordLifecycleRoutes(service: service).register(on: app)
+            try await app.testing { client in
+                let response = try await client.send(.post, to: "api/account-auth/password/recover", beforeSend: { request in
+                try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString])
+            })
+ #expect(response.status == .badRequest)
+            }
+            #expect(await service.action == nil)
+        }
+    }
+
+    @Test("factor throttling preserves the server retry interval")
+    func rateLimit() async throws {
+        try await withApp { app in
+            PasswordLifecycleRoutes(service: LifecycleSpy(rejection: .rateLimited(17))).register(on: app)
+            try await app.testing { client in
+                let response = try await client.send(.post, to: "api/account-auth/password/change", beforeSend: { request in
+                try request.content.encode(["accountHandle": "account", "deviceID": UUID().uuidString,
+                    "currentPassword": "current-password", "newPassword": "replacement-password"])
+            })
+                #expect(response.status == .tooManyRequests)
+                #expect(response.headers[.retryAfter] == "17")
+                #expect(response.headers[.cacheControl] == "no-store")
+            }
+        }
+    }
+
+    @Test("a running HTTP request over the password body limit remains a 413", arguments: ["application/json", "text/plain"])
+    func oversizedDecodedBody(contentType: String) async throws {
+        try await withApp { app in
+            let service = LifecycleSpy()
+            PasswordLifecycleRoutes(service: service).register(on: app)
+            let body = "{\"accountHandle\":\"account\",\"deviceID\":\"\(UUID().uuidString)\",\"currentPassword\":\"\(String(repeating: "x", count: 9_000))\",\"newPassword\":\"replacement-password\"}"
+
+            try await app.testing(.running) { client in
+                let response = try await client.post("api/account-auth/password/change", headers: [.contentType: contentType]) {
+                    $0.body = .init(string: body)
+                }
+                #expect(response.status == .contentTooLarge)
+                #expect(response.headers[.cacheControl] == "no-store")
+                #expect((try await response.body.data() ?? Data()).isEmpty)
+            }
+            #expect(await service.action == nil)
+        }
+    }
+}
+
+private actor LifecycleSpy: PasswordLifecycleManaging {
+    private(set) var action: String?
+    let rejection: PasswordLifecycleError?
+    init(rejection: PasswordLifecycleError? = nil) { self.rejection = rejection }
+    private func record(_ value: String) throws { if let rejection { throw rejection }; action = value }
+    func setRecoveryCode(accountHandle: String, password: String, recoveryCode: String, deviceID: DeviceID) throws { try record("recovery-code") }
+    func changePassword(accountHandle: String, currentPassword: String, newPassword: String, deviceID: DeviceID) throws { try record("change") }
+    func resetPassword(accountHandle: String, recoveryCode: String, newPassword: String, deviceID: DeviceID) throws { try record("recover") }
+}

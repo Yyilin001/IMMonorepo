@@ -1,0 +1,225 @@
+@testable import IMServerApplication
+@testable import IMServerContracts
+import FluentKit
+import FluentPostgresDriver
+import Foundation
+import IMActorContracts
+import IMActorRuntime
+import IMCore
+@testable import IMServer
+@testable import IMServerInfrastructure
+import SQLKit
+import Testing
+
+extension PostgresRoomWriteStoreIntegrationTests {
+    @Test("nickname handoff waits for accepted SQL and stale Actor calls cannot mutate administration state",
+          .enabled(if: ProcessInfo.processInfo.environment["IM_ACTOR_D2_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
+    func actorAdministrationOldTokenNicknameFence() async throws {
+        let url = try #require(ProcessInfo.processInfo.environment["IM_ACTOR_D2_TEST_DATABASE_URL"])
+        let resources = makeDatabaseTestResources()
+        resources.databases.use(try .postgres(url: url, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
+        let database = resources.database(.psql)
+        let sql = try #require(database as? any SQLDatabase)
+        do {
+            guard try await sql.raw("SELECT to_regnamespace('im') IS NOT NULL AS value")
+                .first(decoding: D2ExistsRow.self)?.value != true else { throw TestConfigurationError.schemaAlreadyExists }
+            try await installSchema(on: sql)
+            try await seedRoom(on: sql)
+            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '1 hour'").run()
+            let room = RoomID(uuid: roomUUID), actor = UserID(uuid: senderUUID), confirmedAt = Date()
+            let nameDeadline = try DirectRoomOperationTestFixture.deadline(confirmedAt)
+            let moderationDeadline = UInt64(try gatewayMilliseconds(confirmedAt)) + 120_000
+            let profile = try forwardImportTestProfile(), eventID = EventID(uuid: UUID())
+            let a = ActorHostIdentity(hostID: try .init("d2-host-a"), incarnationID: UUID())
+            let b = ActorHostIdentity(hostID: a.hostID, incarnationID: UUID())
+            try await withTestRoomCoreAdmission(host: a, shardID: "room-a") { control in
+                let first = try await d2Host(identity: a, control: control)
+                var successorForCleanup: D2Hosted?
+                await first.host.start()
+                let gate = D2NicknameOperationGate()
+                var holder: Task<Void, any Error>?
+                var writing: Task<GroupNicknameUpdateReceipt, any Error>?
+                var shutdown: Task<Void, any Error>?
+                do {
+                    let old = try await first.activate(room)
+                    let initialCommand = try GroupNicknameUpdateCommand(actorUserID: actor, roomID: room,
+                        operationID: .init(uuid: UUID()), expectedRevision: nil, nickname: "Alice",
+                        firstSubmissionDeadlineMilliseconds: nameDeadline)
+                    @Sendable func nickname(_ hosted: D2Hosted, _ token: RoomActivationToken,
+                        _ command: GroupNicknameUpdateCommand) async throws -> GroupNicknameUpdateReceipt {
+                        let result = try await hosted.host.invoke(token: token, request: .init { token in
+                            let store = PostgresProfilePresentationStore(database: database,
+                                activationScope: try .init(tokens: [token]), nicknameCapacityProfile: profile)
+                            return .groupNickname(try await store.updateOwnGroupNickname(command))
+                        }, deadline: .now + .seconds(15))
+                        guard case .groupNickname(let receipt) = result else { throw RoomActorStateError.activationChanged }
+                        return receipt
+                    }
+                    let original = try await nickname(first, old, initialCommand)
+                    #expect(try original.committedValue.groupNickname == "Alice")
+                    #expect(try await nickname(first, old, initialCommand) == original)
+                    let pending = try GroupNicknameUpdateCommand(actorUserID: actor, roomID: room,
+                        operationID: .init(uuid: UUID()), expectedRevision: original.committedValue.revision,
+                        nickname: "Draining", firstSubmissionDeadlineMilliseconds: nameDeadline)
+                    let key = senderUUID.uuidString + ":presentation-operation:groupNickname:" + pending.operationID.uuidValue!.uuidString
+                    holder = Task {
+                        try await database.transaction { transaction in
+                            let tx = try #require(transaction as? any SQLDatabase)
+                            try await tx.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: key), 0))").run()
+                            await gate.signalHeld(); await gate.waitForRelease()
+                        }
+                    }
+                    await gate.waitUntilHeld()
+                    writing = Task { try await nickname(first, old, pending) }
+                    try await d2Wait {
+                        try await sql.raw("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND cardinality(pg_blocking_pids(pid))>0) AS value")
+                            .first(decoding: D2ExistsRow.self)?.value == true
+                    }
+                    shutdown = Task { try await first.stop() }
+                    try await d2Wait { await first.host.snapshot().retiringRooms == 1 }
+                    #expect(await control.currentHost == a)
+                    await #expect(throws: TestRoomCoreAdmission.Failure.alreadyRunning) { try await control.acquire(b, shard: "room-a") }
+                    await gate.release(); try await holder!.value
+                    let drained = try await writing!.value
+                    #expect(try drained.committedValue.groupNickname == "Draining")
+                    try await shutdown!.value
+                    let next = try await d2Host(identity: b, control: control)
+                    successorForCleanup = next
+                    await next.host.start()
+                    let current = try await next.activate(room)
+                    #expect(current.host == b && current != old)
+                    await #expect(throws: RoomCallFailure.notAccepted(.staleActivation)) {
+                        try await nickname(first, old, initialCommand)
+                    }
+                    #expect(try await nickname(next, current, initialCommand) == original)
+                    try await sql.raw("UPDATE im.room_memberships SET role='owner' WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: senderUUID)").run()
+                    let membership = PostgresMembershipOperationStore(database: database, clock: { confirmedAt })
+                    let identity = try await PostgresMembershipIdentitySnapshotValidator(database: database)
+                        .snapshot(actorUserID: actor, targetUserID: .init(uuid: memberTwoUUID))
+                    let intent = try MembershipIntent(roomID: room, actorUserID: actor, operationID: .init(uuid: UUID()),
+                        targetUserID: .init(uuid: memberTwoUUID), action: .remove, expectedMembershipRevision: 0,
+                        confirmedUntilMilliseconds: moderationDeadline)
+                    let admitted = try await next.host.invoke(token: current, request: .init { token in
+                        .membershipAdmission(try await membership.admit(intent, identitySnapshot: identity, token: token))
+                    }, deadline: .now + .seconds(5))
+                    guard case .membershipAdmission(.admitted(let admission)) = admitted else { throw MembershipOperationValidationError.invalidAdmission }
+                    let memberCommand = try MembershipOperationCommand(intent: intent, admission: admission)
+                    await #expect(throws: RoomCallFailure.notAccepted(.staleActivation)) {
+                        try await first.host.invoke(token: old, request: .init { token in
+                            _ = try await membership.submit(memberCommand, token: token, capacityProfile: profile,
+                                eventID: eventID, identitySnapshot: identity)
+                            return .groupNickname(original)
+                        }, deadline: .now + .seconds(5))
+                    }
+                    let capabilities = PostgresGroupCapabilityOperationStore(database: database, clock: { confirmedAt })
+                    let intent2 = try GroupCapabilityIntent(identity: .init(accountID: actor, scope: .room(room),
+                        operation: .groupAnnouncement(.init(uuid: UUID()))), action: .announcement(body: "stale", expectedRevision: 0),
+                        confirmedUntilMilliseconds: moderationDeadline)
+                    let admission2 = try await next.host.invoke(token: current, request: .init { token in
+                        .groupCapabilityAdmission(try await capabilities.admit(intent2, token: token))
+                    }, deadline: .now + .seconds(5))
+                    guard case .groupCapabilityAdmission(.admitted(let grant2)) = admission2 else { throw GroupCapabilityValidationError.invalidAdmission }
+                    let announcement = try GroupCapabilityCommand(intent: intent2, admission: grant2)
+                    await #expect(throws: RoomCallFailure.notAccepted(.staleActivation)) {
+                        try await first.host.invoke(token: old, request: .init { token in
+                            _ = try await capabilities.submit(announcement, token: token, capacityProfile: profile, eventID: eventID)
+                            return .groupNickname(original)
+                        }, deadline: .now + .seconds(5))
+                    }
+                    let freeze = try ModerationCommand(roomID: room, actorUserID: actor,
+                        operationID: .init(uuid: UUID()), action: .freezeRoom, reasonCode: .init("review"))
+                    await #expect(throws: RoomCallFailure.notAccepted(.staleActivation)) {
+                        try await first.host.invoke(token: old, request: .init { token in
+                            _ = try await PostgresModerationStore(database: database, activationScope: .init(tokens: [token]))
+                                .applyTrustedSafety(command: freeze, capacityProfile: profile, eventID: eventID, now: confirmedAt)
+                            return .groupNickname(original)
+                        }, deadline: .now + .seconds(5))
+                    }
+                    let update = RoomAdministrationCommand.groupNickname(.init(command: try .init(actorUserID: actor, roomID: room,
+                        operationID: .init(uuid: UUID()), expectedRevision: drained.committedValue.revision,
+                        nickname: "Alice B", firstSubmissionDeadlineMilliseconds: nameDeadline)))
+                    let changed = try await next.host.invoke(token: current, request: .init { token in
+                        let executor = try RoomAdministrationDomainExecutor(database: database,
+                            invitationSecretIssuer: .init(rawKey: Data(repeating: 0x73, count: 32)),
+                            invitationIdentities: PostgresGroupInvitationIdentityReader(database: database),
+                            token: token, capacityProfile: profile, membershipIdentities: D2IdentityReader(), makeEventID: { eventID })
+                        return try await executor.executeUser(update)
+                    }, deadline: .now + .seconds(5))
+                    guard case .groupNickname(let changedReceipt) = changed else { throw RoomActorStateError.activationChanged }
+                    #expect(try changedReceipt.committedValue.groupNickname == "Alice B")
+                    #expect(try await count("im.group_nickname_operation_receipts", on: sql) == 3)
+                    #expect(try await sql.raw("SELECT EXISTS(SELECT 1 FROM im.room_events WHERE event_id=\(bind: eventID.uuidValue!) AND room_id=\(bind: roomUUID) AND event_type='group.nickname_changed') AS value")
+                        .first(decoding: D2ExistsRow.self)?.value == true)
+                    try await first.stop(); try await next.stop()
+                } catch {
+                    await gate.release()
+                    _ = await holder?.result; _ = await writing?.result
+                    shutdown?.cancel(); _ = await shutdown?.result
+                    try await first.stop(); try await successorForCleanup?.stop()
+                    throw error
+                }
+            }
+            try await sql.raw("DROP SCHEMA im CASCADE").run()
+            try await resources.shutdown()
+        } catch {
+            try? await sql.raw("DROP SCHEMA IF EXISTS im CASCADE").run()
+            try? await resources.shutdown()
+            throw error
+        }
+    }
+}
+
+private struct D2AdministrationCall: Sendable {
+    let run: @Sendable (RoomActivationToken) async throws -> RoomAdministrationResult
+}
+private struct D2Hosted: Sendable {
+    let host: RoomActivationHost<D2AdministrationCall, RoomAdministrationResult>
+    let placement: TestRoomCoreLease
+    func activate(_ room: RoomID) async throws -> RoomActivationToken {
+        guard case .ready(let token) = try await host.activate(roomID: room, owner: .init(shardID: "room-a", epoch: 0),
+            deadline: .now + .seconds(5)) else { throw RoomActorStateError.activationChanged }
+        return token
+    }
+    func stop() async throws {
+        let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
+        try await placement.release(after: proof)
+    }
+}
+private func d2Host(identity: ActorHostIdentity, control: TestRoomCoreAdmission) async throws -> D2Hosted {
+    let placement = try await control.acquire(identity, shard: "room-a")
+    let configuration = try RoomRuntimeConfiguration()
+    let host = RoomActivationHost<D2AdministrationCall, RoomAdministrationResult>(identity: identity, placement: placement.routing,
+        configuration: configuration, budget: .init(configuration: configuration), classify: { _ in .barrier },
+        factory: .init { token in
+            .init(restore: { try await $0.validate() }, execute: { turn in
+                do {
+                    var results: [RoomAdministrationResult] = []
+                    for item in turn.items { results.append(try await item.request.run(token)) }
+                    return .committed(results)
+                } catch { return roomDomainCompletion(error) }
+            }, invalidateReservation: { _ in }, close: {})
+        })
+    return .init(host: host, placement: placement)
+}
+private func d2Wait(_ predicate: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !(try await predicate()) {
+        guard .now < deadline else { throw RoomCallFailure.notAccepted(.unavailable) }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+private struct D2ExistsRow: Decodable { let value: Bool }
+private struct D2IdentityReader: MembershipIdentitySnapshotValidating {
+    func snapshot(actorUserID: UserID, targetUserID: UserID) async throws -> MembershipIdentitySnapshot {
+        .init(actorUserID: actorUserID, targetUserID: targetUserID, actorIsActive: true, targetIsActive: true)
+    }
+}
+private actor D2NicknameOperationGate {
+    private var held = false, released = false
+    private var heldWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    func signalHeld() { held = true; heldWaiter?.resume(); heldWaiter = nil }
+    func waitUntilHeld() async { if !held { await withCheckedContinuation { heldWaiter = $0 } } }
+    func waitForRelease() async { if !released { await withCheckedContinuation { releaseWaiter = $0 } } }
+    func release() { released = true; releaseWaiter?.resume(); releaseWaiter = nil }
+}

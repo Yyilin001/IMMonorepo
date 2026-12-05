@@ -1,6 +1,6 @@
 # 静态房间归属与当前发送权限
 
-首版不提供房间或用户分片的在线搬迁，也不支持历史数据库结构升级。新环境执行当前 [schema.sql](../../IMV2/sql/schema.sql)，启动时由 Schema readiness 检查当前合同；旧库须重建。具体 schema 版本以建库脚本和合同校验为准。
+首版不提供房间或用户分片的在线搬迁，也不支持历史数据库结构升级。新环境执行当前 [schema.sql](../../IM/sql/schema.sql)，启动时由 Schema readiness 检查当前合同；旧库须重建。具体 schema 版本以建库脚本和合同校验为准。
 
 [历史设计与实现记录](https://github.com/Yyilin001/IMMonorepo/blob/f0aa8699/docs/reviews/room-owner-migration-contract.md)仅供追溯。保留本文件路径和下方写者清点锚点，以承接已有链接；历史授权预留、SQL 持锁回调及排空流程不再是部署要求。
 
@@ -14,7 +14,7 @@
 
 消息准备通过当前 Policy Owner 获取权限事实，形成与房间 activation 绑定的执行上下文。消息写入没有该上下文时拒绝执行，不再通过旧 SQL 授权预留补齐权限。
 
-旧授权 intent、receipt、holder、revocation 和房间权限租约已从当前 schema 移除。对应扫描器、持锁跨库回调和专用恢复连接不再属于运行组装。策略版本、策略变更记录、发布 outbox 与当前 Policy Owner 恢复仍保留，见[权限运行说明](../../IMV2/docs/10-operations/direct-send-policy-cache-runbook.md)。
+旧授权 intent、receipt、holder、revocation 和房间权限租约已从当前 schema 移除。对应扫描器、持锁跨库回调和专用恢复连接不再属于运行组装。策略版本、策略变更记录、发布 outbox 与当前 Policy Owner 恢复仍保留，见[权限运行说明](../../IM/docs/10-operations/direct-send-policy-cache-runbook.md)。
 
 成功发送的持久结果与消息完成记录一起写入。消息操作恢复使用原操作指纹和原结果时间；缺失这些字段的记录不能依靠调用参数或消息创建时间生成成功回执。其他领域的完成记录格式需按各自写入与恢复合同处理。
 
@@ -24,9 +24,9 @@
 
 | 控制事实 | 当前入口 |
 | --- | --- |
-| 拉黑、好友关系 | `PostgresV2SocialRelationshipStore` 的当前策略操作入口，需要 Policy Owner |
-| 陌生人权限 | `PostgresV2AccountPreferenceOperationStore` 的陌生人偏好操作，需要 Policy Owner |
-| 账号停用 | `V2AccountDisableService`，需要 Policy Owner |
+| 拉黑、好友关系 | `PostgresSocialRelationshipStore` 的当前策略操作入口，需要 Policy Owner |
+| 陌生人权限 | `PostgresAccountPreferenceOperationStore` 的陌生人偏好操作，需要 Policy Owner |
+| 账号停用 | `AccountDisableService`，需要 Policy Owner |
 | 新账号与展示资料 | 各自的账号／资料事务；展示字段变化不能直接等同于发送权限变化 |
 
 增加控制事实写入入口时，必须接入当前策略变更与内存更新流程。管理员直接 SQL 不能作为已受此流程保护的应用接口。

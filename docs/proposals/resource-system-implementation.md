@@ -26,7 +26,7 @@
 
 扫描租约验证：24 个 PostgreSQL 微秒边界场景覆盖通过/失败发布、重试、暂停及重新认领后的旧 token 隔离；worker 专项验证下一批取得新期限且不超过执行槽位和每轮上限，均通过。相关媒体期限、计数、生命周期测试通过；维护时钟测试修复裸媒体消息夹具后，三种场景复跑通过（2.941 秒）。原生 HTTPS/TLS 链路通过（2.825 秒），临时库与自有服务已清理。证据：`/tmp/im-resource-scan-lease-final.log`（包含修复前的三项维护夹具失败）、`/tmp/im-resource-scan-maintenance-final.log`、`/tmp/im-resource-scan-lease-live/summary.json`。未以这些局部测试声称后台全部作业或容量验收完成。
 
-旧上传存储清理：`PostgresV2MediaUploadSessionStore`、旧上传命令/grant 模型及通用媒体 store 的上传、状态、扫描回调和引用断言入口已删除。canonical schema 移除 `media_upload_operations`、`media_upload_grants` 及其五个索引，readiness 和 housekeeping 同步收敛。其余直接构造裸媒体的测试仍需逐项审查。
+旧上传存储清理：`PostgresMediaUploadSessionStore`、旧上传命令/grant 模型及通用媒体 store 的上传、状态、扫描回调和引用断言入口已删除。canonical schema 移除 `media_upload_operations`、`media_upload_grants` 及其五个索引，readiness 和 housekeeping 同步收敛。其余直接构造裸媒体的测试仍需逐项审查。
 
 相应时钟/租约测试改用当前资源会话和真实消息附件引用。扫描重试或暂停后，旧 claim 不得绕过调度提交结果；已过期对象只收尾扫描任务，不发布可用状态。新 schema 建库、恢复和漂移检查通过，基线为 157 张表、368 个索引；Core 资源与媒体合同 19 项 / 3 个 suite 通过。
 
@@ -34,37 +34,37 @@
 
 删除旧上传清理类别后，housekeeping 的四种调度间隔专项通过（3.152 秒，`/tmp/im-resource-grant-retired-housekeeping-final.log`）。该验证同时修复测试建库工具：仅跳过 SQL 语句外部行注释，保留 dollar-quoted 函数体原文；原先全局去注释会改变群头像终态栅栏函数摘要，导致正确的 readiness 校验拒绝测试库。没有放宽生产摘要检查。
 
-依据用户明确要求，本轮删除四个草案增量 SQL 文件及旧结构回填测试，数据库由 canonical schema 完整初始化；导入 hold 的所有字节事实从创建时即为非空。`V2BoundMediaProvider`、`V2PlacementMediaScanner`、`V2ResourceForwardMediaCopier` 已移除旧存储提供方依赖和目录缺失时的回退。清理器仍通过统一上传传输接口删除暂存，这是当前上传生命周期的一部分。个人头像绑定也必须具有当前目录、用途、placement 和完整变体，原先允许裸媒体记录的兼容分支已删除。
+依据用户明确要求，本轮删除四个草案增量 SQL 文件及旧结构回填测试，数据库由 canonical schema 完整初始化；导入 hold 的所有字节事实从创建时即为非空。`BoundMediaProvider`、`PlacementMediaScanner`、`ResourceForwardMediaCopier` 已移除旧存储提供方依赖和目录缺失时的回退。清理器仍通过统一上传传输接口删除暂存，这是当前上传生命周期的一部分。个人头像绑定也必须具有当前目录、用途、placement 和完整变体，原先允许裸媒体记录的兼容分支已删除。
 
 消息绑定与下载授权已要求资源目录中的所属房间、附件用途、当前 generation 和 active placement；裸媒体、错房间、头像用途、旧代次或正在退出的存储位置不能绕过校验。通用媒体授权不再提供头像分支，头像只经资料展示服务签发能力。Account 运行入口已撤下旧媒体上传 HTTP 路由，新的资源上传路由继续使用本地传输适配器的字节 PUT，这属于新上传流程。
 
-App 的聊天附件改为必须交给绑定 room 的持久化发送接口；依赖不可用时保留草稿和文件，不回退到通用上传。个人头像上传也必须依赖资源引擎。个人资料页当前头像改用 `V2AuthorizedAvatarView` 的展示租约，本地选图仅作本地预览，已移除裸 mediaID 下载头像的调用。新增测试覆盖意图保存失败/依赖缺失时不发送、不丢文件，以及退出账号等待头像读文件任务结束。
+App 的聊天附件改为必须交给绑定 room 的持久化发送接口；依赖不可用时保留草稿和文件，不回退到通用上传。个人头像上传也必须依赖资源引擎。个人资料页当前头像改用 `AuthorizedAvatarView` 的展示租约，本地选图仅作本地预览，已移除裸 mediaID 下载头像的调用。新增测试覆盖意图保存失败/依赖缺失时不发送、不丢文件，以及退出账号等待头像读文件任务结束。
 
 ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户端和内存上传编排。下载目标仅接受完整 GET 计划，长度和 SHA-256 都是必填字段；实际下载只接受 HTTP 200，通过字节数与摘要核验后发布文件。服务端旧业务上传 HTTP 路由、处理器、编排服务及旧上传目标/状态 DTO 已删除。下载服务协议也已只保留下载 grant 申请，移除旧上传、扫描回调和引用写入口。旧上传提供方会话兑换服务及底层 grant/store 均已删除。剩余旧集成测试尚未全部改写和执行，不能将新资源专项通过视为全仓库集成测试通过。资源 generation、operation 幂等、进程重启恢复和运营商迁移保护继续属于新系统的运行要求。
 
 当前资源会话的集成测试继续收敛：并发上传重放改用 `resource_upload_sessions` 与 `resource_catalog`，验证相同请求复用已持久化会话/期限、不同媒体或大小冲突、异常重放时钟不改写状态；消息附件引用改为创建会话、发布精确 placement、扫描通过后接受，继续覆盖撤回/退群拒绝下载与保留清理；设备绝对过期测试在每个资源事务内读取真实设备有效性，验证发布、finalize、创建重放、状态和取消全部拒绝。三项 test 声明（并发重放含三个参数场景）在两个自建临时 PostgreSQL 库实际通过，耗时 8.165 秒；日志 `/tmp/im-resource-current-store-postgres.log`。其余时钟和租约测试现已转换，旧上传 store/table 已删除。
 
-本地 SQLite 也已统一：主库只执行 `createCurrentV2Schema`，直接创建全部 231 个 schema 对象；搜索库保持独立基线。删除资源草案的 10 个增量迁移、重建表/回填 SQL 和快照补表逻辑；所有当前字段、约束与索引都在首次建表时生效。验证从“草案升级”改为同版本重启、在途 claim 和快照激活恢复，没有自动擦除用户现有开发数据库。
+本地 SQLite 也已统一：主库只执行 `createCurrentSchema`，直接创建全部 231 个 schema 对象；搜索库保持独立基线。删除资源草案的 10 个增量迁移、重建表/回填 SQL 和快照补表逻辑；所有当前字段、约束与索引都在首次建表时生效。验证从“草案升级”改为同版本重启、在途 claim 和快照激活恢复，没有自动擦除用户现有开发数据库。
 
 本轮验证：新上传引擎的六个取消注入点覆盖准入前、创建、目标、字节传输、完成及状态阶段，确认不再推进且 journal/源文件可恢复。ClientKit 模型、journal、恢复与下载相关 57 项 / 11 个 suite 通过（4.593 秒）；App 附件、会话、下载、文件租约与账户关闭 129 项 / 5 个 suite 通过（3.916 秒）。日志：`/tmp/im-resource-canonical-client-final.log`、`/tmp/im-resource-single-upload-app-final.log`。
 
 完整 GET 额外验证通过（9 项 / 1 个 suite，包含返回 206 时即便字节匹配也不发布文件）。真实原生 HTTPS/TLS 链路重新通过，覆盖头像、昵称、入群审批和房间附件完整计划下载，全部自有服务与临时 PostgreSQL 已清理。首次执行中原始昵称 HTTP 检查触发 429；测试补上遵守 `Retry-After`、最多两次且单次不超过 5 秒的重试后通过，没有放宽服务端限流。日志：`/tmp/im-resource-download-status-client-final.log`、`/tmp/im-resource-canonical-live-02/client.log`、`/tmp/im-resource-canonical-live-02/summary.json`。静态 inventory、文档链接和差异空白检查通过。
 
-旧上传 HTTP 表面已移除：删除 `V2VaporMediaUploadRoutes`、`V2MediaEdgeUploadHTTPHandler`、`V2MediaEdgeUploadService`、Core 的旧上传目标/状态 DTO 和无调用方的上传目标错误映射。新 [`V2ResourceRouteContractTests`](../../IMV2Server/Tests/IMV2ServerTests/V2ResourceRouteContractTests.swift) 验证 create/status/targets/finalize/cancel 的 15 个参数场景：认证先于解码与存储、缺失资源事实返回 400、认证 actor/device 不被请求正文替换、存储拒绝统一为 404。Core 时间边界测试改为当前上传计划，继续覆盖毫秒溢出、非有限值及舍入；本地字节 PUT 仍由新上传传输适配器使用，予以保留。
+旧上传 HTTP 表面已移除：删除 `VaporMediaUploadRoutes`、`MediaEdgeUploadHTTPHandler`、`MediaEdgeUploadService`、Core 的旧上传目标/状态 DTO 和无调用方的上传目标错误映射。新 [`ResourceRouteContractTests`](../../IMServer/Tests/IMServerTests/ResourceRouteContractTests.swift) 验证 create/status/targets/finalize/cancel 的 15 个参数场景：认证先于解码与存储、缺失资源事实返回 400、认证 actor/device 不被请求正文替换、存储拒绝统一为 404。Core 时间边界测试改为当前上传计划，继续覆盖毫秒溢出、非有限值及舍入；本地字节 PUT 仍由新上传传输适配器使用，予以保留。
 
 本轮验证：Core 19 项 / 3 个 suite、Server 18 项 / 5 个 suite 通过，Account 可执行目标同步构建通过。另在本轮新建并按 canonical schema 初始化的 PostgreSQL 库执行资源 HTTP 全链路测试，通过上传重放、默认存储切换后恢复原会话、完成/扫描、暂存删除后的最终字节下载、错房间拒绝及复制资源后释放 hold；该自有数据库已删除。日志：`/tmp/im-resource-retired-upload-core.log`、`/tmp/im-resource-retired-upload-server.log`、`/tmp/im-resource-current-upload-postgres.log`。静态 inventory、文档链接和差异空白检查通过；底层旧上传 store/session 方法及其旧集成测试仍需后续收敛，尚未完成全系统验收。
 
-下载授权服务进一步收敛：`V2MediaStore` 协议只声明 `requestDownload`，`V2MediaService` 不再持有上传配置或提供旧上传/扫描/引用状态写入口；Account 装配和下载测试随之更新。底层旧 PostgreSQL 写方法仍有旧集成测试依赖，未将接口缩减冒充物理实现全部删除。
+下载授权服务进一步收敛：`MediaStore` 协议只声明 `requestDownload`，`MediaService` 不再持有上传配置或提供旧上传/扫描/引用状态写入口；Account 装配和下载测试随之更新。底层旧 PostgreSQL 写方法仍有旧集成测试依赖，未将接口缩减冒充物理实现全部删除。
 
-迁移时将上传时钟不变量补到当前 `PostgresV2ResourceLifecycleStore`：新建操作先验证 PostgreSQL 可表示且严格递增的期限，已提交 create/finalize/cancel 重试继续恢复既有结果；首次 create 从持久行返回期限，避免首响应与重放的微秒差异。claim/publish 用数据库原始微秒比较到期，claim 的 60 秒加法须可表示。cancel 使用带溢出检查的 generation 后继，拒绝最大代次的新取消而不修改 catalog/session/media/purge；已取消会话收到极端输入不再整数溢出。
+迁移时将上传时钟不变量补到当前 `PostgresResourceLifecycleStore`：新建操作先验证 PostgreSQL 可表示且严格递增的期限，已提交 create/finalize/cancel 重试继续恢复既有结果；首次 create 从持久行返回期限，避免首响应与重放的微秒差异。claim/publish 用数据库原始微秒比较到期，claim 的 60 秒加法须可表示。cancel 使用带溢出检查的 generation 后继，拒绝最大代次的新取消而不修改 catalog/session/media/purge；已取消会话收到极端输入不再整数溢出。
 
 真实 PostgreSQL 与服务边界测试共 16 项 / 6 个 suite 通过（0.720 秒）。新增快照验证覆盖非有限/超范围时间、微秒精度相等期限、首次期限与重读相同、已提交结果恢复、claim 租约加法越界、publish 拒绝不写入，以及未取消/已取消两种最大 generation 场景。实际资源 HTTP、独立供应商适配器回执与下载授权回归同时通过；测试数据库已删除。证据：`/tmp/im-resource-current-clock-server-final.log`。真实原生 HTTPS/TLS 全链路另 1 项通过（2.910 秒），上传、作者资料、头像、昵称、撤权、房间附件下载和入群审批继续通过，全部自有服务已退出；日志：`/tmp/im-resource-current-clock-live-01/client.log`、`/tmp/im-resource-current-clock-live-01/summary.json`。能力签名目录同步缩减为当前接口，静态 inventory、文档链接和差异空白检查通过。
 
-旧目标兑换实现已删除：移除 `V2MediaUploadProviderSessionService` 及其专属测试；本地字节适配器仍使用的上传目标/提供方定义移至 `V2MediaUploadProvider.swift`。当前 `V2ResourceService.targets` 在异步边界检查取消，并在签发后的授权读取后复核当前会话期限，拒绝期间缩短的会话期限或失效计划。续签与提供方失败后的重试复用持久会话，不依赖旧 grant 的 pending/claimed/consumed 兑换状态机。
+旧目标兑换实现已删除：移除 `MediaUploadProviderSessionService` 及其专属测试；本地字节适配器仍使用的上传目标/提供方定义移至 `MediaUploadProvider.swift`。当前 `ResourceService.targets` 在异步边界检查取消，并在签发后的授权读取后复核当前会话期限，拒绝期间缩短的会话期限或失效计划。续签与提供方失败后的重试复用持久会话，不依赖旧 grant 的 pending/claimed/consumed 兑换状态机。
 
-[`V2ResourceUploadTargetPostgresTests`](../../IMV2Server/Tests/IMV2ServerTests/V2ResourceUploadTargetPostgresTests.swift) 的 11 个场景通过，覆盖正常续签、提供方失败、长度/摘要/模式/期限不符、过期目标、事务授权回调撤权、真实会话取消/期限缩短和非协作式适配器中的任务取消；未取消会话的失败/重试前后持久 session 快照保持一致。原下载会话时钟集成测试已改为资源 create→claimFinalize→publish→scan→消息绑定准备媒体，不再依赖旧上传 grant 或裸媒体旁路；它在本轮自建的两个空库执行 canonical schema 初始化和完整用例并通过。连同资源 HTTP 上传/下载/复制共 3 个 test 声明 / 3 个 suite 通过（1.201 秒），三个自有测试数据库均已删除。日志：`/tmp/im-resource-target-current-server.log`。真实原生 HTTPS/TLS 全链路另 1 项通过（3.007 秒），本轮自有 Account、Actor、Gateway、图片 worker 和 PostgreSQL 均已清理；证据：`/tmp/im-resource-target-current-live-01/client.log`、`/tmp/im-resource-target-current-live-01/summary.json`。静态 inventory、80 个资源文档本地链接和差异空白检查通过。其余旧 grant/store 测试与物理表清理尚未完成。
+[`ResourceUploadTargetPostgresTests`](../../IMServer/Tests/IMServerTests/ResourceUploadTargetPostgresTests.swift) 的 11 个场景通过，覆盖正常续签、提供方失败、长度/摘要/模式/期限不符、过期目标、事务授权回调撤权、真实会话取消/期限缩短和非协作式适配器中的任务取消；未取消会话的失败/重试前后持久 session 快照保持一致。原下载会话时钟集成测试已改为资源 create→claimFinalize→publish→scan→消息绑定准备媒体，不再依赖旧上传 grant 或裸媒体旁路；它在本轮自建的两个空库执行 canonical schema 初始化和完整用例并通过。连同资源 HTTP 上传/下载/复制共 3 个 test 声明 / 3 个 suite 通过（1.201 秒），三个自有测试数据库均已删除。日志：`/tmp/im-resource-target-current-server.log`。真实原生 HTTPS/TLS 全链路另 1 项通过（3.007 秒），本轮自有 Account、Actor、Gateway、图片 worker 和 PostgreSQL 均已清理；证据：`/tmp/im-resource-target-current-live-01/client.log`、`/tmp/im-resource-target-current-live-01/summary.json`。静态 inventory、80 个资源文档本地链接和差异空白检查通过。其余旧 grant/store 测试与物理表清理尚未完成。
 
-下载响应已完成统一：[`V2MediaDownloadTargetEnvelope`](../../IMV2Core/Sources/IMV2Core/MediaReference.swift) 仅编码必需的 `plan`，构造和解码均要求完整 GET、字节数与 SHA-256；HTTP/ClientKit 不再读取旧 URL/headers 字段或选择可选 plan 回退。服务端 `V2MediaObjectProvider` 与下载服务直接返回 `V2ResourceTransferPlan`，上传暂存目标独立为 `V2MediaProviderUploadTarget`。本地适配器的下载计划也携带实际文件摘要。公共类型和静态 DTO 清单同步更新。
+下载响应已完成统一：[`MediaDownloadTargetEnvelope`](../../IMCore/Sources/IMCore/MediaReference.swift) 仅编码必需的 `plan`，构造和解码均要求完整 GET、字节数与 SHA-256；HTTP/ClientKit 不再读取旧 URL/headers 字段或选择可选 plan 回退。服务端 `MediaObjectProvider` 与下载服务直接返回 `ResourceTransferPlan`，上传暂存目标独立为 `MediaProviderUploadTarget`。本地适配器的下载计划也携带实际文件摘要。公共类型和静态 DTO 清单同步更新。
 
 下载合同验证：Core 20 项 / 3 个 suite、ClientKit 相关 22 项 / 4 个 suite、Server 42 项 / 9 个 suite 通过；App 下载与文件生命周期 127 项 / 3 个 suite 通过（3.959 秒）。真实 HTTPS/TLS 测试新增房间附件上传、Actor 接受消息、HTTP 签发新下载计划、长度/摘要与实际字节校验、消息撤回后 404 拒绝新签发，完整测试通过（3.147 秒），原头像/昵称/拉黑/入群审批场景同时通过。日志：`/tmp/im-resource-download-plan-core.log`、`/tmp/im-resource-download-plan-client.log`、`/tmp/im-resource-download-plan-server-final.log`、`/tmp/im-resource-download-plan-app.log`、`/tmp/im-resource-download-plan-live-01/client.log`。这是新下载合同的真实链路证据，不替代尚待完成的全仓库旧测试重写、实际设备或万人负载验收。
 
@@ -77,9 +77,9 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 | 边界 | 当前实现 | 限制 |
 | --- | --- | --- |
 | 逻辑资源 | Core 中的 home、usage、upload locator、generation、import、presentation lease、传输计划；独立资源目录及持久逻辑 VariantID | 目录不依赖上传会话；消息继续只持有 MediaID，不携带物理存储位置；完整位置迁移尚未实现 |
-| 存储 | `V2ObjectStorage`、不可变 `V2StoredObjectReference`、带配置版本的 registry | 已有本地参考实现；尚无生产云适配器验收 |
-| 上传 | `V2UploadTransport`、create/status/targets/finalize/cancel、可信 SHA-256、owner 路由与发布栅栏 | 当前部署只支持前台单次 PUT；multipart 与后台传输关闭 |
-| 下载 | `V2ResourceDelivery`，旧附件接口通过 `V2BoundMediaProvider` 解析已核验 placement | 本地分发已接入；CDN、上层缓存与边缘撤权尚未验收 |
+| 存储 | `ObjectStorage`、不可变 `StoredObjectReference`、带配置版本的 registry | 已有本地参考实现；尚无生产云适配器验收 |
+| 上传 | `UploadTransport`、create/status/targets/finalize/cancel、可信 SHA-256、owner 路由与发布栅栏 | 当前部署只支持前台单次 PUT；multipart 与后台传输关闭 |
+| 下载 | `ResourceDelivery`，旧附件接口通过 `BoundMediaProvider` 解析已核验 placement | 本地分发已接入；CDN、上层缓存与边缘撤权尚未验收 |
 | 处理 | scanner/transformer 协议；独立图像子进程；固定头像尺寸与元数据移除 | 本地 EICAR 扫描器仅供参考；Linux x86_64 加载与实际 PNG 处理已本地复核，范围见[作者资料实施记录](author-presentation-implementation.md)，不代表生产处理容量验收 |
 | 导入 | 精确来源授权、source hold、独立目标副本、持久恢复、终态释放；普通转发接入封存对象和持久输出身份 | 同库和分库正确性已验证；吞吐和完整生命周期竞争仍待验收 |
 | 资料 | 有上下文和期限的批量展示资料接口、控制域跨接收者合批、同房间 Actor 相邻读取合批、头像变体签发及独立版本群昵称；真实 Account → 远程房间 Actor → SQL 的读取及拉黑复核已验收 | 其余旧资料入口授权迁移、跨房间 owner 合并、其他作者上下文与端到端负载验收尚未完成，不能据此声称解决全部万人突发 |
@@ -106,9 +106,9 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 
 `resource_import_holds` 现在同时保存精确引用、大小、SHA-256 和媒体类型。导入在目标持久完成前失败时，重试沿用该 hold 的快照，不重新选择已经迁移的当前位置。新操作才读取新位置；已经释放的 hold 不重新开放，相同操作携带不同请求仍被拒绝。active hold 的配置引用加入启动检查，避免仅因为目录不再指向旧对象就漏掉其适配器。该修复不代表已证明取消、在途 I/O、迁移和删除的全部竞争。
 
-所有 owner 从 [canonical schema](../../IMV2/sql/schema.sql) 初始化。变体从创建时分配独立逻辑 UUID，导入 hold 的大小、摘要和媒体类型均为非空字段；不提供旧草案回填、旧服务器混跑或协调升级步骤。此前新增的四个资源/群头像/消息关闭增量脚本已经移除，约束和触发器统一保留在 canonical schema。
+所有 owner 从 [canonical schema](../../IM/sql/schema.sql) 初始化。变体从创建时分配独立逻辑 UUID，导入 hold 的大小、摘要和媒体类型均为非空字段；不提供旧草案回填、旧服务器混跑或协调升级步骤。此前新增的四个资源/群头像/消息关闭增量脚本已经移除，约束和触发器统一保留在 canonical schema。
 
-新增[逻辑身份与导入 PostgreSQL 测试](../../IMV2Server/Tests/IMV2ServerTests/V2ResourceLogicalIdentityPostgresTests.swift)验证两个真实本地存储中的一致副本、位置替换前后头像 ID 不变、原图/头像两种导入中断后的原位置恢复、新操作选择新位置、旧 generation 拒绝、物理 UUID 拒绝和衍生任务幂等。这一组测试中的位置切换直接修改目录，仅验证使用者的身份和恢复约束；后续迁移内核的实际调用验证见下一节。
+新增[逻辑身份与导入 PostgreSQL 测试](../../IMServer/Tests/IMServerTests/ResourceLogicalIdentityPostgresTests.swift)验证两个真实本地存储中的一致副本、位置替换前后头像 ID 不变、原图/头像两种导入中断后的原位置恢复、新操作选择新位置、旧 generation 拒绝、物理 UUID 拒绝和衍生任务幂等。这一组测试中的位置切换直接修改目录，仅验证使用者的身份和恢复约束；后续迁移内核的实际调用验证见下一节。
 
 本轮专项 3 个 test 声明 / 1 个 suite（其中导入有 2 个参数场景）通过；相关资源、上传、头像绑定/授权及适配器回归共 47 个 test 声明 / 10 个 suite 通过，使用新建的独立 PostgreSQL 测试库。该阶段曾验证旧草案回填；按未上线项目的新基线，该回填实现和用例已移除，当前仅验收统一 schema 初始化、导出/恢复及约束。本轮群头像 HTTP 的回归使用同库，未将其声称为本轮分库重验。日志：`/tmp/im-resource-identity-tests.log`、`/tmp/im-resource-identity-regression.log`、`/tmp/im-resource-identity-schema-final.log`。
 
@@ -116,7 +116,7 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 
 ## 同 home 迁移的复制与切读内核
 
-[测试中的迁移包装](../../IMV2Server/Tests/IMV2ServerTests/V2PersistentStoreServiceFixtures.swift)与[持久存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Infrastructure/PostgresV2ResourceMigrationStore.swift)已实现以下路径，仍使用纯 storage 协议和身份分配闭包：
+[测试中的迁移包装](../../IMServer/Tests/IMServerTests/PersistentStoreServiceFixtures.swift)与[持久存储](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/PostgresResourceMigrationStore.swift)已实现以下路径，仍使用纯 storage 协议和身份分配闭包：
 
 1. 在资源所属数据库内校验维护权限、当前 generation、available 状态与精确源事实。按 operation ID 幂等，持久保存源引用、预分配目标、大小和 SHA-256；同一资源最多一个待复制任务，目标 binding 由维护请求明确指定。
 2. 取得有期限的 claim 后离开事务执行 I/O。恢复先 inspect 已登记的目标；不存在才读取原输入并复制。回执必须完整匹配目标身份、大小和摘要，响应丢失也不重新分配对象。
@@ -126,13 +126,13 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 
 **当前仍是维护内核阶段。** 尚未装配运营入口和定时恢复；未提供旧位置释放或迁移取消 API。`switched` 只代表新副本已核验并成为读取位置，旧副本继续保留，相关资源不能回收。这是等待后续排空合同的中间状态，不能当成可上线的完整迁移/空间回收方案。剩余工作包括签发批次保护、晚签发、在途读取/处理/导入保护的统一核对、持久退役与取消清理、旧配置退休、维护审计、指标和跨 owner 公平调度。generation 或维护权限失效后的保留任务，也需要该运维恢复/关闭流程处理。
 
-[真实 PostgreSQL 迁移测试](../../IMV2Server/Tests/IMV2ServerTests/V2ResourceMigrationPostgresTests.swift)已经覆盖原图和变体复制、幂等、目标身份冲突、源/目标配置保留、未知写入恢复、迟到任务、错误回执、权限和 generation 栅栏、回收保留及 purge 后拒绝新准入。旧位置释放和生产分发并未由这些测试证明。
+[真实 PostgreSQL 迁移测试](../../IMServer/Tests/IMServerTests/ResourceMigrationPostgresTests.swift)已经覆盖原图和变体复制、幂等、目标身份冲突、源/目标配置保留、未知写入恢复、迟到任务、错误回执、权限和 generation 栅栏、回收保留及 purge 后拒绝新准入。旧位置释放和生产分发并未由这些测试证明。
 
 ## 原生真实链路验收
 
-[`verify_v2_live_resource_authors.py`](../../scripts/verify_v2_live_resource_authors.py) 为 macOS 上的显式验收入口。它先构建当前 Account、Gateway 和独立图像 worker，再启动自己的临时 PostgreSQL、完整当前 schema、两个独立 Actor 节点、TLS Gateway 和 HTTPS Account 代理。代理只补充真实 Account 所需的受信边缘头，不替代认证、资源或资料处理器。只有一个包含两名成员的 large-class 群通过受限 fixture 写入；账户注册、上传、资料绑定、发消息和拉黑均走真实公开协议。
+[`verify_live_resource_authors.py`](../../scripts/verify_live_resource_authors.py) 为 macOS 上的显式验收入口。它先构建当前 Account、Gateway 和独立图像 worker，再启动自己的临时 PostgreSQL、完整当前 schema、两个独立 Actor 节点、TLS Gateway 和 HTTPS Account 代理。代理只补充真实 Account 所需的受信边缘头，不替代认证、资源或资料处理器。只有一个包含两名成员的 large-class 群通过受限 fixture 写入；账户注册、上传、资料绑定、发消息和拉黑均走真实公开协议。
 
-[`V2LiveResourceAuthorTests`](../../IMV2ClientKit/Tests/IMV2ClientKitTests/V2LiveResourceAuthorTests.swift) 使用实际 ClientKit HTTP/Network.framework TLS 适配器，依次验证：
+[`LiveResourceAuthorTests`](../../IMClientKit/Tests/IMClientKitTests/LiveResourceAuthorTests.swift) 使用实际 ClientKit HTTP/Network.framework TLS 适配器，依次验证：
 
 - 上传 300×160 PNG，经过扫描和独立图像进程生成变体，等待 ready 后绑定个人资料。
 - 前台群订阅收到实时消息提示及作者 delta；在消息已经广播之后结束旧 nonce、建立新 nonce，单独通过历史拉取取得新的 delta，区分两条入口。
@@ -147,28 +147,28 @@ ClientKit 已删除旧上传解析/完成/状态协议、旧 HTTP 上传客户�
 运行需要 macOS、Swift/Xcode、PostgreSQL 命令行工具、OpenSSL，以及支持 TLS 1.3 的 Python；某些 Xcode 随带的旧 Python/LibreSSL 不支持 TLS 1.3，脚本会在创建环境之前明确拒绝。选择符合条件的 Python 后运行：
 
 ```sh
-python3 scripts/verify_v2_live_resource_authors.py --output /tmp/im-resource-live-evidence
+python3 scripts/verify_live_resource_authors.py --output /tmp/im-resource-live-evidence
 ```
 
 输出目录必须不存在。证书信任仅作用于测试自己的 URLSession/NWConnection，不写 Keychain；密钥、数据库和资源字节位于临时目录，脚本通过 `finally` 排空本次拥有的服务并关闭数据库。脚本不读取或修改 `.env.local`，不访问已有数据库，不更改常驻服务配置。输出保留构建/服务/测试日志，以及按端点归一化的 HTTP 计数和数据库汇总；不记录请求体、业务凭据或签名 URL。普通 ClientKit 测试没有显式环境变量时跳过这组在线用例。
 
 ## 控制域跨接收者查询与客户端退避
 
-`V2ResourceProfilePresentationService` 的初次读取、房间授权后的复核和签名后的复核共用 [控制域批处理器](../../IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Infrastructure/V2ProfileControlBatcher.swift)。它按进程内同一控制数据库收集不同接收者；[SQL reader](../../IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Infrastructure/PostgresV2ProfileControlReader.swift) 在一条查询中逐项核对 actor/device、账户启用状态、双向拉黑、资料、关系和私聊 owner 路由。返回值按 request/key ordinal 严格拆分，某个设备被撤销不会让相邻请求获准或一起变成不可见。每次批次重新读取当前事实，不缓存跨接收者的授权决定。
+`ResourceProfilePresentationService` 的初次读取、房间授权后的复核和签名后的复核共用 [控制域批处理器](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/ProfileControlBatcher.swift)。它按进程内同一控制数据库收集不同接收者；[SQL reader](../../IMServer/Sources/IMServerInfrastructure/Resources/Infrastructure/PostgresProfileControlReader.swift) 在一条查询中逐项核对 actor/device、账户启用状态、双向拉黑、资料、关系和私聊 owner 路由。返回值按 request/key ordinal 严格拆分，某个设备被撤销不会让相邻请求获准或一起变成不可见。每次批次重新读取当前事实，不缓存跨接收者的授权决定。
 
 一个 SQL 批次最多 100 个目标项和 64 KiB 编码输入；等待合并 3 ms，排队超过 5 ms 或待处理达到 400 项 / 256 KiB 时明确拒绝，最多 4 个实际在途查询。单次查询结果另限 256 KiB。HTTP 原有 64 个总请求、每设备 2 个请求的准入继续生效；上述限制不能当作吞吐承诺。排队取消会移除需求；在途取消或调用期限到达先结束调用者等待，但 SQL 真正结束前继续占用查询名额。服务停机先停止新准入，取消并排空查询，再等待已经进入房间授权或签名的资料读取全部离开，之后才关闭依赖。
 
 客户端资料、群昵称与群头像 HTTP reader 使用公共 `Retry-After` 解析器，处理 429 及带等待头的 503，支持秒数和 HTTP 日期。合法长冷却不截短到 60 秒。资料 repository 将冷却期限保留在该账户/设备实例的单调时钟中，在服务端要求的等待时间基础上附加 0.1～0.5 秒随机延迟；页面重入和前后台切换不会清除该期限。取消后迟到的同账户 429 仍能限制新的前台需求。冷却期间结束尚未分发的等待，其他已发出的请求仍可返回有效资料；冷却本身不会启动后台重试，也不会被记为“作者不可见”。不同账户实例独立。
 
-房间成员权限仍通过各自的 RoomRef 用户信封逐请求准入；[房间通道](../../IMV2Server/Sources/IMV2ActorRuntime/Scheduling/V2RoomTurnLane.swift) 将已经排队、形状合法的相邻资料读取组成同一个轮次。单轮最多 100 个目标项、默认最多 64 个信封；合并后的请求字节受 64 KiB 与通道配置的较小值限制。发送、其他查询/写入和 reservation 都是屏障，两类批次不能混合。这里不新增收集等待，不保证低负载下的单独请求也能合并；排队和实际执行仍占用原有房间/宿主预算。
+房间成员权限仍通过各自的 RoomRef 用户信封逐请求准入；[房间通道](../../IMServer/Sources/IMActorRuntime/Scheduling/RoomTurnLane.swift) 将已经排队、形状合法的相邻资料读取组成同一个轮次。单轮最多 100 个目标项、默认最多 64 个信封；合并后的请求字节受 64 KiB 与通道配置的较小值限制。发送、其他查询/写入和 reservation 都是屏障，两类批次不能混合。这里不新增收集等待，不保证低负载下的单独请求也能合并；排队和实际执行仍占用原有房间/宿主预算。
 
-[真实执行器](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomMediaAuthorizationDomainExecutor.swift) 在 activation 围栏事务内，使用一条集合查询逐项读取接收者、目标成员、房间类型、当前 membership revision 和获准群目标的昵称行；activation 校验及事务本身仍有数据库开销。各项使用同一语句观察时间，按 request/target ordinal 拆分，各自返回绑定原请求的证明或不可见结果；不会把某个用户的权限转给同批其他用户，也不缓存跨接收者的授权决定。SQL 输入另限 64 KiB，SQL 编码结果和返回证明分别限 256 KiB。整个轮次只申请一次 `interactiveRead` 数据库准入，使用最早调用截止；调用者取消后，实际查询结束前继续持有轮次和额度。
+[真实执行器](../../IMServer/Sources/IMServerApplication/Room/RoomMediaAuthorizationDomainExecutor.swift) 在 activation 围栏事务内，使用一条集合查询逐项读取接收者、目标成员、房间类型、当前 membership revision 和获准群目标的昵称行；activation 校验及事务本身仍有数据库开销。各项使用同一语句观察时间，按 request/target ordinal 拆分，各自返回绑定原请求的证明或不可见结果；不会把某个用户的权限转给同批其他用户，也不缓存跨接收者的授权决定。SQL 输入另限 64 KiB，SQL 编码结果和返回证明分别限 256 KiB。整个轮次只申请一次 `interactiveRead` 数据库准入，使用最早调用截止；调用者取消后，实际查询结束前继续持有轮次和额度。
 
 上述实现覆盖同一热房间中的不同接收者。本机独立进程间的真实 Actor TLS 资料读取已通过上述验收；不同房间之间的物理 owner 合并、指标导出、跨机器 Actor 网络及 owner 迁移场景和端到端突发负载仍待验收，不能据此声称完成全部多权威查询链路的生产容量验收。
 
 ## 群昵称的授权读取与展示
 
-`V2AuthorizedProfilePresentation.groupMember` 携带同一房间、同一目标的可选 `V2GroupMemberPresentation`，其中 nickname revision 独立于公开资料版本和 membership revision。它受同一 actor/device/context 展示 lease 约束；Core 构造与解码都会复核房间、目标、active 状态及规范化昵称。私聊、关系上下文、非活动资料不能附带群昵称。没有昵称行用 nil；清空既有昵称继续交付带新 revision 的行，不能把清空降为“从未设置”。
+`AuthorizedProfilePresentation.groupMember` 携带同一房间、同一目标的可选 `GroupMemberPresentation`，其中 nickname revision 独立于公开资料版本和 membership revision。它受同一 actor/device/context 展示 lease 约束；Core 构造与解码都会复核房间、目标、active 状态及规范化昵称。私聊、关系上下文、非活动资料不能附带群昵称。没有昵称行用 nil；清空既有昵称继续交付带新 revision 的行，不能把清空降为“从未设置”。
 
 房间 Actor 的现有跨接收者集合查询同时读取昵称，仍只处理已准入的至多 100 个目标项，不枚举完整群名册。离群目标、无权观察者和私聊请求不取得昵称。端口拒绝重复主体、其他房间/目标和不规范内容；控制域继续检查账户、设备、双向拉黑及资料状态。头像签名之后再读取房间事实，昵称新增、修改或清空都会使旧证明不匹配并返回 retryable，因此存储或分发调用挂起时不会把旧昵称当作未发生变化的资料交付。
 
@@ -176,34 +176,34 @@ python3 scripts/verify_v2_live_resource_authors.py --output /tmp/im-resource-liv
 
 ### 群昵称持久失效事件
 
-[`PostgresV2ProfilePresentationStore`](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfilePresentationStore.swift) 在同一个 owner activation 围栏事务内写入昵称、幂等回执和 `group.nickname_changed`。事件仅含 `event_type`、`room_id`、`target_user_id`、`revision`、`room_sequence`、`server_created_at_ms`，不含昵称正文、头像或下载能力。当前房间日志允许其成员知道发起者 ID；若后续产品要求隐藏该身份，须改成不泄露主体的范围失效合同。
+[`PostgresProfilePresentationStore`](../../IMServer/Sources/IMServerInfrastructure/PostgresProfilePresentationStore.swift) 在同一个 owner activation 围栏事务内写入昵称、幂等回执和 `group.nickname_changed`。事件仅含 `event_type`、`room_id`、`target_user_id`、`revision`、`room_sequence`、`server_created_at_ms`，不含昵称正文、头像或下载能力。当前房间日志允许其成员知道发起者 ID；若后续产品要求隐藏该身份，须改成不泄露主体的范围失效合同。
 
 事务持有房间序号锁，复用群命令准入和 shard 额度；额度不足或事件失败时全部回滚。变更只追加一条 room event，不写每个成员的 user-sync 事件。相同 operation 重放先取原回执；新 operation 提交相同内容会保留回执但不新增版本、事件或额度扣减。普通群的 Account HTTP 写入同时写合并 wake outbox，大群沿用事件触发器；pending wake 合并，已认领 wake 被新版本替代，worker 读取当前房间水位。这里不保证端到端通知延迟，广播/拉取仍需要在线订阅和实际 worker 部署。
 
-[`GRDBV2GroupNicknameInvalidations`](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2GroupNicknameInvalidations.swift) 将事件回执和每个 `(room, user)` 的最新版本下界与日志游标原子落盘；冲突身份、同版本不同事实、序号倒退和含正文的事件都拒绝推进。重新打开数据库不会丢失下界；个人快照只为仍授权房间保留已经处理的房间事实，退群清除对应状态。新增 SQLite 迁移也安装未完成快照的 shadow/retired 表，房间高水位查询使用索引，不逐次扫描整群昵称。
+[`GRDBGroupNicknameInvalidations`](../../IMClientKit/Sources/IMClientKit/GRDBGroupNicknameInvalidations.swift) 将事件回执和每个 `(room, user)` 的最新版本下界与日志游标原子落盘；冲突身份、同版本不同事实、序号倒退和含正文的事件都拒绝推进。重新打开数据库不会丢失下界；个人快照只为仍授权房间保留已经处理的房间事实，退群清除对应状态。新增 SQLite 迁移也安装未完成快照的 shadow/retired 表，房间高水位查询使用索引，不逐次扫描整群昵称。
 
 App 订阅独立 `.groupNicknames` 投影变化。仓库只集合读取当前有界跟踪 key（最多 2,000 个状态及 64 个提前候选），只通知旧昵称版本的对应作者/context，不清空其他群或关系上下文。通知允许合并；缓存出仓、HTTP 完成和作者 delta 入仓都会再次读取下界，遗漏一条通知不能放行旧内容。昵称内容失效不撤销当前 author nonce，满足新下界且通过原授权规则的补充可以直接恢复；权限拒绝的 nonce 栅栏仍独立生效。头像不可变身份未变时复用经核验的字节，不因昵称变化生成新的资源。
 
 ### 群昵称分页授权迁移
 
-`GET /v2/profile-presentations/groups/:room/nicknames` 已复用统一资料授权服务，响应改为 [`V2GroupNicknamePresentationPageResponse`](../../IMV2Core/Sources/IMV2Core/GroupNicknamePresentationPage.swift)：`roomID`、`batch` 和 `nextCursor`。每项是绑定当前 viewer/device/room 的限期展示、不可见或临时失败，已取消直接返回裸 `nicknames` 数组的路径。未装配授权服务时返回 503，不回退旧读取；App 内没有旧分页调用，聊天可见作者继续走显式 key 的批量接口。这是当前未提交版本的协调升级，不承诺旧响应格式兼容。
+`GET /api/profile-presentations/groups/:room/nicknames` 已复用统一资料授权服务，响应改为 [`GroupNicknamePresentationPageResponse`](../../IMCore/Sources/IMCore/GroupNicknamePresentationPage.swift)：`roomID`、`batch` 和 `nextCursor`。每项是绑定当前 viewer/device/room 的限期展示、不可见或临时失败，已取消直接返回裸 `nicknames` 数组的路径。未装配授权服务时返回 503，不回退旧读取；App 内没有旧分页调用，聊天可见作者继续走显式 key 的批量接口。这是当前未提交版本的协调升级，不承诺旧响应格式兼容。
 
 #### 联系人备注与本人群昵称编辑恢复
 
-本轮 W3 采用 [联系人备注合同](../../IMV2Core/Sources/IMV2Core/ContactAliasOperation.swift) 和 [本人群昵称合同](../../IMV2Core/Sources/IMV2Core/GroupNicknameOperation.swift)。`V2ContactAliasUpdateCommand` 绑定 owner/target/operationID、可选 expectedRevision、remarkName 与首次提交期限；`V2GroupNicknameUpdateCommand` 绑定 actor/room/operationID、可选 expectedRevision、nickname 与首次提交期限。指纹由这些规范化字段确定编码，禁止 self alias。nil revision 表示从未有字段记录，nil name 表示清空；每个新 committed 操作递增版本，包括首次清空与值不变，重放返回原版本。
+本轮 W3 采用 [联系人备注合同](../../IMCore/Sources/IMCore/ContactAliasOperation.swift) 和 [本人群昵称合同](../../IMCore/Sources/IMCore/GroupNicknameOperation.swift)。`ContactAliasUpdateCommand` 绑定 owner/target/operationID、可选 expectedRevision、remarkName 与首次提交期限；`GroupNicknameUpdateCommand` 绑定 actor/room/operationID、可选 expectedRevision、nickname 与首次提交期限。指纹由这些规范化字段确定编码，禁止 self alias。nil revision 表示从未有字段记录，nil name 表示清空；每个新 committed 操作递增版本，包括首次清空与值不变，重放返回原版本。
 
-`GET`、`PUT /v2/profile-presentations/contact-aliases/:target` 分别返回 `V2ContactAliasSnapshot` 和 `V2ContactAliasUpdateReceipt`；`GET`、`PUT /v2/profile-presentations/groups/:room/nickname` 分别返回 `V2GroupNicknameSnapshot` 和 `V2GroupNicknameUpdateReceipt`。GET 只给当前关系/群成员授权下的单字段编辑基线，明确 nil 未设置，不授予目标公开资料展示 lease。PUT 请求与响应采用对应 Core Codable 合同，owner/actor 来自认证并必须匹配请求。客户端先读取基线、编辑、冻结意图，再提交；冲突由用户重新应用，不自动更换基线。
+`GET`、`PUT /api/profile-presentations/contact-aliases/:target` 分别返回 `ContactAliasSnapshot` 和 `ContactAliasUpdateReceipt`；`GET`、`PUT /api/profile-presentations/groups/:room/nickname` 分别返回 `GroupNicknameSnapshot` 和 `GroupNicknameUpdateReceipt`。GET 只给当前关系/群成员授权下的单字段编辑基线，明确 nil 未设置，不授予目标公开资料展示 lease。PUT 请求与响应采用对应 Core Codable 合同，owner/actor 来自认证并必须匹配请求。客户端先读取基线、编辑、冻结意图，再提交；冲突由用户重新应用，不自动更换基线。
 
 两个 PUT 路径追加 `/operations/recover` 后使用 POST，接受各自 RecoveryRequest 的 `.query` 或 `.closeIfAbsent`。恢复响应区分 original receipt、unresolved 和 fingerprintConflict。新提交和关闭共用 actor/domain/operation 锁；永久终态为 committed、rejected 或 closed，拒绝区分版本冲突、权限/实体失败与首次期限已过。`contact_alias_operation_receipts` 与 `group_nickname_operation_receipts` 通过不可变触发器禁止 UPDATE/DELETE，旧操作 ledger 及 housekeeping 清理路径已删除。群昵称提交、恢复和基线读继续经过 RoomRef owner activation 围栏，没有全局写入旁路。HTTP 限制请求体为 4 KiB、响应 no-store；恢复沿用账号持久限流。
 
-群昵称沿用内容为空的 `group.nickname_changed` 房间事件。联系人备注首次 committed 同事务写入 `contact_alias` 用户状态事件，载荷只包含 `target_user_id` 与 `revision`；原回执重放不重复写事件。用户快照按目标保留最高 revision，支持倒序投递和重建；客户端由该失效版本撤回旧展示并重新授权读取，事件和编辑 snapshot 都不包含公开资料 lease。本轮仅为这两个领域的实现范围，不代表所有应用级弱网写领域完成。当前统一新建库合同为 `im-v2-current-56`，协调协议版本为 34。授权展示新增 recipient-bound `contactAlias: V2ContactAlias?`，owner 必须等于 lease.actor、target 必须等于 view.user；清空行仍携带正 revision。HTTP batch 与 TCP 作者增量复用同一授权组装，现有 `AuthorPresentationDelta.payload` 直接编码强类型 Core JSON，因此该字段自然随该 recipient 的增量交付，不另建重复 protobuf sidecar。
+群昵称沿用内容为空的 `group.nickname_changed` 房间事件。联系人备注首次 committed 同事务写入 `contact_alias` 用户状态事件，载荷只包含 `target_user_id` 与 `revision`；原回执重放不重复写事件。用户快照按目标保留最高 revision，支持倒序投递和重建；客户端由该失效版本撤回旧展示并重新授权读取，事件和编辑 snapshot 都不包含公开资料 lease。本轮仅为这两个领域的实现范围，不代表所有应用级弱网写领域完成。当前统一新建库合同为 `im-current-56`，协调协议版本为 34。授权展示新增 recipient-bound `contactAlias: ContactAlias?`，owner 必须等于 lease.actor、target 必须等于 view.user；清空行仍携带正 revision。HTTP batch 与 TCP 作者增量复用同一授权组装，现有 `AuthorPresentationDelta.payload` 直接编码强类型 Core JSON，因此该字段自然随该 recipient 的增量交付，不另建重复 protobuf sidecar。
 
 
 房间 Actor 的旧查询只提供分页候选，候选昵称正文不会复制到 HTTP 响应。服务随后复用控制域的设备/账户/双向拉黑检查与房间当前成员、昵称版本证明，并在返回前复核。每页默认和最大值均为 100；扫描、授权与最终校验共用一次节点/设备准入和原 10 秒截止，非协作式扫描取消后仍占用名额，关闭等待实际退出。空页也复核设备。分页不签发头像下载能力，不提前为整页图片占用供应商或边缘资源。
 
 游标按本次扫描的 UUID 顺序前进，包含被拒绝或暂时失败的项；不为填满“可显示昵称数”而循环扫描更多成员。调用方可能取得没有可显示内容但仍有下一游标的页，retryable 不能记成永久不可见。这是当前成员的分页读取，不是跨多个页面保持一致的名册快照。当前群成员 ID 的披露政策沿用房间日志；若未来需要隐藏主体身份，需同步修改候选/游标合同。
 
-[`V2HTTPGroupNicknamePresentationClient`](../../IMV2ClientKit/Sources/IMV2ClientKit/V2HTTPGroupNicknamePresentationClient.swift) 校验房间、接收账户、设备、大小、顺序及游标进展，只返回内存页。展示截止从 HTTP 发起时的单调时钟计算，包含凭据获取和往返耗时，过期项只标记 retryable；页的 `snapshot(for:)` 在过期后返回 nil。消费者仍必须持有当前账户/页面 activation 并处理权限失效，不能把目录页持久化成全局资料。实际聊天页面不依赖名册分页，后续成员搜索 UI 仍在剩余范围内。其他旧资料入口不能直接当作这份 lease 使用；真实 App 静默页面、远程 wake broker 和万人突发延迟仍待验收。
+[`HTTPGroupNicknamePresentationClient`](../../IMClientKit/Sources/IMClientKit/HTTPGroupNicknamePresentationClient.swift) 校验房间、接收账户、设备、大小、顺序及游标进展，只返回内存页。展示截止从 HTTP 发起时的单调时钟计算，包含凭据获取和往返耗时，过期项只标记 retryable；页的 `snapshot(for:)` 在过期后返回 nil。消费者仍必须持有当前账户/页面 activation 并处理权限失效，不能把目录页持久化成全局资料。实际聊天页面不依赖名册分页，后续成员搜索 UI 仍在剩余范围内。其他旧资料入口不能直接当作这份 lease 使用；真实 App 静默页面、远程 wake broker 和万人突发延迟仍待验收。
 
 ## 作者资料补充的组件与接线要求
 
@@ -219,23 +219,23 @@ NIO 返回入队、暂时拥塞或丢弃三种结果。暂时拥塞只发生在�
 
 ## 正文投递与作者提示的有界交接
 
-[`V2AuthorPresentationIngress`](../../IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2AuthorPresentationIngress.swift) 是同步广播路径到资料分发器的独立交接所有者。构造时只创建一个实际消费者 Task，唤醒流最多缓存一个空信号；每个接收者只执行同步有界入队，不建立 Task、不等待资料或数据库。默认最多保留 256 个 offer、1,024 个作者 key、256 KiB 准入计费字节；固定身份每项计 128 字节，每个 UUID 作者计 64 字节，额外分配器/对象开销由项数共同约束，不把计费字节宣称为精确进程内存。正在执行的一个消费者仍占上述名额，真正返回之前不会因为取消而释放。
+[`AuthorPresentationIngress`](../../IMServer/Sources/IMServerApplication/Resources/Application/AuthorPresentationIngress.swift) 是同步广播路径到资料分发器的独立交接所有者。构造时只创建一个实际消费者 Task，唤醒流最多缓存一个空信号；每个接收者只执行同步有界入队，不建立 Task、不等待资料或数据库。默认最多保留 256 个 offer、1,024 个作者 key、256 KiB 准入计费字节；固定身份每项计 128 字节，每个 UUID 作者计 64 字节，额外分配器/对象开销由项数共同约束，不把计费字节宣称为精确进程内存。正在执行的一个消费者仍占上述名额，真正返回之前不会因为取消而释放。
 
 相同 connection/room/view 的排队提示合并去重，单项最多 128 个作者；合并不延长最初 500 ms 截止。分发器接收精确 view 和原截止，旧页提示不能变成新页需求，排队也不能获得新的一整段任务期限。关闭先停止准入、清除排队提示，再取消并等待实际消费者；重复关闭等待同一实际任务。组合根已安装运行所有者，依次排空 ingress、dispatcher、授权 reader，再关闭 Actor 和数据库；服务端是否启用仍由下述部署开关控制。
 
-`V2DeviceConnectionRegistry` 的同步群微批及兼容群广播入口已连接该交接。只有注入 ingress 时才解析作者，单批最多检查 128 个事件、64 KiB JSON；只接受 room/sequence 与已提交事件一致的 `message.accepted` 作者 UUID，不读取昵称或头像，不持久化展示授权。受众仍由原有订阅与提交成员版本匹配选出；正文共享帧先提交，之后才向这些连接的当前 view 发出提示。未协商、已离页或房间不同的连接不会入队。广播入口沿用既有大群纯文本快速事件的覆盖范围；附件、引用与历史消息的 `message.accepted` 可通过下面的已授权日志响应入口补充，私聊仍需补齐；昵称变更通过独立房间失效事件更新版本下界。
+`DeviceConnectionRegistry` 的同步群微批及兼容群广播入口已连接该交接。只有注入 ingress 时才解析作者，单批最多检查 128 个事件、64 KiB JSON；只接受 room/sequence 与已提交事件一致的 `message.accepted` 作者 UUID，不读取昵称或头像，不持久化展示授权。受众仍由原有订阅与提交成员版本匹配选出；正文共享帧先提交，之后才向这些连接的当前 view 发出提示。未协商、已离页或房间不同的连接不会入队。广播入口沿用既有大群纯文本快速事件的覆盖范围；附件、引用与历史消息的 `message.accepted` 可通过下面的已授权日志响应入口补充，私聊仍需补齐；昵称变更通过独立房间失效事件更新版本下界。
 
 实际 NIO 可选作者 writer 在同一 EventLoop 写出前检查命令/响应、可写性和正文 FIFO 积压；正文仍在排队时直接丢弃补充。正文 drain 在该循环同步执行，不会在弹出正文和写出之间被作者字节穿插。作者队列满、失效或关闭不改变正文广播的返回结果；缺失补充按可见需求回退批量 HTTP。队列只提供资源边界，不保证一万接收者都取得补充，也不替代跨接收者 SQL 合批、CDN/shield 和真实负载验收。
 
 ## 作者通道的部署装配与关闭
 
-[`GatewayAuthorPresentationAssembly`](../../IMV2Server/Sources/IMV2ServerApp/GatewayAuthorPresentationAssembly.swift) 在应用装配层接收 `any V2ResourceDelivery`，以真实 `V2ResourceProfilePresentationService` 和 Actor directory 处理每个已认证接收者。当前本地工厂使用与 Account 字节端点一致的 base URL、签名密钥和版本化 storage registry，并检查旧 binding 是否齐全；这些本地配置不进入通用接口。接入另一运营商时替换适配器工厂及配置，作者运行时、消息协议和客户端页面不随之修改。当前尚无生产云/CDN 适配器。
+[`GatewayAuthorPresentationAssembly`](../../IMServer/Sources/IMServerApp/GatewayAuthorPresentationAssembly.swift) 在应用装配层接收 `any ResourceDelivery`，以真实 `ResourceProfilePresentationService` 和 Actor directory 处理每个已认证接收者。当前本地工厂使用与 Account 字节端点一致的 base URL、签名密钥和版本化 storage registry，并检查旧 binding 是否齐全；这些本地配置不进入通用接口。接入另一运营商时替换适配器工厂及配置，作者运行时、消息协议和客户端页面不随之修改。当前尚无生产云/CDN 适配器。
 
-`IM_V2_AUTHOR_PRESENTATIONS_ENABLED` 默认 `false`，只接受显式布尔值。当前参考部署开启时必须具备本地媒体配置，否则启动失败；只有完成 runtime 装配的 session 才协商作者能力。Compose 为 Gateway 传递该变量，真实链路脚本仅为自己启动的 Gateway 打开开关，没有修改实际 `.env.local`。控制域查询使用配置的 delivery 数据库句柄；仅当 workload pool isolation 开启时，它才与前台连接池物理隔离，不能仅凭句柄名称声称 ACK 已获得容量隔离。真实链路脚本打开物理连接池隔离，但其轻载功能验收不证明拥塞下的 ACK 隔离效果。
+`IM_AUTHOR_PRESENTATIONS_ENABLED` 默认 `false`，只接受显式布尔值。当前参考部署开启时必须具备本地媒体配置，否则启动失败；只有完成 runtime 装配的 session 才协商作者能力。Compose 为 Gateway 传递该变量，真实链路脚本仅为自己启动的 Gateway 打开开关，没有修改实际 `.env.local`。控制域查询使用配置的 delivery 数据库句柄；仅当 workload pool isolation 开启时，它才与前台连接池物理隔离，不能仅凭句柄名称声称 ACK 已获得容量隔离。真实链路脚本打开物理连接池隔离，但其轻载功能验收不证明拥塞下的 ACK 隔离效果。
 
 注册表仅允许在首次连接注册尝试之前安装一次开放的 ingress，不能在认证连接已经运行后热替换。dispatcher 的可选连接名额用尽时仍允许正常聊天认证、订阅与心跳，该连接依靠可见资料的批量 HTTP 回退，不因头像补充容量不足断开。回退仍受原有请求准入、合批与退避约束；节点容量及公平性需要负载验收。
 
-[`V2AuthorPresentationRuntime`](../../IMV2Server/Sources/IMV2ServerApplication/Resources/Application/V2AuthorPresentationRuntime.swift) 持有完整依赖关闭顺序。正常停机、运行失败和装配中途失败均先等待 ingress 实际消费结束，再等待 dispatcher 的实际读取/写出结束，最后关闭 reader；并发关闭和已取消的关闭调用共同等待同一个任务。TLS、Actor 和数据库不能提前销毁。装配已构造 TLS 后若后续启动步骤失败，也会关闭该 TLS 实例。超过配置的 shutdown grace 后进程以失败状态退出，避免继续释放仍被使用的依赖。这些生命周期保证不等同于真实部署的端到端验收。
+[`AuthorPresentationRuntime`](../../IMServer/Sources/IMServerApplication/Resources/Application/AuthorPresentationRuntime.swift) 持有完整依赖关闭顺序。正常停机、运行失败和装配中途失败均先等待 ingress 实际消费结束，再等待 dispatcher 的实际读取/写出结束，最后关闭 reader；并发关闭和已取消的关闭调用共同等待同一个任务。TLS、Actor 和数据库不能提前销毁。装配已构造 TLS 后若后续启动步骤失败，也会关闭该 TLS 实例。超过配置的 shutdown grace 后进程以失败状态退出，避免继续释放仍被使用的依赖。这些生命周期保证不等同于真实部署的端到端验收。
 
 ## 日志拉取后的附件与历史作者补充
 
@@ -247,7 +247,7 @@ NIO 返回入队、暂时拥塞或丢弃三种结果。暂时拥塞只发生在�
 
 ## 作者页面与房间订阅的协调
 
-[`V2AuthorPresentationPageCoordinator`](../../IMV2ClientKit/Sources/IMV2ClientKit/V2AuthorPresentationPageCoordinator.swift) 是账户级的单消费者所有者。最近选择的前台页面替换上一个页面；调用方先创建资料 activation，再运行该页面，并在离页/后台取消后等待清理，最后结束 activation。它通过现有房间协调器取得独立 `.roomEvents` 意图，等待正常订阅确认；其他场景持有的房间意图不会被页面替换或关闭释放。
+[`AuthorPresentationPageCoordinator`](../../IMClientKit/Sources/IMClientKit/AuthorPresentationPageCoordinator.swift) 是账户级的单消费者所有者。最近选择的前台页面替换上一个页面；调用方先创建资料 activation，再运行该页面，并在离页/后台取消后等待清理，最后结束 activation。它通过现有房间协调器取得独立 `.roomEvents` 意图，等待正常订阅确认；其他场景持有的房间意图不会被页面替换或关闭释放。
 
 正常订阅、作者 nonce 订阅和接收均绑定相同连接代次。每个房间另有本地订阅/权限代次；成员变化、服务端拒绝、重新订阅或权限重审会改变它。快照缓冲只保留最新项时，即使中间的 revoked 状态已被覆盖，同连接恢复后的 subscribed 也不等于此前的授权。页面替换/重连/权限代次改变先取消并等待旧实际任务，再启动新任务；每次 await 后和资料 ingest 前检查当前作用域，仓库也拒绝已取消任务的入仓。作者专用代次与提前失效通知只发给显式作者消费者，普通聊天同步保持原有快照和恢复顺序。
 
@@ -255,13 +255,13 @@ NIO 返回入队、暂时拥塞或丢弃三种结果。暂时拥塞只发生在�
 
 离页、后台、换页或权限代次变化先撤销当前 binding 的展示 grant 和暂存补充，再等待实际任务。非协作式订阅或接收真正结束前，下一页面不能取得名额；可重复的 `suspend()`、永久 `close()` 及并发重复关闭等待实际排空。服务端明确拒绝作者订阅时，房间协调器撤销该房间的共享订阅状态，等待后续权限重审。普通资料失败不关闭健康的实时连接。
 
-该组件已用实际 `V2ProtobufSyncTransport`、`V2TLSFrameConnection`、房间协调器和资料仓库验证“普通订阅 → nonce 订阅 → 同次字节读取中的应答和 delta → 入仓”。测试字节对端仍是受控替身，不代表远程服务与 App 完整端到端验收。protocol 32 的 `AuthorPresentationEnd/Ended`（命令 122/123）携带 stream、room、view 三个身份。Session 验证已协商 stream 和 UUID，清理仅作用于当前连接的精确 view，不调用领域授权、不取消房间订阅；过期/重复 view 返回原身份回执，不能清除替代页面。退出消耗正常帧及在途请求预算，不消耗业务命令限流令牌，避免撤权或业务限流时阻止廉价清理。ByteStream 在回执写出之前撤销旧 view 的实际入队许可；已经在执行的查询/写出仍占名额直到真正返回。
+该组件已用实际 `ProtobufSyncTransport`、`TLSFrameConnection`、房间协调器和资料仓库验证“普通订阅 → nonce 订阅 → 同次字节读取中的应答和 delta → 入仓”。测试字节对端仍是受控替身，不代表远程服务与 App 完整端到端验收。protocol 32 的 `AuthorPresentationEnd/Ended`（命令 122/123）携带 stream、room、view 三个身份。Session 验证已协商 stream 和 UUID，清理仅作用于当前连接的精确 view，不调用领域授权、不取消房间订阅；过期/重复 view 返回原身份回执，不能清除替代页面。退出消耗正常帧及在途请求预算，不消耗业务命令限流令牌，避免撤权或业务限流时阻止廉价清理。ByteStream 在回执写出之前撤销旧 view 的实际入队许可；已经在执行的查询/写出仍占名额直到真正返回。
 
 页面先清除本地 inbox，再由唯一的实际 worker 创建并等待一个不继承取消状态的清理任务；它继承原连接 TaskLocal，后续页面、`suspend` 与并发 `close` 等待它排空。TLS 对退出先等待同 nonce 尚未结束的订阅 socket 写入，再复核连接代次，防止被取消的旧订阅在退出之后到达服务端。退出回执必须回显全部身份；传输失败不在页面中循环重试，使用现有连接请求的超时/关闭语义，服务端 view 仍有 30 秒期限。当前正常续期也先结束旧 nonce，再发新订阅，保留仍有效的页面 grant；按 24～26 秒续期估算，一万实际可见页面约产生每秒 770～835 条订阅/退出控制命令（退出不触发数据库），不是一万在线用户必然同时产生该流量，也不是已验证容量。生产压测必须计入这项固定开销。
 
 ## 客户端资料仓库与可见像素的顺序
 
-[`V2ProfilePresentationRepository`](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfilePresentationRepository.swift) 将页面兴趣、已授予的展示访问、等待者需求和实际 HTTP 批次分开保存。最多 256 个 activation、每个 activation 256 个兴趣键、合计 2,000 个跟踪键、256 个待处理键、512 个等待者；内容与能力缓存限制 2 MiB / 2,000 项。HTTP 沿用 32 ms 合并、单批 100 键/最多 8 个房间或私聊目标、最多 2 个实际请求。它们是客户端内存与并发边界，不是服务端容量结论。
+[`ProfilePresentationRepository`](../../IMClientKit/Sources/IMClientKit/ProfilePresentationRepository.swift) 将页面兴趣、已授予的展示访问、等待者需求和实际 HTTP 批次分开保存。最多 256 个 activation、每个 activation 256 个兴趣键、合计 2,000 个跟踪键、256 个待处理键、512 个等待者；内容与能力缓存限制 2 MiB / 2,000 项。HTTP 沿用 32 ms 合并、单批 100 键/最多 8 个房间或私聊目标、最多 2 个实际请求。它们是客户端内存与并发边界，不是服务端容量结论。
 
 `activateVisiblePage` 单独标识共享页面。可见行使用 `retainVisibleInterest` / `releaseVisibleInterest`，全仓最多 512 个行令牌；重复释放旧令牌不影响替代行，只有同 key 的最后一行离开才取消其等待并移除兴趣。该类页面禁止未借用的读取。仍有效的 grant 可以在本页离屏后保留于有界缓存，但没有可见兴趣就不能取得展示快照；超过容量时淘汰未被当前可见行引用的 grant。因此长时间滚动不会被最初访问的 256 个作者永久占满，重新进入页面仍需新的授权。
 
@@ -275,7 +275,7 @@ NIO 返回入队、暂时拥塞或丢弃三种结果。暂时拥塞只发生在�
 
 `cachedSnapshot` 原子返回当前资料、展示截止与独立头像能力截止。HTTP 路径也扣除整个往返耗时，过期字节能力不延长或清除仍有效的名称 lease。每个 activation 最多一个 `.bufferingNewest(1)` 失效订阅；内容/权限上下文改变、拒绝或展示期限缩短会通知现有消费者。相同内容的签名 URL 轮换或 lease 延长不会导致可见行相互触发 HTTP 刷新。
 
-App 的 [`V2AuthorPresentationPageScope`](../../IMApp/IMApp/V2/V2AuthorPresentationPageScope.swift) 已接入群和私聊页面、实时运行时工厂和账户的 `V2AvatarPipeline`。页面负责激活和资料观察，标题及可见行只借用同页兴趣；不同房间、独立资料入口与新页面不能复用该页证明。仓库通知合并后，页面读取完整的可见 key 失效版本快照，分别刷新受影响行。多个前台页面保留各自 HTTP 展示能力，最近选择的一个群页面持有可选作者通道；私聊尚未接入该群订阅协议。
+App 的 [`AuthorPresentationPageScope`](../../IMApp/IMApp/Features/AuthorPresentationPageScope.swift) 已接入群和私聊页面、实时运行时工厂和账户的 `AvatarPipeline`。页面负责激活和资料观察，标题及可见行只借用同页兴趣；不同房间、独立资料入口与新页面不能复用该页证明。仓库通知合并后，页面读取完整的可见 key 失效版本快照，分别刷新受影响行。多个前台页面保留各自 HTTP 展示能力，最近选择的一个群页面持有可选作者通道；私聊尚未接入该群订阅协议。
 
 ### 私聊作者权限上下文
 
@@ -287,29 +287,29 @@ App 的 [`V2AuthorPresentationPageScope`](../../IMApp/IMApp/V2/V2AuthorPresentat
 
 ### 搜索、收藏与目标选择器的名称
 
-ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最多处理 100 个房间，通过三次集合查询读取群标题或私聊对端 ID；不读取、返回私聊缓存昵称及头像。查询结果只是下一次授权的路由事实，不授予展示权限。App 的 [`V2ConversationLabel`](../../IMApp/IMApp/V2/V2ConversationLabel.swift) 区分群标题、完整个人资料查询 key 与未知占位；收藏、转发和附件复制目标不再把私聊名称存为普通标题字符串。
+ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最多处理 100 个房间，通过三次集合查询读取群标题或私聊对端 ID；不读取、返回私聊缓存昵称及头像。查询结果只是下一次授权的路由事实，不授予展示权限。App 的 [`ConversationLabel`](../../IMApp/IMApp/Features/ConversationLabel.swift) 区分群标题、完整个人资料查询 key 与未知占位；收藏、转发和附件复制目标不再把私聊名称存为普通标题字符串。
 
 搜索筛选依据选中消息的原房间选择作者 context，房间内搜索固定使用当前房间。群和私聊作者都使用原房间的 `.room`，私聊只接受已知对端与本人；未知房间和不匹配主体不猜测关系。筛选代次隔离迟到的本地查询，包括 A→B→A 的重新选择与清除操作。名称和 VoiceOver 标签都由限期展示组件产生，不再读 `profileView` 缓存字符串。
 
-[`V2AuthorizedProfileNameView`](../../IMApp/IMApp/V2/V2AvatarPipeline.swift) 与头像视图共用权限、失效、前后台及账户关闭逻辑；纯名称路径不下载或解码图片。当前统一资料 HTTP 仍可能返回头像能力，名称组件忽略这些字节计划，本轮没有增加省略签名的请求字段。展示快照绑定完整资料 key，视图切换主体/上下文时立即拒绝旧值，无需等待异步 task 清空状态。名称允许两行，并保留现有选择控件的 identifier、按钮语义和选中状态。
+[`AuthorizedProfileNameView`](../../IMApp/IMApp/Features/AvatarPipeline.swift) 与头像视图共用权限、失效、前后台及账户关闭逻辑；纯名称路径不下载或解码图片。当前统一资料 HTTP 仍可能返回头像能力，名称组件忽略这些字节计划，本轮没有增加省略签名的请求字段。展示快照绑定完整资料 key，视图切换主体/上下文时立即拒绝旧值，无需等待异步 task 清空状态。名称允许两行，并保留现有选择控件的 identifier、按钮语义和选中状态。
 
 搜索、收藏、转发和附件复制选择页各自拥有独立的 list activation，不继承被模态页遮挡的聊天页面权限；同页重复目标合并读取。每个 key 仍独立授权，列表不能跨 viewer/context 共用访问决定，也不会打开群作者推送订阅。附件复制改为可持续更新名称的目标选择页，保存操作由页面 task 持有；缺少持久复制服务时明确失败，不把可选调用未执行解释为成功。已有导入、journal 与原操作恢复合同保持有效。
 
 其余资料入口、成员搜索及全流程 UI/VoiceOver 验收尚未完成，不能把这些界面的迁移解释为所有缓存入口均已关闭。旧资料补全路径的迁移见下一节。
 
-`V2AvatarPipeline` 与 `V2AuthorizedAvatarView` 消费上述快照。行退出、后台与账号关闭立即隐藏受保护像素；下载/解码结束后再核对页面、activation、账户代次、原始资料与 context revision、不可变头像身份，并取新旧展示截止的较早值。渲染和辅助功能名称也检查当前期限。行按失效或展示截止刷新，不再每秒重复查仓库/图片；服务端退避按实际剩余时间等待。账户暂停/关闭先停作者所有者，再结束仓库 activation；生产 opt-in 仍关闭，不能将本地页面/管线与受控字节对端测试解释为生产作者分发已经启用。
+`AvatarPipeline` 与 `AuthorizedAvatarView` 消费上述快照。行退出、后台与账号关闭立即隐藏受保护像素；下载/解码结束后再核对页面、activation、账户代次、原始资料与 context revision、不可变头像身份，并取新旧展示截止的较早值。渲染和辅助功能名称也检查当前期限。行按失效或展示截止刷新，不再每秒重复查仓库/图片；服务端退避按实际剩余时间等待。账户暂停/关闭先停作者所有者，再结束仓库 activation；生产 opt-in 仍关闭，不能将本地页面/管线与受控字节对端测试解释为生产作者分发已经启用。
 
 ### 联系人补全与旧资料端点退休
 
-实时运行时与 App 的头像/名称管线现在共享同一个 `V2ProfilePresentationRepository`。[`V2ProfileProjectionReader`](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfileProjectionReader.swift) 把联系人补全与个人同步后的失效刷新接入该仓库：每次最多 100 个去重 key，后台内容补全使用 prefetch 优先级，与可见行共用最多 2 个实际 HTTP 请求、每批 100 项及去重 room/私聊目标合计 8 个上下文的预算。100 个不同私聊目标会拆成至少 13 批，不能把旧 hydration 的 100 项直接发到新端点。
+实时运行时与 App 的头像/名称管线现在共享同一个 `ProfilePresentationRepository`。[`ProfileProjectionReader`](../../IMClientKit/Sources/IMClientKit/ProfileProjectionReader.swift) 把联系人补全与个人同步后的失效刷新接入该仓库：每次最多 100 个去重 key，后台内容补全使用 prefetch 优先级，与可见行共用最多 2 个实际 HTTP 请求、每批 100 项及去重 room/私聊目标合计 8 个上下文的预算。100 个不同私聊目标会拆成至少 13 批，不能把旧 hydration 的 100 项直接发到新端点。
 
 远端回复仍核对账户、设备、完整 key、版本和单调截止时间；等待其余批次之后，正向内容还要重新核对当前快照。只有完整且有效的结果才能一次写入内容投影；网络/过载/过期/部分响应不当作不可见，不清除待补全失效记录。只有明确拒绝才删除旧内容。SQLite 只保存普通资料事实，不保存展示 lease 或下载能力；新页面必须取得自己的访问许可，不能直接显示检索命中的旧文案。
 
-`V2ProfileRepository` 的远端读取、失效扫描及本地落库纳入最多 4 个操作的账户 scope。退出、替换账户及构造失败时停止准入、取消并等待实际操作结束；随后共享展示仓库排空仍未返回的 HTTP，再关闭数据库。取消信号不能代替写入或网络真正完成。正常内容缓存与原账户数据库继续按既有保留政策保存。
+`ProfileRepository` 的远端读取、失效扫描及本地落库纳入最多 4 个操作的账户 scope。退出、替换账户及构造失败时停止准入、取消并等待实际操作结束；随后共享展示仓库排空仍未返回的 HTTP，再关闭数据库。取消信号不能代替写入或网络真正完成。正常内容缓存与原账户数据库继续按既有保留政策保存。
 
 联系人及好友申请列表各自使用页面 activation；资料行始终使用有期限的展示组件，缺少管线时显示占位，辅助功能也不回退朗读旧昵称。保留本地内容用于好友搜索与打开私聊的身份线索。群管理/阅读回执与精确公开 ID 查询的迁移见下面两节；其余入口及完整 UI 验收仍需完成。
 
-旧 `POST /v2/profile-views/batch` 已退休：认证后返回空的 `410 Gone` 与 `Cache-Control: no-store`，不读取 profile store。App 已没有该端点的运行时调用；旧 ClientKit HTTP 类型保留为 deprecated，便于识别残留外部调用。即使新资源装配没有启用，也不会恢复旧裸资料响应。发布必须先保证新资源/资料服务可用并协调客户端升级；不提供旧客户端继续补全资料的兼容承诺，也未在本轮启用线上部署。
+旧 `POST /api/profile-views/batch` 已退休：认证后返回空的 `410 Gone` 与 `Cache-Control: no-store`，不读取 profile store。App 已没有该端点的运行时调用；旧 ClientKit HTTP 类型保留为 deprecated，便于识别残留外部调用。即使新资源装配没有启用，也不会恢复旧裸资料响应。发布必须先保证新资源/资料服务可用并协调客户端升级；不提供旧客户端继续补全资料的兼容承诺，也未在本轮启用线上部署。
 
 ### 群成员与已读目录的资料边界
 
@@ -323,11 +323,11 @@ ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最�
 
 ### 精确公开 ID 查询与添加好友确认
 
-[`V2PublicIdentityResolution`](../../IMV2Core/Sources/IMV2Core/PublicIdentityResolution.swift) 为一次明确的精确 handle 发现定义独立结果：公开身份、查询账户、设备、观察时间、截止时间和响应时间。最长 60 秒，不包含头像、对象地址或可复用到其他资料上下文的授权。它没有加入批量 profile context；不能通过任意 UUID 批量发现陌生人。原有单条精确匹配、每用户查询预算和目标屏蔽查询者时的统一不可用语义保持不变；自己已屏蔽的目标仍可按原策略解析，以支持解除屏蔽。
+[`PublicIdentityResolution`](../../IMCore/Sources/IMCore/PublicIdentityResolution.swift) 为一次明确的精确 handle 发现定义独立结果：公开身份、查询账户、设备、观察时间、截止时间和响应时间。最长 60 秒，不包含头像、对象地址或可复用到其他资料上下文的授权。它没有加入批量 profile context；不能通过任意 UUID 批量发现陌生人。原有单条精确匹配、每用户查询预算和目标屏蔽查询者时的统一不可用语义保持不变；自己已屏蔽的目标仍可按原策略解析，以支持解除屏蔽。
 
-[`V2PublicIdentityResolutionService`](../../IMV2Server/Sources/IMV2ServerApplication/V2PublicIdentityResolutionService.swift) 在目录 I/O 前后读取认证结果，拒绝账户替换、撤销、截止已过或 handle 不匹配的结果。期限从第一次认证之前计时，并取两次认证截止与 60 秒上限的最小值；查询与排队不会延长有效期。它只依赖认证与目录端口，不依赖 storage/delivery，也不签发资源字节能力。该短期结果允许有界的旧观察窗口，不保证已经交付的名称在远端拉黑瞬间消失。
+[`PublicIdentityResolutionService`](../../IMServer/Sources/IMServerApplication/PublicIdentityResolutionService.swift) 在目录 I/O 前后读取认证结果，拒绝账户替换、撤销、截止已过或 handle 不匹配的结果。期限从第一次认证之前计时，并取两次认证截止与 60 秒上限的最小值；查询与排队不会延长有效期。它只依赖认证与目录端口，不依赖 storage/delivery，也不签发资源字节能力。该短期结果允许有界的旧观察窗口，不保证已经交付的名称在远端拉黑瞬间消失。
 
-`GET /v2/public-identities/resolve` 现在返回上述带期限的 Core 合同，成功及统一 not-found 响应为 `no-store`；`/me` 保持本人资料接口。ClientKit 验证账户、请求设备、规范化 handle、时间关系、60 秒上限及 8 KiB 响应上限，并从剩余期限扣除整个请求的单调耗时。裸旧响应明确拒绝。`resolve(handle:)` 继续仅供私聊、建群、添加成员、提及与屏蔽等命令解析目标；发现页面必须使用 `resolveForPresentation` 返回的内存快照，不能持久保存期限或拿它替代关系/群资料授权。
+`GET /api/public-identities/resolve` 现在返回上述带期限的 Core 合同，成功及统一 not-found 响应为 `no-store`；`/me` 保持本人资料接口。ClientKit 验证账户、请求设备、规范化 handle、时间关系、60 秒上限及 8 KiB 响应上限，并从剩余期限扣除整个请求的单调耗时。裸旧响应明确拒绝。`resolve(handle:)` 继续仅供私聊、建群、添加成员、提及与屏蔽等命令解析目标；发现页面必须使用 `resolveForPresentation` 返回的内存快照，不能持久保存期限或拿它替代关系/群资料授权。
 
 添加好友页在结果到期、修改输入、切后台或离开时立即清除结果；渲染和提交前都检查有效期及当前 handle。无自动刷新，用户明确重新查找才消耗新的目录预算。store 最多保留一个实际查询，替代需求取消并等待旧查询完成；迟到的成功或失败不能恢复旧名字或旧发送目标。服务端的好友请求、建群和成员变更仍分别执行原业务授权。新建私聊保留对端 ID 作为查询线索，标题和头像继续走私聊上下文的限期管线。
 
@@ -335,7 +335,7 @@ ClientKit 的 `conversationLookupContexts` 在一个 SQLite 读取快照内最�
 
 ### 入群申请与审批资料
 
-申请 HTTP 的提交、分页、取消和决策响应统一改为申请事实与 `applicant_user_id`；ClientKit 使用 `V2ClientGroupJoinRequest`，不再接收或长期保存申请者昵称、handle 和账户类型。服务端内部申请模型保持原状，实际审批命令与幂等身份不变。
+申请 HTTP 的提交、分页、取消和决策响应统一改为申请事实与 `applicant_user_id`；ClientKit 使用 `ClientGroupJoinRequest`，不再接收或长期保存申请者昵称、handle 和账户类型。服务端内部申请模型保持原状，实际审批命令与幂等身份不变。
 
 审批行使用独立的 `.groupJoinReview(roomID)` context，由共享资料/头像管线取得限期展示。房间 Actor 要求查看者为当前成员并拥有 `invite_members` 权限：owner 允许；其他角色按已有显式权限、空策略标记及默认管理员策略解析。目标必须仍有该房间的 pending 申请，不要求其已入群。普通 `.room(roomID)` 仍要求目标成员资格，不可互换；同房间两个 context 分别计入最多 8 个授权范围。控制域继续检查设备、资料和双向拉黑，审批不返回群昵称。签名后重新观察待审状态、成员和权限版本；已交付的展示/字节能力仍受原先明确的短期有效期约束，取消申请不会撤销已经到达客户端的字节。
 
@@ -349,17 +349,17 @@ HTTP 申请响应和内部 Actor profile proof 的 `permissionRevision` 字段�
 
 ## 个人资料更新、恢复与头像保留
 
-当前本人资料合同由 [`V2ProfilePatch`、`V2ProfileUpdateCommand` 和原操作回执](../../IMV2Core/Sources/IMV2Core/ProfileOperation.swift)定义。`displayName` 是 `unchanged | set(String)`；`avatar` 是 `unchanged | remove | set(V2AvatarReference)`。至少修改一个字段，名称沿用 NFC、空白规范化与公开名称校验。改昵称时保留 `avatar.unchanged`，不把表单曾读到的头像作为完整目标重写。
+当前本人资料合同由 [`ProfilePatch`、`ProfileUpdateCommand` 和原操作回执](../../IMCore/Sources/IMCore/ProfileOperation.swift)定义。`displayName` 是 `unchanged | set(String)`；`avatar` 是 `unchanged | remove | set(AvatarReference)`。至少修改一个字段，名称沿用 NFC、空白规范化与公开名称校验。改昵称时保留 `avatar.unchanged`，不把表单曾读到的头像作为完整目标重写。
 
-`PUT /v2/profile/me` 接收 `operation_id`、`expected_revision`、`patch` 和 `first_submission_deadline_ms`；`patch` 按 Core Codable 合同编码。请求体最多 8 KiB。冻结的命令保留 actor、operation ID、预期版本、规范化字段 patch 和首次提交截止，并据此计算版本化指纹。身份、语义字段或截止改变必须使用新的明确意图；token、attempt 等传输状态不参与指纹。首次截止使用服务端当前观察时间检查；已经存在的原回执不因本次重放时钟或截止而改变。
+`PUT /api/profile/me` 接收 `operation_id`、`expected_revision`、`patch` 和 `first_submission_deadline_ms`；`patch` 按 Core Codable 合同编码。请求体最多 8 KiB。冻结的命令保留 actor、operation ID、预期版本、规范化字段 patch 和首次提交截止，并据此计算版本化指纹。身份、语义字段或截止改变必须使用新的明确意图；token、attempt 等传输状态不参与指纹。首次截止使用服务端当前观察时间检查；已经存在的原回执不因本次重放时钟或截止而改变。
 
-成功读取 `GET /v2/profile/me` 直接返回 Core `V2ProfileView`；提交返回 `V2ProfileUpdateResult`，其中 `receipt` 与 `currentSnapshot` 分开。原回执绑定 actor、operation ID、fingerprint、终态和解决时间；`committed` 保存本次产生的 profile/visibility revision。后来 B 更新成功后重放 A，A 的原回执保持不变，而当前快照可以是 B 的较新版本。客户端独立保护快照 revision，不从 A 的成功回执回退当前资料。版本冲突、头像不可用和首次未受理过期也保存 `.rejected` 原回执，通过 HTTP 200 的明确业务结果返回；同 ID 不同指纹是冲突错误，不能据此创建替代。
+成功读取 `GET /api/profile/me` 直接返回 Core `ProfileView`；提交返回 `ProfileUpdateResult`，其中 `receipt` 与 `currentSnapshot` 分开。原回执绑定 actor、operation ID、fingerprint、终态和解决时间；`committed` 保存本次产生的 profile/visibility revision。后来 B 更新成功后重放 A，A 的原回执保持不变，而当前快照可以是 B 的较新版本。客户端独立保护快照 revision，不从 A 的成功回执回退当前资料。版本冲突、头像不可用和首次未受理过期也保存 `.rejected` 原回执，通过 HTTP 200 的明确业务结果返回；同 ID 不同指纹是冲突错误，不能据此创建替代。
 
-`POST /v2/profile/me/operations/recover` 接收 `operation_id`、`fingerprint`、`action = query | closeIfAbsent`，请求体最多 2 KiB，响应按 Core `V2ProfileOperationRecoveryResult` 编码。查询返回原 `receipt` 和可用的独立当前快照、`unresolved` 或 `fingerprintConflict`；无法取得当前 active 快照时可以只返回最小原回执。`unresolved`、404/403 或传输错误都不是未执行证明。关闭和提交在 [`PostgresV2ProfileUpdateStore`](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfileUpdateStore.swift) 内获取相同 actor/operation 咨询锁：已有终态返回原回执；不存在则原子记录 `closed`，迟到提交只能取得该关闭回执，不能修改资料。
+`POST /api/profile/me/operations/recover` 接收 `operation_id`、`fingerprint`、`action = query | closeIfAbsent`，请求体最多 2 KiB，响应按 Core `ProfileOperationRecoveryResult` 编码。查询返回原 `receipt` 和可用的独立当前快照、`unresolved` 或 `fingerprintConflict`；无法取得当前 active 快照时可以只返回最小原回执。`unresolved`、404/403 或传输错误都不是未执行证明。关闭和提交在 [`PostgresProfileUpdateStore`](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift) 内获取相同 actor/operation 咨询锁：已有终态返回原回执；不存在则原子记录 `closed`，迟到提交只能取得该关闭回执，不能修改资料。
 
 上述路由都经当前账户/设备鉴权，响应 `no-store`。生产 AccountServer 将恢复路由装配到已有 PostgreSQL 已认证请求限流 owner，使用独立 `profile-recovery` scope、cost 3；键绑定 user/device/scope，额度跨进程保留。该独立速率预算限制随机 ID 查询与墓碑写入，不另设无界内存计数。当前没有新增永久回执的 lifetime 总量 quota，不将速率保护宣称为总存储容量验收。
 
-当前 canonical PostgreSQL schema 为 `im-v2-current-56`。`public_profile_update_operations` 保存 `fingerprint_version`、32 字节 `request_fingerprint`、`outcome_kind`、可选 `result_revision`、强类型编码的不可变 `receipt` 与 `created_at`。只有 committed 必须具有正 result revision，rejected/closed 不携带成功版本。触发器禁止修改或删除原回执，housekeeping 不再按时间清理这张表；永久关闭栅栏和原结果不会在普通保留窗口后失效。启动 readiness 与 SQL contract 检查当前表形、指纹/回执字段、结果约束与不可变触发器。直接采用全新当前建库合同，不提供旧全量资料 PUT、旧操作记录或历史 schema 兼容。
+当前 canonical PostgreSQL schema 为 `im-current-56`。`public_profile_update_operations` 保存 `fingerprint_version`、32 字节 `request_fingerprint`、`outcome_kind`、可选 `result_revision`、强类型编码的不可变 `receipt` 与 `created_at`。只有 committed 必须具有正 result revision，rejected/closed 不携带成功版本。触发器禁止修改或删除原回执，housekeeping 不再按时间清理这张表；永久关闭栅栏和原结果不会在普通保留窗口后失效。启动 readiness 与 SQL contract 检查当前表形、指纹/回执字段、结果约束与不可变触发器。直接采用全新当前建库合同，不提供旧全量资料 PUT、旧操作记录或历史 schema 兼容。
 
 实际资料修改仍在账户资料行锁内检查预期 revision，再按固定顺序锁定新旧媒体。新头像要求本人 account home、`user_avatar` 用途、available 图片、当前 generation 的 active placement，以及该代完整 ready 的 128/256 头像变体。取得媒体锁后重新读取数据库时间检查绑定期限和首次提交截止；不能凭请求开始时仍有效而绑定等待期间已过期的资源。
 
@@ -373,25 +373,25 @@ HTTP 申请响应和内部 Actor profile proof 的 `permissionRevision` 字段�
 
 群头像 binding 与 GC 共用精确媒体锁；绑定中的媒体不进入回收。新绑定在取得全部媒体锁后重新观察数据库时间，不让队列和锁等待延长已过期的上传绑定窗口。替换/移除后将旧媒体保留到至少本次持锁观察时间后 120 秒，覆盖此前已签发字节能力的最长截止；不能以较早的命令开始时间缩短这个保护期。表和幂等回执直接定义在 canonical schema，并属于启动 readiness 合同。
 
-读取由房间 Actor 给出当前成员资格、avatar revision、resource generation、activation 和观察时间。控制服务单独验证账户/设备；签发后再次读取权限、资源和 owner 路由。`V2GroupAvatarPresentation` 将展示期限限制为最早相关观察后至多 300 秒，下载期限至多 120 秒，并进一步受设备与 activation 截止约束。返回值不进入持久资料表或 journal。个人资料批量签发同样增加了签名后的控制事实和房间权限复核。
+读取由房间 Actor 给出当前成员资格、avatar revision、resource generation、activation 和观察时间。控制服务单独验证账户/设备；签发后再次读取权限、资源和 owner 路由。`GroupAvatarPresentation` 将展示期限限制为最早相关观察后至多 300 秒，下载期限至多 120 秒，并进一步受设备与 activation 截止约束。返回值不进入持久资料表或 journal。个人资料批量签发同样增加了签名后的控制事实和房间权限复核。
 
-Account 已装配 `GET /v2/rooms/{roomID}/avatar`，成功响应 `Cache-Control: no-store`。ClientKit 的 `V2HTTPGroupAvatarPresentationClient` 验证房间/账户/设备一致，拒绝进入对象目标的业务 token，并区分权限拒绝与临时故障。App 已在群会话列表和聊天标题消费展示租约；群头像管理界面已接入，但上传 capability 仍关闭，完整 UI 与跨 owner/GC 并发验收之前不能宣称群头像读写端到端可用。
+Account 已装配 `GET /api/rooms/{roomID}/avatar`，成功响应 `Cache-Control: no-store`。ClientKit 的 `HTTPGroupAvatarPresentationClient` 验证房间/账户/设备一致，拒绝进入对象目标的业务 token，并区分权限拒绝与临时故障。App 已在群会话列表和聊天标题消费展示租约；群头像管理界面已接入，但上传 capability 仍关闭，完整 UI 与跨 owner/GC 并发验收之前不能宣称群头像读写端到端可用。
 
-`V2GroupAvatarPresentationRepository` 按账户、设备、房间及可见 activation 管理内存授权。同房间并发需求合并；单仓库最多 2 个远程读取、128 个待处理房间、512 个等待者、256 个 activation，展示缓存至多 2 MiB / 256 个房间。页面重入即使有磁盘图片也重新授权；一个等待者取消不影响其他消费者。最后一个等待者退出时取消旧读取，但直到它真正结束才释放并发名额；旧响应不能满足新页面的需求。只有明确拒绝和服务端限流进入有界冷却，网络故障不记为不可见。
+`GroupAvatarPresentationRepository` 按账户、设备、房间及可见 activation 管理内存授权。同房间并发需求合并；单仓库最多 2 个远程读取、128 个待处理房间、512 个等待者、256 个 activation，展示缓存至多 2 MiB / 256 个房间。页面重入即使有磁盘图片也重新授权；一个等待者取消不影响其他消费者。最后一个等待者退出时取消旧读取，但直到它真正结束才释放并发名额；旧响应不能满足新页面的需求。只有明确拒绝和服务端限流进入有界冷却，网络故障不记为不可见。
 
 展示与下载期限根据服务端时间映射到单调时钟，并保守扣除完整往返时长。读回复和复用展示前都核对本地头像失效版本；图片解码完成后再次核对 room state、resource generation、membership revision 与 activation。每个 activation 最多一个有界失效订阅；其他页面收到明确拒绝、新版本或已知过时响应时，按房间通知已经展示的消费者立即隐藏旧像素。尚未获准的等待者直接处理请求结果，不以自身失败通知重置重试预算。UI 只在可见且前台时显示，按展示截止清除；后台、权限失效或账户切换撤销 activation。共享字节缓存和已解码图片始终不能代替展示授权。本地管理 journal 的 claim/重试只通知管理状态，不让所有可见头像重新授权；真正的 room-log 版本变化仍触发展示失效。
 
-管理入口为 `POST /v2/rooms/{roomID}/avatar`，请求体限制 8 KiB，只接收 Core 的冻结命令；路径与命令 room 必须一致。控制库先验证活跃账户/设备，再调用 `V2RoomRefAdministrationClient` 的用户通道，绝不直接写 owner 表或调用对象服务。单进程最多 32 个并行命令，同设备最多一个，不排无限队列。授权预算从控制查询开始计时，最多 10 秒，并收紧至设备剩余有效期；同一个截止传给 RoomRef。已进入执行的命令可能与后续设备撤销并发，不能把后来撤权当成已提交操作的回滚证明。
+管理入口为 `POST /api/rooms/{roomID}/avatar`，请求体限制 8 KiB，只接收 Core 的冻结命令；路径与命令 room 必须一致。控制库先验证活跃账户/设备，再调用 `RoomRefAdministrationClient` 的用户通道，绝不直接写 owner 表或调用对象服务。单进程最多 32 个并行命令，同设备最多一个，不排无限队列。授权预算从控制查询开始计时，最多 10 秒，并收紧至设备剩余有效期；同一个截止传给 RoomRef。已进入执行的命令可能与后续设备撤销并发，不能把后来撤权当成已提交操作的回滚证明。
 
-成功或幂等重放都返回原始提交回执，并绑定账户、设备及完整命令。版本冲突与幂等载荷冲突返回不同的 409 结果；资源未就绪为 422，房间权限拒绝为 403，过载为带有界 `Retry-After` 的 429。ClientKit 的 `V2GroupAvatarCommandSubmitting` / HTTP 实现检查回复身份、完整命令、回执内容与 HTTP 状态是否相符；网络故障和 503 保留为结果未知。业务拒绝只描述本次尝试，不证明另一个在途尝试已永久关闭。
+成功或幂等重放都返回原始提交回执，并绑定账户、设备及完整命令。版本冲突与幂等载荷冲突返回不同的 409 结果；资源未就绪为 422，房间权限拒绝为 403，过载为带有界 `Retry-After` 的 429。ClientKit 的 `GroupAvatarCommandSubmitting` / HTTP 实现检查回复身份、完整命令、回执内容与 HTTP 状态是否相符；网络故障和 503 保留为结果未知。业务拒绝只描述本次尝试，不证明另一个在途尝试已永久关闭。
 
-ClientKit 已增加独立的 `V2GroupAvatarIntent`、SQLite journal 与 `V2GroupAvatarIntentEngine`。冻结时核对本地账户绑定、room、用途与 media，并登记上传依赖；同一 room 只允许一个未结束的意图。发送前在事务中标记 `submission_started` 并领取 30 秒 claim，之后不再以资源上传期限决定能否重放原命令。旧 claim 的失败不能覆盖新尝试，迟到且匹配原命令的提交回执仍可确认成功。重启与快照替换保留未知结果；退群或资料投影被清除也不能删除原命令。
+ClientKit 已增加独立的 `GroupAvatarIntent`、SQLite journal 与 `GroupAvatarIntentEngine`。冻结时核对本地账户绑定、room、用途与 media，并登记上传依赖；同一 room 只允许一个未结束的意图。发送前在事务中标记 `submission_started` 并领取 30 秒 claim，之后不再以资源上传期限决定能否重放原命令。旧 claim 的失败不能覆盖新尝试，迟到且匹配原命令的提交回执仍可确认成功。重启与快照替换保留未知结果；退群或资料投影被清除也不能删除原命令。
 
 恢复引擎单次最多扫描 16 个意图、同时运行 2 个操作、接纳 64 个等待者；页面取消仅取消自己的等待。网络故障以指数退避重试，最多自动尝试 5 次，第 5 次期间崩溃也不重置计数，之后进入 `needsAttention`。显式重试复用原命令；权限拒绝、冲突和资源不可用也保留原意图等待处理。只有从未提交的准备状态可以直接取消，并在同一 SQLite 事务记录上传清理需求。`needsAttention` 不是完整终态。App 账户运行时已构造提交/恢复端口并接入持久资源恢复循环，关闭账户同时停止管理服务的准入与群头像意图引擎，再关闭共用上传引擎，并等待所有管理操作实际结束。
 
-服务端新增 `POST /v2/rooms/{roomID}/avatar/recovery`，接收原命令与 `query` / `closeIfAbsent`。查询不存在时只返回 unresolved；关闭在原操作锁和 activation 栅栏内，先返回已提交回执，否则写入永久关闭记录。关闭绑定原 actor、operation、room、media 和预期版本；载荷不符返回冲突。恢复只操作调用者自己的命令，控制库继续校验账户/设备，故可以在退群后确认旧操作。已关闭命令的普通提交返回 410；客户端将此视为待恢复提示，必须通过匹配完整请求的恢复响应消费关闭证明，不以一个 HTTP 状态码自行创建新操作。
+服务端新增 `POST /api/rooms/{roomID}/avatar/recovery`，接收原命令与 `query` / `closeIfAbsent`。查询不存在时只返回 unresolved；关闭在原操作锁和 activation 栅栏内，先返回已提交回执，否则写入永久关闭记录。关闭绑定原 actor、operation、room、media 和预期版本；载荷不符返回冲突。恢复只操作调用者自己的命令，控制库继续校验账户/设备，故可以在退群后确认旧操作。已关闭命令的普通提交返回 410；客户端将此视为待恢复提示，必须通过匹配完整请求的恢复响应消费关闭证明，不以一个 HTTP 状态码自行创建新操作。
 
-ClientKit 通过独立的 `V2GroupAvatarOperationRecovering` 端口恢复，不接触对象存储或分发适配器。HTTP 实现检查账户、设备、完整命令及请求动作，回复最多 16 KiB。恢复动作在 I/O 前落盘，重启继续查询或关闭原操作；已请求的关闭不能被后来的查询降级。旧在途提交返回成功仍可确认，旧失败则释放自己的 claim，让持久化的关闭请求继续执行。过期查询不能清除新的 claim 或关闭动作；相互矛盾的成功/关闭证明被拒绝。
+ClientKit 通过独立的 `GroupAvatarOperationRecovering` 端口恢复，不接触对象存储或分发适配器。HTTP 实现检查账户、设备、完整命令及请求动作，回复最多 16 KiB。恢复动作在 I/O 前落盘，重启继续查询或关闭原操作；已请求的关闭不能被后来的查询降级。旧在途提交返回成功仍可确认，旧失败则释放自己的 claim，让持久化的关闭请求继续执行。过期查询不能清除新的 claim 或关闭动作；相互矛盾的成功/关闭证明被拒绝。
 
 收到永久关闭证明后保留 `closed / awaitingDecision` 记录及源文件。明确放弃才记为 abandoned；明确重提则以新读取的 revision，在同一事务分配新的群头像 operation、MediaID 和上传 operation/job，并保留源文件。重复点击返回同一替代意图，原关闭证明始终保留。旧上传可取消，但新意图继续保护共用文件。当前 canonical schema 直接定义完整 journal；同版本重启保留冻结命令、回执和在途 claim。
 
@@ -419,7 +419,7 @@ ClientKit 通过独立的 `V2GroupAvatarOperationRecovering` 端口恢复，不�
 
 “待处理群头像”账户入口、独立列表页面及其页面 store 已移除。用户在群设置的“群头像”页面查看更新进度，确定失败后可重试或取消；不再要求用户理解操作日志、确认结果或停止未知提交。资源传输详情原有的关联跳转直接通过群头像管理工厂构造原页面，不依赖已删除的列表 store。
 
-[账户意图引擎](../../IMV2ClientKit/Sources/IMV2ClientKit/V2GroupAvatarIntentEngine.swift) 保留原操作身份和持久化日志。提交达到重试上限、发生明确拒绝或旧日志停在已提交的 `needsAttention` 时，[自动恢复策略](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2GroupAvatarAutomaticRecovery.swift) 切换到 `closeIfAbsent`：查询已提交回执，或取得永久未生效证明，绝不创建替代命令。恢复本身失败后按分钟退避继续，并保留服务端冷却时间；账户调度同时观察这些恢复记录，关闭页面和重启不会取消恢复责任。
+[账户意图引擎](../../IMClientKit/Sources/IMClientKit/GroupAvatarIntentEngine.swift) 保留原操作身份和持久化日志。提交达到重试上限、发生明确拒绝或旧日志停在已提交的 `needsAttention` 时，[自动恢复策略](../../IMClientKit/Sources/IMClientKit/GRDBGroupAvatarAutomaticRecovery.swift) 切换到 `closeIfAbsent`：查询已提交回执，或取得永久未生效证明，绝不创建替代命令。恢复本身失败后按分钟退避继续，并保留服务端冷却时间；账户调度同时观察这些恢复记录，关闭页面和重启不会取消恢复责任。
 
 收到本人的明确退群状态后，尚未提交的头像更改自动取消；已经提交的操作先取得成功回执或永久关闭证明，关闭后自动释放资源，无需用户再打开管理页。缺少房间投影本身不作为退群证明，避免启动或快照替换期间误清理。仍在群内的确定失败保留原素材供群设置内重试，重提仍需当前管理权限及头像版本。恢复期间不显示手动“确认结果”和“停止这次更改”。
 
@@ -427,11 +427,11 @@ ClientKit 通过独立的 `V2GroupAvatarOperationRecovering` 端口恢复，不�
 
 ## 账户任务所有权与构造清理
 
-`V2ResourceOperationScope` 将控制请求和 journal 访问也纳入账户关闭边界。上传引擎的 prepare、能力刷新、取消和文件释放，以及群头像重试/查询/关闭/替代等入口，都先登记操作；普通资源和发送服务最多 32 个已接收操作，群头像意图引擎最多 64 个，App 管理编排服务最多 16 个。调用者取消会传给自己的操作，但名额直到实际任务结束才释放。已有共享上传/提交仍保留独立等待者语义，页面退出不能自行撤销未知业务提交。
+`ResourceOperationScope` 将控制请求和 journal 访问也纳入账户关闭边界。上传引擎的 prepare、能力刷新、取消和文件释放，以及群头像重试/查询/关闭/替代等入口，都先登记操作；普通资源和发送服务最多 32 个已接收操作，群头像意图引擎最多 64 个，App 管理编排服务最多 16 个。调用者取消会传给自己的操作，但名额直到实际任务结束才释放。已有共享上传/提交仍保留独立等待者语义，页面退出不能自行撤销未知业务提交。
 
 关闭先停止准入，再取消并等待已登记任务、共享 flight 和恢复循环。即使底层传输忽略取消，也等它真正返回后才能关闭数据库或文件所有者；迟到的控制结果不能发起下一次网络请求或发布新状态。已经取得的匹配业务终态证明仍在排空期间按原合同持久保存。重复关闭同样等待尚未结束的工作，不能把发送取消信号视为已经结束。关闭是本机生命周期事实，不是远端操作的永久关闭证明。
 
-App 使用 `V2AccountActivationScope` 持有构造中的账户资源。初始化失败、取消或认证代次失效而提前返回时，按依赖倒序清理已经构造的服务；一项清理失败不跳过剩余服务。所有可抛错构造和权限复核完成后，在没有中途挂起的区间将资源交给 AppStore，再启动资源恢复循环。媒体关闭捕获原所有者后清空对应字段，避免等待完成后误清空新的账户实例；源文件继续按照 journal 保留策略处理。后续仍需真实登录/退出/切账户与全部管理 UI 的集成验收。
+App 使用 `AccountActivationScope` 持有构造中的账户资源。初始化失败、取消或认证代次失效而提前返回时，按依赖倒序清理已经构造的服务；一项清理失败不跳过剩余服务。所有可抛错构造和权限复核完成后，在没有中途挂起的区间将资源交给 AppStore，再启动资源恢复循环。媒体关闭捕获原所有者后清空对应字段，避免等待完成后误清空新的账户实例；源文件继续按照 journal 保留策略处理。后续仍需真实登录/退出/切账户与全部管理 UI 的集成验收。
 
 ## 发送结果与原始文件保护
 
@@ -445,7 +445,7 @@ App 使用 `V2AccountActivationScope` 持有构造中的账户资源。初始化
 
 ## 本地文件的播放、预览和分享
 
-`V2DownloadedConversationMedia` 只提供缓存线索；每个缩略图解码、播放器和系统分享操作必须向原账户下载器取得自己的 `V2ConversationMediaFileLease`。下载器校验当前已发布文件、资源身份、所属目录及常规非符号链接文件；文件已淘汰、撤回、被替代或账户关闭时拒绝新的借用。令牌按独立 ID 幂等释放，最多 64 个；最后一个使用者退出才允许清理。文件借用只保护磁盘生命周期，不代替服务端下载授权或资料展示 lease。
+`DownloadedConversationMedia` 只提供缓存线索；每个缩略图解码、播放器和系统分享操作必须向原账户下载器取得自己的 `ConversationMediaFileLease`。下载器校验当前已发布文件、资源身份、所属目录及常规非符号链接文件；文件已淘汰、撤回、被替代或账户关闭时拒绝新的借用。令牌按独立 ID 幂等释放，最多 64 个；最后一个使用者退出才允许清理。文件借用只保护磁盘生命周期，不代替服务端下载授权或资料展示 lease。
 
 附件每次重新授权下载后发布随机后缀的新本地代次，不覆盖正在播放/分享的原文件，也不让旧缩略图缓存混入新内容。旧代次禁止新借用，现有使用者仍可完成；撤回同样先禁止新借用，取消该资源的在途下载，再等待现有使用者释放后删除。不可合作的迟到下载也在发布前检查取消。维护跳过正在写入的 `.partial`，所有固定文件仍计入字节预算；额度不足时拒绝新 I/O。头像与附件共同限制最多 4 个实际下载。
 

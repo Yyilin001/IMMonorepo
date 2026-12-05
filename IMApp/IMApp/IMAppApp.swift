@@ -9,25 +9,16 @@ import SwiftUI
 
 /// 应用入口。
 ///
-/// 它把推送代理接入 SwiftUI 生命周期，并把根视图的创建交给 `V2RootView`。
+/// 它把推送代理接入 SwiftUI 生命周期，并把根视图的创建交给 `RootView`。
 @main
 struct IMAppApp: App {
-    @UIApplicationDelegateAdaptor(V2AppPushDelegate.self) private var appPushDelegate
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-v2-mock-preview") {
-                    V2MockPreview().tint(V2VisualStyle.accent)
-                } else {
-                    V2RootView(appPushDelegate: appPushDelegate).tint(V2VisualStyle.accent)
-                }
-                #else
-                V2RootView(appPushDelegate: appPushDelegate).tint(V2VisualStyle.accent)
-                #endif
-            }
-            .background(V2KeyboardDismissal())
+            RootView(configuration: appDelegate.launchConfiguration, store: appDelegate.store)
+                .tint(VisualStyle.accent)
+                .background(KeyboardDismissal())
         }
     }
 }

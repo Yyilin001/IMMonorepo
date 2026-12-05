@@ -6,13 +6,13 @@
 
 只在客户端收到 access/refresh 后保存服务端撤销能力，无法覆盖响应完全丢失。只让客户端提前生成一个秘密也不够：取消可能在签发之前到达，查询“设备尚不存在”后返回，随后签发仍会成功。取消必须能留下阻止后续签发的持久记录。
 
-新增 V2DeviceRegistrationCancellationProof 使用独立用途前缀和 256 位随机值，不可作为会话撤销能力、access token 或 refresh credential 使用。完整请求由 device ID、注册 operation ID、证明和毫秒级 issue-before 截止构成，必须在客户端首次请求前持久保存，后续重试原样复用。UUID 在边界规范化；截止在解码时验证，服务端首次接受时还限制为未来 24 小时以内。
+新增 DeviceRegistrationCancellationProof 使用独立用途前缀和 256 位随机值，不可作为会话撤销能力、access token 或 refresh credential 使用。完整请求由 device ID、注册 operation ID、证明和毫秒级 issue-before 截止构成，必须在客户端首次请求前持久保存，后续重试原样复用。UUID 在边界规范化；截止在解码时验证，服务端首次接受时还限制为未来 24 小时以内。
 
 服务端只保存这四个字段的带用途域摘要，不保存明文证明。取消接口将不接受 user ID；只有经过账号因子验证的签发事务可以把该摘要绑定到实际账号与设备会话。
 
 ## 事务实现
 
-新 V2CancellableDeviceRegistration 要求可信注册的 device/operation 与取消证明匹配。PostgreSQL 先取得证明摘要锁，再取得既有账号锁和设备锁；签发截止在设备行锁取得后检查。取消和签发始终按相同顺序持锁，避免一个从账号锁等待证明锁、另一个反向等待的死锁。
+新 CancellableDeviceRegistration 要求可信注册的 device/operation 与取消证明匹配。PostgreSQL 先取得证明摘要锁，再取得既有账号锁和设备锁；签发截止在设备行锁取得后检查。取消和签发始终按相同顺序持锁，避免一个从账号锁等待证明锁、另一个反向等待的死锁。
 
 取消先完成时，保存无账号的 cancelled 记录；相同证明的后续签发被拒绝。签发先完成时，设备行、access/refresh、服务端撤销能力、有限期加密重放、配额和取消证明绑定同时提交。取消随后通过绑定的账号及会话 created/expires 时间验证目标，调用同一条设备/令牌/Push/事件撤销 SQL，并与 cancelled 标记同时提交。失败不能留下“已取消”标记却保留活动凭据。
 
@@ -22,7 +22,7 @@
 
 ## 存储与迁移
 
-PostgreSQL 当前合同升级至 im-v2-current-29，新增 device_registration_cancellations。记录只允许“已取消且未绑定账号”或“完整绑定账号与会话”两种状态；已绑定设备有部分唯一索引。启动检查验证列、精确约束定义和有效唯一索引，版本号不能替代约束。
+PostgreSQL 当前合同升级至 im-current-29，新增 device_registration_cancellations。记录只允许“已取消且未绑定账号”或“完整绑定账号与会话”两种状态；已绑定设备有部分唯一索引。启动检查验证列、精确约束定义和有效唯一索引，版本号不能替代约束。
 
 受控 28→29 迁移增加新表而保留已有凭据，不给历史操作补造取消证明。开发测试的旧迁移链追加该迁移；此变更没有执行生产迁移或部署。没有启用记录 GC：未来清理必须区分未签发截止和已绑定会话截止，不能在 issue-before 后删除仍可取消活动会话的绑定。该保留策略继续属于 B15/D04 的开放工作。
 

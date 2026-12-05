@@ -1,4 +1,4 @@
-# V2 文档索引
+# 文档索引
 
 这一页只回答一个问题：**哪个文件是当前合同？**
 
@@ -17,10 +17,10 @@
 | 如何判断测试是否有独立验证价值（首轮治理台账） | [测试有效性治理](test-governance-audit.md) |
 | 账号密码变更、离线恢复码、断言版本与登录限流 | [账号认证生命周期](account-authentication-lifecycle.md) |
 | 系统由哪些组件组成、消息怎么流动 | [当前系统架构](../current-system-map.md) |
-| 现在有哪些能力、证据到什么等级 | [当前实现与发布证据](../../IMV2/docs/implementation-status.md) |
+| 现在有哪些能力、证据到什么等级 | [当前实现与发布证据](../../IM/docs/implementation-status.md) |
 | 47 项问题的当前状态、未关闭项 | [当前问题状态表](status.md) |
-| 为什么这样设计（设计决定与状态） | [ADR 登记册](../../IMV2/docs/ADR-REGISTER.md) |
-| 还有哪些外部风险没有关闭 | [开放风险登记表](../../IMV2/docs/10-operations/residual-risk-register.md) |
+| 为什么这样设计（设计决定与状态） | [ADR 登记册](../../IM/docs/ADR-REGISTER.md) |
+| 还有哪些外部风险没有关闭 | [开放风险登记表](../../IM/docs/10-operations/residual-risk-register.md) |
 | 某个结论是怎么验证出来的 | [验证运行记录索引](verification-records.md) |
 | 房间日志改造的最终范围与完成清单 | [实施与验收记录](room-log-only-implementation.md) |
 | 房间日志阶段负载、重启和个人事件证据 | [当前版本运行验收](room-log-current-runtime-2026-09-13.md) |
@@ -40,9 +40,9 @@
 | 主题 | 当前合同 | 覆盖 |
 | --- | --- | --- |
 | 组件边界、数据流、投递事实链 | [当前系统架构](../current-system-map.md) | — |
-| 能力矩阵、schema 与协议政策、总门禁 | [当前实现与发布证据](../../IMV2/docs/implementation-status.md) | — |
-| 设计决定与批准状态 | [ADR 登记册](../../IMV2/docs/ADR-REGISTER.md) | — |
-| 外部发布缺口与关闭条件 | [开放风险登记表](../../IMV2/docs/10-operations/residual-risk-register.md) | E01–E10 |
+| 能力矩阵、schema 与协议政策、总门禁 | [当前实现与发布证据](../../IM/docs/implementation-status.md) | — |
+| 设计决定与批准状态 | [ADR 登记册](../../IM/docs/ADR-REGISTER.md) | — |
+| 外部发布缺口与关闭条件 | [开放风险登记表](../../IM/docs/10-operations/residual-risk-register.md) | E01–E10 |
 
 ### 认证、注册与设备生命周期
 
@@ -177,5 +177,5 @@
 
 - 新增或修订合同：直接改对应合同文档，**不要**在状态文档或实现状态文档里追加"最新补充"段落。
 - 过程记录和一次性实验必须说明源码、环境与执行结果；被替换的文档删除，必要引用使用固定 Git 提交。
-- 状态变化：只更新 [当前问题状态表](status.md) 的状态列；能力与证据等级变化更新 [当前实现与发布证据](../../IMV2/docs/implementation-status.md)。
-- 提交前运行 `bash scripts/check_v2_document_links.sh`，链接必须为零断链。
+- 状态变化：只更新 [当前问题状态表](status.md) 的状态列；能力与证据等级变化更新 [当前实现与发布证据](../../IM/docs/implementation-status.md)。
+- 提交前运行 `bash scripts/check_document_links.sh`，链接必须为零断链。

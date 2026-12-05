@@ -2,7 +2,7 @@
 
 对应 B04/B11/D07；2026-09-05。状态为实施中，不能据此宣布跨 owner 转发或完整内容版本受众已经验收。
 
-历史实现记录中的 v1/v2 指纹、投递模式和迁移脚本已被当前房间日志架构替代。
+历史实现记录中的 v1/api 指纹、投递模式和迁移脚本已被当前房间日志架构替代。
 当前接受成员权威来自 message_send_completions，普通发送与转发统一 v3；见[接受记录合同](message-send-contract.md)。
 终态读取与尚未完成的载荷清理见[现行边界](forward-terminal-payload-retention.md)。
 
@@ -61,9 +61,9 @@ schema 8 为 pair 增加 nullable source revision；只有旧记录可以保持�
 
 ## 协议 23 / Schema 10：源定位与选中版本
 
-`V2ForwardMessageReference` 显式包含 roomID、messageID 和有界正 revision；JSON 解码重新验证版本，不允许默认版本。命令按 messageID 拒绝重复源，即使两个输入声称不同房间/版本。wire 保留旧 field 2 及 source_message_ids 名字，不重新使用其编号；新 sources 使用 field 4，网关拒绝缺失、空房间、零/越界版本和重复源。
+`ForwardMessageReference` 显式包含 roomID、messageID 和有界正 revision；JSON 解码重新验证版本，不允许默认版本。命令按 messageID 拒绝重复源，即使两个输入声称不同房间/版本。wire 保留旧 field 2 及 source_message_ids 名字，不重新使用其编号；新 sources 使用 field 4，网关拒绝缺失、空房间、零/越界版本和重复源。
 
-App 勾选时保存源引用，确认时按原 room sequence 排序。后续编辑、撤回或窗口刷新不能把引用变成另一版本，也不能静默漏掉已选但移出窗口的消息；服务端按最新授权拒绝失效来源。初读只在所声明房间查消息，授权通过但 content revision 与选中版本不同返回 SOURCE_CHANGED；房间错误仍为 NOT_FOUND。pair client ID 与 source_room_id/source_content_revision 同事务持久绑定，成功或待定 pair 改动任一字段重试均返回 IDEMPOTENCY_CONFLICT。已成功的精确引用可在源以后修改/撤回后恢复原结果。内部发送 v1/v2 指纹字节不变。
+App 勾选时保存源引用，确认时按原 room sequence 排序。后续编辑、撤回或窗口刷新不能把引用变成另一版本，也不能静默漏掉已选但移出窗口的消息；服务端按最新授权拒绝失效来源。初读只在所声明房间查消息，授权通过但 content revision 与选中版本不同返回 SOURCE_CHANGED；房间错误仍为 NOT_FOUND。pair client ID 与 source_room_id/source_content_revision 同事务持久绑定，成功或待定 pair 改动任一字段重试均返回 IDEMPOTENCY_CONFLICT。已成功的精确引用可在源以后修改/撤回后恢复原结果。内部发送 v1/api 指纹字节不变。
 
 当前 schema 直接保存转发操作的来源房间与版本，身份保护 trigger 拒绝修改这些字段，Swift/SQL 启动门禁要求完整结构。新环境安装规范 schema；不回填旧操作、不执行历史升级链。
 
@@ -73,17 +73,17 @@ SQLite 的 bindForwardSourceReferences 迁移为普通 pending command、parent 
 
 ## Owner 路由与分块 UUID
 
-`V2RoutedForwardMessagesService` 在多物理位置时，对源/目标房间做一次有界控制目录查询，选择配置中对应的 owner service。若某房间不存在，仅回退为最多 110 个已知请求房间的目录点查，使其他 pair 仍可完成；目录故障和未知配置 owner 都不会触发另一个数据库读取。默认最多四个目标并发，每个目标按源顺序处理连续同库区段，结果仍按 source×target 原序排列。同库判断使用配置的 database URL/schema 物理键，逻辑 shard ID 不同本身不意味着跨库。
+`RoutedForwardMessagesService` 在多物理位置时，对源/目标房间做一次有界控制目录查询，选择配置中对应的 owner service。若某房间不存在，仅回退为最多 110 个已知请求房间的目录点查，使其他 pair 仍可完成；目录故障和未知配置 owner 都不会触发另一个数据库读取。默认最多四个目标并发，每个目标按源顺序处理连续同库区段，结果仍按 source×target 原序排列。同库判断使用配置的 database URL/schema 物理键，逻辑 shard ID 不同本身不意味着跨库。
 
 启动装配为转发复用普通写入的 owner store 与现有 policy/credit pool，消除固定 control DB 和重复创建 credit pool 的路径。真实两库测试在同一专用 PostgreSQL 实例的两个数据库运行：第二库消息不在 control DB 中，库内转发成功；两方向跨库组合均明确拒绝、无额外消息/forward operation/completion，源后来撤回后精确已完成 pair 可恢复原结果。多库路由、混合逻辑/物理拓扑、未知房间、未知 owner、目录/owner 故障及有界并发均有回归；这不表示持久跨库复制已经完成。
 
-跨层验证另发现原 SQLite 懒分块 operation ID 为 parentUUID-f0，而服务端 PostgreSQL 路径要求 UUID。此前可在假传输上通过，实际服务在查询前即失败。新 `V2ForwardChunkIdentity` 用独立 domain、父 UUID 的 16 字节和 big-endian UInt64 chunk index 做 SHA-256，取前 16 字节并设置应用定义 UUID 的版本/variant 位；父计划相同且序号相同总是同一 UUID，UUID 字典顺序不再被用作分块顺序。独立 Python 夹具：父 00000000-0000-0000-0000-00000000f001 / chunk 0 → 59993946-8967-8ccb-9846-764840d87627。Core、客户端 protobuf 及真实 PostgreSQL 接受均验证这一合同。
+跨层验证另发现原 SQLite 懒分块 operation ID 为 parentUUID-f0，而服务端 PostgreSQL 路径要求 UUID。此前可在假传输上通过，实际服务在查询前即失败。新 `ForwardChunkIdentity` 用独立 domain、父 UUID 的 16 字节和 big-endian UInt64 chunk index 做 SHA-256，取前 16 字节并设置应用定义 UUID 的版本/variant 位；父计划相同且序号相同总是同一 UUID，UUID 字典顺序不再被用作分块顺序。独立 Python 夹具：父 00000000-0000-0000-0000-00000000f001 / chunk 0 → 59993946-8967-8ccb-9846-764840d87627。Core、客户端 protobuf 及真实 PostgreSQL 接受均验证这一合同。
 
-SQLite `useUUIDForwardChunkIdentities` 只重写 pending 且精确匹配旧 parent-findex 的不可发送身份，保留 retry count/deadline、源引用、父计数；有效 UUID 和所有终态记录都不改写。未知 opaque 身份取消剩余计划并要求重选，不自行解释成新操作；同一旧 completed chunk 的摘要确认仍不增加计数。网关将非 UUID 操作 ID 明确映射为 INVALID_ARGUMENT。此修复不改变协议 23 或 schema 10，也不改变发送 v1/v2 指纹。
+SQLite `useUUIDForwardChunkIdentities` 只重写 pending 且精确匹配旧 parent-findex 的不可发送身份，保留 retry count/deadline、源引用、父计数；有效 UUID 和所有终态记录都不改写。未知 opaque 身份取消剩余计划并要求重选，不自行解释成新操作；同一旧 completed chunk 的摘要确认仍不增加计数。网关将非 UUID 操作 ID 明确映射为 INVALID_ARGUMENT。此修复不改变协议 23 或 schema 10，也不改变发送 v1/api 指纹。
 
 ## Schema 11：源端不可变 export（尚未接入跨库投递）
 
-`PostgresV2ForwardExportStore.prepare` 只访问明确指定的 source owner 数据库。事务先锁 pair 幂等键，再锁一个源房间；在房间锁内核对本地 shard/owner epoch、历史与当前成员区间、精确编辑版本受众、未撤回正文、富文本实体及全部附件引用。媒体对象按 UUID 排序加锁，任何已撤销引用、失效素材或版本不符都会拒绝整个副本。过程中没有 target RPC、远程房间查询或目标接受动作。
+`PostgresForwardExportStore.prepare` 只访问明确指定的 source owner 数据库。事务先锁 pair 幂等键，再锁一个源房间；在房间锁内核对本地 shard/owner epoch、历史与当前成员区间、精确编辑版本受众、未撤回正文、富文本实体及全部附件引用。媒体对象按 UUID 排序加锁，任何已撤销引用、失效素材或版本不符都会拒绝整个副本。过程中没有 target RPC、远程房间查询或目标接受动作。
 
 `message_forward_exports` 同时保存源授权和待投递记录：actor、operation、source room/message/revision、源作者、target room/client UUID、源/目标 shard+epoch、正文、实体和有序媒体 manifest。数据库禁止修改或删除已提交 envelope；没有 source message 或远程 target room 外键，因此源投影生命周期不能级联抹除授权。SHA-256 绑定实际持久化的 UTF-8 payload 字节，接收方必须校验这些原始字节，不能重新编码 JSON 后求 hash。它是完整性摘要，不是消息认证签名；媒体 manifest 只含素材 ID、upload session、类型和大小，摘要不证明文件字节已复制或已校验，也不保存 provider URL/凭据。
 
@@ -95,9 +95,9 @@ export COMMIT 是源授权的线性化点。同 pair、相同原始源引用的�
 
 ## Schema 12：目标 inbox 与接受事务（投递装配仍待接通）
 
-`PostgresV2ForwardInboxStore.receive` 持久化精确 envelope，绑定 export ID、actor/operation/source message/target room 和唯一 target client UUID。相同 ID 的不同原字节或同 pair 的替代 export 被拒绝；默认每目标房间最多 1,024 个未完成 inbox。receive 使用独立配额 mutex；已有绑定先匹配返回，只有新绑定取得房间共享锁并持有到插入提交，不持房间锁等待已有 inbox，避免与接受路径形成相反锁序。收到 envelope 只意味着已入队。
+`PostgresForwardInboxStore.receive` 持久化精确 envelope，绑定 export ID、actor/operation/source message/target room 和唯一 target client UUID。相同 ID 的不同原字节或同 pair 的替代 export 被拒绝；默认每目标房间最多 1,024 个未完成 inbox。receive 使用独立配额 mutex；已有绑定先匹配返回，只有新绑定取得房间共享锁并持有到插入提交，不持房间锁等待已有 inbox，避免与接受路径形成相反锁序。收到 envelope 只意味着已入队。
 
-`PostgresV2RoomWriteStore.importForwardExport` 读取已锁定 inbox，再使用原有共享接受事务；锁序为 inbox → message operation → target room/admission。只有从精确 inbox 和媒体映射构造的内部 authorization 能跳过目标库内的源消息查询，普通 SendMessage/forwardedFrom 仍走原源授权。目标的新接受仍检查本地 owner epoch、当前成员/账号/禁言/冻结/角色发言权限、私聊策略和容量准入。目标 epoch 在房间锁内读取。同 owner 的已接受消息恢复不因后来的退群、正文清理或部署文字上限缩小而变成新拒绝。后续 owner 栅栏修复明确区分 accepted 与不可变终态：accepted 重试和最终 completed 发布都必须检查原目标 owner；只有已 completed/rejected 的终态证据可以跨后续 epoch 变化重读，见[后台导入 owner 合同](forward-import-owner-fence-contract.md)。
+`PostgresRoomWriteStore.importForwardExport` 读取已锁定 inbox，再使用原有共享接受事务；锁序为 inbox → message operation → target room/admission。只有从精确 inbox 和媒体映射构造的内部 authorization 能跳过目标库内的源消息查询，普通 SendMessage/forwardedFrom 仍走原源授权。目标的新接受仍检查本地 owner epoch、当前成员/账号/禁言/冻结/角色发言权限、私聊策略和容量准入。目标 epoch 在房间锁内读取。同 owner 的已接受消息恢复不因后来的退群、正文清理或部署文字上限缩小而变成新拒绝。后续 owner 栅栏修复明确区分 accepted 与不可变终态：accepted 重试和最终 completed 发布都必须检查原目标 owner；只有已 completed/rejected 的终态证据可以跨后续 epoch 变化重读，见[后台导入 owner 合同](forward-import-owner-fence-contract.md)。
 
 inbox 的状态为 pending → accepted → completed，或 pending → rejected。accepted 与目标 message、send completion、日志和准入记账同事务提交；随后运行原有 cache/projection shadow 的提交后处理，成功后才标记 completed 并返回接受结果。事务中途失败时所有目标写入回滚，先前 receive 仍 pending；提交后失败时保留 accepted，重试通过原不可变 send completion 恢复提交后工作，不重复消息或用户投影。completed/rejected 及绑定身份不可改写，receipt 不依赖可变消息外键。
 
@@ -112,11 +112,11 @@ schema 12 阶段遗留的实际文件导入和源端回执已在后续 schema 13
 
 ## Schema 13/14：实际文件导入与源端终态回执
 
-媒体导入已新增 `PostgresV2ForwardMediaImportStore`、`V2ForwardMediaImportWorker` 与本地文件 copier。目标为每个 export/ordinal 持久分配独立的 media ID 和 upload session，lease 接管复用同一对象身份；分块复制计算实际 SHA-256，原子安装不覆盖冲突文件。复制摘要持久化后可在源文件已不可用时验证目标对象并继续扫描。扫描通过才提交 ready；旧 claim 或 owner epoch 变化后的写回拒绝。取消排空复制任务后释放 lease，暂时失败保留退避重试，不把重试耗尽当成目标接受。
+媒体导入已新增 `PostgresForwardMediaImportStore`、`ForwardMediaImportWorker` 与本地文件 copier。目标为每个 export/ordinal 持久分配独立的 media ID 和 upload session，lease 接管复用同一对象身份；分块复制计算实际 SHA-256，原子安装不覆盖冲突文件。复制摘要持久化后可在源文件已不可用时验证目标对象并继续扫描。扫描通过才提交 ready；旧 claim 或 owner epoch 变化后的写回拒绝。取消排空复制任务后释放 lease，暂时失败保留退避重试，不把重试耗尽当成目标接受。
 
 schema 14 增加不可变 `message_forward_export_receipts`。目标 `terminalReceipt` 只能从 completed/rejected inbox 创建内部回执能力；pending 和 accepted-but-unfinalized 均无回执。回执绑定精确 export，不能把客户端上传的 JSON、校验和或临时结果作为源端释放依据。
 
-源端 `PostgresV2ForwardReceiptStore.record` 比较本地原 envelope 与摘要，在源房间锁内检查 owner epoch，并幂等插入终态。重复相同结果不修改原记录，不同结果拒绝；已经保存的回执不因后续 epoch/成员变化失效。新回执仍拒绝旧 source owner，跨 owner 迁移交付需后续完整协议承接。回执插入失败或 ACK 丢失时，原导出继续保留且仍占用投递配额。
+源端 `PostgresForwardReceiptStore.record` 比较本地原 envelope 与摘要，在源房间锁内检查 owner epoch，并幂等插入终态。重复相同结果不修改原记录，不同结果拒绝；已经保存的回执不因后续 epoch/成员变化失效。新回执仍拒绝旧 source owner，跨 owner 迁移交付需后续完整协议承接。回执插入失败或 ACK 丢失时，原导出继续保留且仍占用投递配额。
 
 源房间配额只计没有终态回执的导出。媒体 retention 也只把未完成导出视为 source pin；同一素材有多份导出时，任何一份未完成都会阻止清理。全部终态后仍必须通过普通消息引用、撤回保留期和素材有效期条件，回执本身不会直接删除文件或使有效消息失去素材。独立目标对象及目标消息引用不受源 pin 释放影响。
 
@@ -129,20 +129,20 @@ schema 14 增加不可变 `message_forward_export_receipts`。目标 `terminalRe
 
 源 export 与 `message_forward_delivery_jobs` 在同一事务入队；14→15 迁移为尚无终态回执的既有 export 回填任务，不重新读取或授权源消息。任务持有 pending/claimed/paused/completed、租约 token/期限、到期时间与重试次数，immutable envelope 不承担可变调度状态。
 
-`PostgresV2ForwardDeliveryStore` 按配置的 source shard 和当前本地 owner epoch 领取有界任务，使用 SKIP LOCKED；过期 claimed 可接管。所有完成/调度写回检查当前 token 与未到期租约。重试计数在 Int64.max 饱和递增，避免溢出和丢失领取能力。completed 必须已有源终态回执，SQL trigger 同时拒绝无回执完成及终态改写。
+`PostgresForwardDeliveryStore` 按配置的 source shard 和当前本地 owner epoch 领取有界任务，使用 SKIP LOCKED；过期 claimed 可接管。所有完成/调度写回检查当前 token 与未到期租约。重试计数在 Int64.max 饱和递增，避免溢出和丢失领取能力。completed 必须已有源终态回执，SQL trigger 同时拒绝无回执完成及终态改写。
 
-`V2ForwardDeliveryWorker` 每轮最多领取 maximumConcurrency 个任务，结构化 task group 排空。网络和复制均在数据库事务之外。目标 nil 表示暂未完成，延期后继续，不计入连续失败次数；传输错误使用既有指数退避/抖动，耗尽后 paused 保留源 pin 和配额。取消只释放自己仍有效的 claim；旧租约不能修改新任务状态。目标调用默认在租约 80% 时触发取消，结构化任务组排空目标与计时器后再重试；目标适配器必须传播取消并为底层 I/O 设置期限，非协作驱动不能仅靠 Swift 取消实现硬时限。源回执已保存但 job completion 丢失时，下一轮直接补完任务，不重复目标请求。
+`ForwardDeliveryWorker` 每轮最多领取 maximumConcurrency 个任务，结构化 task group 排空。网络和复制均在数据库事务之外。目标 nil 表示暂未完成，延期后继续，不计入连续失败次数；传输错误使用既有指数退避/抖动，耗尽后 paused 保留源 pin 和配额。取消只释放自己仍有效的 claim；旧租约不能修改新任务状态。目标调用默认在租约 80% 时触发取消，结构化任务组排空目标与计时器后再重试；目标适配器必须传播取消并为底层 I/O 设置期限，非协作驱动不能仅靠 Swift 取消实现硬时限。源回执已保存但 job completion 丢失时，下一轮直接补完任务，不重复目标请求。
 
-`V2ForwardImportEndpoint` 复用目标 owner 已配置的 room write store 与 inbox；每次最多推进一份附件，仍未就绪就返回 pending。全部附件 ready 后才调用原共享接受事务，保持准入、shadow 和提交后恢复。`V2ConfiguredForwardExportDelivery` 只按 envelope 原 target shard 选择适配器，无默认库兜底。
+`ForwardImportEndpoint` 复用目标 owner 已配置的 room write store 与 inbox；每次最多推进一份附件，仍未就绪就返回 pending。全部附件 ready 后才调用原共享接受事务，保持准入、shadow 和提交后恢复。`ConfiguredForwardExportDelivery` 只按 envelope 原 target shard 选择适配器，无默认库兜底。
 
 当前组件有双库故障测试，执行终态见修复进度记录。Gateway/runtime 与 pending 的 wire 映射已在下一节接入；暂停任务的 operator 审计恢复、媒体 HTTP owner 路由、owner 迁移与终态 envelope 清理仍开放。不能把组件与运行时测试等同于已发布跨库功能。
 
 
 ## 2026-09-06：Gateway 入队与运行时生命周期
 
-`V2CrossOwnerForwardService` 在前台仅提交源 export/job 和读取源终态回执；请求取消不会删除已提交任务。`V2RoutedForwardMessagesService` 完成所有配对的入队后，再返回整体 pending；不把第一个 pending 抛错给 task group 而取消尚未入队的目标。同库配对继续复用原接受事务，重试恢复既有结果；全部配对终态后才按原 source×target 顺序返回结果。暂停优先返回 `FORWARD_PAUSED`（retryable，30 秒），其他未完成返回 `FORWARD_PENDING`（retryable，1 秒），不会发送半份 messagesForwarded 完成包。
+`CrossOwnerForwardService` 在前台仅提交源 export/job 和读取源终态回执；请求取消不会删除已提交任务。`RoutedForwardMessagesService` 完成所有配对的入队后，再返回整体 pending；不把第一个 pending 抛错给 task group 而取消尚未入队的目标。同库配对继续复用原接受事务，重试恢复既有结果；全部配对终态后才按原 source×target 顺序返回结果。暂停优先返回 `FORWARD_PAUSED`（retryable，30 秒），其他未完成返回 `FORWARD_PENDING`（retryable，1 秒），不会发送半份 messagesForwarded 完成包。
 
-Gateway 使用每个 owner 原配置的 `PostgresV2RoomWriteStore`，通过值拷贝切换到同一物理库的 delivery workload pool，保留策略、cache、credit actor 和 shadow 后处理。`V2ForwardDeliveryRuntime` 为每个已配置 source shard 运行一个结构化循环，每批最多 4 个 export；退避遵循现有 bounded-busy cadence。Gateway 退出时取消并排空 runtime，再关闭数据库。配置缺失直接失败；没有默认目标库或扫描兜底。
+Gateway 使用每个 owner 原配置的 `PostgresRoomWriteStore`，通过值拷贝切换到同一物理库的 delivery workload pool，保留策略、cache、credit actor 和 shadow 后处理。`ForwardDeliveryRuntime` 为每个已配置 source shard 运行一个结构化循环，每批最多 4 个 export；退避遵循现有 bounded-busy cadence。Gateway 退出时取消并排空 runtime，再关闭数据库。配置缺失直接失败；没有默认目标库或扫描兜底。
 
 本地 Compose 为 Gateway 与 Account 配置同一显式测试媒体目录、签名密钥来源和 volume。Gateway 不调用 provider.prepare，避免启动时清理账户进程的上传 staging。此处只支持已有本地测试 provider；生产对象存储与扫描适配器仍待接入。Account 重启清理 staging 的跨进程所有权，以及控制库固定媒体 grant/session 查询仍是未关闭边界。
 
@@ -153,7 +153,7 @@ Gateway 使用每个 owner 原配置的 `PostgresV2RoomWriteStore`，通过值�
 
 ## Schema 16：独立 operator 审计恢复
 
-新增 `forward_work_replay_audit`，审计 identity 和终态不可变。15→16 迁移不改既有 export、任务或媒体 ID。独立 operator 的 `/internal/v2/forward-work/replay` 使用现有 replay bearer、服务配置 principal 和显式 room owner registry；源 delivery 使用 export UUID，目标 media 使用 export UUID + ordinal。没有数据库 URL 输入、批量 SQL、自动扫描或默认库回退。
+新增 `forward_work_replay_audit`，审计 identity 和终态不可变。15→16 迁移不改既有 export、任务或媒体 ID。独立 operator 的 `/internal/api/forward-work/replay` 使用现有 replay bearer、服务配置 principal 和显式 room owner registry；源 delivery 使用 export UUID，目标 media 使用 export UUID + ordinal。没有数据库 URL 输入、批量 SQL、自动扫描或默认库回退。
 
 恢复审计与 paused→pending 在同一 owner 事务提交；失败整体回滚。新操作在房间锁下核对原 export 的 shard/epoch；媒体锁序为 inbox→room→job，终态 inbox 不恢复媒体。相同已审计 operationID 先返回原结果；更换目标或 reason 构成冲突。仅清租约并重置重试预算，保留原 target UUID、copied digest 和扫描要求。恢复后仍由普通 import 路径检查当前成员权限，不能把运维恢复当作新授权。
 

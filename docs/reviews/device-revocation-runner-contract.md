@@ -4,7 +4,7 @@
 
 ## 执行与所有权
 
-`V2DeviceRevocationRunner` 只依赖独立队列和目的受限 HTTP 客户端；不读取 AuthSession，不刷新或借用新账号凭据。一个 App 组装一个 runner，公开 run 拒绝重叠 owner。每批至多读取四条到期任务，逐条发送，单设备失败不阻止同批其他设备。
+`DeviceRevocationRunner` 只依赖独立队列和目的受限 HTTP 客户端；不读取 AuthSession，不刷新或借用新账号凭据。一个 App 组装一个 runner，公开 run 拒绝重叠 owner。每批至多读取四条到期任务，逐条发送，单设备失败不阻止同批其他设备。
 
 队列保存后发布有界通知；调度器先订阅再查询持久 nextAttemptAt，避免漏唤醒。空队列等待通知，有期限任务等待定时器；没有每秒读取 Keychain 的轮询。时间等待每分钟最多重查墙钟一次。被暂停的任务不自动发送。
 

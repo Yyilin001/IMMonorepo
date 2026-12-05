@@ -14,7 +14,7 @@
 
 从加锁语句实际返回的 room/shard/epoch 计算每行的 ownerIsValid。缺失房间明确为 false，不因下一条语句恰好看见后来创建的同 ID 房间而放行。锁持续到事务提交；取得锁期间发生的 epoch 更新必须被实际返回行观察。
 
-原有集合 SQL 批量推进单调游标和写操作回执，只允许 ownerIsValid 的新行进入 eligible，并在结果判定中优先返回 owner_changed，早于旧回执成功或冲突。返回类型使用 V2ReadReceiptStoreError.ownerChanged，失败行不改变其游标或回执，合法行正常提交。参数数量增加后 prepared statement 名称升级为 v2，未修改 PostgreSQL schema。
+原有集合 SQL 批量推进单调游标和写操作回执，只允许 ownerIsValid 的新行进入 eligible，并在结果判定中优先返回 owner_changed，早于旧回执成功或冲突。返回类型使用 ReadReceiptStoreError.ownerChanged，失败行不改变其游标或回执，合法行正常提交。参数数量增加后 prepared statement 名称升级为 v2，未修改 PostgreSQL schema。
 
 基础设施异常仍抛出并回滚该物理事务。跨物理库批次本来就不具备全局原子性，其他 owner 可能已完成，重试依靠原 operationID。普通领域错误继续逐行返回，不能因其中一条 owner 过期而回滚其他合法行。
 

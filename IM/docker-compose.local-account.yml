@@ -1,0 +1,298 @@
+# Local account-factor stack. It intentionally publishes only the Nginx
+# HTTPS listener to macOS loopback. PostgreSQL and the account service remain
+# on this Compose network and are never reachable from the LAN.
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "max_connections=512", "-c", "wal_level=logical"]
+    environment:
+      POSTGRES_DB: im
+      POSTGRES_USER: im
+      POSTGRES_PASSWORD: ${IM_LOCAL_POSTGRES_PASSWORD:?run IM/scripts/run_local_account_stack.sh first}
+    volumes:
+      - local-single-core-postgres:/var/lib/postgresql/data
+      # Mount the canonical initialization files explicitly. Mounting the
+      # whole directory makes a fresh cluster depend on the lexical ordering
+      # of any stale deployment-side SQL artifacts.
+      - ./sql/00-pg-stat-statements.sql:/docker-entrypoint-initdb.d/00-pg-stat-statements.sql:ro
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./sql/realtime-change-journal.sql:/docker-entrypoint-initdb.d/02-realtime-change-journal.sql:ro
+      - ./sql/room-dispatch-cdc.sql:/docker-entrypoint-initdb.d/03-room-dispatch-cdc.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U im -d im"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    mem_limit: 1g
+    pids_limit: 128
+
+  account:
+    image: imlocalaccount-server
+    # HTTP and workers drain first, followed by up to 60s for Room Actor
+    # transport and outstanding SQL; leave cleanup time before SIGKILL.
+    stop_grace_period: 180s
+    env_file:
+      - .env.local
+    environment:
+      IM_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-room-actor/configuration.json
+      IM_DATABASE_URL: postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im
+      IM_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      IM_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      IM_DIRECT_ROOM_SHARD_ID: rooms-primary
+      IM_GROUP_ROOM_SHARD_ID: rooms-primary
+      IM_DATABASE_EVENT_LOOP_THREADS: 2
+      IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 4
+      IM_DATABASE_MAX_TOTAL_CONNECTIONS: 128
+      IM_DATABASE_CONNECT_TIMEOUT_MS: 5000
+      IM_DATABASE_POOL_TIMEOUT_MS: 3000
+      IM_DATABASE_STATEMENT_TIMEOUT_MS: 5000
+      IM_DATABASE_LOCK_TIMEOUT_MS: 2000
+      IM_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: 10000
+      IM_ACCOUNT_LISTEN_HOST: 127.0.0.1
+      IM_ACCOUNT_LISTEN_PORT: 8444
+      IM_PASSWORD_LOGIN_MAX_FAILURES: 5
+      IM_PASSWORD_LOGIN_WINDOW_SECONDS: 900
+      IM_PASSWORD_LOGIN_LOCKOUT_SECONDS: 900
+      # The local iOS E2E runner intentionally creates disposable accounts
+      # across two independently booted simulators. Keep a finite edge limit,
+      # but leave enough headroom for one complete dual-simulator run without
+      # coupling its outcome to a previous local test invocation.
+      IM_ACCOUNT_CLIENT_RATE_LIMIT_MAX_REQUESTS: 240
+      IM_ACCOUNT_CLIENT_RATE_LIMIT_WINDOW_SECONDS: 60
+      IM_MAX_ACTIVE_DEVICES_PER_ACCOUNT: 8
+      IM_MAX_NEW_DEVICES_PER_WINDOW: 16
+      IM_DEVICE_REGISTRATION_WINDOW_SECONDS: 2592000
+      IM_PUBLIC_IDENTITY_LOOKUP_MAX_QUERIES: 30
+      IM_PUBLIC_IDENTITY_LOOKUP_WINDOW_SECONDS: 60
+      IM_CAPACITY_PROFILE_ID: standard
+      IM_MAX_ELIGIBLE_MEMBERS: 100000
+      IM_MAX_COMMANDS_PER_WINDOW: 1000
+      IM_RATE_LIMIT_RETRY_AFTER_SECONDS: 3
+      # Explicit local-only filesystem substitute for an object store. The
+      # signed targets still traverse Nginx over HTTPS, so the iOS upload and
+      # download path exercises the same client boundary as production.
+      IM_LOCAL_MEDIA_MODE: filesystem
+      IM_LOCAL_MEDIA_UNSAFE_TEST_ONLY: "1"
+      IM_LOCAL_MEDIA_ROOT_DIRECTORY: /var/lib/im-local-media
+      IM_LOCAL_MEDIA_PUBLIC_BASE_URL: https://localhost:8443
+      IM_LOCAL_MEDIA_MAXIMUM_BYTES: 52428800
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The account listener must be accepting connections before Nginx is
+      # considered usable; a merely running process can still be initializing
+      # its database and route graph.
+      test: ["CMD-SHELL", "bash -c ': > /dev/tcp/127.0.0.1/8444'"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    # Nginx joins this container's network namespace. The only host-published
+    # port therefore belongs to Nginx, while the account listener stays loopback.
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./local-room-actors/single-core/account:/run/im-room-actor:ro
+      - local-media-objects:/var/lib/im-local-media
+    mem_limit: 2g
+    pids_limit: 256
+
+  gateway:
+    image: imlocalaccount-server
+    # TLS/HTTP and workers drain before the room actor's 60s drain deadline.
+    # Database resources are closed only after both drains complete.
+    stop_grace_period: 180s
+    command: ["/workspace/IMServer/.build/release/IMServerApp"]
+    env_file:
+      - .env.local
+    environment:
+      IM_AUTHOR_PRESENTATIONS_ENABLED: ${IM_AUTHOR_PRESENTATIONS_ENABLED:-false}
+      IM_MESSAGE_SEND_OPERATIONS_ENABLED: ${IM_MESSAGE_SEND_OPERATIONS_ENABLED:-true}
+      IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION: ${IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION:-4}
+      IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION: ${IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION:-4194304}
+      IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PROCESS: ${IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PROCESS:-67108864}
+      IM_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-room-actor/configuration.json
+      IM_LOCAL_MEDIA_MODE: filesystem
+      IM_LOCAL_MEDIA_UNSAFE_TEST_ONLY: "1"
+      IM_LOCAL_MEDIA_ROOT_DIRECTORY: /var/lib/im-local-media
+      IM_LOCAL_MEDIA_PUBLIC_BASE_URL: https://localhost:8443
+      IM_LOCAL_MEDIA_MAXIMUM_BYTES: 52428800
+      IM_DATABASE_URL: postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im
+      IM_ROOM_CDC_DATABASE_URL: postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im?sslmode=disable
+      IM_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      IM_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      # Message writes use 4 dedicated EventLoops with 2 connections each.
+      # Other workload connection budgets stay unchanged.
+      IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 9
+      IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP: 2
+      IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT: ${IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT:-32}
+      IM_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP: 2
+      IM_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP: 1
+      IM_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP: 1
+      IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP: 2
+      IM_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP: 1
+      IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED: "true"
+      IM_DATABASE_EVENT_LOOP_THREADS: 4
+      IM_DATABASE_MAX_TOTAL_CONNECTIONS: 512
+      IM_DATABASE_CONNECT_TIMEOUT_MS: 5000
+      IM_DATABASE_POOL_TIMEOUT_MS: 3000
+      IM_DATABASE_STATEMENT_TIMEOUT_MS: 5000
+      IM_DATABASE_LOCK_TIMEOUT_MS: 2000
+      IM_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: 10000
+      IM_TLS_HOST: 0.0.0.0
+      IM_TLS_PORT: 7443
+      IM_TLS_CERTIFICATE_CHAIN_PATH: /run/im-edge-tls/leaf.pem
+      IM_TLS_PRIVATE_KEY_PATH: /run/im-edge-tls/leaf.key
+      IM_CAPABILITY_PROFILE: base
+      IM_MAX_MESSAGE_UTF8_BYTES: 4096
+      IM_MAX_FRAME_BYTES: 65536
+      IM_MAX_PROTOBUF_MESSAGE_DEPTH: 32
+      IM_MAX_IN_FLIGHT_REQUESTS: 32
+      IM_MAX_CONNECTIONS: 10000
+      IM_ONLINE_DELIVERY_MAX_ROOMS: ${IM_ONLINE_DELIVERY_MAX_ROOMS:-65536}
+      IM_ONLINE_DELIVERY_MAX_RELATIONS: ${IM_ONLINE_DELIVERY_MAX_RELATIONS:-262144}
+      IM_LISTEN_BACKLOG: 4096
+      IM_ACCEPT_BATCH_SIZE: 256
+      IM_MAX_CONNECTIONS_PER_DEVICE: 2
+      IM_MAX_CONNECTIONS_PER_USER: 8
+      IM_DEVICE_COMMANDS_PER_SECOND: 32
+      IM_DEVICE_COMMAND_BURST: 64
+      IM_USER_COMMANDS_PER_SECOND: 128
+      IM_USER_COMMAND_BURST: 256
+      IM_RATE_LIMIT_MAX_TRACKED_IDENTITIES: 20000
+      IM_MAX_QUEUED_INBOUND_BYTES: 262144
+      IM_MAX_QUEUED_INBOUND_CHUNKS: 512
+      IM_AUTHENTICATION_TIMEOUT_MS: 10000
+      IM_IDLE_TIMEOUT_MS: 60000
+      IM_WORKER_BATCH_SIZE: 256
+      IM_WORKER_POLL_INTERVAL_MS: 100
+      IM_USER_PROJECTION_CONCURRENCY: 2
+      IM_USER_PROJECTION_MAX_CONSECUTIVE_BUSY_PASSES: 16
+      IM_USER_PROJECTION_BUSY_DRAIN_BUDGET_MS: 50
+      IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT: 9
+      IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT: 3
+      IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT: 4
+      IM_SYNC_DATABASE_WORK_LIMIT: 4
+      IM_FOREGROUND_WRITE_DATABASE_WORK_MAX_QUEUED: 288
+      IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_MAX_QUEUED: 288
+      IM_INTERACTIVE_READ_DATABASE_WORK_MAX_QUEUED: 96
+      IM_SYNC_DATABASE_WORK_MAX_QUEUED: 512
+      IM_DATABASE_WORK_ADMISSION_TIMEOUT_MS: 200
+      IM_SYNC_DATABASE_WORK_ADMISSION_TIMEOUT_MS: 1000
+      IM_DATABASE_WORK_ADMISSION_ENABLED: "true"
+      IM_SYNC_WAKE_COALESCING_MS: 40
+      IM_SYNC_WAKE_MAX_PENDING_USERS: 50000
+      IM_SYNC_WAKE_DELIVERY_CONCURRENCY: 64
+      IM_SYNC_WAKE_COALESCING_ENABLED: "true"
+      IM_COMMAND_SUCCESS_LOG_SAMPLE_PERMILLE: 10
+      IM_COMMAND_SLOW_LOG_THRESHOLD_MS: 250
+      IM_COMMAND_DIAGNOSTIC_LOG_MAX_PER_SECOND: 20
+      IM_MESSAGE_PROJECTION_STATE_RETENTION_SECONDS: 604800
+      IM_DURABLE_RETRY_INITIAL_DELAY_MS: 1000
+      IM_DURABLE_RETRY_MAX_DELAY_MS: 60000
+      IM_DURABLE_RETRY_MAX_ATTEMPTS: 10
+      IM_DURABLE_RETRY_JITTER_PERCENT: 20
+      IM_MAINTENANCE_POLL_INTERVAL_MS: 60000
+      IM_BACKLOG_MAINTENANCE_IDLE_POLL_INTERVAL_MS: 1000
+      IM_BACKLOG_MAINTENANCE_MAX_CONSECUTIVE_BUSY_PASSES: 4
+      IM_BACKLOG_MAINTENANCE_BUSY_DRAIN_BUDGET_MS: 100
+      IM_MEDIA_WITHDRAWN_RETENTION_SECONDS: 2592000
+      IM_IDEMPOTENCY_RETENTION_SECONDS: 3888000
+      IM_METRICS_HOST: 127.0.0.1
+      IM_METRICS_PORT: 9464
+      IM_METRICS_MINIMUM_REFRESH_INTERVAL_MS: 30000
+      IM_METRICS_REFRESH_TIMEOUT_MS: 4000
+      IM_GATEWAY_NODE_ID: gateway
+      IM_GATEWAY_REPLICA_COUNT: "1"
+      IM_USER_SHARD_BUCKET: users-primary
+      IM_DIRECT_ROOM_SHARD_ID: rooms-primary
+      IM_GROUP_ROOM_SHARD_ID: rooms-primary
+      IM_STRANGER_MESSAGE_MAX_PER_WINDOW: 3
+      IM_STRANGER_MESSAGE_WINDOW_SECONDS: 86400
+      IM_CONTENT_REVIEW_MODE: disabled
+      IM_CAPACITY_PROFILE_ID: standard
+      IM_MAX_ELIGIBLE_MEMBERS: 100000
+      IM_MAX_COMMANDS_PER_WINDOW: 1000
+      IM_RATE_LIMIT_RETRY_AFTER_SECONDS: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nginx:
+        condition: service_started
+    healthcheck:
+      # The public TLS port is the gateway readiness boundary. It is checked
+      # from inside the service container and is never exposed beyond loopback
+      # on the macOS host.
+      test: ["CMD-SHELL", "bash -c ': > /dev/tcp/127.0.0.1/7443'"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    ports:
+      - "127.0.0.1:7443:7443"
+    volumes:
+      - ./local-room-actors/single-core/gateway:/run/im-room-actor:ro
+      - ./local-ca/tls:/run/im-edge-tls:ro
+      - local-media-objects:/var/lib/im-local-media
+    restart: on-failure:5
+    mem_limit: 2g
+    pids_limit: 256
+
+  # This process is deliberately not published to the host, Nginx, or any
+  # application-facing network edge. The local smoke script enters its own
+  # container namespace to exercise the same loopback-only operator boundary
+  # that production must place behind a bastion or mTLS proxy.
+  operator:
+    image: imlocalaccount-server
+    # Cover both 30s HTTP phases, 30s of worker drain, and cleanup headroom.
+    stop_grace_period: 120s
+    command: ["/workspace/IMServer/.build/release/IMOperatorServerApp"]
+    env_file:
+      - .env.local
+    environment:
+      IM_ROOM_ACTOR_CONFIGURATION_FILE: /run/im-room-actor/configuration.json
+      IM_DATABASE_URL: postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im
+      IM_ROOM_SHARD_STORES_JSON: '[{"shard_id":"rooms-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      IM_USER_SHARD_STORES_JSON: '[{"bucket":"users-primary","database_url":"postgres://im:${IM_LOCAL_POSTGRES_PASSWORD}@postgres:5432/im","schema":"im"}]'
+      IM_DATABASE_EVENT_LOOP_THREADS: 2
+      IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP: 4
+      IM_DATABASE_MAX_TOTAL_CONNECTIONS: 128
+      IM_DATABASE_CONNECT_TIMEOUT_MS: 5000
+      IM_DATABASE_POOL_TIMEOUT_MS: 3000
+      IM_DATABASE_STATEMENT_TIMEOUT_MS: 30000
+      IM_DATABASE_LOCK_TIMEOUT_MS: 5000
+      IM_DATABASE_IDLE_TRANSACTION_TIMEOUT_MS: 60000
+      IM_OPERATOR_REPLAY_LISTEN_HOST: 127.0.0.1
+      IM_OPERATOR_REPLAY_LISTEN_PORT: 9445
+      IM_OPERATOR_REPLAY_PRINCIPAL: local-operator-replay
+      IM_OPERATOR_ACCOUNT_DISABLE_PRINCIPAL: local-account-safety
+      IM_CAPABILITY_PROFILE: base
+    volumes:
+      - ./local-room-actors/single-core/operator:/run/im-room-actor:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ': > /dev/tcp/127.0.0.1/9445'"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    mem_limit: 1g
+    pids_limit: 128
+
+  nginx:
+    image: nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
+    network_mode: service:account
+    environment:
+      NGINX_ENVSUBST_FILTER: "^IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64$$"
+      IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64: ${IM_ACCOUNT_EDGE_AUTHORIZATION_SECRET_BASE64:?run IM/scripts/run_local_account_stack.sh first}
+    tmpfs:
+      - /etc/nginx/conf.d:mode=0700
+    volumes:
+      - ./local/account.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./local-ca/tls:/run/im-edge-tls:ro
+    mem_limit: 256m
+    pids_limit: 64
+
+volumes:
+  local-single-core-postgres:
+  local-media-objects:

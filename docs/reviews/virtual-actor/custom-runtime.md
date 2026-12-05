@@ -7,7 +7,7 @@
 - `IMActorWire`：固定帧头、二进制值协议、物理 ActorID、长度上限与解码。
 - `IMActorTransport`：SwiftNIO TCP、TLS 1.3 双向证书验证、连接复用、流量分类、credit、截止时间、取消与关闭。
 - `IMActorSystem`：实现公开 `DistributedActorSystem` 协议，保存弱 Actor 注册表，处理调用/结果、显式服务目录及节点可达性。
-- `IMV2ActorCluster`：业务签名、会话 MAC、授权、Raft、房间引用缓存和调度继续由项目控制。底层连接状态不是授权或 ownership 事实。
+- `IMActorCluster`：业务签名、会话 MAC、授权、Raft、房间引用缓存和调度继续由项目控制。底层连接状态不是授权或 ownership 事实。
 
 远端调用路径为：编译器生成调用 → 显式方法表 → 二进制参数 → NIO 帧 → 服务端方法表 → 编译器生成的目标执行入口。方法名和 Swift 类型名不随每次调用发送。注册时用仅记录调用的远端代理捕获编译器目标字符串，不执行 Actor 方法，不依赖私有运行时符号。
 
@@ -60,10 +60,10 @@ Actor 释放广播退休通知，调用仍以未知 Actor/旧 incarnation 为最
 最小复核命令：
 
 ```sh
-python3 IMV2Server/Protocol/generate_actor_rpc.py --check
-swift build --package-path IMV2Server -j 4
-swift test --package-path IMV2Server -j 4 --filter 'IMWireTests|IMRuntimeLifecycleTests|V2ActorBinaryArgumentTests|V2RemoteCallDeadlineTests|V2InvocationReplyShutdownTests|V2RoomClusterDiscoveryTests|V2RoomClusterBridgeTests|V2RoomSubscriptionNetworkTests'
-python3 IMV2Server/Tests/IMActorRuntimeProbe/run-smoke.py IMV2Server/.build/debug/IMActorRuntimeProbe
+python3 IMServer/Protocol/generate_actor_rpc.py --check
+swift build --package-path IMServer -j 4
+swift test --package-path IMServer -j 4 --filter 'IMWireTests|IMRuntimeLifecycleTests|ActorBinaryArgumentTests|RemoteCallDeadlineTests|InvocationReplyShutdownTests|RoomClusterDiscoveryTests|RoomClusterBridgeTests|RoomSubscriptionNetworkTests'
+python3 IMServer/Tests/IMActorRuntimeProbe/run-smoke.py IMServer/.build/debug/IMActorRuntimeProbe
 ```
 
 验证范围和开放问题见[运行时索引](README.md#尚未闭环)。

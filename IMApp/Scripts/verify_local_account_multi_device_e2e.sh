@@ -14,12 +14,12 @@ second_simulator_id="${IMAPP_LOCAL_MULTI_DEVICE_SECOND_SIMULATOR_ID:-}"
 test_timeout_seconds="${IMAPP_LOCAL_MULTI_DEVICE_TEST_TIMEOUT_SECONDS:-180}"
 app_bundle_id="com.stskcxfz.imapp"
 test_class="IMAppLocalTwoInstallE2ETests/IMAppLocalTwoInstallE2ETests"
-local_stack_script="${repo_root}/IMV2/scripts/run_v2_local_account_stack.sh"
-local_ca="${IMAPP_LOCAL_MULTI_DEVICE_CA_PATH:-${repo_root}/IMV2/local-ca/root.crt}"
+local_stack_script="${repo_root}/IM/scripts/run_local_account_stack.sh"
+local_ca="${IMAPP_LOCAL_MULTI_DEVICE_CA_PATH:-${repo_root}/IM/local-ca/root.crt}"
 external_stack="${IMAPP_LOCAL_MULTI_DEVICE_EXTERNAL_STACK:-false}"
-local_env_file="${repo_root}/IMV2/.env.local"
-local_compose_file="${repo_root}/IMV2/docker-compose.local-account.yml"
-local_compose_project="${V2_LOCAL_COMPOSE_PROJECT:-imv2localaccount}"
+local_env_file="${repo_root}/IM/.env.local"
+local_compose_file="${repo_root}/IM/docker-compose.local-account.yml"
+local_compose_project="${IM_LOCAL_COMPOSE_PROJECT:-imlocalaccount}"
 
 for command in xcrun xcodebuild jq uuidgen; do
   command -v "${command}" >/dev/null 2>&1 || { printf 'missing required command: %s\n' "${command}" >&2; exit 1; }
@@ -49,16 +49,16 @@ fi
 [[ -f "${local_ca}" ]] || { printf 'missing local CA: %s\n' "${local_ca}" >&2; exit 1; }
 if [[ "${external_stack}" != true ]]; then
 command -v docker >/dev/null
-source "${repo_root}/IMV2/scripts/local_compose.sh"
-# shellcheck source=../../IMV2/scripts/local_admission_pool.sh
-source "${repo_root}/IMV2/scripts/local_admission_pool.sh"
+source "${repo_root}/IM/scripts/local_compose.sh"
+# shellcheck source=../../IM/scripts/local_admission_pool.sh
+source "${repo_root}/IM/scripts/local_admission_pool.sh"
 compose() {
-  v2_local_compose "${local_env_file}" --project-name "${local_compose_project}" --file "${local_compose_file}" "$@"
+  local_compose "${local_env_file}" --project-name "${local_compose_project}" --file "${local_compose_file}" "$@"
 }
 # A caller may intentionally reuse an already-running disposable local stack
 # to avoid rebuilding the server image. Keep that path equivalent to the
 # normal stack launcher: group creation requires this fenced admission pool.
-v2_seed_local_admission_pool
+seed_local_admission_pool
 fi
 for simulator_id in "${first_simulator_id}" "${second_simulator_id}"; do
   xcrun simctl keychain "${simulator_id}" add-root-cert "${local_ca}"
@@ -70,7 +70,7 @@ second_scope="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 account_handle="multi_${scenario_suffix:0:20}"
 public_handle="multi${scenario_suffix:0:20}"
 group_title="同账号群${scenario_suffix:0:6}"
-result_directory="$(mktemp -d "${TMPDIR:-/tmp}/im-v2-local-multi-device-e2e.XXXXXX")"
+result_directory="$(mktemp -d "${TMPDIR:-/tmp}/im-local-multi-device-e2e.XXXXXX")"
 audit_failure_count=0
 
 cleanup() {
@@ -81,9 +81,9 @@ cleanup() {
     local simulator_id="${pair%%:*}" scope="${pair#*:}"
     local container
     container="$(xcrun simctl get_app_container "${simulator_id}" "${app_bundle_id}" data)" || continue
-    /usr/bin/python3 "${repo_root}/scripts/v2_app_work_state_snapshot.py" "${container}" "${result_directory}/${simulator_id}-work-state.json" || true
+    /usr/bin/python3 "${repo_root}/scripts/app_work_state_snapshot.py" "${container}" "${result_directory}/${simulator_id}-work-state.json" || true
     xcrun simctl launch --terminate-running-process "${simulator_id}" "${app_bundle_id}" \
-      -v2-ui-testing-live-local-account -v2-ui-testing-cleanup-local-account -v2-ui-testing-e2e-scope "${scope}" >/dev/null 2>&1 || true
+      ui-testing-live-local-account ui-testing-cleanup-local-account ui-testing-e2e-scope "${scope}" >/dev/null 2>&1 || true
     run_stage "${simulator_id}" testCleansOnlyRequestedIndependentInstallationScope || status=1
   done
   if [[ "${status}" -eq 0 && "${IMAPP_LOCAL_MULTI_DEVICE_KEEP_RESULTS:-false}" != true ]]; then
@@ -144,18 +144,18 @@ run_stage() {
 launch() { xcrun simctl launch --terminate-running-process "$1" "${app_bundle_id}" "${@:2}" >/dev/null; }
 postgres_scalar() {
   if [[ "${external_stack}" == true ]]; then
-    /opt/homebrew/opt/postgresql@16/bin/psql -X -h 127.0.0.1 -p "${IMAPP_LOCAL_MULTI_DEVICE_PG_PORT}" -U imv2_e2e -d imv2_e2e -v ON_ERROR_STOP=1 -tAc "$1"
+    /opt/homebrew/opt/postgresql@16/bin/psql -X -h 127.0.0.1 -p "${IMAPP_LOCAL_MULTI_DEVICE_PG_PORT}" -U im_e2e -d im_e2e -v ON_ERROR_STOP=1 -tAc "$1"
     return
   fi
-  compose exec -T postgres psql -U im_v2 -d im_v2 -v ON_ERROR_STOP=1 -tAc "$1"
+  compose exec -T postgres psql -U im -d im -v ON_ERROR_STOP=1 -tAc "$1"
 }
 assert_same_account_read_receipt() {
   local user_id group_room_id sequence attempt
-  user_id="$(postgres_scalar "SELECT user_id FROM im_v2.account_password_credentials WHERE account_handle = '${account_handle}'")"
-  group_room_id="$(postgres_scalar "SELECT room_id FROM im_v2.group_rooms WHERE owner_user_id = '${user_id}' AND title = '${group_title}'")"
+  user_id="$(postgres_scalar "SELECT user_id FROM im.account_password_credentials WHERE account_handle = '${account_handle}'")"
+  group_room_id="$(postgres_scalar "SELECT room_id FROM im.group_rooms WHERE owner_user_id = '${user_id}' AND title = '${group_title}'")"
   [[ -n "${user_id}" && -n "${group_room_id}" ]] || { printf '%s\n' 'cannot locate same-account E2E user or group room.' >&2; return 1; }
   for attempt in {1..10}; do
-    sequence="$(postgres_scalar "SELECT read_through_room_sequence FROM im_v2.room_read_receipts WHERE room_id = '${group_room_id}' AND user_id = '${user_id}'")"
+    sequence="$(postgres_scalar "SELECT read_through_room_sequence FROM im.room_read_receipts WHERE room_id = '${group_room_id}' AND user_id = '${user_id}'")"
     [[ "${sequence}" =~ ^[1-9][0-9]*$ ]] && return 0
     sleep 1
   done
@@ -164,10 +164,10 @@ assert_same_account_read_receipt() {
 }
 stage_second_device_snapshot_reset() {
   local user_id operation_id operator_token body response
-  user_id="$(postgres_scalar "SELECT user_id FROM im_v2.account_password_credentials WHERE account_handle = '${account_handle}'")"
+  user_id="$(postgres_scalar "SELECT user_id FROM im.account_password_credentials WHERE account_handle = '${account_handle}'")"
   [[ -n "${user_id}" ]] || { printf '%s\n' 'cannot locate same-account E2E user for snapshot reset.' >&2; return 1; }
   if [[ "${external_stack}" == true ]]; then operator_token="${IMAPP_LOCAL_MULTI_DEVICE_OPERATOR_TOKEN}"; else
-    operator_token="$(sed -n 's/^IM_V2_OPERATOR_REPLAY_BEARER_TOKEN_BASE64=//p' "${local_env_file}" | head -n 1)"
+    operator_token="$(sed -n 's/^IM_OPERATOR_REPLAY_BEARER_TOKEN_BASE64=//p' "${local_env_file}" | head -n 1)"
   fi
   [[ -n "${operator_token}" ]] || { printf '%s\n' 'missing local operator bearer token.' >&2; return 1; }
   operation_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
@@ -189,7 +189,7 @@ PY
       --header "Authorization: Bearer ${operator_token}" \
       --header 'Content-Type: application/json' \
       --data "${body}" \
-      http://127.0.0.1:9445/internal/v2/device-snapshots/reset)"
+      http://127.0.0.1:9445/internal/api/device-snapshots/reset)"
   else
     # The production image includes curl. Keep this fallback for a minimal
     # source-built test image, where Python is present but curl is omitted.
@@ -201,7 +201,7 @@ import os
 import urllib.request
 
 request = urllib.request.Request(
-    "http://127.0.0.1:9445/internal/v2/device-snapshots/reset",
+    "http://127.0.0.1:9445/internal/api/device-snapshots/reset",
     data=os.environ["IMAPP_OPERATOR_BODY"].encode("utf-8"),
     headers={
         "Authorization": "Bearer " + os.environ["IMAPP_OPERATOR_TOKEN"],
@@ -216,22 +216,22 @@ with urllib.request.urlopen(request) as response:
   jq --exit-status --arg operationID "${operation_id}" '(.operationID | ascii_downcase) == $operationID and (.generation | type == "number") and .wasIdempotent == false' <<<"${response}" >/dev/null
 }
 
-launch "${first_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-e2e-scope "${first_scope}" \
-  -v2-ui-testing-password-register -v2-ui-testing-local-password localpassword \
-  -v2-ui-testing-account-handle "${account_handle}" -v2-ui-testing-public-handle "${public_handle}" \
-  -v2-ui-testing-display-name 'Multi-device owner' -v2-ui-testing-group-title "${group_title}"
+launch "${first_simulator_id}" ui-testing-live-local-account ui-testing-e2e-scope "${first_scope}" \
+  ui-testing-password-register ui-testing-local-password localpassword \
+  ui-testing-account-handle "${account_handle}" ui-testing-public-handle "${public_handle}" \
+  ui-testing-display-name 'Multi-device owner' ui-testing-group-title "${group_title}"
 run_stage "${first_simulator_id}" testReceiverRegistersIndependentInstallation
-first_device_id="$(postgres_scalar "SELECT device_id FROM im_v2.auth_devices WHERE user_id = (SELECT user_id FROM im_v2.account_password_credentials WHERE account_handle = '${account_handle}') AND revoked_at IS NULL")"
+first_device_id="$(postgres_scalar "SELECT device_id FROM im.auth_devices WHERE user_id = (SELECT user_id FROM im.account_password_credentials WHERE account_handle = '${account_handle}') AND revoked_at IS NULL")"
 [[ "${first_device_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || { printf '%s\n' 'expected exactly one registered first-device identity.' >&2; exit 1; }
 
-launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-e2e-scope "${second_scope}" \
-  -v2-ui-testing-local-password localpassword -v2-ui-testing-account-handle "${account_handle}"
+launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-e2e-scope "${second_scope}" \
+  ui-testing-local-password localpassword ui-testing-account-handle "${account_handle}"
 run_stage "${second_simulator_id}" testSameAccountSecondInstallationListsDevicesAndSendsToSharedGroup
-second_device_id="$(postgres_scalar "SELECT device_id FROM im_v2.auth_devices WHERE user_id = (SELECT user_id FROM im_v2.account_password_credentials WHERE account_handle = '${account_handle}') AND device_id <> '${first_device_id}' AND revoked_at IS NULL")"
+second_device_id="$(postgres_scalar "SELECT device_id FROM im.auth_devices WHERE user_id = (SELECT user_id FROM im.account_password_credentials WHERE account_handle = '${account_handle}') AND device_id <> '${first_device_id}' AND revoked_at IS NULL")"
 [[ "${second_device_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || { printf '%s\n' 'expected exactly one independently registered second-device identity.' >&2; exit 1; }
 
 if [[ "${IMAPP_LOCAL_MULTI_DEVICE_CONVERSATION_PREFERENCE_ONLY:-false}" == true ]]; then
-  preference_room="$(postgres_scalar "SELECT room_id FROM im_v2.group_rooms WHERE title = '${group_title}'")"
+  preference_room="$(postgres_scalar "SELECT room_id FROM im.group_rooms WHERE title = '${group_title}'")"
   [[ "${preference_room}" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
   assert_preference_projection() {
     local simulator_id="$1" phase="$2" expected="$3" container
@@ -243,8 +243,8 @@ expected=bool(int(expected));facts=[]
 for path in pathlib.Path(container).rglob('*.sqlite'):
     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if 'v2_conversation_states' in tables:
-        for table in ['v2_conversation_states','v2_conversation_list_entries']:
+    if 'conversation_states' in tables:
+        for table in ['conversation_states','conversation_list_entries']:
             rows=db.execute('SELECT is_pinned,is_archived,mute_until FROM '+table+' WHERE lower(room_id)=lower(?)',(room,)).fetchall()
             assert len(rows)==1, (table,'expected one matching projection',len(rows))
             pin,archive,mute=rows[0]
@@ -256,20 +256,20 @@ assert len(facts)==2, 'expected both local projection and list index'
 assert all(f[k]==expected for f in facts for k in ['pinned','archived','muted']),facts
 PYTHON
     local server
-    server="$(postgres_scalar "SELECT json_build_object('pinned',pinned_at IS NOT NULL,'archived',archived_at IS NOT NULL,'muted',COALESCE(mute_until > clock_timestamp(),false),'revision',revision)::text FROM im_v2.user_room_preferences WHERE room_id = '${preference_room}'")"
+    server="$(postgres_scalar "SELECT json_build_object('pinned',pinned_at IS NOT NULL,'archived',archived_at IS NOT NULL,'muted',COALESCE(mute_until > clock_timestamp(),false),'revision',revision)::text FROM im.user_room_preferences WHERE room_id = '${preference_room}'")"
     printf '%s\n' "${server}" > "${result_directory}/${phase}-server-preferences.json"
     jq --exit-status --argjson expected "${expected}" '.pinned == ($expected == 1) and .archived == ($expected == 1) and .muted == ($expected == 1)' <<<"${server}" >/dev/null
   }
-  launch "${first_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${first_scope}"
+  launch "${first_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${first_scope}"
   run_stage "${first_simulator_id}" testSameAccountFirstInstallationPinsMutesAndArchivesConversation
   assert_preference_projection "${first_simulator_id}" first-applied 1
-  launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${second_scope}"
+  launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${second_scope}"
   run_stage "${second_simulator_id}" testSameAccountSecondInstallationRestoresConversationPreferences
   assert_preference_projection "${second_simulator_id}" second-restored 1
-  launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${second_scope}"
+  launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${second_scope}"
   run_stage "${second_simulator_id}" testSameAccountSecondInstallationRestoresAndReversesConversationPreferences
   assert_preference_projection "${second_simulator_id}" second-reversed 0
-  launch "${first_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${first_scope}"
+  launch "${first_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${first_scope}"
   run_stage "${first_simulator_id}" testSameAccountFirstInstallationRestoresReversedConversationPreferences
   assert_preference_projection "${first_simulator_id}" first-restored-reversal 0
   if [[ "${audit_failure_count}" -gt 0 ]]; then
@@ -280,25 +280,25 @@ PYTHON
   exit 0
 fi
 
-launch "${first_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${first_scope}"
+launch "${first_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${first_scope}"
 run_stage "${first_simulator_id}" testSameAccountFirstInstallationProjectsEditsAndChangesPreference
 assert_same_account_read_receipt
 
-launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${second_scope}"
+launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${second_scope}"
 run_stage "${second_simulator_id}" testSameAccountSecondInstallationProjectsEditPreferenceAndWithdraws
 
-launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-unavailable-realtime -v2-ui-testing-e2e-scope "${second_scope}"
+launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-unavailable-realtime ui-testing-e2e-scope "${second_scope}"
 run_stage "${second_simulator_id}" testSameAccountSecondInstallationQueuesOfflineGroupMessage
 
-launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${second_scope}"
+launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${second_scope}"
 run_stage "${second_simulator_id}" testSameAccountSecondInstallationReplaysOfflineGroupMessageAndWithdraws
 
 stage_second_device_snapshot_reset
 
-launch "${second_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${second_scope}"
+launch "${second_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${second_scope}"
 run_stage "${second_simulator_id}" testSameAccountSecondInstallationProjectsSnapshotReset
 
-launch "${first_simulator_id}" -v2-ui-testing-live-local-account -v2-ui-testing-restore-local-account -v2-ui-testing-e2e-scope "${first_scope}"
+launch "${first_simulator_id}" ui-testing-live-local-account ui-testing-restore-local-account ui-testing-e2e-scope "${first_scope}"
 run_stage "${first_simulator_id}" testSameAccountFirstInstallationProjectsWithdrawal
 
 if [[ "${audit_failure_count}" -gt 0 ]]; then

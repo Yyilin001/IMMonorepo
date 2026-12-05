@@ -12,15 +12,15 @@ final class IMAppHistoryRecoveryTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        let submit = app.buttons["v2.password.submit"]
+        let submit = app.buttons["im.password.submit"]
         if submit.waitForExistence(timeout: 3) {
-            let login = app.textFields["v2.password.account-handle"]
+            let login = app.textFields["im.password.account-handle"]
             login.tap(); login.typeText(handle)
-            let field = app.secureTextFields["v2.password.value"]
+            let field = app.secureTextFields["im.password.value"]
             field.tap(); field.typeText(password)
             submit.tap()
         }
-        let chats = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.conversation.direct."))
+        let chats = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct."))
         XCTAssertTrue(chats.firstMatch.waitForExistence(timeout: 60))
         let requestedPrefix = env["HISTORY_TEST_CHAT_PREFIX"]
         let chat = requestedPrefix.map { prefix in
@@ -28,7 +28,7 @@ final class IMAppHistoryRecoveryTests: XCTestCase {
         } ?? chats.firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 30))
         let row = app.buttons[chat.identifier]
-        let body = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.message.body.")).firstMatch
+        let body = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.message.body.")).firstMatch
         // Allow the first network-backed page to arrive. Subsequent entries
         // must display the already cached page even while other rooms catch up.
         row.tap()
@@ -42,7 +42,7 @@ final class IMAppHistoryRecoveryTests: XCTestCase {
             XCTAssertTrue(body.waitForExistence(timeout: 5), "重进已缓存的会话后应能看到真实消息正文")
         }
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let connected = app.buttons["v2.connection-status"]
+        let connected = app.buttons["im.connection-status"]
         let ready = expectation(for: NSPredicate(format: "value == %@", "已连接"), evaluatedWith: connected)
         wait(for: [ready], timeout: 10)
     }

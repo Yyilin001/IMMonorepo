@@ -4,7 +4,7 @@
 
 ## 已实现的源事件变化
 
-`PostgresV2GroupCapabilitiesStore.commit` 在持有 room lock 的提交事务中，把分配的 `room_sequence` 同时写入事件列和事件 JSON。置顶、公告、角色权限、成员角色共用这一入口。分发给各用户的 `user_sync_sequence` 只是该用户的消费位置，不能替代该源版本。房间日志和个人分发必须保留同一 sourceEventID 与事实内容。
+`PostgresGroupCapabilitiesStore.commit` 在持有 room lock 的提交事务中，把分配的 `room_sequence` 同时写入事件列和事件 JSON。置顶、公告、角色权限、成员角色共用这一入口。分发给各用户的 `user_sync_sequence` 只是该用户的消费位置，不能替代该源版本。房间日志和个人分发必须保留同一 sourceEventID 与事实内容。
 
 权限操作的幂等比较已改为解析后的权限集合。`jsonb::text` 会改变 JSON 格式，不能拿它与请求编码器的文本直接比较。相同 operationID 下，room、role、expectedRevision 或权限集合变化仍然冲突。
 

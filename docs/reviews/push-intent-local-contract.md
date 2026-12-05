@@ -4,7 +4,7 @@
 
 ## 状态与账号边界
 
-新增 `v2_push_intent` 单行表，主 SQLite 从 172 增至 **173** 个对象，搜索库保持 5。schema 指纹为 `0xd39d3ac5c9ce1b60`；协议 25、PostgreSQL 19 未变。
+新增 `push_intent` 单行表，主 SQLite 从 172 增至 **173** 个对象，搜索库保持 5。schema 指纹为 `0xd39d3ac5c9ce1b60`；协议 25、PostgreSQL 19 未变。
 
 每次读写验证当前 SQLite 的 user_id 和安装绑定。行内保存设备、执行器 owner UUID、用户偏好、待提交开关、单调 revision、已确认 revision、会话 claim/expectedEpoch/epoch、尝试数、下次尝试时间和暂停原因。APNs token 不保存；tokenReference 只是随机 UUID，用于匹配执行器内存中的一次系统 token 获取结果。
 

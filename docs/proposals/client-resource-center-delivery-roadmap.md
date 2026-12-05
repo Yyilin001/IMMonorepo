@@ -127,7 +127,7 @@ R1 先保证纵向闭环，R2 为其他工作提供文件安全基础，R3/R4 �
 - [Apple 后台文件传输](https://developer.apple.com/documentation/foundation/downloading-files-in-the-background)：稳定少量 session、系统回接和下载临时文件接管。项目据此保留原生桥接与收件阶段，而不让页面拥有传输。
 - [Apple 存储与备份](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)：按是否可重建选择存储位置；据此区分唯一原件、保留文件与缓存。
 - [Apple 后台 session 生命周期](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:))：系统终止后以同一标识回接；用户从多任务界面强退会取消后台传输，须再次启动后恢复。因此“退出页面继续”和“强退后继续”必须分别验收，不能向用户承诺后者。
-- [Apple Photos picker](https://developer.apple.com/videos/play/wwdc2022/10023/)：选择项仍需异步加载；大资源通过文件表示导入，临时来源及时复制进受管目录。项目的 `V2PhotoLibraryImage` 已使用 `FileRepresentation`；后续视频/批量文件继续沿用受管导入而非把全部原件同时读进内存。
+- [Apple Photos picker](https://developer.apple.com/videos/play/wwdc2022/10023/)：选择项仍需异步加载；大资源通过文件表示导入，临时来源及时复制进受管目录。项目的 `PhotoLibraryImage` 已使用 `FileRepresentation`；后续视频/批量文件继续沿用受管导入而非把全部原件同时读进内存。
 - [OSS GetObject](https://help.aliyun.com/zh/oss/developer-reference/getobject)：Range、Content-Range、If-Match/412。客户端必须核验响应，不把任意返回体追加到 partial。
 - [SQLite WAL](https://www.sqlite.org/wal.html)：并发读取不消除单 writer 约束；进度合批、短事务，目录与发送依赖放同库事务。
 
@@ -139,23 +139,23 @@ R1 先保证纵向闭环，R2 为其他工作提供文件安全基础，R3/R4 �
 
 | 事实 | 唯一身份与必要字段 | 当前落点 / 目标约束 |
 | --- | --- | --- |
-| 资源描述 | `ResourceKey(home, mediaID)`，revision、类型、名称、长度、SHA-256、服务端状态、宽高/时长 | Core `ResourceDescriptor` 与 `v2_resource_entries`；ready 必须有可信校验值。已有宽高/时长字段不等于生产链路已经可信填充 |
-| 不可变字节版本 | `VariantKey`，checksum、length、variant role | Core `ResourceVariant`、`v2_resource_variants`；描述修改不能悄悄替换相同版本字节 |
-| 业务引用 | message/room/attachment 或 profile/group/avatar revision | `v2_resource_references`；消息同步、编辑、撤回与目录引用更新同事务；头像引用继续按所属领域补齐 |
+| 资源描述 | `ResourceKey(home, mediaID)`，revision、类型、名称、长度、SHA-256、服务端状态、宽高/时长 | Core `ResourceDescriptor` 与 `resource_entries`；ready 必须有可信校验值。已有宽高/时长字段不等于生产链路已经可信填充 |
+| 不可变字节版本 | `VariantKey`，checksum、length、variant role | Core `ResourceVariant`、`resource_variants`；描述修改不能悄悄替换相同版本字节 |
+| 业务引用 | message/room/attachment 或 profile/group/avatar revision | `resource_references`；消息同步、编辑、撤回与目录引用更新同事务；头像引用继续按所属领域补齐 |
 | 本地原件 | `LocalAssetID`、用途、受管文件身份、依赖持有者 | 本地 asset journal 与 FileStore；发送前持久化成功，页面销毁不删除仍有依赖的原件 |
-| 本地物理文件 | fileID、checksum、length、位置、校验/退役状态、访问时间 | `v2_resource_files`、consumers/pins/operations；不持久化任意外部绝对路径；SQL 与文件操作用 journal 对账 |
+| 本地物理文件 | fileID、checksum、length、位置、校验/退役状态、访问时间 | `resource_files`、consumers/pins/operations；不持久化任意外部绝对路径；SQL 与文件操作用 journal 对账 |
 | 传输恢复 | 原 upload/import/download jobID，原 operation/session、nextAction、owner、attempt、retryAt、取消/暂停意图 | 既有三个 canonical journal；管理页只查询联合读模型，不反向写一张“总任务状态表” |
-| 保留与偏好 | variant retention intent、类型/大小/网络策略、容量政策 | `v2_resource_retention_intents` 及 policy 表；设置写入成功即本地生效，重启后保持 |
+| 保留与偏好 | variant retention intent、类型/大小/网络策略、容量政策 | `resource_retention_intents` 及 policy 表；设置写入成功即本地生效，重启后保持 |
 
-服务端会话目录已有 `POST /v2/rooms/:roomID/resources/query`，继续补齐真实授权、稳定游标和撤权竞争测试，不新增重复路由。上传/完成/查询/取消沿用现有合同；若需扩展状态与 capabilities，先改 Core，再改服务端，再改 ClientKit，最后接页面。尺寸和时长由可信处理链核验后进入 ready 描述，不能把客户端自报值直接当可信事实。
+服务端会话目录已有 `POST /api/rooms/:roomID/resources/query`，继续补齐真实授权、稳定游标和撤权竞争测试，不新增重复路由。上传/完成/查询/取消沿用现有合同；若需扩展状态与 capabilities，先改 Core，再改服务端，再改 ClientKit，最后接页面。尺寸和时长由可信处理链核验后进入 ready 描述，不能把客户端自报值直接当可信事实。
 
 页面实际分工：
 
-- `IMApp/.../Resources/V2ResourceViews.swift`：入口与目录，复用统一导航；`V2ResourceLibraryStore`：查询、筛选、分页、不可变快照。
-- `V2ResourceTransferView/Store`：任务列表与确认流程；动作只来自能力表，点击时在事务中重新验证。
-- `V2ResourceManagementService`：App 预览、缩略图、分享及来源导航的适配；不另起恢复循环。
-- `IMV2ClientKit/.../Resources/V2ResourceCenter`：账号命令与订阅；GRDB 保存事实，FileStore 管字节，现有执行器负责实际 I/O。
-- `V2AppRealtimeRuntime`：在账号建立时装配，在账号关闭时停止准入、排空并退役；打开管理页不创建第二个运行时。
+- `IMApp/.../Resources/ResourceViews.swift`：入口与目录，复用统一导航；`ResourceLibraryStore`：查询、筛选、分页、不可变快照。
+- `ResourceTransferView/Store`：任务列表与确认流程；动作只来自能力表，点击时在事务中重新验证。
+- `ResourceManagementService`：App 预览、缩略图、分享及来源导航的适配；不另起恢复循环。
+- `IMClientKit/.../Resources/ResourceCenter`：账号命令与订阅；GRDB 保存事实，FileStore 管字节，现有执行器负责实际 I/O。
+- `AppRealtimeRuntime`：在账号建立时装配，在账号关闭时停止准入、排空并退役；打开管理页不创建第二个运行时。
 
 ## 10. 完整动作能力表
 
@@ -231,7 +231,7 @@ W1 和 W2 已存在较多在途实现，应先核验复用，不重新开发同�
 - [Apple 文件存储与备份](https://developer.apple.com/documentation/foundation/optimizing-your-app-s-data-for-icloud-backup)：Caches/tmp 可被系统回收。唯一待发送原件必须在持久目录；可重建下载和缩略图放 Caches；备份排除按是否可重建分别确定。
 - [Apple Photos picker](https://developer.apple.com/videos/play/wwdc2022/10023/)：大资源优先文件表示加载，提供逐项加载状态。项目继续使用 FileRepresentation 和有界复制，不一次把批量原件读入内存。
 - [OSS 预签名上传](https://help.aliyun.com/en/oss/user-guide/upload-files-using-presigned-urls)：临时签名有有效期，过期需重新取得计划。签名不是资源身份，刷新不能删除目录记录；客户端不持有长期 AccessKey。
-- [OSS 分片上传](https://help.aliyun.com/en/oss/user-guide/multipart-upload)：供应商原生 multipart 使用 UploadId、分片及完成/中止协议。当前 `V2OSSUploadTransport` 的 httpPartPut 使用独立 PutObject、ETag 回执、服务端流式校验发布及持久暂存回收；未启用供应商 UploadId 接口。两种方案的请求、磁盘和流量成本不同，当前实现及验证边界见[接入合同](aliyun-oss-integration.md#分片续传与暂存回收)。
+- [OSS 分片上传](https://help.aliyun.com/en/oss/user-guide/multipart-upload)：供应商原生 multipart 使用 UploadId、分片及完成/中止协议。当前 `OSSUploadTransport` 的 httpPartPut 使用独立 PutObject、ETag 回执、服务端流式校验发布及持久暂存回收；未启用供应商 UploadId 接口。两种方案的请求、磁盘和流量成本不同，当前实现及验证边界见[接入合同](aliyun-oss-integration.md#分片续传与暂存回收)。
 - [OSS GetObject](https://help.aliyun.com/en/oss/developer-reference/getobject)：核验 Range/Content-Range 与 If-Match，版本不匹配重新取得计划；整文件响应不追加到旧 partial。下载结果继续按业务可信长度及 SHA-256 验证。
 
 上述页面支持平台和协议边界；目录布局、并发额度、缓存初值、工作包顺序与性能目标属于结合本项目的工程决定，需实测调整。
@@ -268,9 +268,9 @@ W1 和 W2 已存在较多在途实现，应先核验复用，不重新开发同�
 
 ### 2026-10-25 iOS App真实服务闭环
 
-完整设计第65节补充`V2LiveResourceAppSendTests`：生产照片/文件stager→冻结同一条双附件消息→账号对象与数据库重开→生产runtime的上传/附件准备/消息dispatcher→TLS投影→独立收件账号真实目录和字节核对。`/tmp/im-resource-native-oss-20261025-ios-app-verified`整轮退出0，native必选2项和iOS App1项通过，owned-service cleanup通过。此前fixture尺寸、teardown及Gateway启动失败均保留为失败证据，没有合并成通过。
+完整设计第65节补充`LiveResourceAppSendTests`：生产照片/文件stager→冻结同一条双附件消息→账号对象与数据库重开→生产runtime的上传/附件准备/消息dispatcher→TLS投影→独立收件账号真实目录和字节核对。`/tmp/im-resource-native-oss-20261025-ios-app-verified`整轮退出0，native必选2项和iOS App1项通过，owned-service cleanup通过。此前fixture尺寸、teardown及Gateway启动失败均保留为失败证据，没有合并成通过。
 
-可复现入口：先对专用模拟器执行现有scheme的build-for-testing，再运行`run_v2_oss_live_tests.py --resource-center --native-output <new-evidence-directory> --app-xctestrun <prebuilt-xctestrun> --app-simulator <explicit-dedicated-UDID>`，同时提供原有bucket/region/CLI profile参数。不开启App参数时仍保持原native门槛；开启后App跳过、无成功标记或非零退出都不能通过。
+可复现入口：先对专用模拟器执行现有scheme的build-for-testing，再运行`run_oss_live_tests.py --resource-center --native-output <new-evidence-directory> --app-xctestrun <prebuilt-xctestrun> --app-simulator <explicit-dedicated-UDID>`，同时提供原有bucket/region/CLI profile参数。不开启App参数时仍保持原native门槛；开启后App跳过、无成功标记或非零退出都不能通过。
 
 此项关闭App发送服务与真实服务的集成证据缺口，不关闭系统选择器UI、双账号实际页面、真机后台/锁屏、OS终止、实际VoiceOver及Release真机性能门槛。Linux因宿主空间不足暂停后已恢复原运行实例，最终结果仍待观察。
 
@@ -325,11 +325,11 @@ W1 和 W2 已存在较多在途实现，应先核验复用，不重新开发同�
 
 ### 20.1 已核对的代码边界
 
-- `V2ResourceCenter`已经按账号incarnation装配，输出不可变目录和任务快照，关闭时停止准入并等待执行器及文件消费者排空。保留这个唯一入口，不新增页面私有下载器或总任务写表。
-- `V2ResourceManagementService`已经串起可见来源核验、受管下载、lease借用、展示副本与缩略图。后续逐个核验消息、头像、预览、分享实际调用路径，不能仅检查管理页。
-- `V2ResourceCatalog`已有物理文件、保留类型、清理计划和实际释放量；`V2ResourceStoragePolicy`已有配额。需要明确“实际占用、已预留容量、可释放量”三个不同数字，避免重复相加。
-- `V2ResourceViews`已有统一路由和首页/目录/详情/任务/存储入口；选择清理与任务批量代码也已存在。它们应进入验收清单，不应再次按缺失功能重写。
-- 客户端上传器和服务端本地适配器包含`httpPartPut`，但生产`V2OSSUploadTransport`只声明`httpPut`且最大256MiB。界面必须服从当前服务器capabilities；首版OSS继续上传可能整文件重传。256MiB是项目适配器约束，不是OSS产品的最大对象限制。
+- `ResourceCenter`已经按账号incarnation装配，输出不可变目录和任务快照，关闭时停止准入并等待执行器及文件消费者排空。保留这个唯一入口，不新增页面私有下载器或总任务写表。
+- `ResourceManagementService`已经串起可见来源核验、受管下载、lease借用、展示副本与缩略图。后续逐个核验消息、头像、预览、分享实际调用路径，不能仅检查管理页。
+- `ResourceCatalog`已有物理文件、保留类型、清理计划和实际释放量；`ResourceStoragePolicy`已有配额。需要明确“实际占用、已预留容量、可释放量”三个不同数字，避免重复相加。
+- `ResourceViews`已有统一路由和首页/目录/详情/任务/存储入口；选择清理与任务批量代码也已存在。它们应进入验收清单，不应再次按缺失功能重写。
+- 客户端上传器和服务端本地适配器包含`httpPartPut`，但生产`OSSUploadTransport`只声明`httpPut`且最大256MiB。界面必须服从当前服务器capabilities；首版OSS继续上传可能整文件重传。256MiB是项目适配器约束，不是OSS产品的最大对象限制。
 
 ### 20.2 产品闭环与页面规格
 
@@ -579,7 +579,7 @@ Gateway从较旧main59c对齐已发布main639与Account的OSS设置，并删除�
 
 ## 51. 跨层实际回归和独立存储故障验证（2026-10-26）
 
-当前ClientKit扩大回归日志报告400项/64套件通过，同时保留17条条件跳过通知；真实服务端场景不能据此算通过。实际App层17套件130定义/167执行、0失败0跳过通过。另显式启用万条目录和真实ENOSPC，仓库新工具scripts/verify_v2_resource_storage.py实际执行2测试通过、无跳过，663输入前后匹配；64MiB独立卷安全卸载并保留映像，宿主盘从未填充。目录200页无重漏；空间耗尽保护原件并可恢复发布。宿主性能数字不替代真机。详见设计109节与台账。
+当前ClientKit扩大回归日志报告400项/64套件通过，同时保留17条条件跳过通知；真实服务端场景不能据此算通过。实际App层17套件130定义/167执行、0失败0跳过通过。另显式启用万条目录和真实ENOSPC，仓库新工具scripts/verify_resource_storage.py实际执行2测试通过、无跳过，663输入前后匹配；64MiB独立卷安全卸载并保留映像，宿主盘从未填充。目录200页无重漏；空间耗尽保护原件并可恢复发布。宿主性能数字不替代真机。详见设计109节与台账。
 
 已准备最新启动合同的1984文件服务端快照，保留1982个未变源的mtime，构建驱动在真实旧编译器排空后接续，不抢占缓存。手机最新清单仍未连接；配套7产品/schema/OSS发布、全语义和手机验证未完成。
 
@@ -638,7 +638,7 @@ R6 采用独立 PostgreSQL，31.34 秒完成 PNG/文件真实 OSS 收发、TLS �
 - 第一次真实 OSS 验收暴露服务端能力接口硬编码 version 1，导致 GET capabilities 返回 500。已删除硬编码，并在实际 OSS service 能力输出上增加编解码回归；原失败记录 `/tmp/im-resource-current-native-oss-ui-20261026-r5.json` 保留。
 - 首次 Linux whole-put 构建在发现上述缺陷后主动停止，退出 137；旧快照及容器保留。修正源码冻结为 `/tmp/im-resource-linux-source-snapshot-20261026-whole-put-r2.json`，新构建记录 `/tmp/im-resource-linux-whole-put-release-20261026-r2.json`。
 - R14 设备测试 Release 包已签名并校验 APNs development、profile 及 App 身份。记录 `/tmp/im-resource-client-signed-release-20261026-r14/result.json`；未安装、未上传。
-- iOS live 用例新增前台/系统后台两种路径；后台路径使用真实 `V2NativeBackgroundSession`、9 MiB 文件、持久 whole mapping、同一上传会话确认及独立接收账号字节校验。构建通过不等于该 live 用例已经通过；结果以 `/tmp/im-resource-current-native-oss-ui-20261026-r6.json` 为准。
+- iOS live 用例新增前台/系统后台两种路径；后台路径使用真实 `NativeBackgroundSession`、9 MiB 文件、持久 whole mapping、同一上传会话确认及独立接收账号字节校验。构建通过不等于该 live 用例已经通过；结果以 `/tmp/im-resource-current-native-oss-ui-20261026-r6.json` 为准。
 - R4 保持未完成，直到真实系统后台 OSS 链路有通过证据；R6 仍需要新 Linux 配对产物、真实环境与真机锁屏/重启验证。现有测试服务和数据库未切换。
 
 
@@ -696,7 +696,7 @@ R16 签名 Release 的源码哈希、二进制及签名再次校验通过，已�
 
 客户端把“有 alpha 通道”当成“有透明像素”，导致普通照片编码为大 PNG。现扫描有界 RGBA8 缩略图的实际 alpha，不透明图片使用 JPEG，单个透明像素仍保留 PNG。真实图片经相同归一化函数在 macOS 探针中从 13,296,890 字节降为 1,809,759 字节，耗时 0.203 秒；这不是 iPhone 性能指标。iOS 模拟器 14 项相关测试通过，新增不透明 RGBA 回归在修复前确实失败。
 
-Linux ImageMagick 在原尺寸 RGBA 图上直接生成预览时耗尽 pixel cache。改为先 area scale 到目标两倍，再生成预览，保留原处理限额。两张原失败照片在相同 1 CPU/768 MiB 容器限额下均成功，worker 各耗时约 2.84 秒。新增脚本 `scripts/verify_v2_resource_photo_worker.py`：合成 3072×4096 RGBA 大图在旧 worker 退出 4，新 worker 和透明头像均通过。
+Linux ImageMagick 在原尺寸 RGBA 图上直接生成预览时耗尽 pixel cache。改为先 area scale 到目标两倍，再生成预览，保留原处理限额。两张原失败照片在相同 1 CPU/768 MiB 容器限额下均成功，worker 各耗时约 2.84 秒。新增脚本 `scripts/verify_resource_photo_worker.py`：合成 3072×4096 RGBA 大图在旧 worker 退出 4，新 worker 和透明头像均通过。
 
 worker 在本机独立 Linux VM 使用线上同一固定 Swift 6.4 Jammy 镜像编译后上传。早期 Swift 6.2.1 候选被运行时 --check 拒绝，从未部署。新运行镜像为 `sha256:8223e8abc566f59ac5b7a5fd791350a9d0389e46d38aaad28f5ecdd0fcf566a8`，其他六个程序和 ImageMagick policy 的 SHA256 与此前相同。固定 Compose 和部署指针均更新，六服务健康，Caddy 命名空间重新绑定，数据库和 schema 未变。公网合成大图完成实际 OSS 上传、处理就绪、发送、02 接收日志、图片字节一致性及非成员拒绝验证。
 
@@ -763,7 +763,7 @@ R18 签名 Release 通过当前源码和签名校验，已成功覆盖安装到�
 
 用户在 TestFlight 1.0 (6) 反馈进入会话出现整页转圈。第 70 节的预热虽有 180ms 软预算，但 `cachedFile` 会请求服务端授权，结构化任务组退出也必须等待不可及时取消的读取/解码，因此仍会阻塞初始消息发布。现移除该预热及其任务组，消息首屏不再调用图片授权或解码。不能再以预热单元测试替代真机首屏耗时结论。
 
-服务端上传处理原已产生 320/1280 预览变体，客户端原先仍只请求原件。新增 `GET /v2/media/{mediaID}?room_id=…&message_id=…&image_size=320`，只接受 320/1280 两种尺寸及完整消息范围；返回有摘要、字节数和派生身份的短期计划。沿用房间消息可见性、设备/账号与路由核验，签名后重新核验；预览不存在不回退原图。缩略图复用账号文件所有者、物理传输限额和校验缓存，派生文件不完成原件下载意图，借用到期后仍重新授权对应预览。
+服务端上传处理原已产生 320/1280 预览变体，客户端原先仍只请求原件。新增 `GET /api/media/{mediaID}?room_id=…&message_id=…&image_size=320`，只接受 320/1280 两种尺寸及完整消息范围；返回有摘要、字节数和派生身份的短期计划。沿用房间消息可见性、设备/账号与路由核验，签名后重新核验；预览不存在不回退原图。缩略图复用账号文件所有者、物理传输限额和校验缓存，派生文件不完成原件下载意图，借用到期后仍重新授权对应预览。
 
 聊天图片行默认只请求 320 缩略图，尺寸继续来自消息元数据，失败只影响该图片行。点击立即用缩略图打开 Zoom 大图，再按需下载原件；原件结果不替换聊天缩略图。默认关闭原件自动预下载，保留用户显式设置。已解码首显种子最多 32 项；行取消的迟到结果不能覆盖更新的请求。
 

@@ -1,0 +1,592 @@
+import IMServerApplication
+import IMServerContracts
+import FluentPostgresDriver
+import Foundation
+import FluentKit
+import Logging
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+import IMCore
+import IMActorApplication
+import IMActorContracts
+import IMServer
+import IMServerInfrastructure
+import IMServerHTTP
+import NIOPosix
+import Vapor
+
+@main
+enum IMAccountServerApp {
+    static func main() async {
+        do { try ServiceLogging.bootstrap() }
+        catch {
+            FileHandle.standardError.write(Data("Invalid IM_LOG_LEVEL; expected a swift-log level.\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+        let logger = Logger(label: "im.account")
+        do {
+            try await withLogger(logger) { scopedLogger in
+                try await run(logger: scopedLogger)
+            }
+        } catch {
+            logger.error("IM account startup or shutdown failed", metadata:
+                SafeLogMetadata.failure(error, stage: "account_lifecycle"))
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    private static func run(logger: Logger) async throws {
+        ProcessTerminationSignal.install()
+        let storage: FixedShardSources
+        let configuration: AccountRuntimeConfiguration
+        let resourceConfiguration: ResourceRuntimeConfiguration?
+        do {
+            configuration = try AccountRuntimeConfiguration(environment: ProcessRuntimeEnvironment())
+            storage = configuration.fixedStorage
+            resourceConfiguration = try ResourceRuntimeConfiguration(environment: ProcessRuntimeEnvironment())
+        } catch {
+            throw StagedOperationalError(stage: "account_configuration", error: error)
+        }
+        let applicationEventLoops = MultiThreadedEventLoopGroup(
+            numberOfThreads: configuration.databasePolicy.eventLoopThreads
+        )
+        let resources = DatabaseResources(eventLoopGroup: applicationEventLoops, logger: logger)
+        let app: Application
+        do {
+            app = try await HTTPService.makeApplication(host: configuration.listener.host, port: configuration.listener.port)
+        } catch {
+            try? await resources.shutdown()
+            try? await applicationEventLoops.shutdownGracefully()
+            throw StagedOperationalError(stage: "account_http_application", error: error)
+        }
+        RedactedHTTPMiddlewareConfiguration.install(on: app)
+        let runtimeTasks = RuntimeTaskSupervisor()
+        let passwordWorker = PasswordHashWorker()
+        var roomActor: RoomActorApplication?
+        var resourceProfileRuntime: ResourceProfilePresentationService?
+        var resourceStorage: ResourceStorageAssembly?
+        var stage = "account_composition"
+        do {
+            resources.databases.use(
+                try postgresDatabaseConfiguration(
+                    url: configuration.databaseURL,
+                    policy: configuration.databasePolicy
+                ),
+                as: .psql
+            )
+            let databaseEventLoops = Array(applicationEventLoops.makeIterator())
+            guard databaseEventLoops.count == configuration.databasePolicy.eventLoopThreads else {
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let databasePool = try EventLoopDatabasePool(
+                databases: resources.databases, logger: logger,
+                identifier: .psql,
+                eventLoops: databaseEventLoops
+            )
+            for eventLoopDatabase in databasePool.eventLoopDatabases {
+                try await PostgresSessionReadiness.verify(
+                    database: eventLoopDatabase,
+                    policy: configuration.databasePolicy
+                )
+            }
+            let database: any Database = databasePool.database
+            try await SchemaReadiness.verify(database: database)
+            try await CapacityProfileReadiness.verify(database: database, profile: configuration.capacityProfile)
+            app.serverConfiguration.hostname = configuration.listener.host
+            app.serverConfiguration.port = configuration.listener.port
+            app.middleware.use(AccountEdgeAuthenticationMiddleware(secret: configuration.edgeAuthorizationSecret))
+            let edgeClientRateLimiter = PostgresAccountEdgeClientRateLimiter(
+                database: database,
+                policy: configuration.edgeClientRateLimit,
+                key: configuration.edgeClientRateLimitKey
+            )
+            app.middleware.use(AccountEdgeClientRateLimitMiddleware(
+                limiter: edgeClientRateLimiter,
+                limitedPaths: [
+                    "/api/account-auth/password/register",
+                    "/api/account-auth/password/assertion",
+                    "/api/account-auth/password/change",
+                    "/api/account-auth/password/recovery-code",
+                    "/api/account-auth/password/recover",
+                    "/api/device-credentials",
+                    "/api/device-credentials/refresh",
+                    VaporDeviceRevocationCapabilityRoutes.path,
+                    VaporDeviceRegistrationCancellationRoutes.path,
+                ]
+            ))
+
+            let assertionIssuer = try HMACAccountAssertionIssuer(rawKey: configuration.accountAssertionKey)
+            let credentials = try PostgresDeviceCredentialService(
+                database: database,
+                tokenHMACKey: configuration.accessTokenKey,
+                replayEnvelopeKey: configuration.replayEnvelopeKey,
+                registrationPolicy: configuration.deviceRegistrationPolicy
+            )
+            let authenticator = PostgresGatewayAuthenticator(
+                database: database,
+                tokenKey: configuration.accessTokenKey
+            )
+            let authenticatedAccountRoutes = app
+                .grouped(AuthenticatedAccountMiddleware(authenticator: authenticator))
+                .grouped(AuthenticatedAccountRateLimitMiddleware(limiter: edgeClientRateLimiter))
+            await runtimeTasks.start("account_edge_rate_limit_retention") {
+                while !Task.isCancelled {
+                    do {
+                        _ = try await edgeClientRateLimiter.purgeExpired(limit: 1_000)
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        ServiceLogging.logWorkerFailure(logger, worker: "account_edge_rate_limit_retention", error: error)
+                    }
+                    do {
+                        try await sleep(for: .seconds(60))
+                    } catch {
+                        break
+                    }
+                }
+            }
+            let passwordAttemptLimiter = PostgresPasswordLoginAttemptLimiter(
+                database: database, policy: configuration.passwordLoginRateLimit
+            )
+            await runtimeTasks.start("account_password_attempt_retention") {
+                while !Task.isCancelled {
+                    do {
+                        _ = try await passwordAttemptLimiter.purgeExpired(limit: 1_000)
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        ServiceLogging.logWorkerFailure(logger,
+                            worker: "account_password_attempt_retention", error: error)
+                    }
+                    do { try await sleep(for: .seconds(60)) } catch { break }
+                }
+            }
+            let roomDatabases: [String: any Database] = [storage.room.shardID: database]
+            let localUserRoute = try UserShardRoute(bucket: storage.user.bucket, observedRouterEpoch: 1)
+            let socialUserRegistry = try StaticUserShardStorageRegistry(locations: [
+                .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
+            ])
+            // Partition the existing coordination budget N: the outer direct
+            // pair-route transaction gets 1; all nested work retains N-1.
+            // Route waiters cannot consume identity/authorization/projection capacity.
+            let socialCoordinationID=DatabaseID(string:"account-social-coordination")
+            resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
+                connectionsPerEventLoop:configuration.databasePolicy.maximumConnectionsPerEventLoop-1),as:socialCoordinationID)
+            let socialCoordinationPool=try EventLoopDatabasePool(databases:resources.databases,logger:logger,identifier:socialCoordinationID,eventLoops:databaseEventLoops)
+            let directPairRouteID=DatabaseID(string:"account-direct-pair-route")
+            resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
+                connectionsPerEventLoop:1),as:directPairRouteID)
+            let directPairRoutePool=try EventLoopDatabasePool(databases:resources.databases,logger:logger,identifier:directPairRouteID,eventLoops:databaseEventLoops)
+            for member in socialCoordinationPool.eventLoopDatabases + directPairRoutePool.eventLoopDatabases {
+                try await PostgresSessionReadiness.verify(database:member,policy:configuration.databasePolicy)
+            }
+            let socialRouteFence=PostgresUserShardRouter(database: socialCoordinationPool.database, route: localUserRoute)
+            let socialProjectionDelivery=PostgresUserShardProjectionDelivery(registry:socialUserRegistry,routeFence:socialRouteFence,batchRouteFence:socialRouteFence,
+                coLocatedControlBuckets: [storage.user.bucket])
+            let bootstrapOwner = try RoomBootstrapDomainExecutor(shardID: storage.room.shardID,
+                direct: PostgresDirectMessagingStore(database: database, identityReader: PostgresDirectRoomIdentityReader(database: socialCoordinationPool.database), projectionDelivery: socialProjectionDelivery),
+                group: PostgresGroupMessagingStore(database: database), capacityProfile: configuration.capacityProfile)
+            let groupCreationBootstrap=ActorCreationBootstrapPort(execute:{ request,deadline in
+                guard ContinuousClock.now<deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
+                let shard:String=switch request { case .provenDirect(let value):value.roomShardID;case .provenDirectRecovery(let value):value.roomShardID;case .provenGroup(let value):value.placement.roomShardID }
+                guard shard == storage.room.shardID else { throw RoomCallFailure.notAccepted(.unavailable) }
+                return try await bootstrapOwner.execute(request)
+            },stage:{ placement,page,deadline in
+                guard ContinuousClock.now<deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
+                guard placement.roomShardID == storage.room.shardID else { throw RoomCallFailure.notAccepted(.unavailable) }
+                try await bootstrapOwner.stage(intent:placement,page:page)
+            })
+            let groupCreationOperations=try PostgresGroupCreationOperationStore(database:database,roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap,capacityProfile:configuration.capacityProfile)
+            VaporGroupCreationOperationRoutes(authenticator:authenticator,store:groupCreationOperations).register(on:authenticatedAccountRoutes)
+            let directRoomOperations=try PostgresDirectRoomOperationStore(database:database,routes:PostgresRoomShardRouter(database:directPairRoutePool.database),roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap)
+            VaporDirectRoomOperationRoutes(authenticator:authenticator,store:directRoomOperations).register(on:authenticatedAccountRoutes)
+            let roomRouter = PostgresRoomShardRouter(database: database)
+            let actorConfiguration = try RoomActorApplicationConfiguration(
+                environment: ProcessRuntimeEnvironment(), hostsRooms: false,
+                configuredShardIDs: [storage.room.shardID])
+            guard let placement = actorConfiguration.policyPlacement else {
+                throw RoomActorApplicationConfigurationError.invalidConfiguration
+            }
+            try await PostgresPolicyDeploymentPlacementStore(database: database).require(
+                PolicyOwnerPlacement(placement))
+            let actor = try await RoomActorApplication.start(configuration: actorConfiguration)
+            roomActor = actor
+            let policies = try await actor.policyMutationExecutor()
+            let socialOperations = PostgresSocialRelationshipStore(database: database,
+                projectionDelivery: socialProjectionDelivery, policyOwners: policies)
+            let accountPreferenceOperations = PostgresAccountPreferenceOperationStore(database: database,
+                projectionDelivery: socialProjectionDelivery, policyOwners: policies)
+            VaporSocialOperationRoutes(authenticator: authenticator, store: socialOperations).register(on: authenticatedAccountRoutes)
+            VaporFavoriteRoutes(authenticator: authenticator, store: PostgresAccountFavoriteStore(database: database)).register(on: authenticatedAccountRoutes)
+            VaporAccountPreferenceOperationRoutes(authenticator: authenticator, store: accountPreferenceOperations).register(on: authenticatedAccountRoutes)
+            let forwardPlans=ForwardPlanService(store:.init(database:database),
+                port:.init(router:roomRouter,rooms:.init(directory:actor.commands)))
+            VaporForwardPlanRoutes(authenticator:authenticator,service:forwardPlans).register(on:authenticatedAccountRoutes)
+            await runtimeTasks.start("forward_plan_recovery") {
+                while !Task.isCancelled {
+                    do { try await forwardPlans.runOnce(limit:16) }
+                    catch is CancellationError { break }
+                    catch { ServiceLogging.logWorkerFailure(logger,worker:"forward_plan_recovery",error:error) }
+                    do { try await sleep(for:.milliseconds(200)) } catch { break }
+                }
+            }
+            if let resourceConfiguration {
+                let media = MediaService(
+                    store: PostgresMediaStore(database: database)
+                )
+                let backendConfiguration = try ResourceBackendConfiguration(environment: ProcessRuntimeEnvironment(), defaultDirectory: resourceConfiguration.rootDirectory)
+                let storageAssembly = try await ResourceStorageAssembly.build(configuration: backendConfiguration,
+                    environment: ProcessRuntimeEnvironment())
+                resourceStorage = storageAssembly
+                var transportValues: [any UploadTransport] = []
+                var rootUploadRoutesRegistered = false
+                for entry in backendConfiguration.entries {
+                    let binding = try entry.binding
+                    switch entry.providerKind {
+                    case .local:
+                        guard let path = entry.directory else { throw ResourceProviderError.configurationInvalid }
+                        let directory = URL(fileURLWithPath: path, isDirectory: true)
+                        let isDefaultDirectory = directory.standardizedFileURL == resourceConfiguration.rootDirectory
+                        let base = isDefaultDirectory ? resourceConfiguration.publicBaseURL :
+                            resourceConfiguration.publicBaseURL.appendingPathComponent("api/resource-backends")
+                                .appendingPathComponent(entry.id).appendingPathComponent(String(entry.revision))
+                        let uploadProvider = try LocalFilesystemMediaProvider(rootDirectory: directory,
+                            targetBaseURL: base, signingKey: resourceConfiguration.signingKey)
+                        try await uploadProvider.prepare()
+                        let routes = try VaporLocalFilesystemMediaRoutes(provider: uploadProvider,
+                            publicBaseURL: base, maximumUploadBytes: resourceConfiguration.maximumBytes)
+                        if isDefaultDirectory {
+                            if !rootUploadRoutesRegistered { routes.register(on: app); rootUploadRoutesRegistered = true }
+                        }
+                        else { routes.register(on: app.grouped("api", "resource-backends", .constant(entry.id), .constant(String(entry.revision)))) }
+                        transportValues.append(LocalResourceUploadTransport(binding: binding, provider: uploadProvider))
+                    case .oss:
+                        guard let client = storageAssembly.ossClients[binding] else { throw ResourceProviderError.configurationInvalid }
+                        transportValues.append(OSSUploadTransport(client: client))
+                    }
+                }
+                let configuredTransports = transportValues
+                let resourceRegistry = storageAssembly.registry
+                let resourceDelivery = try SignedResourceDelivery(registry: resourceRegistry,
+                    baseURL: resourceConfiguration.publicBaseURL, keyID: "local-v1", keys: ["local-v1": resourceConfiguration.signingKey])
+                VaporResourceByteRoutes(delivery: resourceDelivery, logger: logger).register(on: app)
+                let mediaProvider = try BoundMediaProvider(database: database, registry: resourceRegistry,
+                    delivery: resourceDelivery, transports: configuredTransports)
+                try await mediaProvider.verifyReferencedBindings()
+                let mediaOwners = [storage.room.shardID: MessageMediaOwner(database: database, provider: mediaProvider)]
+                let resourceRouter = ResourceHomeRouter(controlDatabase: database, rooms: roomRouter,
+                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands))
+                let imageWorkerPath = ProcessInfo.processInfo.environment["IM_RESOURCE_IMAGE_WORKER"]
+                    ?? URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+                        .appendingPathComponent("IMResourceImageWorker").path
+                let transformer: LocalResourceTransformer?
+                if FileManager.default.isExecutableFile(atPath: imageWorkerPath) {
+                    transformer = try .init(executable: URL(fileURLWithPath: imageWorkerPath),
+                        temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("processing"))
+                } else { transformer = nil }
+                if let transformer { try await transformer.verifyReadiness() }
+                let mediaProbe = try LocalResourceMediaProbe(
+                    executable: ProcessInfo.processInfo.environment["IM_RESOURCE_FFPROBE"].map { URL(fileURLWithPath: $0) } ?? LocalResourceMediaProbe.defaultExecutable,
+                    temporaryDirectory: resourceConfiguration.rootDirectory.appendingPathComponent("media-processing"), maximumBytes: resourceConfiguration.maximumBytes)
+                try await mediaProbe.verifyReadiness()
+                let resourceScanner = try await ResourceScannerAssembly.build(configuration: resourceConfiguration)
+                let resourceService = try ResourceService(resolve: { home, usage, user, device in
+                    try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
+                }, registry: resourceRegistry,
+                    transports: configuredTransports,
+                    maximumBytes: resourceConfiguration.maximumBytes, supportsAvatars: transformer != nil,
+                    maximumImageBytes: transformer == nil ? nil : LocalResourceTransformer.maximumInputBytes,
+                    allocate: { binding in
+                        return try storageAssembly.allocate(binding: binding)
+                    })
+                VaporResourceRoutes(authenticator: authenticator, service: resourceService).register(on: authenticatedAccountRoutes)
+                VaporRoomResourceDirectoryRoutes(authenticator: authenticator,
+                    service: try .init(authorization: .init(directory: actor.commands),
+                        signingKey: resourceConfiguration.signingKey)).register(on: authenticatedAccountRoutes)
+                let resourceProfiles = ResourceProfilePresentationService(controlDatabase: database,
+                    authorization: .init(directory: actor.commands), avatars: .init(delivery: resourceDelivery))
+                resourceProfileRuntime = resourceProfiles
+                VaporProfilePresentationBatchRoutes(authenticator: authenticator, service: resourceProfiles).register(on: authenticatedAccountRoutes)
+                let groupAvatars = ResourceGroupAvatarPresentationService(controlDatabase: database,
+                    rooms: roomRouter, ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands),
+                    avatars: .init(delivery: resourceDelivery))
+                VaporGroupAvatarPresentationRoutes(authenticator: authenticator, service: groupAvatars).register(on: authenticatedAccountRoutes)
+                let groupAvatarCommands = ResourceGroupAvatarCommandService(controlDatabase: database,
+                    administration: .init(directory: actor.commands))
+                VaporGroupAvatarCommandRoutes(authenticator: authenticator, service: groupAvatarCommands).register(on: authenticatedAccountRoutes)
+                VaporGroupAvatarRecoveryRoutes(authenticator: authenticator, service: groupAvatarCommands).register(on: authenticatedAccountRoutes)
+                let importSources = ResourceImportSourceResolver(controlDatabase: database, rooms: roomRouter,
+                    ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands),
+                    avatarAuthorization: { key, media, variant, user, device in
+                        _ = try await resourceProfiles.authorizeAvatarImport(key: key, mediaID: media, variantID: variant,
+                            actorUserID: user, deviceID: device)
+                    })
+                let importStore = PostgresResourceImportStore(resolve: { home, usage, user, device in
+                    try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
+                }, sources: importSources, recoveryDatabases: [configuration.databaseURL: database])
+                let resourceImports = ResourceImportService(resources: resourceService, resolve: { home, usage, user, device in
+                    try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
+                }, persistence: importStore, registry: resourceRegistry, transports: configuredTransports)
+                VaporResourceImportRoutes(authenticator: authenticator, service: resourceImports).register(on: authenticatedAccountRoutes)
+
+                let mediaDownloads = RoomRefMediaDownloadClient(
+                    local: .init(media: media, providerSessions: try MediaProviderSessionService(
+                        store: PostgresMediaDownloadSessionStore(database: database),
+                        provider: mediaProvider)),
+                    rooms: roomRouter, owners: mediaOwners, controlDatabase: database,
+                    authorization: .init(directory: actor.commands)
+                )
+                VaporMediaEdgeRoutes(
+                    authenticator: authenticator,
+                    handler: .init(resolver: mediaDownloads)
+                ).register(on: authenticatedAccountRoutes)
+                let variants = transformer.map { transformer in
+                    ResourceVariantProcessor(database: database, registry: resourceRegistry, transformer: transformer,
+                        allocate: { binding in
+                            return try storageAssembly.allocate(binding: binding)
+                        })
+                }
+                let scanner = try MediaScanWorker(store: PostgresMediaScanStore(database: database),
+                    provider: PlacementMediaScanner(database: database, registry: resourceRegistry,
+                        scanner: resourceScanner, variants: variants, mediaProbe: mediaProbe), leaseDuration: 300)
+                let purger = try MediaPurgeWorker(store: PostgresMediaPurgeStore(database: database),
+                    provider: PlacementMediaPurger(database: database, registry: resourceRegistry,
+                        uploads: mediaProvider))
+                let retention = try MediaRetentionWorker(store: PostgresMediaRetentionStore(database: database))
+                let recovery = ResourceRecoveryWorker(database: database, service: resourceService)
+                let stagingCleanup = ResourceStagingCleanupWorker(database: database, service: resourceService)
+                // Each durable queue owns its loop: a slow provider must not
+                // delay expiry, crash recovery, or deletion on the same owner.
+                let maintenance: [(String, @Sendable () async throws -> Void)] = [
+                    ("resource_recovery", { try await recovery.runOnce(limit: 16) }),
+                    ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) }),
+                    ("resource_import", { try await resourceImports.runOnce(ownerID: configuration.databaseURL, limit: 16) }),
+                    ("resource_scan", { _ = try await scanner.runOnce(limit: 16) }),
+                    ("resource_retention", { _ = try await retention.runOnce(limit: 16) }),
+                    ("resource_purge", { _ = try await purger.runOnce(limit: 16) })
+                ]
+                for (worker, runOnce) in maintenance {
+                    await runtimeTasks.start(worker) {
+                        while !Task.isCancelled {
+                            do { try await runOnce() }
+                            catch is CancellationError { break }
+                            catch { ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
+                            do { try await sleep(for: .milliseconds(200)) } catch { break }
+                        }
+                    }
+                }
+                logger.notice("IM resource edge enabled")
+            }
+            VaporDeviceCredentialRoutes(assertionVerifier: assertionIssuer, issuer: credentials).register(on: app)
+            VaporDeviceRevocationCapabilityRoutes(
+                service: PostgresDeviceSessionService(database: database)
+            ).register(on: app)
+            VaporDeviceRegistrationCancellationRoutes(
+                service: PostgresDeviceRegistrationCancellationService(database: database)
+            ).register(on: app)
+            let pushEndpoints = PostgresPushDeviceEndpointStore(database: database, envelopeKey: configuration.pushEndpointEnvelopeKey)
+            VaporPushEndpointRoutes(authenticator: authenticator, store: pushEndpoints).register(on: authenticatedAccountRoutes)
+            VaporPushIntentRoutes(authenticator: authenticator, store: pushEndpoints).register(on: authenticatedAccountRoutes)
+            VaporDeviceSessionRoutes(
+                authenticator: authenticator,
+                sessions: PostgresDeviceSessionService(database: database)
+            ).register(on: authenticatedAccountRoutes)
+            VaporPublicIdentityRoutes(
+                authenticator: authenticator,
+                directory: PostgresPublicIdentityDirectory(
+                    database: database,
+                    policy: configuration.publicIdentityLookupRateLimit
+                )
+            ).register(on: authenticatedAccountRoutes)
+            let profileUpdateStore = PostgresProfileUpdateStore(database: database)
+            VaporPersonalPreferenceRecoveryRoutes(authenticator:authenticator,administration:RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporMessageMutationOperationRoutes(authenticator:authenticator,messages:RoomRefMessagingClient(directory:actor.commands,callTimeout:try .init(10_000))).register(on:authenticatedAccountRoutes)
+            VaporGroupCapabilityRoutes(authenticator:authenticator,rooms:RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporMembershipOperationRoutes(authenticator:authenticator,rooms:RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporMemberAdministrationRoutes(authenticator:authenticator,rooms:RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporMessageModerationRoutes(authenticator:authenticator,rooms:RoomRefAdministrationClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporReadReceiptRecoveryRoutes(authenticator:authenticator,queries:RoomRefQueryClient(directory:actor.commands)).register(on:authenticatedAccountRoutes)
+            VaporProfileUpdateRoutes(
+                authenticator: authenticator,
+                profiles: .init(store: profileUpdateStore, reader: profileUpdateStore)
+            ).register(on: authenticatedAccountRoutes)
+            VaporProfilePresentationRoutes(
+                authenticator: authenticator,
+                presentations: RoomRefProfilePresentationClient(
+                    aliases: PostgresProfilePresentationStore(database: database),
+                    directory: actor.commands
+                ), authorizedProfiles: resourceProfileRuntime
+            ).register(on: authenticatedAccountRoutes)
+            let invitationOperations=RoomRefAdministrationClient(directory:actor.commands)
+            let invitationCoordinator = ActorInvitationCoordinator(
+                controlDatabase: database,
+                room: .init(directory: actor.commands),
+                operations:.init(baseline:{ input,deadline in try await invitationOperations.groupInvitationBaseline(input,deadline:deadline) },
+                    admit:{ input,deadline in try await invitationOperations.admitGroupInvitation(input,deadline:deadline) },
+                    submit:{ input,deadline in try await invitationOperations.submitGroupInvitation(input,deadline:deadline) },
+                    recover:{ input,deadline in try await invitationOperations.recoverGroupInvitation(input,deadline:deadline) }),
+                secretIssuer: try .init(rawKey: configuration.groupInviteTokenHMACKey))
+            let inviteRecovery = GroupInviteCreationRecoveryWorker(
+                jobs: PostgresGroupInviteDirectory(database: database),
+                coordinator: invitationCoordinator,
+                deadline: { .now + .seconds(10) })
+            await runtimeTasks.start("invite_creation_recovery") {
+                while !Task.isCancelled {
+                    do {
+                        let report = try await inviteRecovery.runOnce(limit: 8)
+                        if report.paused > 0 {
+                            logger.error("IM invite creation recovery paused; inspect control recovery reasons", metadata: ["paused": "\(report.paused)"])
+                        } else if report.deferred > 0 {
+                            logger.warning("IM invite creation recovery deferred", metadata: ["deferred": "\(report.deferred)"])
+                        }
+                    } catch is CancellationError { break }
+                    catch { ServiceLogging.logWorkerFailure(logger, worker: "invite_creation_recovery", error: error) }
+                    do { try await sleep(for: .seconds(5)) } catch { break }
+                }
+            }
+            let joinQuotaRecovery = GroupJoinQuotaRecoveryWorker(
+                controlDatabase: database, coordinator: invitationCoordinator,
+                deadline: { .now + .seconds(10) })
+            await runtimeTasks.start("join_quota_recovery") {
+                while !Task.isCancelled {
+                    do {
+                        let report = try await joinQuotaRecovery.runOnce(limit: 8)
+                        if report.deferred > 0 {
+                            logger.warning("IM join quota recovery deferred", metadata: ["deferred": "\(report.deferred)"])
+                        }
+                    } catch is CancellationError { break }
+                    catch { ServiceLogging.logWorkerFailure(logger, worker: "join_quota_recovery", error: error) }
+                    do { try await sleep(for: .seconds(5)) } catch { break }
+                }
+            }
+            VaporGroupInvitationOperationRoutes(authenticator:authenticator,coordinator:invitationCoordinator).register(on:authenticatedAccountRoutes)
+            let groupInvitations = ActorGroupInvitationClient(coordinator: invitationCoordinator)
+            VaporGroupInvitationRoutes(
+                authenticator: authenticator,
+                invitations: groupInvitations
+            ).register(on: authenticatedAccountRoutes)
+            PasswordLifecycleRoutes(service: PasswordLifecycleService(database: database, passwords: passwordWorker,
+                limiter: passwordAttemptLimiter,
+                recoveryKey: configuration.accessTokenKey)).register(on: app)
+            PasswordAccountRoutes(
+                store: PostgresPasswordAccountStore(database: database),
+                assertionIssuer: assertionIssuer,
+                passwords: passwordWorker,
+                loginAttemptLimiter: passwordAttemptLimiter
+            ).register(on: app)
+            stage = "account_http_runtime"
+            try await HTTPService.withRunning(app, logger: logger,
+                waitForShutdown: ProcessTerminationSignal.wait) { shutdown in
+                logger.notice("IM account service bound", metadata: ["host": "\(configuration.listener.host)", "port": "\(configuration.listener.port)"])
+                await shutdown.wait()
+            }
+            stage = "account_shutdown"
+            await runtimeTasks.cancelAndWait(logger: logger)
+            try await passwordWorker.shutdown()
+            try await app.shutdown()
+            await resourceProfileRuntime?.close()
+            await resourceStorage?.shutdown()
+            resourceStorage = nil
+            guard try await actor.stop(deadline: .now + actor.configuration.drainTimeout.duration) else {
+                logger.critical("IM account room actor drain exceeded its shutdown deadline",
+                    metadata: SafeLogMetadata.drainTimeout(stage: "account_actor_shutdown"))
+                exit(EXIT_FAILURE)
+            }
+            roomActor = nil
+            try await resources.shutdown()
+            try await applicationEventLoops.shutdownGracefully()
+        } catch {
+            if case RoomActorApplicationError.incompleteShutdown = error {
+                logger.critical("IM account room actor startup drain incomplete; retaining shared resources",
+                    metadata: SafeLogMetadata.failure(error, stage: "account_actor_startup_drain"))
+                exit(EXIT_FAILURE)
+            }
+            logger.error("IM account lifecycle failed; cleaning up", metadata:
+                SafeLogMetadata.failure(error, stage: stage))
+            await runtimeTasks.cancelAndWait(logger: logger)
+            try? await passwordWorker.shutdown()
+            try? await app.shutdown()
+            await resourceProfileRuntime?.close()
+            await resourceStorage?.shutdown()
+            resourceStorage = nil
+            if let roomActor {
+                do {
+                    guard try await roomActor.stop(deadline: .now + roomActor.configuration.drainTimeout.duration) else {
+                        logger.critical("IM account room actor drain incomplete; retaining database resources",
+                            metadata: SafeLogMetadata.drainTimeout(stage: "account_actor_failure_drain"))
+                        exit(EXIT_FAILURE)
+                    }
+                } catch {
+                    logger.critical("IM account room actor shutdown failed; retaining database resources",
+                        metadata: SafeLogMetadata.failure(error, stage: "account_actor_failure_drain"))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            try? await resources.shutdown()
+            try? await applicationEventLoops.shutdownGracefully()
+            throw StagedOperationalError(stage: stage, error: error)
+        }
+    }
+}
+
+private func postgresDatabaseConfiguration(
+    url: String,
+    policy: PostgresRuntimePolicy,
+    connectionsPerEventLoop: Int? = nil
+) throws -> DatabaseConfigurationFactory {
+    let connections = connectionsPerEventLoop ?? policy.maximumConnectionsPerEventLoop
+    guard (1...policy.maximumConnectionsPerEventLoop).contains(connections) else {
+        throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")
+    }
+    var configuration = try SQLPostgresConfiguration(url: url)
+    configuration.coreConfiguration.options.connectTimeout = .milliseconds(
+        Int64(policy.connectTimeoutMilliseconds)
+    )
+    configuration.coreConfiguration.options.additionalStartupParameters.append(
+        contentsOf: policy.startupParameters
+    )
+    return .postgres(
+        configuration: configuration,
+        maxConnectionsPerEventLoop: connections,
+        connectionPoolTimeout: .milliseconds(Int64(policy.poolTimeoutMilliseconds))
+    )
+}
+
+private struct ProcessRuntimeEnvironment: RuntimeEnvironment {
+    func value(for key: String) -> String? { ProcessInfo.processInfo.environment[key] }
+}
+
+
+/// 持有服务运行期间的非结构化后台任务。
+///
+/// 无论正常退出还是异常退出，都会在开始关闭数据库与事件循环之前取消并等待这批任务收敛。
+private actor RuntimeTaskSupervisor {
+    private var tasks: [UUID: (task: Task<Void, Never>, name: String)] = [:]
+    private var isShuttingDown = false
+
+    func start(_ name: String, _ operation: @escaping @Sendable () async -> Void) {
+        guard !isShuttingDown else { return }
+        let id = UUID()
+        let task = Task {
+            defer { tasks.removeValue(forKey: id) }
+            await operation()
+        }
+        tasks[id] = (task, name)
+    }
+
+    func cancelAndWait(logger: Logger) async {
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        let ownedTasks = tasks.values.map(\.task)
+        for task in ownedTasks { task.cancel() }
+        guard await waitForTaskDrain(ownedTasks, timeout: .seconds(30)) else {
+            var metadata = SafeLogMetadata.drainTimeout(stage: "account_worker_shutdown")
+            metadata["unfinished_workers"] = .array(tasks.values.map(\.name).sorted().map { .string($0) })
+            logger.critical("IM account task drain exceeded its shutdown deadline", metadata: metadata)
+            exit(EXIT_FAILURE)
+        }
+    }
+}

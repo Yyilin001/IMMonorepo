@@ -7,7 +7,7 @@
 新增可选命令：
 
 ```sh
-python3 scripts/verify_v2_live_account_authorization.py --output <new-evidence-directory> --current-logout --app-ui --gateway --headless-app --interrupted-issuance --load-credentials
+python3 scripts/verify_live_account_authorization.py --output <new-evidence-directory> --current-logout --app-ui --gateway --headless-app --interrupted-issuance --load-credentials
 ```
 
 所有操作发生在临时 PostgreSQL、原生账号服务、HTTPS 代理和新建专用模拟器中。代理只对本测试新注册的 `interrupt_<20位随机后缀>` 账号设备注入故障，普通签发和取消仍由实际服务处理。
@@ -26,9 +26,9 @@ UI 用例观察两次进程终止与重新登录。代理记录签发终止一�
 
 ## 本批修复的编码缺陷
 
-命令行工具此前将 cancellation.deviceID 编成字符串，而 IMV2Core 的 Codable 合同实际为 `{"rawValue":"UUID"}`。原有脚本离线测试同样假设字符串，因此没有发现不兼容。已修正 Python 证明准备工具和本批离线夹具，保持历史证据不变。
+命令行工具此前将 cancellation.deviceID 编成字符串，而 IMCore 的 Codable 合同实际为 `{"rawValue":"UUID"}`。原有脚本离线测试同样假设字符串，因此没有发现不兼容。已修正 Python 证明准备工具和本批离线夹具，保持历史证据不变。
 
-新增 `--load-credentials` 会调用真实 `prepare_v2_gateway_load_credentials.sh`，验证输出确认了已保存证明，然后用输出的访问凭据读取设备列表、用保存的证明取消、再次访问被拒绝。原脚本输出和恢复证明放在临时目录，完成后与该测试数据库一起清理。没有运行或修改现有 Docker 栈。
+新增 `--load-credentials` 会调用真实 `prepare_gateway_load_credentials.sh`，验证输出确认了已保存证明，然后用输出的访问凭据读取设备列表、用保存的证明取消、再次访问被拒绝。原脚本输出和恢复证明放在临时目录，完成后与该测试数据库一起清理。没有运行或修改现有 Docker 栈。
 
 ## 边界
 

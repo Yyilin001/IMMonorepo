@@ -16,7 +16,7 @@
 
 ## ClientKit 与 Keychain
 
-`V2AuthCredentials` 中撤销凭据和期限均为必填字段，与 access/refresh 及 pending refresh operation 一起编码进原单一 Keychain item。登记 finalizer 仍在完整凭据持久化成功后执行。缺失撤销字段的记录无法被解码成完整会话。
+`AuthCredentials` 中撤销凭据和期限均为必填字段，与 access/refresh 及 pending refresh operation 一起编码进原单一 Keychain item。登记 finalizer 仍在完整凭据持久化成功后执行。缺失撤销字段的记录无法被解码成完整会话。
 
 刷新请求取自持久 pending record。保存刷新响应前同时比较 user/device、撤销凭据及撤销期限；改变证明或期限的响应作为 malformed response 拒绝，保留原记录和 pending operation，不借此删除账号状态。HTTP 传输负责两个新必填字段的解码。
 
@@ -24,7 +24,7 @@
 
 ## Schema 28 与开发数据迁移
 
-新环境唯一合同为 `im-v2-current-28`。加密重放表增加必填 encrypted revocation credential 和有限期时间；Swift/SQL 启动门禁验证字段和约束。
+新环境唯一合同为 `im-current-28`。加密重放表增加必填 encrypted revocation credential 和有限期时间；Swift/SQL 启动门禁验证字段和约束。
 
 受控 27→28 开发迁移要求先停止凭据写入：凡已存在 access、refresh 或 credential replay 的设备，均终止旧会话、撤销全部 token、禁用 Push、追加幂等事件并移除旧不完整重放。没有签发过凭据的预建设备可以保留。迁移不补造 capability；旧已签发设备不能复活，重新登录必须创建新设备身份。这不是生产旧客户端兼容方案。
 

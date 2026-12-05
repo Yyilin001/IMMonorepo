@@ -19,12 +19,12 @@ extension IMAppLocalTwoInstallE2ETests {
         let title = try XCTUnwrap(environment["IMAPP_PUSH_GROUP_TITLE"])
         let app = XCUIApplication()
         app.activate()
-        XCTAssertTrue(app.buttons["v2.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
         app.tabBars.buttons["我的"].tap()
-        let privacy = app.descendants(matching: .any).matching(identifier: "v2.privacy.open").firstMatch
+        let privacy = app.descendants(matching: .any).matching(identifier: "im.privacy.open").firstMatch
         XCTAssertTrue(privacy.waitForExistence(timeout: 10) && privacy.isHittable)
         privacy.tap()
-        let toggle = app.switches["v2.push-wake.enabled"]
+        let toggle = app.switches["im.push-wake.enabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         for _ in 0..<8 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.isHittable && toggle.isEnabled)
@@ -33,23 +33,23 @@ extension IMAppLocalTwoInstallE2ETests {
             XCTAssertTrue(control.exists && control.isHittable)
             control.tap()
         }
-        let status = app.staticTexts["v2.push-wake.registration-status"]
+        let status = app.staticTexts["im.push-wake.registration-status"]
         let readyBy = ContinuousClock.now + .seconds(60)
         while status.label != "后台同步唤醒已就绪" && ContinuousClock.now < readyBy {
-            if app.staticTexts["v2.push-wake.feedback"].exists {
-                XCTFail("普通Push注册未完成：" + app.staticTexts["v2.push-wake.feedback"].label)
+            if app.staticTexts["im.push-wake.feedback"].exists {
+                XCTFail("普通Push注册未完成：" + app.staticTexts["im.push-wake.feedback"].label)
                 return
             }
             try await Task.sleep(for: .milliseconds(200))
         }
         XCTAssertEqual(status.label, "后台同步唤醒已就绪")
         guard status.label == "后台同步唤醒已就绪" else { return }
-        app.buttons["v2.privacy.done"].tap()
+        app.buttons["im.privacy.done"].tap()
         app.tabBars.buttons["消息"].tap()
         let group = app.staticTexts[title].firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 30) && group.isHittable)
         group.tap()
-        XCTAssertTrue(app.textFields["v2.message.draft"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.textFields["im.message.draft"].waitForExistence(timeout: 15))
         XCUIDevice.shared.press(.home)
         let suspendBy = ContinuousClock.now + .seconds(90)
         while app.state != .runningBackgroundSuspended && ContinuousClock.now < suspendBy {
@@ -91,7 +91,7 @@ extension IMAppLocalTwoInstallE2ETests {
         let messageID = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(observation.messageID))).uuidString
         XCTContext.runActivity(named: "system-push-original-message-persisted-in-background") { _ in }
         app.activate()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "v2.message.body.\(messageID)")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "im.message.body.\(messageID)")
             .firstMatch.waitForExistence(timeout: 30))
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()

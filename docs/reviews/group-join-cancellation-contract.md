@@ -5,7 +5,7 @@
 
 ## 申请状态与重试
 
-申请人可通过 `POST /v2/group-join-requests/:requestID/cancel` 取消自己的 `pending` 申请。
+申请人可通过 `POST /api/group-join-requests/:requestID/cancel` 取消自己的 `pending` 申请。
 请求体只有 `room_id`，申请人来自设备绑定认证；其他人、错误房间或不存在的申请均不能取消。
 响应为完整申请及实际终态，禁止缓存。申请身份本身是幂等键，不另造可漂移的取消操作身份。
 
@@ -31,7 +31,7 @@
 原申请人重新打开邀请仍能看到 pending/approving；没有待审申请的人不能借失效链接查看预览。
 取消不依赖链接秘密重新授权，必须验证请求所属申请人。
 
-取消由 `V2ActorInvitationCoordinator` 经房间 Actor 在当前 owner 执行，控制库保存身份与跨 owner 配额事实。
+取消由 `ActorInvitationCoordinator` 经房间 Actor 在当前 owner 执行，控制库保存身份与跨 owner 配额事实。
 事务内校验 owner epoch；不匹配就拒绝，不向其他库回退。本合同不把受控 epoch 切换
 视为运行中完整房间搬迁；在线数据搬迁不在首版范围。
 

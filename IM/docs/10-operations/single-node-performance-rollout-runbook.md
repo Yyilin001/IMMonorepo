@@ -1,0 +1,39 @@
+# 单节点部署、配置变更与回滚
+
+以下命令从仓库根目录执行。本地 Docker 栈用于验证配置和收发链路。实际环境使用自己的部署清单、数据库和镜像摘要。
+
+## 发布前与启动
+
+1. 记录正在运行的镜像摘要、配置版本、协议版本和数据库结构版本。保留上一版镜像及对应配置。新建环境按[服务端部署准备](../../../IMServer/README.md#部署准备)安装空库结构、证书和服务身份；已有数据库先核对兼容性。
+2. 校验运行时配置示例。按 [Linux Release 指南](../../../docs/guides/native-linux-release.md)构建、打包并验证候选产物，保存构建清单和 `runtime-verification.json`。
+3. 在本地参考栈验证候选配置。启动脚本使用本地专用身份；冒烟脚本检查账户 HTTPS、设备凭据与实时网关收发。
+
+```sh
+bash scripts/check_runtime_env_examples.sh
+bash IM/scripts/run_local_account_stack.sh
+bash IM/scripts/verify_local_account_stack.sh
+```
+
+4. 在目标环境按其部署清单发布对应镜像和配置。核对数据库 readiness、单活 Core 的启动状态及各 Gateway 到 Core 的连通性，再通过该环境的账户和 Gateway 验证私聊收发、断线查询原回执和接收方追平。记录镜像摘要与实际结果。
+
+## 单项配置变更
+
+从该环境上一份已验证配置开始，每次只调整一个数据库连接池、准入预算或工作器并发参数。对照变更前后相同负载下的 ACK 尾延迟、准入排队与拒绝、数据库连接占用和投影积压。指标和告警见[可观测性说明](observability.md)，场景和通过条件见[容量与压测入口](../README.md#容量与压测入口)。
+
+已配置 `pg_stat_statements` 的环境可用下列命令采集同一统计周期的增量。先设置 `IM_PROFILE_DATABASE_URL`，两次采集之间执行目标负载。
+
+```sh
+bash IM/scripts/capture_postgres_profile.sh baseline /tmp/im-profile-before
+bash IM/scripts/capture_postgres_profile.sh report /tmp/im-profile-after /tmp/im-profile-before
+```
+
+## 回滚与故障分流
+
+- **配置回退。** 恢复刚才变更前的配置值，按原部署方式重新加载或重启受影响服务。以相同负载复核错误率、前台追平和积压排空。
+- **应用版本回退。** 核对旧版支持的协议和数据库结构，按[Core 停机和异常恢复](../../../IMServer/README.md#core-停机和异常恢复)排空写入、确认旧进程退出，再恢复之前保存的镜像和配置。启动后验证客户端登录、发送确认和历史同步。
+- **Core 异常退出。** 保留数据库围栏和运行日志，按[异常恢复流程](../../../IMServer/README.md#core-停机和异常恢复)确认旧实例已被隔离，再启动替代实例。
+- **数据库损坏或版本不兼容。** 停止版本回退，保留故障库与备份。项目提供[PostgreSQL 16 隔离 PITR 演练](../09-capacity/ADR-010-capacity-and-disaster-recovery.md#当前可重复的恢复证据)，可在独立实例核对恢复点及读写。恢复旧库会影响切换后的写入，应先对账并明确恢复点，再决定业务切换。
+
+## 验证范围
+
+[ECS 部署记录](../../../docs/verification/ecs-update-20261101.json)记录了一次启用新库、保留旧库的发布和冒烟。该记录没有验证带有后续业务写入的无损回切。生产规模 PITR、跨区域 WAL 与密钥恢复、流量切换和 RPO/RTO 仍需演练；生产多机分区及物理主机失效的边界见 [Actor 开放问题](../../../docs/reviews/virtual-actor/README.md#尚未闭环)。

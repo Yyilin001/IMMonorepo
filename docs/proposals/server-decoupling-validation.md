@@ -1,6 +1,6 @@
 # 服务端解耦验收记录
 
-本页记录 2026-09-30 解耦阶段的验证范围。当前模块职责见[系统架构](../current-system-map.md)，发布状态见[实施与发布证据](../../IMV2/docs/implementation-status.md)。
+本页记录 2026-09-30 解耦阶段的验证范围。当前模块职责见[系统架构](../current-system-map.md)，发布状态见[实施与发布证据](../../IM/docs/implementation-status.md)。
 
 | 环境与基线 | 已验证的范围 |
 | --- | --- |

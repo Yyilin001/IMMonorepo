@@ -1,0 +1,84 @@
+# Local-only account service image. Source is compiled in a disposable build
+# stage; the final image contains only the required release executables and their
+# bundled SwiftPM runtime artifacts. Keeping `.build` and source out of the
+# runtime stage prevents repeated local verification from retaining several
+# gigabytes of compiler products per image.
+FROM swift:6.4.2-jammy@sha256:18a1cdd3e55ee32b0b3e1a15f12a4e1320b67544e542ed96c907629e5e434144 AS build
+
+# The classic Docker builder keeps completed multi-stage build images as
+# dangling layers. This label lets the local-stack script reclaim only these
+# unreferenced, source-compilation layers without touching user images/volumes.
+LABEL com.im.local-account-build-stage=true
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libpq-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY IMCore ./IMCore
+COPY IMCompression ./IMCompression
+COPY IMServer ./IMServer
+
+# The local stack runs the account issuer, TLS gateway, and the separately
+# loopback-only operator control plane from one immutable source image, but as
+# independent processes with separate listeners. Build all executable products
+# now. Running `swift run` in a container would
+# otherwise compile the selected executable after the listener port is already
+# published, producing a misleading short-lived 502/connection-refused state.
+# Only `/runtime` is consumed by the final stage, so delete checkout/object
+# caches before the legacy builder snapshots this layer. This prevents a build
+# from needing several extra gigabytes merely to commit disposable products.
+# Compile one frontend at a time to keep the local release build within a
+# bounded-memory Docker VM.
+# Preserve SwiftPM runtime bundles beside the executables before removing
+# compiler outputs; copying executables alone omits dependency resources.
+RUN set -eu; \
+    swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMAccountServerApp \
+    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMServerApp \
+    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMOperatorServerApp \
+    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMLocalGatewayProbe \
+    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMResourceImageWorker \
+    && swift build --disable-automatic-resolution -c release --jobs 1 --package-path IMServer --product IMAdminServerApp \
+    && bin_path="$(swift build --disable-automatic-resolution -c release --package-path IMServer --show-bin-path)" \
+    && mkdir -p /runtime/IMServer/.build/release \
+    && cp "${bin_path}/IMAccountServerApp" \
+          "${bin_path}/IMServerApp" \
+          "${bin_path}/IMOperatorServerApp" \
+          "${bin_path}/IMLocalGatewayProbe" \
+          "${bin_path}/IMResourceImageWorker" \
+          "${bin_path}/IMAdminServerApp" \
+          /runtime/IMServer/.build/release/ \
+    && for bundle in "${bin_path}"/*.resources "${bin_path}"/*.bundle; do \
+           if [ -d "${bundle}" ]; then cp -RL "${bundle}" /runtime/IMServer/.build/release/; fi; \
+       done \
+    && for product in IMAccountServerApp IMServerApp IMOperatorServerApp \
+           IMLocalGatewayProbe IMResourceImageWorker IMAdminServerApp; do \
+           chmod 0755 "/runtime/IMServer/.build/release/${product}"; \
+       done \
+    && rm -rf /workspace/IMServer/.build /root/.cache/org.swift.swiftpm
+
+FROM swift:6.4.2-jammy-slim@sha256:9cc9b3a717869275e25d1f3d2a989fbac8a4c7a010efb558590d5d2b2c3ab561
+
+RUN sed -i 's|http://ports.ubuntu.com/ubuntu-ports/|https://ports.ubuntu.com/ubuntu-ports/|g' /etc/apt/sources.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl imagemagick ffmpeg clamav python3 libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY IMServer/Resources/imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
+
+WORKDIR /workspace
+# The package products statically contain their SwiftPM dependencies; the
+# runtime image already supplies the Swift/Foundation shared libraries. Keep
+# the existing Compose command paths, but copy only the required executable
+# products instead of SwiftPM's multi-gigabyte object/module/compiler cache.
+COPY --from=build /runtime/IMServer/.build/release ./IMServer/.build/release
+
+# Modes are normalized in the build stage, including inputs extracted as 0600.
+# Check them here without copying up the executable bytes into another layer.
+RUN set -eu; \
+    for product in IMAccountServerApp IMServerApp IMOperatorServerApp \
+        IMLocalGatewayProbe IMResourceImageWorker IMAdminServerApp; do \
+        test -x "/workspace/IMServer/.build/release/${product}"; \
+    done
+
+CMD ["/workspace/IMServer/.build/release/IMAccountServerApp"]

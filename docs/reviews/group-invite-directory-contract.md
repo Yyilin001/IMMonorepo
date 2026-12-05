@@ -12,7 +12,7 @@
 
 ## 创建与中断恢复
 
-`V2GroupInviteCreationCoordinator` 执行 prepare → ownerCommit → finalize，然后才返回链接记录。各次数据库事务独立，control 不在等待 owner 时持有事务。
+`GroupInviteCreationCoordinator` 执行 prepare → ownerCommit → finalize，然后才返回链接记录。各次数据库事务独立，control 不在等待 owner 时持有事务。
 
 - `(actorID, operationID)` 唯一。首次 prepare 固定 inviteID、createdAt、expiresAt；重试的新候选 ID/时间被忽略，不延长链接寿命。
 - room、digest、requestedLifetimeSeconds、maximumApprovedUses 必须与同操作原始输入一致；变化为 conflict。当前 active invite policy 上限是 owner 本次执行的限制，不是用户幂等输入。

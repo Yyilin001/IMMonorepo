@@ -1,39 +1,39 @@
-# 当前 V2 架构
+# 当前 架构
 
-本文描述仓库当前的 V2 实现。实现存在不等于生产发布批准；验证等级和缺口见
-[implementation status](../IMV2/docs/implementation-status.md)。
+本文描述仓库当前的 实现。实现存在不等于生产发布批准；验证等级和缺口见
+[implementation status](../IM/docs/implementation-status.md)。
 
 ## 组件边界
 
 | 组件 | 职责 | 不承担的职责 |
 | --- | --- | --- |
-| `IMV2Core` | 领域 ID、帧/命令、准入与同步规则 | 网络、数据库、UI、密钥存储 |
+| `IMCore` | 领域 ID、帧/命令、准入与同步规则 | 网络、数据库、UI、密钥存储 |
 | 服务端 Swift package | Contracts、Application、Infrastructure、Gateway、HTTP 与 Server 组装模块；覆盖房间日志、账户/设备和 operator 控制面 | 将 broker 作为业务真相 |
-| `IMV2ActorContracts/Runtime/Cluster/Application` | 房间逻辑引用、租约激活、FIFO/回收、认证集群调用与应用生命周期 | 把内存 Actor 或 membership 当持久完成事实 |
-| `IMV2ClientKit` | Keychain 会话、独立 SQLite 同步投影、持久领域意图与公共 operation work、专属安全 journal、TLS/HTTPS 适配器 | SwiftUI 展示、直接访问服务端数据库 |
+| `IMActorContracts/Runtime/Cluster/Application` | 房间逻辑引用、租约激活、FIFO/回收、认证集群调用与应用生命周期 | 把内存 Actor 或 membership 当持久完成事实 |
+| `IMClientKit` | Keychain 会话、独立 SQLite 同步投影、持久领域意图与公共 operation work、专属安全 journal、TLS/HTTPS 适配器 | SwiftUI 展示、直接访问服务端数据库 |
 | `IMApp` | SwiftUI 状态与用户交互、依赖注入、iOS Push/文件导入边界 | 直接持有 bearer token、直接操作协议或数据库 |
-| `IMV2` | PostgreSQL 当前 canonical schema、隔离测试 Compose、本机账户栈、Prometheus 规则与运行文档 | 生产编排或容量批准 |
+| `IM` | PostgreSQL 当前 canonical schema、隔离测试 Compose、本机账户栈、Prometheus 规则与运行文档 | 生产编排或容量批准 |
 
 ## 服务端模块边界
 
 服务端已将 Contracts、Application、Infrastructure、Gateway、HTTP 拆为独立 SwiftPM target；该阶段的验证范围见[解耦验收记录](proposals/server-decoupling-validation.md)。
 
-- `IMV2ServerContracts`：领域请求/结果、错误与能力接口，不暴露数据库连接或传输框架类型。
-- `IMV2ServerApplication`：资源、房间及恢复编排、纯策略和指标聚合，通过能力接口访问持久化与外部服务。
-- `IMV2ServerInfrastructure`：PostgreSQL、事务围栏、存储/消息适配器及数据库 worker。
-- `IMV2ServerGateway`：TLS/NIO 会话、公共 protobuf 映射、命令分派与帧预算。
-- `IMV2ServerHTTP`：认证提取、输入解码、业务接口调用及 HTTP 响应/文件流映射。
-- `IMV2Server` 与 `IMV2ActorApplication`：进程配置、具体能力接线、共享资源及启动/关闭。旧 Server 已收敛为 15 个配置和组装文件。
+- `IMServerContracts`：领域请求/结果、错误与能力接口，不暴露数据库连接或传输框架类型。
+- `IMServerApplication`：资源、房间及恢复编排、纯策略和指标聚合，通过能力接口访问持久化与外部服务。
+- `IMServerInfrastructure`：PostgreSQL、事务围栏、存储/消息适配器及数据库 worker。
+- `IMServerGateway`：TLS/NIO 会话、公共 protobuf 映射、命令分派与帧预算。
+- `IMServerHTTP`：认证提取、输入解码、业务接口调用及 HTTP 响应/文件流映射。
+- `IMServer` 与 `IMActorApplication`：进程配置、具体能力接线、共享资源及启动/关闭。旧 Server 已收敛为 15 个配置和组装文件。
 
 传输层和基础设施依赖内层契约及应用逻辑；内层不依赖旧 Server。RoomWrite 的事务内路径借用连接，事务、提交结果分类及提交后内存状态/缓存处理由明确的所有者管理。源码边界、macOS 编译、本机 Linux 六产品构建、四种应用栈模式及 G4/G6 独立进程故障验证已通过；完整故障矩阵和性能对照仍见[验收矩阵](proposals/server-decoupling-validation.md)。
 
 ## 账户网络与专属安全恢复
 
-App 的账户 HTTP clients 共享 `V2SessionHTTPAuthorization` 和账户 `V2HTTPExecutor`；端点登记约束请求/响应大小、服务与权限边界。绝对请求期限覆盖凭据、排队及 I/O，leaf permit 只获取一次，取消后等待真实传输排空。认证恢复与 Push 条件意图保持各自 epoch/journal，业务写入不由 HTTP 自动重放。查询合并只覆盖合同允许的读取，授权 lease 不因缓存或 stale 内容延长。
+App 的账户 HTTP clients 共享 `SessionHTTPAuthorization` 和账户 `HTTPExecutor`；端点登记约束请求/响应大小、服务与权限边界。绝对请求期限覆盖凭据、排队及 I/O，leaf permit 只获取一次，取消后等待真实传输排空。认证恢复与 Push 条件意图保持各自 epoch/journal，业务写入不由 HTTP 自动重放。查询合并只覆盖合同允许的读取，授权 lease 不因缓存或 stale 内容延长。
 
 远程设备撤销独立于本机退出凭据兑换：页面读取完整、最多 256 个目标的 120 秒 baseline，确认后先保存账户/当前设备绑定的 Keychain metadata，再由账户 activity 执行原 ID。重启或显式继续只核对/关闭原操作，不能刷新授权或扩大目标；页面离开仅解除观察。账号撤下会关闭旧 service 和页面写回围栏，原 journal/proof 保留。当前专属链路与最新关闭围栏待集中回归，不能据此宣称真机锁屏或端到端验收完成。
 
-`presencePublicationControl` 是保留容量的瞬时控制，ACK 有界，不进入持久业务重放。当前协议以[版本文件](../Protocol/im_realtime/v2/protocol_version.txt)为准。后台连接初始 publication mode 为 suppressed；前台只在当前策略允许时恢复发布，服务端持久 lease suppression 与当前隐私检查共同决定在线状态。此控制不修改账号长期偏好。
+`presencePublicationControl` 是保留容量的瞬时控制，ACK 有界，不进入持久业务重放。当前协议以[版本文件](../Protocol/im_realtime/protocol_version.txt)为准。后台连接初始 publication mode 为 suppressed；前台只在当前策略允许时恢复发布，服务端持久 lease suppression 与当前隐私检查共同决定在线状态。此控制不修改账号长期偏好。
 
 ## 消息与同步事实链
 
@@ -60,7 +60,7 @@ flowchart LR
 ```
 
 客户端先将命令写入本地 outbox；普通消息经 TLS/TCP 到达 RoomRef 和房间 Host，在 PostgreSQL 确认原子提交后返回接受结果。发送方未收到 ACK 时，生产 Gateway 按房间分片直接恢复结果；首次提交期限内查询，期限结束后显式关闭。普通内存权限发送依靠房间顺序与在途退役边界；不逐条执行旧 activation SQL 写围栏。成功与明确拒绝、显式关闭共用 `message_send_completions` 的身份唯一键；终态永久保留，避免旧请求在重发后迟到提交。完整边界见[当前发送与恢复合同](reviews/message-send-contract.md)。
-部署固定一个 Room Core。它可与 Gateway 同进程运行，也可由多台独立 Gateway 通过认证后的内部传输调用。Account 以仅调用方身份访问同一个 Core。Core 的 PostgreSQL 写入代次、Gateway 扩容和异常接管见[单活 Room Core 部署](../IMV2Server/README.md#单活-room-core-部署)。
+部署固定一个 Room Core。它可与 Gateway 同进程运行，也可由多台独立 Gateway 通过认证后的内部传输调用。Account 以仅调用方身份访问同一个 Core。Core 的 PostgreSQL 写入代次、Gateway 扩容和异常接管见[单活 Room Core 部署](../IMServer/README.md#单活-room-core-部署)。
 私聊和群聊公共内容统一保存在房间日志，普通接受消息可由 message_row 承载，读取时与 room_events 合并。
 个人事件流保存成员变化、已读、偏好和单侧提示；公共消息不再按成员写入个人同步副本。
 账号级通知只提示变化，丢失或覆盖失效时从目录、状态和持久游标恢复；不能把通知写出当作正文落库。
@@ -71,7 +71,7 @@ flowchart LR
 成员撤销、个人会话、单侧提示和收藏等个人状态保留可靠个人事件及独立检查点。
 消息媒体授权使用当前成员关系与接受、编辑时的权限事实；消息状态本身不授予可见性。
 旧消息副本的双写、读取模式与回填任务已删除，运维见
-[个人快照说明](../IMV2/docs/10-operations/personal-snapshot-runbook.md)。
+[个人快照说明](../IM/docs/10-operations/personal-snapshot-runbook.md)。
 
 个人事件来源队列的暂时失败继续重试，确定性失败暂停。修复后由独立 operator 服务按
 来源分片、用户和事件类型进行审计重放，不跳过事件或手工推进用户序号。
@@ -135,9 +135,9 @@ housekeeping 分批删除。控制投影的稳定
 ## 文档使用方式
 
 - 想找某个主题当前生效的合同：查看 [合同索引](reviews/README.md)。
-- 想了解设计决定：查看 [ADR register](../IMV2/docs/ADR-REGISTER.md)。
-- 想判断能力和证据等级：查看 [implementation status](../IMV2/docs/implementation-status.md)。
+- 想了解设计决定：查看 [ADR register](../IM/docs/ADR-REGISTER.md)。
+- 想判断能力和证据等级：查看 [implementation status](../IM/docs/implementation-status.md)。
 - 想知道 47 项问题哪些还开着：查看 [问题状态表](reviews/status.md)；整改过程的逐批记录在
   [历史时间线](https://github.com/Yyilin001/IMMonorepo/blob/21fb3cc8/docs/reviews/archive/2026-09-05-remediation-timeline.md)，不代表当前状态。
-- 想运行本机账户栈：查看 [IMApp README](../IMApp/README.md) 或 [IMV2Server README](../IMV2Server/README.md)。
-- 想处理 paused durable work、观察指标或配置静态用户分片：从 [V2 文档入口](../IMV2/docs/README.md) 进入对应 runbook。
+- 想运行本机账户栈：查看 [IMApp README](../IMApp/README.md) 或 [IMServer README](../IMServer/README.md)。
+- 想处理 paused durable work、观察指标或配置静态用户分片：从 [文档入口](../IM/docs/README.md) 进入对应 runbook。

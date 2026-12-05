@@ -4,15 +4,15 @@
 
 ## 当前合同
 
-- 客户端在发送签发请求前保存完整 `V2DeviceRegistrationCancellation`：设备 UUID、操作 UUID、独立随机证明和毫秒签发截止时间。App 的账号注册租约在请求账号因子前完成此保存；通用发行适配器在发送签发 HTTP 前完成保存。
+- 客户端在发送签发请求前保存完整 `DeviceRegistrationCancellation`：设备 UUID、操作 UUID、独立随机证明和毫秒签发截止时间。App 的账号注册租约在请求账号因子前完成此保存；通用发行适配器在发送签发 HTTP 前完成保存。
 - 新尝试默认十分钟签发期限。同一未过期尝试重放同一证明；已经过期时，App 注册存储将原证明原子移到 abandoned，使用新的设备、操作和证明。保存失败保留原记录，不发布新租约。
-- `POST /v2/device-credentials` 必须携带 cancellation，外层设备/操作必须与证明一致。请求根字段和证明字段使用白名单，非法 JSON/证明返回 400，校验失败不调用账号验证或发行。JSON body 上限 16 KiB。
-- 发行接口依赖要求 `V2CancellableDeviceRegistration`。具体服务保留已有内部可信注册方法；公开 HTTP 路径没有无证明降级。数据库在同一事务绑定证明、设备会话和返回凭据，继续使用上一批的取消/签发锁顺序。
+- `POST /api/device-credentials` 必须携带 cancellation，外层设备/操作必须与证明一致。请求根字段和证明字段使用白名单，非法 JSON/证明返回 400，校验失败不调用账号验证或发行。JSON body 上限 16 KiB。
+- 发行接口依赖要求 `CancellableDeviceRegistration`。具体服务保留已有内部可信注册方法；公开 HTTP 路径没有无证明降级。数据库在同一事务绑定证明、设备会话和返回凭据，继续使用上一批的取消/签发锁顺序。
 - 签发响应回传完整 registrationCancellation。客户端先持久交接有效返回凭据的撤销权限，再检查确认是否匹配；确认缺失、格式非法或不匹配时，交接撤销任务后拒绝登录。这样可以发现忽略新字段的旧后端。若返回凭据本身无法验证，仍保留请求前证明。
-- `V2DeviceRegistrationStore` ledger 升级为 format 2，沿用原 Keychain account。pending、abandoned 和 legacy 总数最多 256。旧 format 1 的两个 ID 只能作为 legacy 档案保存，不能生成可以取消已发送请求的新权限。迁移失败保留原字节；通用单设备 Keychain 适配器对旧记录保留并报错。
+- `DeviceRegistrationStore` ledger 升级为 format 2，沿用原 Keychain account。pending、abandoned 和 legacy 总数最多 256。旧 format 1 的两个 ID 只能作为 legacy 档案保存，不能生成可以取消已发送请求的新权限。迁移失败保留原字节；通用单设备 Keychain 适配器对旧记录保留并报错。
 - 退出把 pending 原子移入 abandoned；pendingCancellations 只读；completeCancellation 必须完整证明相等才删除 abandoned，迟到旧完成不能影响新租约。证明与会话撤销权限均是敏感能力值，不能写入普通日志。
 - 压测凭据脚本在签发前把证明写入输出旁的 `.registration-recovery` 目录，文件 0600、目录 0700，写入并 fsync 文件/目录后才请求。该目录不会随临时响应目录清理。导出要求服务端确认原证明，并保留返回的会话撤销能力。目录需与凭据文件一样保护，完成会话清理后才删除。
-- 本地 Compose 栈验证脚本也使用同一 Python 持久化工具，证明存放在已有忽略目录 `IMV2/local-ca/registration-recovery`；其禁用账号后的刷新检查补齐原会话撤销能力。该 Compose 脚本本批只检查语法与共用工具合同，未启动或操作现有 Docker 栈。
+- 本地 Compose 栈验证脚本也使用同一 Python 持久化工具，证明存放在已有忽略目录 `IM/local-ca/registration-recovery`；其禁用账号后的刷新检查补齐原会话撤销能力。该 Compose 脚本本批只检查语法与共用工具合同，未启动或操作现有 Docker 栈。
 
 ## 验证边界
 

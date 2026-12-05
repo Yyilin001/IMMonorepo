@@ -8,13 +8,13 @@ final class IMAppLaunchUITests: XCTestCase {
     @MainActor
     func testPausedRevocationRecoveryRemainsAccessible() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-revocation-paused"]
+        app.launchArguments = ["ui-testing-signed-out", "ui-testing-revocation-paused"]
         app.launch()
-        let retry = app.buttons["v2.revocation.retry"]
-        let previousExit = app.buttons["v2.revocation.open"]
+        let retry = app.buttons["im.revocation.retry"]
+        let previousExit = app.buttons["im.revocation.open"]
         XCTAssertTrue(previousExit.waitForExistence(timeout: 5))
         XCTAssertFalse(retry.exists)
-        XCTAssertTrue(app.textFields["v2.password.account-handle"].isHittable)
+        XCTAssertTrue(app.textFields["im.password.account-handle"].isHittable)
         previousExit.tap()
         XCTAssertTrue(retry.isHittable)
         let image = XCTAttachment(screenshot: app.screenshot())
@@ -22,27 +22,27 @@ final class IMAppLaunchUITests: XCTestCase {
         add(image)
         try app.performAccessibilityAudit(for: [.elementDetection, .hitRegion, .sufficientElementDescription, .textClipped, .trait])
         retry.tap()
-        XCTAssertTrue(app.staticTexts["v2.revocation.status"].exists)
+        XCTAssertTrue(app.staticTexts["im.revocation.status"].exists)
         XCTAssertFalse(retry.exists)
-        app.buttons["v2.revocation.close"].tap()
-        XCTAssertTrue(app.buttons["v2.password.submit"].isHittable)
+        app.buttons["im.revocation.close"].tap()
+        XCTAssertTrue(app.buttons["im.password.submit"].isHittable)
     }
 
     @MainActor
     func testPausedRevocationAtLargestTextInRTL() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-revocation-paused", "-v2-ui-testing-revocation-accessibility",
+        app.launchArguments = ["ui-testing-signed-out", "ui-testing-revocation-paused", "ui-testing-revocation-accessibility",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
             "-AppleLanguages", "(ar)", "-AppleLocale", "ar_SA"]
         app.launch()
-        let previousExit = app.buttons["v2.revocation.open"]
+        let previousExit = app.buttons["im.revocation.open"]
         XCTAssertTrue(previousExit.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textFields["v2.password.account-handle"].isHittable)
-        let submit = app.buttons["v2.password.submit"]
+        XCTAssertTrue(app.textFields["im.password.account-handle"].isHittable)
+        let submit = app.buttons["im.password.submit"]
         for _ in 0..<3 where !submit.isHittable { app.swipeUp() }
         XCTAssertTrue(submit.isHittable)
         previousExit.tap()
-        XCTAssertTrue(app.buttons["v2.revocation.retry"].isHittable)
+        XCTAssertTrue(app.buttons["im.revocation.retry"].isHittable)
         let image = XCTAttachment(screenshot: app.screenshot())
         image.lifetime = .keepAlways
         add(image)
@@ -52,14 +52,14 @@ final class IMAppLaunchUITests: XCTestCase {
     @MainActor
     func testFreshLaunchShowsOnlySupportedPasswordControls() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-v2-ui-testing-signed-out"]
+        app.launchArguments = ["ui-testing-signed-out"]
         app.launch()
 
-        let accountHandle = app.textFields["v2.password.account-handle"]
+        let accountHandle = app.textFields["im.password.account-handle"]
         XCTAssertTrue(accountHandle.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.secureTextFields["v2.password.value"].exists)
-        XCTAssertTrue(app.buttons["v2.password.submit"].exists)
-        XCTAssertFalse(app.buttons["v2.passkey.sign-in"].exists)
+        XCTAssertTrue(app.secureTextFields["im.password.value"].exists)
+        XCTAssertTrue(app.buttons["im.password.submit"].exists)
+        XCTAssertFalse(app.buttons["im.passkey.sign-in"].exists)
         // UIKit-owned Form chrome colors are not app controlled. The remaining
         // audit categories gate our semantics and layout; contrast still
         // receives a manual device-settings pass.
@@ -77,7 +77,7 @@ final class IMAppLaunchUITests: XCTestCase {
     func testPasswordOnlySignInRemainsUsableAtLargestTextSizeInRightToLeftLayout() throws {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-v2-ui-testing-signed-out",
+            "ui-testing-signed-out",
             "-UIPreferredContentSizeCategoryName",
             "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
             "-AppleLanguages",
@@ -87,10 +87,10 @@ final class IMAppLaunchUITests: XCTestCase {
         ]
         app.launch()
 
-        XCTAssertTrue(app.textFields["v2.password.account-handle"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.secureTextFields["v2.password.value"].isHittable)
-        XCTAssertTrue(app.buttons["v2.password.submit"].isHittable)
-        XCTAssertFalse(app.buttons["v2.passkey.sign-in"].exists)
+        XCTAssertTrue(app.textFields["im.password.account-handle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["im.password.value"].isHittable)
+        XCTAssertTrue(app.buttons["im.password.submit"].isHittable)
+        XCTAssertFalse(app.buttons["im.passkey.sign-in"].exists)
 
         // The content-size launch argument makes this audit exercise the
         // actual accessibility-size layout. Arabic supplies a right-to-left
@@ -109,8 +109,8 @@ final class IMAppLaunchUITests: XCTestCase {
     func testPasswordRegistrationRemainsUsableAtLargestTextSizeInRightToLeftLayout() throws {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-v2-ui-testing-signed-out",
-            "-v2-ui-testing-password-register",
+            "ui-testing-signed-out",
+            "ui-testing-password-register",
             "-UIPreferredContentSizeCategoryName",
             "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
             "-AppleLanguages",
@@ -120,11 +120,11 @@ final class IMAppLaunchUITests: XCTestCase {
         ]
         app.launch()
 
-        let accountHandle = app.textFields["v2.password.account-handle"]
-        let password = app.secureTextFields["v2.password.value"]
-        let publicHandle = app.textFields["v2.identity.public-handle"]
-        let displayName = app.textFields["v2.identity.display-name"]
-        let submit = app.buttons["v2.password.submit"]
+        let accountHandle = app.textFields["im.password.account-handle"]
+        let password = app.secureTextFields["im.password.value"]
+        let publicHandle = app.textFields["im.identity.public-handle"]
+        let displayName = app.textFields["im.identity.display-name"]
+        let submit = app.buttons["im.password.submit"]
 
         XCTAssertTrue(accountHandle.waitForExistence(timeout: 5))
         XCTAssertTrue(password.isHittable)
@@ -150,19 +150,19 @@ final class IMAppLaunchUITests: XCTestCase {
     func testPasswordRegistrationRequiresPublicIdentityFieldsBeforeSubmit() throws {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-v2-ui-testing-signed-out",
-            "-v2-ui-testing-password-register",
+            "ui-testing-signed-out",
+            "ui-testing-password-register",
         ]
         app.launch()
 
-        let accountHandle = app.textFields["v2.password.account-handle"]
-        let password = app.secureTextFields["v2.password.value"]
-        let publicHandle = app.textFields["v2.identity.public-handle"]
-        let displayName = app.textFields["v2.identity.display-name"]
-        let submit = app.buttons["v2.password.submit"]
+        let accountHandle = app.textFields["im.password.account-handle"]
+        let password = app.secureTextFields["im.password.value"]
+        let publicHandle = app.textFields["im.identity.public-handle"]
+        let displayName = app.textFields["im.identity.display-name"]
+        let submit = app.buttons["im.password.submit"]
 
         XCTAssertTrue(accountHandle.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.segmentedControls["v2.password.mode"].exists)
+        XCTAssertTrue(app.segmentedControls["im.password.mode"].exists)
         XCTAssertTrue(publicHandle.exists)
         XCTAssertTrue(displayName.exists)
         XCTAssertTrue(submit.isEnabled)
@@ -177,7 +177,7 @@ final class IMAppLaunchUITests: XCTestCase {
             .trait,
         ])
         submit.tap()
-        XCTAssertTrue(app.staticTexts["v2.authentication.message"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["im.authentication.message"].waitForExistence(timeout: 2))
 
         accountHandle.tap()
         accountHandle.typeText("local_account")

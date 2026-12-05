@@ -8,22 +8,22 @@ final class IMAppLiveResourceUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(), author = Identity(role: "avatar owner")
         addTeardownBlock { @MainActor in
-            app.terminate(); app.launchArguments = author.scopeArguments + ["-v2-ui-testing-cleanup-local-account"]
+            app.terminate(); app.launchArguments = author.scopeArguments + ["ui-testing-cleanup-local-account"]
             app.launch()
-            XCTAssertTrue(app.staticTexts["v2.local-e2e.cleanup.completed"].waitForExistence(timeout: 15))
+            XCTAssertTrue(app.staticTexts["im.local-e2e.cleanup.completed"].waitForExistence(timeout: 15))
             app.terminate()
         }
         register(author, app: app)
         app.tabBars.buttons["我的"].tap()
-        app.buttons["v2.identity.open"].tap()
-        app.buttons["v2.profile.avatar.choose"].tap()
-        app.buttons["v2.profile.avatar.library"].tap()
+        app.buttons["im.identity.open"].tap()
+        app.buttons["im.profile.avatar.choose"].tap()
+        app.buttons["im.profile.avatar.library"].tap()
         let photo = app.scrollViews["photosView_content_scroll_view"].images.matching(identifier: "PXGGridLayout-Info").firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 20)); photo.tap()
         let done = app.navigationBars["照片"].buttons["完成"]
         if done.waitForExistence(timeout: 2) { done.tap() }
-        XCTAssertTrue(app.descendants(matching: .any)["v2.profile.avatar.crop.canvas"].firstMatch.waitForExistence(timeout: 20))
-        app.buttons["v2.profile.avatar.crop.confirm"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["im.profile.avatar.crop.canvas"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["im.profile.avatar.crop.confirm"].tap()
         let saved = app.staticTexts["已保存"]
         if !saved.waitForExistence(timeout: 45) {
             attach(app, "Live avatar save did not complete")
@@ -32,36 +32,36 @@ final class IMAppLiveResourceUITests: XCTestCase {
         requirePhoto(app)
         attach(app, "Live own avatar committed and displayed in profile editor")
         let renamed = "Avatar Updated"
-        app.buttons["v2.identity.name.open"].tap()
-        let name = app.textFields["v2.identity.display-name.edit"]
+        app.buttons["im.identity.name.open"].tap()
+        let name = app.textFields["im.identity.display-name.edit"]
         XCTAssertTrue(name.waitForExistence(timeout: 10)); name.tap()
-        app.buttons["v2.identity.display-name.clear"].tap()
+        app.buttons["im.identity.display-name.clear"].tap()
         name.typeText(renamed)
         XCTAssertEqual(name.value as? String, renamed)
-        app.buttons["v2.identity.save"].tap()
+        app.buttons["im.identity.save"].tap()
         XCTAssertTrue(saved.waitForExistence(timeout: 45))
         XCTAssertTrue(app.staticTexts[renamed].exists)
         requirePhoto(app)
-        app.buttons["v2.identity.handle.copy"].tap()
+        app.buttons["im.identity.handle.copy"].tap()
         XCTAssertTrue(app.staticTexts["已复制公开 ID"].waitForExistence(timeout: 5))
         app.buttons["完成"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["v2.identity.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["im.identity.open"].waitForExistence(timeout: 10))
         attach(app, "Live account page after avatar save")
         requirePhoto(app)
-        app.terminate(); app.launchArguments = author.scopeArguments + ["-v2-ui-testing-restore-local-account"]; app.launch()
-        XCTAssertTrue(app.buttons["v2.conversation.new-direct"].waitForExistence(timeout: 45))
+        app.terminate(); app.launchArguments = author.scopeArguments + ["ui-testing-restore-local-account"]; app.launch()
+        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 45))
         app.tabBars.buttons["我的"].tap()
-        XCTAssertTrue(app.buttons["v2.identity.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["im.identity.open"].waitForExistence(timeout: 10))
         requirePhoto(app)
         attach(app, "Live own avatar survives relaunch")
-        app.buttons["v2.identity.open"].tap()
+        app.buttons["im.identity.open"].tap()
         XCTAssertTrue(app.staticTexts[renamed].waitForExistence(timeout: 10))
-        app.buttons["v2.profile.avatar.choose"].tap()
-        XCTAssertTrue(app.buttons["v2.profile.avatar.library"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["v2.profile.avatar.choose-resource"].exists)
-        XCTAssertFalse(app.buttons["v2.profile.avatar.files"].exists)
-        XCTAssertFalse(app.buttons["v2.profile.avatar.remove"].exists)
-        app.buttons["v2.profile.avatar.cancel"].tap()
+        app.buttons["im.profile.avatar.choose"].tap()
+        XCTAssertTrue(app.buttons["im.profile.avatar.library"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["im.profile.avatar.choose-resource"].exists)
+        XCTAssertFalse(app.buttons["im.profile.avatar.files"].exists)
+        XCTAssertFalse(app.buttons["im.profile.avatar.remove"].exists)
+        app.buttons["im.profile.avatar.cancel"].tap()
         requirePhoto(app)
     }
 
@@ -69,29 +69,29 @@ final class IMAppLiveResourceUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(), identity = Identity(role: "cropped avatar")
         addTeardownBlock { @MainActor in
-            app.terminate(); app.launchArguments = identity.scopeArguments + ["-v2-ui-testing-cleanup-local-account"]
+            app.terminate(); app.launchArguments = identity.scopeArguments + ["ui-testing-cleanup-local-account"]
             app.launch()
-            XCTAssertTrue(app.staticTexts["v2.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
+            XCTAssertTrue(app.staticTexts["im.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
         }
         register(identity, app: app)
         app.tabBars.buttons["我的"].tap()
-        app.buttons["v2.identity.open"].tap()
-        app.buttons["v2.profile.avatar.choose"].tap()
-        app.buttons["v2.profile.avatar.library"].tap()
+        app.buttons["im.identity.open"].tap()
+        app.buttons["im.profile.avatar.choose"].tap()
+        app.buttons["im.profile.avatar.library"].tap()
         let photo = app.scrollViews["photosView_content_scroll_view"].images.matching(identifier: "PXGGridLayout-Info").firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 20)); photo.tap()
         let done = app.navigationBars["照片"].buttons["完成"]
         if done.waitForExistence(timeout: 2) { done.tap() }
-        let canvas = app.descendants(matching: .any)["v2.profile.avatar.crop.canvas"].firstMatch
+        let canvas = app.descendants(matching: .any)["im.profile.avatar.crop.canvas"].firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 20))
         canvas.pinch(withScale: 1.3, velocity: 1)
         attach(app, "System photo selected and cropped with native pan and zoom")
-        app.buttons["v2.profile.avatar.crop.confirm"].tap()
+        app.buttons["im.profile.avatar.crop.confirm"].tap()
         XCTAssertTrue(app.staticTexts["已保存"].waitForExistence(timeout: 60))
         requirePhoto(app)
         attach(app, "Cropped avatar uploaded and displayed in the real profile")
         app.buttons["完成"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["v2.identity.open"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["im.identity.open"].waitForExistence(timeout: 10))
         requirePhoto(app)
         attach(app, "Cropped avatar displayed on the account home")
     }
@@ -102,19 +102,19 @@ final class IMAppLiveResourceUITests: XCTestCase {
         let text = "Live file " + UUID().uuidString
         for identity in [author, receiver] {
             addTeardownBlock { @MainActor in
-                app.terminate(); app.launchArguments = identity.scopeArguments + ["-v2-ui-testing-cleanup-local-account"]
+                app.terminate(); app.launchArguments = identity.scopeArguments + ["ui-testing-cleanup-local-account"]
                 app.launch()
-                XCTAssertTrue(app.staticTexts["v2.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
+                XCTAssertTrue(app.staticTexts["im.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
             }
         }
         register(receiver, app: app); app.terminate()
-        register(author, app: app, extra: ["-v2-ui-testing-direct-target", receiver.publicHandle])
-        app.buttons["v2.conversation.new-direct"].tap()
-        let start = app.buttons["v2.conversation.direct-submit"]
+        register(author, app: app, extra: ["ui-testing-direct-target", receiver.publicHandle])
+        app.buttons["im.conversation.new-direct"].tap()
+        let start = app.buttons["im.conversation.direct-submit"]
         XCTAssertTrue(start.waitForExistence(timeout: 10)); start.tap()
-        let draft = app.textFields["v2.message.draft"]
+        let draft = app.textFields["im.message.draft"]
         XCTAssertTrue(draft.waitForExistence(timeout: 45)); draft.tap(); draft.typeText(text)
-        app.buttons["v2.message.composer.options"].tap(); app.buttons["v2.message.attachment.add"].tap()
+        app.buttons["im.message.composer.options"].tap(); app.buttons["im.message.attachment.add"].tap()
         let initialBrowser = XCTAttachment(string: app.debugDescription)
         initialBrowser.name = "Initial system file import location"; initialBrowser.lifetime = .keepAlways; add(initialBrowser)
         let document = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "IM Resource UI input")).firstMatch
@@ -133,7 +133,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "Real system file import browser"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         XCTAssertTrue(document.waitForExistence(timeout: 15)); document.tap()
-        let staged = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.message.attachment.remove.")).firstMatch
+        let staged = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.message.attachment.remove.")).firstMatch
         if !staged.waitForExistence(timeout: 3) {
             let open = app.buttons["DOCPicker.actionButton"]
             if open.exists { XCTAssertTrue(open.isEnabled); open.tap() }
@@ -141,17 +141,17 @@ final class IMAppLiveResourceUITests: XCTestCase {
         XCTAssertTrue(staged.waitForExistence(timeout: 20)); XCTAssertEqual(draft.value as? String, text)
         XCTAssertTrue(app.staticTexts["IM Resource UI input.txt"].exists)
         attach(app, "Real file chooser imported the managed document")
-        app.buttons["v2.message.send"].tap()
-        let accepted = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.message.attachments.")).firstMatch
+        app.buttons["im.message.send"].tap()
+        let accepted = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.message.attachments.")).firstMatch
         XCTAssertTrue(accepted.waitForExistence(timeout: 90)); let attachmentID = accepted.identifier
-        XCTAssertFalse(app.staticTexts["v2.message.send-feedback"].exists)
+        XCTAssertFalse(app.staticTexts["im.message.send-feedback"].exists)
         attach(app, "Live author accepted file without stale composer feedback")
-        app.terminate(); app.launchArguments = receiver.scopeArguments + ["-v2-ui-testing-restore-local-account"]; app.launch()
-        let room = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.conversation.direct.")).firstMatch
+        app.terminate(); app.launchArguments = receiver.scopeArguments + ["ui-testing-restore-local-account"]; app.launch()
+        let room = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout: 60)); room.tap()
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 30))
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: attachmentID).firstMatch.exists)
-        let download = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "v2.message.media.", "下载文件")).firstMatch
+        let download = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "im.message.media.", "下载文件")).firstMatch
         if download.exists { download.tap() }
         previewDocument(app)
         app.terminate(); app.launch()
@@ -165,7 +165,7 @@ final class IMAppLiveResourceUITests: XCTestCase {
     }
 
     @MainActor private func previewDocument(_ app: XCUIApplication) {
-        let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "v2.message.media.", ".open")).firstMatch
+        let open = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "im.message.media.", ".open")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30)); open.tap()
         let payload = "Resource center live document payload."
         let content = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", payload, payload)).firstMatch
@@ -181,12 +181,12 @@ final class IMAppLiveResourceUITests: XCTestCase {
         let identity = Identity(role: "keychain"), app = XCUIApplication()
         app.launchArguments = identity.registrationArguments
         addTeardownBlock { @MainActor in
-            app.terminate(); app.launchArguments = identity.scopeArguments + ["-v2-ui-testing-cleanup-local-account"]
+            app.terminate(); app.launchArguments = identity.scopeArguments + ["ui-testing-cleanup-local-account"]
             app.launch()
-            XCTAssertTrue(app.staticTexts["v2.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
+            XCTAssertTrue(app.staticTexts["im.local-e2e.cleanup.completed"].waitForExistence(timeout: 15)); app.terminate()
         }
         app.launch()
-        XCTAssertTrue(app.buttons["v2.password.submit"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["im.password.submit"].waitForExistence(timeout: 15))
         attach(app, "Signed simulator host can read its scoped Keychain before registration")
     }
 
@@ -198,50 +198,50 @@ final class IMAppLiveResourceUITests: XCTestCase {
         addTeardownBlock { @MainActor in
             for identity in [author, receiver] {
                 app.terminate()
-                app.launchArguments = identity.scopeArguments + ["-v2-ui-testing-cleanup-local-account"]
+                app.launchArguments = identity.scopeArguments + ["ui-testing-cleanup-local-account"]
                 app.launch()
-                XCTAssertTrue(app.staticTexts["v2.local-e2e.cleanup.completed"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.staticTexts["im.local-e2e.cleanup.completed"].waitForExistence(timeout: 15))
             }
             app.terminate()
         }
         register(receiver, app: app)
         app.terminate()
-        register(author, app: app, extra: ["-v2-ui-testing-direct-target", receiver.publicHandle])
-        app.buttons["v2.conversation.new-direct"].tap()
-        let start = app.buttons["v2.conversation.direct-submit"]
+        register(author, app: app, extra: ["ui-testing-direct-target", receiver.publicHandle])
+        app.buttons["im.conversation.new-direct"].tap()
+        let start = app.buttons["im.conversation.direct-submit"]
         XCTAssertTrue(start.waitForExistence(timeout: 10)); XCTAssertTrue(start.isEnabled); start.tap()
-        let draft = app.textFields["v2.message.draft"]
+        let draft = app.textFields["im.message.draft"]
         XCTAssertTrue(draft.waitForExistence(timeout: 45)); draft.tap(); draft.typeText(text)
         XCTAssertEqual(draft.value as? String, text)
-        app.buttons["v2.message.composer.options"].tap()
-        app.buttons["v2.message.photo.add"].tap()
+        app.buttons["im.message.composer.options"].tap()
+        app.buttons["im.message.photo.add"].tap()
         let photo = app.scrollViews["photosView_content_scroll_view"].images.matching(identifier: "PXGGridLayout-Info").firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 20)); photo.tap()
         let done = app.navigationBars["照片"].buttons["完成"]
         XCTAssertTrue(done.waitForExistence(timeout: 5)); XCTAssertTrue(done.isEnabled); done.tap()
-        let staged = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.message.attachment.remove.")).firstMatch
+        let staged = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.message.attachment.remove.")).firstMatch
         XCTAssertTrue(staged.waitForExistence(timeout: 20))
         XCTAssertEqual(draft.value as? String, text)
         attach(app, "Live author selected system photo")
-        let send = app.buttons["v2.message.send"]
+        let send = app.buttons["im.message.send"]
         XCTAssertTrue(send.isEnabled); send.tap()
         // Only actual projected messages have this container. The durable
         // pending bubble has a separate identity, so its visibility cannot
         // falsely establish server acceptance before switching accounts.
-        let accepted = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.message.attachments.")).firstMatch
+        let accepted = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.message.attachments.")).firstMatch
         XCTAssertTrue(accepted.waitForExistence(timeout: 90))
         let attachmentID = accepted.identifier
-        XCTAssertFalse(app.staticTexts["v2.message.send-feedback"].exists)
+        XCTAssertFalse(app.staticTexts["im.message.send-feedback"].exists)
         XCTAssertTrue(app.staticTexts[text].exists)
         attach(app, "Live author accepted photo message")
         app.terminate()
-        app.launchArguments = receiver.scopeArguments + ["-v2-ui-testing-restore-local-account"]
+        app.launchArguments = receiver.scopeArguments + ["ui-testing-restore-local-account"]
         app.launch()
-        let room = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "v2.conversation.direct.")).firstMatch
+        let room = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "im.conversation.direct.")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout: 60)); room.tap()
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 45))
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: attachmentID).firstMatch.waitForExistence(timeout: 20))
-        let download = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "v2.message.media.", "下载图片")).firstMatch
+        let download = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "im.message.media.", "下载图片")).firstMatch
         if download.exists { download.tap() }
         requirePhoto(app)
         attach(app, "Independent live recipient decoded the selected photo")
@@ -258,9 +258,9 @@ final class IMAppLiveResourceUITests: XCTestCase {
     @MainActor private func register(_ identity: Identity, app: XCUIApplication, extra: [String] = []) {
         app.launchArguments = identity.registrationArguments + extra
         app.launch()
-        let submit = app.buttons["v2.password.submit"]
+        let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15)); XCTAssertTrue(submit.isEnabled); submit.tap()
-        XCTAssertTrue(app.buttons["v2.conversation.new-direct"].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 45))
     }
 
     @MainActor private func requirePhoto(_ app: XCUIApplication) {
@@ -295,10 +295,10 @@ final class IMAppLiveResourceUITests: XCTestCase {
         var accountHandle: String { "ui_" + suffix }
         var publicHandle: String { "ui" + suffix }
         var displayName: String { "Resource " + role + " " + suffix }
-        var scopeArguments: [String] { ["-v2-ui-testing-live-local-account", "-v2-ui-testing-e2e-scope", scope,
+        var scopeArguments: [String] { ["ui-testing-live-local-account", "ui-testing-e2e-scope", scope,
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] }
-        var registrationArguments: [String] { scopeArguments + ["-v2-ui-testing-password-register",
-            "-v2-ui-testing-account-handle", accountHandle, "-v2-ui-testing-public-handle", publicHandle,
-            "-v2-ui-testing-local-password", "owned-resource-ui-password", "-v2-ui-testing-display-name", displayName] }
+        var registrationArguments: [String] { scopeArguments + ["ui-testing-password-register",
+            "ui-testing-account-handle", accountHandle, "ui-testing-public-handle", publicHandle,
+            "ui-testing-local-password", "owned-resource-ui-password", "ui-testing-display-name", displayName] }
     }
 }

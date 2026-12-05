@@ -1,0 +1,229 @@
+import Foundation
+import IMCore
+
+/// 通过认证的已读回执请求。
+public struct AuthenticatedReadReceipt: Sendable {
+    /// 目标房间。
+    public let roomID: RoomID
+    /// 发起回执的用户。
+    public let actorUserID: UserID
+    /// 本次回执的幂等操作标识。
+    public let operationID: ReadReceiptOperationID
+    /// 已读到的房间序号。
+    public let readThroughRoomSequence: UInt64
+    /// 保存已认证的已读回执请求。
+    ///
+    /// - Parameters:
+    ///   - roomID: 目标房间。
+    ///   - actorUserID: 发起回执的用户。
+    ///   - operationID: 幂等操作标识。
+    ///   - readThroughRoomSequence: 已读到的房间序号。
+    public init(roomID: RoomID, actorUserID: UserID, operationID: ReadReceiptOperationID, readThroughRoomSequence: UInt64) { self.roomID = roomID; self.actorUserID = actorUserID; self.operationID = operationID; self.readThroughRoomSequence = readThroughRoomSequence }
+}
+
+/// 已读回执记录结果。
+public enum ReadReceiptOutcome: Equatable, Sendable {
+    /// 本次调用实际记录了回执。
+    case recorded(ReadReceipt)
+    /// 同一操作已记录过，返回其原有回执。
+    case idempotent(ReadReceipt)
+    /// 同一操作标识已被不同载荷占用。
+    case idempotencyConflict
+}
+
+/// 已读回执的持久化能力。
+public protocol ReadReceiptStore: Sendable {
+    /// 记录一条已读回执。
+    ///
+    /// - Parameters:
+    ///   - command: 已读回执命令。
+    ///   - now: 服务端统一授时时刻。
+    /// - Returns: 记录结果。
+    /// - Throws: 房间或消息不存在、非成员或持久化失败时抛出。
+    func record(command: RecordReadReceiptCommand, now: Date) async throws -> ReadReceiptOutcome
+
+    /// 分页读取读者列表。
+    ///
+    /// - Parameters:
+    ///   - roomID: 目标房间。
+    ///   - messageID: 目标消息。
+    ///   - actorUserID: 发起查询的用户。
+    ///   - cursor: 上一页游标。
+    ///   - pageSize: 本页条数。
+    /// - Returns: 读者分页。
+    /// - Throws: 无资格、游标非法或持久化失败时抛出。
+    func readers(roomID: RoomID, messageID: MessageID, actorUserID: UserID, cursor: String?, pageSize: Int) async throws -> ReadReceiptReadersPage
+}
+
+/// 进程内回执微批处理器保留的不可变输入。
+///
+/// 时间戳在命令穿过领域边界时捕获，而不是在某次延迟批量恰好到达 PostgreSQL 时才取值，
+/// 这样批量延迟不会改变回执的生效时刻。
+public struct ReadReceiptRecordRequest: Sendable {
+    /// 已读回执命令。
+    public let command: RecordReadReceiptCommand
+    /// 命令穿过领域边界时的时刻。
+    public let now: Date
+
+    /// 保存待批处理请求。
+    ///
+    /// - Parameters:
+    ///   - command: 已读回执命令。
+    ///   - now: 命令进入领域边界时的时刻。
+    public init(command: RecordReadReceiptCommand, now: Date) {
+        self.command = command
+        self.now = now
+    }
+}
+
+/// 单条批量回执的结果。
+///
+/// 领域拒绝只属于对应命令，不应回滚同一物理事务中的其他回执；
+/// 基础设施失败仍从批量调用抛出，并使该批全部等待者失败。
+public enum ReadReceiptRecordResult: Equatable, Sendable {
+    /// 该条回执已处理。
+    case success(ReadReceiptOutcome)
+    /// 该条回执被领域规则拒绝。
+    case failure(ReadReceiptStoreError)
+}
+
+/// 群已读回执批量记录的单条结果。
+public enum GroupReadReceiptBatchResult: Equatable, Sendable {
+    /// 归属侧已处理该条回执。
+    case success(GroupReadReceiptRecordingAttempt)
+    /// 该条回执被领域规则拒绝。
+    case failure(ReadReceiptStoreError)
+}
+
+/// 归属侧对一条群已读回执的处理结果。
+public enum GroupReadReceiptRecordingAttempt: Equatable, Sendable {
+    /// 归属侧已完成处理。
+    case handled(ReadReceiptOutcome)
+    /// 选中的物理归属中存放的是私聊房间。
+    ///
+    /// 调用方必须改走既有的私聊回执路径，使互见投影与双方隐私偏好保持权威。
+    case notGroup
+}
+
+/// 群已读回执的读者候选。
+public struct GroupReadReceiptReaderCandidate: Equatable, Sendable {
+    /// 候选用户。
+    public let userID: UserID
+    /// 该用户已读到的房间序号。
+    public let readThroughRoomSequence: UInt64
+
+    /// 保存读者候选。
+    ///
+    /// - Parameters:
+    ///   - userID: 候选用户。
+    ///   - readThroughRoomSequence: 已读到的房间序号。
+    public init(userID: UserID, readThroughRoomSequence: UInt64) {
+        self.userID = userID
+        self.readThroughRoomSequence = readThroughRoomSequence
+    }
+}
+
+/// 群已读回执读者候选分页。
+public struct GroupReadReceiptReaderCandidatePage: Equatable, Sendable {
+    /// 目标房间。
+    public let roomID: RoomID
+    /// 目标消息。
+    public let messageID: MessageID
+    /// 本页候选。
+    public let candidates: [GroupReadReceiptReaderCandidate]
+    /// 下一页游标；为空表示已到末尾。
+    public let nextCursor: String?
+
+    /// 保存候选分页。
+    ///
+    /// - Parameters:
+    ///   - roomID: 目标房间。
+    ///   - messageID: 目标消息。
+    ///   - candidates: 本页候选。
+    ///   - nextCursor: 下一页游标。
+    public init(
+        roomID: RoomID,
+        messageID: MessageID,
+        candidates: [GroupReadReceiptReaderCandidate],
+        nextCursor: String?
+    ) {
+        self.roomID = roomID
+        self.messageID = messageID
+        self.candidates = candidates
+        self.nextCursor = nextCursor
+    }
+}
+
+/// 在权威的用户与控制面数据库上解析身份披露。
+///
+/// 缺失、已停用、未生效或选择不披露的用户会被省略，而不是用默认值补齐。
+public protocol ReadReceiptReaderVisibilityStore: Sendable {
+    /// 过滤出可对发起者披露身份的候选用户。
+    ///
+    /// - Parameters:
+    ///   - actorUserID: 发起查询的用户。
+    ///   - candidateUserIDs: 候选用户列表。
+    /// - Returns: 可披露候选到公开身份的映射。
+    /// - Throws: 持久化失败时抛出。
+    func visibleReaderIdentities(
+        actorUserID: UserID,
+        candidateUserIDs: [UserID]
+    ) async throws -> [UserID: PublicIdentity]
+}
+
+/// 控制面侧的已读回执存储组合能力。
+public protocol ReadReceiptControlStore:
+    ReadReceiptStore,
+    ReadReceiptReaderVisibilityStore {}
+
+/// 已读回执存储错误。
+public enum ReadReceiptStoreError: Error, Equatable, Sendable {
+    /// 房间归属已变更。
+    case ownerChanged
+    /// 房间不存在。
+    case roomNotFound
+    /// 消息不存在。
+    case messageNotFound
+    /// 发起者不是房间成员。
+    case actorNotMember
+    /// 指定的房间序号不存在。
+    case roomSequenceNotFound
+    /// 请求参数不满足约束。
+    case invalidRequest
+    /// 持久化记录缺失或字段无法解码。
+    case corruptPersistenceState
+}
+
+/// 只读批处理指标。持有此接口并不获得回执准入权限。
+public protocol ReadReceiptBatchMetricsReading: Sendable {
+    func snapshot() async -> ReadReceiptBatchMetricsSnapshot
+}
+
+
+public struct ReadReceiptBatchMetricsSnapshot: Equatable, Sendable {
+    /// 当前待处理请求数。
+    public let pendingRequests: Int
+    /// 当前在途批次数。
+    public let inFlightBatches: Int
+    /// 已完成批次数。
+    public let completedBatches: UInt64
+    /// 已完成请求数。
+    public let completedRequests: UInt64
+    /// 观察到的最大批次规模。
+    public let maximumObservedBatchSize: Int
+    /// 队列已满导致的拒绝次数。
+    public let queueFullRejections: UInt64
+    /// 被取消的待处理请求数。
+    public let cancelledPendingRequests: UInt64
+    public init(pendingRequests: Int, inFlightBatches: Int, completedBatches: UInt64,
+                completedRequests: UInt64, maximumObservedBatchSize: Int,
+                queueFullRejections: UInt64, cancelledPendingRequests: UInt64) {
+        self.pendingRequests = pendingRequests
+        self.inFlightBatches = inFlightBatches
+        self.completedBatches = completedBatches
+        self.completedRequests = completedRequests
+        self.maximumObservedBatchSize = maximumObservedBatchSize
+        self.queueFullRejections = queueFullRejections
+        self.cancelledPendingRequests = cancelledPendingRequests
+    }
+}

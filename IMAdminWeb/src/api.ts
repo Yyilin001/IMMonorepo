@@ -59,7 +59,7 @@ export async function api<T>(
     credentials: "same-origin",
     cache: "no-store",
     headers: {
-      "X-IMV2-Admin": "1",
+      "X-IM-Admin": "1",
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

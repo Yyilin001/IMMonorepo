@@ -6,7 +6,7 @@
 
 protocol **24** 的 `SyncPull.require_snapshot` 由 ClientKit transport 编码，经已认证 gateway identity、SyncService 和当前 user owner 路由传入 PostgreSQL。普通请求缺少 token 时仍从设备 ACK 位置继续，不能据此推断会收到完整快照。
 
-ClientKit 的 `requestSnapshotRebuild()` 在独立 SQLite 元数据表 `v2_sync_rebuild_requests` 中持久记录意图。重复调用幂等，不删除当前投影、游标或 outbox。`recordSnapshotRebuildIntent` 迁移只创建表，不自动触发重建；主库 schema contract 为 **166** 个对象，搜索库仍为 **5** 个。
+ClientKit 的 `requestSnapshotRebuild()` 在独立 SQLite 元数据表 `sync_rebuild_requests` 中持久记录意图。重复调用幂等，不删除当前投影、游标或 outbox。`recordSnapshotRebuildIntent` 迁移只创建表，不自动触发重建；主库 schema contract 为 **166** 个对象，搜索库仍为 **5** 个。
 
 SyncEngine 有本地 pending reset 时先继续其导入/ACK。否则，存在重建意图时发送无 token、require_snapshot=true 的 pull。丢响应、重启和 reset 取消均保留意图；普通 ready batch 不能替代所请求的快照，存储事务也会拒绝在意图写入之后到达的普通 batch。只有快照 ACK 后的本地原子切换会清除标记。内部意图表不触发全量 UI 刷新。
 

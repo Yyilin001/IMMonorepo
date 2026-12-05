@@ -1,0 +1,152 @@
+import Foundation
+import GRDB
+import IMCore
+
+public enum InvitationPreparationError:Error,Sendable { case confirmationRequired }
+public enum InvitationPreparationState:String,Sendable { case ready,paused,cancelled,frozen }
+public struct InvitationPending:Equatable,Sendable {
+    public let id:UUID
+    public let intent:GroupInvitationOperationIntent
+    public let secretReference:UUID?
+    public let secretReleasePending:Bool
+    public let command:GroupInvitationOperationCommand?
+    public let work:OperationWork?
+    public let preparationState:InvitationPreparationState
+    public let preparationAttempts:Int
+    public let nextPreparationAt:Date
+    public let confirmationActivationID:UUID
+    public let preparationCode:String?
+    public var confirmationRequired:Bool { preparationState == .paused }
+}
+extension GRDBLocalSyncStore {
+    static func invitationOrderingKey(_ intent:GroupInvitationOperationIntent) throws -> String {
+        "invitationOperations:"+String(decoding:try JSONEncoder().encode([intent.identity.accountID.rawValue,intent.roomID.rawValue]),as:UTF8.self)
+    }
+    func enqueueInvitation(_ intent:GroupInvitationOperationIntent,activationID:UUID,secretReference:UUID?=nil,now:Date=Date(),limits:OperationWorkLimits = .init()) throws -> UUID {
+        let encoder=JSONEncoder();encoder.outputFormatting = [.sortedKeys]
+        let bytes=try encoder.encode(intent),identity=try intent.identity,key=try Self.invitationOrderingKey(intent),time=try Self.commandRetryTimestamp(now)
+        guard bytes.count<=8_192,Double(intent.confirmedUntilMilliseconds)/1_000>time,
+            Double(intent.confirmedUntilMilliseconds)/1_000-time<=120.001 else { throw GroupInvitationOperationValidationError.invalidIntent }
+        if case .submit = intent.action { guard secretReference != nil else { throw GroupInvitationOperationValidationError.invalidSecretBinding } } else { guard secretReference == nil else { throw GroupInvitationOperationValidationError.invalidSecretBinding } }
+        return try databasePool.write { db in
+            guard try String.fetchOne(db,sql:"SELECT user_id FROM local_installation WHERE singleton=1")==intent.identity.accountID.rawValue else { throw OperationWorkError.accountMismatch }
+            if let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE identity_key=?",arguments:[identity.storageKey]) {
+                let existing=try Self.decodeInvitation(row,db:db)
+                guard existing.intent==intent else { throw OperationWorkError.identityConflict };return existing.id
+            }
+            guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM invitation_operation_intents i LEFT JOIN operation_work w USING(work_id) WHERE i.ordering_key=? AND i.preparation_state<>'cancelled' AND (i.work_id IS NULL OR w.scheduling_state<>'finished'))",arguments:[key])==false else { throw InvitationPreparationError.confirmationRequired }
+            try Self.requireOperationCapacity(adding:Self.invitationWorkReservation,limits:limits,db:db)
+            let id=UUID()
+            try db.execute(sql:"INSERT INTO invitation_operation_intents(intent_id,identity_key,account_id,room_id,ordering_key,intent,payload_bytes,confirmation_activation_id,preparation_state,preparation_next_at,secret_reference) VALUES(?,?,?,?,?,?,?,?,'ready',?,?)",arguments:[id.uuidString,identity.storageKey,intent.identity.accountID.rawValue,intent.roomID.rawValue,key,bytes,Self.invitationWorkReservation,activationID.uuidString,time,secretReference?.uuidString])
+            return id
+        }
+    }
+    static func decodeInvitation(_ row:Row,db:Database) throws -> InvitationPending {
+        guard let id=UUID(uuidString:row["intent_id"]),let activation=UUID(uuidString:row["confirmation_activation_id"]),
+            let state=InvitationPreparationState(rawValue:row["preparation_state"]) else { throw OperationWorkError.invalidRecord }
+        let intent=try JSONDecoder().decode(GroupInvitationOperationIntent.self,from:row["intent"])
+        guard try intent.identity.storageKey==row["identity_key"] as String,intent.identity.accountID.rawValue==row["account_id"] as String,
+            intent.roomID.rawValue==row["room_id"] as String,
+            try invitationOrderingKey(intent)==row["ordering_key"] as String else { throw OperationWorkError.identityConflict }
+        let command=try (row["command"] as Data?).map { try JSONDecoder().decode(GroupInvitationOperationCommand.self,from:$0) }
+        let work=try (row["work_id"] as String?).map { value -> OperationWork in
+            guard let id=UUID(uuidString:value) else { throw OperationWorkError.invalidRecord };return try requireOperationWork(id,db:db)
+        }
+        if let command,let work { guard command.intent==intent,try command.identity==work.identity,try command.fingerprint==work.fingerprint else { throw OperationWorkError.identityConflict } }
+        if let work { guard work.identity==intent.identity,work.fingerprint == (try intent.fingerprint) else {throw OperationWorkError.identityConflict} }
+        let attempts:Int=row["preparation_attempts"]
+        guard (0...5).contains(attempts),(command == nil || work != nil),(work != nil)==(state == .frozen) else { throw OperationWorkError.invalidRecord }
+        return .init(id:id,intent:intent,secretReference:(row["secret_reference"] as String?).flatMap(UUID.init(uuidString:)),secretReleasePending:row["secret_release_pending"],command:command,work:work,preparationState:state,preparationAttempts:attempts,nextPreparationAt:Date(timeIntervalSince1970:row["preparation_next_at"]),confirmationActivationID:activation,preparationCode:row["last_preparation_code"])
+    }
+    func invitationPending(id:UUID) throws -> InvitationPending {
+        try databasePool.read { db in guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE intent_id=?",arguments:[id.uuidString]) else { throw OperationWorkError.invalidRecord };return try Self.decodeInvitation(row,db:db) }
+    }
+    func beginInvitationPreparation(now:Date=Date()) throws -> InvitationPending? {
+        try beginRoomDraftPreparation(in: .invitation, now: now, decode: Self.decodeInvitation) { $0.intent.confirmedUntilMilliseconds }
+    }
+    func freezeInvitation(id:UUID,admission:GroupInvitationAdmission,now:Date=Date(),limits:OperationWorkLimits = .init()) throws -> UUID? {
+        try databasePool.write { db in
+            guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE intent_id=?",arguments:[id.uuidString]) else { throw OperationWorkError.invalidRecord }
+            let pending=try Self.decodeInvitation(row,db:db)
+            guard pending.preparationState == .ready,pending.work==nil else { return nil }
+            let command=try GroupInvitationOperationCommand(intent:pending.intent,admission:admission),encoder=JSONEncoder();encoder.outputFormatting = [.sortedKeys]
+            let bytes=try encoder.encode(command)
+            guard bytes.count<=8_192 else { throw OperationWorkError.invalidRecord }
+            let workID=UUID()
+            _ = try Self.insertOperationWork(.init(id:workID,intentID:id,identity:command.identity,fingerprint:command.fingerprint,orderingKey:row["ordering_key"],payloadBytes:Self.invitationWorkReservation,admissionDeadline:Date(timeIntervalSince1970:Double(admission.expiresAtMilliseconds)/1_000)),now:now,limits:limits,db:db)
+            try db.execute(sql:"UPDATE invitation_operation_intents SET command=?,work_id=?,preparation_state='frozen' WHERE intent_id=?",arguments:[bytes,workID.uuidString,id.uuidString])
+            return workID
+        }
+    }
+    func completeInvitation(_ receipt:GroupInvitationOperationReceipt,intent:GroupInvitationOperationIntent,now:Date=Date()) throws {
+        guard receipt.validates(intent:intent) else { throw GroupInvitationOperationValidationError.invalidReceipt }
+        let state:OperationExecutionState
+        switch receipt.outcome { case .applied,.alreadySatisfied:state = .committed;case .closed:state = .closed;case .rejected(.membershipChanged):state = .conflicted;case .rejected:state = .rejected }
+        try databasePool.write { db in
+            try Self.completeOperationWork(.init(identity:receipt.identity,fingerprint:receipt.fingerprint,state:state,receipt:receipt),now:now,db:db)
+            try db.execute(sql:"UPDATE invitation_operation_intents SET secret_release_pending=1 WHERE identity_key=? AND secret_reference IS NOT NULL",arguments:[intent.identity.storageKey])
+        }
+    }
+    // Recovery can proceed without a gate credential or unlocked bearer.
+    func trackInvitationRecovery(id:UUID,now:Date=Date()) throws -> UUID {
+        try databasePool.write { db in
+            guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE intent_id=?",arguments:[id.uuidString]) else {throw OperationWorkError.invalidRecord}
+            let pending=try Self.decodeInvitation(row,db:db)
+            if let work=pending.work {return work.id}
+            guard pending.preparationState != .cancelled else {throw OperationWorkError.invalidTransition}
+            let workID=UUID()
+            _ = try Self.insertOperationWork(.init(id:workID,intentID:id,identity:pending.intent.identity,fingerprint:pending.intent.fingerprint,orderingKey:row["ordering_key"],payloadBytes:Self.invitationWorkReservation,admissionDeadline:Date(timeIntervalSince1970:Double(pending.intent.confirmedUntilMilliseconds)/1000)),now:now,limits:.init(),db:db)
+            try db.execute(sql:"UPDATE operation_work SET next_action_kind='reconcile' WHERE work_id=?",arguments:[workID.uuidString])
+            try db.execute(sql:"UPDATE invitation_operation_intents SET work_id=?,preparation_state='frozen' WHERE intent_id=?",arguments:[workID.uuidString,id.uuidString])
+            return workID
+        }
+    }
+    func invitationPending(workID:UUID) throws -> InvitationPending {
+        try databasePool.read { db in guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE work_id=?",arguments:[workID.uuidString]) else {throw OperationWorkError.invalidRecord};return try Self.decodeInvitation(row,db:db) }
+    }
+    func invitationSecretsForRelease() throws -> [InvitationPending] {
+        try databasePool.read { db in try Row.fetchAll(db,sql:"SELECT * FROM invitation_operation_intents WHERE secret_release_pending=1 ORDER BY local_sequence LIMIT 100").map {try Self.decodeInvitation($0,db:db)} }
+    }
+    func markInvitationSecretReleased(id:UUID) throws {
+        try databasePool.write { db in try db.execute(sql:"UPDATE invitation_operation_intents SET secret_reference=NULL,secret_release_pending=0 WHERE intent_id=? AND secret_release_pending=1",arguments:[id.uuidString]) }
+    }
+    static func sameInvitationProposal(_ left:GroupInvitationOperationAction,_ right:GroupInvitationOperationAction) -> Bool {
+        switch (left,right) {
+        case (.create(let a,let b,_),.create(let c,let d,_)):return a==c && b==d
+        case (.revoke(let a,_),.revoke(let b,_)):return a==b
+        case (.decide(let a,let b,_),.decide(let c,let d,_)):return a==c && b==d
+        default:return left==right
+        }
+    }
+    func replaceInvitationDraft(id:UUID,intent:GroupInvitationOperationIntent,activationID:UUID,now:Date) throws -> UUID {
+        let encoder=JSONEncoder();encoder.outputFormatting = [.sortedKeys]
+        let bytes=try encoder.encode(intent),identity=try intent.identity,key=try Self.invitationOrderingKey(intent),time=try Self.commandRetryTimestamp(now)
+        guard bytes.count<=8192,Double(intent.confirmedUntilMilliseconds)/1000>time,Double(intent.confirmedUntilMilliseconds)/1000-time<=120.001 else { throw GroupInvitationOperationValidationError.invalidIntent }
+        return try databasePool.write { db in
+            guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE intent_id=?",arguments:[id.uuidString]) else { throw OperationWorkError.invalidRecord }
+            let previous=try Self.decodeInvitation(row,db:db)
+            guard previous.work==nil,previous.preparationState == .paused,previous.intent.identity.accountID==intent.identity.accountID,previous.intent.roomID==intent.roomID,Self.sameInvitationProposal(previous.intent.action,intent.action) else { throw OperationWorkError.invalidTransition }
+            try Self.requireOperationCapacity(adding:Self.invitationWorkReservation,excludingIntent:id,limits:.init(),db:db)
+            let replacement=UUID()
+            try db.execute(sql:"UPDATE invitation_operation_intents SET preparation_state='cancelled',secret_reference=NULL WHERE intent_id=?",arguments:[id.uuidString])
+            try db.execute(sql:"INSERT INTO invitation_operation_intents(intent_id,identity_key,account_id,room_id,ordering_key,intent,payload_bytes,confirmation_activation_id,preparation_state,preparation_next_at,secret_reference) VALUES(?,?,?,?,?,?,?,?,'ready',?,?)",arguments:[replacement.uuidString,identity.storageKey,intent.identity.accountID.rawValue,intent.roomID.rawValue,key,bytes,Self.invitationWorkReservation,activationID.uuidString,max(previous.nextPreparationAt.timeIntervalSince1970,time),previous.secretReference?.uuidString])
+            return replacement
+        }
+    }
+    func discardInvitationDraft(id:UUID,accountID:UserID) throws {
+        try databasePool.write { db in
+            guard let row=try Row.fetchOne(db,sql:"SELECT * FROM invitation_operation_intents WHERE intent_id=?",arguments:[id.uuidString]) else { throw OperationWorkError.invalidRecord }
+            let pending=try Self.decodeInvitation(row,db:db)
+            guard pending.intent.identity.accountID==accountID,pending.work==nil else { throw OperationWorkError.invalidTransition }
+            try db.execute(sql:"UPDATE invitation_operation_intents SET preparation_state='cancelled',secret_release_pending=CASE WHEN secret_reference IS NULL THEN 0 ELSE 1 END WHERE intent_id=?",arguments:[id.uuidString])
+        }
+    }
+}
+
+extension GRDBLocalSyncStore {
+    public nonisolated func invitationUpdates(roomID:RoomID) -> AsyncThrowingStream<[InvitationPending],any Error> {
+        return databasePool.values { db in
+            try Row.fetchAll(db,sql:"SELECT i.* FROM invitation_operation_intents i LEFT JOIN operation_work w USING(work_id) WHERE i.room_id=? AND i.preparation_state<>'cancelled' ORDER BY CASE WHEN w.scheduling_state='finished' THEN 1 ELSE 0 END,i.local_sequence DESC LIMIT 2200",arguments:[roomID.rawValue]).map { try Self.decodeInvitation($0,db:db) }
+        }
+    }
+}

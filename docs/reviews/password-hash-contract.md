@@ -4,7 +4,7 @@
 
 ## 实现与持久编码
 
-采用 [Argon2 官方参考实现](https://github.com/P-H-C/phc-winner-argon2/tree/62358ba2123abd17fccf2a108a301d4b52c01a7c) 的 20190702 固定提交，保留原始源码和双许可，逐文件哈希见 `IMV2Server/Sources/CIMV2Argon2/UPSTREAM.json`。编译可移植 reference C 和 `ARGON2_NO_THREADS`，不依赖主机上另装库，也不自行改写密码算法。
+采用 [Argon2 官方参考实现](https://github.com/P-H-C/phc-winner-argon2/tree/62358ba2123abd17fccf2a108a301d4b52c01a7c) 的 20190702 固定提交，保留原始源码和双许可，逐文件哈希见 `IMServer/Sources/CIMArgon2/UPSTREAM.json`。编译可移植 reference C 和 `ARGON2_NO_THREADS`，不依赖主机上另装库，也不自行改写密码算法。
 
 当前策略为 Argon2id v19、64 MiB、t=3、p=1，随机 16 字节盐、32 字节输出。参数属于本应用策略；不能将 p=1 描述为 RFC 9106 的完整推荐组合。官方算法说明和向量见 [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html)。
 
@@ -30,7 +30,7 @@
 
 当前绿地环境应使用新算法注册测试账号。若存在必须保留的旧账号，需独立可信设备/Passkey 或批准的恢复流程确认身份后重新设密；本批没有增加仅凭旧密码的恢复入口，也未对用户数据库执行重置或清理。生产旧账号的受限提示/恢复流程仍需验收。
 
-`IM_V2_PASSWORD_DUMMY_BCRYPT_HASH` 已退出当前配置，固定同成本 dummy 与算法策略一起发布。已有本地环境只需移除该废弃键，保留其他密钥；无需重建 PostgreSQL 或更换现有 secrets。新的本地环境不再依赖 htpasswd。生产内存预算和并发容量还需在最终 Linux binary 与完整 workload 下校准。
+`IM_PASSWORD_DUMMY_BCRYPT_HASH` 已退出当前配置，固定同成本 dummy 与算法策略一起发布。已有本地环境只需移除该废弃键，保留其他密钥；无需重建 PostgreSQL 或更换现有 secrets。新的本地环境不再依赖 htpasswd。生产内存预算和并发容量还需在最终 Linux binary 与完整 workload 下校准。
 
 ## 证据范围
 

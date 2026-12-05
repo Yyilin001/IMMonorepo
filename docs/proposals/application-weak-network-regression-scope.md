@@ -50,7 +50,7 @@ Client45148通过32项/6 suites（`/tmp/weak-network-protocol44-client-regressio
 
 暂存准入84779已exit0：10项/1suite、1.241秒，日志 `/tmp/weak-network-staging-budget-regression.log`。覆盖未知根拒绝、重叠根两种注册顺序的OS副本计额、并发预算，以及既有后台任务接管/排空；不是实际磁盘或真机系统副本峰值测量。
 
-消息取消与表态GET错误分类67522真实通过4项/2suite、0.018秒，日志 `/tmp/weak-network-message-route-classification-tests.log`。原filter的两个send/mutation独立suite名不存在，未计通过；74696用实际V2VaporMessageOperationRoutesTests、skip-build仅补漏1项/1suite，0.009秒通过，日志 `/tmp/weak-network-message-operation-routes-tests.log`。不重跑未受影响的App/Client范围。
+消息取消与表态GET错误分类67522真实通过4项/2suite、0.018秒，日志 `/tmp/weak-network-message-route-classification-tests.log`。原filter的两个send/mutation独立suite名不存在，未计通过；74696用实际VaporMessageOperationRoutesTests、skip-build仅补漏1项/1suite，0.009秒通过，日志 `/tmp/weak-network-message-operation-routes-tests.log`。不重跑未受影响的App/Client范围。
 
 账号联调26270已真实exit0（`/tmp/weak-network-protocol44-account-live-final8`）：Client5项通过；App3项通过，包括两次响应中断后的冷启动恢复、Gateway与HTTP远程撤销后回登录及重启保持；headless Push1项通过。App类内未启用的pending-message后台场景skip1单列，不计通过。`app-summary.json` 为3passed/0failed/1skipped，`headless-summary.json` 为1passed/0failed/0skipped；脚本真实终止issued响应和cancel响应各一次并验证原取消证明。私有服务、PG、证书/密钥和模拟器已清理，模拟器删除另经simctl核对。
 
@@ -102,7 +102,7 @@ F19本地慢上传92151已真实exit0（`/tmp/weak-network-slow-resource-control
 ## 下一步执行顺序与环境
 
 1. 直聊通知、暂存准入与消息HTTP错误分类已收口并取得上述受影响终态证据。此前Server已知失败已由73854与10880分批关闭；下一次统一回归仅合并此后实际变更及未通过范围，保留原失败日志和skip，不再执行已通过且未变化的App/Client范围。
-2. 本机一次性 HTTPS/TLS 联调：复用 `scripts/verify_v2_live_account_authorization.py` 与 `scripts/verify_v2_live_resource_authors.py`。使用新输出目录、自有临时PG/TLS进程；App模式显式指定已安装iOS27 runtime。账户脚本的 interrupted-issuance、gateway/private-hint 等既有开关提供真实丢响应与重启入口。系统Python不支持所需TLS1.3，使用已确认的bundled Python；不触开发compose或开发库。
+2. 本机一次性 HTTPS/TLS 联调：复用 `scripts/verify_live_account_authorization.py` 与 `scripts/verify_live_resource_authors.py`。使用新输出目录、自有临时PG/TLS进程；App模式显式指定已安装iOS27 runtime。账户脚本的 interrupted-issuance、gateway/private-hint 等既有开关提供真实丢响应与重启入口。系统Python不支持所需TLS1.3，使用已确认的bundled Python；不触开发compose或开发库。
 3. 本地连接恢复容量：账户脚本 `--gateway-recovery-connections N` 专用模式真注册、校验/刷新凭据、typed directRoom warmup，再按connectionIndex绑定原身份和目标房间运行driver；当前专用入口先注册min(count,17)名真实账号，以固定刷新并发16按当前wire连续两次跨批刷新，成功后再注册余量；17名计入原10000，最终仍对全量凭据校验期限并按需真实刷新，目标数、TTL和各批截止不变。该哨兵在39889中已真实通过：2名注册及连续两次刷新均exit0；同轮剩余两批各5000以内的注册均exit0，但后续全量刷新失败，不能据此计10k连接通过。smallN2已验证旧入口，10000按下述独立运行记录。首次2连接执行在driver编译阶段失败；修复后52165整体exit0，1条离线新增消息、两原订阅均0→1且gap0，独立服务已清理。该结果仅证明smallN2；10k尝试39469在账号注册准备阶段退出。专用准备并发按生产密码哈希2槽修正后，复验2564两批各5000账号注册均exit0，但刷新阶段0.05秒exit22，HTTP刷新400共9次，未进入warmup/burst；私有服务与PG已清理。刷新脚本已补现行必填撤销凭证并保留轮换输出。后续77711同样两批各5000注册exit0，却在刷新前因harness将当前字符串凭证误判为对象而exit1；隔离资源已清理，仍无连接/离线积压结果。错误形状的91780不构成现行合同证据；修正后离线80551通过。10k复验39889已实际exit1（`/tmp/weak-network-nonempty-recovery-10000-wire-confirmation`）：早期wire哨兵通过、总计10000注册成功；refresh-full 0.086秒exit1，公开HTTP汇总仅有刷新200共17次，无拒绝状态，私有服务与PG已清理。阶段原始日志随清理删除，无法从现有证据确定是哪项后台请求失败；确定的脚本缺陷是首次wait失败提前清理仍运行的后台任务、且解析命令替换可能掩盖失败。现已改为全任务排空并保存只含阶段、数字HTTP/curl状态和解析类别的安全摘要；离线脚本合并回归 `/tmp/weak-network-refresh-drain-contract-regression.log` 2项/3.448秒exit0，覆盖原单记录两次轮换与17条跨16并发边界的坏body/迟到请求排空、第17条不发送、无正文泄漏。随后新增函数单项补跑 `/tmp/weak-network-refresh-batch-boundary-regression.log` 1项/3.728秒exit0，先证明17条正常跨16边界按原身份顺序输出，再验证坏body排空。仍未重跑真实10k。报告需保留工作区dirty与源码hash、凭据有效期、实际连接数/启动分布/积压追赶；它不证明App公共work或跨故障域完整F18。
    最新2745隔离轮实际exit1：早期17名注册成功，首次16并发刷新13次HTTP200、curl SSL连接错误35×2及连接失败7×1（HTTP000）；余下账号、warmup、burst均未执行，owned资源已清理。bundled Python 3.12.14 的原代理在监听socket `accept()` 同步TLS握手，默认队列5；已将握手移至有界worker并加超时、清理和无敏感值的SSL原因计数，尚未复验，仍无10k通过证据。
 4. 真机平台联调：需可用签名/entitlements与明确设备，覆盖Keychain、后台URLSession、锁屏、强退/重启、晚完成；发现paired设备不等于已执行。
@@ -110,4 +110,4 @@ F19本地慢上传92151已真实exit0（`/tmp/weak-network-slow-resource-control
 
 所有运行须记录命令、版本/dirty与范围、终态退出码、跳过原因和自有临时资源清理。当前已执行的smallN2非空恢复和F19本地慢上传仅按上述限定范围记录；仍未宣称10k通过、真机或远程部署环境已验收。
 
-当前环境预检：bundled Python 为 OpenSSL3.5.8/TLS1.3=True；PATH 未发现 `nats-server`。Docker CLI 已安装，但 default 与既有 colima-imv2-va-capacity context 的 daemon socket 均不可用，未启动或切换环境。容器/NATS联调需先准备其运行环境；本地 native HTTPS 不必依赖 Docker。
+当前环境预检：bundled Python 为 OpenSSL3.5.8/TLS1.3=True；PATH 未发现 `nats-server`。Docker CLI 已安装，但 default 与既有 colima-im-va-capacity context 的 daemon socket 均不可用，未启动或切换环境。容器/NATS联调需先准备其运行环境；本地 native HTTPS 不必依赖 Docker。

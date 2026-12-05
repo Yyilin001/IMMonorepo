@@ -21,14 +21,14 @@
 
 | 已核对的代码 | 现有职责 | 实施要求 |
 | --- | --- | --- |
-| `IMV2ClientKit/Sources/IMV2ClientKit/Resources/V2ResourceCenter.swift` | 账号级命令入口、目录/任务快照、恢复协调 | 保留入口，审查重复任务来源和关闭顺序 |
-| `GRDBV2ResourceSchema.swift` 及目录/下载/引用相关文件 | 当前 schema、任务 journal、资源与引用索引 | 固定一套 DDL 和合法迁移规则；不新增可写总任务表 |
-| `V2ResourceFileStore.swift`、`V2ResourceDownloadCache.swift` | 文件发布、借用、下载合并、容量与清理 | 所有文件消费者统一接入，禁止页面直接删路径 |
-| `IMApp/IMApp/V2/Resources/` 中各 Store/View | 资源目录、详情、任务、存储等在途页面 | 以实际链路与验收为准，不能按文件存在认定完成 |
-| `V2AppStore.swift` | 账号激活与资源服务装配 | 每个账号 incarnation 一套运行时；页面离开不销毁任务 |
-| `V2PhotoLibraryPicker.swift` | 系统照片选择和导入 | 保持文件型导入、有界解码、取消和原件所有权 |
-| 服务端 `IMV2Server/Sources/IMV2ServerInfrastructure/Resources/Adapters/OSS/V2OSSUploadTransport.swift` | 私有对象整文件 PUT | 当前只声明 `httpPut`，上限 **256 MiB**；首版如实展示限制 |
-| `V2HTTPRoomResourceDirectoryClient.swift` | 已授权会话资源查询 | 延续既有合同，补分页一致性、撤权和重连验收 |
+| `IMClientKit/Sources/IMClientKit/Resources/ResourceCenter.swift` | 账号级命令入口、目录/任务快照、恢复协调 | 保留入口，审查重复任务来源和关闭顺序 |
+| `GRDBResourceSchema.swift` 及目录/下载/引用相关文件 | 当前 schema、任务 journal、资源与引用索引 | 固定一套 DDL 和合法迁移规则；不新增可写总任务表 |
+| `ResourceFileStore.swift`、`ResourceDownloadCache.swift` | 文件发布、借用、下载合并、容量与清理 | 所有文件消费者统一接入，禁止页面直接删路径 |
+| `IMApp/IMApp/Features/Resources/` 中各 Store/View | 资源目录、详情、任务、存储等在途页面 | 以实际链路与验收为准，不能按文件存在认定完成 |
+| `AppStore.swift` | 账号激活与资源服务装配 | 每个账号 incarnation 一套运行时；页面离开不销毁任务 |
+| `PhotoLibraryPicker.swift` | 系统照片选择和导入 | 保持文件型导入、有界解码、取消和原件所有权 |
+| 服务端 `IMServer/Sources/IMServerInfrastructure/Resources/Adapters/OSS/OSSUploadTransport.swift` | 私有对象整文件 PUT | 当前只声明 `httpPut`，上限 **256 MiB**；首版如实展示限制 |
+| `HTTPRoomResourceDirectoryClient.swift` | 已授权会话资源查询 | 延续既有合同，补分页一致性、撤权和重连验收 |
 
 以上均属于代码核对，不代表本轮重新构建或端到端验证通过。现有验证台账记录了局部测试与模拟器无障碍通过证据；全量语义审查、真机验证、配套版本发布和实际部署链路仍未完成。
 
@@ -67,7 +67,7 @@ flowchart TD
 
 View 只渲染与触发动作；Store 持有不可变展示快照、选择和导航状态；Center 编排账号级操作；上传、导入、下载执行器各自拥有合法任务状态迁移；FileStore 唯一负责发布、借用、退役和删除。
 
-账号身份采用既有 `V2AccountStorageScope`。退出时先关闭准入，再排空/取消所属操作并关闭存储；迟到回调须核对 scope、generation 与任务 attempt，不能落入新账号。
+账号身份采用既有 `AccountStorageScope`。退出时先关闭准入，再排空/取消所属操作并关闭存储；迟到回调须核对 scope、generation 与任务 attempt，不能落入新账号。
 
 四类 ID 必须分开：
 
@@ -169,7 +169,7 @@ View 只渲染与触发动作；Store 持有不可变展示快照、选择和导
 | P1 文件与目录 | ClientKit `Resources/`、GRDB、FileStore | 双根存储、原件保护、引用索引、容量预留和故障恢复测试通过 |
 | P2 业务接入 | AppStore、照片选择、发送、消息预览、个人/群头像 | 所有生产消费者使用统一文件 lease；本地消息立即出现；重试不重复消息 |
 | P3 传输恢复 | TransferEngine、DownloadCache、后台桥接、OSS 合同 | 离线/过期/断网/后台/重启恢复；当前能力限制在 UI 可见；取消与未知结果闭合 |
-| P4 管理页面 | `IMApp/IMApp/V2/Resources/`、统一 Router | 资源/任务/详情/清理/设置完整可用；状态不闪占位，操作与事实一致 |
+| P4 管理页面 | `IMApp/IMApp/Features/Resources/`、统一 Router | 资源/任务/详情/清理/设置完整可用；状态不闪占位，操作与事实一致 |
 | P5 联调交付 | 当前客户端与全部服务端产品、真实 OSS、真机 | 配套版本部署、完整 E2E、无障碍、锁屏与性能验收，并形成可复现记录 |
 
 不预先按文件数估算完成度。P0 完成后，以剩余合同与失败用例估算工作量；不把构建成功或少量模拟器测试当作整体完成。
@@ -207,15 +207,15 @@ View 只渲染与触发动作；Store 持有不可变展示快照、选择和导
 
 | 当前表/机制 | 负责的事实 | 完成标准 |
 | --- | --- | --- |
-| `v2_resource_entries` / `v2_resource_references` | 资源目录及消息来源 | 消息接受、编辑、撤回与索引变更保持同一事务；重放不重复计数 |
-| `v2_resource_variants` / `v2_resource_retention_intents` | 不可变字节版本及本机保留意图 | 文件被系统清除后仍保留用户意图；重新下载绑定同一逻辑版本 |
-| `v2_resource_files` / `v2_resource_file_consumers` / `v2_resource_file_pins` | 文件事实、消费者与保护依赖 | 所有预览、分享、发送统一借用；不靠页面是否存在判断可删 |
-| `v2_resource_local_assets` | 导入原件与选择归属 | 导入取消、草稿撤销、发送接受分别交接所有权 |
-| `v2_resource_file_operations` / `v2_resource_transfer_staging` | 文件系统操作与峰值预留 | 每个中断窗口可恢复；取消后等待实际 I/O 停止再释放额度 |
+| `resource_entries` / `resource_references` | 资源目录及消息来源 | 消息接受、编辑、撤回与索引变更保持同一事务；重放不重复计数 |
+| `resource_variants` / `resource_retention_intents` | 不可变字节版本及本机保留意图 | 文件被系统清除后仍保留用户意图；重新下载绑定同一逻辑版本 |
+| `resource_files` / `resource_file_consumers` / `resource_file_pins` | 文件事实、消费者与保护依赖 | 所有预览、分享、发送统一借用；不靠页面是否存在判断可删 |
+| `resource_local_assets` | 导入原件与选择归属 | 导入取消、草稿撤销、发送接受分别交接所有权 |
+| `resource_file_operations` / `resource_transfer_staging` | 文件系统操作与峰值预留 | 每个中断窗口可恢复；取消后等待实际 I/O 停止再释放额度 |
 | 现有上传、导入、下载 journal | 任务阶段及恢复检查点 | 每类执行器单独写入；资源中心传输页只读聚合 |
-| `v2_resource_query_checkpoints` / access generation | 分页覆盖与授权代次 | 退出会话、撤权、账号切换后迟到页不能重新填回不可见内容 |
+| `resource_query_checkpoints` / access generation | 分页覆盖与授权代次 | 退出会话、撤权、账号切换后迟到页不能重新填回不可见内容 |
 
-已确认的服务端目录接口是 `POST /v2/rooms/:roomID/resources/query`，沿用 `V2RoomResourceQuery` 与 `V2RoomResourcePage` 合同。客户端落点为 `Resources/V2HTTPRoomResourceDirectoryClient.swift`；服务端落点为 `V2VaporRoomResourceDirectoryRoutes.swift`、`V2RoomResourceDirectoryService.swift` 和 `PostgresV2RoomResourceDirectory.swift`。不另造一条含义重复的 GET 接口。
+已确认的服务端目录接口是 `POST /api/rooms/:roomID/resources/query`，沿用 `RoomResourceQuery` 与 `RoomResourcePage` 合同。客户端落点为 `Resources/HTTPRoomResourceDirectoryClient.swift`；服务端落点为 `VaporRoomResourceDirectoryRoutes.swift`、`RoomResourceDirectoryService.swift` 和 `PostgresRoomResourceDirectory.swift`。不另造一条含义重复的 GET 接口。
 
 其他上传、授权和消息提交接口继续复用现有强类型合同，P0 输出请求/响应样例与错误码表：至少覆盖超限、无权限、资源未就绪、授权过期、容量不足、版本冲突、结果未知。只有合同确实缺失时才增加端点。列表不返回永久下载 URL；用户需要字节时再取短期传输资格。
 
@@ -272,11 +272,11 @@ View 只渲染与触发动作；Store 持有不可变展示快照、选择和导
 
 ## 16. 实际验证工具
 
-仓库已提供并实际运行 `python3 scripts/verify_v2_resource_storage.py --output-directory /tmp/im-resource-storage-NEW`，在macOS独立64MiB卷验证真实ENOSPC恢复，并显式启用10000条目录完整分页测试。输出目录必须不存在；保留映像、日志、输入摘要与结果，完成后按映像身份卸载。它不覆盖手机后台、锁屏、APFS或Release性能；实际运行证据见[台账](../verification/client-resource-center-20261025.json)的crossLayerResourceVerification，完整记录见原方案第109节。
+仓库已提供并实际运行 `python3 scripts/verify_resource_storage.py --output-directory /tmp/im-resource-storage-NEW`，在macOS独立64MiB卷验证真实ENOSPC恢复，并显式启用10000条目录完整分页测试。输出目录必须不存在；保留映像、日志、输入摘要与结果，完成后按映像身份卸载。它不覆盖手机后台、锁屏、APFS或Release性能；实际运行证据见[台账](../verification/client-resource-center-20261025.json)的crossLayerResourceVerification，完整记录见原方案第109节。
 
 
 ## 17. 直接真机测试与分发渠道
 
-直接安装的优化Release使用`IMAPP_RELEASE_NETWORK_MODE=device-test IM_V2_PUSH_ENVIRONMENT=development APS_ENVIRONMENT=development`，同时明确设置公网HTTPS账号源、网关主机与端口。这个模式仍强制公网HTTPS443，不允许用HTTP/私网/占位地址绕过校验。生产及TestFlight构建继续使用其原渠道并要求生产推送环境。
+直接安装的优化Release使用`IMAPP_RELEASE_NETWORK_MODE=device-test IM_PUSH_ENVIRONMENT=development APS_ENVIRONMENT=development`，同时明确设置公网HTTPS账号源、网关主机与端口。这个模式仍强制公网HTTPS443，不允许用HTTP/私网/占位地址绕过校验。生产及TestFlight构建继续使用其原渠道并要求生产推送环境。
 
-构建或导出后执行`python3 scripts/verify_v2_apple_signed_app.py --app <已签名App路径> --expected-push-environment development`；TestFlight/生产导出将期望值改为production。脚本检查实际签名而非只看构建设置。Apple说明APS环境由描述文件决定，见[官方entitlement文档](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment)。签名通过不等于已安装、实际推送通过或已上传，实际证据见台账deviceReleaseEnvironmentVerification。
+构建或导出后执行`python3 scripts/verify_apple_signed_app.py --app <已签名App路径> --expected-push-environment development`；TestFlight/生产导出将期望值改为production。脚本检查实际签名而非只看构建设置。Apple说明APS环境由描述文件决定，见[官方entitlement文档](https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment)。签名通过不等于已安装、实际推送通过或已上传，实际证据见台账deviceReleaseEnvironmentVerification。

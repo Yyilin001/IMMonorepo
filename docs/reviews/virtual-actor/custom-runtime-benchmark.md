@@ -6,7 +6,7 @@
 
 - 旧版：`47a8e11ad1ba945636457f5d6692c559d2deb003`，仓库原有 Apple `DistributedCluster` 及项目补丁。
 - 新版：`codex/custom-distributed-actor-runtime` 工作区，包含本轮发现的准入计量和 Linux socket 选项修复。源码、产品 SHA256 均在证据目录冻结；尚未提交的工作区不能只用 HEAD 表示。
-- 复用 [2026-10-16 横向扩展压测](../../../IMV2/docs/09-capacity/horizontal-scaling-2026-10-16.md) 的运行器和固定档位，本轮重新测旧版，不用历史数字作百分比的分母。
+- 复用 [2026-10-16 横向扩展压测](../../../IM/docs/09-capacity/horizontal-scaling-2026-10-16.md) 的运行器和固定档位，本轮重新测旧版，不用历史数字作百分比的分母。
 - Apple M4 Pro / 14 核 / 48 GiB；专用 Colima arm64 VM 为 12 vCPU / 32 GiB；Swift 6.4 Linux Release、PostgreSQL 16。
 - 4 个 Gateway/RoomHost 各独占 1 vCPU，分别限 2816 MiB，HTTPS edge 各 256 MiB；共享 PG 固定 2 vCPU / 4 GiB；4 个负载分片共用 4 vCPU / 6 GiB；账号与三个控制进程共用余下 2 vCPU。
 - 10,000 用户、10,000 直聊房间、5,000 双端前台房间；128 字节消息，10 Hz 调度。认证及房间准备后，200 msg/s 预热 60 秒、静置 10 秒、2,000 msg/s 正式测量 60 秒。没有注入故障或重连，不运行容量搜索。
@@ -80,9 +80,9 @@ ACK 延迟从原始计划发送时刻计算，包含客户端排队和最终确�
 
 代码中的直接阻塞链：
 
-- `V2NIOGatewayChannelHandler.processNext` 在 `processing == true` 时不派发下一批，必须等 `receiveInboundFrames` 整批返回。
-- `V2GatewayByteStream.receiveInboundFrames` 对普通命令逐个 `await session.receive`，同步命令等待期间，后到消息只能停在输入队列。同一批中排在同步命令后的帧也会等待。
-- `V2GatewayDomainCommandHandler.handle` 将 `syncPull`、`syncAck` 归入 `.sync` 并等待数据库准入。本档位每 Gateway 的同步并发预算为 3。
+- `NIOGatewayChannelHandler.processNext` 在 `processing == true` 时不派发下一批，必须等 `receiveInboundFrames` 整批返回。
+- `GatewayByteStream.receiveInboundFrames` 对普通命令逐个 `await session.receive`，同步命令等待期间，后到消息只能停在输入队列。同一批中排在同步命令后的帧也会等待。
+- `GatewayDomainCommandHandler.handle` 将 `syncPull`、`syncAck` 归入 `.sync` 并等待数据库准入。本档位每 Gateway 的同步并发预算为 3。
 - 已有 `messageSendTasks` 并发只在消息出队、会话校验和准入之后启动。因此消息执行不会阻塞后续心跳，但前面的慢同步请求仍会阻塞后续消息，隔离并不对称。
 
 原始 A/B 的数据库同步准入指标与此一致：已采样窗口内，发生排队的同步准入平均等待 **156.46 → 331.81 ms**，等待超过 500 ms 的完成项 **222 → 6,015**。旧/新取样覆盖分别为正式窗口内约 3.8–59.4 秒、0.1–56.0 秒，不能将计数直接当作严格等时吞吐比较。完整正式窗口内的同步 pull 发起数 **15,078 → 16,473**，同步线路尝试 **28,064 → 30,553**；这是 `syncAvailable` 驱动的附带同步工作，固定消息速率没有固定其实际请求数量。
@@ -97,7 +97,7 @@ ACK 延迟从原始计划发送时刻计算，包含客户端排队和最终确�
 
 ## 网关入口隔离修复
 
-`V2GatewayByteStream.receiveTransportFrames` 现在负责认证后的分流：发送／结果恢复使用现有消息预算，其他命令进入单个控制任务的 FIFO。NIO 只等待本批准入，不再等待同步命令的数据库工作。握手、认证与注册先完成；控制批次的字节与数量额度包含正在执行的批次，直到业务及响应写入实际结束才释放。关闭时先退役物理连接，丢弃未执行控制、取消任务，drain 再等待控制任务与消息任务结束。数据库并发、消息窗口和协议均未调整。
+`GatewayByteStream.receiveTransportFrames` 现在负责认证后的分流：发送／结果恢复使用现有消息预算，其他命令进入单个控制任务的 FIFO。NIO 只等待本批准入，不再等待同步命令的数据库工作。握手、认证与注册先完成；控制批次的字节与数量额度包含正在执行的批次，直到业务及响应写入实际结束才释放。关闭时先退役物理连接，丢弃未执行控制、取消任务，drain 再等待控制任务与消息任务结束。数据库并发、消息窗口和协议均未调整。
 
 定向验证限于 **9 个 test / 25 个 case**：新增 6 个 case 覆盖同包及跨包绕过慢同步、控制顺序、关闭期间实际任务所有权、控制字节／批次数上限；另复核既有认证、大帧协商、分片 EOF、关闭回收和消息预算／写入取消边界。全部通过，Linux Release Gateway 构建以及 Server/Actor 序列化边界检查通过；没有执行全套测试。
 
@@ -143,14 +143,14 @@ ACK 延迟从原始计划发送时刻计算，包含客户端排队和最终确�
 
 ## 工件与复现
 
-本机证据目录：`/Users/yyl/Desktop/IMV2-Archive/IMV2-ActorRuntime-AB-20261106`。`comparison.json` 为汇总，`existing-sample-diagnostics.json` 为已有采样分析，`provenance.json`、`*-source-sha256.json`、`*-binary-sha256.txt` 记录来源；`baseline/`、`candidate/` 保存最终完整报告、原始日志及资源采样。带 `preflight` / `quorum-failure` 的目录保留失败记录。原始目录包含临时凭据，不提交仓库。
+本机证据目录：`/Users/yyl/Desktop/IM-Archive/IM-ActorRuntime-AB-20261106`。`comparison.json` 为汇总，`existing-sample-diagnostics.json` 为已有采样分析，`provenance.json`、`*-source-sha256.json`、`*-binary-sha256.txt` 记录来源；`baseline/`、`candidate/` 保存最终完整报告、原始日志及资源采样。带 `preflight` / `quorum-failure` 的目录保留失败记录。原始目录包含临时凭据，不提交仓库。
 
 专用 VM/profile 为 `im-actor-ab-20261106`，Docker context 为 `colima-im-actor-ab-20261106`，全局 context 未改变。镜像为 `im-actor-ab:20261106`（ID 见 provenance）；旧/新冻结二进制分别在 `im-actor-ab-baseline-20261106` 与 `im-actor-ab-candidate-20261106` 卷中。完成后停止专用 VM，保留构建缓存和冻结产品。
 
 在恢复该 VM 后，以新的输出目录分别运行，替换 `LABEL` 为 `baseline` / `candidate`；候选的容器 Git 元数据包装见证据目录 `run-with-git-mount-context.py`。
 
 ```sh
-python3 IMV2/scripts/run_v2_horizontal_scaling.py \
+python3 IM/scripts/run_horizontal_scaling.py \
   --docker-context colima-im-actor-ab-20261106 \
   --image im-actor-ab:20261106 \
   --binary-cache im-actor-ab-LABEL-20261106 \

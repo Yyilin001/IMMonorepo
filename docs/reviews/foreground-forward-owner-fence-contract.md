@@ -4,21 +4,21 @@
 
 ## 当前账户 HTTP 路径
 
-current59/protocol37 的生产转发由账户父计划承接；`V2OwnerAwareForwardPlanPort` 按冻结的稳定子身份调用源 RoomRef recover/prepare、目标 RoomRef import 和源 RoomRef recordReceipt。control 元数据事务不接触房间事实，不跨 owner 共享 SQL 事务。原结果查询先于当前成员授权，但所有调用仍经过精确 activation fence；归属变更/结果不明不能转换为永久业务拒绝。
+current59/protocol37 的生产转发由账户父计划承接；`OwnerAwareForwardPlanPort` 按冻结的稳定子身份调用源 RoomRef recover/prepare、目标 RoomRef import 和源 RoomRef recordReceipt。control 元数据事务不接触房间事实，不跨 owner 共享 SQL 事务。原结果查询先于当前成员授权，但所有调用仍经过精确 activation fence；归属变更/结果不明不能转换为永久业务拒绝。
 
 worker 重建后先核对已有 processing 子块，不重新生成身份；取消只关闭未交接子块或由源权威证明尚未 export 的配对。已 export 配对继续核对目标最小原回执。父最终摘要与有序完整结果绑定，禁止已核对子结果回退为 pending。账户提交/恢复均为有界 HTTP，旧无截止 TLS 转发停止准入。
 
 下面保留原同库执行器的 owner 栅栏分析，作为内部原语约束；它不再描述当前 App 的生产提交入口。
 
-2026-10-10 清理：旧 `V2ForwardMessagesService`、独立 `PostgresV2ForwardPersistence` 编排及服务协议已退出生产模块。来源读取回归暂由 `Tests/IMV2ServerTests` 中的 `V2StoreTestForwardingService` 承接；下文旧注册表和分阶段提交仅为历史分析。当前同 Owner 转发使用 `V2ActorForwardPairDomainExecutor` 的 activation、权限执行及原子台账提交边界。
+2026-10-10 清理：旧 `ForwardMessagesService`、独立 `PostgresForwardPersistence` 编排及服务协议已退出生产模块。来源读取回归暂由 `Tests/IMServerTests` 中的 `StoreTestForwardingService` 承接；下文旧注册表和分阶段提交仅为历史分析。当前同 Owner 转发使用 `ActorForwardPairDomainExecutor` 的 activation、权限执行及原子台账提交边界。
 
 ## 原同库执行器的路由和批量处理
 
-`V2RoutedForwardMessagesService` 先批量解析所有房间路由。目录故障、未知配置 owner 不允许扫描其他数据库或回退默认库。部分房间不存在时，保留原有有界点查及逐对 NOT_FOUND 行为。
+`RoutedForwardMessagesService` 先批量解析所有房间路由。目录故障、未知配置 owner 不允许扫描其他数据库或回退默认库。部分房间不存在时，保留原有有界点查及逐对 NOT_FOUND 行为。
 
 全部请求房间同库时，仍一次调用本地服务，保留一次来源集合查询和服务内有界目标并发。混合拓扑继续按目标、连续同库来源片段处理，并保持来源 × 目标的结果顺序。跨物理库仍使用已有 export/inbox 协议和 pending/paused 聚合。
 
-路由注册表只接受显式实现 `V2OwnerValidatedForwardMessagesHandling` 的 owner；本地服务的写依赖要求 `V2OwnerValidatedForwardMessageWriteStore`，不能以默认实现丢弃来源路由。Gateway 本地和分库组装都使用该路径，复用原 PostgreSQL writer 的缓存、额度 actor 和投影配置。
+路由注册表只接受显式实现 `OwnerValidatedForwardMessagesHandling` 的 owner；本地服务的写依赖要求 `OwnerValidatedForwardMessageWriteStore`，不能以默认实现丢弃来源路由。Gateway 本地和分库组装都使用该路径，复用原 PostgreSQL writer 的缓存、额度 actor 和投影配置。
 
 ## 各阶段的事务边界
 

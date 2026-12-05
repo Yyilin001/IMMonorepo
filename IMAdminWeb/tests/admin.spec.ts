@@ -41,7 +41,7 @@ async function fixture(
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace("/admin/api", "");
-    expect(request.headers()["x-imv2-admin"]).toBe("1");
+    expect(request.headers()["x-im-admin"]).toBe("1");
     const reply = (body: unknown, status = 200) =>
       route.fulfill({
         status,

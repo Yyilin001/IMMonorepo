@@ -2,7 +2,7 @@
 
 日期：2026-09-27。代码审阅基线：`c0e73416` 加当前未提交工作区。状态：重新规划的目标设计；已有部分实施，但未完成全 App 验收。
 
-本文结合实际源代码重新规划整个 App 的弱网行为。实施拆分见[任务与验收计划](application-weak-network-implementation-plan.md)。当前系统能力仍以[系统地图](../current-system-map.md)、[实现状态](../../IMV2/docs/implementation-status.md)及对应源码为准；本文描述其目标差异。
+本文结合实际源代码重新规划整个 App 的弱网行为。实施拆分见[任务与验收计划](application-weak-network-implementation-plan.md)。当前系统能力仍以[系统地图](../current-system-map.md)、[实现状态](../../IM/docs/implementation-status.md)及对应源码为准；本文描述其目标差异。
 
 本文交付目标设计与实施计划，不重置数据库，也不把基础组件测试记录当成整套方案已经通过的证据。第 2 节区分改造依据与当前实施起点；其余章节默认描述目标合同，具体数值未完成容量测量前均为待验证初值。完整完成度按 W0–W6 的验收条件判断。
 
@@ -22,9 +22,9 @@
 
 ### 1.1 无历史兼容的含义
 
-遵循已有 [ADR-000](../../IMV2/docs/00-foundation/ADR-000-greenfield-cutover.md)：一次定义当前目标协议与 schema，不建设旧版 DTO 解析、双写、历史回填或旧客户端混跑。
+遵循已有 [ADR-000](../../IM/docs/00-foundation/ADR-000-greenfield-cutover.md)：一次定义当前目标协议与 schema，不建设旧版 DTO 解析、双写、历史回填或旧客户端混跑。
 
-- PostgreSQL 直接修改 `IMV2/sql/schema.sql`，同步 readiness、规范化 schema 检查与测试夹具。
+- PostgreSQL 直接修改 `IM/sql/schema.sql`，同步 readiness、规范化 schema 检查与测试夹具。
 - SQLite 直接修改当前建库定义，删除本次替换的旧执行字段和旧循环，不保留两套可选运行模式。
 - protobuf/Core、Server、ClientKit、App 及测试在同一纵向交付中调整。帧协商仍需要识别不匹配版本并明确拒绝，不做旧协议回退。
 - 实施前对开发数据给出明确重建说明；脚本不能擅自删除开发者数据库、文件或 Keychain。
@@ -38,23 +38,23 @@ App 基线为 iOS 26；ClientKit 当前为 Swift tools 6.2、iOS 26/macOS 15，C
 
 | 领域 | 已有实现 | 本方案处理 |
 | --- | --- | --- |
-| HTTP 会话 | [V2SecureURLSession](../../IMV2ClientKit/Sources/IMV2ClientNetwork/V2SecureURLSession.swift) 共享 account/media 池，禁 Cookie、凭据存储、URLCache 与自动重定向 | 保留安全默认值，在其上加执行预算、结构化错误、metrics；不全局开启 URLCache |
-| HTTP 鉴权 | [V2SessionHTTPAuthorization](../../IMV2ClientKit/Sources/IMV2ClientKit/V2SessionHTTPAuthorization.swift) 绑定 epoch；401 可共享刷新，但返回原 401，不自动重放业务请求 | 保留 epoch/token 栅栏，让上层按语义重建请求；刷新本身不进入递归鉴权路径 |
-| 认证恢复 | [V2AuthSession](../../IMV2ClientKit/Sources/IMV2ClientKit/V2AuthSession.swift) 已持久化 refresh operation、单飞、串行凭据 I/O；另有签发/撤销恢复 store | 复用当前设备凭据协议，不另建通用 OAuth 体系，不把凭据写入业务 operation 表 |
-| 账户存储 | [V2AccountLocalStoreOwner](../../IMV2ClientKit/Sources/IMV2ClientKit/V2AccountLocalStoreOwner.swift) 按账号散列和 incarnation 定位目录；普通 close 保留数据库与 outbox | 复用同账号恢复和具体 store 对象关闭；显式擦除与普通退出分开 |
-| 实时连接 | [V2TLSFrameConnection](../../IMV2ClientKit/Sources/IMV2ClientKit/V2TLSFrameConnection.swift) 有 generation/waiter 栅栏、请求硬截止、在途上限与帧上限 | 保留；增加每类请求 deadline、调度许可与细分连接观测 |
-| 命令调度 | [V2OperationWorkDispatcher](../../IMV2ClientKit/Sources/IMV2ClientKit/V2OperationWorkDispatcher.swift) 从持久队首认领有界领域步骤；[App 装配](../../IMApp/IMApp/V2/V2AppStore.swift) 注册领域 handler；叶子请求由 [V2AccountWorkScheduler](../../IMV2ClientKit/Sources/IMV2ClientKit/Networking/V2AccountWorkScheduler.swift) 分配网络许可 | 验证同 orderingKey 串行、不同实体并发、取消排空与全 App 故障链路 |
-| 重试唤醒 | [V2CommandRetryScheduler](../../IMV2ClientKit/Sources/IMV2ClientKit/V2CommandRetryScheduler.swift) 先订阅后查询、按持久时间唤醒 | 保留此可靠唤醒模式，扩展到 HTTP 操作、资源和查询，不增加固定轮询 |
-| 消息执行 | [V2MessageSendWork](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MessageSendWork.swift) 复用稳定 clientMessageID；SendIntent 原子移交公共 work | 最新生命周期/容量测试与全量 App 验收；不保留旧发送执行引擎 |
-| 操作恢复 | [消息变更恢复](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MessageMutationWork.swift) 与发送已接公共执行事实；群头像保留专属恢复 | 验证原身份、首次期限、原回执与关闭竞争；未知不得写成拒绝 |
-| 过期处理 | [GRDB 操作存储](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2OperationWorkStore.swift) 在 claim 时区分未发送过期与已提交后的原身份核对；[策略](../../IMV2Core/Sources/IMV2Core/V2IdempotencyPolicy.swift) 为客户端 30 天/服务端最少 35 天 | 验证首次受理期限、重放窗口和结果查询在各领域的一致性；未知结果不能写成拒绝 |
-| 个人资料 | [资料页](../../IMApp/IMApp/V2/V2PublicIdentitySettingsUI.swift) 已有持久 ProfileIntent 与冲突处理；[HTTP client](../../IMV2ClientKit/Sources/IMV2ClientKit/V2HTTPOwnProfileClient.swift) 已支持 operationID/revision | 保留意图、原操作恢复及上传依赖；补完整故障链路验收 |
-| 资料服务端 | [PostgresV2ProfileUpdateStore](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2ProfileUpdateStore.swift) 事务写资料、不可变操作回执和资料传播 outbox；支持 query/close | 保留原操作回执与当前实体快照的区分，验证提交与关闭竞争 |
-| 资料/头像展示 | [V2ProfilePresentationRepository](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProfilePresentationRepository.swift) 已有可见兴趣、请求合并、lease、并发/容量限制 | 复用，不绕过；统一调度只提供资源许可，展示授权仍归领域 Repository |
-| 上传恢复 | [V2ResourceTransferEngine](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ResourceTransferEngine.swift) 持久 journal、短步骤调度、状态核对；支持 whole PUT 与本地 multipart | 持久化 part 级进度，按服务能力选择模式；Ready 之前不得绑定业务成功 |
-| 下载 | [V2MediaTransfer](../../IMV2ClientKit/Sources/IMV2ClientKit/V2MediaTransfer.swift) 已有 Range journal、完整 GET 回退、长度与 SHA-256 核验 | 验证真实 provider 与重启恢复；不把「文件任务可重新发起」称为字节续传 |
-| App 资源循环 | [V2DurableConversationSendService](../../IMApp/IMApp/V2/V2DurableConversationSendService.swift) 已改持久到期与订阅唤醒；资源上传有独立账户 activity | 验证空闲无扫描、依赖就绪唤醒、预算与冷却跨重启、唯一所有者 |
-| 重连/启动 | [V2AppStore](../../IMApp/IMApp/V2/V2AppStore.swift) 已有账户运行时与离线只读入口；[V2ClientRuntime](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ClientRuntime.swift) 已分开连接就绪与追赶，仍须全入口生命周期验收 | 重连归账户运行时；认证连接就绪与历史追赶分开，循环及时启动 |
+| HTTP 会话 | [SecureURLSession](../../IMClientKit/Sources/IMClientNetwork/SecureURLSession.swift) 共享 account/media 池，禁 Cookie、凭据存储、URLCache 与自动重定向 | 保留安全默认值，在其上加执行预算、结构化错误、metrics；不全局开启 URLCache |
+| HTTP 鉴权 | [SessionHTTPAuthorization](../../IMClientKit/Sources/IMClientKit/SessionHTTPAuthorization.swift) 绑定 epoch；401 可共享刷新，但返回原 401，不自动重放业务请求 | 保留 epoch/token 栅栏，让上层按语义重建请求；刷新本身不进入递归鉴权路径 |
+| 认证恢复 | [AuthSession](../../IMClientKit/Sources/IMClientKit/AuthSession.swift) 已持久化 refresh operation、单飞、串行凭据 I/O；另有签发/撤销恢复 store | 复用当前设备凭据协议，不另建通用 OAuth 体系，不把凭据写入业务 operation 表 |
+| 账户存储 | [AccountLocalStoreOwner](../../IMClientKit/Sources/IMClientKit/AccountLocalStoreOwner.swift) 按账号散列和 incarnation 定位目录；普通 close 保留数据库与 outbox | 复用同账号恢复和具体 store 对象关闭；显式擦除与普通退出分开 |
+| 实时连接 | [TLSFrameConnection](../../IMClientKit/Sources/IMClientKit/TLSFrameConnection.swift) 有 generation/waiter 栅栏、请求硬截止、在途上限与帧上限 | 保留；增加每类请求 deadline、调度许可与细分连接观测 |
+| 命令调度 | [OperationWorkDispatcher](../../IMClientKit/Sources/IMClientKit/OperationWorkDispatcher.swift) 从持久队首认领有界领域步骤；[App 装配](../../IMApp/IMApp/Features/AppStore.swift) 注册领域 handler；叶子请求由 [AccountWorkScheduler](../../IMClientKit/Sources/IMClientKit/Networking/AccountWorkScheduler.swift) 分配网络许可 | 验证同 orderingKey 串行、不同实体并发、取消排空与全 App 故障链路 |
+| 重试唤醒 | [CommandRetryScheduler](../../IMClientKit/Sources/IMClientKit/CommandRetryScheduler.swift) 先订阅后查询、按持久时间唤醒 | 保留此可靠唤醒模式，扩展到 HTTP 操作、资源和查询，不增加固定轮询 |
+| 消息执行 | [MessageSendWork](../../IMClientKit/Sources/IMClientKit/MessageSendWork.swift) 复用稳定 clientMessageID；SendIntent 原子移交公共 work | 最新生命周期/容量测试与全量 App 验收；不保留旧发送执行引擎 |
+| 操作恢复 | [消息变更恢复](../../IMClientKit/Sources/IMClientKit/MessageMutationWork.swift) 与发送已接公共执行事实；群头像保留专属恢复 | 验证原身份、首次期限、原回执与关闭竞争；未知不得写成拒绝 |
+| 过期处理 | [GRDB 操作存储](../../IMClientKit/Sources/IMClientKit/GRDBOperationWorkStore.swift) 在 claim 时区分未发送过期与已提交后的原身份核对；[策略](../../IMCore/Sources/IMCore/IdempotencyPolicy.swift) 为客户端 30 天/服务端最少 35 天 | 验证首次受理期限、重放窗口和结果查询在各领域的一致性；未知结果不能写成拒绝 |
+| 个人资料 | [资料页](../../IMApp/IMApp/Features/PublicIdentitySettingsUI.swift) 已有持久 ProfileIntent 与冲突处理；[HTTP client](../../IMClientKit/Sources/IMClientKit/HTTPOwnProfileClient.swift) 已支持 operationID/revision | 保留意图、原操作恢复及上传依赖；补完整故障链路验收 |
+| 资料服务端 | [PostgresProfileUpdateStore](../../IMServer/Sources/IMServerInfrastructure/PostgresProfileUpdateStore.swift) 事务写资料、不可变操作回执和资料传播 outbox；支持 query/close | 保留原操作回执与当前实体快照的区分，验证提交与关闭竞争 |
+| 资料/头像展示 | [ProfilePresentationRepository](../../IMClientKit/Sources/IMClientKit/ProfilePresentationRepository.swift) 已有可见兴趣、请求合并、lease、并发/容量限制 | 复用，不绕过；统一调度只提供资源许可，展示授权仍归领域 Repository |
+| 上传恢复 | [ResourceTransferEngine](../../IMClientKit/Sources/IMClientKit/ResourceTransferEngine.swift) 持久 journal、短步骤调度、状态核对；支持 whole PUT 与本地 multipart | 持久化 part 级进度，按服务能力选择模式；Ready 之前不得绑定业务成功 |
+| 下载 | [MediaTransfer](../../IMClientKit/Sources/IMClientKit/MediaTransfer.swift) 已有 Range journal、完整 GET 回退、长度与 SHA-256 核验 | 验证真实 provider 与重启恢复；不把「文件任务可重新发起」称为字节续传 |
+| App 资源循环 | [DurableConversationSendService](../../IMApp/IMApp/Features/DurableConversationSendService.swift) 已改持久到期与订阅唤醒；资源上传有独立账户 activity | 验证空闲无扫描、依赖就绪唤醒、预算与冷却跨重启、唯一所有者 |
+| 重连/启动 | [AppStore](../../IMApp/IMApp/Features/AppStore.swift) 已有账户运行时与离线只读入口；[ClientRuntime](../../IMClientKit/Sources/IMClientKit/ClientRuntime.swift) 已分开连接就绪与追赶，仍须全入口生命周期验收 | 重连归账户运行时；认证连接就绪与历史追赶分开，循环及时启动 |
 
 额外核对：当前默认不依赖 Redis 或 NATS；NATS 只作可丢失提示。服务端已经有 RoomRef/activation fence、按工作类型隔离的数据库预算，不应再引入一套绕过 owner 的全局写服务。
 
@@ -64,12 +64,12 @@ App 基线为 iOS 26；ClientKit 当前为 Swift tools 6.2、iOS 26/macOS 15，C
 
 | 工作区能力 | 已有实现落点 | 剩余工作 |
 | --- | --- | --- |
-| 网络准入与 HTTP | `V2AccountWorkScheduler`、`V2HTTPExecutor`、`V2AccountRuntime` 已有 App 注入；SessionHTTPAuthorization 绑定 epoch 与请求截止；AuthSession 直接 HTTP provider 已移除 | 穷尽生产入口、取消排空、服务隔离、质量策略和真实平台验证 |
-| 公共业务执行 | `V2OperationWorkDispatcher` 已装配资料、会话偏好、收藏、联系人备注、本人群昵称、已读、发送/编辑/撤回、reaction 与转发 | AppRuntime 仍装配 4 条旧命令 lane；公共框架不等于全业务完成 |
+| 网络准入与 HTTP | `AccountWorkScheduler`、`HTTPExecutor`、`AccountRuntime` 已有 App 注入；SessionHTTPAuthorization 绑定 epoch 与请求截止；AuthSession 直接 HTTP provider 已移除 | 穷尽生产入口、取消排空、服务隔离、质量策略和真实平台验证 |
+| 公共业务执行 | `OperationWorkDispatcher` 已装配资料、会话偏好、收藏、联系人备注、本人群昵称、已读、发送/编辑/撤回、reaction 与转发 | AppRuntime 仍装配 4 条旧命令 lane；公共框架不等于全业务完成 |
 | 名字编辑与展示 | Core 强类型合同、RoomRef/HTTP、永久回执、ClientKit journal、联系人/群设置 UI 已接线；备注独立 revision 下限及 recipient-bound 展示 | 最新组合回归、真实双设备断网/重启故障链路；不得用编辑快照代替展示授权 |
 | 本地只读启动 | AppStore/RootView、readonly projection、Bootstrapper/LocalStoreOwner 已接线 | 独立只读界面仅显示允许的文本及本人快照；不提供命令或他人资料授权，需真机生命周期验证 |
 | 上传与下载 | ResourceTransferEngine 单步恢复已接账户 activity；本地 provider 有真实 multipart；下载有 Range journal；消费者固定扫描已改为持久到期与订阅唤醒 | 最新消费者调度验证、云 provider 能力适配、后台 coordinator 的系统对账与平台验收、磁盘/带宽上限的全链路证明 |
-| 当前协议与库 | 当前协议 38、PostgreSQL `im-v2-current-60`；SQLite 直接当前建库 | 群管理尚在改动；最后一次 schema 变更后更新快照并全量验证，不引用旧对象数/哈希证明最新版本通过 |
+| 当前协议与库 | 当前协议 38、PostgreSQL `im-current-60`；SQLite 直接当前建库 | 群管理尚在改动；最后一次 schema 变更后更新快照并全量验证，不引用旧对象数/哈希证明最新版本通过 |
 
 当前 App 装配的 4 条旧 lane 是 membership、groupCapabilities、social、groupCreation。存储枚举另有 redactions；必须单独核实其生产可达性与删除/接入合同，不能只按已装配 lane 数量宣称端点穷尽。发送、编辑、撤回、reaction 与转发旧执行入口已替换。
 
@@ -97,12 +97,12 @@ App 基线为 iOS 26；ClientKit 当前为 Swift tools 6.2、iOS 26/macOS 15，C
 
 本次重新规划确定以下实现选择：
 
-1. **不再新增通用框架。** 以现有 `V2AccountRuntime`、`V2OperationWorkDispatcher`、Networking 和各领域 store 为最终骨架。公共 work 只拥有执行、claim、重试和依赖；业务 payload、版本与结果校验归领域。资源和认证的专用 journal 保留自身状态机，但必须共享网络准入，不能复制另一份普通 work 执行状态。
+1. **不再新增通用框架。** 以现有 `AccountRuntime`、`OperationWorkDispatcher`、Networking 和各领域 store 为最终骨架。公共 work 只拥有执行、claim、重试和依赖；业务 payload、版本与结果校验归领域。资源和认证的专用 journal 保留自身状态机，但必须共享网络准入，不能复制另一份普通 work 执行状态。
 2. **普通持久业务写入以账户 HTTP 为统一提交/恢复入口。** 消息发送、变更、reaction、转发沿当前已接入方向完成。已读、偏好等已有实时入口可作为同一领域合同的适配器，必须访问同一权威与身份；不建设 HTTP 失败后换新身份走 TCP 的兜底。实时连接继续承载同步、推送和瞬时信号。
 3. **转发固定为服务端父计划。** 保持实际产品上限 100 条来源、10 个目标，每 20 条来源形成子块；冻结完整 manifest，子操作身份确定生成。客户端公共 work 保存父执行状态，领域表保存有界进度；服务器负责逐子恢复，不能让客户端对部分失败做笛卡尔积重发。最终回执不超过 64 KiB，详细进度不超过 1 MiB；最终结果摘要可验证。`closeIfUnstarted` 与 `cancelRemaining` 分开，处理中子项必须核对。
-4. **转发路由必须闭环后才算接入。** 当前 `V2AppRealtimeRuntime` 将转发发往 accountBaseURL，而 `GatewayRoomServicesAssembly` 才拥有转发协调器。最终在账户 HTTP composition root 注入 owner-aware forwarding port，复用 RoomRef/既有协调器能力，注册 submit/recover 并启动持久 worker；跨进程调用须显式实现 port。不得让账户 control store 直接修改房间事实。部署环境必须验证真实 accountBaseURL 可达这两个端点；只加 URL 常量不算完成。
+4. **转发路由必须闭环后才算接入。** 当前 `AppRealtimeRuntime` 将转发发往 accountBaseURL，而 `GatewayRoomServicesAssembly` 才拥有转发协调器。最终在账户 HTTP composition root 注入 owner-aware forwarding port，复用 RoomRef/既有协调器能力，注册 submit/recover 并启动持久 worker；跨进程调用须显式实现 port。不得让账户 control store 直接修改房间事实。部署环境必须验证真实 accountBaseURL 可达这两个端点；只加 URL 常量不算完成。
 5. **资源准入合并计数。** 上传与导入共享每账号 32 个活跃 job；paused、processing、needsAttention 和未知结果均占额度。仅权威终态释放活跃额度，同身份重放不重复占额。新建、消息附件准备、关闭后替换、群头像替换入口已收敛到同一 SQLite 事务 helper，多附件超限整批回滚，并有专项证据。512 MiB 暂存限制另计，终态不自动意味着文件可删除；真实平台峰值仍须测量。
-6. **端点注册必须成为可执行门禁。** `Networking/V2HTTPRouteRegistry.swift` 作为 HTTP 方法、路由、语义和作用域的当前注册；未知路由拒绝。普通账户边界拒绝认证专属、运维与对象字节端点；允许 origin、account/activation 必须明确。HTTP 注册、Vapor 路由、Gateway 分派和 App 构造交叉检查，静态清单不能替代真实装配测试。
+6. **端点注册必须成为可执行门禁。** `Networking/HTTPRouteRegistry.swift` 作为 HTTP 方法、路由、语义和作用域的当前注册；未知路由拒绝。普通账户边界拒绝认证专属、运维与对象字节端点；允许 origin、account/activation 必须明确。HTTP 注册、Vapor 路由、Gateway 分派和 App 构造交叉检查，静态清单不能替代真实装配测试。
 7. **敏感操作先确认，再保存已授权身份。** 群管理、审批、放宽隐私和设备安全动作使用服务端短期 admission context，绑定 actor、目标、动作指纹、期限及必要版本。提交时再次检查当前权限；凭证不是锁定权限的承诺。首次期限到达后禁止新执行，已发操作继续核对最小回执。普通 403/404 不能当作原操作未执行证明。
 
 补充入口验收：HTTP adapters 不得将 Retry-After、授权终止、协议损坏或响应确定性全部压成 `networkFailure`；传输错误保留结构化信息，领域是否终态仍须独立证明。TCP 清单必须包括握手、控制帧、瞬时信号与命令，不能仅穷尽业务 kind 就宣布所有入口覆盖。
@@ -111,7 +111,7 @@ App 基线为 iOS 26；ClientKit 当前为 Swift tools 6.2、iOS 26/macOS 15，C
 
 ### 2.5 群管理的可执行合同
 
-这组正在联合验收。Core 的 `V2MemberAdministrationIntent/Admission/Command/Receipt`、owner store/RoomRef/HTTP、ClientKit draft/store/service 和 App 已接线，旧两条 lane、待发表及 TLS 请求已删除。真实 PostgreSQL 与 App 已有专项证据；权限竞争、历史夹具和完整生命周期仍需继续验证。
+这组正在联合验收。Core 的 `MemberAdministrationIntent/Admission/Command/Receipt`、owner store/RoomRef/HTTP、ClientKit draft/store/service 和 App 已接线，旧两条 lane、待发表及 TLS 请求已删除。真实 PostgreSQL 与 App 已有专项证据；权限竞争、历史夹具和完整生命周期仍需继续验证。
 
 1. 用户点击时保存目标成员、动作、已观察的 `expectedMembershipRevision`、稳定 operationID 和原确认期限。意图先写 SQLite，并计入公共数量与字节额度。
 2. 在线向房间权威申请 admission。服务端验证当前权限及观察版本，签发最长 120 秒且不晚于原确认截止的上下文，绑定 `targetJoinedRevision`，避免离群再加入后误作用于新成员身份。
@@ -160,17 +160,17 @@ flowchart TD
 
 | 模块 | 目标职责 | 约束 |
 | --- | --- | --- |
-| IMV2Core | CommandIdentity、指纹编码、OperationOutcome、领域策略与恢复 DTO | 不依赖 URLSession、GRDB、SwiftUI；不存 token |
-| IMV2ClientKit/Networking | HTTPExecutor、工作准入、错误映射、质量/metrics、读请求合并 | 不决定收藏/退群/头像的业务成功 |
-| IMV2ClientKit/Operations | 执行 journal、claim、调度、领域执行适配 | 不抹平强类型 payload，不维护第二份业务实体 |
+| IMCore | CommandIdentity、指纹编码、OperationOutcome、领域策略与恢复 DTO | 不依赖 URLSession、GRDB、SwiftUI；不存 token |
+| IMClientKit/Networking | HTTPExecutor、工作准入、错误映射、质量/metrics、读请求合并 | 不决定收藏/退群/头像的业务成功 |
+| IMClientKit/Operations | 执行 journal、claim、调度、领域执行适配 | 不抹平强类型 payload，不维护第二份业务实体 |
 | 现有领域引擎/Repository | 内容校验、冲突、依赖、投影读写、lease、执行/核对单步 | 不各自拥有长期 retry loop，不自行绕过工作准入 |
-| V2AccountRuntime（新增） | 一个已激活账户的 HTTP、TCP、资源、同步、操作观察与生命周期 | 不是一个串行处理所有 I/O 的巨型 actor |
-| V2AppStore | 账户路由、scene 状态、运行时建立和终止 | 移出重连算法和资源轮询细节 |
+| AccountRuntime（新增） | 一个已激活账户的 HTTP、TCP、资源、同步、操作观察与生命周期 | 不是一个串行处理所有 I/O 的巨型 actor |
+| AppStore | 账户路由、scene 状态、运行时建立和终止 | 移出重连算法和资源轮询细节 |
 | Server 现有领域服务/Actor | 当前授权、版本约束、受理/关闭互斥、领域变更与回执原子提交 | HTTP/TCP 必须落到同一 owner 与同一操作权威 |
 
-`V2AccountRuntime` 是任务所有者，不是调度线程。HTTP、IM、资源各有生命周期任务；调度 actor 只短暂修改准入状态，I/O 在其隔离之外等待。Swift 并发沿用 async/await、Sendable、明确取消和 await 后复核。
+`AccountRuntime` 是任务所有者，不是调度线程。HTTP、IM、资源各有生命周期任务；调度 actor 只短暂修改准入状态，I/O 在其隔离之外等待。Swift 并发沿用 async/await、Sendable、明确取消和 await 后复核。
 
-每个已激活账户绑定 `V2AccountStorageScope + V2AuthSessionEpoch + runtimeOwnerID`。业务操作持久归属 account/installation/必要时 device；进程 epoch 只作为本次执行栅栏，不成为跨重启永久拒绝该操作的依据。
+每个已激活账户绑定 `AccountStorageScope + AuthSessionEpoch + runtimeOwnerID`。业务操作持久归属 account/installation/必要时 device；进程 epoch 只作为本次执行栅栏，不成为跨重启永久拒绝该操作的依据。
 
 ### 3.2 生命周期
 
@@ -227,7 +227,7 @@ enum ReplayCapability: Sendable { case forbidden, sameIdentity, monotonicTarget 
 
 策略登记键为稳定 `kind/endpointID`，不按页面名字或 URL 字符串猜测语义。HTTP 路由和 protobuf command 映射到同一领域种类；每个公开操作必须登记 owner、权限、payload 上限、返回上限、可排队性、首次窗口、恢复入口、顺序键及终态证明。
 
-### 5.2 V2HTTPExecutor
+### 5.2 HTTPExecutor
 
 承担一次尝试：获得正确账户凭据 → 根据冻结语义重新构造 URLRequest → URLSession 执行 → 限制响应字节 → 验证 HTTP/Content-Type/DTO → 返回分类结果。指纹不包含 token、签名 URL、attemptID 或 traceID。
 
@@ -235,7 +235,7 @@ enum ReplayCapability: Sendable { case forbidden, sameIdentity, monotonicTarget 
 - deadline 覆盖排队、凭据等待与请求；实际传输有独立预算。读页面取消可停止无订阅工作；已持久命令的页面等待取消不取消运行时拥有的业务操作。
 - 小 JSON 使用有界流式收集，在超限时取消。不能只在 `data(for:)` 已完整分配后检查大小来声称控制了内存。
 - 401 触发既有单飞刷新；释放普通请求名额后等待独立 auth 名额。仅 query/同 ID 可重放 command 重新构造一次请求；一次性凭据、capability 或不支持重放的端点交回专属恢复流程。
-- 刷新后再次 401 不无限循环。业务 403 不直接登出；会话是否终止仍由 V2AuthSession 的权威认证结果决定。
+- 刷新后再次 401 不无限循环。业务 403 不直接登出；会话是否终止仍由 AuthSession 的权威认证结果决定。
 - `Retry-After` 同时解析秒数和 HTTP-date，拒绝溢出/非有限数；服务端日期与本地单调计时结合。等待超 UI deadline 则结束页面等待，不能缩短服务端要求的冷却。
 
 错误保留 `origin(service/path/local)`、`code`、`retryNotBefore`、`outcomeCertainty`、`authDisposition`、`currentRevision`。区分本地存储失败、用户取消、结果未知、确定拒绝、版本冲突、限流、路径暂不可用和协议错误；避免统一折叠成 networkFailure。
@@ -258,10 +258,10 @@ enum ReplayCapability: Sendable { case forbidden, sameIdentity, monotonicTarget 
 
 ### 6.2 本地存储目标
 
-在账号隔离的主 SQLite 中新增公共 `v2_operation_work`，领域 payload 留在各强类型表，二者同事务创建/更新。最终普通业务操作只有公共表拥有执行状态、claim、重试时间与计数；领域表保存内容、依赖和领域结果，不再保留冲突的第二份调度状态。资源和认证专属恢复按下述例外保留唯一所有者。
+在账号隔离的主 SQLite 中新增公共 `operation_work`，领域 payload 留在各强类型表，二者同事务创建/更新。最终普通业务操作只有公共表拥有执行状态、claim、重试时间与计数；领域表保存内容、依赖和领域结果，不再保留冲突的第二份调度状态。资源和认证专属恢复按下述例外保留唯一所有者。
 
 ```text
-v2_operation_work
+operation_work
   work_id PK, intent_id, operation_kind, operation_id, scope_key
   payload_reference, payload_fingerprint
   execution_state, scheduling_state, priority, service_id, ordering_key, local_sequence
@@ -271,7 +271,7 @@ v2_operation_work
   outcome_reference, created_at, completed_at
   UNIQUE(operation_kind, scope_key, operation_id)
 
-v2_operation_dependencies
+operation_dependencies
   child_work_id, parent_work_id, required_outcome
 
 领域表
@@ -280,7 +280,7 @@ v2_operation_dependencies
 resource job 保留自己的上传状态；调度状态由资源 journal 唯一拥有
 ```
 
-以上列名是目标逻辑模型，不是当前 SQL 的逐字清单；实施须复用现有 GRDBV2OperationWorkStore 字段，缺项才修改 schema，不能按示意图另建一套表。公共表不是自由 JSON 命令总线。`kind → payload table → decoder/executor` 为穷尽注册；弱类型输入在入队边界校验。domain row 外键关联 work，入队事务保证一项 work 有且只有一个匹配 payload。SQLite 约束、注册完整性测试和事务 API 共同保证一致性。
+以上列名是目标逻辑模型，不是当前 SQL 的逐字清单；实施须复用现有 GRDBOperationWorkStore 字段，缺项才修改 schema，不能按示意图另建一套表。公共表不是自由 JSON 命令总线。`kind → payload table → decoder/executor` 为穷尽注册；弱类型输入在入队边界校验。domain row 外键关联 work，入队事务保证一项 work 有且只有一个匹配 payload。SQLite 约束、注册完整性测试和事务 API 共同保证一致性。
 
 资源字节任务是明确例外：`resource journal + ResourceTransferEngine` 唯一拥有 part/session 的 nextAction、claim 和预算，不在公共 operation 表再复制同一上传步骤。两者共享账户生命周期、网络准入与错误分类；业务 intent 以稳定 job ID 引用资源，观察 Ready 后才冻结提交。账户 work 的依赖边只关联业务 work；外部资源依赖由领域 preparation 检查并在冻结事务中核对版本与引用。这样保留资源专业状态机，也避免两名调度者重复上传。既有 `mediaUpload` kind 不表示可以再为同一个 job 启动一条通用执行 lane。
 
@@ -390,7 +390,7 @@ RecoveryResult
 - HTTP 返回 410/404/403 本身不构成关闭证明；ClientKit 校验 kind、scope、operationID、fingerprint、outcome 和结果版本。
 - query 与 close 均受认证、独立限流和响应大小预算；不能使随机 ID 查询变成存在性探测或无限墓碑写入。
 
-现行消息发送恢复入口为 `POST /v2/rooms/{roomID}/message-operations/recover`；群头像使用独立 recovery，本人资料使用 `POST /v2/profile/me/operations/recover`。其他类别采用按房间/个人领域分组的 recovery 路由及对应 protobuf 能力。无需给每一条读接口建设 operation 查询。
+现行消息发送恢复入口为 `POST /api/rooms/{roomID}/message-operations/recover`；群头像使用独立 recovery，本人资料使用 `POST /api/profile/me/operations/recover`。其他类别采用按房间/个人领域分组的 recovery 路由及对应 protobuf 能力。无需给每一条读接口建设 operation 查询。
 
 ### 7.4 原回执与最新实体分离
 
@@ -412,7 +412,7 @@ RecoveryResult
 
 已读水位属于独立单调协议，不套普通命令首次截止；服务端每次核验当前权限与合法可读水位，以 max 合并，并通过其 watermark 回执判定结果。它不能借该例外执行其他无期限命令。
 
-当前已读恢复合同见 [ReadReceiptRecovery](../../IMV2Core/Sources/IMV2Core/ReadReceiptRecovery.swift)。POST `/v2/rooms/:room/read-receipts/operations/recover` 接受完整冻结 `V2ReadReceiptRecoveryRequest.command`，由 RoomRef owner 重验 activation、当前 active 成员和 requested 不超过房间权威 head；请求体限 4 KiB、结果 no-store，并沿用账号持久限流。扫描 frontier 可以跨过不可见事件，加入也会初始化水位到房间 head，因此 watermark 只证明自己的同步进度，不授权读取消息正文。稳定操作 ID 和规范 fingerprint 始终绑定原 room/actor/requested sequence。
+当前已读恢复合同见 [ReadReceiptRecovery](../../IMCore/Sources/IMCore/ReadReceiptRecovery.swift)。POST `/api/rooms/:room/read-receipts/operations/recover` 接受完整冻结 `ReadReceiptRecoveryRequest.command`，由 RoomRef owner 重验 activation、当前 active 成员和 requested 不超过房间权威 head；请求体限 4 KiB、结果 no-store，并沿用账号持久限流。扫描 frontier 可以跨过不可见事件，加入也会初始化水位到房间 head，因此 watermark 只证明自己的同步进度，不授权读取消息正文。稳定操作 ID 和规范 fingerprint 始终绑定原 room/actor/requested sequence。
 
 **已实现的恢复顺序：** 在认证 actor 与 RoomRef owner fence 内先查本人原记录，核对 room、operationID 和 requested，仅返回历史 resultingSequence/recordedAt；不以当前成员资格或当前 head 否定历史证明。仅当原记录不存在、需要生成当前 watermarkProof 时，才要求 active membership 和合法 head。新提交仍检查当前权限。原记录沿用有限保留窗口，不能宣称永久存在；已清理且权限失效时保留 unknown 并暂停核对。
 
@@ -443,7 +443,7 @@ RecoveryResult
 
 ### 9.1 一套准入，多条独立运行通道
 
-`V2AccountWorkScheduler` 覆盖 UI 显式查询、HTTP 操作、TCP 命令、同步、上传控制、字节传输、资源状态查询。auth/revocation 有保留通道；新操作和核对分别有配额，不能把所有未知历史操作一律放 P0。
+`AccountWorkScheduler` 覆盖 UI 显式查询、HTTP 操作、TCP 命令、同步、上传控制、字节传输、资源状态查询。auth/revocation 有保留通道；新操作和核对分别有配额，不能把所有未知历史操作一律放 P0。
 
 | 优先级 | 工作 | 初始权重 |
 | --- | --- | --- |
@@ -510,7 +510,7 @@ next = max(now + backoff, serverRetryNotBefore)
 | 需短期授权的展示 | 名称/头像/群昵称等复用现有 presentation Repository；lease 过期隐藏受限内容，字节缓存不能延长资格 |
 | 在线权威查询 | 设备、安全、当前管理授权、一次性凭据；旧值可做上下文，不启用敏感动作 |
 
-不能只为了弱网更改 `V2SecureURLSession` 的全局缓存开关。HTTP no-store/no-cache/Vary 等按协议执行，业务离线副本要另有明确的保存合同。[RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)
+不能只为了弱网更改 `SecureURLSession` 的全局缓存开关。HTTP no-store/no-cache/Vary 等按协议执行，业务离线副本要另有明确的保存合同。[RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html)
 
 ### 10.2 QueryCoordinator
 
@@ -543,7 +543,7 @@ next = max(now + backoff, serverRetryNotBefore)
 目标 part 元数据逻辑如下；可归入现有 journal 的强类型 session/receipt，不强制再建重复权威表。只有独立查询和调度确有需要时才物理拆表：
 
 ```text
-v2_resource_transfer_parts
+resource_transfer_parts
   job_id, generation, part_number, offset, length, checksum
   status, confirmed_receipt, attempt_count, next_action_at
   UNIQUE(job_id, generation, part_number)
@@ -565,7 +565,7 @@ v2_resource_transfer_parts
 
 ### 11.3 后台传输
 
-新增独立 `V2BackgroundTransferCoordinator`，只处理已经授权且服务器确认支持的字节计划。普通命令、HTTP 控制请求和 TCP 不承诺永久后台执行。
+新增独立 `BackgroundTransferCoordinator`，只处理已经授权且服务器确认支持的字节计划。普通命令、HTTP 控制请求和 TCP 不承诺永久后台执行。
 
 - 使用稳定 opaque background session identifier；persist job/part/taskIdentifier/runtime generation 映射，不把 token 或账号明文放进 session 名称。
 - 建立 task 后、resume 前记录映射；重启 `getAllTasks` 对账，识别「已创建未映射」「已完成未落库」和孤儿任务。完成事件先可靠入库再调用系统 completion handler。
@@ -578,7 +578,7 @@ v2_resource_transfer_parts
 
 具体落地拆成四个互相约束的合同：
 
-1. **服务端授权。** 当前 `V2ResourceService` 广告 `backgroundTransfer=false`，targets 的截止同时受 session、device/owner activation 和 120 秒上限约束。新增按对象/计划签发的后台资格，仅允许已受理附件上传会话的指定 part；绑定对象 generation、字节上限、方法、期限和撤销条件。签发前后重验权限。不能只删除 120 秒上限，也不能把短期 activation proof 当作长期授权；provider 无法执行所需限制时不得广告该能力。
+1. **服务端授权。** 当前 `ResourceService` 广告 `backgroundTransfer=false`，targets 的截止同时受 session、device/owner activation 和 120 秒上限约束。新增按对象/计划签发的后台资格，仅允许已受理附件上传会话的指定 part；绑定对象 generation、字节上限、方法、期限和撤销条件。签发前后重验权限。不能只删除 120 秒上限，也不能把短期 activation proof 当作长期授权；provider 无法执行所需限制时不得广告该能力。
 2. **唯一执行所有者。** resource journal 新增等待系统任务阶段。`create task → 持久映射 → resume`；进程启动时先对账系统已有任务，再派发前台步骤。同一 part 不得同时被前台引擎和后台会话执行。系统任务消失且无可靠完成结果时，查询同一上传 session 的 status，不新建资源身份。
 3. **预算继承。** scheduler 接纳已有系统字节任务并计入在途量，不再为接管行为扣重试令牌。若系统已运行任务超过当前限额，先停止新增并等待排空，不伪造空闲名额。暂存预算包含源文件、part 文件和系统复制带来的可测峰值；系统占用无法精确记账时使用保守预留并测量。
 4. **锁屏与完成回调。** Complete 保护的业务库不可用时，使用仅保存 opaque task/result 标识的独立受保护结果收件箱，或保留 durable awaiting 映射供解锁后 status 核对。不得把 token、签名 URL、正文写入收件箱。系统 completion handler 不无限等待解锁；回调交接、重复交付和磁盘满都要有恢复测试。
@@ -603,9 +603,9 @@ v2_resource_transfer_parts
 
 远程撤销与当前设备退出使用不同合同。现有当前设备 capability/journal 继续负责退出；远程操作不能借用它的授权，也不进入普通消息/资料 operation journal。
 
-页面通过 `GET /v2/devices/revocation-baseline` 取得服务端冻结的完整目标集合。baseline 绑定账号、当前设备、排序且唯一的目标设备 ID 和最多120秒有效期；最多256个目标，超限整个读取失败，不能把第一页当成全部。用户确认单个设备时目标必须属于该集合，确认“其他设备”时只使用已观察集合。之后新登录设备不在原命令中。
+页面通过 `GET /api/devices/revocation-baseline` 取得服务端冻结的完整目标集合。baseline 绑定账号、当前设备、排序且唯一的目标设备 ID 和最多120秒有效期；最多256个目标，超限整个读取失败，不能把第一页当成全部。用户确认单个设备时目标必须属于该集合，确认“其他设备”时只使用已观察集合。之后新登录设备不在原命令中。
 
-命令固定 operationID、完整baseline、选择和原首次截止。`POST /v2/devices/remote-revocations/submit` 与同前缀 `operations/recover` 的请求上限32KiB；匹配原身份、指纹和完整目标集合的最小回执上限64KiB。服务端在同一个账号事务锁下优先返回永久原proof，再检查新提交的baseline/期限/当前权限；撤销设备、refresh/access token、Push和撤销事件与新proof同事务。查询缺失返回unresolved；close与submit共锁，close胜出后同ID不能执行。
+命令固定 operationID、完整baseline、选择和原首次截止。`POST /api/devices/remote-revocations/submit` 与同前缀 `operations/recover` 的请求上限32KiB；匹配原身份、指纹和完整目标集合的最小回执上限64KiB。服务端在同一个账号事务锁下优先返回永久原proof，再检查新提交的baseline/期限/当前权限；撤销设备、refresh/access token、Push和撤销事件与新proof同事务。查询缺失返回unresolved；close与submit共锁，close胜出后同ID不能执行。
 
 客户端先保存专属受保护metadata journal，再允许第一次提交。metadata不包含任何访问、刷新或自撤销credential，并绑定账号与本地安装；必须有数量和编码字节上限。页面离开不取消已保存原操作。重启或授权窗口失效后只能按原命令query/close，不能通过刷新baseline或新operationID自动重新授权；用户查看新目标并重新确认属于新操作。已有未知操作不能被按钮点击替换。
 

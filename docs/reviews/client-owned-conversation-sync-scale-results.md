@@ -6,11 +6,11 @@
 
 | 房间数 | 首次恢复（秒） | 重连恢复（秒） | 所选证据目录 |
 | --- | --- | --- | --- |
-| 0 | 0.075 | 0.039 | `/tmp/imv2-tls-recovery-scale-0-20260913-01` |
-| 50 | 3.852 | 0.162 | `/tmp/imv2-tls-recovery-scale-50-20260913-01` |
-| 129 | 12.097 | 0.372 | `/tmp/imv2-tls-recovery-scale-129-cross-20260913-01` |
-| 1000 | 97.834 | 2.295 | `/tmp/imv2-tls-recovery-scale-1000-online-20260914-02` |
-| 10000 | 1014.733 | 23.387 | `/tmp/imv2-tls-recovery-scale-10000-20260913-03` |
+| 0 | 0.075 | 0.039 | `/tmp/im-tls-recovery-scale-0-20260913-01` |
+| 50 | 3.852 | 0.162 | `/tmp/im-tls-recovery-scale-50-20260913-01` |
+| 129 | 12.097 | 0.372 | `/tmp/im-tls-recovery-scale-129-cross-20260913-01` |
+| 1000 | 97.834 | 2.295 | `/tmp/im-tls-recovery-scale-1000-online-20260914-02` |
+| 10000 | 1014.733 | 23.387 | `/tmp/im-tls-recovery-scale-10000-20260913-03` |
 
 ## 万房间完整计量
 
@@ -33,12 +33,12 @@
 
 ## 复核入口
 
-汇总工具为 `scripts/summarize_v2_room_recovery_evidence.py`，本次输出 `/tmp/imv2-recovery-scale-evidence-summary-02.json`。每个对象保留原始目录；App 日志、summary 和资源样本在该目录。脚本拒绝失败 App 结果，不覆盖已有输出，不替代 HTTP/数据库终验。
+汇总工具为 `scripts/summarize_room_recovery_evidence.py`，本次输出 `/tmp/im-recovery-scale-evidence-summary-02.json`。每个对象保留原始目录；App 日志、summary 和资源样本在该目录。脚本拒绝失败 App 结果，不覆盖已有输出，不替代 HTTP/数据库终验。
 
 ## 千房间当前在线证据
 
-千房间双 Gateway/NATS 第二轮整轮通过：`/tmp/imv2-tls-recovery-scale-1000-online-v2-driver.log` 退出 0，输出 `/tmp/imv2-tls-recovery-scale-1000-online-20260914-02`。App 3 passed / 0 failed / 1 未请求可选项 skipped；HTTP/数据库终验通过，专用模拟器 BE43C962-8E48-40F1-83E1-D1BFA78C79A8 已删除。首轮正文恢复 97.834473 秒、重连 2.294513625 秒，第二轮无正文请求；目录第 129 房间跨 Gateway 在线更新通过，无详细订阅或手动补拉。首轮注册 networkFailure 未复现但仍未归因，不用这次成功抹去失败历史。
+千房间双 Gateway/NATS 第二轮整轮通过：`/tmp/im-tls-recovery-scale-1000-online-driver.log` 退出 0，输出 `/tmp/im-tls-recovery-scale-1000-online-20260914-02`。App 3 passed / 0 failed / 1 未请求可选项 skipped；HTTP/数据库终验通过，专用模拟器 BE43C962-8E48-40F1-83E1-D1BFA78C79A8 已删除。首轮正文恢复 97.834473 秒、重连 2.294513625 秒，第二轮无正文请求；目录第 129 房间跨 Gateway 在线更新通过，无详细订阅或手动补拉。首轮注册 networkFailure 未复现但仍未归因，不用这次成功抹去失败历史。
 
 ## 千房间资源
 
-千房间资源与流量复核：`/tmp/imv2-recovery-1000-online-summary.json` 由现有汇总工具从通过的 App 结果生成。主 Gateway / 测试宿主各 99 样本、约 104.426 秒，峰值 RSS 分别 44,433,408 B（42.375 MiB）和 292,814,848 B（279.25 MiB），采样错误 0。首轮逻辑发送/接收 156,328 / 756,663 B，正文请求 1080 次含重试；第二轮 43,048 / 141,183 B，无正文请求。两轮均无连接内重连。采样不包含第二 Gateway、NATS、PostgreSQL 或模拟器系统，逻辑字节不包含 TLS 和异步通知，不能当作整机资源上界或网卡流量。
+千房间资源与流量复核：`/tmp/im-recovery-1000-online-summary.json` 由现有汇总工具从通过的 App 结果生成。主 Gateway / 测试宿主各 99 样本、约 104.426 秒，峰值 RSS 分别 44,433,408 B（42.375 MiB）和 292,814,848 B（279.25 MiB），采样错误 0。首轮逻辑发送/接收 156,328 / 756,663 B，正文请求 1080 次含重试；第二轮 43,048 / 141,183 B，无正文请求。两轮均无连接内重连。采样不包含第二 Gateway、NATS、PostgreSQL 或模拟器系统，逻辑字节不包含 TLS 和异步通知，不能当作整机资源上界或网卡流量。

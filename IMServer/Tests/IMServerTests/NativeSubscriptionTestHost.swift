@@ -1,0 +1,78 @@
+import Foundation
+import Synchronization
+import IMCore
+import IMActorContracts
+import IMActorRuntime
+import Testing
+@testable import IMServer
+
+/// Subscription tests obtain capabilities from a real Host restoration. No
+/// serialized token or test constructor can manufacture an activation lifetime.
+final class NativeSubscriptionLifetimes: Sendable {
+    let values = Mutex<[RoomID: RoomActivationLifetime]>([:])
+}
+
+final class NativeSubscriptionTestHost: Sendable {
+    private let host: RoomActivationHost<Int, Int>
+    private let placement: TestRoomCoreLease
+    private let shardID: String
+    private let lifetimes: NativeSubscriptionLifetimes
+    private let subscriptions = Mutex<[RoomSubscriptionHost]>([])
+
+    init(host: RoomActivationHost<Int, Int>, placement: TestRoomCoreLease,
+         lifetimes: NativeSubscriptionLifetimes, shardID: String) {
+        self.host = host; self.placement = placement; self.lifetimes = lifetimes; self.shardID = shardID
+    }
+
+    func activate(_ room: RoomID) async throws -> (token: RoomActivationToken, lifetime: RoomActivationLifetime) {
+        guard case .ready(let token) = try await host.activate(roomID: room,
+            owner: .init(shardID: shardID, epoch: 0), deadline: .now + .seconds(30)) else {
+            throw RoomCallFailure.notAccepted(.notReady)
+        }
+        let lifetime = try #require(lifetimes.values.withLock { $0[room] })
+        return (token, lifetime)
+    }
+
+    func own(_ subscription: RoomSubscriptionHost) { subscriptions.withLock { $0.append(subscription) } }
+
+    func drain(deadline: ContinuousClock.Instant) async -> RoomActivationDrainResult {
+        await host.drain(deadline: deadline)
+    }
+
+    func stop() async throws {
+        for subscription in subscriptions.withLock({ $0 }) { await subscription.close() }
+        let proof = try #require(await host.stop(deadline: .now + .seconds(30)).proof)
+        try await placement.release(after: proof)
+    }
+}
+
+func withNativeSubscriptionTestHost<Value: Sendable>(
+    shardID: String = "subscription-test",
+    _ body: @escaping @Sendable (NativeSubscriptionTestHost) async throws -> Value
+) async throws -> Value {
+    let identity = ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+    return try await withTestRoomCoreAdmission(host: identity, shardID: shardID) { control in
+        let placement = try await control.acquire(identity, shard: shardID)
+        let lifetimes = NativeSubscriptionLifetimes()
+        let configuration = try RoomRuntimeConfiguration()
+        let host = RoomActivationHost<Int, Int>(identity: identity, placement: placement.routing,
+            configuration: configuration, budget: .init(configuration: configuration), classify: { _ in .barrier },
+            factory: .init { token in
+                .init(restore: { context in
+                    try await context.validate()
+                    lifetimes.values.withLock { $0[token.roomID] = context.lifetime }
+                }, execute: { .committed($0.items.map { $0.request }) },
+                invalidateReservation: { _ in }, close: {})
+            })
+        let fixture = NativeSubscriptionTestHost(host: host, placement: placement, lifetimes: lifetimes, shardID: shardID)
+        await host.start()
+        do {
+            let value = try await body(fixture)
+            try await fixture.stop()
+            return value
+        } catch {
+            try await fixture.stop()
+            throw error
+        }
+    }
+}

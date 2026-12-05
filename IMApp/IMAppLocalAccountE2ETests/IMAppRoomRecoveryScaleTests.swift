@@ -1,31 +1,32 @@
 import Foundation
-import IMV2ClientKit
-import IMV2Core
+import IMClientKit
+import IMCore
+import IMRealtimeProtocol
 import XCTest
 
 /// The disposable harness seeds committed nonempty rooms before registration
 /// returns. Every recovery request uses the production TLS connection.
 final class IMAppRoomRecoveryScaleTests: XCTestCase {
     func testNonemptyRoomsRecoverAcrossReconnect() async throws {
-        guard let count = ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_SCALE"].flatMap(Int.init) else {
+        guard let count = ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_SCALE"].flatMap(Int.init) else {
             throw XCTSkip("Requires the disposable room recovery scale harness")
         }
         XCTAssertTrue([0, 50, 129, 1000, 10000].contains(count))
         let account = try await registerLocalAccount(displayName: "Room recovery scale")
-        let connection = V2TLSFrameConnection(endpoint: try .init(host: "localhost", port: 7443),
-            frameLimits: try .init(maximumPayloadBytes: 65536, acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]))
+        let connection = TLSFrameConnection(endpoint: try .init(host: "localhost", port: 7443),
+            frameLimits: try .init(maximumPayloadBytes: 65536, acceptedVersions: [0, UInt8(IMProtocolVersion.current)]))
         let directory = FileManager.default.temporaryDirectory.appending(path: "tls-room-scale-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try await V2LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
+        let store = try await LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
             .open(databaseURL: directory.appending(path: "client.sqlite"), userID: account.userID)
         let credentialStore = RecoveryScaleCredentialStore()
-        let authMeter = RecoveryScaleAuthMeter(transport: try V2HTTPDeviceCredentialAuthTransport(
-            refreshEndpoint: XCTUnwrap(URL(string: "https://localhost:8443/v2/device-credentials/refresh"))))
-        let auth = V2AuthSession(credentialStore: credentialStore,
+        let authMeter = RecoveryScaleAuthMeter(transport: try HTTPDeviceCredentialAuthTransport(
+            refreshEndpoint: XCTUnwrap(URL(string: "https://localhost:8443/api/device-credentials/refresh"))))
+        let auth = AuthSession(credentialStore: credentialStore,
             transport: authMeter,
-            revocationScheduler: V2DeviceRevocationStore(service: "tls-room-scale-revocations-\(UUID())"))
-        let coordinator = V2RealtimeSessionCoordinator(authSession: auth, connection: connection,
+            revocationScheduler: DeviceRevocationStore(service: "tls-room-scale-revocations-\(UUID())"))
+        let coordinator = RealtimeSessionCoordinator(authSession: auth, connection: connection,
             supportedCapabilityProfiles: ["base"])
         var onlineRoom: RoomID?
         var stage = "authentication"
@@ -36,7 +37,7 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                     // Exercise a real rotation cheaply before the large-account
                     // run reaches natural expiry. This is not an expiry simulation.
                     _ = try await auth.refresh()
-                    print("IMV2_TLS_ROOM_FORCED_REFRESH_PASSED rooms=50")
+                    print("IM_TLS_ROOM_FORCED_REFRESH_PASSED rooms=50")
                 }
                 stage = "authentication"
                 let start = ContinuousClock.now
@@ -48,14 +49,14 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                 while true {
                     do {
                         let session = try await coordinator.connect()
-                        let transport = V2ProtobufSyncTransport(wire: measured, protocolVersion: session.protocolVersion)
-                        let personal = V2SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
+                        let transport = ProtobufSyncTransport(wire: measured, protocolVersion: session.protocolVersion)
+                        let personal = SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
                         stage = "personal-sync"
                         try await synchronizeInitialState(personal)
                         stage = "room-recovery"
-                        let engine = V2RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
-                            groupEvents: V2GroupEventSyncEngine(transport: transport, store: store))
-                        let runner = V2RoomRecoveryRunner(engine: engine, source: connection, personalSync: personal)
+                        let engine = RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
+                            groupEvents: GroupEventSyncEngine(transport: transport, store: store))
+                        let runner = RoomRecoveryRunner(engine: engine, source: connection, personalSync: personal)
                         try await withThrowingTaskGroup(of: Void.self) { group in
                             group.addTask { try await runner.run(userID: account.userID) }
                             group.addTask {
@@ -65,23 +66,23 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                                     if !reportedList {
                                         let page = try await store.conversationListPage(isArchived: false, limit: 20)
                                         if page.entries.count == min(20, count) {
-                                            print("IMV2_TLS_ROOM_LIST_READY rooms=\(count) cycle=\(cycle) elapsed=\(start.duration(to: .now))")
+                                            print("IM_TLS_ROOM_LIST_READY rooms=\(count) cycle=\(cycle) elapsed=\(start.duration(to: .now))")
                                             reportedList = true
                                         }
                                     }
-                                    guard ContinuousClock.now < deadline else { throw V2RealtimeTransportError.unexpectedResponse }
+                                    guard ContinuousClock.now < deadline else { throw RealtimeTransportError.unexpectedResponse }
                                     try await Task.sleep(for: .milliseconds(20))
                                 }
                                 let progress = try await engine.progress()
                                 guard progress.directoryComplete, progress.pendingRoomCount == 0 else {
-                                    throw V2RealtimeTransportError.unexpectedResponse
+                                    throw RealtimeTransportError.unexpectedResponse
                                 }
                             }
                             defer { group.cancelAll() }
                             _ = try await group.next()
                         }
                         let elapsed = start.duration(to: .now)
-                        print("IMV2_TLS_ROOM_RECOVERY_REQUESTS rooms=\(count) cycle=\(cycle) \(await measured.report())")
+                        print("IM_TLS_ROOM_RECOVERY_REQUESTS rooms=\(count) cycle=\(cycle) \(await measured.report())")
                         stage = "verification"
                         var cursor: String?, rooms: Set<RoomID> = []
                         repeat {
@@ -101,17 +102,17 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                         let ordered = rooms.sorted { $0.rawValue < $1.rawValue }
                         if !ordered.isEmpty { onlineRoom = ordered[min(128, ordered.count - 1)] }
                         await connection.disconnect()
-                        print("IMV2_TLS_ROOM_RECOVERY_SCALE rooms=\(count) cycle=\(cycle) catchup=\(elapsed)")
+                        print("IM_TLS_ROOM_RECOVERY_SCALE rooms=\(count) cycle=\(cycle) catchup=\(elapsed)")
                         break
-                    } catch V2TLSFrameConnectionError.connectionClosed {
+                    } catch TLSFrameConnectionError.connectionClosed {
                         // Preserve the SQLite checkpoint and use the production
                         // credential owner to refresh an expired token on reconnect.
                         await coordinator.disconnect()
                         guard ContinuousClock.now < recoveryDeadline, reconnections < 4 else {
-                            throw V2TLSFrameConnectionError.connectionClosed
+                            throw TLSFrameConnectionError.connectionClosed
                         }
                         reconnections += 1
-                        print("IMV2_TLS_ROOM_RECOVERY_RECONNECT rooms=\(count) cycle=\(cycle) attempt=\(reconnections)")
+                        print("IM_TLS_ROOM_RECOVERY_RECONNECT rooms=\(count) cycle=\(cycle) attempt=\(reconnections)")
                     }
                 }
             }
@@ -120,117 +121,117 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                 try await verifyOnlineChange(connection: connection, coordinator: coordinator, auth: auth, account: account, store: store,
                     roomID: onlineRoom, count: count)
                 await connection.disconnect()
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_MEMBERSHIP_RACE"] == "1" {
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_MEMBERSHIP_RACE"] == "1" {
                     stage = "membership-race"
                     try await verifyMembershipRace(connection: connection, coordinator: coordinator,
                         account: account, store: store)
                     await coordinator.disconnect()
                 }
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_APP_RECONNECT"] == "1" {
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_APP_RECONNECT"] == "1" {
                     stage = "app-automatic-reconnect"
                     try await Self.verifyAppAutomaticReconnect(auth: auth, account: account, roomID: onlineRoom)
                 }
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_SLOW_TLS"] == "1" {
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_SLOW_TLS"] == "1" {
                     stage = "slow-tls"
                     try await verifySlowTLS(connection: connection, coordinator: coordinator, auth: auth,
                         account: account, store: store, roomID: onlineRoom)
                     await coordinator.disconnect()
                 }
-                if let boundary = ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_SCAN_RACE"] {
+                if let boundary = ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_SCAN_RACE"] {
                     stage = "scan-race-\(boundary)"
                     try await verifyScanRace(connection: connection, coordinator: coordinator, auth: auth,
                         account: account, store: store, roomID: onlineRoom, boundary: boundary)
                     await coordinator.disconnect()
                 }
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_DROP_TAIL"] == "1" {
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_DROP_TAIL"] == "1" {
                     stage = "silent-tail"
                     try await verifyOnlineChange(connection: connection, coordinator: coordinator, auth: auth,
                         account: account, store: store, roomID: onlineRoom, count: count,
                         expectedMessageCount: 3, dropTail: true)
                     await coordinator.disconnect()
-                    print("IMV2_TLS_ROOM_SILENT_TAIL_RECOVERY_PASSED")
+                    print("IM_TLS_ROOM_SILENT_TAIL_RECOVERY_PASSED")
                 }
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_BROKER_OUTAGE"] == "1" {
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_BROKER_OUTAGE"] == "1" {
                     stage = "broker-outage"
                     try await verifyBrokerOutage(connection: connection, coordinator: coordinator,
                         account: account, store: store)
                     try await verifyOnlineChange(connection: connection, coordinator: coordinator, auth: auth,
                         account: account, store: store, roomID: onlineRoom, count: count, expectedMessageCount: 3)
                     await coordinator.disconnect()
-                    print("IMV2_TLS_ROOM_BROKER_RECOVERY_PASSED")
+                    print("IM_TLS_ROOM_BROKER_RECOVERY_PASSED")
                 }
             }
-            print("IMV2_TLS_ROOM_RECOVERY_SCALE_PASSED rooms=\(count)")
-            print("IMV2_TLS_ROOM_AUTH_REFRESHES count=\(await authMeter.successfulRefreshes)")
+            print("IM_TLS_ROOM_RECOVERY_SCALE_PASSED rooms=\(count)")
+            print("IM_TLS_ROOM_AUTH_REFRESHES count=\(await authMeter.successfulRefreshes)")
             try await credentialStore.delete()
         } catch {
-            print("IMV2_TLS_ROOM_RECOVERY_SCALE_FAILED stage=\(stage)")
+            print("IM_TLS_ROOM_RECOVERY_SCALE_FAILED stage=\(stage)")
             await connection.disconnect()
             try await credentialStore.delete()
             throw error
         }
     }
 
-    private func readVerificationDirectory(transport: V2ProtobufSyncTransport, cursor: String?,
-                                          deadline: ContinuousClock.Instant) async throws -> V2ClientUserRoomPage {
+    private func readVerificationDirectory(transport: ProtobufSyncTransport, cursor: String?,
+                                          deadline: ContinuousClock.Instant) async throws -> ClientUserRoomPage {
         while true {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw V2RealtimeTransportError.unexpectedResponse }
+            guard ContinuousClock.now < deadline else { throw RealtimeTransportError.unexpectedResponse }
             do { return try await transport.userRoomDirectory(cursor: cursor, pageSize: 100) }
-            catch V2RealtimeTransportError.server(code: "RATE_LIMITED", retryable: true,
+            catch RealtimeTransportError.server(code: "RATE_LIMITED", retryable: true,
                                                  retryAfterSeconds: let seconds, currentRevision: _) {
-                print("IMV2_TLS_ROOM_VERIFICATION_RATE_LIMIT retryAfter=\(seconds)")
+                print("IM_TLS_ROOM_VERIFICATION_RATE_LIMIT retryAfter=\(seconds)")
                 try await Task.sleep(for: .seconds(max(1, seconds)))
             }
         }
     }
 
-    private func verifyOnlineChange(connection: V2TLSFrameConnection, coordinator: V2RealtimeSessionCoordinator, auth: V2AuthSession, account: LocalE2EAccountCredentials,
-                                    store: GRDBV2LocalSyncStore, roomID: RoomID, count: Int, expectedMessageCount: Int = 2, dropTail: Bool = false) async throws {
+    private func verifyOnlineChange(connection: TLSFrameConnection, coordinator: RealtimeSessionCoordinator, auth: AuthSession, account: LocalE2EAccountCredentials,
+                                    store: GRDBLocalSyncStore, roomID: RoomID, count: Int, expectedMessageCount: Int = 2, dropTail: Bool = false) async throws {
         let session = try await coordinator.connect()
-        let transport = V2ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
-        let personal = V2SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
+        let transport = ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
+        let personal = SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
         try await synchronizeInitialState(personal)
-        let engine = V2RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
-            groupEvents: V2GroupEventSyncEngine(transport: transport, store: store))
+        let engine = RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
+            groupEvents: GroupEventSyncEngine(transport: transport, store: store))
         let loss = RecoveryTailLossSource(connection: connection, roomID: roomID,
             targetHead: UInt64(expectedMessageCount))
-        let source: any V2AccountRoomChangeSource = dropTail ? loss : connection
-        let runner = V2RoomRecoveryRunner(engine: engine, source: source, personalSync: personal,
+        let source: any AccountRoomChangeSource = dropTail ? loss : connection
+        let runner = RoomRecoveryRunner(engine: engine, source: source, personalSync: personal,
             integrityInterval: { dropTail ? 5 : 3600 })
         let subscription = try await transport.subscribeToGroupEvents(roomID: roomID,
             afterRoomSequence: try await store.groupEventCursor(roomID: roomID))
-        print("IMV2_TLS_ROOM_ONLINE_SUBSCRIBED head=\(subscription.highWatermark)")
+        print("IM_TLS_ROOM_ONLINE_SUBSCRIBED head=\(subscription.highWatermark)")
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await runner.run(userID: account.userID) }
             group.addTask {
                 while true {
                     let hint = try await loss.nextGroupEventAvailabilityHint()
                     if hint.roomID == roomID {
-                        print("IMV2_TLS_ROOM_ONLINE_HINT head=\(hint.highWatermark) dropTail=\(dropTail)")
+                        print("IM_TLS_ROOM_ONLINE_HINT head=\(hint.highWatermark) dropTail=\(dropTail)")
                         try await runner.retainOnlineRoomHead(roomID: hint.roomID,
                             highWatermark: hint.highWatermark, userID: account.userID)
                     } else {
-                        print("IMV2_TLS_ROOM_ONLINE_OTHER_ROOM_HINT head=\(hint.highWatermark)")
+                        print("IM_TLS_ROOM_ONLINE_OTHER_ROOM_HINT head=\(hint.highWatermark)")
                     }
                 }
             }
             group.addTask {
                 let readyDeadline = ContinuousClock.now.advanced(by: .seconds(max(600, count / 5)))
                 while await engine.phase != .live {
-                    guard ContinuousClock.now < readyDeadline else { throw V2RealtimeTransportError.unexpectedResponse }
+                    guard ContinuousClock.now < readyDeadline else { throw RealtimeTransportError.unexpectedResponse }
                     try await Task.sleep(for: .milliseconds(20))
                 }
                 // Establish the selected foreground room at the measured live
                 // boundary after account recovery, before arming fault injection.
                 let active = try await transport.subscribeToGroupEvents(roomID: roomID,
                     afterRoomSequence: try await store.groupEventCursor(roomID: roomID))
-                print("IMV2_TLS_ROOM_ONLINE_ACTIVE head=\(active.highWatermark)")
+                print("IM_TLS_ROOM_ONLINE_ACTIVE head=\(active.highWatermark)")
                 let deadline = ContinuousClock.now.advanced(by: .seconds(30))
                 if dropTail { await loss.arm() }
-                print("IMV2_TLS_ROOM_ONLINE_SEND_BEGIN expectedMessages=\(expectedMessageCount) dropTail=\(dropTail)")
+                print("IM_TLS_ROOM_ONLINE_SEND_BEGIN expectedMessages=\(expectedMessageCount) dropTail=\(dropTail)")
                 try await sendRecoveryOnlineMessage(transport: transport, connection: connection, auth: auth, account: account, roomID: roomID, deadline: deadline)
-                print("IMV2_TLS_ROOM_ONLINE_SEND_CONFIRMED")
+                print("IM_TLS_ROOM_ONLINE_SEND_CONFIRMED")
                 // The current Owner room hint wakes recovery. Dropped hints
                 // never reach requestCatchUp; only the runner's integrity scan
                 // can repair the intentionally missing tail.
@@ -240,13 +241,13 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                        try await store.groupEventCursor(roomID: roomID) == UInt64(expectedMessageCount) { break }
                     guard ContinuousClock.now < deadline else {
                         let cursor = try await store.groupEventCursor(roomID: roomID)
-                        print("IMV2_TLS_ROOM_ONLINE_TIMEOUT expectedMessages=\(expectedMessageCount) actualMessages=\(messages.count) cursor=\(cursor) dropTail=\(dropTail)")
+                        print("IM_TLS_ROOM_ONLINE_TIMEOUT expectedMessages=\(expectedMessageCount) actualMessages=\(messages.count) cursor=\(cursor) dropTail=\(dropTail)")
                         // Read diagnostics without applying them: manual catch-up must
                         // never turn a missing live notification into a passing test.
                         let page = try await transport.pullGroupEvents(roomID: roomID,
                             afterRoomSequence: cursor, pageSize: 100)
-                        print("IMV2_TLS_ROOM_ONLINE_SERVER_TAIL next=\(page.nextRoomSequence) hasMore=\(page.hasMore)")
-                        throw V2RealtimeTransportError.unexpectedResponse
+                        print("IM_TLS_ROOM_ONLINE_SERVER_TAIL next=\(page.nextRoomSequence) hasMore=\(page.hasMore)")
+                        throw RealtimeTransportError.unexpectedResponse
                     }
                     try await Task.sleep(for: .milliseconds(20))
                 }
@@ -254,14 +255,14 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                     let dropped = await loss.droppedCount
                     let forwarded = await loss.forwardedCount
                     guard dropped > 0, forwarded == 0 else {
-                        print("IMV2_TLS_ROOM_TAIL_INJECTION_FAILED dropped=\(dropped) forwardedTarget=\(forwarded)")
-                        throw V2RealtimeTransportError.unexpectedResponse
+                        print("IM_TLS_ROOM_TAIL_INJECTION_FAILED dropped=\(dropped) forwardedTarget=\(forwarded)")
+                        throw RealtimeTransportError.unexpectedResponse
                     }
-                    print("IMV2_TLS_ROOM_TAIL_DROPPED count=\(dropped)")
+                    print("IM_TLS_ROOM_TAIL_DROPPED count=\(dropped)")
                 }
-                print("IMV2_TLS_ROOM_ONLINE_PASSED rooms=\(count) selectedRoomIDRank=\(min(129, count))")
-                if ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_SECONDARY_PORT"] != nil {
-                    print("IMV2_TLS_ROOM_CROSS_GATEWAY_PASSED rooms=\(count)")
+                print("IM_TLS_ROOM_ONLINE_PASSED rooms=\(count) selectedRoomIDRank=\(min(129, count))")
+                if ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_SECONDARY_PORT"] != nil {
+                    print("IM_TLS_ROOM_CROSS_GATEWAY_PASSED rooms=\(count)")
                 }
             }
             defer { group.cancelAll() }
@@ -269,15 +270,15 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
         }
     }
 
-    private func verifyBrokerOutage(connection: V2TLSFrameConnection, coordinator: V2RealtimeSessionCoordinator,
-                                    account: LocalE2EAccountCredentials, store: GRDBV2LocalSyncStore) async throws {
+    private func verifyBrokerOutage(connection: TLSFrameConnection, coordinator: RealtimeSessionCoordinator,
+                                    account: LocalE2EAccountCredentials, store: GRDBLocalSyncStore) async throws {
         let session = try await coordinator.connect()
-        let transport = V2ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
-        let personal = V2SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
+        let transport = ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
+        let personal = SyncEngine(transport: transport, store: store, capabilityProfile: session.capabilityProfile)
         try await synchronizeInitialState(personal)
-        let engine = V2RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
-            groupEvents: V2GroupEventSyncEngine(transport: transport, store: store))
-        let runner = V2RoomRecoveryRunner(engine: engine, source: connection, personalSync: personal,
+        let engine = RoomRecoveryEngine(transport: transport, latestVisible: transport, store: store,
+            groupEvents: GroupEventSyncEngine(transport: transport, store: store))
+        let runner = RoomRecoveryRunner(engine: engine, source: connection, personalSync: personal,
             integrityInterval: { 3600 })
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -285,20 +286,20 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
                 group.addTask {
                     let deadline = ContinuousClock.now.advanced(by: .seconds(60))
                     while await engine.phase != .live {
-                        guard ContinuousClock.now < deadline else { throw V2RealtimeTransportError.unexpectedResponse }
+                        guard ContinuousClock.now < deadline else { throw RealtimeTransportError.unexpectedResponse }
                         try await Task.sleep(for: .milliseconds(20))
                     }
                     try await controlRecoveryBroker(action: "stop")
                     // An actual coverageLost error must beat this timeout.
                     try await Task.sleep(for: .seconds(30))
-                    throw V2RealtimeTransportError.unexpectedResponse
+                    throw RealtimeTransportError.unexpectedResponse
                 }
                 defer { group.cancelAll() }
                 _ = try await group.next()
             }
-            throw V2RealtimeTransportError.unexpectedResponse
-        } catch V2RoomRecoveryEngineError.coverageLost {
-            print("IMV2_TLS_ROOM_BROKER_COVERAGE_LOST")
+            throw RealtimeTransportError.unexpectedResponse
+        } catch RoomRecoveryEngineError.coverageLost {
+            print("IM_TLS_ROOM_BROKER_COVERAGE_LOST")
             try await controlRecoveryBroker(action: "start")
             await coordinator.disconnect()
         } catch {
@@ -311,21 +312,21 @@ final class IMAppRoomRecoveryScaleTests: XCTestCase {
 /// Fault injection only after the real TLS inbox has decoded/validated a frame.
 /// Drops all copies of one target wake; never changes a pull response or requests
 /// catch-up. This tests periodic source reconciliation, not transport gap detection.
-private actor RecoveryTailLossSource: V2AccountRoomChangeSource, V2GroupEventAvailabilityHintSource {
-    let connection: V2TLSFrameConnection
+private actor RecoveryTailLossSource: AccountRoomChangeSource, GroupEventAvailabilityHintSource {
+    let connection: TLSFrameConnection
     let roomID: RoomID
     let targetHead: UInt64
     private(set) var droppedCount = 0
     private(set) var forwardedCount = 0
     private var armed = false
-    init(connection: V2TLSFrameConnection, roomID: RoomID, targetHead: UInt64) {
+    init(connection: TLSFrameConnection, roomID: RoomID, targetHead: UInt64) {
         self.connection = connection; self.roomID = roomID; self.targetHead = targetHead
     }
     func arm() { armed = true; droppedCount = 0; forwardedCount = 0 }
-    func nextAccountRoomChange() async throws -> V2AccountRoomChange {
+    func nextAccountRoomChange() async throws -> AccountRoomChange {
         try await connection.nextAccountRoomChange()
     }
-    func nextGroupEventAvailabilityHint() async throws -> V2GroupEventAvailabilityHint {
+    func nextGroupEventAvailabilityHint() async throws -> GroupEventAvailabilityHint {
         while true {
             try Task.checkCancellation()
             let change = try await connection.nextGroupEventAvailabilityHint()
@@ -344,26 +345,26 @@ private actor RecoveryTailLossSource: V2AccountRoomChangeSource, V2GroupEventAva
 private func controlRecoveryBroker(action: String) async throws {
     guard ["stop", "start"].contains(action),
           let url = URL(string: "https://localhost:8443/__fixture__/broker-\(action)") else {
-        throw V2RealtimeTransportError.unexpectedResponse
+        throw RealtimeTransportError.unexpectedResponse
     }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 15
-    let (_, response) = try await V2URLSessionAuthHTTPTransport().data(for: request)
-    guard response.statusCode == 204 else { throw V2RealtimeTransportError.unexpectedResponse }
+    let (_, response) = try await URLSessionAuthHTTPTransport().data(for: request)
+    guard response.statusCode == 204 else { throw RealtimeTransportError.unexpectedResponse }
 }
 
-func sendRecoveryOnlineMessage(transport: V2ProtobufSyncTransport, connection: V2TLSFrameConnection, auth: V2AuthSession,
+func sendRecoveryOnlineMessage(transport: ProtobufSyncTransport, connection: TLSFrameConnection, auth: AuthSession,
                                account: LocalE2EAccountCredentials,
                                roomID: RoomID, deadline: ContinuousClock.Instant) async throws {
     // Use an actual second Gateway when requested, preserving the original
     // receiver connection and its notification consumer.
     let clientID = try ClientMessageID(UUID().uuidString.lowercased())
-    guard ContinuousClock.now < deadline else { throw V2RealtimeTransportError.unexpectedResponse }
-    _ = try await V2HTTPRequestDeadline.run(until: deadline, service: "accountAPI") {
-        if let port = ProcessInfo.processInfo.environment["IMV2_ROOM_RECOVERY_SECONDARY_PORT"].flatMap(UInt16.init) {
-            let sender = V2TLSFrameConnection(endpoint: try .init(host: "localhost", port: port),
-                frameLimits: try .init(maximumPayloadBytes: 65536, acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]))
+    guard ContinuousClock.now < deadline else { throw RealtimeTransportError.unexpectedResponse }
+    _ = try await HTTPRequestDeadline.run(until: deadline, service: "accountAPI") {
+        if let port = ProcessInfo.processInfo.environment["IM_ROOM_RECOVERY_SECONDARY_PORT"].flatMap(UInt16.init) {
+            let sender = TLSFrameConnection(endpoint: try .init(host: "localhost", port: port),
+                frameLimits: try .init(maximumPayloadBytes: 65536, acceptedVersions: [0, UInt8(IMProtocolVersion.current)]))
             do {
                 let credentials = try await auth.realtimeCredentials()
                 let session = try await sender.connectAndAuthenticate(accessToken: credentials.accessToken,
@@ -371,7 +372,7 @@ func sendRecoveryOnlineMessage(transport: V2ProtobufSyncTransport, connection: V
                 try await auth.requireAuthenticatedEpoch(XCTUnwrap(credentials.sessionEpoch))
                 let accepted = try await account.sendMessage(roomID: roomID, clientMessageID: clientID,
                     text: "tls-scale-online", auth: auth, connection: sender,
-                    transport: V2ProtobufSyncTransport(wire: sender, protocolVersion: session.protocolVersion))
+                    transport: ProtobufSyncTransport(wire: sender, protocolVersion: session.protocolVersion))
                 await sender.disconnect()
                 return accepted
             } catch { await sender.disconnect(); throw error }
@@ -382,11 +383,11 @@ func sendRecoveryOnlineMessage(transport: V2ProtobufSyncTransport, connection: V
 }
 
 /// Counts successful real refresh responses without retaining or logging credentials.
-private actor RecoveryScaleAuthMeter: V2AuthTransport {
-    let transport: V2HTTPDeviceCredentialAuthTransport
+private actor RecoveryScaleAuthMeter: AuthTransport {
+    let transport: HTTPDeviceCredentialAuthTransport
     private(set) var successfulRefreshes = 0
-    init(transport: V2HTTPDeviceCredentialAuthTransport) { self.transport = transport }
-    func refresh(_ request: V2RefreshRequest) async throws -> V2AuthCredentials {
+    init(transport: HTTPDeviceCredentialAuthTransport) { self.transport = transport }
+    func refresh(_ request: RefreshRequest) async throws -> AuthCredentials {
         let credentials = try await transport.refresh(request)
         successfulRefreshes += 1
         return credentials
@@ -396,26 +397,26 @@ private actor RecoveryScaleAuthMeter: V2AuthTransport {
 /// The XCTest runner has no application Keychain access group. This same-process
 /// fixture supplies the atomic credential boundary; App Keychain persistence is
 /// exercised by the separate application lifecycle acceptance tests.
-private actor RecoveryScaleCredentialStore: V2CredentialStore {
-    private var record: V2AuthCredentialRecord?
-    func load() -> V2AuthCredentialRecord? { record }
-    func save(_ record: V2AuthCredentialRecord) { self.record = record }
+private actor RecoveryScaleCredentialStore: CredentialStore {
+    private var record: AuthCredentialRecord?
+    func load() -> AuthCredentialRecord? { record }
+    func save(_ record: AuthCredentialRecord) { self.record = record }
     func delete() { record = nil }
 }
 
 /// Counts logical request/response frames at the protobuf boundary. These byte
 /// totals exclude handshake, unsolicited notifications, compression and TLS overhead.
-private actor RecoveryScaleFrameMeter: V2AuthenticatedFrameTransport {
-    let wire: any V2AuthenticatedFrameTransport
+private actor RecoveryScaleFrameMeter: AuthenticatedFrameTransport {
+    let wire: any AuthenticatedFrameTransport
     private var requests: [UInt16: Int] = [:]
     private var sentBytes = 0
     private var receivedBytes = 0
-    init(wire: any V2AuthenticatedFrameTransport) { self.wire = wire }
-    func request(_ frame: V2Frame) async throws -> V2Frame {
+    init(wire: any AuthenticatedFrameTransport) { self.wire = wire }
+    func request(_ frame: Frame) async throws -> Frame {
         requests[frame.command.rawValue, default: 0] += 1
-        sentBytes += V2Frame.headerLength + frame.payload.count
+        sentBytes += Frame.headerLength + frame.payload.count
         let response = try await wire.request(frame)
-        receivedBytes += V2Frame.headerLength + response.payload.count
+        receivedBytes += Frame.headerLength + response.payload.count
         return response
     }
     func report() -> String {

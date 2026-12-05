@@ -1,10 +1,10 @@
 # 资料版本与个人投影整数边界
 
-对应 B01。本文保留资料版本、真实 PostgreSQL 绑定和个人投影尾序号的数值边界及该批专项证据。当前本人资料字段 patch、不可变原回执、query/close 与永久保留采用[本人资料当前合同](../proposals/resource-system-implementation.md#个人资料更新恢复与头像保留)，PostgreSQL 已为 `im-v2-current-55`；下文历史批次证据不作为当前全系统验证。
+对应 B01。本文保留资料版本、真实 PostgreSQL 绑定和个人投影尾序号的数值边界及该批专项证据。当前本人资料字段 patch、不可变原回执、query/close 与永久保留采用[本人资料当前合同](../proposals/resource-system-implementation.md#个人资料更新恢复与头像保留)，PostgreSQL 已为 `im-current-55`；下文历史批次证据不作为当前全系统验证。
 
 ## 资料版本与 HTTP 输入
 
-`V2ProfileRevision` 的合法范围现在是 `1...Int64.max`，构造与 RawRepresentable Codable 解码共用同一校验。合法 JSON 数字编码不变，类型提供已验证的 signedValue 供持久化使用。0、负数、小数、Int64 上界加一与 UInt64 最大值不能通过对应入口。
+`ProfileRevision` 的合法范围现在是 `1...Int64.max`，构造与 RawRepresentable Codable 解码共用同一校验。合法 JSON 数字编码不变，类型提供已验证的 signedValue 供持久化使用。0、负数、小数、Int64 上界加一与 UInt64 最大值不能通过对应入口。
 
 备注和群昵称 HTTP 接口不再使用 flatMap 将非法 revision 悄悄变成 nil。未提供版本仍表示原合同中的无当前值；显式提供非法值则返回 400，不能调用存储层。存储适配器也不再将不能表示的 expected revision 当作省略值。
 

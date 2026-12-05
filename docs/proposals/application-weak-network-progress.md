@@ -10,7 +10,7 @@
 
 2026-11-01 核对的当前源码为 protocol54/current77；下文旧回归记录保留其原版本范围。Core 的32个持久 kind 对应 App 的30个公共 handler 与2个资源专属引擎；旧 App 命令 lane 和旧消息写 wire 已退役。当前交付包括原身份恢复、账号关闭围栏、已读归档控制预留、资源恢复和后台桥接；普通发送只持久化成功记录，拒绝响应与客户端终态的语义冲突仍待修复。源码接线不等于全 App 验收完成。
 
-历史 W6 批次曾移除全局 `POST /v2/message-operations/recover`，保留按房间限定的 HTTPS 恢复路由。当前普通发送的 HTTPS 提交和恢复均已从生产装配移除；2026-11-01 已确定普通消息采用 TCP-only，HTTPS 仅预留后续扩展。以上旧回归日志不能证明当前版本具有 HTTPS 发送能力。
+历史 W6 批次曾移除全局 `POST /api/message-operations/recover`，保留按房间限定的 HTTPS 恢复路由。当前普通发送的 HTTPS 提交和恢复均已从生产装配移除；2026-11-01 已确定普通消息采用 TCP-only，HTTPS 仅预留后续扩展。以上旧回归日志不能证明当前版本具有 HTTPS 发送能力。
 
 typed消息通知缺陷已修复；resource-live-final7实际收到直聊及大群hint、作者资料补充，并完成头像字节访问和权限拒绝检查。该轮后段被撤回夹具错误的24小时期限阻断；按现行10分钟合同修正后，resource-live-final8整链通过（3.296秒）。资源暂存诊断已有准入扫描与日志接线，本批已修正未观察峰值被表示为0、累计计数未输出及提前超额扫描的口径。完整目标保留 W0–W6 及 F01–F20，不以本地参考 provider 或组件测试替代平台、供应商和容量证据。
 
@@ -35,14 +35,14 @@ typed消息通知缺陷已修复；resource-live-final7实际收到直聊及大�
 
 待处理发送分页与刷新脚本修复整批收口后，集中验证已结束：App生产编译79784通过；Client98762一个分页函数通过0.953秒；App28444一个参数化函数的retry/cancel两场景通过0.180秒。离线刷新脚本91780虽一个测试通过3.138秒，但替身错造对象凭证，不证明当前字符串wire；修正后80551一个测试3.154秒exit0，覆盖规范字符串及harness解析。首次App22654筛选未命中函数，实际0测试，保留原记录且不计通过；补漏复用编译结果。模拟器已处于Shutdown。上述是本批有限范围证据，未重跑旧套件及10k真实容量；完整日志和未覆盖交错见统一回归范围。
 
-- `V2CommittedHybridGroupEventObserver` 现对新接受消息先构造原有 direct 草稿，保留精确两人受众，再尝试原 large-group 草稿。单次遍历后沿既有排序、缓存、bounded sink与作者补充链路发布；不能物化完整事件的消息仅发布原水位提示。外层事务提交后才观察的边界保持不变，幂等回放不重复发布。客户端订阅确认、持续读帧、解码和早到事件缓存未发现需要修改的入口。
-- `V2ResourceStagingBudget` 的观测峰值与准入预留峰值在尚未观测时为nil；超额早停仅更新已观察下界，完整总量保持未知。现有日志输出累计峰值与饱和拒绝计数，不增加扫描。预算加权值仍不等于实际磁盘峰值。
+- `CommittedHybridGroupEventObserver` 现对新接受消息先构造原有 direct 草稿，保留精确两人受众，再尝试原 large-group 草稿。单次遍历后沿既有排序、缓存、bounded sink与作者补充链路发布；不能物化完整事件的消息仅发布原水位提示。外层事务提交后才观察的边界保持不变，幂等回放不重复发布。客户端订阅确认、持续读帧、解码和早到事件缓存未发现需要修改的入口。
+- `ResourceStagingBudget` 的观测峰值与准入预留峰值在尚未观测时为nil；超额早停仅更新已观察下界，完整总量保持未知。现有日志输出累计峰值与饱和拒绝计数，不增加扫描。预算加权值仍不等于实际磁盘峰值。
 - 暂存准入不再把目录枚举失败、未知文件大小或无法确认的根目录当成零占用。新增独立usageUnavailable拒绝口径；中途枚举失败也停止准入，最后完整观测清为未知而不抹去已观察峰值。同路径跨普通/后台根重叠按最大权重计额，避免遍历顺序漏掉系统副本预留；每次扫描最多65536项，超限保持未知且拒绝增长。直接调用方均先创建根目录或使用已有源目录，不新增周期扫描。
 - 消息send/mutation/reaction HTTP响应保留CancellationError；RoomRef入口把明确notAccepted(cancelled)还原为取消，其他不确定结果仍保持原分类。表态GET仅对明确领域不可见返回403，损坏状态/基础设施故障返回503，非法reaction返回400，避免临时故障冒充撤权。
 - 当前HTTP清单按源码重新登记93条直接routes声明，修正roomID及行号；这不是运行时注册数量证明。账号只读升级、显式resume与头像lease的有限静态核对未发现新增缺口。
 - Range重复前缀已有同版本与最终完整性证据约束，本批未扩展为上传重复字节估算。真实系统副本、外部provider和容量证据仍缺。
 
-上述源码收口阶段仅做静态核对；之后的合并回归结果见当前证据表。消息错误分类仅在既有两个suite补最少边界断言。67522真实通过4项/2suite、0.018秒；原filter误写了两个不存在的独立send/mutation suite名，已用实际V2VaporMessageOperationRoutesTests在74696以skip-build补齐1项/1suite、0.009秒，不重跑前两suite。日志为 `/tmp/weak-network-message-route-classification-tests.log` 与 `/tmp/weak-network-message-operation-routes-tests.log`。本批通过不等于完整F01–F20或平台部署验收。
+上述源码收口阶段仅做静态核对；之后的合并回归结果见当前证据表。消息错误分类仅在既有两个suite补最少边界断言。67522真实通过4项/2suite、0.018秒；原filter误写了两个不存在的独立send/mutation suite名，已用实际VaporMessageOperationRoutesTests在74696以skip-build补齐1项/1suite、0.009秒，不重跑前两suite。日志为 `/tmp/weak-network-message-route-classification-tests.log` 与 `/tmp/weak-network-message-operation-routes-tests.log`。本批通过不等于完整F01–F20或平台部署验收。
 
 ## 账号故障联调（本批通过）
 
@@ -89,7 +89,7 @@ typed消息通知缺陷已修复；resource-live-final7实际收到直聊及大�
 2026-09-28集中完成上述恢复公平、隐私/草稿状态、失败处置、邀请/建群关闭和消息管理移除接线后，仅执行一次生产组合编译：
 
 - App句柄12122真实exit0，generic iOS Simulator、Debug、CODE_SIGNING_ALLOWED=NO，日志`/tmp/weak-network-business-closure-app-build.log`明确BUILD SUCCEEDED，包含当前ClientKit生产依赖。
-- Server句柄14863真实exit0，XcodeDefault swift build --package-path IMV2Server --jobs 4，全部生产products完成，14.86秒；日志`/tmp/weak-network-business-closure-server-build.log`。
+- Server句柄14863真实exit0，XcodeDefault swift build --package-path IMServer --jobs 4，全部生产products完成，14.86秒；日志`/tmp/weak-network-business-closure-server-build.log`。
 
 没有编译错误，无需修改或重编；未构建测试target、未运行测试。上文“待统一回归”仍成立，编译不能证明新业务故障行为通过。
 
@@ -99,9 +99,9 @@ typed消息通知缺陷已修复；resource-live-final7实际收到直聊及大�
 
 在前三批业务集中实现且生产组合编译通过后，按用户要求统一选择受影响范围，不逐项运行、不重跑未受影响全套。
 
-- ClientKit由工作调度代理持有46445，独立native scratch、no-parallel；6个实际suite：V2OperationBacklogTests、V2OperationWorkTests、V2ProfileIntentTests、V2MessageSendWorkTests、V2GroupCreationOperationTests、V2HTTPGroupInvitationClientTests。日志`/tmp/weak-network-business-closure-client-regression.log`。新增真实SQLite 1999旧工作占恢复槽后插入第2000个新工作，检查MIN不变时仍唤醒并可提交。HTTP邀请adapter不等于service只恢复关闭验证；发送过期状态不等于处置入口验证，后续结果单列边界。
-- App由HTTP代理持有77841，只选6个现有suite：V2ConversationStoreTests、V2NameEditorStoreTests、V2PublicIdentitySettingsStoreTests、V2DeviceSessionsStoreTests、V2OperationConversationSenderTests、V2OperationMessageSenderTests。日志`/tmp/weak-network-business-closure-app-regression.log`。仅补一个消息管理移除的本地观察、离页确认围栏关键场景，未跑全App。
-- Server首轮28517已exit1，唯一阻断为新增夹具误用了旧Vapor middleware类型；已按现行接口修复，由Core持有44984继续相同两个suite：V2RoomRefClientsTests、V2VaporPersonalPreferenceRecoveryRoutesTests。日志`/tmp/weak-network-business-closure-server-regression-confirmation.log`。验证caller取消/unknown区别与两个真实baseline路由取消透传；其他具体数据库路由不能借本轮冒称直接行为覆盖。未启用PG或扩到消息此前已通过范围。
+- ClientKit由工作调度代理持有46445，独立native scratch、no-parallel；6个实际suite：OperationBacklogTests、OperationWorkTests、ProfileIntentTests、MessageSendWorkTests、GroupCreationOperationTests、HTTPGroupInvitationClientTests。日志`/tmp/weak-network-business-closure-client-regression.log`。新增真实SQLite 1999旧工作占恢复槽后插入第2000个新工作，检查MIN不变时仍唤醒并可提交。HTTP邀请adapter不等于service只恢复关闭验证；发送过期状态不等于处置入口验证，后续结果单列边界。
+- App由HTTP代理持有77841，只选6个现有suite：ConversationStoreTests、NameEditorStoreTests、PublicIdentitySettingsStoreTests、DeviceSessionsStoreTests、OperationConversationSenderTests、OperationMessageSenderTests。日志`/tmp/weak-network-business-closure-app-regression.log`。仅补一个消息管理移除的本地观察、离页确认围栏关键场景，未跑全App。
+- Server首轮28517已exit1，唯一阻断为新增夹具误用了旧Vapor middleware类型；已按现行接口修复，由Core持有44984继续相同两个suite：RoomRefClientsTests、VaporPersonalPreferenceRecoveryRoutesTests。日志`/tmp/weak-network-business-closure-server-regression-confirmation.log`。验证caller取消/unknown区别与两个真实baseline路由取消透传；其他具体数据库路由不能借本轮冒称直接行为覆盖。未启用PG或扩到消息此前已通过范围。
 
 以上启动句柄均已终态：
 
@@ -145,9 +145,9 @@ Snapshot准备阶段针对已校验shadow计算原操作的候选证据，ACK激
 
 10k隔离命令39469已真实exit1，日志 `/tmp/weak-network-nonempty-recovery-10000.log`。生产构建和私有服务启动完成，但registration-0仅0.142秒以exit4退出，HTTP汇总记录注册503共10次；未进入Gateway连接或离线恢复，因此不计容量结果。自有服务与PG已清理。
 
-已确认准备脚本默认16并发与生产 `V2PasswordHashService.maximumConcurrent=2` 不匹配，注册路由对哈希busy明确返回503。现仅在专用recovery的注册子进程环境设置准备并发2，manifest记录该值及生产哈希上限；不改变正式服务、通用脚本默认、凭据TTL或10000恢复目标。原私有注册日志已随清理删除，503统计和源码限制可证实错配，不将其扩大为所有503原因的证明。后续2564结果见下文。
+已确认准备脚本默认16并发与生产 `PasswordHashService.maximumConcurrent=2` 不匹配，注册路由对哈希busy明确返回503。现仅在专用recovery的注册子进程环境设置准备并发2，manifest记录该值及生产哈希上限；不改变正式服务、通用脚本默认、凭据TTL或10000恢复目标。原私有注册日志已随清理删除，503统计和源码限制可证实错配，不将其扩大为所有503原因的证明。后续2564结果见下文。
 
-F19现有资源联调先完成上传再验证消息，不能证明慢字节传输期间控制独立推进。已补 `verify_v2_live_resource_authors.py --slow-resource` 与单个 `slowResourceUploadKeepsControlAndCursorProgress` 场景：256KiB真实上传读取首16KiB后有界暂停，上传账号的HTTP执行器、资源executor和TLS连接共用普通1槽/字节1槽scheduler；gate仍waiting时核验typed send原回执/query和该账号自己的hint/pull及SQLite投影，随后释放、等待上传与finalize。gate有45秒上界、聚合字节/完成证据和失败排空；脚本清理本次独占进程组，覆盖leader先退出仍有子进程的情况。源码已收口，未构建或运行该场景，不能记F19通过。F20真机清单已补入现有资源provider合同，仍须用户指定设备及可达环境，未操作物理设备。
+F19现有资源联调先完成上传再验证消息，不能证明慢字节传输期间控制独立推进。已补 `verify_live_resource_authors.py --slow-resource` 与单个 `slowResourceUploadKeepsControlAndCursorProgress` 场景：256KiB真实上传读取首16KiB后有界暂停，上传账号的HTTP执行器、资源executor和TLS连接共用普通1槽/字节1槽scheduler；gate仍waiting时核验typed send原回执/query和该账号自己的hint/pull及SQLite投影，随后释放、等待上传与finalize。gate有45秒上界、聚合字节/完成证据和失败排空；脚本清理本次独占进程组，覆盖leader先退出仍有子进程的情况。源码已收口，未构建或运行该场景，不能记F19通过。F20真机清单已补入现有资源provider合同，仍须用户指定设备及可达环境，未操作物理设备。
 
 ## 慢资源集中联调通过与10k续验
 
@@ -176,7 +176,7 @@ F19本地真实慢上传场景92151已实际exit0，输出 `/tmp/weak-network-sl
 本批源码集中完成后，由Core启动唯一统一回归73854，日志 `/tmp/weak-network-protocol44-business-batch-regression.log`。按当前discovery去重选127函数（失败60及本批真实生产变更相关场景），索引 `/tmp/weak-network-protocol44-business-batch-ids.txt`。本轮编译102.24秒通过，已进入真实测试执行；127为选择数而非最终执行数，尚无整轮终态。不重复未变化的App/Client范围。
 
 - Direct HTTP路由保留CancellationError，不转为503；router固定总deadline及正式独立authority池接线已核对。
-- 删除无调用方的 `V2LocalFilesystemForwardMediaCopier`；保留在 `ForwardMediaFileIO.swift` 中被当前上传和资源存储使用的digest/fsync辅助。移除仅旧复制器使用的copy实现与provider旧forward专用verify/commit入口。purge并发/崩溃恢复场景迁到实际上传commit，保留kill checkpoint及不可复活断言。
+- 删除无调用方的 `LocalFilesystemForwardMediaCopier`；保留在 `ForwardMediaFileIO.swift` 中被当前上传和资源存储使用的digest/fsync辅助。移除仅旧复制器使用的copy实现与provider旧forward专用verify/commit入口。purge并发/崩溃恢复场景迁到实际上传commit，保留kill checkpoint及不可复活断言。
 - W1/W3正式公共work调用链静态核对未发现旧outbox构造、lane或自有重连扫描仍被装配；此为源码核对，不能代替最终故障验收。
 
 ### 合并批次73854终态与三项收尾
@@ -189,23 +189,23 @@ F19本地真实慢上传场景92151已实际exit0，输出 `/tmp/weak-network-sl
 
 10880真实exit0，编译39.49秒，8项/2 suites、87.032秒，0issues/0skip。5个剩余失败函数全部通过：大群提及与容量、邀请时间一致性30场景、邀请创建18场景、转发期限42场景；另有3个原生时间戳函数。日志 `/tmp/weak-network-final-precision-regression.log`。五座临时库已清理，本批Server已知失败均获得修复后证据；未重复App/Client已通过的组件范围。
 
-父启动此前未执行的本机资源HTTPS联调23033：`TOOLCHAINS=XcodeDefault`、bundled OpenSSL Python执行 `scripts/verify_v2_live_resource_authors.py --output /tmp/weak-network-protocol44-resource-live-final`。总日志 `/tmp/weak-network-protocol44-resource-live-final.log`。23033实际exit1：生产构建完成，Account启动报missing_configuration，尚未执行客户端业务；所属PG日志确认正常shutdown。正在集中修联调与正式本地模板的缺失路由配置，未放宽生产校验。该轮仅本地参考provider，不代表外部provider、真机后台或容量验收。
+父启动此前未执行的本机资源HTTPS联调23033：`TOOLCHAINS=XcodeDefault`、bundled OpenSSL Python执行 `scripts/verify_live_resource_authors.py --output /tmp/weak-network-protocol44-resource-live-final`。总日志 `/tmp/weak-network-protocol44-resource-live-final.log`。23033实际exit1：生产构建完成，Account启动报missing_configuration，尚未执行客户端业务；所属PG日志确认正常shutdown。正在集中修联调与正式本地模板的缺失路由配置，未放宽生产校验。该轮仅本地参考provider，不代表外部provider、真机后台或容量验收。
 
 ### 本机资源联调配置修复
 
-Account新增必需的 `IM_V2_DIRECT_ROOM_SHARD_ID` / `IM_V2_GROUP_ROOM_SHARD_ID` 已在两份native联调脚本及 `IMV2/docker-compose.local-account.yml` 的account环境明确绑定 `rooms-primary`，与实际registry一致。未改变生产校验。Python语法与必需配置静态比对通过；未因此重复服务端单元回归。
+Account新增必需的 `IM_DIRECT_ROOM_SHARD_ID` / `IM_GROUP_ROOM_SHARD_ID` 已在两份native联调脚本及 `IM/docker-compose.local-account.yml` 的account环境明确绑定 `rooms-primary`，与实际registry一致。未改变生产校验。Python语法与必需配置静态比对通过；未因此重复服务端单元回归。
 
 父已启动续跑25822，输出 `/tmp/weak-network-protocol44-resource-live-final2`、总日志 `/tmp/weak-network-protocol44-resource-live-final2.log`。25822实际exit1：配置解析已通过，但正式Account路由注册触发room/roomID同前缀参数名冲突而崩溃；同时记录social_direct_authorization_recovery的领域错误。客户端尚未启动，所属PG已正常关闭。正在并行修正式路由与worker装配，前次23033记录保留。
 
 ### 正式启动装配修复与第三次资源联调
 
-25822暴露的两处生产错误已集中修复：ReadReceipt/MessageMutation/MessageSend/MessageReaction四组共享 `/v2/rooms` 路由动态参数统一为 `roomID` 并同步读取，不改变URL语义；Account社交授权恢复worker使用领域允许的100条批量，修复原128条在空库也被拒绝的问题。静态路由扫描无参数冲突，未重复单元测试。
+25822暴露的两处生产错误已集中修复：ReadReceipt/MessageMutation/MessageSend/MessageReaction四组共享 `/api/rooms` 路由动态参数统一为 `roomID` 并同步读取，不改变URL语义；Account社交授权恢复worker使用领域允许的100条批量，修复原128条在空库也被拒绝的问题。静态路由扫描无参数冲突，未重复单元测试。
 
 父续跑10849：输出 `/tmp/weak-network-protocol44-resource-live-final3`、总日志 `/tmp/weak-network-protocol44-resource-live-final3.log`。10849实际exit1：Account/Gateway/独立Actor/HTTPS已真实启动，客户端完成构建并执行资源场景，但首个认证请求因TLS信任-1202失败，尚未上传资源。正在核对HTTP执行器的task delegate与注入session信任delegate组合；不跳过证书校验。旧日志保留。该轮同时验证正式Account启动、真实资源链路与自有进程清理，不能代替外部provider/真机/容量验收。
 
 ### 注入TLS信任策略与任务代理修复
 
-资源10849进入真实客户端后首个认证TLS -1202失败，所属PG确认正常关闭。HTTP执行器、文件上传、Range下载的per-task代理此前没有传递注入session的认证策略；已集中接入 `v2ForwardAuthenticationChallenge`，优先task-level、其次session-level delegate，均缺省时系统正常校验。临时CA/localhost校验不变，不接受任意证书，不改重定向拒绝与取消排空。
+资源10849进入真实客户端后首个认证TLS -1202失败，所属PG确认正常关闭。HTTP执行器、文件上传、Range下载的per-task代理此前没有传递注入session的认证策略；已集中接入 `forwardAuthenticationChallenge`，优先task-level、其次session-level delegate，均缺省时系统正常校验。临时CA/localhost校验不变，不接受任意证书，不改重定向拒绝与取消排空。
 
 父启动同一资源联调的新一轮，输出 `/tmp/weak-network-protocol44-resource-live-final4`，总日志 `/tmp/weak-network-protocol44-resource-live-final4.log`；73702实际exit1：TLS信任修复已获真实请求证据，注册/发凭据、资源capabilities/create/targets/上传/finalize/status、头像绑定与公开资料读取均成功（readyAvatars=1、variants=2）。后续昵称更新使用旧手写请求返回400，正在集中迁移整条live夹具到当前typed合同，尚未完成整条撤权验证。所属PG正常关闭。此前通过的组件范围未重复执行。
 
@@ -219,11 +219,11 @@ live suite昵称写入已迁正式typed client，冻结身份/期限/revision并
 
 ### protocol44 合并回归状态
 
-Server首轮95678已exit1，唯一诊断为V2ActorMessagingMapperTests旧DTO/结果引用，未执行test body；三座自有库已清理。Core集中迁移该夹具后恢复同一合并范围。
+Server首轮95678已exit1，唯一诊断为ActorMessagingMapperTests旧DTO/结果引用，未执行test body；三座自有库已清理。Core集中迁移该夹具后恢复同一合并范围。
 
 生产编译收口后进入统一回归。Server由Core持有95678，日志 `/tmp/weak-network-protocol44-server-regression.log`；使用原1050未完成范围作基线、移除退休/缺失函数并合并15个实际受影响suite，生成 `/tmp/weak-network-protocol44-server-filter.txt`，不能把旧1050当本轮实际数量。专属PG55439真实可用，三座临时库由native脚本创建/清理。Client由HTTP持有45148，日志 `/tmp/weak-network-protocol44-client-regression.log`，独立native scratch，六个受影响suite合并执行；签名过期先核原session/status的业务断言已加入同一轮。App已通过且未受影响范围不重跑。
 
-本地HTTPS使用现成OpenSSL3.5.8/TLS1.3 Python；默认Docker与已有colima-imv2-va-capacity context实际查询均为socket缺失，PATH未发现nats-server。未启动容器或安装组件。此为后续联调准备，不作为环境项目已验证的证据。本轮先收集完整诊断，不逐文件追加测试。
+本地HTTPS使用现成OpenSSL3.5.8/TLS1.3 Python；默认Docker与已有colima-im-va-capacity context实际查询均为socket缺失，PATH未发现nats-server。未启动容器或安装组件。此为后续联调准备，不作为环境项目已验证的证据。本轮先收集完整诊断，不逐文件追加测试。
 
 ### 上传签名拒绝恢复增量（待合并复验）
 
@@ -280,7 +280,7 @@ Account正式装配再次核对：外层pair route的独立池、内部身份/�
 
 ### 暂存额度诊断（统一回归前）
 
-现有V2ResourceStagingBudget准入扫描已接进程级诊断：最近完整扫描的加权字节、已观察加权峰值、已准入预留峰值以及容量/根目录数量拒绝计数。snapshot只读取内存，未增加磁盘扫描；OSLog仅输出固定数字和拒绝类别。后台系统副本仍按预算权重计算，这不是实际磁盘峰值测量。计数饱和，业务复制闭包抛出的同类错误不计为准入拒绝。本批未构建或测试，待纳入统一资源回归。
+现有ResourceStagingBudget准入扫描已接进程级诊断：最近完整扫描的加权字节、已观察加权峰值、已准入预留峰值以及容量/根目录数量拒绝计数。snapshot只读取内存，未增加磁盘扫描；OSLog仅输出固定数字和拒绝类别。后台系统副本仍按预算权重计算，这不是实际磁盘峰值测量。计数饱和，业务复制闭包抛出的同类错误不计为准入拒绝。本批未构建或测试，待纳入统一资源回归。
 
 ### 下载重建前缀指标（统一回归前）
 
@@ -288,7 +288,7 @@ Range传输结果现在携带真实URLSession body计数。下载owner只在请�
 
 ### 当前生产组合编译（2026-09-28）
 
-集中业务收口后，仅运行一次生产组合编译：App `xcodebuild build`（generic iOS Simulator、Debug、CODE_SIGNING_ALLOWED=NO）句柄9147已exit0，日志`/tmp/weak-network-sep28-app-production-build.log`为BUILD SUCCEEDED，包含当前ClientKit依赖；Account `xcrun --toolchain XcodeDefault swift build --package-path IMV2Server --product IMV2AccountServerApp --jobs 4`句柄19923已exit0，26.62秒，日志`/tmp/weak-network-sep28-account-production-build.log`。无需修复或重编。本批未运行测试，编译不证明业务故障矩阵通过。
+集中业务收口后，仅运行一次生产组合编译：App `xcodebuild build`（generic iOS Simulator、Debug、CODE_SIGNING_ALLOWED=NO）句柄9147已exit0，日志`/tmp/weak-network-sep28-app-production-build.log`为BUILD SUCCEEDED，包含当前ClientKit依赖；Account `xcrun --toolchain XcodeDefault swift build --package-path IMServer --product IMAccountServerApp --jobs 4`句柄19923已exit0，26.62秒，日志`/tmp/weak-network-sep28-account-production-build.log`。无需修复或重编。本批未运行测试，编译不证明业务故障矩阵通过。
 
 上传重传口径核对：status从provider读取confirmedParts，生成每次part计划重新过滤已确认分片；客户端每片结束及后台完成均回原身份status。实际task body计数和retry标记可观察，但签发后并发确认、丢响应、进程结束前未保存计数及TCP/provider内部重传仍不可从现有数据推算。此为观测边界，不用新增持久日志制造精确度。
 
@@ -296,7 +296,7 @@ Range传输结果现在携带真实URLSession body计数。下载owner只在请�
 
 ### 本批统一回归启动（2026-09-28）
 
-生产组合编译通过后进入集中验证。文档链接与结构门禁均exit0。Server由Core持有70800，日志`/tmp/weak-network-sep28-server-consolidated-final.log`，限定此前中断的IMV2ServerTests主模块，使用PG55439与脚本自有三库；尚未取得终态。App已有suite的三项页面行为断言已集中补齐，统一受影响范围句柄28140运行中，日志`/tmp/weak-network-sep28-app-consolidated-incremental.log`；ClientKit先补关键断言再运行合并范围。Server本轮编译77.90秒完成，日志已进入真实PostgreSQL主模块测试，filter并非零测试。均不逐项重启。
+生产组合编译通过后进入集中验证。文档链接与结构门禁均exit0。Server由Core持有70800，日志`/tmp/weak-network-sep28-server-consolidated-final.log`，限定此前中断的IMServerTests主模块，使用PG55439与脚本自有三库；尚未取得终态。App已有suite的三项页面行为断言已集中补齐，统一受影响范围句柄28140运行中，日志`/tmp/weak-network-sep28-app-consolidated-incremental.log`；ClientKit先补关键断言再运行合并范围。Server本轮编译77.90秒完成，日志已进入真实PostgreSQL主模块测试，filter并非零测试。均不逐项重启。
 
 本段仅记录启动，不将构建输出或部分通过算作本批完成。平台、provider及容量验收仍独立，不与单元/数据库组件结果混算。
 
@@ -332,7 +332,7 @@ ClientKit98978真实终态exit0：17 XCTest通过，45 Swift Testing tests/6 sui
 
 ### 极值时间生产边界修复（待统一复验）
 
-MessageMutation、Reaction、Membership、GroupCapability现有时间helper已增加v2PostgresTimestampCanEncode校验，防止毫秒仍合法但PostgreSQL微秒编码溢出导致进程trap。Mutation/Reaction还在原proof查询后校验领域body实际捕获的入参时间；GroupCapability四动作使用同一个已验证boundTime，不把另一次clock读取当作已验证值。原proof始终优先返回，极值测试保留。
+MessageMutation、Reaction、Membership、GroupCapability现有时间helper已增加postgresTimestampCanEncode校验，防止毫秒仍合法但PostgreSQL微秒编码溢出导致进程trap。Mutation/Reaction还在原proof查询后校验领域body实际捕获的入参时间；GroupCapability四动作使用同一个已验证boundTime，不把另一次clock读取当作已验证值。原proof始终优先返回，极值测试保留。
 
 MessagePolicyPrecision与PreferencesAndAuthClocks已报告夹具修正已落盘；PasswordAndAccounts先前已收口。MembershipAndSync已完成typed proof、退休表与维护断言迁移。readReceipt超时实际源于该用例后半段directRoom fixture的route/identity共享唯一连接，已分离身份池，未改读回执事务实现。尚未启动下一轮构建或测试，静态差异检查通过不等于验收。
 
@@ -342,15 +342,15 @@ MessagePolicyPrecision与PreferencesAndAuthClocks已报告夹具修正已落盘�
 
 - Server：第19轮九个失败函数对应的源码修复已落盘，另已修复globalquota夹具的嵌套借池等待环及Account正式连接池分区。尚未复验；后续集中回归必须覆盖实际失败与中断后未执行的范围，不能只复跑九个函数即宣称全包通过。
 - 已知夹具源码已集中修正、待复验：DirectRoomLog两个场景将owner事务与identity读取分为同库独立连接池，沿用resources统一关闭；传播序列边界场景从目标事件持久化的`MAX(next_attempt_at)`获取准入时间。生产链证实typed preference计入提交耗时，outbox沿用其recordedAt，原固定起始时间会导致候选未到期。候选数、最大序列及重复投影断言均未放宽。
-- 最近App读取变更集中覆盖`V2ConversationSearchConcurrencyTests`、`V2ContactsStoreTests`、`V2OfflineStartupTests`及设备页现有suite；搜索已有异常游标场景同步新局部错误语义，并补一个临时翻页失败后直接重试原游标的场景。这些suite已随App336项统一回归通过，源码未变化前不重复执行。
+- 最近App读取变更集中覆盖`ConversationSearchConcurrencyTests`、`ContactsStoreTests`、`OfflineStartupTests`及设备页现有suite；搜索已有异常游标场景同步新局部错误语义，并补一个临时翻页失败后直接重试原游标的场景。这些suite已随App336项统一回归通过，源码未变化前不重复执行。
 - 业务修复重点：临时入群限流保留原身份恢复；离群后重入的历史受众reaction授权；真实资源字节的Range、If-Range及流释放。已有修改不能由修改前的二进制结果证明。
 - 集成和环境证据：本地HTTPS跨进程链路、真机后台、目标provider/CDN、10k恢复洪峰仍未完成。容量驱动源码新增的同步恢复模式尚未构建或运行。
 
 ### 业务生命周期补全（2026-09-28）
 
-本批静态核对发现并修复账号切换的迟到副作用，未构建或测试：`V2AppStore`在清理前捕获并移除旧账号运行时，所有后续await只清理捕获对象，最终route更新校验原认证代次；只读升级关闭旧store后，先核对取消、认证代次及升级任务身份再清空离线字段。`stopRealtime`同样在await前捕获两个运行时。`V2AccountRuntime.runRealtime`在start及waitUntilStopped返回后复核closed和原realtimeGeneration，阻止旧连接刷新回调及旧循环停止后来复用的runtime。集中回归需覆盖这些挂起点发生账号切换、后台暂停及关闭的交错。
+本批静态核对发现并修复账号切换的迟到副作用，未构建或测试：`AppStore`在清理前捕获并移除旧账号运行时，所有后续await只清理捕获对象，最终route更新校验原认证代次；只读升级关闭旧store后，先核对取消、认证代次及升级任务身份再清空离线字段。`stopRealtime`同样在await前捕获两个运行时。`AccountRuntime.runRealtime`在start及waitUntilStopped返回后复核closed和原realtimeGeneration，阻止旧连接刷新回调及旧循环停止后来复用的runtime。集中回归需覆盖这些挂起点发生账号切换、后台暂停及关闭的交错。
 
-资源侧补齐一个生产触发缺口：`V2BackgroundTransferCoordinator.performEnqueue`在新mapping持久化并resume系统任务后触发现有wake，让对账建立新grant到期唤醒；此前初始化对账发生在mapping创建之前，系统无回调时可能遗漏到期取消。本批仅改触发接线，没有新增扫描循环或schema；尚未构建或运行，最终回归需覆盖无系统回调时到期取消及排空后释放许可。
+资源侧补齐一个生产触发缺口：`BackgroundTransferCoordinator.performEnqueue`在新mapping持久化并resume系统任务后触发现有wake，让对账建立新grant到期唤醒；此前初始化对账发生在mapping创建之前，系统无回调时可能遗漏到期取消。本批仅改触发接线，没有新增扫描循环或schema；尚未构建或运行，最终回归需覆盖无系统回调时到期取消及排空后释放许可。
 
 服务端本批只读核对direct/moderation/invitation三组的生产注册、认证身份、owner围栏、原回执优先、query/close及永久证明清理边界，未发现该范围新增接线缺口。该结论限于源码核对范围，不替代完整W0–W6验收。
 
@@ -364,16 +364,16 @@ MessagePolicyPrecision与PreferencesAndAuthClocks已报告夹具修正已落盘�
 
 对第17轮日志去重得到12个文件、36个失败函数、242条issues；已按实际函数与本轮各负责人交付核对，没有尚未分配的已报告失败。这里只证明已知问题有对应源码处理，不证明修复有效，也不包括中断后尚未运行的场景。SIGKILL等待中断点另有有界等待修复。
 
-仅在已有suite补两处业务故障覆盖：后台新enqueue静默任务授权到期后被取消排空；远程service关闭后迟到成功/失败不能覆盖replacement owner已写入的journal。两者未运行；Client合并filter为`V2BackgroundTransferTests|V2HTTPDeviceSessionClientTests`，不能以旧设备UI测试代替journal验证。
+仅在已有suite补两处业务故障覆盖：后台新enqueue静默任务授权到期后被取消排空；远程service关闭后迟到成功/失败不能覆盖replacement owner已写入的journal。两者未运行；Client合并filter为`BackgroundTransferTests|HTTPDeviceSessionClientTests`，不能以旧设备UI测试代替journal验证。
 
-后续执行沿用第10节去重原则：先冻结本批源码，再集中运行；收集完整诊断后批量修复，仅复跑受影响范围。App此机使用iOS27模拟器`842679DC-C3EF-49EF-8439-443AF7F60DB6`及`CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-`；当前`verify_unit_tests.sh`默认iOS26.2且禁用签名，不直接用于这次需要Keychain的回归。Client采用`run_v2_clientkit_native_tests.sh`保持XcodeDefault工具链，Server采用已有三库native脚本、PG55439专属实例。没有启动新构建、测试或外部负载。
+后续执行沿用第10节去重原则：先冻结本批源码，再集中运行；收集完整诊断后批量修复，仅复跑受影响范围。App此机使用iOS27模拟器`842679DC-C3EF-49EF-8439-443AF7F60DB6`及`CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-`；当前`verify_unit_tests.sh`默认iOS26.2且禁用签名，不直接用于这次需要Keychain的回归。Client采用`run_clientkit_native_tests.sh`保持XcodeDefault工具链，Server采用已有三库native脚本、PG55439专属实例。没有启动新构建、测试或外部负载。
 
 ### 当前整批执行（2026-09-28）
 
 业务和已知夹具集中收口后启动一次组合回归，当前尚未全部取得终态：
 
 - App：`xcodebuild test`，全部`IMAppTests`，iOS27模拟器842679DC，ad-hoc签名开启、禁并行测试；日志`/tmp/weak-network-sep28-app-consolidated.log`，父持有94727。
-- ClientKit：`bash scripts/run_v2_clientkit_native_tests.sh --no-parallel`，XcodeDefault独立scratch全包；日志`/tmp/weak-network-sep28-client-consolidated.log`，HTTP负责人持有40866。
+- ClientKit：`bash scripts/run_clientkit_native_tests.sh --no-parallel`，XcodeDefault独立scratch全包；日志`/tmp/weak-network-sep28-client-consolidated.log`，HTTP负责人持有40866。
 - Server：PG55439专属实例、三独立一次性库，native脚本加`-Xswiftc -continue-building-after-errors`；日志`/tmp/weak-network-sep28-server-regression18.log`，Core负责人持有85007。
 
 文档链接与结构门禁本次均exit0。源码未改的空库bootstrap不重复运行。各包先汇总本轮实际诊断，不逐文件重启；最终结果以对应句柄终态与完整日志为准，不以启动或编译成功代替业务通过。
@@ -386,13 +386,13 @@ Server18句柄85007已exit1，未进入业务测试；集中编译诊断只有Co
 
 ### 集中回归继续（2026-09-28）
 
-Server18的扫描器helper已改接当前`any V2MediaScanProvider`，故障注入与委托行为不变。确认无原进程后启动19，Core持有76555，日志`/tmp/weak-network-sep28-server-regression19.log`；最新实际poll仍live，编译已完成72.80秒，无编译error，继续原定业务回归。
+Server18的扫描器helper已改接当前`any MediaScanProvider`，故障注入与委托行为不变。确认无原进程后启动19，Core持有76555，日志`/tmp/weak-network-sep28-server-regression19.log`；最新实际poll仍live，编译已完成72.80秒，无编译error，继续原定业务回归。
 
-Client40866仍live，报告`V2NetworkCommandRetryTests:28`回执计数失败。源码核对证实测试的`dueOperationWork.isEmpty`不包含claimed工作，因而可能在recover完成前返回；已将两处等待改为读取实际work ID的持久committed状态，重启后确认全部四个原ID。精确提交/恢复次数和原10秒等待上限不变；这项测试源码修改不由当前旧二进制验证，终态后只合并复跑实际失败范围。App336项通过结果保持有效，未重跑。
+Client40866仍live，报告`NetworkCommandRetryTests:28`回执计数失败。源码核对证实测试的`dueOperationWork.isEmpty`不包含claimed工作，因而可能在recover完成前返回；已将两处等待改为读取实际work ID的持久committed状态，重启后确认全部四个原ID。精确提交/恢复次数和原10秒等待上限不变；这项测试源码修改不由当前旧二进制验证，终态后只合并复跑实际失败范围。App336项通过结果保持有效，未重跑。
 
-Client全批40866已exit1：38 XCTest全通过；Swift Testing970 tests/169 suites用时165.229秒，仅上述NetworkCommandRetry一处issue。后台授权到期和远程service关闭成功/失败参数化场景均通过；9个opt-in测试与3个live suite跳过，不能算端到端证据。已安排只复跑`V2NetworkCommandRetryTests`，日志`/tmp/weak-network-sep28-client-retry-confirmation.log`，不重跑完整Client包；复验终态另记。
+Client全批40866已exit1：38 XCTest全通过；Swift Testing970 tests/169 suites用时165.229秒，仅上述NetworkCommandRetry一处issue。后台授权到期和远程service关闭成功/失败参数化场景均通过；9个opt-in测试与3个live suite跳过，不能算端到端证据。已安排只复跑`NetworkCommandRetryTests`，日志`/tmp/weak-network-sep28-client-retry-confirmation.log`，不重跑完整Client包；复验终态另记。
 
-Client唯一失败定向确认78320已exit0：`V2NetworkCommandRetryTests` 1 test/1 suite通过，耗时1.251秒，日志`/tmp/weak-network-sep28-client-retry-confirmation.log`。完整轮的失败记录仍保留；该复验解决唯一已报告issue，不将已跳过的端到端项目算作通过。Client当前无运行中测试，不再重复其余suite。Server19最新实际poll76555仍live，继续同一轮。
+Client唯一失败定向确认78320已exit0：`NetworkCommandRetryTests` 1 test/1 suite通过，耗时1.251秒，日志`/tmp/weak-network-sep28-client-retry-confirmation.log`。完整轮的失败记录仍保留；该复验解决唯一已报告issue，不将已跳过的端到端项目算作通过。Client当前无运行中测试，不再重复其余suite。Server19最新实际poll76555仍live，继续同一轮。
 
 Server19继续执行时报告specialAccountMessageClockBounds两参数connectionRequestTimeout。已定位路由事务持有pair锁期间await回调，回调从同4连接池再申请handoff事务；8并发可耗尽全部连接并形成等待环。夹具已将route与handoff分池、保留原并发及断言；同时继续核对正式Account装配是否存在同池问题，不能用夹具分池证明生产不存在风险。当前轮不重启，修复复验待本轮终态后统一安排。
 
@@ -414,7 +414,7 @@ Server19后续诊断仍在集中处理：邀请坏时间场景的两处submit已
 
 2026-09-28 第17轮后续集中修复：typed reaction授权原先要求单条membership同时覆盖历史acceptance与当前revision，误拒绝离开再加入的原受众；已改为两个独立EXISTS，继续同时要求历史及当前成员资格，与领域授权一致。Device媒体授权夹具复用真实资源placement；Push两处手写偏好记录补revision=1（专属PG日志确认NOT NULL错误）。Concurrent四个媒体场景及DurableClock复制场景已迁当前资源链，原撤权/owner/重放/租约断言保留。上述源码仍待本轮结束后统一复验，未启动额外测试。
 
-2026-09-28 第17轮运行中增量收口：presentation并发夹具改核对typed receipt实际字段和最大revision永久冲突，保留原ID重放/跨目标冲突；邀请配额夹具移除“等待第二操作返回才释放第一事务”的等待环；CrossStore手写投影补当前合同的正revision，身份读取改独立pool。现有load generator已补可选同步恢复屏障，显式支持10k workers并记录实际启动分布，见[容量说明](../../IMV2/docs/09-capacity/gateway-recovery-burst-driver.md)；未构建或运行容量负载。第17轮尚在执行修复前二进制，新增源码不由这轮自动验证。
+2026-09-28 第17轮运行中增量收口：presentation并发夹具改核对typed receipt实际字段和最大revision永久冲突，保留原ID重放/跨目标冲突；邀请配额夹具移除“等待第二操作返回才释放第一事务”的等待环；CrossStore手写投影补当前合同的正revision，身份读取改独立pool。现有load generator已补可选同步恢复屏障，显式支持10k workers并记录实际启动分布，见[容量说明](../../IM/docs/09-capacity/gateway-recovery-burst-driver.md)；未构建或运行容量负载。第17轮尚在执行修复前二进制，新增源码不由这轮自动验证。
 
 2026-09-28 第16轮编译暴露ActorFactory两处新typed command缺必需limits，按原64字节预算集中补齐；第17轮日志 `/tmp/weak-network-sep28-server-regression17.log` 已完成编译并继续完整测试，此前quota与转发媒体失败场景已通过（不代表整包通过）。已新增源修：发送/已读各占一次写许可的统计断言、特殊账号8并发的独立control/identity连接池、审核typed proof替代旧primitive ledger计数。邀请并发仍有unavailable待分析，当前轮尚无终态；不并发启动复验。容量工具另在现有load generator补同步恢复模式，未执行负载、不构成F18容量证据。
 
@@ -424,7 +424,7 @@ Server19后续诊断仍在集中处理：邀请坏时间场景的两处submit已
 
 2026-09-28 空库门禁：`/tmp/weak-network-sep28-schema-bootstrap.log` 首次 exit 1 为脚本旧表数量期望；集中更新当前对象计数及13类退休表存在拒绝检查后，`/tmp/weak-network-sep28-schema-bootstrap2.log` exit 0。真实专属PostgreSQL实测168 relations、358 indexes、60 application triggers、36 functions；readiness覆盖、受控漂移及schema导出/恢复均通过，脚本自有数据库已清理。Server第13轮 `/tmp/weak-network-sep28-server-regression13.log` exit 1，唯一实际诊断为断言短路表达式中的throwing转换，已移出表达式修正；未执行业务测试。
 
-2026-09-28 集中源码收口：第12轮暴露的6份Server测试文件已统一修正，包括必需issuer、特殊账号真实direct store、typed membership/邀请、不可变并发捕获和已退役返回字段；未启动第13轮。限定生产入口核对确认账户HTTP clients共用executor/scope，Push和设备撤销保留专属恢复边界；已检查的退休请求/旧表未发现可达生产残留。此项是源码核对，不代表编译或运行通过。新资源字节入口 `/v2/resource-bytes` 已补单Range、206/416、可信SHA强ETag和If-Range不匹配返回200；416、取消及写出失败释放流许可，正常范围响应仍顺序读至EOF完成全文摘要核验。本地参考实现每次Range仍有O(全文)读取成本，未宣称高效随机读或外部CDN能力。本批未运行构建与测试，统一回归待执行。
+2026-09-28 集中源码收口：第12轮暴露的6份Server测试文件已统一修正，包括必需issuer、特殊账号真实direct store、typed membership/邀请、不可变并发捕获和已退役返回字段；未启动第13轮。限定生产入口核对确认账户HTTP clients共用executor/scope，Push和设备撤销保留专属恢复边界；已检查的退休请求/旧表未发现可达生产残留。此项是源码核对，不代表编译或运行通过。新资源字节入口 `/api/resource-bytes` 已补单Range、206/416、可信SHA强ETag和If-Range不匹配返回200；416、取消及写出失败释放流许可，正常范围响应仍顺序读至EOF完成全文摘要核验。本地参考实现每次Range仍有O(全文)读取成本，未宣称高效随机读或外部CDN能力。本批未运行构建与测试，统一回归待执行。
 
 以下保留各批次实际结果。版本、schema快照、通过数及当时的待办只对应该批次；“最新”“正在”等历史措辞不覆盖上面的当前状态。失败整包和之后通过的定向回归分别保留，不合并为全量通过。
 
@@ -497,23 +497,23 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 其他实现专项结果不得相互替代：
 
 - 名字与授权展示：Core 8 tests/2 suites；Server 一次性 PostgreSQL 25 tests/7 suites，日志 `/tmp/core-authorized-alias-tests.log`、`/tmp/server-presentation-final2.log`。
-- App 名字、备注展示与离线专项：26 tests/3 suites，日志 `/tmp/imv2-name-alias-offline-app-final.log`；离线 ClientKit 专项 32 tests/5 suites。
+- App 名字、备注展示与离线专项：26 tests/3 suites，日志 `/tmp/im-name-alias-offline-app-final.log`；离线 ClientKit 专项 32 tests/5 suites。
 - 资料 preparation 的头像等待截止不会覆盖已取消意图；新增备注 revision 投影与 Repository 专项已经执行，实际平台双设备故障证据仍缺。
 
 ## 当前可复现的验证入口
 
-- `bash scripts/run_v2_clientkit_native_tests.sh --filter 'V2OperationWorkTests|V2HTTPOwnProfileClientTests|V2AccountWorkSchedulerTests|V2HTTPExecutorTests'`：首次组合验证 18 XCTest + 11 Swift Testing 全部通过；后续资料/journal/resource 组合 26 项通过，包含新增共享未冻结意图容量测试。
+- `bash scripts/run_clientkit_native_tests.sh --filter 'OperationWorkTests|HTTPOwnProfileClientTests|AccountWorkSchedulerTests|HTTPExecutorTests'`：首次组合验证 18 XCTest + 11 Swift Testing 全部通过；后续资料/journal/resource 组合 26 项通过，包含新增共享未冻结意图容量测试。
 - journal 用真实临时 SQLite 验证：同 key 退避不越序、跨 key 推进、原子容量回滚、账户/指纹冲突、重启 claim 恢复、迟到失败不覆盖成功、持久轮次预算。
 - 资料服务端使用独立临时 PostgreSQL 验证提交/关闭竞争、原回执不受后续资料更新影响、拒绝回执及资源绑定；最终结果以服务端专项报告为准。
 - App 通用模拟器构建通过；iPhone 17 / iOS 27 模拟器以本地 ad-hoc 签名运行完整 `IMAppTests`：300 tests / 45 suites 通过。原脚本 `CODE_SIGNING_ALLOWED=NO` 的首次运行出现 8 个 Keychain `-34018`；启用本地签名后同套测试通过，没有删除测试或降低断言。
-- `bash scripts/run_v2_clientkit_native_tests.sh --no-parallel`：18 XCTest + 837 Swift Testing / 136 suites 全部通过，Swift Testing 耗时 159.518 秒。单个测试内部的并发/竞争未修改。首轮默认跨测试并行出现 43 issues；其中 schema 快照和群头像 JSON 稳定编码已修正，其余原失败组在串行运行通过，固定等待断言没有放宽。
+- `bash scripts/run_clientkit_native_tests.sh --no-parallel`：18 XCTest + 837 Swift Testing / 136 suites 全部通过，Swift Testing 耗时 159.518 秒。单个测试内部的并发/竞争未修改。首轮默认跨测试并行出现 43 issues；其中 schema 快照和群头像 JSON 稳定编码已修正，其余原失败组在串行运行通过，固定等待断言没有放宽。
 - 整套运行后补充资料冷启动 UI 恢复入口：ClientKit 资料专项 6 项、App 资料专项 3 项均通过；新增检索索引后，schema 快照 + journal + 资料意图定向复验共 17 项通过（当前主库 243 对象、指纹 `0x0c63658485895777`）。
 
 所有开发验证使用一次性数据库/目录，没有执行开发数据重置；没有旧 schema 迁移或双写路径。平台后台、真实供应商字节恢复及部署容量尚无完成证据。
 
 ## W3 / W4 / 下载续传增量
 
-- wire 升至 protocol 33，canonical PostgreSQL 升至 `im-v2-current-55`；没有历史迁移或旧偏好 lane 双写。
+- wire 升至 protocol 33，canonical PostgreSQL 升至 `im-current-55`；没有历史迁移或旧偏好 lane 双写。
 - App 通用模拟器构建通过；取消操作、资料 local-first、会话/媒体专项共 122 tests / 3 suites 通过。
 - SQLite 偏好意图验证队首冻结、跨 key 推进、共享容量、未知结果查询；投影旧 revision 不覆盖新状态。首次测试发现 claim 在 `Date` 与持久时间间转换的舍入差异，已统一 Unix 时间口径。
 - 删除两旧 lane、增加个人意图/确认快照后，当前 SQLite 为 236 对象、指纹 `0xca2252bb8cd1965d`；历史 243 对象只描述上一批 W2 验证。
@@ -525,10 +525,10 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 ## 本轮最终验收结果
 
-- `bash scripts/run_v2_clientkit_native_tests.sh --no-parallel`：23 XCTest + 865 Swift Testing / 142 suites 全部通过，Swift Testing 160.079 秒，日志 `/tmp/weak-network-final-clientkit.log`。
+- `bash scripts/run_clientkit_native_tests.sh --no-parallel`：23 XCTest + 865 Swift Testing / 142 suites 全部通过，Swift Testing 160.079 秒，日志 `/tmp/weak-network-final-clientkit.log`。
 - 最后把个人偏好首次提交窗口改为读取 Core 登记策略（7 天）后，journal / personal preference / schema / native byte transport 共 18 项 / 4 suites 再验证通过，日志 `/tmp/weak-network-final-policy-range.log`。该项也覆盖最终 Range/upload 开始 I/O 前的截止检查。
 - App 全量 302 tests / 45 suites 的两个旧投影夹具补齐 revision 后，受影响 7 项 / 2 suites 定向复验通过，日志 `/tmp/weak-network-w3-app-fixtures-final.log`；其余 300 项在完整运行通过。没有删除断言或放宽等待时间。
-- `check_v2_protobuf_generated.sh`、文档链接、文档结构与 `git diff --check` 均通过。
+- `check_protobuf_generated.sh`、文档链接、文档结构与 `git diff --check` 均通过。
 
 ## 下一批明确入口
 
@@ -550,7 +550,7 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 ### 邀请读取纵向
 
-`V2HTTPGroupInvitationClient` 的 GET 列表通过账户作用域 QueryCoordinator 合并，键包含权限域/激活代次/查询代次和规范化 room/cursor/pageSize；订阅独立取消、退出排空。秘密 preview POST 和写入不合并。默认 URLSession adapter 接入有界 HTTPExecutor，生产仍由注入的 accountHTTP 拥有唯一传输许可。保留结构化 HTTP 失败及日期 Retry-After；权威会话终止清管理内容，临时失败保留内容。`/tmp/invitation-http-final.log` 7 / 1、`/tmp/invitation-app-final.log` 12 / 1，均 exit 0。默认设备/Push adapter 收敛仍在进行。
+`HTTPGroupInvitationClient` 的 GET 列表通过账户作用域 QueryCoordinator 合并，键包含权限域/激活代次/查询代次和规范化 room/cursor/pageSize；订阅独立取消、退出排空。秘密 preview POST 和写入不合并。默认 URLSession adapter 接入有界 HTTPExecutor，生产仍由注入的 accountHTTP 拥有唯一传输许可。保留结构化 HTTP 失败及日期 Retry-After；权威会话终止清管理内容，临时失败保留内容。`/tmp/invitation-http-final.log` 7 / 1、`/tmp/invitation-app-final.log` 12 / 1，均 exit 0。默认设备/Push adapter 收敛仍在进行。
 
 该检查点仍缺偏好 unfrozenTarget 合并和原未知操作用户处置；后续实现与证据见下文，不将容量修复单独视为 UI 完整闭环。
 
@@ -571,7 +571,7 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 按用户要求，业务链路连续实施，阶段结束后统一回归；中途仅做必要的生产编译，不逐项启动专项测试。不保留历史兼容通道，旧实现待新生产入口接通后直接移除。
 
-群能力新增 `V2HTTPGroupCapabilityOperationClient`、`V2GroupCapabilityConfirmationWindow`、`V2GroupCapabilityWork` 和 `V2GroupCapabilityOperationService`。四类操作保存强类型 action、观察版本、原点击截止及固定身份；置顶使用权威 roomSequence 保守 CAS。SQLite 意图表已注册并加入账户统一容量预算；冻结后到期转原身份查询/关闭，成功历史清理包含领域行。准备阶段重试有上限，恢复进程不能恢复旧的本地点击授权；重新确认只能更新同一提案的观察基线，不能静默改变目标。
+群能力新增 `HTTPGroupCapabilityOperationClient`、`GroupCapabilityConfirmationWindow`、`GroupCapabilityWork` 和 `GroupCapabilityOperationService`。四类操作保存强类型 action、观察版本、原点击截止及固定身份；置顶使用权威 roomSequence 保守 CAS。SQLite 意图表已注册并加入账户统一容量预算；冻结后到期转原身份查询/关闭，成功历史清理包含领域行。准备阶段重试有上限，恢复进程不能恢复旧的本地点击授权；重新确认只能更新同一提案的观察基线，不能静默改变目标。
 
 `/tmp/group-capability-client-build.log`（session80286）生产 `swift build` exit 0，9.57 秒；之后增加 pin-baseline service 转发，尚未再次编译。此次没有运行测试。App 群能力入口/待处理 UI、旧 groupCapabilities outbox 和 wire 删除、服务端接线及整阶段回归仍在进行，不能据此认定完整落地。SQLite 正在随成员关系/群能力变更，不沿用旧 schema hash 宣称当前通过。
 
@@ -591,11 +591,11 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 ### 建群客户端新执行链首批实现
 
-新增 `V2HTTPGroupCreationOperationClient`、`V2GroupCreationWork` 与 `V2GroupCreationOperationService`。本地同事务插入公共 work 与冻结名单，实际名单占账户总容量并为进度/回执预留字节；进度验证原身份、完整摘要、已接收前缀摘要、固定 roomID、游标不回退及 finalizing 不回 staging。每次 claim 最多一个 begin/page/finalize/recover，只有已验证的实际前进才重置该步骤重试预算，重复同一 progress 不补预算，原十分钟截止不续期。取消标志先落盘；结果未知查原身份，终态只消费匹配的服务器回执。
+新增 `HTTPGroupCreationOperationClient`、`GroupCreationWork` 与 `GroupCreationOperationService`。本地同事务插入公共 work 与冻结名单，实际名单占账户总容量并为进度/回执预留字节；进度验证原身份、完整摘要、已接收前缀摘要、固定 roomID、游标不回退及 finalizing 不回 staging。每次 claim 最多一个 begin/page/finalize/recover，只有已验证的实际前进才重置该步骤重试预算，重复同一 progress 不补预算，原十分钟截止不续期。取消标志先落盘；结果未知查原身份，终态只消费匹配的服务器回执。
 
 `/tmp/group-creation-client-production.log`（session53964）生产 swift build exit 0，11.00 秒，无测试运行。App 建群入口替换、待处理 UI、旧 groupCreation outbox/TLS/schema 清理、服务端跨库创建 proof 与路由恢复、阶段回归仍未完成；新文件可编译不能代表完整建群纵向已落地。
 
-建群 App 已替换为 `V2OperationGroupConversationCreator`，先保存再调度；会话列表监听公共 work/domain 变更，显示取消核对/最终创建/需要继续确认状态，并支持按原 work ID 继续恢复。同账号存在未终结建群时仅复用完全相同名单与标题的请求，不新建一个操作身份。原 outbox、SQLite 待发建群表及索引/触发器、TLS begin/append/finalize/cancel 方法和旧 App fair scheduler 已移除；同步领域数据保留。成功 work 历史清理已加入领域行与公共行同事务删除。
+建群 App 已替换为 `OperationGroupConversationCreator`，先保存再调度；会话列表监听公共 work/domain 变更，显示取消核对/最终创建/需要继续确认状态，并支持按原 work ID 继续恢复。同账号存在未终结建群时仅复用完全相同名单与标题的请求，不新建一个操作身份。原 outbox、SQLite 待发建群表及索引/触发器、TLS begin/append/finalize/cancel 方法和旧 App fair scheduler 已移除；同步领域数据保留。成功 work 历史清理已加入领域行与公共行同事务删除。
 
 新 progress 增加服务端房间复制游标 copiedMemberCount（含 owner）：本地不接受回退，只有真实前进才重置步骤预算。finalizing 即使原截止已过也只通过 recover 推进已冻结原操作，不能再获取新授权。最新 observer 的 Swift 6 Sendable 问题已修为数据库闭包内提取 Sendable 值；等待与社交/账号偏好合并生产编译，不另启测试。旧建群相关测试夹具迁移尚未完成。
 
@@ -605,7 +605,7 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 ### 私聊创建持久化接续与验证节奏
 
-按用户最新要求，停止按小包反复构建和测试，业务整批完成后统一回归；仅阻碍实现的编译问题中途处理。私聊创建 Core 合同已新增，客户端新增 `V2HTTPDirectRoomOperationClient`（提交/原身份查询关闭、回执和 processing proof 校验、4 KiB 请求边界）与 `V2DirectRoomWork`（账户绑定、同目标未知操作复用、固定原截止、公共容量计费及观察流），已注册本地 schema。服务执行器、App 状态入口和旧 TLS 退役仍待接通，不能视为完整纵向完成。此增量未运行构建或测试。
+按用户最新要求，停止按小包反复构建和测试，业务整批完成后统一回归；仅阻碍实现的编译问题中途处理。私聊创建 Core 合同已新增，客户端新增 `HTTPDirectRoomOperationClient`（提交/原身份查询关闭、回执和 processing proof 校验、4 KiB 请求边界）与 `DirectRoomWork`（账户绑定、同目标未知操作复用、固定原截止、公共容量计费及观察流），已注册本地 schema。服务执行器、App 状态入口和旧 TLS 退役仍待接通，不能视为完整纵向完成。此增量未运行构建或测试。
 
 账号偏好新增草稿外键的清理顺序已接入：完成历史清理时先删除对应 intent，再删 operation 和公共 work；暂停和未知草稿不受该历史清理影响。
 
@@ -615,31 +615,31 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 私聊完成边界进一步收敛：会话缓存与原回执完成改为同一 SQLite 事务；重复终态回调仅校验回执，不重写会话缓存。原创建回执初始化授权时不覆盖已有授权投影，避免旧 proof 恢复覆盖之后的撤权。首次点击即捕获单调时钟截止，复用未知原 ID 不补十分钟预算。未运行构建/测试。
 
-服务端进一步确认 opened 永久 proof 不代表当前授权，客户端缓存 helper 已移除对 v2_room_event_authorizations 的全部写入（不仅保留已有 false）；当前访问权限由同步/授权查询投影提供。
+服务端进一步确认 opened 永久 proof 不代表当前授权，客户端缓存 helper 已移除对 room_event_authorizations 的全部写入（不仅保留已有 false）；当前访问权限由同步/授权查询投影提供。
 
 ### 消息审核删除新合同
 
-新增 `MessageModerationOperation.swift`：原确认绑定 message revision、membership revision、message ID 与原因码，120 秒授权绑定 actor incarnation；command 与 intent 共语义 fingerprint，丢失 admission 回复仍能按原 intent 查询/关闭。最小永久回执区分 redacted、alreadySatisfied、rejected、closed，应用结果强校验目标与结果 revision。新增 `V2HTTPMessageModerationClient` 的权威 baseline、admit、submit、recover，POST 4 KiB / response 64 KiB。Core/HTTP 只是本轮新增基础，持久化 service 和 Server RoomRef 事务、旧 SDK/Gateway 写退役尚在实施；没有新增 App 页面，也没有运行测试或构建。
+新增 `MessageModerationOperation.swift`：原确认绑定 message revision、membership revision、message ID 与原因码，120 秒授权绑定 actor incarnation；command 与 intent 共语义 fingerprint，丢失 admission 回复仍能按原 intent 查询/关闭。最小永久回执区分 redacted、alreadySatisfied、rejected、closed，应用结果强校验目标与结果 revision。新增 `HTTPMessageModerationClient` 的权威 baseline、admit、submit、recover，POST 4 KiB / response 64 KiB。Core/HTTP 只是本轮新增基础，持久化 service 和 Server RoomRef 事务、旧 SDK/Gateway 写退役尚在实施；没有新增 App 页面，也没有运行测试或构建。
 
-消息审核删除新增 `V2MessageModerationWork` 与 `V2MessageModerationOperationService`，注册 schema 和账户 dispatcher。确认时先保存完整原 intent 并预留 admission/receipt 容量；同消息未知操作不可覆盖。每次 claim 只做一次 admission、submit 或 recover，admission 只可保存匹配原指纹的不可变值。重启且 admission 尚未落盘时只查询/关闭原 intent，不申请新授权。回执同事务校验并提交公共终态，不凭回执伪造 message.redacted 同步正文。committed 历史清理已加入。旧 SDK redaction outbox/TLS 写和服务端新 RoomRef 事务尚待收敛；本轮无构建/测试。
+消息审核删除新增 `MessageModerationWork` 与 `MessageModerationOperationService`，注册 schema 和账户 dispatcher。确认时先保存完整原 intent 并预留 admission/receipt 容量；同消息未知操作不可覆盖。每次 claim 只做一次 admission、submit 或 recover，admission 只可保存匹配原指纹的不可变值。重启且 admission 尚未落盘时只查询/关闭原 intent，不申请新授权。回执同事务校验并提交公共终态，不凭回执伪造 message.redacted 同步正文。committed 历史清理已加入。旧 SDK redaction outbox/TLS 写和服务端新 RoomRef 事务尚待收敛；本轮无构建/测试。
 
 私聊 protocol41 reserved43/44 双端生成已由服务端负责人完成，客户端 codec 与 TCP policy 两个旧 case 已删除。生产 LocalGatewayProbe/GatewayLoadGenerator 仍需替换旧 wire 调用，后续由父代理处理。
 
-工具迁移新增共享 `IMV2ToolHTTP` target，直接使用已解析的 AsyncHTTPClient 1.35.0 依赖：显式 CA 校验、禁用重定向、请求/响应有界、15 秒请求期限；私聊创建在单次工具调用内固定原 operation ID/截止，processing 只查询且最多 5 次。当前仅工具 HTTP 基础已落，两个 main.swift 的 NIO 回调接线和启动脚本 URL 配置尚待完成，不能视为旧调用迁移完成。未运行构建/测试。
+工具迁移新增共享 `IMToolHTTP` target，直接使用已解析的 AsyncHTTPClient 1.35.0 依赖：显式 CA 校验、禁用重定向、请求/响应有界、15 秒请求期限；私聊创建在单次工具调用内固定原 operation ID/截止，processing 只查询且最多 5 次。当前仅工具 HTTP 基础已落，两个 main.swift 的 NIO 回调接线和启动脚本 URL 配置尚待完成，不能视为旧调用迁移完成。未运行构建/测试。
 
-两工具 source 接线已完成：LocalGatewayProbe 认证后使用认证响应 actor 调 typed HTTP 私聊/好友写；GatewayLoadGenerator 新开私聊改 HTTP 后继续原 TLS 消息/房间同步，移除旧 wire 响应分支与独立开房重试。NIO 回调通过 NIOLoopBound 回到原 event loop，连接关闭后不再提交响应到 handler；HTTP 客户端按调用范围关闭。探针可用 IM_V2_GATEWAY_PROBE_ACCOUNT_BASE_URL，load 可用 --account-base-url，默认与本地 Caddy 一致；隔离 native harness 传随机 edge 端口，本地 smoke 与 partitioned load 透传账户地址。尚未构建/运行验证，统一回归时收敛编译及实际联调。
+两工具 source 接线已完成：LocalGatewayProbe 认证后使用认证响应 actor 调 typed HTTP 私聊/好友写；GatewayLoadGenerator 新开私聊改 HTTP 后继续原 TLS 消息/房间同步，移除旧 wire 响应分支与独立开房重试。NIO 回调通过 NIOLoopBound 回到原 event loop，连接关闭后不再提交响应到 handler；HTTP 客户端按调用范围关闭。探针可用 IM_GATEWAY_PROBE_ACCOUNT_BASE_URL，load 可用 --account-base-url，默认与本地 Caddy 一致；隔离 native harness 传随机 edge 端口，本地 smoke 与 partitioned load 透传账户地址。尚未构建/运行验证，统一回归时收敛编译及实际联调。
 
-审核旧通道退役已落：删除 V2MessageRedactionOutbox、V2ClientMessageRedactionTransport/DTO/TLS方法、旧SQLite待发表/索引/触发器、GRDB旧命令lane查询和旧terminalTTL存储文件；App runtime不再调用旧prune。Client codec/TCP policy的51/52对应case删除，服务端protocol42生成已完成；message.redacted同步事实保留。旧测试夹具引用尚待阶段迁移，本轮没有测试/构建。
+审核旧通道退役已落：删除 MessageRedactionOutbox、ClientMessageRedactionTransport/DTO/TLS方法、旧SQLite待发表/索引/触发器、GRDB旧命令lane查询和旧terminalTTL存储文件；App runtime不再调用旧prune。Client codec/TCP policy的51/52对应case删除，服务端protocol42生成已完成；message.redacted同步事实保留。旧测试夹具引用尚待阶段迁移，本轮没有测试/构建。
 
 邀请committed历史清理新增secret安全条件：只有secret_reference为NULL且secret_release_pending=0才作为7天候选，并在同事务先删领域intent再删公共work；锁屏未释放记录继续保留。
 
-连接runtime旧命令集成已退役：V2ClientRuntimeActivity/V2DefaultClientRuntimeActivity移除flush/resume/suspend/retry-loop能力和outbox/lane注入，V2ClientRuntime不再创建旧commandRetryTask。初次同步完成直接执行既有同步后维护并通知投影，availability同步后的维护保留。账号公共执行器继续独立管理业务写操作。无生产引用的FairDurableCommandScheduler、CommandFlushFlight、旧FlushResult/Flushing接口删除，仍使用的V2ClientCommandError独立为文件；旧SQLite重试行解码/递增helper删除，有限时间转换保留。旧runtime/scheduler测试夹具尚待统一迁移，本轮没有编译或测试。
+连接runtime旧命令集成已退役：ClientRuntimeActivity/DefaultClientRuntimeActivity移除flush/resume/suspend/retry-loop能力和outbox/lane注入，ClientRuntime不再创建旧commandRetryTask。初次同步完成直接执行既有同步后维护并通知投影，availability同步后的维护保留。账号公共执行器继续独立管理业务写操作。无生产引用的FairDurableCommandScheduler、CommandFlushFlight、旧FlushResult/Flushing接口删除，仍使用的ClientCommandError独立为文件；旧SQLite重试行解码/递增helper删除，有限时间转换保留。旧runtime/scheduler测试夹具尚待统一迁移，本轮没有编译或测试。
 
 统一回归夹具准备：runtime测试移除旧flush/lane假实现，保留连接共享、重启、初始同步失败与心跳独立性，availability改验证同步后维护顺序；已删除无生产对象的FairDurableCommandScheduler旧套件。审核outbox旧夹具替换为真实SQLite/publicwork的丢回复后重启查询、未admit重启关闭、未知目标不可替换三条合同；receipt数值边界切新typed receipt。terminal retention改调用公共7天清理，未知message/group保留、成功forward清理。以上仅修改测试源码，未运行任何测试或构建。
 
 ### 业务收口：请求期限与取消
 
-按用户再次明确的节奏，暂停零散构建、测试执行及追加旧测试夹具迁移，待生产业务收口后统一回归。检查当前实际调用发现 V2HTTPRequestDeadline.run 会用内层期限覆盖外层任务期限；现改为取两者较早值，认证/子请求只能缩短而不能延长原预算，仍等待取消子任务退出。私聊创建与审核 HTTP 在异步取得凭据后增加取消检查，取消时不继续构造和发送业务请求。本次仅源码检查与编辑，未运行构建或测试；当前整批编译、协议接线和端到端结果仍未验证。
+按用户再次明确的节奏，暂停零散构建、测试执行及追加旧测试夹具迁移，待生产业务收口后统一回归。检查当前实际调用发现 HTTPRequestDeadline.run 会用内层期限覆盖外层任务期限；现改为取两者较早值，认证/子请求只能缩短而不能延长原预算，仍等待取消子任务退出。私聊创建与审核 HTTP 在异步取得凭据后增加取消检查，取消时不继续构造和发送业务请求。本次仅源码检查与编辑，未运行构建或测试；当前整批编译、协议接线和端到端结果仍未验证。
 
 生产入口清单按当前源码刷新：记录92处Vapor直接路由注册，明确其不等同于动态注册穷尽或可达性验收；删除旧邀请五写入口的过期条目，补入私聊/审核/邀请的当前状态。实施计划改为业务整批收口后统一构建/测试，避免历史施工节奏与用户要求冲突。实际复核发现Push默认HTTP执行器未共享账号准入/诊断，已交HTTP负责人修生产构造；群头像/资源仍由专属持久引擎接账户生命周期，不能因不在普通dispatcher里判为漏接。工具HTTP作用域收尾改为只关闭一次，shutdown失败不再触发第二次shutdown。以上未运行测试或构建。
 
@@ -647,7 +647,7 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 私聊/审核执行器的原授权窗口补齐双时钟收紧：每次执行取已保存单调截止与原绝对截止剩余时间的较早值，后续时钟回拨不能重新放宽已观察到的截止；完成DB读取后、发请求前增加取消检查。公共claim敏感操作列表补入新moderation kind，过期未提交审核转原身份query/close，与审核服务原合同一致，不绕过恢复路径直接制造本地终态。本轮仅源码修改，无构建/测试。
 
-私聊结果展示的生产读取复核：directRoomIdentities与分页GRDBV2ListWindows均以direct_room_profile权威投影覆盖本地查询缓存；完成回执的cache helper不写房间授权。已修正helper仍称服务端无同步投影的过期注释，保留缓存关联与当前资料/访问授权的区分。本次检查没有把永久opened证明提升为当前访问权限；未运行构建/测试。设备远程撤销的专属原ID恢复由HTTP负责人继续实施，在线抑制和配置由另两负责人收口。
+私聊结果展示的生产读取复核：directRoomIdentities与分页GRDBListWindows均以direct_room_profile权威投影覆盖本地查询缓存；完成回执的cache helper不写房间授权。已修正helper仍称服务端无同步投影的过期注释，保留缓存关联与当前资料/访问授权的区分。本次检查没有把永久opened证明提升为当前访问权限；未运行构建/测试。设备远程撤销的专属原ID恢复由HTTP负责人继续实施，在线抑制和配置由另两负责人收口。
 
 ### 整批验证开始
 
@@ -655,7 +655,7 @@ F18 客户端积压证据：`/tmp/operation-backlog-2000-final2.log` 终态 exit
 
 协议生成物检查首次因implementation-status仍声明旧版本失败；改为当前protocol43/current63并更新退役说明后，/tmp/weak-network-final-protocol.log exit0。schema readiness关系检查 /tmp/weak-network-final-schema.log exit0。文档链接首次发现历史审计引用已删除文件，将历史文件名保留为非链接退役说明后，/tmp/weak-network-final-documents.log 的链接/结构检查均exit0。未运行任何业务测试套件；Server/Client/App失效夹具正在一次性收敛，后续不重复已通过且未受源码变更影响的门禁。
 
-Core集中回归：首次编译发现GroupMessagingTests仍引用退役V2CreateGroupRoomCommand，改为当前canonical audience + V2GroupCreationIntent，保留容量、排序、标题、重复/owner名单边界。整包随后执行168项/53suite，仅GroupCapabilityRevisionBoundsTests的旧zero-membership断言失败；新成员基线允许0，已改对应断言并修生产注释（无行为变更）。/tmp/weak-network-final-core-tests.log为整包exit1原记录；/tmp/weak-network-final-core-revision-recheck.log定向3项/1suite exit0。其余167项本轮已过，不重复整包；不得把原整包日志标为exit0。Server编译仍由Core负责人收敛实际诊断，Client/App/Server fixture迁移继续。
+Core集中回归：首次编译发现GroupMessagingTests仍引用退役CreateGroupRoomCommand，改为当前canonical audience + GroupCreationIntent，保留容量、排序、标题、重复/owner名单边界。整包随后执行168项/53suite，仅GroupCapabilityRevisionBoundsTests的旧zero-membership断言失败；新成员基线允许0，已改对应断言并修生产注释（无行为变更）。/tmp/weak-network-final-core-tests.log为整包exit1原记录；/tmp/weak-network-final-core-revision-recheck.log定向3项/1suite exit0。其余167项本轮已过，不重复整包；不得把原整包日志标为exit0。Server编译仍由Core负责人收敛实际诊断，Client/App/Server fixture迁移继续。
 
 Server全生产构建经实际诊断修复后通过：/tmp/weak-network-server-production-build10.log，session52929 exit0（负责人提供终态）。修复覆盖毫秒checked转换、throwing fingerprint、邀请查询穷尽、presence lease接口、trusted special原deadline wire及正式probe依赖；不包含业务测试。父代理开始独占PG CleanupSchemaAndInvites/CrossStoreOperations，首个旧inline/staged建群时间用例迁为真实GroupCreationOperationStore+BootstrapOwner：无效时钟不写入、page原摘要/room不变、完成proof可在异常时钟下重放、不同意图冲突、只有一份房间和原回执。尚未执行PG用例；其余旧接口迁移继续，不能以生产build通过认定Tests已编译。
 
@@ -709,11 +709,11 @@ ClockAndMediaPrecision成员精度函数已用真实activation、admission和永
 
 ### 集中编译与首轮真实回归
 
-App build-for-testing 首轮发现两个测试文件仍用旧调用/缺scope参数，修复后 `/tmp/weak-network-consolidated-app-build2.log`、session89145 exit0。随后 App 单元首轮记录334 tests/50 suites、28 issues（`/tmp/weak-network-consolidated-app-tests.log`，session61511；业务测试已结束，Xcode附加diagnose仍在收尾，不能改写为通过）。问题分为：12处当前SQLite缺`v2_profile_invalidations`、8处过期测试断言/非法查询上限、8处未签名模拟器Keychain -34018。已恢复仍被资料同步使用的建库表，修测试断言；正常签名模拟器build session26749 exit0，不改项目签名配置。受影响五组App用例在session43628定向重跑，日志`/tmp/weak-network-consolidated-app-recheck.log`，未判定结果。
+App build-for-testing 首轮发现两个测试文件仍用旧调用/缺scope参数，修复后 `/tmp/weak-network-consolidated-app-build2.log`、session89145 exit0。随后 App 单元首轮记录334 tests/50 suites、28 issues（`/tmp/weak-network-consolidated-app-tests.log`，session61511；业务测试已结束，Xcode附加diagnose仍在收尾，不能改写为通过）。问题分为：12处当前SQLite缺`profile_invalidations`、8处过期测试断言/非法查询上限、8处未签名模拟器Keychain -34018。已恢复仍被资料同步使用的建库表，修测试断言；正常签名模拟器build session26749 exit0，不改项目签名配置。受影响五组App用例在session43628定向重跑，日志`/tmp/weak-network-consolidated-app-recheck.log`，未判定结果。
 
 ClientKit集中整包由Core负责人执行：38 XCTest通过；967 Swift Testing/169 suites记录9 issues，原日志`/tmp/weak-network-consolidated-client-tests-full.log`。实际生产问题是建群staging被保存为processing，使后续submit不能claim；已改为staging awaitingConfirmation、finalizing processing。其余为schema快照、group role零revision和同步payload旧断言。受影响四组正在定向复测，未重复整包，尚未宣布通过。
 
-Server独立临时PG cluster `/tmp/imv2-consolidated-pg.LPhTbQ`、127.0.0.1:55439、role im_v2_test；只供本任务，完成后停止该cluster。`scripts/test_v2_server_native_postgres.sh`首轮session80195 exit1（`/tmp/weak-network-consolidated-server-tests.log`），尚未运行测试，编译诊断为一个参数顺序和两处退役membership类型。参数已修，复制旧路由栈的测试正在退休并迁真实调用；保持有效trusted safety路径。每轮脚本只创建/清理自己命名的三个临时数据库，不使用开发库。
+Server独立临时PG cluster `/tmp/im-consolidated-pg.LPhTbQ`、127.0.0.1:55439、role im_test；只供本任务，完成后停止该cluster。`scripts/test_server_native_postgres.sh`首轮session80195 exit1（`/tmp/weak-network-consolidated-server-tests.log`），尚未运行测试，编译诊断为一个参数顺序和两处退役membership类型。参数已修，复制旧路由栈的测试正在退休并迁真实调用；保持有效trusted safety路径。每轮脚本只创建/清理自己命名的三个临时数据库，不使用开发库。
 
 集中复测结果：App session43628 exit0，`/tmp/weak-network-consolidated-app-recheck.log`记录148 tests/5 suites通过（Contacts、ConversationPresentation、ConversationStore、真实Keychain、CancelledSocial）。Keychain恢复由正常模拟器签名验证，不修改项目entitlement。Client负责人session85113 exit0，受影响9 tests/4 suites通过，最终日志`/tmp/weak-network-consolidated-client-tests.log`；原整包9 issues未改写为绿灯。Live服务、崩溃子进程和规模环境用例仍未执行，不计通过。
 
@@ -726,7 +726,7 @@ Server首轮退役复制栈的测试已删除，原PG membership owner epoch用�
 
 ### 恢复业务优先节奏（暂停分散验证）
 
-按用户最新反馈，先完成业务实现和旧路径清理，再统一构建与回归；本批未启动测试、构建或服务。已确认上轮第7次服务端命令终止，日志保留：失败点为`V2ModerationServiceTests`仍引用退役`V2ModerationStore/V2ModerationService/V2AuthenticatedModeration`，未进入业务测试。此项登记为最终回归的夹具迁移项，不恢复旧生产API。专属PostgreSQL cluster `/tmp/imv2-consolidated-pg.LPhTbQ/data`已正常停止。
+按用户最新反馈，先完成业务实现和旧路径清理，再统一构建与回归；本批未启动测试、构建或服务。已确认上轮第7次服务端命令终止，日志保留：失败点为`ModerationServiceTests`仍引用退役`ModerationStore/ModerationService/AuthenticatedModeration`，未进入业务测试。此项登记为最终回归的夹具迁移项，不恢复旧生产API。专属PostgreSQL cluster `/tmp/im-consolidated-pg.LPhTbQ/data`已正常停止。
 
 此前已知live-account脚本及两个App联调调用者的remote revoke迁移已完成源码交付：读取有界baseline，冻结原命令提交，随后按原命令查询永久回执；原终止、Push失败和重启清理场景保持。未启动联调，不能记为通过。
 
@@ -743,7 +743,7 @@ Server首轮退役复制栈的测试已删除，原PG membership owner epoch用�
 
 ### 当前合同与退役残留集中收口
 
-删除`V2ModerationServiceTests`的两条旧转发壳断言及私有fake；当前真实成员管理HTTP/权限/原回执覆盖位于`PostgresV2MemberAdministrationTests`，非法action shape仍由Core `ModerationTests`覆盖。仅清理已知第7轮诊断，没有运行新编译或测试。
+删除`ModerationServiceTests`的两条旧转发壳断言及私有fake；当前真实成员管理HTTP/权限/原回执覆盖位于`PostgresMemberAdministrationTests`，非法action shape仍由Core `ModerationTests`覆盖。仅清理已知第7轮诊断，没有运行新编译或测试。
 
 当前系统图、implementation-status、设备撤销HTTP合同、durable retry合同已与现有接线同步；资源provider合同和本地部署说明补齐真实multipart、带授权后台资格、任务adopt及If-Range行为，注明全文hash成本与平台证据缺失。本状态页新增当前交付摘要，将历史检查点单独归类；保留完整W0–W6范围及尚未交付的控制持久预留、组合/故障/平台/容量证据。本批未启动测试、构建或服务。
 
@@ -761,7 +761,7 @@ SQLite约束、claim/defer及service共同禁止control直接submit。原查询�
 
 ### 实现收口后的统一回归（2026-09-28）
 
-Server session14712：`PGHOST=127.0.0.1 PGPORT=55439 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh`，日志`/tmp/weak-network-sep28-server-regression.log`；为该次命令创建三个独立临时数据库，结束由脚本清理。恢复专属cluster时第一次未带端口选项，默认5432被占而立即退出，随后显式127.0.0.1:55439启动成功，未干预既有数据库。Server既有Range用例补同ETag 206及失配越界200完整文件断言。
+Server session14712：`PGHOST=127.0.0.1 PGPORT=55439 PGUSER=im_test bash scripts/test_server_native_postgres.sh`，日志`/tmp/weak-network-sep28-server-regression.log`；为该次命令创建三个独立临时数据库，结束由脚本清理。恢复专属cluster时第一次未带端口选项，默认5432被占而立即退出，随后显式127.0.0.1:55439启动成功，未干预既有数据库。Server既有Range用例补同ETag 206及失配越界200完整文件断言。
 
 App session13246运行DeviceSessionsStore与ConversationStore两组，日志`/tmp/weak-network-sep28-app-regression.log`，使用正常ad-hoc模拟器签名，避免重复此前未签名Keychain问题。仅补关闭旧页面后迟到反馈不能恢复状态的一条场景。Client负责人集中覆盖ReadReceipt、SchemaContract与DeviceSession，控制预留仅补必要事务场景；均以实际终态登记，不把启动视为通过。
 

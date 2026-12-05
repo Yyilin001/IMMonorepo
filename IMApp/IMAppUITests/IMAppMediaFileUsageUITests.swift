@@ -8,15 +8,15 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
         // The paired host verifier checks these exact synthetic bytes after
         // this App has terminated, then removes only this UUID-named export.
         let exportName = "资源导出-" + scope + ".wav"
-        let arguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-media-scope", scope,
+        let arguments = ["ui-testing-signed-out", "ui-testing-media-scope", scope,
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchArguments = arguments
         addTeardownBlock { @MainActor in
-            app.terminate(); app.launchArguments = arguments + ["-v2-ui-testing-media-cleanup"]; app.launch()
+            app.terminate(); app.launchArguments = arguments + ["ui-testing-media-cleanup"]; app.launch()
             XCTAssertTrue(app.staticTexts["测试数据已清理"].waitForExistence(timeout: 10)); app.terminate()
         }
         app.launch()
-        let share = app.buttons["v2.file-use.share"]
+        let share = app.buttons["im.file-use.share"]
         XCTAssertTrue(share.waitForExistence(timeout: 15)); share.tap()
         let saveToFiles = app.tapSaveToFilesForTesting()
         let filename = app.textFields["DOCPicker.filenameTextField"]
@@ -38,18 +38,18 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
         continueAfterFailure = false
         openLocalFilesBrowserForTesting().terminate()
         let app = XCUIApplication(), scope = UUID().uuidString
-        let arguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-media-scope", scope,
+        let arguments = ["ui-testing-signed-out", "ui-testing-media-scope", scope,
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchArguments = arguments
         addTeardownBlock { @MainActor in
             app.terminate()
-            app.launchArguments = arguments + ["-v2-ui-testing-media-cleanup"]
+            app.launchArguments = arguments + ["ui-testing-media-cleanup"]
             app.launch()
             XCTAssertTrue(app.staticTexts["测试数据已清理"].waitForExistence(timeout: 10))
             app.terminate()
         }
         app.launch()
-        let export = app.buttons["v2.file-use.export"]
+        let export = app.buttons["im.file-use.export"]
         XCTAssertTrue(export.waitForExistence(timeout: 15)); export.tap()
         let destination = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH %@",
             "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage")).firstMatch
@@ -60,7 +60,7 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
         screenshot.name = "Direct native document export control"; screenshot.lifetime = .keepAlways; add(screenshot)
         XCTAssertTrue(ready, "The native file browser must load independently of the share provider")
         XCTAssertTrue(app.buttons["DOCPicker.actionButton"].isEnabled)
-        app.buttons["v2.file-use.dismiss"].tap()
+        app.buttons["im.file-use.dismiss"].tap()
         XCTAssertTrue(destination.waitForNonExistence(timeout: 5))
     }
 
@@ -68,15 +68,15 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
         continueAfterFailure = false
         openLocalFilesBrowserForTesting().terminate()
         let app = XCUIApplication(), scope = UUID().uuidString
-        let arguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-media-scope", scope,
+        let arguments = ["ui-testing-signed-out", "ui-testing-media-scope", scope,
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchArguments = arguments
         addTeardownBlock { @MainActor in
-            app.terminate(); app.launchArguments = arguments + ["-v2-ui-testing-media-cleanup"]; app.launch()
+            app.terminate(); app.launchArguments = arguments + ["ui-testing-media-cleanup"]; app.launch()
             XCTAssertTrue(app.staticTexts["测试数据已清理"].waitForExistence(timeout: 10)); app.terminate()
         }
         app.launch()
-        let share = app.buttons["v2.file-use.url-share"]
+        let share = app.buttons["im.file-use.url-share"]
         XCTAssertTrue(share.waitForExistence(timeout: 15)); share.tap()
         app.tapSaveToFilesForTesting()
         let filename = app.textFields["DOCPicker.filenameTextField"]
@@ -94,18 +94,18 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
     @MainActor private func exercise(_ kind: String) throws {
         continueAfterFailure = false
         let app = XCUIApplication(), scope = UUID().uuidString
-        let arguments = ["-v2-ui-testing-signed-out", "-v2-ui-testing-media-scope", scope,
+        let arguments = ["ui-testing-signed-out", "ui-testing-media-scope", scope,
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launchArguments = arguments
         addTeardownBlock { @MainActor () async throws -> Void in
             app.terminate()
-            app.launchArguments = arguments + ["-v2-ui-testing-media-cleanup"]
+            app.launchArguments = arguments + ["ui-testing-media-cleanup"]
             app.launch()
             XCTAssertTrue(app.staticTexts["测试数据已清理"].waitForExistence(timeout: 10))
             app.terminate()
         }
         app.launch()
-        let open = app.buttons["v2.file-use." + kind]
+        let open = app.buttons["im.file-use." + kind]
         XCTAssertTrue(open.waitForExistence(timeout: 10)); open.tap()
         if kind == "player" {
             let play = app.buttons["播放音频"]
@@ -120,17 +120,17 @@ final class IMAppMediaFileUsageUITests: XCTestCase {
         } else {
             XCTAssertTrue(app.saveToFilesActionForTesting.waitForExistence(timeout: 20))
         }
-        let discard = app.buttons["v2.file-use.discard"]
+        let discard = app.buttons["im.file-use.discard"]
         XCTAssertTrue(discard.wait(for: \.isHittable, toEqual: true, timeout: 20))
         discard.tap()
-        let retired = app.staticTexts["v2.file-use.retirement"]
+        let retired = app.staticTexts["im.file-use.retirement"]
         let retained = retired.wait(for: \.label, toEqual: "使用中的文件已保留", timeout: 10)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "File retirement during " + kind
         screenshot.lifetime = .keepAlways; add(screenshot)
         XCTAssertTrue(retained, "File retirement status: \(retired.label)")
-        app.buttons["v2.file-use.dismiss"].tap()
-        let close = app.buttons["v2.file-use.close"]
+        app.buttons["im.file-use.dismiss"].tap()
+        let close = app.buttons["im.file-use.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10)); close.tap()
         XCTAssertTrue(app.staticTexts["关闭完成"].waitForExistence(timeout: 10))
     }

@@ -2,7 +2,7 @@
 
 日期：2026-09-07。B08 仍实施中；承接[服务端仲裁](registration-cancellation-contract.md)。schema 29、protocol 27、SQLite 173/5 不变。
 
-账号服务新增 POST /v2/device-credentials/cancel-registration，并加入生产组装的地址限流路径。路由位于普通账号认证之外，仍必须经过 trusted-edge secret 和客户端地址验证；不需要、更不会借用后来登录的账号凭据。
+账号服务新增 POST /api/device-credentials/cancel-registration，并加入生产组装的地址限流路径。路由位于普通账号认证之外，仍必须经过 trusted-edge secret 和客户端地址验证；不需要、更不会借用后来登录的账号凭据。
 
 请求必须为 JSON，最大 1 KiB，且恰有 deviceID、operationID、proof、issueBeforeMilliseconds 四个字段。拒绝额外 userID（含 null）、账号令牌字段、缺失字段、错误用途证明、非法 UUID 或截止。服务端使用强类型请求调用既有事务仲裁；不能靠 device ID 本身取得撤销权限。
 

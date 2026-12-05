@@ -7,7 +7,7 @@
 | 想知道 | 看这里 |
 | --- | --- |
 | 系统由哪些组件组成、消息怎么流动、有哪些不变量 | [当前系统架构](current-system-map.md) |
-| 现在有哪些能力、证据到什么等级、协议与 schema 政策 | [当前实现与发布证据](../IMV2/docs/implementation-status.md) |
+| 现在有哪些能力、证据到什么等级、协议与 schema 政策 | [当前实现与发布证据](../IM/docs/implementation-status.md) |
 | 哪些问题还开着、关闭条件是什么 | [当前问题状态表](reviews/status.md) |
 
 这三份文件是唯一被允许回答"现在是什么样"的地方。它们**不保留时间线**：任何
@@ -35,16 +35,16 @@
 - [会话偏好恢复合同](proposals/personal-preference-operation-contract.md)说明置顶、归档及静音的 RoomRef 回执、队首冻结与投影版本保护。
 - [独立收藏快照](proposals/favorite-snapshots.md)说明账号收藏、重复保存、离线重试、附件保留和 schema 96 切换方式。
 - [作者资料分发实施计划](proposals/author-presentation-implementation.md)：消息资料补充、共享读取、批量授权和可见订阅的完整完成条件；当前仍在实施。
-- [ADR 登记册](../IMV2/docs/ADR-REGISTER.md)：设计决定与批准状态。
-- [开放风险登记表](../IMV2/docs/10-operations/residual-risk-register.md)：外部发布缺口与关闭条件。
+- [ADR 登记册](../IM/docs/ADR-REGISTER.md)：设计决定与批准状态。
+- [开放风险登记表](../IM/docs/10-operations/residual-risk-register.md)：外部发布缺口与关闭条件。
 - [验证运行记录索引](reviews/verification-records.md)：每条结论对应的本机运行记录与复现命令。
 - [服务端首次验收](verification/server-functional-acceptance-2026-10-22.md)与[问题修复及复验](verification/server-remediation-2026-10-22.md)：保留原始失败证据，分开记录修复后验证与尚未闭环的范围。
-- [iOS 应用](../IMApp/README.md)、[V2 网关](../IMV2Server/README.md)：本机运行与配置说明。
+- [iOS 应用](../IMApp/README.md)、[网关](../IMServer/README.md)：本机运行与配置说明。
 
 ## 提交前
 
 ```sh
-bash scripts/check_v2_document_links.sh
+bash scripts/check_document_links.sh
 ```
 
-文档链接必须为零断链；该检查已包含在 `scripts/verify_v2.sh` 总门禁中。
+文档链接必须为零断链；该检查已包含在 `scripts/verify.sh` 总门禁中。

@@ -141,14 +141,14 @@ Core 作者资料测试 4 项通过；ClientKit 聚焦串行测试 72 项通过�
 复现：
 
 ```sh
-swift test --package-path IMV2Core --filter AuthorPresentation
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --no-parallel --filter 'V2AuthorPresentation|V2ProfilePresentationIngest|V2ProfileVisiblePage|V2TCPFramePolicy|V2ProtobufFrameCodec'
-swift test --disable-automatic-resolution --package-path IMV2Server --no-parallel --filter 'V2AuthorPresentation|V2ProtobufFrameCodec'
-bash scripts/check_v2_protobuf_generated.sh
-python3 scripts/check_v2_server_boundaries.py
+swift test --package-path IMCore --filter AuthorPresentation
+swift test --disable-automatic-resolution --package-path IMClientKit --no-parallel --filter 'AuthorPresentation|ProfilePresentationIngest|ProfileVisiblePage|TCPFramePolicy|ProtobufFrameCodec'
+swift test --disable-automatic-resolution --package-path IMServer --no-parallel --filter 'AuthorPresentation|ProtobufFrameCodec'
+bash scripts/check_protobuf_generated.sh
+python3 scripts/check_server_boundaries.py
 python3 scripts/check_actor_serialization_boundaries.py
-bash scripts/check_v2_document_structure.sh
-bash scripts/check_v2_document_links.sh
+bash scripts/check_document_structure.sh
+bash scripts/check_document_links.sh
 ```
 
 ## 第二阶段验证记录
@@ -160,8 +160,8 @@ bash scripts/check_v2_document_links.sh
 调整仍待完成，不能把本阶段当作完整方案验收。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2ProfileControlBatch|V2ResourceProfilePresentation|V2ProfilePresentationFanout|V2PublicProfileSnapshotCache|V2AuthorPresentation'
-swift test --disable-automatic-resolution --package-path IMV2Server --no-parallel --filter V2AuthorPresentationBatchDispatchTests
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'ProfileControlBatch|ResourceProfilePresentation|ProfilePresentationFanout|PublicProfileSnapshotCache|AuthorPresentation'
+swift test --disable-automatic-resolution --package-path IMServer --no-parallel --filter AuthorPresentationBatchDispatchTests
 ```
 
 ## 第三阶段当前进度
@@ -177,14 +177,14 @@ swift test --disable-automatic-resolution --package-path IMV2Server --no-paralle
 不代表真实网络、数据库或头像分发容量。协议生成物、模块/Actor 边界和文档门禁通过。
 
 ```sh
-swift test --package-path IMV2Core --filter AuthorPresentation
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --no-parallel --filter 'V2AuthorPresentation|V2ProfileVisiblePage|V2TCPFramePolicy|V2ProtobufFrameCodec'
-swift test --disable-automatic-resolution --package-path IMV2Server --no-parallel --filter 'V2AuthorPresentation|V2ProtobufFrameCodec'
+swift test --package-path IMCore --filter AuthorPresentation
+swift test --disable-automatic-resolution --package-path IMClientKit --no-parallel --filter 'AuthorPresentation|ProfileVisiblePage|TCPFramePolicy|ProtobufFrameCodec'
+swift test --disable-automatic-resolution --package-path IMServer --no-parallel --filter 'AuthorPresentation|ProtobufFrameCodec'
 ```
 
 ### 持久公共资料变更子阶段
 
-公共资料发布序号在 schema 73 引入；当前 schema 为 `im-v2-current-76`。复用资料修改事务中的 outbox，增加按提交顺序发布
+公共资料发布序号在 schema 73 引入；当前 schema 为 `im-current-76`。复用资料修改事务中的 outbox，增加按提交顺序发布
 的序号和每网关独立游标；保留期缺口触发可见作者重读。原子更新 head 的锁仅影响资料
 修改，不进入消息提交事务。Dispatcher 先登记可见作者再读取，变化提升最低版本并
 废弃旧读；发送与应用确认共同完成刷新，队列拒绝和丢确认不会删除待刷新义务。
@@ -200,11 +200,11 @@ swift test --disable-automatic-resolution --package-path IMV2Server --no-paralle
 模块/Actor 边界、文档结构和链接检查通过。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'PostgresV2AuthorProfileChange|V2AuthorProfileChange|V2AuthorPresentation|V2ProfileControlBatch|V2ResourceProfilePresentation'
-swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter 'V2AuthorProfileChangeDelivery|V2AuthorPresentationDispatcher|V2AuthorPresentationRuntime|V2AuthorPresentationBatchDispatch'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --no-parallel --filter 'V2ProfilePresentationIngest|V2AuthorPresentation|V2ProfileVisiblePage'
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2ResourceProfileBindingPostgres|ownProfile|publicIdentityName|publicIdentityConcurrent|PostgresV2AuthorProfileChange'
-IMV2_SCHEMA_BOOTSTRAP_NATIVE=1 PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_postgres_schema_bootstrap.sh
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'PostgresAuthorProfileChange|AuthorProfileChange|AuthorPresentation|ProfileControlBatch|ResourceProfilePresentation'
+swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter 'AuthorProfileChangeDelivery|AuthorPresentationDispatcher|AuthorPresentationRuntime|AuthorPresentationBatchDispatch'
+swift test --disable-automatic-resolution --package-path IMClientKit --no-parallel --filter 'ProfilePresentationIngest|AuthorPresentation|ProfileVisiblePage'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'ResourceProfileBindingPostgres|ownProfile|publicIdentityName|publicIdentityConcurrent|PostgresAuthorProfileChange'
+IM_SCHEMA_BOOTSTRAP_NATIVE=1 PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_postgres_schema_bootstrap.sh
 ```
 
 ### 私人备注、双向关系与在线群昵称子阶段
@@ -221,7 +221,7 @@ Schema 74 使用共享 `author_presentation_change_head` 为公共资料及私�
 旧读取淘汰、队列溢出和实际消费者关闭。Schema 74 新建/导出恢复/漂移检查也已通过。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'PostgresV2AuthorProfileChange|V2AuthorProfileChange|V2AuthorPresentation|V2ControlHousekeepingBudget|V2ProfileControlBatch|V2GroupNicknameEventPostgres|PostgresV2PresentationRecovery|relationshipAndBlockLifecycle|socialOperationConcurrentReplay|currentSocialOperationRequiresPolicyOwner'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'PostgresAuthorProfileChange|AuthorProfileChange|AuthorPresentation|ControlHousekeepingBudget|ProfileControlBatch|GroupNicknameEventPostgres|PostgresPresentationRecovery|relationshipAndBlockLifecycle|socialOperationConcurrentReplay|currentSocialOperationRequiresPolicyOwner'
 ```
 
 ### 房间变化与缺口重读子阶段
@@ -238,7 +238,7 @@ App 组装 4 项、1 个 suite；Actor Cluster 10 项、2 个 suite 全部通过
 及 diff 空白检查通过。以上测试范围与前述阶段有重叠，不合计为独立用例。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2Author|V2GatewayRoomSubscription|V2RoomSubscription|V2RoomDeliverySession'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'Author|GatewayRoomSubscription|RoomSubscription|RoomDeliverySession'
 ```
 
 ### 带版本拒绝与恢复子阶段
@@ -258,9 +258,9 @@ suite 通过，无跳过项；Core 26 项、6 个 suite、ClientKit 85 项、8 �
 模块/Actor 边界、文档结构和链接检查通过。上述测试范围有重叠，不合计为独立用例。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2ResourceProfilePresentation|V2ProfileControlBatch|V2ProfilePresentationFanout|V2Author|V2ActorRoomMediaAuthorization|V2RoomMediaAuthorization|PostgresV2AuthorProfileChange|V2GroupInvitation|V2GroupJoin'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ProfilePresentation|V2AuthorPresentation|V2HTTPProfilePresentation|V2HTTPGroupNickname|V2ProfileVisiblePage'
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'invitationApproval|invitationApplicant|invitationCancellation|groupJoinReserved|groupJoinGlobal|invitationCursorSurvivesAnchorChange|v2RoomActorInvitationRecoveryAndDecisionRace'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'ResourceProfilePresentation|ProfileControlBatch|ProfilePresentationFanout|Author|ActorRoomMediaAuthorization|RoomMediaAuthorization|PostgresAuthorProfileChange|GroupInvitation|GroupJoin'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ProfilePresentation|AuthorPresentation|HTTPProfilePresentation|HTTPGroupNickname|ProfileVisiblePage'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'invitationApproval|invitationApplicant|invitationCancellation|groupJoinReserved|groupJoinGlobal|invitationCursorSurvivesAnchorChange|roomActorInvitationRecoveryAndDecisionRace'
 ```
 
 ### 短许可计时与读取前去重子阶段
@@ -283,8 +283,8 @@ Server 113 项、12 个 suite 通过，无跳过项。随后对来源已知积�
 来源失败/停滞后的恢复。Protocol 52 生成物、模块/Actor 边界检查通过。
 
 ```sh
-swift test --package-path IMV2Core --jobs 4 --filter 'AuthorPresentation|PresentationAuthority|Profile'
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2AuthorPresentation|V2AuthorProfileChange|V2ResourceProfilePresentation|V2ProfilePresentationFanout|V2ProfileControlBatch|PostgresV2AuthorProfileChange'
+swift test --package-path IMCore --jobs 4 --filter 'AuthorPresentation|PresentationAuthority|Profile'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'AuthorPresentation|AuthorProfileChange|ResourceProfilePresentation|ProfilePresentationFanout|ProfileControlBatch|PostgresAuthorProfileChange'
 ```
 
 ### 头像内容、展示许可与下载计划分离子阶段
@@ -293,7 +293,7 @@ Protocol 53 的头像描述增加必填 byteCount，下载计划改为可选。�
 稳定内容匹配；没有计划仍可表达当前头像。服务端签名失败保留内容描述与独立昵称许可，
 并继续最终权限复核；资料去重提示不再随下载链接提前失效。旧 wire 描述不兼容。
 
-个人和群头像仓库现在生成绑定页面与授权代次的 `V2AvatarReadGrant`，App 无公开构造器。
+个人和群头像仓库现在生成绑定页面与授权代次的 `AvatarReadGrant`，App 无公开构造器。
 资源缓存先检查展示权限，再复用已校验字节；只有缓存未命中才要求有效下载计划。计划
 过期保留内容身份，URL 轮换不改变字节缓存键。旧文件句柄每次借用都复核当前权限，
 异步核验后再次检查账号代次与内容身份。UI 解码后还需核权，失效图片不能随有效昵称
@@ -308,11 +308,11 @@ iOS 27 独立模拟器 App 聚焦 28 项、3 个 suite 通过，覆盖实际图�
 边界、文档结构与链接检查通过。
 
 ```sh
-swift test --package-path IMV2Core --jobs 4 --filter 'Avatar|Profile|AuthorPresentation'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ResourceDownloadCache|V2ProfilePresentation|V2GroupAvatarPresentation|V2HTTPGroupAvatarPresentation|V2AuthorPresentationReceiver'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ProfilePresentationIngest|V2GroupAvatarPresentationRepository'
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2ResourceProfilePresentation|V2ResourceGroupAvatar|V2ResourceMigration|V2AuthorPresentation|V2ProfilePresentationFanout'
-xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Avatar Authority 20261030' -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/V2ProfileAvatarPipelineTests -only-testing:IMAppTests/V2GroupAvatarPipelineTests -only-testing:IMAppTests/V2MediaFileLeaseTests
+swift test --package-path IMCore --jobs 4 --filter 'Avatar|Profile|AuthorPresentation'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ResourceDownloadCache|ProfilePresentation|GroupAvatarPresentation|HTTPGroupAvatarPresentation|AuthorPresentationReceiver'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ProfilePresentationIngest|GroupAvatarPresentationRepository'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'ResourceProfilePresentation|ResourceGroupAvatar|ResourceMigration|AuthorPresentation|ProfilePresentationFanout'
+xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Avatar Authority 20261030' -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/ProfileAvatarPipelineTests -only-testing:IMAppTests/GroupAvatarPipelineTests -only-testing:IMAppTests/MediaFileLeaseTests
 ```
 
 ### 缺失头像字节的下载计划恢复子阶段
@@ -335,9 +335,9 @@ App 在缺少元数据、下载计划或字节入口拒绝旧凭证时最多主�
 18 项、1 个 suite 复跑通过。各次测试有重叠，不合计独立用例数；本子阶段未改变服务端或 wire。
 
 ```sh
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ProfilePresentation|V2GroupAvatarPresentation|V2ResourceDownloadCache|V2AuthorPresentation'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ProfilePresentationIngest|V2GroupAvatarPresentationRepository'
-xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Avatar Renewal 20261030' -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/V2ProfileAvatarPipelineTests -only-testing:IMAppTests/V2GroupAvatarPipelineTests -only-testing:IMAppTests/V2AvatarRetryScheduleTests -only-testing:IMAppTests/V2MediaFileLeaseTests
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ProfilePresentation|GroupAvatarPresentation|ResourceDownloadCache|AuthorPresentation'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ProfilePresentationIngest|GroupAvatarPresentationRepository'
+xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Avatar Renewal 20261030' -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/ProfileAvatarPipelineTests -only-testing:IMAppTests/GroupAvatarPipelineTests -only-testing:IMAppTests/AvatarRetryScheduleTests -only-testing:IMAppTests/MediaFileLeaseTests
 ```
 
 接下来：完整失效边界、列表多上下文订阅、展示许可续期的容量与全局预算收敛。原完成条件仍全部保留；新路径默认关闭，尚未
@@ -362,9 +362,9 @@ ClientKit 仓库可将一次接收绑定多个既有页面；逐页面授予和�
 修改数据库、Protocol 53 或 App 接线，没有执行真实万人连接或新的模拟器验收。
 
 ```sh
-swift test --package-path IMV2Core --jobs 4 --filter 'ProfilePresentationBatchSelection|AuthorPresentation'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2ProfilePresentationMultiContextBatch|V2ProfilePresentationRepository|V2ProfilePresentationIngest|V2ProfileVisiblePage|V2AuthorPresentation'
-swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter 'V2AuthorPresentation|V2AuthorProfileChangeDelivery|V2AuthorRoomChangeIngress'
+swift test --package-path IMCore --jobs 4 --filter 'ProfilePresentationBatchSelection|AuthorPresentation'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'ProfilePresentationMultiContextBatch|ProfilePresentationRepository|ProfilePresentationIngest|ProfileVisiblePage|AuthorPresentation'
+swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter 'AuthorPresentation|AuthorProfileChangeDelivery|AuthorRoomChangeIngress'
 ```
 
 该子阶段结束时 wire 和协调器仍只接通单个房间页面；下面的 Protocol 54 及连接级
@@ -393,10 +393,10 @@ Actor 序列化和文档门禁通过；iOS Simulator 通用目标的 App 编译�
 App UI/设备测试或真实万人连接验收。
 
 ```sh
-swift test --package-path IMV2Core --jobs 4 --filter 'AuthorPresentation|ProfilePresentationBatchSelection'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2AuthorPresentation|V2ProfileVisiblePage|V2ProfilePresentationIngest|V2TCPFramePolicy'
-swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter 'V2AuthorPresentation|V2AuthorProfileChangeDelivery|V2AuthorRoomChangeIngress'
-bash scripts/check_v2_protobuf_generated.sh
+swift test --package-path IMCore --jobs 4 --filter 'AuthorPresentation|ProfilePresentationBatchSelection'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'AuthorPresentation|ProfileVisiblePage|ProfilePresentationIngest|TCPFramePolicy'
+swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter 'AuthorPresentation|AuthorProfileChangeDelivery|AuthorRoomChangeIngress'
+bash scripts/check_protobuf_generated.sh
 xcodebuild build -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/im-author-avatar-dd -skipPackageUpdates -disableAutomaticPackageResolution -jobs 4 CODE_SIGNING_ALLOWED=NO
 ```
 
@@ -427,9 +427,9 @@ SwiftUI 后台/前台切换。测试范围重叠，不合计为独立用例数�
 模块边界、Actor 序列化、文档结构/链接及 diff 空白检查通过；本轮临时模拟器已关闭并删除。
 
 ```sh
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2AuthorPresentation|V2ProfileVisiblePage|V2ProfilePresentationIngest|V2RoomSubscriptionCoordinator|V2ProfilePresentationRepository|V2ProfilePresentationMultiContextBatch'
-swift test --disable-automatic-resolution --package-path IMV2ClientKit --jobs 4 --no-parallel --filter 'V2AuthorPresentationPageCoordinator|V2RoomSubscriptionCoordinator'
-xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Author Multipage 20261030' -derivedDataPath /tmp/im-author-avatar-dd -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO -collect-test-diagnostics never -jobs 4 CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/V2ProfileAvatarPipelineTests -only-testing:IMAppTests/V2RoomSubscriptionAppTests
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'AuthorPresentation|ProfileVisiblePage|ProfilePresentationIngest|RoomSubscriptionCoordinator|ProfilePresentationRepository|ProfilePresentationMultiContextBatch'
+swift test --disable-automatic-resolution --package-path IMClientKit --jobs 4 --no-parallel --filter 'AuthorPresentationPageCoordinator|RoomSubscriptionCoordinator'
+xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platform=iOS Simulator,name=IM Author Multipage 20261030' -derivedDataPath /tmp/im-author-avatar-dd -skipPackageUpdates -disableAutomaticPackageResolution -parallel-testing-enabled NO -collect-test-diagnostics never -jobs 4 CODE_SIGNING_ALLOWED=NO -only-testing:IMAppTests/ProfileAvatarPipelineTests -only-testing:IMAppTests/RoomSubscriptionAppTests
 ```
 
 后续仍按文首十项完成条件继续：全入口失效检查、展示续期连续性和容量调优、已替代旧路径
@@ -446,7 +446,7 @@ xcodebuild test -project IMApp/IMApp.xcodeproj -scheme IMApp -destination 'platf
 
 ### 真实 TLS 万人连接与输出背压
 
-新增显式启用的 `V2AuthorPresentationNetworkBenchmarkTests`。一万个本机真实 TLS 客户端
+新增显式启用的 `AuthorPresentationNetworkBenchmarkTests`。一万个本机真实 TLS 客户端
 完成协议协商、认证、独立页面/兴趣登记、资料解码应用和 wire ACK；使用实际 Gateway、
 NIO 写出、Dispatcher、共享公开资料缓存及变更消费者。认证、接收者授权事实、历史消息
 与变更源是确定性夹具，头像为空，不涉及真实 SQL、云存储或 CDN，不是生产端到端容量证明。
@@ -484,7 +484,7 @@ NIO 写出、Dispatcher、共享公开资料缓存及变更消费者。认证、
 及 diff 空白检查通过。以上范围与各子阶段有重叠，不合计为独立测试总数。
 
 ```sh
-IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter V2AuthorPresentationNetworkBenchmarkTests
+IM_RUN_AUTHOR_NETWORK_BENCHMARK=1 IM_AUTHOR_NETWORK_CONNECTIONS=10000 swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter AuthorPresentationNetworkBenchmarkTests
 ```
 
 完整完成条件继续保留；本次 `groupEventPull` 压测不证明最新可见消息恢复、所有消息事件
@@ -503,7 +503,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 swift 
 | `roomLatestVisibleBatch` | 只对当前选中的消息房间提取作者；先核对请求/返回房间集合与快照合同，正文成功写出后才提交提示 |
 | 个人 `syncPull`、`snapshotPagePull` | 不新增公共消息或作者补充路径；真实 PostgreSQL 拒绝测试证明公共投影暂停且检查点不推进 |
 
-完整编辑提示复用 `V2MessageEditReplacement` 校验：字段缺失、房间/序号/修订/正文不符或
+完整编辑提示复用 `MessageEditReplacement` 校验：字段缺失、房间/序号/修订/正文不符或
 替换状态损坏时不生成提示；不回退到编辑操作者或额外头部中的发送者。共享采样仍受原来的
 事件数、作者数和字节上限约束。最新可见恢复验证 100 个响应房间中位于末尾的 8 个选中房间，
 同一作者在不同房间保留独立上下文；处理或写出期间更换页面后，旧回复不触发资料读取。
@@ -515,7 +515,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 swift 
 通过；模块边界、Actor 序列化边界、文档结构/链接和差异空白检查通过。
 
 ```sh
-PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_native_postgres.sh --filter 'V2AuthorPresentationGatewayTests|V2AuthorPresentationIngressTests|V2RoomLatestVisible|rejectsPublicProjection'
+PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_test bash scripts/test_server_native_postgres.sh --filter 'AuthorPresentationGatewayTests|AuthorPresentationIngressTests|RoomLatestVisible|rejectsPublicProjection'
 ```
 
 日志：`/tmp/im-author-entrypoint-postgres-02.log`、`/tmp/im-author-entrypoint-gateway-01.log`。
@@ -525,7 +525,7 @@ PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_nati
 
 ### 富资料确认缓存容量
 
-真实 TLS 压测增加可选 `IMV2_AUTHOR_NETWORK_RICH_METADATA=1`：79 字节公开昵称、稳定头像
+真实 TLS 压测增加可选 `IM_AUTHOR_NETWORK_RICH_METADATA=1`：79 字节公开昵称、稳定头像
 描述、20 KiB 预期文件大小和带 256 字节模拟凭据的短期下载计划。接收端校验并安装描述后
 确认；实际不下载图片，授权与资料变更仍为夹具，不能据此声称完成 SQL 或 CDN 容量验收。
 
@@ -547,7 +547,7 @@ PGHOST=127.0.0.1 PGPORT=55449 PGUSER=im_v2_test bash scripts/test_v2_server_nati
 由可见兴趣重试恢复，不能据此声称不存在排队或重试。
 
 ```sh
-IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_AUTHOR_NETWORK_RICH_METADATA=1 swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter V2AuthorPresentationNetworkBenchmarkTests
+IM_RUN_AUTHOR_NETWORK_BENCHMARK=1 IM_AUTHOR_NETWORK_CONNECTIONS=10000 IM_AUTHOR_NETWORK_RICH_METADATA=1 swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter AuthorPresentationNetworkBenchmarkTests
 ```
 
 日志：`/tmp/im-author-network-rich10000-01.log`（失败）、
@@ -568,7 +568,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_A
 的验收。App 续期与解码竞态证据仍见前述独立阶段。
 
 ```sh
-IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_AUTHOR_NETWORK_RICH_METADATA=1 IMV2_AUTHOR_NETWORK_RENEWALS=3 swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter V2AuthorPresentationNetworkBenchmarkTests
+IM_RUN_AUTHOR_NETWORK_BENCHMARK=1 IM_AUTHOR_NETWORK_CONNECTIONS=10000 IM_AUTHOR_NETWORK_RICH_METADATA=1 IM_AUTHOR_NETWORK_RENEWALS=3 swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter AuthorPresentationNetworkBenchmarkTests
 ```
 
 日志：`/tmp/im-author-network-renew10000-01.log`。最终相关回归 97 项、12 个 suite 通过
@@ -583,15 +583,15 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_A
 记录 `verified-linux-release`、七个程序和空 `sourceDrift`。此状态本身只证明构建，
 不代表服务端业务链路已在 Linux 上验收。
 
-随后将同一产物打包到本地 Linux amd64 镜像，通过 `verify_v2_linux_release.py` 在无网络的
+随后将同一产物打包到本地 Linux amd64 镜像，通过 `verify_linux_release.py` 在无网络的
 临时容器中检查产物哈希、固定 SDK 运行库和全部七个程序的动态依赖，并实际运行图像 worker：
 640×480 源图生成 320×240 与 640×480 两档预览，结果写入同目录的 `runtime-verification.json`，
 状态为 `passed-linux-loader-and-worker`，`serviceEndToEndTest` 为 `false`。临时容器由验证器
 清理，本轮镜像标签已删除；本轮启动的测试 VM 在验证后关闭。
 
 ```sh
-python3 scripts/build_v2_linux_release.py --jobs 4
-python3 scripts/verify_v2_linux_release.py build/native-linux-release/runs/20261030T154039Z-cd68f4c7 --docker-context colima-imv2-x86 --runtime-image im-author-linux-20261030:cd68f4c7
+python3 scripts/build_linux_release.py --jobs 4
+python3 scripts/verify_linux_release.py build/native-linux-release/runs/20261030T154039Z-cd68f4c7 --docker-context colima-im-x86 --runtime-image im-author-linux-20261030:cd68f4c7
 ```
 
 第二条命令需要先按[原生 Linux 构建指南](../guides/native-linux-release.md)重新打包该产物，
@@ -602,7 +602,7 @@ python3 scripts/verify_v2_linux_release.py build/native-linux-release/runs/20261
 
 ## 多作者容量、调度与编解码增量
 
-2026-10-31，真实 TLS 压测新增 `IMV2_AUTHOR_NETWORK_AUTHORS=1...8`，默认仍为 1。
+2026-10-31，真实 TLS 压测新增 `IM_AUTHOR_NETWORK_AUTHORS=1...8`，默认仍为 1。
 每个接收者必须安装并确认全部作者，才计入首次完成；资料变化只推进第一名作者，其他
 作者保持原版本。测试分别累计接收者读取和资料键读取，检查头像身份、历史作者集合、
 页面代次以及每次实际应用确认。不可变内容源按实际加载键计数，避免把合批次数误称为
@@ -654,7 +654,7 @@ python3 scripts/verify_v2_linux_release.py build/native-linux-release/runs/20261
 尚未替代真实 ClientKit 页面协调器的容量及抖动验收。
 
 ```sh
-IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_AUTHOR_NETWORK_AUTHORS=8 IMV2_AUTHOR_NETWORK_RICH_METADATA=1 IMV2_AUTHOR_NETWORK_RENEWALS=3 swift test --disable-automatic-resolution --package-path IMV2Server --no-parallel --filter V2AuthorPresentationNetworkBenchmarkTests
+IM_RUN_AUTHOR_NETWORK_BENCHMARK=1 IM_AUTHOR_NETWORK_CONNECTIONS=10000 IM_AUTHOR_NETWORK_AUTHORS=8 IM_AUTHOR_NETWORK_RICH_METADATA=1 IM_AUTHOR_NETWORK_RENEWALS=3 swift test --disable-automatic-resolution --package-path IMServer --no-parallel --filter AuthorPresentationNetworkBenchmarkTests
 ```
 
 日志为 `/tmp/im-author-network-eight10000-renew3.log`。所有本轮测试句柄均已收集退出结果，
@@ -691,7 +691,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_A
 不能列为通过结果。此前 ClientKit 全量诊断为 1,465 项 / 224 个 suite、318 个 issue；
 其中大量 SyncEngine 测试仍使用被移除的公共个人流和公共个人快照合同。随后整包复查
 运行 1,467 项 / 224 个 suite（200.613 秒，`/tmp/im-personal-boundary-client-full-02.log`），
-仍有 54 个测试、240 个 issue，全部位于 `V2SyncEngineTests`；其他 suite 未报告失败。
+仍有 54 个测试、240 个 issue，全部位于 `SyncEngineTests`；其他 suite 未报告失败。
 该结果是继续迁移夹具前的诊断，不能称为整包通过。整包回归与旧路径清理尚未完成。
 随后迁移消息页原子回滚、整数边界、个人重置保留撤回/反应、可用性驱动同步与重启重放，
 12 项聚焦通过（1.890 秒，`/tmp/im-personal-boundary-migration-10.log`）。又迁移撤回后
@@ -747,7 +747,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_A
 ## 多网关运行时与真实慢连接
 
 2026-10-31，扩展同一个 TLS 容量测试，增加显式开关
-`IMV2_RUN_AUTHOR_MULTI_GATEWAY_BENCHMARK=1`。每个节点拥有独立 runtime、dispatcher、
+`IM_RUN_AUTHOR_MULTI_GATEWAY_BENCHMARK=1`。每个节点拥有独立 runtime、dispatcher、
 资料缓存、连接注册表、监听 socket 和 event loop；共享的只有确定性资料/变更源。
 客户端先完成全部连接，再集中发布可见作者。建连最多同时保留 128 个未完成握手，
 这不是建连风暴或内核 accept 队列容量测试。
@@ -791,7 +791,7 @@ IMV2_RUN_AUTHOR_NETWORK_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_A
 已经验收。原完成条件继续保留，功能默认关闭。
 
 ```sh
-IMV2_RUN_AUTHOR_MULTI_GATEWAY_BENCHMARK=1 IMV2_AUTHOR_NETWORK_CONNECTIONS=10000 IMV2_AUTHOR_NETWORK_GATEWAYS=2 IMV2_AUTHOR_NETWORK_SLOW_PER_GATEWAY=50 IMV2_AUTHOR_NETWORK_AUTHORS=8 swift test --disable-automatic-resolution --package-path IMV2Server --jobs 4 --no-parallel --filter V2AuthorPresentationNetworkBenchmarkTests
+IM_RUN_AUTHOR_MULTI_GATEWAY_BENCHMARK=1 IM_AUTHOR_NETWORK_CONNECTIONS=10000 IM_AUTHOR_NETWORK_GATEWAYS=2 IM_AUTHOR_NETWORK_SLOW_PER_GATEWAY=50 IM_AUTHOR_NETWORK_AUTHORS=8 swift test --disable-automatic-resolution --package-path IMServer --jobs 4 --no-parallel --filter AuthorPresentationNetworkBenchmarkTests
 ```
 
 ## App 全目标回归与基线差异
@@ -810,7 +810,7 @@ target，512 个测试、65 个套件，70.253 秒，只剩 1 个 issue。上述
 页面接线、真实 Keychain 测试均通过；没有修改工程的签名配置或 entitlements。
 证据为 `/tmp/im-author-full-app-02.log` 和 `/tmp/im-author-full-app-02.xcresult`。
 
-剩余失败是 `V2ResourceManagementStoreTests.downloadNetworkSettingsPersistAndFailedSaveLeavesConfirmedValues`：
+剩余失败是 `ResourceManagementStoreTests.downloadNetworkSettingsPersistAndFailedSaveLeavesConfirmedValues`：
 默认自动下载类别为 `[]`，仅启用视频后得到 `[.video]`，旧断言却要求 `[.image, .video]`。
 `git show HEAD` 同时确认生产默认值和该断言已存在于提交基线，两个文件均未因本轮工作修改。
 按“不顺手修复无关测试”的约束保留此差异，不能把本次 App 全目标结果写成全部通过。
@@ -818,12 +818,12 @@ target，512 个测试、65 个套件，70.253 秒，只剩 1 个 issue。上述
 
 ## 当前客户端 schema 与资料导入清理
 
-2026-10-31，移除 `V2LocalProfileDisplayJournal.load` 从无上下文 `v2_profile_views`
+2026-10-31，移除 `LocalProfileDisplayJournal.load` 从无上下文 `profile_views`
 自动导入展示值的兼容分支、仅供该分支使用的构造器和导入标记表。恢复现在是纯读取，
 展示事实只能来自已接受的上下文资料；清空后不会从其他资料表重新出现。已有新格式的
 展示事实仍能重启恢复，拒绝、隐藏和晚到旧响应的栅栏继续保留。
 
-主 SQLite schema 收敛到一次 `createCurrentV2Schema`：本地展示表与触发器直接建入，
+主 SQLite schema 收敛到一次 `createCurrentSchema`：本地展示表与触发器直接建入，
 图片尺寸列及完整约束直接定义在原件表中，不再追加三个升级 migration。没有给旧库
 增加修复、回填或静默重建路径。真实建表检查得到 282 个 schema 对象，已审查新 DDL
 并更新指纹；资源 schema 参考库使用同一份建表定义。
@@ -869,24 +869,24 @@ Actor 网络或万人业务链路验收。
 `/tmp/im-author-linux-runtime-20261031.log`。复现：
 
 ```sh
-python3 scripts/build_v2_linux_release.py --jobs 4
-python3 scripts/verify_v2_linux_release.py build/native-linux-release/runs/20261030T183500Z-a8315c7f --docker-context colima-imv2-x86 --runtime-image im-author-linux-20261031:a8315c7f
+python3 scripts/build_linux_release.py --jobs 4
+python3 scripts/verify_linux_release.py build/native-linux-release/runs/20261030T183500Z-a8315c7f --docker-context colima-im-x86 --runtime-image im-author-linux-20261031:a8315c7f
 ```
 
 验证命令前须按[构建指南](../guides/native-linux-release.md)将该产物重新打包为对应本地镜像。
-验证产生的容器和本轮镜像已清理，本轮启动的 `imv2-x86` VM 已恢复停止状态；
+验证产生的容器和本轮镜像已清理，本轮启动的 `im-x86` VM 已恢复停止状态；
 清理日志为 `/tmp/im-author-linux-cleanup-20261031.log`。
 
 ## 普通资料广播退役与安全失效分离
 
-2026-10-31，canonical schema 更新为 `im-v2-current-76`。公共发布表只保留发布序号、
+2026-10-31，canonical schema 更新为 `im-current-76`。公共发布表只保留发布序号、
 来源事件、作者、资料版本和创建时刻；普通改名及头像绑定不再创建逐接收者工作。
 各网关继续通过独立游标消费该日志，按当前可见作者重新核权和分发。发布日志按保留期
 清理，不依赖消费者 claim/completed；过期缺口仍由现有 head 检测并重读可见集合。
 
 新增 `profile_security_invalidation_outbox`，仅允许 hidden/suspended/deleted。
 账号停用事务同时提交资料状态、公共变更和安全任务，任一写入失败都回滚。
-[V2ProfileSecurityInvalidationWorker](../../IMV2Server/Sources/IMV2ServerInfrastructure/V2ProfileSecurityInvalidationWorker.swift)
+[ProfileSecurityInvalidationWorker](../../IMServer/Sources/IMServerInfrastructure/ProfileSecurityInvalidationWorker.swift)
 取代旧 worker，仅向已有私聊对端写入 `profile_invalidation`；保留租约、分页预算、
 投递后检查点、当前用户分片路由和幂等重放，不再复制名称或写入普通资料变更投影。
 首次私聊身份的 `direct_room_profile` 仍由原房间建立流程生成，不属于此普通更新广播。
@@ -935,8 +935,8 @@ Actor 配置；脚本现生成独立 Operator caller 身份并接入当前策略
 网关进程的身份。没有修改 Operator 的生产授权逻辑。
 
 协议生成物、模块/Actor 序列化边界、文档结构/链接与 diff 空白检查通过。静态 Actor
-文件清单仍有三个提交基线已经不存在的引用：`V2RoomActivationLeaseStore.swift`、
-`PostgresV2RoomActivationStore.swift`、`PostgresV2RoomActivationTests.swift`；本轮只更新了
+文件清单仍有三个提交基线已经不存在的引用：`RoomActivationLeaseStore.swift`、
+`PostgresRoomActivationStore.swift`、`PostgresRoomActivationTests.swift`；本轮只更新了
 资料 worker 的重命名，没有改动这三个引用或其对应代码，不能把该清单门禁记为通过。
 
 客户端失效载荷的可选状态/active 默认解码及对应乱序、快照问题已在下一节处理。
@@ -977,13 +977,13 @@ App 聚焦回归 38 项、4 个套件通过（12.428 秒），证据为
 `/tmp/im-author-security-linux-runtime-03.log`。这是产物运行验证，`serviceEndToEndTest=false`，
 不替代服务端真实链路或万人容量验收。
 
-本轮验收容器已退出、临时镜像已删除，原先停止的 `imv2-x86` 虚拟机已恢复停止状态；
+本轮验收容器已退出、临时镜像已删除，原先停止的 `im-x86` 虚拟机已恢复停止状态；
 `/tmp/im-author-security-linux-runtime-cleanup-03.json` 保存清理结果。文档结构、链接和
-diff 空白检查通过。未修改用户在 `V2RootView.swift` 的既有改动。
+diff 空白检查通过。未修改用户在 `RootView.swift` 的既有改动。
 
 ## 真实 ClientKit 冷启动与容量分层证据
 
-2026-10-31：新增 `verify_v2_live_resource_authors.py --author-capacity N`，使用自建
+2026-10-31：新增 `verify_live_resource_authors.py --author-capacity N`，使用自建
 PostgreSQL、真实 Account/Gateway/Actor 进程、TLS 1.3 与 ClientKit 的资料仓库、房间及
 页面协调器。只有初始成员/设备/令牌人口由隔离 fixture 填充，连接之后走生产认证、
 SQL 授权、消息历史、资料变更与签名字节下载；不把账户注册吞吐计入此验收。
@@ -1022,7 +1022,7 @@ PostgreSQL `pg_stat_statements` 分开计量公共资料源行和控制授权批
 `/tmp/im-author-capacity-client-full-01.log`）；显式启用的真实服务套件在此常规运行中跳过，
 实际容量结果以上面的独立运行记录为准。App 聚焦 38 项、4 个套件通过（12.439 秒，
 `/tmp/im-author-capacity-app-01.log` 及同名 `.xcresult`）；自建模拟器已删除，清理证据为
-`/tmp/im-author-capacity-app-cleanup.json`。未修改用户的 `V2RootView.swift` 既有改动。
+`/tmp/im-author-capacity-app-cleanup.json`。未修改用户的 `RootView.swift` 既有改动。
 
 ### 多客户端进程与真实冷启动请求放大
 
@@ -1238,7 +1238,7 @@ ClientKit 进程、两个独立 Gateway，35 秒内每个用户持续观察有�
 同时复核库存门禁此前报告的三条缺失路径：它们均已在既有提交 `0bd67fd2` 退役，
 对应旧 SQL 激活租约合同、存储和测试。所有权清单现按既有 `retiredPath/replacedBy`
 格式指向现行 placement 合同、Host 生命周期、数据库恢复和对应测试，未修改门禁脚本。
-`check_v2_virtual_actor_inventory.py` 通过：382 个活动文件、30 个 writer ID、44 个静态
+`check_virtual_actor_inventory.py` 通过：382 个活动文件、30 个 writer ID、44 个静态
 来源声明、36 行能力目录及 231 个 DTO；这只修复静态清单，不代表运行时验收完成。
 
 万人复测 `/tmp/im-author-capacity-10000-p12-g4-release-05` 已实际运行并失败，未改变容量
@@ -1306,7 +1306,7 @@ PostgreSQL 已清理，两个清理报告均无失败。运行使用支持 TLS 1
 修复后的 ClientKit 默认全量回归已完成（`/tmp/im-author-clientkit-full-20261031-01.log`）：
 测试框架报告 1,483 项、227 个 suite 通过，耗时 279.645 秒，进程退出码为零。
 需显式启用真实服务的套件/用例按默认配置跳过，不能将该结果代替上述独立万人验收。
-文档结构、链接与 `git diff --check` 通过；未改动用户已有的 `V2RootView.swift` 修改。
+文档结构、链接与 `git diff --check` 通过；未改动用户已有的 `RootView.swift` 修改。
 
 `/tmp/im-author-capacity-10000-p12-g4-release-08` 使用新增关闭原因采样完成了全部阶段屏障。
 10,000 名用户均完成热消息、35 秒连续续期、无新消息改名、换头像及新头像字节校验；
@@ -1396,12 +1396,12 @@ release-11 无 CPU 采样的万人实测仍因冷阶段失败：客户端 0 记�
 `runtime-verification.json` 为 `passed-linux-loader-and-worker`，网络关闭，
 `serviceEndToEndTest` 为 `false`。日志为 `/tmp/im-author-linux-release-20261031-codec-01.log`、
 `/tmp/im-author-linux-codec-image-01.log` 和 `/tmp/im-author-linux-codec-runtime-01.log`。
-验证容器已由脚本清理，临时镜像已删除，原先停止的 `imv2-x86` 已恢复停止，Docker
+验证容器已由脚本清理，临时镜像已删除，原先停止的 `im-x86` 已恢复停止，Docker
 默认 context 仍为 `default`；清理报告 `/tmp/im-author-linux-codec-cleanup-01.json` 全部成功。
 
 ## 房间读取与回复检查诊断（2026-10-31）
 
-新增显式启用的 `V2RoomProfileCohortPostgresTests.profileCohortReadCosts`，使用真实原生
+新增显式启用的 `RoomProfileCohortPostgresTests.profileCohortReadCosts`，使用真实原生
 Host 生命周期、独立 PostgreSQL 和当前 schema。50 个观察者各有两个目标，拆为 100 个
 单目标请求，其中 46 个允许、54 个拒绝；不是生产万人全允许场景的替代。各阶段预热十次、
 测量一百次，输出平均值、分位数和计数，不输出账号、房间或授权数据。
@@ -1549,7 +1549,7 @@ release-14 已退出失败。四个生产程序构建通过；全部 10,000 名�
 下文；这不等于已验证的万人性能修复。
 
 批次填充版原生 release 测试产品构建通过（781.34 秒），新增 250 人测试通过（0.048 秒）。
-更广回归随后在 `V2AuthorProfileChangeDeliveryTests.nicknameRoomScope` 的测试适配器
+更广回归随后在 `AuthorProfileChangeDeliveryTests.nicknameRoomScope` 的测试适配器
 `fixtureBatch` 崩溃；该轮不是测试通过。独立筛选再次复现同一崩溃。调试器定位为两个
 并行结果整理时，索引 1 不存在；当前任务并未取消。因此撤回最初的取消假设，并主动
 中断其尚未完成的测试构建（父进程退出 130，遗留的自建编译子进程单独停止并确认退出）。
@@ -1606,7 +1606,7 @@ Linux 复核产物为 `build/native-linux-release/runs/20261031T081942Z-65c761f6
 构建合计 238.930 秒，manifest 为 `verified-linux-release`，构建时 `sourceDrift` 为空。
 随后 Linux amd64 容器在无网络环境中验证七个程序的哈希与动态依赖，并实际生成两档
 PNG；`runtime-verification.json` 为 `passed-linux-loader-and-worker`，业务端到端标记
-仍为 `false`。临时镜像已删除，`imv2-x86` 已恢复停止，默认 Docker context 保持 `default`，
+仍为 `false`。临时镜像已删除，`im-x86` 已恢复停止，默认 Docker context 保持 `default`，
 清理报告 `/tmp/im-author-linux-dispatch-fill-cleanup-01.json` 全部成功。之后的上述修改仅
 涉及测试夹具，生产源文件未变；不将此次 Linux 加载验证当作万人稳定性通过。
 
@@ -1662,7 +1662,7 @@ ClientKit 进程、一万用户设备、120 秒续期和头像替换条件；启
 资料 HTTP、收到 193 次响应，公共资料源五批五行，控制读取 466 批。冷房间 SQL 为
 278 次、21,359 行、共 146.017 ms；房间 RPC 257 次、平均 21.664 ms。热消息阶段没有
 新增资料 HTTP 或公共资料源读取。随后十二个客户端进程都在连续许可检查的
-`V2LiveAuthorCapacityTests.swift:549` 报告 `cachedSnapshot` 为空；这表示每个进程至少
+`LiveAuthorCapacityTests.swift:549` 报告 `cachedSnapshot` 为空；这表示每个进程至少
 观察到一个失效展示，不代表同一时刻全部一万人的许可均失效。未完成 120 秒续期，也
 未到达无消息改名、换头像或字节校验，不能沿用 release-15 的通过结论。
 
@@ -1775,7 +1775,7 @@ SIGTERM。服务、客户端进程组及 PostgreSQL 全部排空，cleanup 零�
 ## 房间资料改用一致快照读取（2026-10-31）
 
 沿着 release-19 的房间执行计时检查，发现资料只读路径仍执行 BEGIN、超时设置、持久
-归属行锁和 COMMIT。项目的房间订阅源已经使用 `v2WithRoomSnapshotConnection`，以
+归属行锁和 COMMIT。项目的房间订阅源已经使用 `withRoomSnapshotConnection`，以
 单条 SELECT 同时读取并验证持久数据归属及业务快照；资料检查可以复用这一已存在的
 物理连接生命周期，而不需要阻塞在未提交写入的房间行锁后。
 
@@ -1793,7 +1793,7 @@ SIGTERM。服务、客户端进程组及 PostgreSQL 全部排空，cleanup 零�
 Debug 构建通过（39.61 秒）。`/tmp/im-author-room-snapshot-green-postgres-01/tests.log`
 真实 PostgreSQL 组合 108 项、13 套件通过（13.054 秒，无跳过），包含共用单语句读取
 机制的截止排空、退休后拒绝及并发写入测试。数据库停止和私有目录删除成功。模块边界、
-Actor 序列化及差异格式检查通过，用户的 `V2RootView.swift` 仍保持 0 增加 / 7 删除。
+Actor 序列化及差异格式检查通过，用户的 `RootView.swift` 仍保持 0 增加 / 7 删除。
 
 同一 Debug 微基准的 adapter 均值为 7.701 毫秒，前轮为 7.731 毫秒，不能据此声称
 单次执行更快。并发写入的两个参数用例在独立 PostgreSQL 中连续十轮通过，证据
@@ -1837,7 +1837,7 @@ glibc SDK 和四个构建任务完成七产品构建；各产品构建时间合�
 分发的 Linux 业务端到端测试。
 
 `/tmp/im-author-linux-room-snapshot-01/cleanup.json` 确认本轮临时镜像已删除、原先
-停止的 `imv2-x86` 验证虚拟机恢复停止、Docker context 仍为 `default`，验证退出 0。
+停止的 `im-x86` 验证虚拟机恢复停止、Docker context 仍为 `default`，验证退出 0。
 没有发布或开启功能流量。原有万人冷启动、真实故障/慢连接组合及最终审计要求保持不变。
 
 ## 饱和队列调度与房间失败定位（2026-10-31）
@@ -1963,9 +1963,9 @@ SQL 228 次、20,574 行，数据库实际执行累计 153.464 毫秒。进程 0
 
 - 每个网关挑选少量真实 TLS 客户端，在字节读取边界暂停消费，以有界历史响应填充
   套接字缓冲；只暂停资料应用或 ACK 不算 TCP 背压。已有
-  `im_v2_room_subscription_head_delivery_total{stage="socketNotWritable"}` 和
-  `im_v2_gateway_foreground_nonwritable_deferrals_total` 指标可证明服务端通道实际不可写，无需为测试改变生产写入行为。
-- 仅在夹具自建 PostgreSQL 中短时锁住 `im_v2.user_contact_aliases`，让资料控制查询
+  `im_room_subscription_head_delivery_total{stage="socketNotWritable"}` 和
+  `im_gateway_foreground_nonwritable_deferrals_total` 指标可证明服务端通道实际不可写，无需为测试改变生产写入行为。
+- 仅在夹具自建 PostgreSQL 中短时锁住 `im.user_contact_aliases`，让资料控制查询
   真实等待/超时；用固定上限和 finally 释放，避免锁公共账号身份表而混入登录故障。
   同时经生产消息入口发送消息，验证正常接收者能确认、收到提示并补拉正文。
 - 故障释放后，正常与慢客户端均须取得最新资料；保留旧许可原截止，拒绝迟到旧版本，
@@ -2029,11 +2029,11 @@ Linux x86_64 Release 产品，构建累计 216.548 秒，manifest 为
 动态依赖均可解析；实际图片 worker 在禁网容器中把 640×480 PNG 生成 320×240 和
 640×480 两档产物。该项明确 `serviceEndToEndTest=false`，不能当作 Linux 业务全链路。
 `/tmp/im-author-linux-final-01/cleanup.json` 确认只删除本轮镜像、关闭本轮启动的
-`imv2-x86` VM，Docker 默认 context 保持 `default`，验证退出 0。
+`im-x86` VM，Docker 默认 context 保持 `default`，验证退出 0。
 
 最终 Protocol 54 与 Actor protobuf 生成一致性、协议文档、schema readiness 表覆盖、
 服务模块边界（零迁移例外）、Actor 序列化边界、文档结构/链接及差异空白门禁通过。
-Python 夹具 18 项通过。未修改用户已有的 `V2RootView.swift` 七行删除；没有提交、
+Python 夹具 18 项通过。未修改用户已有的 `RootView.swift` 七行删除；没有提交、
 部署、开启生产流量或修正无关 App 下载设置基线断言。
 
 ## 完成条件逐项核对（2026-10-31，本地范围完成）
@@ -2042,10 +2042,10 @@ Python 夹具 18 项通过。未修改用户已有的 `V2RootView.swift` 七行�
 
 | 条件 | 实现与覆盖证据 | 当前判断 |
 | --- | --- | --- |
-| 1. 实时、历史和恢复入口 | `V2AuthorPresentationGatewayTests` 覆盖群/私聊原消息与完整编辑、已准备历史响应和最新可见消息；个人同步拒绝公共正文。真实群消息/历史由 release-24 覆盖，私聊及编辑另见此前 54 项真实 PostgreSQL 回归 | 已有组件与真实边界证据；不声称生产全链路 |
-| 2. 实际应用确认与省略 | `V2AuthorPresentationContextTests`、`V2AuthorProfileChangeDeliveryTests` 覆盖早到 ACK、失败写入、旧 view、变更期间旧 writer；新原子激活由 82 项客户端回归覆盖；release-24 冷/热资料 HTTP 为零 | 已验证 |
+| 1. 实时、历史和恢复入口 | `AuthorPresentationGatewayTests` 覆盖群/私聊原消息与完整编辑、已准备历史响应和最新可见消息；个人同步拒绝公共正文。真实群消息/历史由 release-24 覆盖，私聊及编辑另见此前 54 项真实 PostgreSQL 回归 | 已有组件与真实边界证据；不声称生产全链路 |
+| 2. 实际应用确认与省略 | `AuthorPresentationContextTests`、`AuthorProfileChangeDeliveryTests` 覆盖早到 ACK、失败写入、旧 view、变更期间旧 writer；新原子激活由 82 项客户端回归覆盖；release-24 冷/热资料 HTTP 为零 | 已验证 |
 | 3. 公共内容共享与独立授权 | 不可变版本缓存与同键合并，控制域和房间域分别批量查询；最新 153 项真实 PostgreSQL 回归保持权限、签发期间撤权、房间归属与期限检查；release-24 冷公共源为每网关一行，权限查询仍按接收者执行 | 已验证 |
-| 4. 原子变更与无消息更新 | `PostgresV2AuthorProfileChangeTests` 覆盖回滚、提交顺序、独立网关游标和保留缺口；`V2AuthorProfileChangeDeliveryTests` 覆盖初读/写入竞态和刷新义务；release-24 全员无消息改名及换头像通过 | 已验证 |
+| 4. 原子变更与无消息更新 | `PostgresAuthorProfileChangeTests` 覆盖回滚、提交顺序、独立网关游标和保留缺口；`AuthorProfileChangeDeliveryTests` 覆盖初读/写入竞态和刷新义务；release-24 全员无消息改名及换头像通过 | 已验证 |
 | 5. 版本和拒绝边界 | 独立公共、群昵称、备注、关系和双向拉黑下限；`independentVersionFloors`、`bilateralControlVersions` 及客户端权限拒绝/跨上下文测试覆盖旧响应不能恢复授权 | 已验证 |
 | 6. 统一仓库与页面生命周期 | 账号共享协调器、完整 context、页面 nonce 与行引用；82 项 ClientKit、38 项 App 聚焦回归覆盖多页面、后台、结束、换账号和实际任务排空 | 已验证；未把无关 App 基线失败改为通过 |
 | 7. 内容身份与两个期限 | 稳定媒体/变体/摘要身份复用图片，展示和下载许可独立；接收端 7 项因果期限回归、既有头像管线回归与 release-24 实际图片校验 | 已验证 |

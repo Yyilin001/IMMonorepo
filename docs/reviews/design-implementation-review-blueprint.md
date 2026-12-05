@@ -1,4 +1,4 @@
-# IM V2 设计与实现质量审核蓝图
+# IM 设计与实现质量审核蓝图
 
 编制日期：2026-09-25。摸底基线：`f43b548cc5972b6664fc51913efff2a0b5cab8b5`。
 
@@ -13,7 +13,7 @@
 3. **异常后是否能收敛？** 断网、重复、乱序、重启、撤权或资源紧张后，既不越权也不丢失已确认事实。
 4. **用户是否能理解和完成任务？** 界面如实表达持久保存、受理、同步、失败与恢复，主要流程可操作、可访问。
 
-覆盖 `IMApp`、`IMV2ClientKit`、`IMV2Core`、`IMV2Compression`、Server 内部 Actor/HTTP/应用目标、协议、PostgreSQL schema、测试、脚本、依赖补丁和部署运维。
+覆盖 `IMApp`、`IMClientKit`、`IMCore`、`IMCompression`、Server 内部 Actor/HTTP/应用目标、协议、PostgreSQL schema、测试、脚本、依赖补丁和部署运维。
 
 范围控制：
 
@@ -30,11 +30,11 @@
 | 用途 | 权威入口 |
 | --- | --- |
 | 系统与数据流 | [当前系统架构](../current-system-map.md) |
-| 能力和证据等级 | [实现与发布证据](../../IMV2/docs/implementation-status.md) |
+| 能力和证据等级 | [实现与发布证据](../../IM/docs/implementation-status.md) |
 | 既有问题与关闭条件 | [问题状态表](status.md) |
 | 当前生效合同 | [合同索引](README.md) |
 | 验证复现入口 | [运行记录](verification-records.md) |
-| 外部发布限制 | [风险登记表](../../IMV2/docs/10-operations/residual-risk-register.md) |
+| 外部发布限制 | [风险登记表](../../IM/docs/10-operations/residual-risk-register.md) |
 | Actor 实施证据 | [Actor 验证索引](virtual-actor/README.md)、[写者台账](virtual-actor/writer-ledger.md) |
 
 摸底中需要进入首轮核对的事实：
@@ -48,14 +48,14 @@
 
 | 入口 | 基线行数 | 审核目的 |
 | --- | ---: | --- |
-| [GRDBV2LocalSyncStore](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2LocalSyncStore.swift) | 5,261 | 投影归并、事务与恢复职责是否清楚 |
-| [PostgresV2RoomWriteStore](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomWriteStore.swift) | 4,051 | 权限、准入、幂等和事务的组合是否可追踪 |
-| [V2ConversationUI](../../IMApp/IMApp/V2/V2ConversationUI.swift) | 2,580 | 页面渲染与业务编排边界 |
-| [V2ProtobufSyncTransport](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProtobufSyncTransport.swift) | 2,068 | 请求生命周期、映射与错误传播 |
-| [ServerApp main](../../IMV2Server/Sources/IMV2ServerApp/IMV2ServerApp.swift) | 1,837 | 依赖组装、任务所有权与停机顺序 |
-| [V2ConversationDetailStore](../../IMApp/IMApp/V2/V2ConversationDetailStore.swift) | 1,800 | 状态所有权、并发动作与页面身份 |
+| [GRDBLocalSyncStore](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift) | 5,261 | 投影归并、事务与恢复职责是否清楚 |
+| [PostgresRoomWriteStore](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteStore.swift) | 4,051 | 权限、准入、幂等和事务的组合是否可追踪 |
+| [ConversationUI](../../IMApp/IMApp/Features/ConversationUI.swift) | 2,580 | 页面渲染与业务编排边界 |
+| [ProtobufSyncTransport](../../IMClientKit/Sources/IMClientKit/ProtobufSyncTransport.swift) | 2,068 | 请求生命周期、映射与错误传播 |
+| [ServerApp main](../../IMServer/Sources/IMServerApp/IMServerApp.swift) | 1,837 | 依赖组装、任务所有权与停机顺序 |
+| [ConversationDetailStore](../../IMApp/IMApp/Features/ConversationDetailStore.swift) | 1,800 | 状态所有权、并发动作与页面身份 |
 
-上表保留摸底时的基线行数。当前 Gateway 入口已拆分：从 [IMV2ServerApp.swift](../../IMV2Server/Sources/IMV2ServerApp/IMV2ServerApp.swift) 进入，依次审核 [GatewayRuntime](../../IMV2Server/Sources/IMV2ServerApp/GatewayRuntime.swift) 的启动与关闭顺序、[GatewayComposition](../../IMV2Server/Sources/IMV2ServerApp/GatewayComposition.swift) 的依赖组装、[GatewayDatabaseTopology](../../IMV2Server/Sources/IMV2ServerApp/GatewayDatabaseTopology.swift) 的连接池与就绪校验，以及 [GatewayBackgroundWorkers](../../IMV2Server/Sources/IMV2ServerApp/GatewayBackgroundWorkers.swift) 和 `Gateway*Workers.swift` 的任务生命周期。
+上表保留摸底时的基线行数。当前 Gateway 入口已拆分：从 [IMServerApp.swift](../../IMServer/Sources/IMServerApp/IMServerApp.swift) 进入，依次审核 [GatewayRuntime](../../IMServer/Sources/IMServerApp/GatewayRuntime.swift) 的启动与关闭顺序、[GatewayComposition](../../IMServer/Sources/IMServerApp/GatewayComposition.swift) 的依赖组装、[GatewayDatabaseTopology](../../IMServer/Sources/IMServerApp/GatewayDatabaseTopology.swift) 的连接池与就绪校验，以及 [GatewayBackgroundWorkers](../../IMServer/Sources/IMServerApp/GatewayBackgroundWorkers.swift) 和 `Gateway*Workers.swift` 的任务生命周期。
 
 ## 3. 审核组织方式
 
@@ -101,37 +101,37 @@ flowchart LR
 
 ### R02 — 领域类型、协议与输入边界
 
-- **入口：** [Core](../../IMV2Core/Sources/IMV2Core)、[protobuf](../../Protocol/im_realtime/v2/im_v2.proto)、两端 codec、[Compression](../../IMV2Compression/Sources/IMV2Compression)。
+- **入口：** [Core](../../IMCore/Sources/IMCore)、[protobuf](../../Protocol/im_realtime/realtime.proto)、两端 codec、[Compression](../../IMCompression/Sources/IMCompression)。
 - **审核：** ID、revision、sequence、时间单位、范围和空值语义；输入转换是否可触发 trap/溢出；DTO 到领域类型是否丢失约束；错误与未知结果是否准确表达；解压及帧大小是否有界。
 - **验证与交付：** wire/Swift/SQL 边界矩阵，覆盖合法极值、负数或超界、未知枚举、畸形及压缩输入。通过标准是非法外部数据可控拒绝，合法边界往返无损。关联 B01、B29。
 
 ### R03 — 数据所有权、Schema 与事务设计
 
-- **入口：** [schema.sql](../../IMV2/sql/schema.sql)、`V2SchemaReadiness`、主要 Postgres store、control/room/user shard 组装。
+- **入口：** [schema.sql](../../IM/sql/schema.sql)、`SchemaReadiness`、主要 Postgres store、control/room/user shard 组装。
 - **审核：** 主键/唯一约束/外键是否表达真实合同；同库可原子完成的流程是否被拆成恢复状态机；跨库是否错误假定原子性；锁顺序、查询索引、隔离和清理条件是否明确。
 - **验证与交付：** 表与写者映射、关键事务图、clean bootstrap/drift 证据、必要查询计划。通过标准是重复或竞争不能突破持久约束，部分提交可被明确识别和恢复；不新增已排除的在线迁移要求。
 
 ### R04 — 账号、凭据与设备生命周期
 
-- **入口：** `V2DeviceCredentialService`、`V2DeviceSessionService`、账号 HTTP 路由；客户端 `V2AuthSession` 与凭据交接接口。
+- **入口：** `DeviceCredentialService`、`DeviceSessionService`、账号 HTTP 路由；客户端 `AuthSession` 与凭据交接接口。
 - **审核：** 注册、刷新、密码变更、撤销、过期与退出的状态机；401/403 与临时故障；刷新和撤销竞争；已收到凭据后的持久交接；限流、哈希成本及日志脱敏。
 - **验证与交付：** 生命周期/权限矩阵和真实 HTTP/PostgreSQL 专项。通过标准是撤销后旧结果不能恢复有效会话，临时不可用不会误删有效凭据，重复操作不增发独立会话。服务端与 Keychain/真机证据分别结论。关联 B05、B08、B09。
 
 ### R05 — Gateway、TLS/HTTP 与连接生命周期
 
-- **入口：** `V2GatewaySession`、`V2NIOGatewayChannelHandler`、HTTP handler、客户端 TLS connection 与 sync transport。
+- **入口：** `GatewaySession`、`NIOGatewayChannelHandler`、HTTP handler、客户端 TLS connection 与 sync transport。
 - **审核：** 认证到业务入口的身份绑定；请求超时、取消、迟到响应、断线重连与 generation；帧/请求/发送队列上限；慢客户端；事件循环上的阻塞工作。
 - **验证与交付：** 连接状态图及断连、背压、迟到响应专项。通过标准是旧连接不能关闭或污染新连接，单请求取消不误伤会话，缓冲有可执行上限。关联 B14、B17、D01。
 
 ### R06 — Room Virtual Actor 与后台写者
 
-- **入口：** [Actor Runtime](../../IMV2Server/Sources/IMV2ActorRuntime)、[Cluster](../../IMV2Server/Sources/IMV2ActorCluster)、[Application](../../IMV2Server/Sources/IMV2ActorApplication)、`PostgresV2RoomActivationStore`、写者台账。
+- **入口：** [Actor Runtime](../../IMServer/Sources/IMActorRuntime)、[Cluster](../../IMServer/Sources/IMActorCluster)、[Application](../../IMServer/Sources/IMActorApplication)、`PostgresRoomActivationStore`、写者台账。
 - **审核：** RoomID 与物理 Host 分离；ownerEpoch 与 activationEpoch；FIFO、租约、回收、任务取消和停机；认证集群调用；后台 maintenance/import/review 是否执行相同持久 fence。
 - **验证与交付：** 所有生产写者覆盖矩阵；双 Host 分区、旧 Host 恢复、COMMIT 丢 ACK、停机在途事务专项。通过标准是旧激活不能提交，不以内存 Actor 存活证明持久所有权，outcomeUnknown 有稳定重试依据。既有证据先做差异复用，性能另列 R21。
 
 ### R07 — 发送、准入与幂等
 
-- **入口：** `V2RoomRefMessagingClient`、`V2RoomMessagingExecutor`、durable operation owner batcher、`PostgresV2RoomWriteStore`、`PostgresV2SendCompletion`、持久控制授权。
+- **入口：** `RoomRefMessagingClient`、`RoomMessagingExecutor`、durable operation owner batcher、`PostgresRoomWriteStore`、`PostgresSendCompletion`、持久控制授权。
 - **审核：** 普通发送、批量和特殊入口是否遵循相同政策；接受事实是否不可变；重放是否错误重复扣额或产生消息；撤权与提交的先后；回执及指纹保留策略。
 - **验证与交付：** 提交边界图和少量高价值故障用例：提交前中止、提交后丢响应、编辑/撤回后重放、并发相同 ID/不同内容、撤权先完成。通过标准是同一操作只有一个持久业务效果，重放保持原接受结果，清理不重新开放旧 ID。关联 B11、D07。
 
@@ -143,7 +143,7 @@ flowchart LR
 
 ### R09 — 转发与跨 owner 持久工作
 
-- **入口：** [Forwarding](../../IMV2Server/Sources/IMV2ServerInfrastructure/RoomCoordination/Forwarding)、export/import/delivery worker、receipt、operator replay；媒体端口与 R19 联审。
+- **入口：** [Forwarding](../../IMServer/Sources/IMServerInfrastructure/RoomCoordination/Forwarding)、export/import/delivery worker、receipt、operator replay；媒体端口与 R19 联审。
 - **审核：** 来源授权、目标授权与媒体引用在何时冻结/复验；跨库部分成功如何交接；暂时失败/确定失败的分类；终态保留与清理；手工重放的权限和审计。
 - **验证与交付：** 每段 durable handoff 表及断连、媒体状态变化、owner 不可用、重复领取、清理后重试专项。通过标准是不越权复制、不重发已完成效果、不靠跳过事件或手工推进序号恢复。关联 B04、D07。
 
@@ -155,43 +155,43 @@ flowchart LR
 
 ### R11 — 建群、邀请、申请与审批
 
-- **入口：** [Creation](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2RoomBootstrapDomainExecutor.swift)、[Invitations](../../IMV2Server/Sources/IMV2ServerApplication/Room/Invitations)、邀请目录、全局申请配额与 HTTP。
+- **入口：** [Creation](../../IMServer/Sources/IMServerApplication/Room/RoomBootstrapDomainExecutor.swift)、[Invitations](../../IMServer/Sources/IMServerApplication/Room/Invitations)、邀请目录、全局申请配额与 HTTP。
 - **审核：** token 与预览绑定；创建/补目录/重放；申请、取消、审批、拒绝竞争；control 与 owner 路由；额度释放；稳定 seek pagination。
 - **验证与交付：** 生命周期与路由矩阵，独立 control/双 owner PostgreSQL 定向证据。通过标准是成员变化、申请终态和额度一致，重复审批不重复生效，分页不因审核变化失效。B27 按原路由范围复核，不重新附加在线搬迁。关联 B10、B23–B27、D05、D06。
 
 ### R12 — 公开身份、联系人与接收策略
 
-- **入口：** public identity/profile/social/direct messaging 相关 service，ClientKit social outbox/projection，`V2ContactsUI`。
+- **入口：** public identity/profile/social/direct messaging 相关 service，ClientKit social outbox/projection，`ContactsUI`。
 - **审核：** 精确 handle 发现与资料读取授权；好友状态转换；拉黑和陌生人额度；profile 传播；多设备修改；名称搜索、分页和资料 hydration 的范围。
 - **验证与交付：** 发现权限与关系转换矩阵，离线操作、并发拉黑、重复同步和分页更新专项。通过标准是不泄漏隐藏关系或内部 ID，不以 ACK 伪造同步完成，资料读取不隐含全量抓取。
 
 ### R13 — 服务端 Sync、Snapshot 与保留
 
-- **入口：** `PostgresV2SyncStore`、projection worker/store、snapshot artifact builder、log compaction、housekeeping。
+- **入口：** `PostgresSyncStore`、projection worker/store、snapshot artifact builder、log compaction、housekeeping。
 - **审核：** 个人流与公共房间日志职责；checkpoint、固定 base、稳定分页；ACK-before-activate 合同；retained floor 与 token/receipt 的关系；GC 后去重依据是否仍成立。
 - **验证与交付：** 增量/重建/裁剪状态图，跨页崩溃、ACK 丢失、过期重启、清理竞争和撤销设备专项。通过标准是任何已确认游标都有完整持久投影支撑，合法恢复路径不会因裁剪丢失。关联 B03、B06、D08。
 
 ### R14 — 客户端命令 Outbox 与重试
 
-- **入口：** `V2CommandOutbox`、各领域 outbox、`GRDBV2LocalCommandStore`、retry runner、认证 epoch。
+- **入口：** `CommandOutbox`、各领域 outbox、`GRDBLocalCommandStore`、retry runner、认证 epoch。
 - **审核：** 先持久化再发送；并发 flush 的领取所有权；到期唤醒；退避、暂停与显式重试；取消/退出/切账号后旧任务行为；重复 outbox 机制能否安全复用。
 - **验证与交付：** 命令全生命周期矩阵及确定性时钟/进程恢复测试。通过标准是待办不会无唤醒地停留，重试复用原操作身份，账号间隔离明确，持久保存与服务端确认区别可追踪。关联 B07、B13。
 
 ### R15 — 客户端房间恢复与投影一致性
 
-- **入口：** `V2RoomRecoveryRunner/Engine`、`GRDBV2RoomRecoveryStore`、group event sync、account room change inbox、会话恢复验收矩阵。
+- **入口：** `RoomRecoveryRunner/Engine`、`GRDBRoomRecoveryStore`、group event sync、account room change inbox、会话恢复验收矩阵。
 - **审核：** 目录、通知、订阅、正文与摘要的关系；分页预算后的继续调度；通知覆盖失效；成员授予与恢复待办原子性；撤权清理；真实“追平”的定义。
 - **验证与交付：** 实时/pull/reset 等价性与恢复矩阵；重连、漏提示、多设备、冷热启动和规模专项。通过标准是摘要不推进正文游标，预算耗尽后有后继调度，提示全丢仍可恢复，过期任务不能污染新账号。关联 B03、B06、B12、B17、D08。
 
 ### R16 — 本地数据库、搜索与文件生命周期
 
-- **入口：** `GRDBV2LocalSyncStore`、`V2LocalSchema`、`V2MessageSearch`、安装/账号存储路径、媒体与缩略图缓存。
+- **入口：** `GRDBLocalSyncStore`、`LocalSchema`、`MessageSearch`、安装/账号存储路径、媒体与缩略图缓存。
 - **审核：** 主库与派生库边界；已有本地迁移的原子性；搜索结果与消息可见性；稳定排序、历史定位和分页；退出、擦除、重装、锁屏的不同语义。
 - **验证与交付：** 本地资产生命周期表，迁移中断/搜索重建/账号切换及文件实际删除证据。通过标准是不跨账号读取内容、不以退出冒充擦除，搜索不会展示已失去权限的结果，查询与内存消耗有界。关联 B15、B18–B20、D04。
 
 ### R17 — App 状态、导航与任务生命周期
 
-- **入口：** `V2AppStore`、`V2AppRealtimeRuntime`、`V2ConversationDetailStore`、root view、feature environment、session restoration。
+- **入口：** `AppStore`、`AppRealtimeRuntime`、`ConversationDetailStore`、root view、feature environment、session restoration。
 - **审核：** App/feature/页面状态所有权；登录、退出、深链接、弹窗及恢复；generation 与 Task 取消；MainActor 工作量；View 是否承担业务流程；依赖是否有静默伪默认值。
 - **验证与交付：** 状态/导航图及登录竞争、快速页面切换、前后台、关闭页面后的迟到结果专项。通过标准是一个事实有明确所有者，任务随生命周期终止或持久交接，无旧状态覆写和重复导航。遵循 [IMApp 规则](../../IMApp/AGENTS.md)，不机械增加 ViewModel/Repository 层。
 
@@ -203,7 +203,7 @@ flowchart LR
 
 ### R19 — 媒体上传、授权与清理
 
-- **入口：** `V2MediaTransfer`、App attachment/download service，media edge/provider session、scan/review/purge/retention worker。
+- **入口：** `MediaTransfer`、App attachment/download service，media edge/provider session、scan/review/purge/retention worker。
 - **审核：** 上传 grant、设备绑定、扫描就绪、引用、下载与删除的状态机；取消与部分上传；源消息变更/撤权后的授权；临时文件、流式处理和 orphan 清理。
 - **验证与交付：** 媒体生命周期表及扫描失败、过期、断点中止、并发引用/删除、迟到下载专项。通过标准是不引用未就绪或无权媒体，删除条件不破坏仍合法的引用，文件与内存增长有界。本地 provider 证据不能替代生产供应商验收。关联 B04、D04、E03。
 
@@ -314,18 +314,18 @@ flowchart LR
 
 | 用途 | 入口 | 使用时机 |
 | --- | --- | --- |
-| 文档引用与结构 | `bash scripts/check_v2_document_links.sh`、`bash scripts/check_v2_document_structure.sh` | 文档变更 |
-| 协议生成物 | `bash scripts/check_v2_protobuf_generated.sh` | 协议/生成物或相关合同变更 |
-| Actor 台账 | `python3 scripts/check_v2_virtual_actor_inventory.py` | Actor 入口、写者、能力目录变更 |
-| Package 测试 | `bash scripts/run_v2_swift_tests.sh` | 阶段性包级门禁；局部问题先定向测试 |
-| ClientKit 原生测试 | `bash scripts/run_v2_clientkit_native_tests.sh` | 涉及原生客户端语义 |
-| PostgreSQL 建库/漂移 | `bash scripts/test_v2_postgres_schema_bootstrap.sh` | schema/readiness/约束变化 |
-| 真实 PostgreSQL 集成 | `bash scripts/run_v2_postgres_integration.sh` | 事务/授权/恢复；选择正确 Swift 工具链 |
-| Actor Linux 专项 | `bash IMV2/scripts/run_v2_virtual_actor_linux.sh test IMV2Server '<filter-regex>'` | 固定工具链的 Linux 定向验证；先核对实际 suite 名 |
+| 文档引用与结构 | `bash scripts/check_document_links.sh`、`bash scripts/check_document_structure.sh` | 文档变更 |
+| 协议生成物 | `bash scripts/check_protobuf_generated.sh` | 协议/生成物或相关合同变更 |
+| Actor 台账 | `python3 scripts/check_virtual_actor_inventory.py` | Actor 入口、写者、能力目录变更 |
+| Package 测试 | `bash scripts/run_swift_tests.sh` | 阶段性包级门禁；局部问题先定向测试 |
+| ClientKit 原生测试 | `bash scripts/run_clientkit_native_tests.sh` | 涉及原生客户端语义 |
+| PostgreSQL 建库/漂移 | `bash scripts/test_postgres_schema_bootstrap.sh` | schema/readiness/约束变化 |
+| 真实 PostgreSQL 集成 | `bash scripts/run_postgres_integration.sh` | 事务/授权/恢复；选择正确 Swift 工具链 |
+| Actor Linux 专项 | `bash IM/scripts/run_virtual_actor_linux.sh test IMServer '<filter-regex>'` | 固定工具链的 Linux 定向验证；先核对实际 suite 名 |
 | iOS 构建与测试 | `IMApp/Scripts/verify_generic_simulator_build.sh`、`verify_unit_tests.sh`、`verify_ui_tests.sh` | App/ClientKit 阶段验收，通过 bash 运行对应脚本 |
-| 真实本地账号链路 | `bash IMV2/scripts/verify_v2_local_account_stack.sh` | 已按 README 启动隔离栈后 |
-| 最终统一门禁 | `bash scripts/verify_v2.sh` | 约定修复收敛后的同版全仓验收 |
-| 备份逻辑恢复 | `bash IMV2/scripts/test_v2_postgres_logical_restore.sh` | schema/持久恢复；不替代 PITR |
+| 真实本地账号链路 | `bash IM/scripts/verify_local_account_stack.sh` | 已按 README 启动隔离栈后 |
+| 最终统一门禁 | `bash scripts/verify.sh` | 约定修复收敛后的同版全仓验收 |
+| 备份逻辑恢复 | `bash IM/scripts/test_postgres_logical_restore.sh` | schema/持久恢复；不替代 PITR |
 
 执行规则：
 

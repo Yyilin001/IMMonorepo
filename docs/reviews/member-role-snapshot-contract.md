@@ -4,9 +4,9 @@
 
 ## 当前事实来源
 
-公共成员变化和角色变化写入房间日志；只有受影响用户收到个人 membership 状态。`V2UserStateEventKind` 不包含 group_capability，服务端个人投影工作器拒绝公共角色内容。因此旧 fanout 逆序分发回归只能作为历史证据，不能作为当前双流生产合同。
+公共成员变化和角色变化写入房间日志；只有受影响用户收到个人 membership 状态。`UserStateEventKind` 不包含 group_capability，服务端个人投影工作器拒绝公共角色内容。因此旧 fanout 逆序分发回归只能作为历史证据，不能作为当前双流生产合同。
 
-客户端本人资格由 `v2_room_membership_states` 保存修订、来源和撤销状态，成员事件来源和修订由 `v2_member_effects` 保存，`v2_group_member_roles` 按 room/user 保存最新派生角色。本人退出时清理房间投影；重新授予会安排持久恢复。其他成员的角色不能使用本人的资格版本或房间最后一次资料修订作为其版本。
+客户端本人资格由 `room_membership_states` 保存修订、来源和撤销状态，成员事件来源和修订由 `member_effects` 保存，`group_member_roles` 按 room/user 保存最新派生角色。本人退出时清理房间投影；重新授予会安排持久恢复。其他成员的角色不能使用本人的资格版本或房间最后一次资料修订作为其版本。
 
 ## 已修复：较新本人状态与较早成员移除
 
@@ -29,11 +29,11 @@
 
 ## 证据与剩余范围
 
-[V2MemberRoleRecoveryTests](../../IMV2ClientKit/Tests/IMV2ClientKitTests/V2MemberRoleRecoveryTests.swift) 覆盖本人资料较新/较旧与目标角色较新/较旧的四种组合，执行真实房间页落库、个人快照导入/激活、关闭及重开。修复前角色删除和重开两处断言失败；修复后连同本人资格、快照及持久恢复专项共 26 项 / 3 套件通过。详情见[移除证据](verification-records.md#20260919-member-role-profile)。角色身份补充覆盖大小写混合、跨房间、来源序号、非法角色和同版本冲突，修复前18处断言失败，修复后连同相邻恢复与快照专项共29项/3套件通过，见[身份边界证据](verification-records.md#20260919-member-role-identity)。
+[MemberRoleRecoveryTests](../../IMClientKit/Tests/IMClientKitTests/MemberRoleRecoveryTests.swift) 覆盖本人资料较新/较旧与目标角色较新/较旧的四种组合，执行真实房间页落库、个人快照导入/激活、关闭及重开。修复前角色删除和重开两处断言失败；修复后连同本人资格、快照及持久恢复专项共 26 项 / 3 套件通过。详情见[移除证据](verification-records.md#20260919-member-role-profile)。角色身份补充覆盖大小写混合、跨房间、来源序号、非法角色和同版本冲突，修复前18处断言失败，修复后连同相邻恢复与快照专项共29项/3套件通过，见[身份边界证据](verification-records.md#20260919-member-role-identity)。
 
 ## 持久成员记录与快照合并
 
-本地 SQLite 新增 `v2_member_effects`，以来源事件为主键，同时约束 room/user/revision 唯一；保存 add/remove/role、可选角色、规范摘要及可选来源房间序号。摘要绑定规范房间、目标成员、修订、动作/角色、发起者和来源时间，不把个人游标、快照观察者状态或房间展示资料当成成员版本。
+本地 SQLite 新增 `member_effects`，以来源事件为主键，同时约束 room/user/revision 唯一；保存 add/remove/role、可选角色、规范摘要及可选来源房间序号。摘要绑定规范房间、目标成员、修订、动作/角色、发起者和来源时间，不把个人游标、快照观察者状态或房间展示资料当成成员版本。
 
 - 三种事件共用 reducer。逐成员最高修订决定当前角色；remove 和 add 均清除较旧角色（重新加入不继承先前管理员身份），更高修订的角色可重新建立。
 - 较旧事件保留来源证据但不回退显示状态；同修订另一来源、同来源不同摘要或不同已知房间序号使事务失败。
@@ -45,9 +45,9 @@
 
 ## 当前成员名录与页面失效
 
-当前 App 成员列表和发起者管理角色来自 `V2RealtimeGroupMemberDirectory` → `listRoomMembers` → `V2RoutedRoomMembershipDirectoryStore`。服务端按当前成员修订读取权威成员关系，每页重复返回发起者角色，游标绑定房间和修订；此查询不依赖房间事件仍被保留。`v2_group_member_roles` 不是完整成员名录，不能把房间日志投影当作首次安装后的全量名单，也不应因此为每台设备新增全量名录扇出。
+当前 App 成员列表和发起者管理角色来自 `RealtimeGroupMemberDirectory` → `listRoomMembers` → `RoutedRoomMembershipDirectoryStore`。服务端按当前成员修订读取权威成员关系，每页重复返回发起者角色，游标绑定房间和修订；此查询不依赖房间事件仍被保留。`group_member_roles` 不是完整成员名录，不能把房间日志投影当作首次安装后的全量名单，也不应因此为每台设备新增全量名录扇出。
 
-本轮修复 `V2ConversationDetailStore.loadGroupMembers`：
+本轮修复 `ConversationDetailStore.loadGroupMembers`：
 
 - 主动刷新、已确认成员版本/角色变化、FORBIDDEN/NOT_FOUND 后，立即一起清空名单、发起者角色、成员修订和分页状态；重读失败不再保留过期管理能力。
 - 普通分页网络失败未证明旧页失效，可保留已加载页供重试。
@@ -56,9 +56,9 @@
 
 10项 App 成员目录/变更专项通过，包括6种失效/网络参数及3种异常分页参数，见[页面证据](verification-records.md#20260919-member-directory)。这是注入读取器的 App 状态测试，不等同生产名录裁剪或跨分片实测。
 
-成员名录由房间 Actor 提供：[房间查询执行器](../../IMV2Server/Sources/IMV2ServerInfrastructure/Room/Queries/V2ActorRoomQueryExecutor.swift)在激活围栏读事务内调用 [`PostgresV2RoomMembershipDirectoryStore.list`](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2RoomMembershipDirectoryStore.swift)，房间归属由激活租约保证。
+成员名录由房间 Actor 提供：[房间查询执行器](../../IMServer/Sources/IMServerInfrastructure/Room/Queries/ActorRoomQueryExecutor.swift)在激活围栏读事务内调用 [`PostgresRoomMembershipDirectoryStore.list`](../../IMServer/Sources/IMServerInfrastructure/PostgresRoomMembershipDirectoryStore.swift)，房间归属由激活租约保证。
 
-2026-09-24：此前由控制面目录选 owner、从控制库批量读取公开身份、再复核 shard/epoch 的成员名录路由实现（`V2RoutedRoomMembershipDirectoryStore` 及 owner 候选分页 API）在生产中已无调用路径，已删除。
+2026-09-24：此前由控制面目录选 owner、从控制库批量读取公开身份、再复核 shard/epoch 的成员名录路由实现（`RoutedRoomMembershipDirectoryStore` 及 owner 候选分页 API）在生产中已无调用路径，已删除。
 
 [三库专项](verification-records.md#20260919-member-directory-routing)覆盖旧 owner 仍有副本、控制库资料与 owner 旧资料不一致、空日志且裁剪下界为100、迁移后旧游标拒绝、撤销、重新加入以及资料读取期间撤销。9项服务端/数据库测试与11项 App 状态测试通过。这是受控归属切换与读取验证，不是运行中完整 owner 数据搬迁或首次安装 App 整链验收。
 
@@ -133,7 +133,7 @@ B06 仍开放：已知成员事件的持久版本和来源冲突已覆盖；权�
 ## 目录响应绑定扫描轮次与个人流代次
 
 目录原先只核对 scope、游标和拓扑；同一 scope 重扫后首页游标仍为 nil，旧首页可推进新轮次。个人流代次变化也未参与目录提交校验。
-V2RoomRecoveryScan 现捕获 directory_round 和个人流 generation，目录提交必须携带请求前的扫描信息；引擎在网络请求前读取，再原样交给提交入口。
+RoomRecoveryScan 现捕获 directory_round 和个人流 generation，目录提交必须携带请求前的扫描信息；引擎在网络请求前读取，再原样交给提交入口。
 提交事务复核轮次、代次、请求游标和当前游标，失败抛 stalePage，不写待办或推进目录。数据库结构不变。
 两种旧请求复现、65 项恢复回归、真实快照激活七入口参数和目录四事务前后共 8 个 SIGKILL 参数通过，见[证据](verification-records.md#20260920-directory-flight-fence)。
 这关闭了已复现的目录旧轮次/旧代次误提交触发点，不代替整个 B03 的网络/迁移组合验收。

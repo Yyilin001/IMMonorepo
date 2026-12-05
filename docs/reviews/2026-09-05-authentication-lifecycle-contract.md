@@ -6,7 +6,7 @@
 
 ## 已实施的边界
 
-- `V2AuthSessionEpoch` 是不含凭据的进程内 owner UUID + generation。它不同于服务端 session epoch，也不是持久化的退出记录。开始新的账号认证意图或终止/失效旧工作会改变 generation。
+- `AuthSessionEpoch` 是不含凭据的进程内 owner UUID + generation。它不同于服务端 session epoch，也不是持久化的退出记录。开始新的账号认证意图或终止/失效旧工作会改变 generation。
 - `beginEstablishment` 在 account provider 网络请求之前预留本次意图。后开始的认证或 logout fence 会让旧 provider 结果失效。`establish(..., ifCurrent:)` 才可提交该意图的凭据；bootstrap 在 provider 返回、finalizer 返回及打开主库之后核对代次。
 - `credentialIO` 将真实 Keychain/store 的 load/save/delete 串行排队。旧 save 已经进入存储时不会因检查代次而被魔法撤销：它先结束，然后新 save/delete 执行；旧操作结束后也不能更新新会话的内存状态。只在 await 前后比较 generation 不足以保证磁盘最终顺序，因此不能移除这条实际 IO 顺序。
 - 本地 restore/load 单飞，refresh 保持原持久 operation ID 和单飞。网络请求不持有全局凭据 IO 队列；单个调用者取消不会取消所有共享刷新调用者。
@@ -24,23 +24,23 @@
 
 ## 本轮验证
 
-- `V2AuthSessionEpochTests`：旧 load、pending refresh save、successor save、delete 四种实际 store await 被挂起时，新登录最终留在磁盘；旧请求返回 sessionInvalidated，重新创建 auth owner 读取到新账号。
+- `AuthSessionEpochTests`：旧 load、pending refresh save、successor save、delete 四种实际 store await 被挂起时，新登录最终留在磁盘；旧请求返回 sessionInvalidated，重新创建 auth owner 读取到新账号。
 - 覆盖并发 restore 一次实际读取、terminal delete 暂不可用后只重试删除、后开始的账号意图胜出、logout fence 拒绝迟到建立、旧 TLS 拒绝不删除新账号，以及同账号刷新后的旧 token 拒绝不删除新 token。
-- `V2ClientSessionBootstrapperTests` 通过真实 bootstrap 路径挂起 A provider，先完成 B 登录，再释放 A；B 的凭据及 scoped store 保持不变。
+- `ClientSessionBootstrapperTests` 通过真实 bootstrap 路径挂起 A provider，先完成 B 登录，再释放 A；B 的凭据及 scoped store 保持不变。
 - 最终客户端 271 tests / 47 suites 通过，日志 `/private/tmp/im-remediation-auth-epoch-client-verified.log`。App iPhone 17 / iOS 26.2 全量 129 tests / 12 suites 通过，日志 `/private/tmp/im-remediation-auth-epoch-app-verified.log`。
 - `git diff --check` 与当前协议文档门禁通过。没有修改服务端认证协议或部署配置，B08/B09 继续实施中。
 
 ## 已接入的 B09 认证状态观察
 
-- `V2AuthSessionSnapshot` 提供无凭据的完整状态：active、ending、ended。每个 stream 绑定一个不可变 epoch，bufferingNewest(1)；结束时保留该 epoch 最终值并结束 stream，新账号状态不会覆盖尚未消费的旧终止值。迟到订阅可得到已结束/待删除/已替换状态，不会永远停在 ending。
+- `AuthSessionSnapshot` 提供无凭据的完整状态：active、ending、ended。每个 stream 绑定一个不可变 epoch，bufferingNewest(1)；结束时保留该 epoch 最终值并结束 stream，新账号状态不会覆盖尚未消费的旧终止值。迟到订阅可得到已结束/待删除/已替换状态，不会永远停在 ending。
 - 普通状态变化发布给该 epoch 的订阅者。terminal deletion 完成后发送 authenticationRequired；Keychain 删除暂不可用发送 credentialDeletionPending；账号替换发送 superseded。新的 epoch 不能通过旧事件删掉当前凭据。
-- App `V2AuthenticationStateObserver` 拥有一个订阅任务和 observation UUID，重新绑定时取消旧任务；已经排队的旧结果不能调用新处理器。独立 HTTP/后台操作所触发的 refresh 终止也会到达该观察器，不再仅依赖 realtime connect 的 catch。
+- App `AuthenticationStateObserver` 拥有一个订阅任务和 observation UUID，重新绑定时取消旧任务；已经排队的旧结果不能调用新处理器。独立 HTTP/后台操作所触发的 refresh 终止也会到达该观察器，不再仅依赖 realtime connect 的 catch。
 - App 激活时用真实 coherent credentials 中的 epoch 绑定观察器。路由处理先占有退出 gate、推进 UI 尝试代次并隐藏旧账号视图，再停止 runtime/indexer、关闭捕获的 store。authenticationRequired/superseded 只结束旧本地展示，不再次删除“当前”凭据；protectedDataUnavailable 进入解锁恢复；terminal deletion pending 记录现有退出标记后进入待删除状态。
 - `requireAuthenticatedEpoch` 供 restore/激活对已结论的旧 epoch 做错误分类；命令终止操作仍用更严格的 current epoch/token 检查。主库打开期间凭据失效映射 authenticationRequired；临时凭据不可用保持独立分类。App 在会话首次刷新之后再次检查 UI 代次，避免已结束的激活继续启动 Push/实时工作。
 
 ## 观察接线后的验证
 
 - ClientKit 验证慢消费者跨新登录仍得到旧 epoch 的终止值、晚订阅得到已完成的删除待恢复状态，以及主库打开期间发生 revocation 仍返回 authenticationRequired。
-- App 新 suite 4 项直接驱动真实 V2AuthSession 与生产观察器：非 realtime 刷新终止、临时 Keychain 错误与恢复、旧观察任务排队后替换、终止删除失败的独立路由变化。
+- App 新 suite 4 项直接驱动真实 AuthSession 与生产观察器：非 realtime 刷新终止、临时 Keychain 错误与恢复、旧观察任务排队后替换、终止删除失败的独立路由变化。
 - 最终客户端 274 tests / 47 suites，日志 `/private/tmp/im-remediation-auth-observation-client-final.log`；App iPhone 17 / iOS 26.2 全量 133 tests / 13 suites，日志 `/private/tmp/im-remediation-auth-observation-app-final.log`。
 - B09 状态为“已实现待验证”：上述证据覆盖生产观察组件、接线编译和现有回归，尚不是带真实账户服务的完整 App restore/logout/kill/relaunch 验收。B08 的持久 checkpoint、远端专用撤销和离线期限继续实施中。

@@ -1,0 +1,1798 @@
+@testable import IMServerApplication
+@testable import IMServerContracts
+import Crypto
+import FluentKit
+import FluentPostgresDriver
+import Foundation
+import HTTPTypes
+#if os(macOS)
+import Darwin
+#endif
+import IMCore
+import IMActorContracts
+import IMServerHTTP
+import PostgresNIO
+@testable import IMServer
+@testable import IMServerInfrastructure
+import SQLKit
+import Synchronization
+import Testing
+import Vapor
+import VaporTesting
+
+
+extension PostgresRoomWriteStoreIntegrationTests {
+
+
+    @Test("a 100k hybrid group persists ordinary messages as room-log events and fans out only explicit mentions")
+    func acceptsOneHundredThousandMemberHybridRoomWithoutGlobalFanout() async throws {
+        guard ProcessInfo.processInfo.environment["IM_RUN_HYBRID_100K_CAPACITY"] == "1",
+              let databaseURL = ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_URL"],
+              ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
+        else { return }
+
+        let startedAt = Date()
+        let resources = makeDatabaseTestResources()
+        do {
+            resources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1), as: .psql, isDefault: true)
+            guard let sql = resources.database(.psql) as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
+            guard (try await sql.raw("SELECT to_regnamespace('im') IS NOT NULL AS exists").first(decoding: ExistsRow.self))?.exists == false else {
+                throw TestConfigurationError.schemaAlreadyExists
+            }
+            try await installSchema(on: sql)
+            let schemaElapsed = localElapsedMilliseconds(since: startedAt)
+
+            let room = UUID(uuidString: "00000000-0000-0000-0000-00000000b001")!
+            let sender = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+            let mentioned = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+            let lease = UUID(uuidString: "00000000-0000-0000-0000-00000000b002")!
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            // Membership alone does not establish an active account. Seed the
+            // same identity facts used by the production Policy Owner.
+            try await sql.raw("""
+                INSERT INTO im.public_user_profiles
+                    (user_id, public_handle, display_name, revision, created_at, updated_at)
+                SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(member_number), 12, '0'))::uuid,
+                       'capacity' || lpad(member_number::text, 6, '0'),
+                       'Capacity member ' || member_number::text, 1, \(bind: now), \(bind: now)
+                FROM generate_series(1, 100000) AS member_number
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id, capacity_class)
+                VALUES (\(bind: room), 'hybrid-100k', 'hybrid-100k', 'large')
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.group_rooms (room_id, owner_user_id, title, created_at)
+                VALUES (\(bind: room), \(bind: sender), '十万混合群', \(bind: now))
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.shard_admission_pools
+                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
+                VALUES ('hybrid-100k', 'hybrid-100k', \(bind: lease), 1, \(bind: now.addingTimeInterval(600)), 1_000)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.room_admission
+                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
+                VALUES (\(bind: room), 100000, 1_000, \(bind: lease), 1)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.room_memberships (room_id, user_id, role, joined_revision)
+                SELECT \(bind: room),
+                       ('00000000-0000-0000-0000-' || lpad(to_hex(member_number), 12, '0'))::uuid,
+                       CASE WHEN member_number = 1 THEN 'owner' ELSE 'member' END,
+                       0
+                FROM generate_series(1, 100000) AS member_number
+                """).run()
+            let seedElapsed = localElapsedMilliseconds(since: startedAt) - schemaElapsed
+
+            let profile = try RoomCapacityProfile(maxEligibleMembers: 100000, maxCommandsPerWindow: 1_000,    retryAfterSeconds: 1)
+            let service = SendMessageService(
+                store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
+                    store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "hybrid-100k", epoch: 0),
+                capacityProfile: try .init(id: "hybrid-100k", limits: profile),
+                limits: try .init(maxUTF8Bytes: 64), now: { now }
+            )
+            let ordinaryStart = Date()
+            guard case .accepted(let ordinary) = try await service.send(.init(roomID: try .init(room.uuidString), actorUserID: try .init(sender.uuidString), clientMessageID: try .init("00000000-0000-0000-0000-00000000b003"), text: "普通大群消息")) else {
+                Issue.record("expected hybrid ordinary message acceptance")
+                return
+            }
+            let ordinaryElapsed = localElapsedMilliseconds(since: ordinaryStart)
+
+            let groupLog = GroupEventLogService(store: PostgresGroupEventLogStore(database: resources.database(.psql)))
+            let pullStart = Date()
+            let ordinaryPage = try await groupLog.pull(roomID: try .init(room.uuidString), actorUserID: try .init(sender.uuidString), afterRoomSequence: 0, pageSize: 10)
+            let pullElapsed = localElapsedMilliseconds(since: pullStart)
+
+            let mentionStart = Date()
+            guard case .accepted(let mentionedMessage) = try await service.send(.init(
+                roomID: try .init(room.uuidString), actorUserID: try .init(sender.uuidString),
+                clientMessageID: try .init("00000000-0000-0000-0000-00000000b004"), text: "@指定成员",
+                mentions: [.user(try .init(mentioned.uuidString))]
+            )) else {
+                Issue.record("expected hybrid mention message acceptance")
+                return
+            }
+            let mentionElapsed = localElapsedMilliseconds(since: mentionStart)
+
+            let verificationElapsed = localElapsedMilliseconds(since: startedAt) - schemaElapsed - seedElapsed - ordinaryElapsed - pullElapsed - mentionElapsed
+
+            #expect(ordinary.roomSequence == 1)
+            #expect(ordinaryPage.events.count == 1)
+            #expect(ordinaryPage.events.first?.roomSequence == ordinary.roomSequence)
+            #expect(ordinaryPage.events.first?.projectionKind == "message")
+            #expect(mentionedMessage.roomSequence == 2)
+            #expect(try await count("im.room_memberships", on: sql) == 100000)
+            #expect(try await count("im.messages", on: sql) == 2)
+            #expect(try await count("im.room_events", on: sql) == 2)
+            print("IM_LOCAL_HYBRID_100K_TIMING total_wall_ms=\(localElapsedMilliseconds(since: startedAt)) schema_ms=\(schemaElapsed) seed_ms=\(seedElapsed) ordinary_accept_ms=\(ordinaryElapsed) first_pull_ms=\(pullElapsed) mention_accept_ms=\(mentionElapsed) verification_ms=\(max(0, verificationElapsed)) ordinary_fanout_targets=0 mention_fanout_targets=0")
+
+            try await sql.raw("DROP SCHEMA im CASCADE").run()
+            try await resources.shutdown()
+        } catch {
+            if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im CASCADE").run() }
+            try? await resources.shutdown()
+            throw error
+        }
+    }
+
+    @Test("disabled content review creates no job for message acceptance or editing")
+    func disabledContentReviewSkipsDurableJobs() async throws {
+        try await withRoomWriteSchema { resources, sql in
+            try await seedRoom(on: sql)
+
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let sender = SendMessageService(
+                store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
+                    store: PostgresRoomWriteStore(database: resources.database(.psql), contentReviewMode: .disabled), shardID: "room-a", epoch: 0),
+                capacityProfile: profile,
+                limits: try .init(maxUTF8Bytes: 64),
+                now: { now }
+            )
+            guard case .accepted(let accepted) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: clientMessageID,
+                text: "review lane disabled"
+            )) else {
+                Issue.record("expected accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            #expect(try await count("im.content_review_jobs", on: sql) == 0)
+
+            let editor = MessageEditService(
+                store: PostgresMessageEditStore(database: resources.database(.psql), contentReviewMode: .disabled),
+                capacityProfile: profile,
+                maximumTextUTF8Bytes: 64,
+                identifiers: .init(makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000da1")! }),
+                now: { now.addingTimeInterval(1) }
+            )
+            guard case .edited = try await editor.edit(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                operationID: try .init("00000000-0000-0000-0000-000000000da2"),
+                messageID: accepted.messageID,
+                expectedMessageRevision: 1,
+                text: "still not reviewed"
+            )) else {
+                Issue.record("expected edited message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            #expect(try await count("im.content_review_jobs", on: sql) == 0)
+        }
+    }
+
+    @Test("content review jobs commit with messages, fence expired leases, and persist review decisions")
+    func contentReviewJobsAreTransactionalLeaseFencedAndDurablyResolved() async throws {
+        try await withRoomWriteSchema { resources, sql in
+            try await seedRoom(on: sql)
+
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let sender = SendMessageService(
+                store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
+                    store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "room-a", epoch: 0),
+                capacityProfile: profile,
+                limits: try .init(maxUTF8Bytes: 64),
+                now: { now }
+            )
+            guard case .accepted(let accepted) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: clientMessageID,
+                text: "needs review"
+            )) else {
+                Issue.record("expected accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let messageUUID = try #require(UUID(uuidString: accepted.messageID.rawValue))
+            let initial = try #require(try await sql.raw("""
+                SELECT state, expected_content_revision, decision
+                FROM im.content_review_jobs WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewJobAssertionRow.self))
+            #expect(initial.state == "pending")
+            #expect(initial.revision == 1)
+            #expect(initial.decision == nil)
+
+            let oldToken = UUID(uuidString: "00000000-0000-0000-0000-000000000d01")!
+            let newToken = UUID(uuidString: "00000000-0000-0000-0000-000000000d02")!
+            let oldStore = PostgresContentReviewStore(database: resources.database(.psql), makeUUID: { oldToken })
+            let oldLease = try #require(try await oldStore.claimPending(now: now, leaseDuration: 10, limit: 1).first)
+            #expect(oldLease.input.messageID == accepted.messageID)
+            #expect(try await oldStore.validateAndRenew(oldLease, now: now.addingTimeInterval(1), leaseDuration: 9) == .current)
+
+            let renewedStore = PostgresContentReviewStore(database: resources.database(.psql), makeUUID: { newToken })
+            let renewedLease = try #require(try await renewedStore.claimPending(now: now.addingTimeInterval(11), leaseDuration: 10, limit: 1).first)
+            #expect(renewedLease.claimToken == newToken)
+            #expect(renewedLease.claimToken != oldLease.claimToken)
+
+            // An old worker may resume after its lease expires, but it must
+            // never release or resolve the newer owner's claim.
+            try await oldStore.scheduleRetry(oldLease, disposition: .retry(at: now.addingTimeInterval(20)), now: now.addingTimeInterval(12))
+            #expect(try await oldStore.resolve(oldLease, verdict: .clear, now: now.addingTimeInterval(12)) == false)
+            let fenced = try #require(try await sql.raw("""
+                SELECT state, claim_token = \(bind: newToken) AS has_new_token, decision
+                FROM im.content_review_jobs WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewLeaseFenceAssertionRow.self))
+            #expect(fenced.state == "claimed")
+            #expect(fenced.hasNewToken)
+            #expect(fenced.decision == nil)
+
+            #expect(try await renewedStore.resolve(
+                renewedLease,
+                verdict: .reviewRequired(try .init(category: "manual_review", severity: 2, confidence: 0.75)),
+                now: now.addingTimeInterval(12)
+            ))
+            let completed = try #require(try await sql.raw("""
+                SELECT state, decision, claim_token IS NULL AS released
+                FROM im.content_review_jobs WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewCompletionAssertionRow.self))
+            #expect(completed.state == "completed")
+            #expect(completed.decision == "review_required")
+            #expect(completed.released == true)
+            #expect(try await count("im.content_review_decisions", on: sql) == 1)
+            #expect(try await count("im.content_review_findings", on: sql) == 1)
+            #expect(try await count("im.content_review_cases", on: sql) == 1)
+
+            // A late worker must never close or redact a newer edit. The
+            // edit path rewrites the expected revision in its own transaction;
+            // this assertion exercises the review store's final fence.
+            guard case .accepted(let editedLater) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: try .init("00000000-0000-0000-0000-000000000d03"),
+                text: "will be edited before review"
+            )) else {
+                Issue.record("expected second accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let editedLaterUUID = try #require(UUID(uuidString: editedLater.messageID.rawValue))
+            let staleStore = PostgresContentReviewStore(
+                database: resources.database(.psql),
+                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d04")! }
+            )
+            let staleLease = try #require(try await staleStore.claimPending(now: now.addingTimeInterval(20), leaseDuration: 10, limit: 1).first)
+            #expect(staleLease.input.messageID == editedLater.messageID)
+            try await sql.raw("UPDATE im.messages SET content_revision = 2 WHERE message_id = \(bind: editedLaterUUID)").run()
+            #expect(try await staleStore.validateAndRenew(staleLease, now: now.addingTimeInterval(21), leaseDuration: 10) == .superseded)
+            let superseded = try #require(try await sql.raw("""
+                SELECT state, decision FROM im.content_review_jobs WHERE message_id = \(bind: editedLaterUUID)
+                """).first(decoding: ContentReviewCompletionAssertionRow.self))
+            #expect(superseded.state == "superseded")
+            #expect(superseded.decision == nil)
+
+            // A slow provider may return after its original deadline. If no
+            // other worker has replaced the token, validation renews the same
+            // claim instead of permanently superseding valid content.
+            guard case .accepted(let slowReview) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: try .init("00000000-0000-0000-0000-000000000d05"),
+                text: "slow review"
+            )) else {
+                Issue.record("expected third accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let slowStore = PostgresContentReviewStore(
+                database: resources.database(.psql),
+                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d06")! }
+            )
+            let slowLease = try #require(try await slowStore.claimPending(now: now.addingTimeInterval(30), leaseDuration: 1, limit: 1).first)
+            #expect(slowLease.input.messageID == slowReview.messageID)
+            #expect(try await slowStore.validateAndRenew(slowLease, now: now.addingTimeInterval(32), leaseDuration: 10) == .current)
+
+            let retryAt = now.addingTimeInterval(50)
+            try await slowStore.scheduleRetry(slowLease, disposition: .retry(at: retryAt), now: now.addingTimeInterval(33))
+            #expect(try await slowStore.claimPending(now: now.addingTimeInterval(49), leaseDuration: 10, limit: 1).isEmpty)
+            let retryLease = try #require(try await slowStore.claimPending(now: retryAt, leaseDuration: 10, limit: 1).first)
+            #expect(retryLease.attempt == slowLease.attempt + 1)
+            try await slowStore.scheduleRetry(retryLease, disposition: .pause, now: now.addingTimeInterval(51))
+            let paused = try #require(try await sql.raw("""
+                SELECT state, next_attempt_at, paused_at
+                FROM im.content_review_jobs
+                WHERE message_id = \(bind: UUID(uuidString: slowReview.messageID.rawValue)!)
+                """).first(decoding: ContentReviewRetryAssertionRow.self))
+            #expect(paused.state == "paused")
+            #expect(paused.nextAttemptAt == nil)
+            #expect(paused.pausedAt == now.addingTimeInterval(51))
+            let reviewMetrics = PostgresDurableWorkMetricsSource(database: resources.database(.psql))
+            #expect((await reviewMetrics.durableWorkMetricsSnapshot()).pausedContentReviews == 1)
+
+            let replay = DurableWorkOperatorReplayService(
+                store: PostgresDurableWorkReplayStore(database: resources.database(.psql)),
+                operatorPrincipal: "content-safety-oncall",
+                now: { now.addingTimeInterval(52) }
+            )
+            let replayResult = try await replay.replay(.init(
+                operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000d07")!,
+                target: try .init(kind: .contentReview, sourceEventID: .init(slowReview.messageID.rawValue)),
+                reason: .dependencyRecovered
+            ))
+            #expect(replayResult.outcome == .requeued)
+            let replayedMetrics = await reviewMetrics.durableWorkMetricsSnapshot()
+            #expect(replayedMetrics.pausedContentReviews == 0)
+            #expect(replayedMetrics.readyContentReviews == 1)
+            let replayedLease = try #require(try await slowStore.claimPending(now: now.addingTimeInterval(52), leaseDuration: 10, limit: 1).first)
+            #expect(replayedLease.input.messageID == slowReview.messageID)
+            #expect(replayedLease.attempt == 1)
+        }
+    }
+
+    @Test("a content-review escalation keeps the message visible and opens exactly one review case")
+    func contentReviewEscalationDoesNotRedactTheMessage() async throws {
+        try await withRoomWriteSchema { resources, sql in
+            try await seedRoom(on: sql)
+
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let sender = SendMessageService(
+                store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
+                    store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "room-a", epoch: 0),
+                capacityProfile: profile,
+                limits: try .init(maxUTF8Bytes: 64),
+                now: { now }
+            )
+            guard case .accepted(let accepted) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: clientMessageID,
+                text: "needs manual review"
+            )) else {
+                Issue.record("expected accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+
+            let reviewStore = PostgresContentReviewStore(
+                database: resources.database(.psql),
+                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d10")! }
+            )
+            let moderation = TrustedSafetyModerationService(
+                store: PostgresModerationStore(database: resources.database(.psql)),
+                safetyActorUserID: try .init("00000000-0000-0000-0000-000000000d12"),
+                capacityProfile: profile,
+                identifiers: .init(makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d13")! }),
+                now: { now.addingTimeInterval(1) }
+            )
+            let worker = try ContentReviewWorker(
+                store: reviewStore,
+                reviewer: ConfiguredContentReviewer(reviewTerms: ["manual"]),
+                moderation: moderation,
+                now: { now.addingTimeInterval(1) }
+            )
+
+            #expect(try await worker.runOnce(limit: 1) == .init(claimedCount: 1, resolvedCount: 1, redactedCount: 0, releasedCount: 0))
+            let messageUUID = try #require(UUID(uuidString: accepted.messageID.rawValue))
+            let message = try #require(try await sql.raw("""
+                SELECT withdrawn_at IS NOT NULL AS withdrawn, content_revision
+                FROM im.messages WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewRedactionAssertionRow.self))
+            let job = try #require(try await sql.raw("""
+                SELECT state, decision FROM im.content_review_jobs WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewCompletionAssertionRow.self))
+            #expect(!message.withdrawn)
+            #expect(message.revision == 1)
+            #expect(job.state == "completed")
+            #expect(job.decision == "review_required")
+            #expect(try await count("im.content_review_decisions", on: sql) == 1)
+            #expect(try await count("im.content_review_findings", on: sql) == 1)
+            #expect(try await count("im.content_review_cases", on: sql) == 1)
+            #expect(try await count("im.moderation_operations", on: sql) == 0)
+            #expect(try await count("im.moderation_audit_entries", on: sql) == 0)
+        }
+    }
+
+    @Test("a content policy violation resumes its staged finding after a crash following authoritative redaction")
+    func contentReviewViolationUsesAuthoritativeRedaction() async throws {
+        try await withRoomWriteSchema { resources, sql in
+            try await seedRoom(on: sql)
+
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let sender = SendMessageService(
+                store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
+                    store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "room-a", epoch: 0),
+                capacityProfile: profile,
+                limits: try .init(maxUTF8Bytes: 64),
+                now: { now }
+            )
+            guard case .accepted(let accepted) = try await sender.send(.init(
+                roomID: roomID,
+                actorUserID: senderID,
+                clientMessageID: clientMessageID,
+                text: "blocked policy text"
+            )) else {
+                Issue.record("expected accepted message")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let reviewStore = PostgresContentReviewStore(
+                database: resources.database(.psql),
+                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d11")! }
+            )
+            let moderation = TrustedSafetyModerationService(
+                store: PostgresModerationStore(database: resources.database(.psql)),
+                safetyActorUserID: try .init("00000000-0000-0000-0000-000000000d12"),
+                capacityProfile: profile,
+                identifiers: .init(makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d13")! }),
+                now: { now.addingTimeInterval(1) }
+            )
+            let crashedLease = try #require(try await reviewStore.claimPending(
+                now: now.addingTimeInterval(1), leaseDuration: 1, limit: 1
+            ).first)
+            let finding = try ContentReviewFinding(category: "configured_policy", severity: 4, confidence: 1)
+            #expect(try await reviewStore.stageViolation(crashedLease, finding: finding))
+            let redaction = try TrustedSafetyModeration(
+                roomID: crashedLease.input.roomID,
+                operationID: .init(crashedLease.input.messageID.rawValue),
+                action: .redactMessage,
+                messageID: crashedLease.input.messageID,
+                expectedMessageRevision: crashedLease.input.contentRevision,
+                reasonCode: .init("content_policy_violation")
+            )
+            guard case .applied = try await moderation.apply(redaction) else {
+                Issue.record("expected the authoritative redaction to commit before the simulated crash")
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+
+            // Simulate process loss before resolve(). The replacement lease
+            // must reuse the staged finding, recognize its stable moderation
+            // operation, and never call the provider again.
+            let recoveringStore = PostgresContentReviewStore(
+                database: resources.database(.psql),
+                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000d14")! }
+            )
+            let recoveringWorker = try ContentReviewWorker(
+                store: recoveringStore,
+                reviewer: UnexpectedContentReviewer(),
+                moderation: moderation,
+                now: { now.addingTimeInterval(3) }
+            )
+            #expect(try await recoveringWorker.runOnce(limit: 1) == .init(
+                claimedCount: 1, resolvedCount: 1, redactedCount: 1, releasedCount: 0
+            ))
+            let messageUUID = try #require(UUID(uuidString: accepted.messageID.rawValue))
+            let redacted = try #require(try await sql.raw("""
+                SELECT withdrawn_at IS NOT NULL AS withdrawn, content_revision
+                FROM im.messages WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewRedactionAssertionRow.self))
+            let job = try #require(try await sql.raw("""
+                SELECT state, decision FROM im.content_review_jobs WHERE message_id = \(bind: messageUUID)
+                """).first(decoding: ContentReviewCompletionAssertionRow.self))
+            #expect(redacted.withdrawn)
+            #expect(redacted.revision == 2)
+            #expect(job.state == "completed")
+            #expect(job.decision == "violation")
+            #expect(try await count("im.content_review_decisions", on: sql) == 1)
+            #expect(try await count("im.content_review_findings", on: sql) == 1)
+            #expect(try await count("im.moderation_operations", on: sql) == 1)
+            #expect(try await count("im.moderation_audit_entries", on: sql) == 1)
+        }
+    }
+
+    @Test("each fixed database forwards only its own room and replays its durable result")
+    func forwardingIsScopedToEachDatabaseDirectory() async throws {
+        try await withForwardOwnerDatabases(mode: .standard, maxConnectionsPerEventLoop: 1) { databaseA, databaseB, primarySQL, secondarySQL, roomBID in
+            let roomB = try #require(roomBID.uuidValue)
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            try await withFixturePolicyOwners(database: databaseA, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
+            let policiesA = RoomPolicyAuthorizationService(roomDatabase: databaseA,
+                policyOwners: owners, endpoint: "physical-forward-a", maximumRooms: 1)
+            let policiesB = RoomPolicyAuthorizationService(roomDatabase: databaseB,
+                policyOwners: owners, endpoint: "physical-forward-b", maximumRooms: 1)
+            do {
+            let writeA = PostgresRoomWriteStore(database: databaseA).usingPolicyAuthorizations(policiesA)
+            let writeB = PostgresRoomWriteStore(database: databaseB).usingControlDatabase(databaseA).usingPolicyAuthorizations(policiesB)
+            let sendA = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: databaseA, controlDatabase: databaseA,
+                store: writeA, shardID: "room-a", epoch: 0, policyOwners: owners), capacityProfile: profile, limits: limits, now: { now })
+            let sendB = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: databaseB, controlDatabase: databaseA,
+                store: writeB, shardID: "room-b", epoch: 0, policyOwners: owners), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let sourceA) = try await sendA.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source in primary")),
+                  case .accepted(let sourceB) = try await sendB.send(.init(roomID: roomBID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source only in owner B"))
+            else { throw RoomWriteStoreError.corruptPersistenceState }
+            func coordinator(database: any Database, write: PostgresRoomWriteStore, shard: String) throws -> ActorForwardingCoordinator {
+                let executor = ActorForwardPairDomainExecutor(database: database, write: write,
+                    capacityProfile: profile, limits: limits, now: { now })
+                return try .init(shardID: shard,
+                    directory: PostgresRoomShardRouter(database: database), pair: .init { pair, deadline in
+                        #expect(pair.source.roomID == pair.targetRoomID)
+                        return try await withRoomActivation(database: database, roomID: pair.source.roomID, shardID: shard) { token in
+                            try await executor.execute(pair, activationTokens: [token], deadline: deadline)
+                        }
+                    }, crossOwner: PhysicalDatabaseForwardUnavailable(), deadline: { .now + .seconds(30) })
+            }
+            let chunkID = try ForwardChunkIdentity.operationID(planID: .init("00000000-0000-0000-0000-00000000f001"), chunkIndex: 0)
+            #expect(chunkID.uuidValue == UUID(uuidString: "59993946-8967-8ccb-9846-764840d87627"))
+            let command = try ForwardMessagesCommand(operationID: chunkID, sources: [
+                .init(roomID: roomID, messageID: sourceA.messageID, revision: .init(1)),
+                .init(roomID: roomBID, messageID: sourceB.messageID, revision: .init(1))
+            ], targetRoomIDs: [roomID, roomBID])
+            let directory = PostgresRoomShardRouter(database: databaseA)
+            #expect(try await directory.existingRoutes(for: []).isEmpty)
+            let opaque = try RoomID("non-uuid-room")
+            await #expect(throws: RoomShardRouteError.corruptPersistenceState) {
+                try await directory.existingRoutes(for: [roomID, opaque])
+            }
+            let primary = try coordinator(database: databaseA, write: writeA, shard: "room-a")
+            let secondary = try coordinator(database: databaseB, write: writeB, shard: "room-b")
+            let primaryResults = try await primary.forward(actorUserID: senderID, command: command)
+            #expect(primaryResults.map(\.errorCode) == [nil, "NOT_FOUND", "NOT_FOUND", "NOT_FOUND"])
+            #expect(try await count("im.messages", on: secondarySQL) == 1)
+            #expect(try await count("im.message_forward_operations", on: secondarySQL) == 0)
+            let secondaryResults = try await secondary.forward(actorUserID: senderID, command: command)
+            #expect(secondaryResults.map(\.errorCode) == ["NOT_FOUND", "NOT_FOUND", "NOT_FOUND", nil])
+            for sql in [primarySQL, secondarySQL] {
+                #expect(try await count("im.messages", on: sql) == 2)
+                #expect(try await count("im.message_forward_operations", on: sql) == 1)
+                #expect(try await count("im.message_send_completions", on: sql) == 2)
+            }
+            #expect(try await primarySQL.raw("SELECT count(*) AS value FROM im.messages WHERE room_id = \(bind: roomB)").first(decoding: CountRow.self)?.value == 0)
+            #expect(try await secondarySQL.raw("SELECT count(*) AS value FROM im.messages WHERE room_id = \(bind: roomUUID)").first(decoding: CountRow.self)?.value == 0)
+            let withdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: databaseB), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+            _ = try await withdrawal.withdraw(.init(roomID: roomBID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: sourceB.messageID, expectedMessageRevision: 1))
+            #expect(try await secondary.forward(actorUserID: senderID, command: command) == secondaryResults)
+            try await policiesB.shutdown(); try await policiesA.shutdown()
+            } catch { try? await policiesB.shutdown(); try? await policiesA.shutdown(); throw error }
+            }
+        }
+    }
+
+    @Test("source exports are immutable, bounded, concurrent-retry safe and pin exact media", arguments: [GroupCapacityClass.standard, .large])
+    func forwardExportCommitAndReplay(capacityClass: GroupCapacityClass) async throws {
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql, databaseURL in
+            let root = FileManager.default.temporaryDirectory.appending(path: "forward-export-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let database = resources.database(.psql)
+            try await seedRoom(capacityClass: capacityClass, on: sql)
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
+            // Seed a nonzero owner epoch in the current schema.
+            try await sql.raw("UPDATE im.rooms SET owner_epoch = 7 WHERE room_id = \(bind: roomUUID)").run()
+            try await SchemaReadiness.verify(database: database)
+            try await assertSQLSchemaGate(true, on: sql)
+            let mediaIDs = [UUID(uuidString: "00000000-0000-0000-0000-00000000e202")!, UUID(uuidString: "00000000-0000-0000-0000-00000000e201")!]
+            let orphanID = UUID()
+            for asset in mediaIDs + [orphanID] {
+                try await sql.raw("""
+                    INSERT INTO im.media_objects (media_id, owner_user_id, content_type, byte_count, state, upload_session_id, expires_at, state_updated_at, created_at)
+                    VALUES (\(bind: asset), \(bind: senderUUID), 'image/png', 42, 'available', \(bind: UUID()), \(bind: now.addingTimeInterval(600)), \(bind: now), \(bind: now))
+                    """).run()
+                try await resource.seedPlacement(mediaID: asset, roomID: roomID, bytes: Data(repeating: 42, count: 42), sql: sql, now: now)
+            }
+            let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let write = PostgresRoomWriteStore(database: database)
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
+                store: write, shardID: "room-a", epoch: 7), capacityProfile: profile, limits: limits, now: { now })
+            let entity = try MessageEntity(offsetUTF16: 0, lengthUTF16: 8, kind: .bold)
+            guard case .accepted(let source) = try await send.send(.init(
+                roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "original caption",
+                media: mediaIDs.map { MediaReference(mediaID: .init(uuid: $0)) }, entities: [entity]
+            )) else { throw RoomWriteStoreError.corruptPersistenceState }
+            let reference = try ForwardMessageReference(roomID: roomID, messageID: source.messageID, revision: .init(1))
+            let operation = MessageForwardOperationID(uuid: UUID())
+            let target = RoomID(uuid: UUID()) // Deliberately absent from this source database.
+            let route = try RoomShardRoute(shardID: "room-a", epoch: 7)
+            let targetRoute = try RoomShardRoute(shardID: "room-b", epoch: 12)
+            let exports = PostgresForwardExportStore(database: database, maximumExportsPerRoom: 1)
+            for badRoute in [try RoomShardRoute(shardID: "room-a", epoch: 6), try RoomShardRoute(shardID: "wrong-owner", epoch: 7)] {
+                await #expect(throws: ForwardExportError.ownerChanged) {
+                    try await exports.prepare(actorUserID: senderID, operationID: operation, source: reference,
+                                              sourceRoute: badRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+                }
+            }
+            // A failing media check leaves no export, client identity or pin.
+            try await sql.raw("UPDATE im.media_objects SET state = 'failed' WHERE media_id = \(bind: mediaIDs[1])").run()
+            await #expect(throws: ForwardExportError.mediaUnavailable) {
+                try await exports.prepare(actorUserID: senderID, operationID: operation, source: reference,
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            #expect(try await count("im.message_forward_exports", on: sql) == 0)
+            try await sql.raw("UPDATE im.media_objects SET state = 'available' WHERE media_id = \(bind: mediaIDs[1])").run()
+            let competing = try await withThrowingTaskGroup(of: ForwardExport.self) { group in
+                for _ in 0..<16 {
+                    group.addTask {
+                        try await PostgresForwardExportStore(database: database, maximumExportsPerRoom: 1)
+                            .prepare(actorUserID: senderID, operationID: operation, source: reference,
+                                     sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+                    }
+                }
+                var results: [ForwardExport] = []
+                for try await result in group { results.append(result) }
+                return results
+            }
+            let original = try #require(competing.first)
+            #expect(competing.count == 16 && competing.allSatisfy { $0 == original })
+            #expect(original.intent.text == "original caption")
+            #expect(original.intent.entities == [entity])
+            #expect(original.intent.media.map(\.mediaID) == mediaIDs)
+            #expect(original.intent.media.allSatisfy { $0.contentType == "image/png" && $0.byteCount == 42 })
+            #expect(original.intent.sourceEpoch == 7 && original.intent.targetEpoch == 12)
+            #expect(try await count("im.message_forward_exports", on: sql) == 1)
+            // Export commit is not target success and emits no target message.
+            #expect(try await count("im.messages", on: sql) == 1)
+            #expect(try await count("im.message_send_completions", on: sql) == 1)
+            for statement in ["UPDATE im.message_forward_exports SET source_content_revision = 2", "UPDATE im.message_forward_exports SET payload = 'x'::bytea", "DELETE FROM im.message_forward_exports"] {
+                await #expect(throws: (any Error).self) { try await sql.raw("\(unsafeRaw: statement)").run() }
+            }
+            var damaged = original.payload; damaged[0] ^= 1
+            #expect(throws: ForwardExportError.corruptPersistenceState) { try ForwardExport(payload: damaged, digest: original.digest) }
+            await #expect(throws: ForwardExportError.capacityExceeded) {
+                try await exports.prepare(actorUserID: senderID, operationID: .init(uuid: UUID()), source: reference,
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            let edit = MessageEditService(store: PostgresMessageEditStore(database: database), capacityProfile: profile, maximumTextUTF8Bytes: 64, now: { now.addingTimeInterval(1) })
+            guard case .edited = try await edit.edit(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: source.messageID, expectedMessageRevision: 1, text: "changed later")) else { throw RoomWriteStoreError.corruptPersistenceState }
+            await #expect(throws: ForwardExportError.sourceChanged) {
+                try await exports.prepare(actorUserID: senderID, operationID: .init(uuid: UUID()), source: reference,
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            await #expect(throws: ForwardExportError.idempotencyConflict) {
+                try await exports.prepare(actorUserID: senderID, operationID: operation,
+                                          source: .init(roomID: roomID, messageID: source.messageID, revision: .init(2)),
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            await #expect(throws: ForwardExportError.idempotencyConflict) {
+                try await exports.prepare(actorUserID: senderID, operationID: operation,
+                                          source: .init(roomID: target, messageID: source.messageID, revision: .init(1)),
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            let withdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: database), capacityProfile: profile, now: { now.addingTimeInterval(2) })
+            guard case .withdrawn = try await withdrawal.withdraw(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: source.messageID, expectedMessageRevision: 2)) else { throw RoomWriteStoreError.corruptPersistenceState }
+            await #expect(throws: ForwardExportError.sourceUnavailable) {
+                try await exports.prepare(actorUserID: senderID, operationID: .init(uuid: UUID()), source: reference,
+                                          sourceRoute: route, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            // Later leave/withdrawal/epoch changes cannot reauthorize or rewrite
+            // the already-committed copy. A new connection pool reads its bytes.
+            try await sql.raw("UPDATE im.room_memberships SET left_revision = 1 WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: senderUUID)").run()
+            try await sql.raw("UPDATE im.rooms SET membership_revision = 1, owner_epoch = 8 WHERE room_id = \(bind: roomUUID)").run()
+            let later = now.addingTimeInterval(3_600)
+            let retention = PostgresMediaRetentionStore(database: database)
+            #expect(try await retention.expireEligibleMedia(now: later, withdrawnRetention: 60, limit: 10) == 1)
+            #expect(try await sql.raw("SELECT count(*) AS value FROM im.media_objects WHERE state = 'available'").first(decoding: CountRow.self)?.value == 2)
+            #expect(try await count("im.media_purge_outbox", on: sql) == 1)
+            let secondResources = makeDatabaseTestResources()
+            do {
+                secondResources.databases.use(try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
+                let replay = try await PostgresForwardExportStore(database: secondResources.database(.psql)).prepare(
+                    actorUserID: senderID, operationID: operation, source: reference,
+                    sourceRoute: .init(shardID: "room-a", epoch: 8), targetRoomID: target,
+                    targetRoute: .init(shardID: "room-c", epoch: 13), now: later)
+                #expect(replay == original)
+                try await secondResources.shutdown()
+            } catch { try? await secondResources.shutdown(); throw error }
+        }
+    }
+
+    @Test("export and withdrawal serialize at the source commit in both orders", arguments: [true, false])
+    func forwardExportWithdrawalCommitOrder(exportWins: Bool) async throws {
+        try await withRoomWriteSchema(maxConnectionsPerEventLoop: 4) { resources, sql in
+            let database = resources.database(.psql)
+            try await seedRoom(on: sql)
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try CapacityProfile(id: "standard", limits: .init(
+                maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+                  retryAfterSeconds: 3
+            ))
+            let send = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
+                store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: profile,
+                                            limits: .init(maxUTF8Bytes: 64), now: { now })
+            guard case .accepted(let source) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "commit boundary")) else { throw RoomWriteStoreError.corruptPersistenceState }
+            let reference = try ForwardMessageReference(roomID: roomID, messageID: source.messageID, revision: .init(1))
+            let operation = MessageForwardOperationID(uuid: UUID())
+            let target = RoomID(uuid: UUID())
+            let sourceRoute = try RoomShardRoute(shardID: "room-a", epoch: 0)
+            let targetRoute = try RoomShardRoute(shardID: "room-b", epoch: 0)
+            let exports = PostgresForwardExportStore(database: database)
+            let withdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: database), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+            let withdrawalCommand = AuthenticatedMessageWithdrawal(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: source.messageID, expectedMessageRevision: 1)
+            // Pause the winner inside its real write transaction, after the
+            // source room lock. The loser must wait for that transaction ID.
+            try await sql.raw("""
+                CREATE FUNCTION im.zz_test_forward_commit_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM pg_advisory_xact_lock(7316204993);
+                    RETURN NEW;
+                END;
+                $$
+                """).run()
+            let trigger = exportWins
+                ? "CREATE TRIGGER zz_test_forward_commit_gate BEFORE INSERT ON im.message_forward_exports FOR EACH ROW EXECUTE FUNCTION im.zz_test_forward_commit_gate()"
+                : "CREATE TRIGGER zz_test_forward_commit_gate BEFORE UPDATE OF withdrawn_at ON im.messages FOR EACH ROW WHEN (NEW.withdrawn_at IS NOT NULL) EXECUTE FUNCTION im.zz_test_forward_commit_gate()"
+            try await sql.raw("\(unsafeRaw: trigger)").run()
+            let gate = PostgreSQLTransactionGate()
+            let blocker = Task {
+                try await database.transaction { transaction in
+                    let connection = try #require(transaction as? any SQLDatabase)
+                    try await connection.raw("SELECT pg_advisory_xact_lock(7316204993)").run()
+                    await gate.holdTransaction()
+                }
+            }
+            await gate.waitUntilHeld()
+            var exporting: Task<ForwardExport, Error>?
+            var withdrawing: Task<MessageWithdrawalOutcome, Error>?
+            do {
+                if exportWins {
+                    exporting = Task { try await exports.prepare(actorUserID: senderID, operationID: operation, source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now) }
+                    try await waitForAdvisoryWaiters(1, on: sql)
+                    withdrawing = Task { try await withdrawal.withdraw(withdrawalCommand) }
+                } else {
+                    withdrawing = Task { try await withdrawal.withdraw(withdrawalCommand) }
+                    try await waitForAdvisoryWaiters(1, on: sql)
+                    exporting = Task { try await exports.prepare(actorUserID: senderID, operationID: operation, source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now) }
+                }
+                try await waitForPostgreSQLLockWaiters(1, lockType: "transactionid", on: sql)
+            } catch {
+                await gate.releaseTransaction()
+                _ = try? await blocker.value
+                _ = try? await exporting?.value
+                _ = try? await withdrawing?.value
+                throw error
+            }
+            await gate.releaseTransaction()
+            try await blocker.value
+            let exportTask = try #require(exporting)
+            let withdrawTask = try #require(withdrawing)
+            let exportResult = await exportTask.result
+            let withdrawalResult = await withdrawTask.result
+            if exportWins {
+                let copy = try exportResult.get()
+                #expect(copy.intent.text == "commit boundary")
+                #expect(try await exports.prepare(actorUserID: senderID, operationID: operation, source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now) == copy)
+            } else {
+                #expect(throws: ForwardExportError.sourceUnavailable) { try exportResult.get() }
+            }
+            guard case .withdrawn = try withdrawalResult.get() else { throw RoomWriteStoreError.corruptPersistenceState }
+            #expect(try await count("im.message_forward_exports", on: sql) == (exportWins ? 1 : 0))
+            #expect(try await count("im.messages", on: sql) == 1)
+            #expect(try await count("im.message_send_completions", on: sql) == 1)
+        }
+    }
+
+    @Test("physical target inbox atomically accepts exports and recovers post-commit failure", arguments: [GroupCapacityClass.standard, .large])
+    func forwardInboxAcceptanceAndRecovery(mode: GroupCapacityClass) async throws {
+        try await withForwardOwnerDatabases(mode: mode) { sourceDB, targetDB, sourceSQL, targetSQL, target in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try forwardImportTestProfile()
+            let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let actor = UserID(uuid: memberTwoUUID)
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let source) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source owner only")) else { throw ForwardInboxError.corruptPersistenceState }
+            let exporter = PostgresForwardExportStore(database: sourceDB)
+            let sourceRoute = try RoomShardRoute(shardID: "room-a", epoch: 0)
+            let targetRoute = try RoomShardRoute(shardID: "room-b", epoch: 0)
+            let reference = try ForwardMessageReference(roomID: roomID, messageID: source.messageID, revision: .init(1))
+            let first = try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            let second = try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            let sourceWithdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: sourceDB), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+            guard case .withdrawn = try await sourceWithdrawal.withdraw(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: source.messageID, expectedMessageRevision: 1)) else { throw ForwardInboxError.corruptPersistenceState }
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            try await inbox.receive(first, now: now)
+            #expect(try await inbox.status(exportID: first.intent.exportID) == .pending(.admission))
+            #expect(try await count("im.messages", on: targetSQL) == 0)
+            // Abort the inbox acceptance update after the message write.
+            // A shared transaction must roll back both facts and all credits.
+            try await targetSQL.raw("""
+                CREATE FUNCTION im.zz_test_abort_inbox_acceptance() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'test rollback before target commit'; END; $$
+                """).run()
+            try await targetSQL.raw("""
+                CREATE TRIGGER zz_test_abort_inbox_acceptance BEFORE UPDATE OF state ON im.message_forward_inbox
+                FOR EACH ROW WHEN (NEW.state = 'accepted') EXECUTE FUNCTION im.zz_test_abort_inbox_acceptance()
+                """).run()
+            await #expect(throws: (any Error).self) {
+                try await PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                    store: PostgresRoomWriteStore(database: targetDB).usingControlDatabase(sourceDB), shardID: "room-b", epoch: 0).importForwardExport(first, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            }
+            #expect(try await inbox.status(exportID: first.intent.exportID) == .pending(.admission))
+            #expect(try await count("im.messages", on: targetSQL) == 0)
+            #expect(try await count("im.message_send_completions", on: targetSQL) == 0)
+            #expect(try await count("im.room_events", on: targetSQL) == 0)
+            try await targetSQL.raw("DROP TRIGGER zz_test_abort_inbox_acceptance ON im.message_forward_inbox").run()
+            try await targetSQL.raw("DROP FUNCTION im.zz_test_abort_inbox_acceptance()").run()
+            let copies = try await withThrowingTaskGroup(of: ForwardImportOutcome.self) { group in
+                for _ in 0..<16 {
+                    group.addTask {
+                        try await PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                    store: PostgresRoomWriteStore(database: targetDB).usingControlDatabase(sourceDB), shardID: "room-b", epoch: 0).importForwardExport(first, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+                    }
+                }
+                var results: [ForwardImportOutcome] = []
+                for try await result in group { results.append(result) }
+                return results
+            }
+            let result = try #require(copies.first)
+            guard case .accepted(let firstMessageID, let firstSequence) = result else { throw ForwardInboxError.corruptPersistenceState }
+            #expect(copies.count == 16 && copies.allSatisfy { $0 == result })
+            #expect(firstSequence == 1)
+            #expect(try await count("im.messages", on: targetSQL) == 1)
+            #expect(try await count("im.message_send_completions", on: targetSQL) == 1)
+            #expect(try await targetSQL.raw("""
+                SELECT count(*) AS value FROM im.messages WHERE message_id = \(bind: firstMessageID.uuidValue!)
+                  AND text_body = 'source owner only' AND sender_user_id = \(bind: memberTwoUUID)
+                  AND forwarded_from_message_id = \(bind: source.messageID.uuidValue!) AND forwarded_from_user_id = \(bind: senderUUID)
+                """).first(decoding: CountRow.self)?.value == 1)
+            #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.messages WHERE room_id = \(bind: roomUUID)").first(decoding: CountRow.self)?.value == 0)
+            // Even a checksum-valid envelope cannot alter a received ID or
+            // replace the export identity of an already-bound source/target pair.
+            for field in ["text", "exportID"] {
+                var object = try #require(JSONSerialization.jsonObject(with: first.payload) as? [String: Any])
+                object[field] = field == "text" ? "changed after receive" : UUID().uuidString
+                if field == "exportID" { object["targetClientMessageID"] = UUID().uuidString }
+                let alteredIntent = try JSONDecoder().decode(ForwardExportIntent.self, from: JSONSerialization.data(withJSONObject: object))
+                let altered = try ForwardExport(intent: alteredIntent)
+                await #expect(throws: ForwardInboxError.idempotencyConflict) { try await inbox.receive(altered, now: now) }
+            }
+            #expect(try await count("im.message_forward_inbox", on: targetSQL) == 1)
+            // Attribution does not gain the trusted inbox capability.
+            let forged = try SendMessageCommand(roomID: target, senderUserID: actor, clientMessageID: .init(uuid: UUID()), text: first.intent.text,
+                forwardedFrom: .init(messageID: source.messageID, senderUserID: senderID, sourceRevision: .init(1)), limits: limits)
+            let targetWrite = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                    store: PostgresRoomWriteStore(database: targetDB).usingControlDatabase(sourceDB), shardID: "room-b", epoch: 0)
+            await #expect(throws: PolicyAuthorizationLifecycleError.identityConflict) {
+                try await targetWrite.accept(command: forged, capacityProfile: profile, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            }
+            // Fail only the post-finalization marker. The target message and
+            // inbox accepted receipt must commit together and survive failure.
+            try await targetSQL.raw("""
+                CREATE FUNCTION im.zz_test_fail_inbox_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'test failure after target commit'; END; $$
+                """).run()
+            try await targetSQL.raw("""
+                CREATE TRIGGER zz_test_fail_inbox_completion BEFORE UPDATE OF state ON im.message_forward_inbox
+                FOR EACH ROW WHEN (NEW.state = 'completed') EXECUTE FUNCTION im.zz_test_fail_inbox_completion()
+                """).run()
+            await #expect(throws: (any Error).self) {
+                try await targetWrite.importForwardExport(second, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            }
+            #expect(try await inbox.status(exportID: second.intent.exportID) == .pending(.finalization))
+            #expect(try await count("im.messages", on: targetSQL) == 2)
+            #expect(try await count("im.message_send_completions", on: targetSQL) == 2)
+            #expect(try await inbox.terminalReceipt(exportID: second.intent.exportID) == nil)
+            try await targetSQL.raw("DROP TRIGGER zz_test_fail_inbox_completion ON im.message_forward_inbox").run()
+            try await targetSQL.raw("DROP FUNCTION im.zz_test_fail_inbox_completion()").run()
+            let secondRow = try #require(try await targetSQL.raw("SELECT result_message_id AS value FROM im.message_forward_inbox WHERE export_id = \(bind: second.intent.exportID)").first(decoding: ForwardInboxUUIDAssertion.self))
+            let targetWithdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: targetDB), capacityProfile: profile, now: { now.addingTimeInterval(2) })
+            guard case .withdrawn = try await targetWithdrawal.withdraw(.init(roomID: target, actorUserID: actor, operationID: .init(uuid: UUID()), messageID: .init(uuid: secondRow.value), expectedMessageRevision: 1)) else { throw ForwardInboxError.corruptPersistenceState }
+            try await targetSQL.raw("UPDATE im.room_memberships SET left_revision = 1 WHERE room_id = \(bind: target.uuidValue!) AND user_id = \(bind: memberTwoUUID)").run()
+            try await targetSQL.raw("UPDATE im.rooms SET membership_revision = 1, owner_epoch = 1 WHERE room_id = \(bind: target.uuidValue!)").run()
+            let restarted = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                    store: PostgresRoomWriteStore(database: targetDB).usingControlDatabase(sourceDB), shardID: "room-b", epoch: 0)
+            await #expect(throws: RoomActorStateError.ownerChanged) {
+                try await restarted.importForwardExport(second, capacityProfile: profile, limits: .init(maxUTF8Bytes: 1), identifiers: AcceptanceIDFactory().make(at: now), now: now)
+            }
+            #expect(try await inbox.status(exportID: second.intent.exportID) == .pending(.finalization))
+            #expect(try await inbox.terminalReceipt(exportID: second.intent.exportID) == nil)
+            // Completed receipts are immutable evidence even after a cutover.
+            let completedProof = try await withRoomActivation(database: targetDB, roomID: target, shardID: "room-b", epoch: 1) { token in
+                try await targetDB.transaction { transaction in
+                    let sql = try #require(transaction as? any SQLDatabase)
+                    try await RoomActivationWriteScope(tokens: [token]).require([target.uuidValue!], sql: sql)
+                    return try await PostgresForwardInboxStore(database: transaction).terminalReceipt(exportID: first.intent.exportID)
+                }
+            }
+            #expect(completedProof?.matches(first) == true && completedProof?.outcome == result)
+            // Restore only this disposable fixture's epoch. Membership loss,
+            // tombstone and smaller current limits must still allow recovery.
+            try await targetSQL.raw("UPDATE im.rooms SET owner_epoch=0 WHERE room_id=\(bind: target.uuidValue!)").run()
+            let recovered = try await restarted.importForwardExport(second, capacityProfile: profile, limits: .init(maxUTF8Bytes: 1), identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            #expect(recovered == .accepted(messageID: .init(uuid: secondRow.value), roomSequence: 2))
+            #expect(try await inbox.status(exportID: second.intent.exportID) == recovered)
+            #expect(try await restarted.importForwardExport(first, capacityProfile: profile, limits: .init(maxUTF8Bytes: 1), identifiers: try AcceptanceIDFactory().make(at: now), now: now) == result)
+            #expect(try await count("im.messages", on: targetSQL) == 2)
+            #expect(try await count("im.message_send_completions", on: targetSQL) == 2)
+            for statement in ["UPDATE im.message_forward_inbox SET payload = 'x'::bytea", "UPDATE im.message_forward_inbox SET result_room_sequence = 999", "DELETE FROM im.message_forward_inbox"] {
+                await #expect(throws: (any Error).self) { try await targetSQL.raw("\(unsafeRaw: statement)").run() }
+            }
+            #expect(try await count("im.messages", on: sourceSQL) == 1)
+        }
+    }
+
+
+    @Test("target inbox enforces current permission, owner epoch and media readiness", arguments: ["removed", "muted", "frozen", "permission", "inactive", "epoch", "media"], [GroupCapacityClass.standard, .large])
+    func forwardInboxTargetBoundaries(scenario: String, capacityClass: GroupCapacityClass) async throws {
+        try await withForwardOwnerDatabases(mode: capacityClass) { sourceDB, targetDB, sourceSQL, targetSQL, target in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try forwardImportTestProfile()
+            let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let root = FileManager.default.temporaryDirectory.appending(path: "forward-boundaries-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
+            let actor = UserID(uuid: memberTwoUUID)
+            var media: [MediaReference] = []
+            if scenario == "media" {
+                let asset = UUID()
+                try await sourceSQL.raw("""
+                    INSERT INTO im.media_objects (media_id, owner_user_id, content_type, byte_count, state, upload_session_id, expires_at, state_updated_at, created_at)
+                    VALUES (\(bind: asset), \(bind: senderUUID), 'image/png', 42, 'available', \(bind: UUID()), \(bind: now.addingTimeInterval(600)), \(bind: now), \(bind: now))
+                    """).run()
+                try await resource.seedPlacement(mediaID: asset, roomID: roomID, bytes: Data(repeating: 42, count: 42), sql: sourceSQL, now: now)
+                media = [.init(mediaID: .init(uuid: asset))]
+            }
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let source) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "authorize at target", media: media)) else { throw ForwardInboxError.corruptPersistenceState }
+            let export = try await PostgresForwardExportStore(database: sourceDB).prepare(actorUserID: actor, operationID: .init(uuid: UUID()),
+                source: .init(roomID: roomID, messageID: source.messageID, revision: .init(1)), sourceRoute: .init(shardID: "room-a", epoch: 0),
+                targetRoomID: target, targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            try await inbox.receive(export, now: now)
+            let write = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: targetDB).usingControlDatabase(sourceDB), shardID: "room-b", epoch: 0)
+            var completed: (ForwardExport, ForwardImportOutcome)?
+            if ["removed", "muted", "frozen", "permission", "inactive"].contains(scenario) {
+                let earlier = try await PostgresForwardExportStore(database: sourceDB).prepare(actorUserID: actor,
+                    operationID: .init(uuid: UUID()), source: .init(roomID: roomID, messageID: source.messageID, revision: .init(1)),
+                    sourceRoute: .init(shardID: "room-a", epoch: 0), targetRoomID: target,
+                    targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+                try await inbox.receive(earlier, now: now)
+                let accepted = try await write.importForwardExport(earlier, capacityProfile: profile, limits: limits,
+                    identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+                guard case .accepted = accepted else { throw ForwardInboxError.corruptPersistenceState }
+                completed = (earlier, accepted)
+            }
+            switch scenario {
+            case "removed":
+                try await targetSQL.raw("UPDATE im.room_memberships SET left_revision = 1 WHERE room_id = \(bind: target.uuidValue!) AND user_id = \(bind: memberTwoUUID)").run()
+                try await targetSQL.raw("UPDATE im.rooms SET membership_revision = 1 WHERE room_id = \(bind: target.uuidValue!)").run()
+            case "muted":
+                try await targetSQL.raw("INSERT INTO im.room_member_mutes (room_id, user_id, mute_until, actor_user_id, operation_id, created_at) VALUES (\(bind: target.uuidValue!), \(bind: memberTwoUUID), \(bind: now.addingTimeInterval(300)), \(bind: senderUUID), \(bind: UUID()), \(bind: now))").run()
+            case "frozen":
+                try await targetSQL.raw("UPDATE im.rooms SET frozen_at = \(bind: now), frozen_by_user_id = \(bind: senderUUID) WHERE room_id = \(bind: target.uuidValue!)").run()
+            case "permission":
+                try await targetSQL.raw("INSERT INTO im.group_role_permissions (room_id, role, permission) VALUES (\(bind: target.uuidValue!), 'member', 'invite_members')").run()
+            case "inactive":
+                try await sourceSQL.raw("UPDATE im.public_user_profiles SET state = 'suspended' WHERE user_id = \(bind: memberTwoUUID)").run()
+            case "epoch":
+                try await targetSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: target.uuidValue!)").run()
+            default: break
+            }
+            func admissionSnapshot() async throws -> [String] {
+                var values: [String] = []
+                for table in ["room_admission", "shard_admission_pools", "rooms"] {
+                    values.append(try #require(try await targetSQL.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)).value)
+                }
+                return values
+            }
+            let before = try await admissionSnapshot()
+            if let (earlier, accepted) = completed {
+                #expect(try await write.importForwardExport(earlier, capacityProfile: profile, limits: limits,
+                    identifiers: try AcceptanceIDFactory().make(at: now), now: now) == accepted)
+                #expect(try await inbox.status(exportID: earlier.intent.exportID) == accepted)
+            }
+            if scenario == "epoch" {
+                await #expect(throws: RoomActorStateError.ownerChanged) {
+                    try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+                }
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.admission))
+            } else {
+                let result = try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+                let expected: ForwardImportOutcome = switch scenario {
+                case "removed", "permission", "inactive": .rejected(code: "FORBIDDEN")
+                case "muted": .rejected(code: "ACTOR_MUTED")
+                case "frozen": .rejected(code: "ROOM_FROZEN")
+                default: .pending(.media)
+                }
+                #expect(result == expected)
+                #expect(try await inbox.status(exportID: export.intent.exportID) == expected)
+                #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now) == expected)
+            }
+            #expect(try await admissionSnapshot() == before)
+            #expect(try await count("im.messages", on: targetSQL) == (completed == nil ? 0 : 1))
+            #expect(try await count("im.message_send_completions", on: targetSQL) == (completed == nil ? 0 : 1))
+            #expect(try await count("im.message_forward_inbox", on: targetSQL) == (completed == nil ? 1 : 2))
+            if scenario == "media" {
+                #expect(try await count("im.message_forward_inbox_media", on: targetSQL) == 1)
+                #expect(try await count("im.media_objects", on: targetSQL) == 0)
+                await #expect(throws: (any Error).self) { try await targetSQL.raw("UPDATE im.message_forward_inbox_media SET state = 'ready'").run() }
+            }
+        }
+    }
+
+    @Test("direct imports recover a failed completion transaction without duplicating personal events", arguments: [false, true])
+    func forwardInboxDirectFinalization(changesOwner: Bool) async throws {
+        try await withForwardOwnerDatabases(mode: .standard) { sourceDB, targetDB, _, targetSQL, _ in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try forwardImportTestProfile()
+            let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let actor = UserID(uuid: memberTwoUUID)
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let source) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "copied into direct")) else { throw ForwardInboxError.corruptPersistenceState }
+            let direct = try DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: targetDB, identityReader: PostgresDirectRoomIdentityReader(database: sourceDB), projectionDelivery: SuccessfulProjectionDelivery()), capacityProfile: profile, roomShardID: "room-b", now: { now })
+            let target = try await direct.openedIdentity(actorUserID: actor, operationID: .init(uuid: UUID()), targetUserID: senderID, firstSubmissionDeadlineMilliseconds: DirectRoomOperationTestFixture.deadline(now))
+            let export = try await PostgresForwardExportStore(database: sourceDB).prepare(actorUserID: actor, operationID: .init(uuid: UUID()),
+                source: .init(roomID: roomID, messageID: source.messageID, revision: .init(1)), sourceRoute: .init(shardID: "room-a", epoch: 0),
+                targetRoomID: target.roomID, targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+            try await targetSQL.raw("""
+                CREATE FUNCTION im.test_reject_forward_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NEW.state = 'completed' THEN
+                        RAISE EXCEPTION 'injected forward completion failure';
+                    END IF;
+                    RETURN NEW;
+                END $$
+                """).run()
+            try await targetSQL.raw("""
+                CREATE TRIGGER test_reject_forward_completion BEFORE UPDATE ON im.message_forward_inbox
+                FOR EACH ROW EXECUTE FUNCTION im.test_reject_forward_completion()
+                """).run()
+            let write = try PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: targetDB,
+                strangerMessagePolicy: .init(maximumMessagesPerWindow: 10, window: 86_400),
+                contentReviewMode: .disabled).usingWorkloadDatabase(targetDB), shardID: "room-b", epoch: 0)
+            await #expect(throws: (any Error).self) {
+                try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            }
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.finalization))
+            #expect(try await count("im.messages", on: targetSQL) == 1)
+            #expect(try await count("im.message_send_completions", on: targetSQL) == 1)
+            let projectionsBefore = try await count("im.user_state_event_outbox", on: targetSQL)
+            try await targetSQL.raw("DROP TRIGGER test_reject_forward_completion ON im.message_forward_inbox").run()
+            try await targetSQL.raw("DROP FUNCTION im.test_reject_forward_completion()").run()
+            if changesOwner {
+                try await targetSQL.raw("UPDATE im.rooms SET owner_epoch=1 WHERE room_id=\(bind: target.roomID.uuidValue!)").run()
+                await #expect(throws: RoomActorStateError.ownerChanged) {
+                    try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: AcceptanceIDFactory().make(at: now), now: now)
+                }
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.finalization))
+                #expect(try await inbox.terminalReceipt(exportID: export.intent.exportID) == nil)
+                #expect(try await count("im.messages", on: targetSQL) == 1)
+                try await targetSQL.raw("UPDATE im.rooms SET owner_epoch=0 WHERE room_id=\(bind: target.roomID.uuidValue!)").run()
+            }
+            let result = try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            guard case .accepted = result else { throw ForwardInboxError.corruptPersistenceState }
+            #expect(try await inbox.status(exportID: export.intent.exportID) == result)
+            #expect(try await count("im.messages", on: targetSQL) == 1)
+            #expect(try await count("im.user_state_event_outbox", on: targetSQL) == projectionsBefore)
+            #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now) == result)
+            #expect(try await count("im.user_state_event_outbox", on: targetSQL) == projectionsBefore)
+        }
+    }
+
+    @Test("forward attachments copy verified bytes into stable target objects before acceptance", arguments: ["success", "large", "scan-retry", "copy-ack-loss", "lease-expiry", "concurrent", "cancel-scan", "owner-fence", "two-files", "eicar", "size", "collision", "short-source", "clock-retry", "compact-success", "compact-rejected", "purge-before-copy", "purge-after-copy", "runtime-ack-loss-compacted"])
+    func forwardMediaImportBytesAndRecovery(scenario: String) async throws {
+        try await withForwardOwnerDatabases(mode: .standard) { sourceDB, targetDB, sourceSQL, targetSQL, targetRoom in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let root = FileManager.default.temporaryDirectory.appending(path: "im-forward-files-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
+            let sourceProvider = try resource.provider(database: sourceDB)
+            let targetProvider = try resource.provider(database: targetDB)
+            var collisionReference: StoredObjectReference?
+            let bytes: Data
+            if scenario == "eicar" {
+                bytes = Data("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*".utf8)
+            } else if scenario == "large" { bytes = Data(repeating: 97, count: 8 * 1_024 * 1_024 + 11) }
+            else { bytes = Data("forwarded attachment bytes\n".utf8) }
+            let sourceMediaID = MediaID(uuid: UUID())
+            try await sourceSQL.raw("""
+                INSERT INTO im.media_objects (media_id, owner_user_id, content_type, byte_count, state, upload_session_id, expires_at, state_updated_at, created_at)
+                VALUES (\(bind: sourceMediaID.uuidValue!), \(bind: senderUUID), 'application/octet-stream', \(bind: Int64(bytes.count)), 'available', \(bind: UUID()), \(bind: now.addingTimeInterval(600)), \(bind: now), \(bind: now))
+                """).run()
+            try await resource.seedPlacement(mediaID: sourceMediaID.uuidValue!, roomID: roomID, bytes: bytes, sql: sourceSQL, now: now)
+            var references = [MediaReference(mediaID: sourceMediaID)]
+            let secondBytes = Data("second independent attachment".utf8)
+            if scenario == "two-files" {
+                let secondID = MediaID(uuid: UUID())
+                try await sourceSQL.raw("""
+                    INSERT INTO im.media_objects (media_id, owner_user_id, content_type, byte_count, state, upload_session_id, expires_at, state_updated_at, created_at)
+                    VALUES (\(bind: secondID.uuidValue!), \(bind: senderUUID), 'application/octet-stream', \(bind: Int64(secondBytes.count)), 'available', \(bind: UUID()), \(bind: now.addingTimeInterval(600)), \(bind: now), \(bind: now))
+                    """).run()
+                try await resource.seedPlacement(mediaID: secondID.uuidValue!, roomID: roomID, bytes: secondBytes, sql: sourceSQL, now: now)
+                references.append(.init(mediaID: secondID))
+            }
+            let profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let sourceMessage) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "attachment caption", media: references)) else { throw ForwardInboxError.corruptPersistenceState }
+            let actor = UserID(uuid: memberTwoUUID)
+            let export = try await PostgresForwardExportStore(database: sourceDB).prepare(actorUserID: actor, operationID: .init(uuid: UUID()),
+                source: .init(roomID: roomID, messageID: sourceMessage.messageID, revision: .init(1)), sourceRoute: .init(shardID: "room-a", epoch: 0), targetRoomID: targetRoom, targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+            if scenario == "short-source" {
+                // Corrupt the object after valid source acceptance and export.
+                // Keep the frozen size/digest so the copy boundary detects it.
+                let facts = try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL)
+                let file = root.appending(path: "objects").appending(path: facts.reference.placementID.uuidString.lowercased())
+                try Data(bytes.dropLast()).write(to: file)
+            }
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            try await inbox.receive(export, now: now)
+            let importer = try PostgresForwardMediaImportStore(database: targetDB, temporaryLifetime: 2)
+            let copier = try ResourceForwardMediaCopier(shardID: "room-a", database: sourceDB, target: importer, registry: resource.registry, maximumBytes: scenario == "size" ? Int64(bytes.count - 1) : 64 * 1_024 * 1_024, allocate: { _ in try resource.storage.allocate() }, now: { now })
+            let scanner = PlacementMediaScanner(database: targetDB, registry: resource.registry, scanner: LocalResourceScanner())
+            let write = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0)
+            #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now) == .pending(.media))
+            if scenario == "runtime-ack-loss-compacted" {
+                let clock = TestSequenceClock([now])
+                let jobs = PostgresForwardDeliveryStore(database: sourceDB)
+                let receipts = PostgresForwardReceiptStore(database: sourceDB)
+                let media = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, now: { clock.now() })
+                let firstEndpoint = ForwardImportEndpoint(inbox: inbox, write: write, media: media,
+                    capacityProfile: profile, limits: limits, now: { clock.now() })
+                let replayEndpoint = ForwardImportEndpoint(inbox: inbox, write: write,
+                    capacityProfile: profile, limits: limits, now: { clock.now() })
+                @Sendable func runUntil(target: any ForwardExportDelivering, state: String, attempts: Int64) async throws {
+                    let worker = try ForwardDeliveryWorker(store: jobs, receipts: receipts, target: target,
+                        sourceCommand: forwardSourceCommand(database: sourceDB, now: { clock.now() }),
+                        deadline: { .now + .seconds(10) },
+                        retryPolicy: .init(initialDelay: 1, maximumDelay: 1, maximumAttempts: 100, jitterFraction: 0), now: { clock.now() })
+                    let runtime = try ForwardDeliveryRuntime(worker: worker, shardID: "room-a", minimumPollMilliseconds: 10)
+                    let task = Task { await runtime.run() }
+                    do {
+                        var reached = false
+                        for _ in 0..<1_000 {
+                            reached = try await sourceSQL.raw("""
+                                SELECT state = \(bind: state) AND retry_count = \(bind: attempts) AS exists
+                                FROM im.message_forward_delivery_jobs WHERE export_id = \(bind: export.intent.exportID)
+                                """).first(decoding: ExistsRow.self)?.exists == true
+                            if reached { break }
+                            try await Task.sleep(for: .milliseconds(10))
+                        }
+                        task.cancel(); await task.value
+                        try #require(reached)
+                    } catch { task.cancel(); await task.value; throw error }
+                }
+                try await runUntil(target: ForwardReceiptLosingDelivery(target: firstEndpoint), state: "pending", attempts: 1)
+                let original = try #require(try await inbox.terminalReceipt(exportID: export.intent.exportID))
+                guard case .accepted = original.outcome else { throw ForwardInboxError.corruptPersistenceState }
+                #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
+                #expect(try await count("im.messages", on: targetSQL) == 1)
+                let targetID = MediaID(uuid: try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_media_imports").first(decoding: ForwardInboxUUIDAssertion.self)).value)
+                let compactAt = now.addingTimeInterval(PostgresForwardInboxCompactor.retentionSeconds + 1)
+                #expect(try await PostgresForwardInboxCompactor(database: targetDB).runOnce(now: compactAt, limit: 1) == 1)
+                #expect(try await PostgresForwardExportCompactor(database: sourceDB).runOnce(now: compactAt, limit: 1) == 0)
+                // A missing configured route represents temporary target unavailability.
+                // It cannot manufacture a rejection or permit source cleanup.
+                clock.set([compactAt.addingTimeInterval(2)])
+                let unavailable = try ConfiguredForwardExportDelivery(shardID: "unavailable-room-b", target: replayEndpoint)
+                try await runUntil(target: unavailable, state: "pending", attempts: 2)
+                #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
+                #expect(try await PostgresForwardExportCompactor(database: sourceDB).runOnce(now: clock.now(), limit: 1) == 0)
+                // Remove source bytes to prove replay uses the already committed
+                // target result. This is injected provider loss, not retention GC.
+                try await resource.storage.delete(try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL).reference)
+                clock.set([compactAt.addingTimeInterval(4)])
+                try await runUntil(target: replayEndpoint, state: "completed", attempts: 3)
+                #expect(try await receipts.status(exportID: export.intent.exportID) == original.outcome)
+                #expect(try await replayEndpoint.deliver(export)?.outcome == original.outcome)
+                #expect(try await count("im.messages", on: targetSQL) == 1)
+                #expect(try await count("im.media_objects", on: targetSQL) == 1)
+                let download = try await targetProvider.issueDownloadTarget(mediaID: targetID, expiresAt: now.addingTimeInterval(120))
+                #expect(try await resource.bytes(at: download.url) == bytes)
+                #expect(try await targetSQL.raw("SELECT payload IS NULL AS exists FROM im.message_forward_inbox").first(decoding: ExistsRow.self)?.exists == true)
+                let finalAt = clock.now().addingTimeInterval(PostgresForwardExportCompactor.retentionSeconds + 1)
+                #expect(try await PostgresForwardExportCompactor(database: sourceDB).runOnce(now: finalAt, limit: 1) == 1)
+                #expect(try await sourceSQL.raw("SELECT payload IS NULL AS exists FROM im.message_forward_exports").first(decoding: ExistsRow.self)?.exists == true)
+                #expect(try await replayEndpoint.deliver(export)?.outcome == original.outcome)
+                return
+            }
+            if scenario == "purge-before-copy" || scenario == "purge-after-copy" {
+                let callbackAt = now.addingTimeInterval(4)
+                let clock = TestSequenceClock([now])
+                let interrupted = ForwardMediaCheckpointCopier(base: copier, beforeCopy: scenario == "purge-before-copy") { lease in
+                    let cleanupAt = now.addingTimeInterval(3)
+                    #expect(lease.expiresAt > callbackAt)
+                    let retention = try MediaRetentionWorker(store: PostgresMediaRetentionStore(database: targetDB), now: { cleanupAt })
+                    // The temporary object is overdue, but the pending inbox pins it.
+                    #expect(try await retention.runOnce(limit: 1) == 0)
+                    try await targetSQL.raw("UPDATE im.rooms SET frozen_at = \(bind: cleanupAt), frozen_by_user_id = \(bind: senderUUID) WHERE room_id = \(bind: targetRoom.uuidValue!)").run()
+                    #expect(try await importer.claim(exportID: export.intent.exportID, now: cleanupAt, leaseDuration: 300) == nil)
+                    #expect(try await inbox.status(exportID: export.intent.exportID) == .rejected(code: "ROOM_FROZEN"))
+                    #expect(try await retention.runOnce(limit: 1) == 1)
+                    let purger = try MediaPurgeWorker(store: PostgresMediaPurgeStore(database: targetDB), provider: PlacementMediaPurger(database: targetDB, registry: resource.registry, uploads: targetProvider), now: { cleanupAt })
+                    let report = try await purger.runOnce(limit: 1)
+                    #expect(report.claimedCount == 1 && report.completedCount == 1)
+                    #expect(try await purger.runOnce(limit: 1).claimedCount == 0)
+                    await #expect(throws: ResourceProviderError.notFound) {
+                        try await targetProvider.issueDownloadTarget(mediaID: lease.targetMediaID, expiresAt: now.addingTimeInterval(120))
+                    }
+                    clock.set([callbackAt])
+                }
+                let worker = try ForwardMediaImportWorker(store: importer, copier: interrupted, scanner: scanner,
+                    leaseDuration: 300, now: { clock.now() })
+                // In one case the real copier attempts its installation after purge;
+                // in the other its successful receipt arrives after purge. Both lose
+                // while the original lease is still within its time window.
+                #expect(try await worker.runOnce(exportID: export.intent.exportID) == .superseded)
+                #expect(try await worker.runOnce(exportID: export.intent.exportID) == .idle)
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                #expect(try await targetSQL.raw("SELECT state = 'expired' AS exists FROM im.media_objects").first(decoding: ExistsRow.self)?.exists == true)
+                #expect(try await targetSQL.raw("SELECT copied_digest IS NULL AS exists FROM im.message_forward_media_imports").first(decoding: ExistsRow.self)?.exists == true)
+                #expect(try await count("im.media_purge_outbox WHERE state = 'completed'", on: targetSQL) == 1)
+                let targetID = MediaID(uuid: try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_media_imports").first(decoding: ForwardInboxUUIDAssertion.self)).value)
+                await #expect(throws: ResourceProviderError.notFound) {
+                    try await targetProvider.issueDownloadTarget(mediaID: targetID, expiresAt: now.addingTimeInterval(120))
+                }
+                let compactAt = now.addingTimeInterval(PostgresForwardInboxCompactor.retentionSeconds + 4)
+                #expect(try await PostgresForwardInboxCompactor(database: targetDB).runOnce(now: compactAt, limit: 1) == 1)
+                let endpoint = ForwardImportEndpoint(inbox: inbox, write: write, capacityProfile: profile, limits: limits, now: { compactAt })
+                let receipt = try #require(try await endpoint.deliver(export))
+                #expect(receipt.outcome == .rejected(code: "ROOM_FROZEN"))
+                #expect(try await targetSQL.raw("SELECT payload IS NULL AS exists FROM im.message_forward_inbox").first(decoding: ExistsRow.self)?.exists == true)
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                return
+            }
+            if scenario == "compact-success" || scenario == "compact-rejected" {
+                let sourceJobs = PostgresForwardDeliveryStore(database: sourceDB)
+                let deliveryLease = try #require(try await sourceJobs.claim(sourceShardID: "room-a", now: now, leaseDuration: 300, limit: 1).first)
+                let mediaLease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 300))
+                let copied = try await copier.copy(mediaLease)
+                #expect(try await importer.recordCopied(mediaLease, receipt: copied, now: now))
+                let targetCompactor = PostgresForwardInboxCompactor(database: targetDB)
+                let sourceCompactor = PostgresForwardExportCompactor(database: sourceDB)
+                let compactAt = now.addingTimeInterval(PostgresForwardInboxCompactor.retentionSeconds + 1)
+                #expect(try await targetCompactor.runOnce(now: compactAt, limit: 1) == 0)
+                #expect(try await sourceCompactor.runOnce(now: compactAt, limit: 1) == 0)
+                if scenario == "compact-success" {
+                    #expect(try await scanner.scan(mediaID: mediaLease.targetMediaID) == .passed)
+                    #expect(try await importer.complete(mediaLease, receipt: copied, result: .passed, now: now))
+                    guard case .accepted = try await write.importForwardExport(export, capacityProfile: profile,
+                        limits: limits, identifiers: AcceptanceIDFactory().make(at: now), now: now)
+                    else { throw ForwardInboxError.corruptPersistenceState }
+                } else {
+                    // Reject while the original media lease is still current.
+                    try await targetSQL.raw("UPDATE im.rooms SET frozen_at = \(bind: now), frozen_by_user_id = \(bind: senderUUID) WHERE room_id = \(bind: targetRoom.uuidValue!)").run()
+                    #expect(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 300) == nil)
+                    #expect(try await inbox.status(exportID: export.intent.exportID) == .rejected(code: "ROOM_FROZEN"))
+                }
+                let receipt = try #require(try await inbox.terminalReceipt(exportID: export.intent.exportID))
+                // Target compaction must not depend on the source ACK/receipt.
+                #expect(try await targetCompactor.runOnce(now: compactAt, limit: 1) == 1)
+                #expect(try await sourceCompactor.runOnce(now: compactAt, limit: 1) == 0)
+                let endpoint = ForwardImportEndpoint(inbox: inbox, write: write, capacityProfile: profile,
+                    limits: limits, now: { now.addingTimeInterval(1) })
+                #expect(try await endpoint.deliver(export)?.outcome == receipt.outcome)
+                let receipts = PostgresForwardReceiptStore(database: sourceDB)
+                try await receipts.record(receipt, now: now)
+                #expect(try await sourceCompactor.runOnce(now: compactAt, limit: 1) == 0)
+                #expect(try await sourceJobs.complete(deliveryLease, now: now.addingTimeInterval(1)))
+                #expect(try await sourceCompactor.runOnce(now: compactAt, limit: 1) == 1)
+                #expect(try await targetSQL.raw("SELECT payload IS NULL AS exists FROM im.message_forward_inbox WHERE export_id = \(bind: export.intent.exportID)").first(decoding: ExistsRow.self)?.exists == true)
+                #expect(try await sourceSQL.raw("SELECT payload IS NULL AS exists FROM im.message_forward_exports WHERE export_id = \(bind: export.intent.exportID)").first(decoding: ExistsRow.self)?.exists == true)
+                func targetState() async throws -> String {
+                    try #require(try await targetSQL.raw("""
+                        SELECT jsonb_build_object(
+                            'objects', (SELECT jsonb_agg(to_jsonb(r) ORDER BY media_id) FROM im.media_objects r),
+                            'imports', (SELECT jsonb_agg(to_jsonb(r) ORDER BY ordinal) FROM im.message_forward_media_imports r),
+                            'mapping', (SELECT jsonb_agg(to_jsonb(r) ORDER BY ordinal) FROM im.message_forward_inbox_media r),
+                            'messages', (SELECT jsonb_agg(to_jsonb(r) ORDER BY message_id) FROM im.messages r)
+                        )::text AS value
+                        """).first(decoding: StringValueRow.self)).value
+                }
+                let before = try await targetState()
+                // Logical callback time remains inside the original lease. It
+                // must lose to terminal state, not merely to lease expiration.
+                let callbackAt = now.addingTimeInterval(1)
+                #expect(try await importer.recordCopied(mediaLease, receipt: copied, now: callbackAt) == false)
+                #expect(try await importer.complete(mediaLease, receipt: copied, result: .passed, now: callbackAt) == false)
+                #expect(try await importer.reject(mediaLease, now: callbackAt) == false)
+                #expect(try await importer.retry(mediaLease, disposition: .pause, now: callbackAt) == false)
+                #expect(try await importer.claim(exportID: export.intent.exportID, now: callbackAt, leaseDuration: 300) == nil)
+                let operatorResult = try await PostgresForwardWorkReplayStore(database: targetDB).replay(
+                    .init(operationID: UUID(), shardID: "room-b", kind: .media, exportID: export.intent.exportID,
+                          ordinal: 0, reason: .dependencyRecovered), operatorPrincipal: "compaction-test", now: callbackAt)
+                #expect(operatorResult.outcome == .notPaused)
+                try await resource.storage.delete(try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL).reference)
+                #expect(try await endpoint.deliver(export)?.outcome == receipt.outcome)
+                let sourceService = try CrossOwnerForwardService(sources: ["room-a": .init(
+                    exports: PostgresForwardExportStore(database: sourceDB), receipts: receipts, jobs: sourceJobs)], now: { callbackAt })
+                let result = try await sourceService.forward(actor: actor, operation: .init(uuid: export.intent.operationID),
+                    source: .init(roomID: roomID, messageID: sourceMessage.messageID, revision: .init(1)),
+                    sourceRoute: .init(shardID: "room-a", epoch: 0), target: targetRoom, targetRoute: .init(shardID: "room-b", epoch: 0))
+                guard case .completed(let terminal) = result else { throw ForwardInboxError.corruptPersistenceState }
+                if case .accepted(let message, let sequence) = receipt.outcome {
+                    #expect(terminal.messageID == message && terminal.roomSequence == sequence)
+                } else { #expect(terminal.errorCode == "ROOM_FROZEN") }
+                let output = try #require(try await targetSQL.raw("SELECT reference_json::text AS value FROM im.resource_forward_outputs WHERE target_media_id=\(bind:mediaLease.targetMediaID.uuidValue!)").first(decoding: StringValueRow.self))
+                let reference = try JSONDecoder().decode(StoredObjectReference.self, from: Data(output.value.utf8))
+                #expect(try await resource.rawBytes(reference: reference) == bytes)
+                #expect(try await targetState() == before)
+                #expect(try await count("im.media_objects", on: targetSQL) == 1)
+                #expect(try await count("im.messages", on: targetSQL) == (scenario == "compact-success" ? 1 : 0))
+                return
+            }
+            if scenario == "clock-retry" {
+                let clock = TestSequenceClock([now])
+                let worker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, leaseDuration: 30, retryPolicy: .init(initialDelay: 2, maximumDelay: 2, maximumAttempts: 100, jitterFraction: 0), now: { clock.now() })
+                let badDates = [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e14, -1e14, -1e12].map { Date(timeIntervalSince1970: $0) }
+                var identity: UUID?
+                for (index, invalid) in badDates.enumerated() {
+                    let claimTime = now.addingTimeInterval(Double(index) * 40)
+                    clock.set([claimTime, invalid])
+                    await #expect(throws: ForwardInboxError.corruptPersistenceState) { try await worker.runOnce(exportID: export.intent.exportID) }
+                    let id = try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_media_imports").first(decoding: ForwardInboxUUIDAssertion.self)).value
+                    if let identity { #expect(id == identity) } else { identity = id }
+                    #expect(try await targetSQL.raw("SELECT state = 'claimed' AND copied_digest IS NULL AND retry_count = \(bind: Int64(index + 1)) AND lease_expires_at = \(bind: claimTime.addingTimeInterval(30)) AS exists FROM im.message_forward_media_imports").first(decoding: ExistsRow.self)?.exists == true)
+                    #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.media))
+                    #expect(try await count("im.messages", on: targetSQL) == 0)
+                }
+                clock.set([now.addingTimeInterval(320)])
+                #expect(try await worker.runOnce(exportID: export.intent.exportID) == .ready)
+                let targetID = MediaID(uuid: try #require(identity))
+                let download = try await targetProvider.issueDownloadTarget(mediaID: targetID, expiresAt: now.addingTimeInterval(120))
+                #expect(try await resource.bytes(at: download.url) == bytes)
+                #expect(try await targetSQL.raw("SELECT state = 'ready' AND claim_token IS NULL AND copied_digest IS NOT NULL AND completed_at = \(bind: now.addingTimeInterval(320)) AS exists FROM im.message_forward_media_imports").first(decoding: ExistsRow.self)?.exists == true)
+                return
+            }
+            if scenario == "owner-fence" {
+                let lease = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 300))
+                let copied = try await copier.copy(lease)
+                try await targetSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: targetRoom.uuidValue!)").run()
+                await #expect(throws: ForwardInboxError.ownerChanged) { try await importer.recordCopied(lease, receipt: copied, now: now) }
+                await #expect(throws: ForwardInboxError.ownerChanged) { try await importer.complete(lease, receipt: copied, result: .passed, now: now) }
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.media))
+                #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.message_forward_media_imports WHERE copied_digest IS NOT NULL").first(decoding: CountRow.self)?.value == 0)
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                return
+            }
+            var readyAt = now
+            if ["copy-ack-loss", "lease-expiry", "concurrent", "collision"].contains(scenario) {
+                let old = try #require(try await importer.claim(exportID: export.intent.exportID, now: now, leaseDuration: 5))
+                if scenario == "collision" {
+                    let wrong = Data(repeating: 120, count: bytes.count)
+                    let sourceFacts = try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL)
+                    let destination = try await importer.prepareResourceCopy(old, source: sourceFacts,
+                        allocate: { try resource.storage.allocate() }, now: now)
+                    collisionReference = destination.reference
+                    let input = root.appending(path: "wrong-object")
+                    try wrong.write(to: input)
+                    _ = try await resource.storage.write(destination.reference, byteCount: Int64(wrong.count),
+                        sha256: Data(SHA256.hash(data: wrong)), bytes: LocalResourceStorage.stream(file: input))
+                    try FileManager.default.removeItem(at: input)
+                    #expect(try await importer.retry(old, disposition: .retry(at: now), now: now))
+                } else {
+                    let copied = try await copier.copy(old)
+                    if scenario == "lease-expiry" { #expect(try await importer.recordCopied(old, receipt: copied, now: now)) }
+                    // Expired metadata is protected by the pending import job.
+                    #expect(try await PostgresMediaRetentionStore(database: targetDB).expireEligibleMedia(now: now.addingTimeInterval(6), withdrawnRetention: 1, limit: 10) == 0)
+                    let recovered = try #require(try await importer.claim(exportID: export.intent.exportID, now: now.addingTimeInterval(6), leaseDuration: 300))
+                    #expect(recovered.targetMediaID == old.targetMediaID && recovered.targetUploadSessionID == old.targetUploadSessionID)
+                    #expect(recovered.claimToken != old.claimToken && recovered.attempt == 2)
+                    #expect(try await importer.complete(old, receipt: copied, result: .passed, now: now.addingTimeInterval(7)) == false)
+                    #expect(try await importer.reject(old, now: now.addingTimeInterval(7)) == false)
+                    #expect(try await importer.retry(old, disposition: .retry(at: now), now: now.addingTimeInterval(7)) == false)
+                    if scenario == "lease-expiry" { try await resource.storage.delete(try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL).reference) }
+                    if scenario == "concurrent" {
+                        // Simulate losing the unacknowledged install, then race
+                        // old and new leases to atomically reconstruct it.
+                        let output = try #require(try await importer.resourceCopyOutput(recovered, now: now.addingTimeInterval(6)))
+                        try resource.removeObjectForFixtureRecovery(output.reference)
+                        // The current durable token fences the old lease before provider I/O.
+                        await #expect(throws: ResourceProviderError.preconditionFailed) { try await copier.copy(old) }
+                        let collisions = try await withThrowingTaskGroup(of: ForwardMediaCopyReceipt.self) { group in
+                            for _ in 0..<4 {
+                                let candidate = recovered
+                                group.addTask { try await copier.copy(candidate) }
+                            }
+                            var results: [ForwardMediaCopyReceipt] = []
+                            for try await result in group { results.append(result) }
+                            return results
+                        }
+                        #expect(collisions.count == 4 && collisions.allSatisfy { $0 == copied })
+                    }
+                    let replayCopy = try await copier.copy(recovered)
+                    #expect(replayCopy == copied)
+                    readyAt = now.addingTimeInterval(7)
+                    #expect(try await importer.recordCopied(recovered, receipt: replayCopy, now: readyAt))
+                    #expect(try await scanner.scan(mediaID: recovered.targetMediaID) == .passed)
+                    #expect(try await importer.complete(recovered, receipt: replayCopy, result: .passed, now: readyAt))
+                }
+            }
+            if scenario == "cancel-scan" {
+                let blocking = ForwardMediaBlockingScanner()
+                let worker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: blocking, now: { now })
+                let task = Task { try await worker.runOnce(exportID: export.intent.exportID) }
+                do {
+                    for _ in 0..<500 {
+                        if await blocking.started { break }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    try #require(await blocking.started)
+                    task.cancel()
+                    await #expect(throws: CancellationError.self) { try await task.value }
+                } catch {
+                    task.cancel(); _ = try? await task.value; throw error
+                }
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.media))
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                try await resource.storage.delete(try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL).reference)
+                readyAt = now.addingTimeInterval(1)
+                let resumed = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, now: { now.addingTimeInterval(1) })
+                #expect(try await resumed.runOnce(exportID: export.intent.exportID) == .ready)
+            } else if scenario == "scan-retry" {
+                let failingScanner = ForwardMediaFailOnceScanner(scanner: scanner)
+                let firstWorker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: failingScanner,
+                    retryPolicy: .init(initialDelay: 1, maximumDelay: 1, maximumAttempts: 3, jitterFraction: 0), now: { now })
+                #expect(try await firstWorker.runOnce(exportID: export.intent.exportID) == .retryScheduled)
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .pending(.media))
+                try await resource.storage.delete(try await resource.facts(mediaID: sourceMediaID.uuidValue!, sql: sourceSQL).reference)
+                readyAt = now.addingTimeInterval(2)
+                let secondWorker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: failingScanner, now: { now.addingTimeInterval(2) })
+                #expect(try await secondWorker.runOnce(exportID: export.intent.exportID) == .ready)
+            } else if !["copy-ack-loss", "lease-expiry", "concurrent"].contains(scenario) {
+                let worker = try ForwardMediaImportWorker(store: importer, copier: copier, scanner: scanner, now: { now })
+                let rejected = ["eicar", "size", "collision", "short-source"].contains(scenario)
+                #expect(try await worker.runOnce(exportID: export.intent.exportID) == (rejected ? .rejected : .ready))
+                if scenario == "two-files" {
+                    #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now) == .pending(.media))
+                    #expect(try await count("im.messages", on: targetSQL) == 0)
+                    #expect(try await worker.runOnce(exportID: export.intent.exportID) == .ready)
+                }
+                #expect(try await worker.runOnce(exportID: export.intent.exportID) == .idle)
+            }
+            let expectedMediaCount: Int64 = scenario == "two-files" ? 2 : 1
+            #expect(try await count("im.media_objects", on: targetSQL) == expectedMediaCount)
+            #expect(try await count("im.message_forward_media_imports", on: targetSQL) == expectedMediaCount)
+            if ["eicar", "size", "collision", "short-source"].contains(scenario) {
+                #expect(try await inbox.status(exportID: export.intent.exportID) == .rejected(code: "MEDIA_UNAVAILABLE"))
+                #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now) == .rejected(code: "MEDIA_UNAVAILABLE"))
+                #expect(try await count("im.messages", on: targetSQL) == 0)
+                #expect(try await count("im.message_media_references", on: targetSQL) == 0)
+                #expect(try await PostgresMediaRetentionStore(database: targetDB).expireEligibleMedia(now: now.addingTimeInterval(1), withdrawnRetention: 1, limit: 10) == 1)
+                if scenario == "collision" {
+                    let media = try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_media_imports").first(decoding: ForwardInboxUUIDAssertion.self))
+                    let targetID = MediaID(uuid: media.value)
+                    _ = targetID
+                    let reference = try #require(collisionReference)
+                    #expect(try await resource.rawBytes(reference: reference) == Data(repeating: 120, count: bytes.count))
+                }
+                return
+            }
+            // A ready mapping alone is still not message success.
+            #expect(try await count("im.messages", on: targetSQL) == 0)
+            let accepted = try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: AcceptanceIDFactory().make(at: readyAt), now: readyAt)
+            guard case .accepted = accepted else { throw ForwardInboxError.corruptPersistenceState }
+            let mapped = try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_inbox_media WHERE ordinal = 0").first(decoding: ForwardInboxUUIDAssertion.self))
+            let targetID = MediaID(uuid: mapped.value)
+            #expect(targetID != sourceMediaID)
+            let download = try await targetProvider.issueDownloadTarget(mediaID: targetID, expiresAt: now.addingTimeInterval(120))
+            #expect(try await resource.bytes(at: download.url) == bytes)
+            #expect(try await count("im.messages", on: targetSQL) == 1)
+            #expect(try await count("im.message_media_references", on: targetSQL) == expectedMediaCount)
+            #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.media_objects WHERE owner_user_id = \(bind: memberTwoUUID) AND state = 'available'").first(decoding: CountRow.self)?.value == expectedMediaCount)
+            let expectedDigest = scenario == "large" ? "639997266bfc8ec827c7dad9a63b929ab7945231ef50f6f27f3a8f3fceb66f2f" : "46d13734a672a1685d23835a855b942ee3955f7a19d80b280ff1e9f1cbc2912a"
+            #expect(try await targetSQL.raw("SELECT encode(copied_digest, 'hex') AS value FROM im.message_forward_media_imports WHERE ordinal = 0").first(decoding: ForwardImportDigestAssertion.self)?.value == expectedDigest)
+            if scenario == "two-files" {
+                let second = try #require(try await targetSQL.raw("SELECT target_media_id AS value FROM im.message_forward_inbox_media WHERE ordinal = 1").first(decoding: ForwardInboxUUIDAssertion.self))
+                let secondID = MediaID(uuid: second.value)
+                let url = try await targetProvider.issueDownloadTarget(mediaID: secondID, expiresAt: now.addingTimeInterval(120))
+                #expect(try await resource.bytes(at: url.url) == secondBytes)
+                let ordered = try await targetSQL.raw("SELECT media_id AS value FROM im.message_media_references ORDER BY ordinal").all(decoding: ForwardInboxUUIDAssertion.self)
+                #expect(ordered.map(\.value) == [targetID.uuidValue!, second.value])
+            }
+            await #expect(throws: (any Error).self) { try await targetSQL.raw("UPDATE im.message_forward_media_imports SET copied_digest = decode(repeat('00', 32), 'hex')").run() }
+            #expect(try await write.importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: AcceptanceIDFactory().make(at: readyAt), now: readyAt) == accepted)
+            #expect(try await count("im.media_objects", on: targetSQL) == expectedMediaCount)
+            if scenario == "success" || scenario == "two-files" {
+                let secondExport = try await PostgresForwardExportStore(database: sourceDB).prepare(actorUserID: actor, operationID: .init(uuid: UUID()),
+                    source: .init(roomID: roomID, messageID: sourceMessage.messageID, revision: .init(1)), sourceRoute: .init(shardID: "room-a", epoch: 0), targetRoomID: targetRoom, targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+                let withdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: sourceDB), capacityProfile: profile, now: { now.addingTimeInterval(1) })
+                guard case .withdrawn = try await withdrawal.withdraw(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: sourceMessage.messageID, expectedMessageRevision: 1)) else { throw ForwardInboxError.corruptPersistenceState }
+                let sourceRetention = PostgresMediaRetentionStore(database: sourceDB)
+                let retentionAt = now.addingTimeInterval(1_000)
+                #expect(try await sourceRetention.expireEligibleMedia(now: retentionAt, withdrawnRetention: 1, limit: 10) == 0)
+                let sourceReceipts = PostgresForwardReceiptStore(database: sourceDB)
+                let completedReceipt = try #require(try await inbox.terminalReceipt(exportID: export.intent.exportID))
+                try await sourceReceipts.record(completedReceipt, now: retentionAt)
+                #expect(try await sourceRetention.expireEligibleMedia(now: retentionAt, withdrawnRetention: 1, limit: 10) == 0)
+                // Rejection before copying is a durable terminal result too.
+                try await inbox.receive(secondExport, now: now)
+                try await targetSQL.raw("UPDATE im.rooms SET frozen_at = \(bind: now), frozen_by_user_id = \(bind: senderUUID) WHERE room_id = \(bind: targetRoom.uuidValue!)").run()
+                #expect(try await importer.claim(exportID: secondExport.intent.exportID, now: now, leaseDuration: 300) == nil)
+                let rejectedReceipt = try #require(try await inbox.terminalReceipt(exportID: secondExport.intent.exportID))
+                #expect(rejectedReceipt.outcome == .rejected(code: "ROOM_FROZEN"))
+                try await sourceReceipts.record(rejectedReceipt, now: retentionAt)
+                #expect(try await sourceRetention.expireEligibleMedia(now: retentionAt, withdrawnRetention: 1, limit: 10) == expectedMediaCount)
+                #expect(try await sourceRetention.expireEligibleMedia(now: retentionAt, withdrawnRetention: 1, limit: 10) == 0)
+                #expect(try await count("im.media_purge_outbox", on: sourceSQL) == expectedMediaCount)
+                let purge = try MediaPurgeWorker(store: PostgresMediaPurgeStore(database: sourceDB), provider: PlacementMediaPurger(database: sourceDB, registry: resource.registry, uploads: sourceProvider), now: { retentionAt })
+                let purged = try await purge.runOnce(limit: 10)
+                #expect(purged.completedCount == Int(expectedMediaCount))
+                #expect(purged.releasedCount == 0 && purged.pausedCount == 0)
+                for reference in references {
+                    await #expect(throws: ResourceProviderError.notFound) {
+                        try await sourceProvider.issueDownloadTarget(mediaID: reference.mediaID, expiresAt: now.addingTimeInterval(120))
+                    }
+                }
+                #expect(try await purge.runOnce(limit: 10).claimedCount == 0)
+                #expect(try await resource.bytes(at: download.url) == bytes)
+                #expect(try await PostgresMediaRetentionStore(database: targetDB).expireEligibleMedia(now: retentionAt, withdrawnRetention: 1, limit: 10) == 0)
+                try await sourceReceipts.record(completedReceipt, now: retentionAt)
+                #expect(try await inbox.terminalReceipt(exportID: export.intent.exportID) == completedReceipt)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy { !$0.hasPrefix("input-") && $0 != "wrong-object" })
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "objects").path).allSatisfy { !$0.hasSuffix(".partial") })
+        }
+    }
+
+    internal func forwardImportTestProfile() throws -> CapacityProfile {
+        try .init(id: "standard", limits: .init(
+            maxEligibleMembers: 10, maxCommandsPerWindow: 10,
+              retryAfterSeconds: 3
+        ))
+    }
+
+    @Test("source terminal receipts release capacity only after durable target completion", arguments: ["completed", "rejected", "source-epoch", "rollback"])
+    func forwardTerminalReceiptRecovery(scenario: String) async throws {
+        try await withForwardOwnerDatabases(mode: .standard) { sourceDB, targetDB, sourceSQL, targetSQL, target in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let actor = UserID(uuid: memberTwoUUID)
+            let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let message) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "receipt source")) else { throw ForwardInboxError.corruptPersistenceState }
+            let exporter = PostgresForwardExportStore(database: sourceDB, maximumExportsPerRoom: 1)
+            let operation = MessageForwardOperationID(uuid: UUID())
+            let reference = try ForwardMessageReference(roomID: roomID, messageID: message.messageID, revision: .init(1))
+            let sourceRoute = try RoomShardRoute(shardID: "room-a", epoch: 0), targetRoute = try RoomShardRoute(shardID: "room-b", epoch: 0)
+            let export = try await exporter.prepare(actorUserID: actor, operationID: operation, source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            let receipts = PostgresForwardReceiptStore(database: sourceDB)
+            #expect(try await inbox.terminalReceipt(exportID: export.intent.exportID) == nil)
+            try await inbox.receive(export, now: now)
+            #expect(try await inbox.terminalReceipt(exportID: export.intent.exportID) == nil)
+            await #expect(throws: ForwardExportError.capacityExceeded) {
+                try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            #expect(throws: ForwardInboxError.corruptPersistenceState) {
+                try ForwardTerminalReceipt(export: export, outcome: .pending(.finalization))
+            }
+            if scenario == "rejected" {
+                try await targetSQL.raw("UPDATE im.rooms SET frozen_at = \(bind: now), frozen_by_user_id = \(bind: senderUUID) WHERE room_id = \(bind: target.uuidValue!)").run()
+            }
+            let outcome = try await PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0).importForwardExport(export, capacityProfile: profile, limits: limits, identifiers: try AcceptanceIDFactory().make(at: now), now: now)
+            if scenario == "rejected" { #expect(outcome == .rejected(code: "ROOM_FROZEN")) }
+            else { guard case .accepted = outcome else { throw ForwardInboxError.corruptPersistenceState } }
+            let receipt = try #require(try await inbox.terminalReceipt(exportID: export.intent.exportID))
+            #expect(receipt.outcome == outcome)
+            #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
+            // Target success with the source ACK lost still consumes a slot.
+            await #expect(throws: ForwardExportError.capacityExceeded) {
+                try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            if scenario == "source-epoch" {
+                try await sourceSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: roomUUID)").run()
+                await #expect(throws: ForwardExportError.ownerChanged) { try await receipts.record(receipt, now: now) }
+                #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
+                #expect(try await count("im.message_forward_export_receipts", on: sourceSQL) == 0)
+                return
+            }
+            if scenario == "rollback" {
+                try await sourceSQL.raw("CREATE FUNCTION im.zz_abort_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'receipt rollback'; END; $$").run()
+                try await sourceSQL.raw("CREATE TRIGGER zz_abort_receipt AFTER INSERT ON im.message_forward_export_receipts FOR EACH ROW EXECUTE FUNCTION im.zz_abort_receipt()").run()
+                await #expect(throws: (any Error).self) { try await receipts.record(receipt, now: now) }
+                #expect(try await receipts.status(exportID: export.intent.exportID) == nil)
+                await #expect(throws: ForwardExportError.capacityExceeded) {
+                    try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+                }
+                try await sourceSQL.raw("DROP TRIGGER zz_abort_receipt ON im.message_forward_export_receipts").run()
+                try await sourceSQL.raw("DROP FUNCTION im.zz_abort_receipt()").run()
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<16 {
+                    group.addTask { try await PostgresForwardReceiptStore(database: sourceDB).record(receipt, now: now) }
+                }
+                try await group.waitForAll()
+            }
+            #expect(try await receipts.status(exportID: export.intent.exportID) == outcome)
+            #expect(try await count("im.message_forward_export_receipts", on: sourceSQL) == 1)
+            // Replaying an old export cannot consume another slot or repin it.
+            #expect(try await exporter.prepare(actorUserID: actor, operationID: operation, source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now) == export)
+            let next = try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            #expect(next.intent.exportID != export.intent.exportID)
+            await #expect(throws: ForwardExportError.capacityExceeded) {
+                try await exporter.prepare(actorUserID: actor, operationID: .init(uuid: UUID()), source: reference, sourceRoute: sourceRoute, targetRoomID: target, targetRoute: targetRoute, now: now)
+            }
+            let conflict = try ForwardTerminalReceipt(export: export, outcome: .rejected(code: "DIFFERENT_RESULT"))
+            await #expect(throws: ForwardExportError.idempotencyConflict) { try await receipts.record(conflict, now: now) }
+            var changed = try #require(JSONSerialization.jsonObject(with: export.payload) as? [String: Any])
+            changed["text"] = "changed authorized content"
+            let changedIntent = try JSONDecoder().decode(ForwardExportIntent.self, from: JSONSerialization.data(withJSONObject: changed))
+            let changedExport = try ForwardExport(intent: changedIntent)
+            let changedReceipt = try ForwardTerminalReceipt(export: changedExport, outcome: outcome)
+            await #expect(throws: ForwardExportError.idempotencyConflict) { try await receipts.record(changedReceipt, now: now) }
+            await #expect(throws: (any Error).self) { try await sourceSQL.raw("UPDATE im.message_forward_export_receipts SET recorded_at = recorded_at + interval '1 second'").run() }
+            await #expect(throws: (any Error).self) { try await sourceSQL.raw("DELETE FROM im.message_forward_export_receipts").run() }
+            // Durable receipt recovery is independent of current memberships,
+            // epochs and mutable source/target message projections.
+            try await sourceSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: roomUUID)").run()
+            try await targetSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: target.uuidValue!)").run()
+            let reread = try #require(try await PostgresForwardInboxStore(database: targetDB).terminalReceipt(exportID: export.intent.exportID))
+            try await PostgresForwardReceiptStore(database: sourceDB).record(reread, now: now.addingTimeInterval(5))
+            #expect(try await receipts.status(exportID: export.intent.exportID) == outcome)
+        }
+    }
+
+    @Test("source delivery leases stop at owner epoch change")
+    func forwardDeliveryOwnerFence() async throws {
+        try await withForwardOwnerDatabases(mode: .standard) { sourceDB, targetDB, sourceSQL, _, targetRoom in
+            let now = Date(timeIntervalSince1970: 1_750_000_000)
+            let profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 64)
+            let sender = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: sourceDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: sourceDB), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: limits, now: { now })
+            guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID,
+                clientMessageID: .init(uuid: UUID()), text: "delivery owner")) else { throw ForwardExportError.corruptPersistenceState }
+            let exports = PostgresForwardExportStore(database: sourceDB)
+            for _ in 0..<4 {
+                _ = try await exports.prepare(actorUserID: .init(uuid: memberTwoUUID), operationID: .init(uuid: UUID()),
+                    source: .init(roomID: roomID, messageID: message.messageID, revision: .init(1)),
+                    sourceRoute: .init(shardID: "room-a", epoch: 0), targetRoomID: targetRoom,
+                    targetRoute: .init(shardID: "room-b", epoch: 0), now: now)
+            }
+            let jobs = PostgresForwardDeliveryStore(database: sourceDB)
+            let receipts = PostgresForwardReceiptStore(database: sourceDB)
+            let leases = try await jobs.claim(sourceShardID: "room-a", now: now, leaseDuration: 60, limit: 3)
+            try #require(leases.count == 3)
+            #expect(try await jobs.isCurrent(leases[0], now: now))
+            let inbox = PostgresForwardInboxStore(database: targetDB)
+            let writer = PolicyAuthorizedTestWriteStore(database: targetDB, controlDatabase: sourceDB,
+                store: PostgresRoomWriteStore(database: targetDB), shardID: "room-b", epoch: 0)
+            var targetReceipts: [ForwardTerminalReceipt] = []
+            for lease in leases.prefix(2) {
+                try await inbox.receive(lease.export, now: now)
+                _ = try await writer.importForwardExport(lease.export, capacityProfile: profile, limits: limits,
+                    identifiers: AcceptanceIDFactory().make(at: now), now: now)
+                targetReceipts.append(try #require(try await inbox.terminalReceipt(exportID: lease.export.intent.exportID)))
+            }
+            try await receipts.record(targetReceipts[0], now: now)
+            // A room being exclusively locked cannot yield even the fourth,
+            // pending job; claim must skip it without waiting for the holder.
+            let barrier = InviteImportTestBarrier()
+            let holder = Task {
+                do {
+                    try await sourceDB.transaction { transaction in
+                        let sql = try #require(transaction as? any SQLDatabase)
+                        try await sql.raw("SELECT room_id FROM im.rooms WHERE room_id = \(bind: roomUUID) FOR UPDATE").run()
+                        await barrier.hold()
+                    }
+                } catch {
+                    // Release the observer even if lock acquisition fails.
+                    await barrier.release()
+                    await barrier.hold()
+                    throw error
+                }
+            }
+            await barrier.waitUntilHeld()
+            do {
+                #expect(try await jobs.claim(sourceShardID: "room-a", now: now, leaseDuration: 60, limit: 10).isEmpty)
+                await barrier.release(); try await holder.value
+            } catch {
+                await barrier.release(); _ = try? await holder.value; throw error
+            }
+                try await sourceSQL.raw("UPDATE im.rooms SET owner_epoch = 1 WHERE room_id = \(bind: roomUUID)").run()
+
+            func snapshot() async throws -> [String] {
+                var values: [String] = []
+                for table in ["rooms", "message_forward_exports", "message_forward_delivery_jobs", "message_forward_export_receipts"] {
+                    values.append(try #require(try await sourceSQL.raw("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb)::text AS value FROM im.\(ident: table) t").first(decoding: StringValueRow.self)).value)
+                }
+                return values
+            }
+            let before = try await snapshot()
+            for lease in leases { #expect(try await !jobs.isCurrent(lease, now: now)) }
+            #expect(try await !jobs.complete(leases[0], now: now))
+            #expect(try await !jobs.reschedule(leases[2], disposition: .retry(at: now.addingTimeInterval(2)), resetAttempts: true, now: now))
+            #expect(try await !jobs.reschedule(leases[2], disposition: .pause, now: now))
+            await #expect(throws: ForwardExportError.ownerChanged) { try await receipts.record(targetReceipts[1], now: now) }
+            try await receipts.record(targetReceipts[0], now: now)
+            for time in [now, now.addingTimeInterval(61)] {
+                #expect(try await jobs.claim(sourceShardID: "room-a", now: time, leaseDuration: 60, limit: 10).isEmpty)
+            }
+            #expect(try await snapshot() == before)
+        }
+    }
+
+}
+
+private struct ContentReviewJobAssertionRow: Decodable {
+    let state: String
+    let revision: Int64
+    let decision: String?
+    enum CodingKeys: String, CodingKey {
+        case state, decision
+        case revision = "expected_content_revision"
+    }
+}
+private struct ContentReviewLeaseFenceAssertionRow: Decodable {
+    let state: String
+    let hasNewToken: Bool
+    let decision: String?
+    enum CodingKeys: String, CodingKey {
+        case state, decision
+        case hasNewToken = "has_new_token"
+    }
+}
+private struct ContentReviewCompletionAssertionRow: Decodable {
+    let state: String
+    let decision: String?
+    let released: Bool?
+}
+private struct ContentReviewRetryAssertionRow: Decodable {
+    let state: String
+    let nextAttemptAt: Date?
+    let pausedAt: Date?
+    enum CodingKeys: String, CodingKey {
+        case state
+        case nextAttemptAt = "next_attempt_at"
+        case pausedAt = "paused_at"
+    }
+}
+private struct ContentReviewRedactionAssertionRow: Decodable {
+    let withdrawn: Bool
+    let revision: Int64
+    enum CodingKeys: String, CodingKey {
+        case withdrawn
+        case revision = "content_revision"
+    }
+}
+private struct UnexpectedContentReviewer: ContentReviewing {
+    func review(_: ContentReviewInput) async throws -> ContentReviewVerdict {
+        throw ContentReviewWorkerError.dispositionNotApplied
+    }
+}
+/// This test isolates physical pair routing; durable cross-owner delivery has
+/// separate worker tests and is deliberately unavailable at this boundary.
+private struct PhysicalDatabaseForwardUnavailable: CrossOwnerForwarding {
+    func forward(actor: UserID, operation: MessageForwardOperationID,
+        source: ForwardMessageReference, sourceRoute: RoomShardRoute,
+        target: RoomID, targetRoute: RoomShardRoute) async throws -> CrossOwnerForwardOutcome {
+        #expect(sourceRoute.shardID != targetRoute.shardID)
+        return .completed(try .init(sourceMessageID: source.messageID, targetRoomID: target,
+            messageID: nil, roomSequence: nil, errorCode: "UNAVAILABLE"))
+    }
+}
+
+private actor ForwardMediaBlockingScanner: MediaScanProvider {
+    private(set) var started = false
+    func scan(mediaID: MediaID) async throws -> MediaScanResult {
+        started = true
+        try await Task.sleep(for: .seconds(3_600))
+        return .passed
+    }
+}

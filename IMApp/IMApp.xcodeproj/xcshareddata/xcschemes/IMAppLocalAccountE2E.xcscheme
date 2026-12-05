@@ -55,7 +55,7 @@
       buildConfiguration = "Debug"
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      shouldUseLaunchSchemeArgsEnv = "YES">
+      shouldUseLaunchSchemeArgsEnv = "NO">
       <Testables>
          <TestableReference
             skipped = "NO">
@@ -80,7 +80,7 @@
       </Testables>
       <EnvironmentVariables>
          <EnvironmentVariable
-            key = "IMV2_LOCAL_ACCOUNT_E2E"
+            key = "IM_LOCAL_ACCOUNT_E2E"
             value = "1"
             isEnabled = "YES">
          </EnvironmentVariable>

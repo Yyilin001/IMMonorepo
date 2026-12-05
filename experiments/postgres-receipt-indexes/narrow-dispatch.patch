@@ -8,60 +8,60 @@
 --- The band is derived from the sequence, so (room_id, room_sequence) remains unique.
 +-- Slot recovery and group delivery scan one room's durable facts in event order.
  CREATE UNIQUE INDEX message_send_completions_dispatch_sequence_idx
--    ON im_v2.message_send_completions ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
-+    ON im_v2.message_send_completions (room_id, room_sequence)
+-    ON im.message_send_completions ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
++    ON im.message_send_completions (room_id, room_sequence)
      WHERE rejection_code IS NULL;
  
- CREATE INDEX room_events_dispatch_sequence_idx ON im_v2.room_events (room_id, room_sequence, event_id)
+ CREATE INDEX room_events_dispatch_sequence_idx ON im.room_events (room_id, room_sequence, event_id)
 @@ -1403,43 +1402,13 @@
         dispatch_mentions_everyone AS mentions_everyone, created_at,
         coalesce(group_capacity_class = 'large' AND cardinality(dispatch_mentioned_user_ids) = 0
                  AND NOT dispatch_mentions_everyone, false) AS can_coalesce
 --- Constant bands let recovery seek each prefix of the dispatch index.
 -FROM (
--    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 0::smallint
+-    SELECT * FROM im.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 0::smallint
 -    UNION ALL
--    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 1::smallint
+-    SELECT * FROM im.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 1::smallint
 -    UNION ALL
--    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 2::smallint
+-    SELECT * FROM im.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 2::smallint
 -    UNION ALL
--    SELECT * FROM im_v2.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 3::smallint
+-    SELECT * FROM im.message_send_completions WHERE rejection_code IS NULL AND ((room_sequence / 64) % 4)::smallint = 3::smallint
 -) AS accepted
-+FROM im_v2.message_send_completions
++FROM im.message_send_completions
 +WHERE rejection_code IS NULL
  UNION ALL
  SELECT event_id, room_id, room_sequence, NULL::uuid,
         committed_membership_revision, actor_user_id, NULL::uuid, NULL::text, '{}'::uuid[], false, created_at, false
- FROM im_v2.room_events
+ FROM im.room_events
  WHERE event_type <> 'message.accepted';
 -
 --- Slot rebuild only needs the newest fact. Each index probe reads at most one
 --- matching row, even if a room has many old facts beyond its saved cursor.
--CREATE FUNCTION im_v2.room_dispatch_head(target_room uuid)
+-CREATE FUNCTION im.room_dispatch_head(target_room uuid)
 -RETURNS TABLE (room_sequence bigint, event_id uuid)
 -LANGUAGE sql STABLE PARALLEL SAFE AS $$
 -    SELECT head.room_sequence, head.event_id
 -    FROM (
 -        SELECT receipt.* FROM generate_series(0, 3) AS bands(band)
 -        CROSS JOIN LATERAL (
--            SELECT c.room_sequence, c.event_id FROM im_v2.message_send_completions c
+-            SELECT c.room_sequence, c.event_id FROM im.message_send_completions c
 -            WHERE c.room_id = target_room AND c.rejection_code IS NULL
 -              AND ((c.room_sequence / 64) % 4)::smallint = bands.band::smallint
 -            ORDER BY c.room_sequence DESC LIMIT 1
 -        ) receipt
 -        UNION ALL
--        (SELECT e.room_sequence, e.event_id FROM im_v2.room_events e
+-        (SELECT e.room_sequence, e.event_id FROM im.room_events e
 -         WHERE e.room_id = target_room AND e.event_type <> 'message.accepted'
 -         ORDER BY e.room_sequence DESC LIMIT 1)
 -    ) head
 -    ORDER BY head.room_sequence DESC LIMIT 1
 -$$;
  
- CREATE FUNCTION im_v2.reject_message_send_completion_mutation() RETURNS trigger
+ CREATE FUNCTION im.reject_message_send_completion_mutation() RETURNS trigger
      LANGUAGE plpgsql
 @@ -2085,7 +2054,6 @@
          ) OR EXISTS (
-             SELECT FROM new_positions n JOIN im_v2.message_send_completions c USING (room_id, room_sequence)
+             SELECT FROM new_positions n JOIN im.message_send_completions c USING (room_id, room_sequence)
              WHERE n.event_type <> 'message.accepted' AND c.rejection_code IS NULL
 -              AND ((c.room_sequence / 64) % 4)::smallint = ((n.room_sequence / 64) % 4)::smallint
          ) INTO collision;

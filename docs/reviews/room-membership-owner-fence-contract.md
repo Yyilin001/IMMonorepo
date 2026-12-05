@@ -4,7 +4,7 @@
 
 ## 已确认的问题
 
-此前 `V2RoutedRoomMembershipStore` 仅返回按 shard 选择的 store，丢弃 route epoch；共享物理库时还直接跳过 route。成员事务只读取 room_shard_id 来定位 admission，不核对所选 shard/epoch，且在锁房间之前重放旧回执。单库 Gateway 组装直接使用本地 store，绕过路由层。
+此前 `RoutedRoomMembershipStore` 仅返回按 shard 选择的 store，丢弃 route epoch；共享物理库时还直接跳过 route。成员事务只读取 room_shard_id 来定位 admission，不核对所选 shard/epoch，且在锁房间之前重放旧回执。单库 Gateway 组装直接使用本地 store，绕过路由层。
 
 真实双库负向回归中，control route 已是 epoch 1、实际 owner 仍为 epoch 0，普通群和大群均接受移除操作，写入成员回执和事件。此路径必须在房间迁移前补齐，否则旧 owner 的迟到普通成员变更能绕过邀请审批已有的栅栏。
 

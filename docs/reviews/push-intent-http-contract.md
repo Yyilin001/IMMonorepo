@@ -8,9 +8,9 @@
 
 | 方法与路径 | 请求 | 成功 | 条件错误 |
 | --- | --- | --- | --- |
-| GET `/v2/push-endpoint/session` | 无 body | 200 `{epoch}`，初始为 0 | 403 设备不可用 |
-| POST `/v2/push-endpoint/session` | `{requestID,expectedEpoch}` | 200 `{epoch}`，必须恰为 expectedEpoch+1 | 409 stale_intent 或 intent_conflict |
-| PUT `/v2/push-endpoint/intent` | `{epoch,revision,enabled}`；enabled=true 必须同时给 provider/environment/token；false 时这些字段必须为空或缺省 | 204 | 409 stale_intent/intent_conflict；428 intent_version_required |
+| GET `/api/push-endpoint/session` | 无 body | 200 `{epoch}`，初始为 0 | 403 设备不可用 |
+| POST `/api/push-endpoint/session` | `{requestID,expectedEpoch}` | 200 `{epoch}`，必须恰为 expectedEpoch+1 | 409 stale_intent 或 intent_conflict |
+| PUT `/api/push-endpoint/intent` | `{epoch,revision,enabled}`；enabled=true 必须同时给 provider/environment/token；false 时这些字段必须为空或缺省 | 204 | 409 stale_intent/intent_conflict；428 intent_version_required |
 
 epoch/revision 为 JSON 整数，入口调用 Core 的受限类型构造器，不能用 Codable 绕过正 Int64 检查；claim 的 expectedEpoch 从 0 起且不得溢出 successor。非法输入为 400，设备失效为 403，依赖错误为 503，返回固定 code，不序列化错误描述。旧 PUT/DELETE 在版本机制下映射 428，避免被误认为普通网络错误。
 
@@ -18,7 +18,7 @@ Account 主程序给新旧路由注入同一 PostgreSQL store，并通过既有�
 
 ## ClientKit
 
-`V2ClientPushIntentPublishing` 是必需能力接口，无默认 legacy fallback。`V2HTTPPushEndpointClient` 在既有 endpoint 下追加 session/intent 路径，提供读取、原 claim 重试及发布方法。调用方必须显式给出持久意图的 deviceID；获取当前凭据后核对 UUID，并再次检查取消。设备不一致时不发送请求，防止旧任务用新账号的凭据提交旧意图。
+`ClientPushIntentPublishing` 是必需能力接口，无默认 legacy fallback。`HTTPPushEndpointClient` 在既有 endpoint 下追加 session/intent 路径，提供读取、原 claim 重试及发布方法。调用方必须显式给出持久意图的 deviceID；获取当前凭据后核对 UUID，并再次检查取消。设备不一致时不发送请求，防止旧任务用新账号的凭据提交旧意图。
 
 传输只发送一次请求，不因 stale/conflict 自动重新申请 epoch。版本响应限制为 1024 字节、UInt64 解码且不超过 Int64.max；claim 返回值必须精确等于 expected+1。客户端分别暴露 staleIntent、intentConflict 和 intentVersionRequired。HTTP 401/403 保持终止认证分类，网络及其他状态保持原有分类。请求不缓存，超时保持 15 秒；token 仅在请求内存中存在，本批没有增加客户端持久化。
 

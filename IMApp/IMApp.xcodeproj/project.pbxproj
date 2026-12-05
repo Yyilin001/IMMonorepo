@@ -7,15 +7,18 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		1BADBC402F73859E00E89B24 /* IMV2ClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC422F73859E00E89B24 /* IMV2ClientKit */; };
-		1BADBC432F73859E00E89B24 /* IMV2ClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC442F73859E00E89B24 /* IMV2ClientKit */; };
-		1BADBC452F73859E00E89B24 /* IMV2Core in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC482F73859E00E89B24 /* IMV2Core */; };
-		1BADBC462F73859E00E89B24 /* IMV2Core in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC492F73859E00E89B24 /* IMV2Core */; };
+		1BADBC402F73859E00E89B24 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC422F73859E00E89B24 /* IMClientKit */; };
+		1BADBC432F73859E00E89B24 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC442F73859E00E89B24 /* IMClientKit */; };
+		1BADBC452F73859E00E89B24 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC482F73859E00E89B24 /* IMCore */; };
+		1BADBC462F73859E00E89B24 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC492F73859E00E89B24 /* IMCore */; };
+		32AD72C203594C9E8B24DE78 /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A434F4A51AEA42BCB5BF79C3 /* IMRealtimeProtocol */; };
 		4B87F4C7F7354F99A2C22FA1 /* ConversationListKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */; };
-		A1E2E3E4F567891011121321 /* IMV2ClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121323 /* IMV2ClientKit */; };
-		A1E2E3E4F567891011121322 /* IMV2Core in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121324 /* IMV2Core */; };
+		54A1D2DCC8344DD68462B6CC /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 166E90D0F4B9403BAA1BC53C /* IMRealtimeProtocol */; };
+		A1E2E3E4F567891011121321 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121323 /* IMClientKit */; };
+		A1E2E3E4F567891011121322 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121324 /* IMCore */; };
 		A1E2E3E4F567891011121325 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121326 /* GRDB */; };
 		C1D2E3F405162738495A6B01 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = C1D2E3F405162738495A6B02 /* GRDB */; };
+		F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -90,9 +93,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4B87F4C7F7354F99A2C22FA1 /* ConversationListKit in Frameworks */,
-				1BADBC402F73859E00E89B24 /* IMV2ClientKit in Frameworks */,
-				1BADBC452F73859E00E89B24 /* IMV2Core in Frameworks */,
+				1BADBC402F73859E00E89B24 /* IMClientKit in Frameworks */,
+				1BADBC452F73859E00E89B24 /* IMCore in Frameworks */,
+				F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -100,8 +103,10 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1BADBC432F73859E00E89B24 /* IMV2ClientKit in Frameworks */,
-				1BADBC462F73859E00E89B24 /* IMV2Core in Frameworks */,
+				4B87F4C7F7354F99A2C22FA1 /* ConversationListKit in Frameworks */,
+				1BADBC432F73859E00E89B24 /* IMClientKit in Frameworks */,
+				1BADBC462F73859E00E89B24 /* IMCore in Frameworks */,
+				32AD72C203594C9E8B24DE78 /* IMRealtimeProtocol in Frameworks */,
 				C1D2E3F405162738495A6B01 /* GRDB in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -117,8 +122,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A1E2E3E4F567891011121321 /* IMV2ClientKit in Frameworks */,
-				A1E2E3E4F567891011121322 /* IMV2Core in Frameworks */,
+				A1E2E3E4F567891011121321 /* IMClientKit in Frameworks */,
+				A1E2E3E4F567891011121322 /* IMCore in Frameworks */,
+				54A1D2DCC8344DD68462B6CC /* IMRealtimeProtocol in Frameworks */,
 				A1E2E3E4F567891011121325 /* GRDB in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -178,9 +184,9 @@
 			);
 			name = IMApp;
 			packageProductDependencies = (
-				4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */,
-				1BADBC422F73859E00E89B24 /* IMV2ClientKit */,
-				1BADBC482F73859E00E89B24 /* IMV2Core */,
+				1BADBC422F73859E00E89B24 /* IMClientKit */,
+				1BADBC482F73859E00E89B24 /* IMCore */,
+				FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */,
 			);
 			productName = IMApp;
 			productReference = 1BADBC0E2F73859D00E89B24 /* IMApp.app */;
@@ -204,8 +210,10 @@
 			);
 			name = IMAppTests;
 			packageProductDependencies = (
-				1BADBC442F73859E00E89B24 /* IMV2ClientKit */,
-				1BADBC492F73859E00E89B24 /* IMV2Core */,
+				4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */,
+				1BADBC442F73859E00E89B24 /* IMClientKit */,
+				1BADBC492F73859E00E89B24 /* IMCore */,
+				A434F4A51AEA42BCB5BF79C3 /* IMRealtimeProtocol */,
 				C1D2E3F405162738495A6B02 /* GRDB */,
 			);
 			productName = IMAppTests;
@@ -253,8 +261,9 @@
 			);
 			name = IMAppLocalAccountE2ETests;
 			packageProductDependencies = (
-				A1E2E3E4F567891011121323 /* IMV2ClientKit */,
-				A1E2E3E4F567891011121324 /* IMV2Core */,
+				A1E2E3E4F567891011121323 /* IMClientKit */,
+				A1E2E3E4F567891011121324 /* IMCore */,
+				166E90D0F4B9403BAA1BC53C /* IMRealtimeProtocol */,
 				A1E2E3E4F567891011121326 /* GRDB */,
 			);
 			productName = IMAppLocalAccountE2ETests;
@@ -328,8 +337,8 @@
 			packageReferences = (
 				A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
 				4B87F4C7F7354F99A2C22FA3 /* XCLocalSwiftPackageReference "../ConversationListKit" */,
-				1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2ClientKit" */,
-				1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2Core" */,
+				1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */,
+				1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 1BADBC0F2F73859D00E89B24 /* Products */;
@@ -602,10 +611,10 @@
 				DEVELOPMENT_TEAM = T79S2V9A32;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				IM_V2_ACCOUNT_BASE_URL = "https://localhost:8443";
-				IM_V2_GATEWAY_HOST = localhost;
-				IM_V2_GATEWAY_PORT = 7443;
-				IM_V2_PUSH_ENVIRONMENT = development;
+				IM_ACCOUNT_BASE_URL = "https://localhost:8443";
+				IM_GATEWAY_HOST = localhost;
+				IM_GATEWAY_PORT = 7443;
+				IM_PUSH_ENVIRONMENT = development;
 				INFOPLIST_FILE = Config/IMAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = iIM;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -621,6 +630,10 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.stskcxfz.imapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -642,10 +655,10 @@
 				DEVELOPMENT_TEAM = T79S2V9A32;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				IM_V2_ACCOUNT_BASE_URL = "https://im.example.com";
-				IM_V2_GATEWAY_HOST = gateway.im.example.com;
-				IM_V2_GATEWAY_PORT = 7443;
-				IM_V2_PUSH_ENVIRONMENT = production;
+				IM_ACCOUNT_BASE_URL = "https://im.example.com";
+				IM_GATEWAY_HOST = gateway.im.example.com;
+				IM_GATEWAY_PORT = 7443;
+				IM_PUSH_ENVIRONMENT = production;
 				INFOPLIST_FILE = Config/IMAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = iIM;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -661,6 +674,10 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.stskcxfz.imapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -890,13 +907,13 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2ClientKit" */ = {
+		1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../IMV2ClientKit;
+			relativePath = ../IMClientKit;
 		};
-		1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2Core" */ = {
+		1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../IMV2Core;
+			relativePath = ../IMCore;
 		};
 		4B87F4C7F7354F99A2C22FA3 /* XCLocalSwiftPackageReference "../ConversationListKit" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -916,50 +933,65 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		1BADBC422F73859E00E89B24 /* IMV2ClientKit */ = {
+		166E90D0F4B9403BAA1BC53C /* IMRealtimeProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2ClientKit" */;
-			productName = IMV2ClientKit;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMRealtimeProtocol;
 		};
-		1BADBC442F73859E00E89B24 /* IMV2ClientKit */ = {
+		1BADBC422F73859E00E89B24 /* IMClientKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2ClientKit" */;
-			productName = IMV2ClientKit;
+			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */;
+			productName = IMClientKit;
 		};
-		1BADBC482F73859E00E89B24 /* IMV2Core */ = {
+		1BADBC442F73859E00E89B24 /* IMClientKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2Core" */;
-			productName = IMV2Core;
+			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */;
+			productName = IMClientKit;
 		};
-		1BADBC492F73859E00E89B24 /* IMV2Core */ = {
+		1BADBC482F73859E00E89B24 /* IMCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2Core" */;
-			productName = IMV2Core;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMCore;
+		};
+		1BADBC492F73859E00E89B24 /* IMCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMCore;
 		};
 		4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 4B87F4C7F7354F99A2C22FA3 /* XCLocalSwiftPackageReference "../ConversationListKit" */;
 			productName = ConversationListKit;
 		};
-		A1E2E3E4F567891011121323 /* IMV2ClientKit */ = {
+		A1E2E3E4F567891011121323 /* IMClientKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2ClientKit" */;
-			productName = IMV2ClientKit;
+			package = 1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */;
+			productName = IMClientKit;
 		};
-		A1E2E3E4F567891011121324 /* IMV2Core */ = {
+		A1E2E3E4F567891011121324 /* IMCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMV2Core" */;
-			productName = IMV2Core;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMCore;
 		};
 		A1E2E3E4F567891011121326 /* GRDB */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
 			productName = GRDB;
 		};
+		A434F4A51AEA42BCB5BF79C3 /* IMRealtimeProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMRealtimeProtocol;
+		};
 		C1D2E3F405162738495A6B02 /* GRDB */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
 			productName = GRDB;
+		};
+		FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */;
+			productName = IMRealtimeProtocol;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

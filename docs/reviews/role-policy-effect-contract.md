@@ -4,9 +4,9 @@
 
 ## 独立版本和来源
 
-`V2LocalRolePolicyEffect` 校验 UUID room/actor、admin/member 角色、无重复的已知权限集合、正 Int64 revision、可选正 room sequence，以及可选非负时间。房间入口同时校验 payload room 与 envelope room；显式源序号必须与 envelope 一致。旧 payload 缺少源序号时保存 NULL，不使用个人游标替代。
+`LocalRolePolicyEffect` 校验 UUID room/actor、admin/member 角色、无重复的已知权限集合、正 Int64 revision、可选正 room sequence，以及可选非负时间。房间入口同时校验 payload room 与 envelope room；显式源序号必须与 envelope 一致。旧 payload 缺少源序号时保存 NULL，不使用个人游标替代。
 
-`v2_group_role_policies` 按 room/role 保存完整权限集合、对象 revision、可选源序号及来源摘要，空集合也占一行。`v2_role_policy_effects` 按 sourceEventID/room 保存角色、revision、摘要和源序号，与可见状态及消费游标同事务提交。摘要基于规范化 UUID、排序权限及解析后的事实，不受 JSON 字段顺序和权限排列影响。
+`group_role_policies` 按 room/role 保存完整权限集合、对象 revision、可选源序号及来源摘要，空集合也占一行。`role_policy_effects` 按 sourceEventID/room 保存角色、revision、摘要和源序号，与可见状态及消费游标同事务提交。摘要基于规范化 UUID、排序权限及解析后的事实，不受 JSON 字段顺序和权限排列影响。
 
 旧角色版本不覆盖新值；同版本不同事实或不同来源拒绝；同身份被改成另一个角色、版本或内容也拒绝。源序号可从未知补为已知，之后不得改写。房间全局 permission revision 继续取最大值供命令 expectedRevision 使用，不用于阻挡另一个角色较低的独立版本。
 

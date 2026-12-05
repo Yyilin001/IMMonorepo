@@ -4,7 +4,7 @@
 
 ## 普通消息不产生 Journal 条目
 
-源定义是 `IMV2/sql/realtime-change-journal.sql`，不是按触发器名称推断职责。
+源定义是 `IM/sql/realtime-change-journal.sql`，不是按触发器名称推断职责。
 
 | 源变化 | 源函数 | 实际持久化 | Gateway Journal 行为 |
 | --- | --- | --- | --- |
@@ -19,9 +19,9 @@
 
 ## 正常消息的读取与字节成本
 
-`V2RealtimeJournalEntry` 没有 body/payload 字段，仅有序号、topic、事件 ID、控制版本、设备 ID、owner epoch 和可选 roomSequence。`PostgresV2RealtimeChangeJournalStore.read` 从 Journal 控制表构造这些标量 JSON，不 JOIN messages、room_events 或事件 payload 表。
+`RealtimeJournalEntry` 没有 body/payload 字段，仅有序号、topic、事件 ID、控制版本、设备 ID、owner epoch 和可选 roomSequence。`PostgresRealtimeChangeJournalStore.read` 从 Journal 控制表构造这些标量 JSON，不 JOIN messages、room_events 或事件 payload 表。
 
-`GatewayJournalRuntime.build` 的 `V2RealtimeJournalPublisherSource` 只注册 `store`，不注册 `headStore`。Runtime 不再构造/启动 `V2RealtimeOnlineHeadDispatcher`，也没有 applyHeads 回调。因此正常消息产生的 dirty H 在该在线 runtime 上的 pending-head SQL 次数、head JSON 传输/解析和 head RPC 字节均为零。这是接线和 SQL 源定义的结构证据，不是 CPU 或数据库吞吐基准测量。
+`GatewayJournalRuntime.build` 的 `RealtimeJournalPublisherSource` 只注册 `store`，不注册 `headStore`。Runtime 不再构造/启动 `RealtimeOnlineHeadDispatcher`，也没有 applyHeads 回调。因此正常消息产生的 dirty H 在该在线 runtime 上的 pending-head SQL 次数、head JSON 传输/解析和 head RPC 字节均为零。这是接线和 SQL 源定义的结构证据，不是 CPU 或数据库吞吐基准测量。
 
 仍保留的基础成本是 physical source / partition 的 publisher lease 与控制 outbox discovery / replay；这是独立账号、设备与 userSync 控制的后台成本，不按普通消息 body 数增长。稀疏 room-control 标量可能位于相同连续 Journal 页中，publisher 保留其可信有序 cut，发送 adapter 仅保留 userControlInvalidation。未引入新的 skipped-page/cut 协议。
 
@@ -41,11 +41,11 @@
 
 ## 120 真实 TCP canary 的 account proof 失败定位
 
-证据目录：`/tmp/imv2-room-subscription-production-tcp-canary-20261003-r1/candidate`。12 份 `report-*.json` 合计 120 个物理连接：room scope 全部 `ready/passed=true`；account scope 17 个 `ready/passed=true`、103 个 `recovering/passed=false`。消息 720/720 ACK，120 个最终 foreground cursor 与 committed head 相等，不能覆盖 account proof 未就绪这一失败。
+证据目录：`/tmp/im-room-subscription-production-tcp-canary-20261003-r1/candidate`。12 份 `report-*.json` 合计 120 个物理连接：room scope 全部 `ready/passed=true`；account scope 17 个 `ready/passed=true`、103 个 `recovering/passed=false`。消息 720/720 ACK，120 个最终 foreground cursor 与 committed head 相等，不能覆盖 account proof 未就绪这一失败。
 
 冻结 Loader `main.swift` 的 coverage snapshot 逻辑要求每个 requested scope 都有新物理连接上的非零 scope generation、递增 revision、正确 scope UUID、`state==ready`，且该 scope 的 applied cursor 不低于 Ready 的固定 highWatermark；报告再验证 physical connection 的完整性与唯一性。它不要求旧 partition owner 字段。新房间 Ready 使用 Registry lifecycle + room interest nonce/generation、可信 actual activation token/shared fence/user authorization 和本地 lease deadline，在同一次实际 socket enqueue gate 中确认，再写固定 S。后续 H 不重新定义 S，这满足等价局部权限证明而非放松 Loader 门槛。
 
-根因：Core UUID 标识输出 Foundation canonical 大写；当时 `V2RealtimeTopicKey.partitionID` 按原字符串哈希。Catalog `userSnapshot` 校验的是 `uuid.uuidString.lowercased()` 的分区，SQL 源 `UUID::text` 亦为小写。用相同 length-prefixed FNV 对 canary 的 120 个 account scope UUID 重算：
+根因：Core UUID 标识输出 Foundation canonical 大写；当时 `RealtimeTopicKey.partitionID` 按原字符串哈希。Catalog `userSnapshot` 校验的是 `uuid.uuidString.lowercased()` 的分区，SQL 源 `UUID::text` 亦为小写。用相同 length-prefixed FNV 对 canary 的 120 个 account scope UUID 重算：
 
 | 大写 hash 与小写 hash | account proof | 连接数 |
 | --- | --- | ---: |
@@ -54,4 +54,4 @@
 
 逐连接完全对应，说明早期 `catalogRejected` 可由 Catalog 的 `invalidConfiguration` 分区 guard 确定解释，而非旧房间 proof 不适配。应统一 UUID topic 的 SQL 分区表示，并统一 control entry 与本地 interest 的 UUID key 身份；不能关闭 proof 门槛。后期 coverageChanged/sourceLeaseChanged 位于负载结束与进程关闭附近，独立 generation/lease guard 的拒绝不是这 103 个确定分区失败的替代解释。
 
-修复接线：`V2RealtimeTopicKey` 的所有公开构造与 Codable 解码入口均将合法 UUID 保存为 SQL canonical 小写，opaque ID 原样保留。局部 RecoveryKey 和 ScopeGenerations.Topic 将同一 UUID 保存为 Core 域 canonical 拼写，使 normalized SQL topic 的查找能命中已认证 connection 的 account scope；实际 coverageFrame scopeID 仍为该局部域 ID，Loader 按 UUID 身份校验。没有修改 `V2RealtimeTopic` 的载荷身份字段或降低 Ready/lease/socket 门禁。新增 Swift 构造/解码/opaque 测试、真实 SQL 分区一致测试、account scope index 大小写查找与退休回归；仍待 root 统一构建和 canary 验证。
+修复接线：`RealtimeTopicKey` 的所有公开构造与 Codable 解码入口均将合法 UUID 保存为 SQL canonical 小写，opaque ID 原样保留。局部 RecoveryKey 和 ScopeGenerations.Topic 将同一 UUID 保存为 Core 域 canonical 拼写，使 normalized SQL topic 的查找能命中已认证 connection 的 account scope；实际 coverageFrame scopeID 仍为该局部域 ID，Loader 按 UUID 身份校验。没有修改 `RealtimeTopic` 的载荷身份字段或降低 Ready/lease/socket 门禁。新增 Swift 构造/解码/opaque 测试、真实 SQL 分区一致测试、account scope index 大小写查找与退休回归；仍待 root 统一构建和 canary 验证。

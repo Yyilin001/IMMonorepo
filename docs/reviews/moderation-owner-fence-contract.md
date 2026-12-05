@@ -2,11 +2,11 @@
 
 ## 2026-09-27 成员管理短期准入与永久原回执
 
-当前合同为 protocol 38、PostgreSQL current60。禁言/审核移除不再接受原 TCP `MuteMember` / `ModerateMemberRemoval` 请求；Envelope 的 53/55 编号与名称 reserved，事件事实响应保留。账户 HTTP 只经 `V2RoomRefAdministrationClient` 进入当前房间 activation，不能直接选择控制库执行房间写入。
+当前合同为 protocol 38、PostgreSQL current60。禁言/审核移除不再接受原 TCP `MuteMember` / `ModerateMemberRemoval` 请求；Envelope 的 53/55 编号与名称 reserved，事件事实响应保留。账户 HTTP 只经 `RoomRefAdministrationClient` 进入当前房间 activation，不能直接选择控制库执行房间写入。
 
-三个 POST 路径为 `/v2/rooms/{room}/member-administration/admissions`、`/submit`、`/operations/recover`，body 各限 4 KiB。身份必须匹配认证 actor 与路径 room；响应 `no-store`。准入当前不可用以 HTTP 200 的 typed `currentUnavailable` 表达，只影响准备阶段；提交/恢复的 `deferred` 为 429 或 503，有限服务端提示携带 `Retry-After`，不能作为终态拒绝。
+三个 POST 路径为 `/api/rooms/{room}/member-administration/admissions`、`/submit`、`/operations/recover`，body 各限 4 KiB。身份必须匹配认证 actor 与路径 room；响应 `no-store`。准入当前不可用以 HTTP 200 的 typed `currentUnavailable` 表达，只影响准备阶段；提交/恢复的 `deferred` 为 429 或 503，有限服务端提示携带 `Retry-After`，不能作为终态拒绝。
 
-`V2MemberAdministrationIntent` 冻结用户确认时的绝对 `confirmedUntilMilliseconds`、原 ModerationOperationID、目标、原因、action 和观察到的 whole membership revision。首次签发必须在确认截止之前且原截止距离服务端当前时间不超过 120 秒；同原 ID 的准入 context 不可续期。context 额外绑定目标 joined revision；合法初始 revision / joined revision 可以为 0。提交在原 ID advisory lock 与精确 activation fence 内优先读取最小原回执，然后比较不可变 context、短期截止、当前权限、whole membership revision 和目标加入代次。目标退群重入后不能执行离线旧意图。
+`MemberAdministrationIntent` 冻结用户确认时的绝对 `confirmedUntilMilliseconds`、原 ModerationOperationID、目标、原因、action 和观察到的 whole membership revision。首次签发必须在确认截止之前且原截止距离服务端当前时间不超过 120 秒；同原 ID 的准入 context 不可续期。context 额外绑定目标 joined revision；合法初始 revision / joined revision 可以为 0。提交在原 ID advisory lock 与精确 activation fence 内优先读取最小原回执，然后比较不可变 context、短期截止、当前权限、whole membership revision 和目标加入代次。目标退群重入后不能执行离线旧意图。
 
 禁言/移除领域写、room sequence、事件/wake、审计和 `member_administration_receipts` 必须同一事务提交。原 `moderation_operations` 已移除这两类读写与 action，保留屏蔽及可信冻结/解冻；审计不再依赖旧 ledger 的外键。新 admission/receipt 无用户或房间级联删除外键，UPDATE/DELETE 由不可变触发器拒绝，不进入 housekeeping。两类 receipt 是本人操作的最小永久证明，不含成员列表或消息内容。
 
@@ -26,9 +26,9 @@
 
 原路由 wrapper 选择 store 后丢弃 epoch，共享物理库直接跳过 route。PostgreSQL controlRoom、redact、removeMember、mute 四个事务在取得 actor/operation 锁后，先重放本地 moderation_operations，再读取 room，没有比较所选 owner。Gateway 单库分支直接使用本地 store，内容审核 worker 的可信服务也复用该存储。
 
-新增 V2OwnerValidatedModerationStore，普通与可信安全两个入口都必须传入所选 ownerRoute。路由选择始终保留 shard/epoch，校验显式 registry，单 shard 与同物理库多 shard 均不可绕过。Gateway 单库和多 owner 两个组装分支都使用路由 wrapper；普通命令服务和内容审核的可信服务继续共享该入口及原有连接池。原私有 selector 的同库跳过路由入口已无调用方，现一并移除。
+新增 OwnerValidatedModerationStore，普通与可信安全两个入口都必须传入所选 ownerRoute。路由选择始终保留 shard/epoch，校验显式 registry，单 shard 与同物理库多 shard 均不可绕过。Gateway 单库和多 owner 两个组装分支都使用路由 wrapper；普通命令服务和内容审核的可信服务继续共享该入口及原有连接池。原私有 selector 的同库跳过路由入口已无调用方，现一并移除。
 
-四个底层事务在 operation advisory lock 后复用 v2RequireRoomOwner：先 FOR UPDATE 锁 room 并核对 shard/owner_epoch，再允许回执重放、当前授权及准入、业务状态、事件/outbox、审计和操作回执。等待锁期间发生的 epoch 更新也必须被观察。旧成功回执不能让旧 owner 返回权威结果；错误物理库缺少目标 room、未知 shard 等情况不会尝试另一库。
+四个底层事务在 operation advisory lock 后复用 requireRoomOwner：先 FOR UPDATE 锁 room 并核对 shard/owner_epoch，再允许回执重放、当前授权及准入、业务状态、事件/outbox、审计和操作回执。等待锁期间发生的 epoch 更新也必须被观察。旧成功回执不能让旧 owner 返回权威结果；错误物理库缺少目标 room、未知 shard 等情况不会尝试另一库。
 
 owner 校验与权限边界分开：普通调用仍不能冻结/解冻，可信调用仍只允许既有的屏蔽/冻结/解冻。可信 principal 由服务配置提供，不接受客户端传入。消息审核版本、普通角色权限、成员保护及审计保留规则维持原有合同，不把路由正确当成业务授权。
 
@@ -36,7 +36,7 @@ owner 校验与权限边界分开：普通调用仍不能冻结/解冻，可信�
 
 ## 审核任务恢复
 
-已有 V2ContentReviewWorker 在 moderation 抛错时不会 resolve，转而按持久重试策略排队或暂停。新增边界测试验证 ownerChanged 时稳定 operationID、违规发现已暂存、resolved/redacted 为零，以及未耗尽/耗尽时分别 retry/pause；没有把失败审核误记成完成。该单元测试证明 worker 分支，不替代审核 job 全量 owner 迁移和进程崩溃验收。
+已有 ContentReviewWorker 在 moderation 抛错时不会 resolve，转而按持久重试策略排队或暂停。新增边界测试验证 ownerChanged 时稳定 operationID、违规发现已暂存、resolved/redacted 为零，以及未耗尽/耗尽时分别 retry/pause；没有把失败审核误记成完成。该单元测试证明 worker 分支，不替代审核 job 全量 owner 迁移和进程崩溃验收。
 
 ## 验证与剩余范围
 

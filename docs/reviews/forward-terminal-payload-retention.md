@@ -5,7 +5,7 @@
 
 ## 账户父计划与永久证明
 
-生产提交入口为账户 HTTP `POST /v2/forward-plans/submit`，恢复入口为 `POST /v2/forward-plans/operations/recover`。两者最多 64 KiB，认证账户必须等于冻结命令 actor；返回 no-store。完整 manifest 限 100 条来源、10 个目标，每 20 条来源按目标形成稳定子块。恢复携带相同冻结命令，不依据摘要反推不存在的 manifest。
+生产提交入口为账户 HTTP `POST /api/forward-plans/submit`，恢复入口为 `POST /api/forward-plans/operations/recover`。两者最多 64 KiB，认证账户必须等于冻结命令 actor；返回 no-store。完整 manifest 限 100 条来源、10 个目标，每 20 条来源按目标形成稳定子块。恢复携带相同冻结命令，不依据摘要反推不存在的 manifest。
 
 `forward_plan_operations` 保存有界强类型 manifest/progress 和最小终态摘要。公共 work 的终态回执仍最多 64 KiB；完整结果最多 1 MiB，按有序子身份与结果摘要校验。终态和 manifest 禁止修改或删除。每账户最多 64 个活跃父计划；耗尽返回绑定身份的非终态 admissionUnavailable 与 5 秒调度下限，不伪造原拒绝。
 
@@ -17,7 +17,7 @@
 
 ## 当前实现
 
-`V2CrossOwnerForwardService` 首先用 actor、operation、source message、target room 查询源端不可变
+`CrossOwnerForwardService` 首先用 actor、operation、source message、target room 查询源端不可变
 export 与 terminal receipt。必须匹配原 source room / source revision，且回执摘要与导出摘要相等。
 完全一致时直接返回原成功或拒绝结果，不读取 export.payload、不解码信封、不重新授权源正文，
 也不依赖目标库可用。改换源房间或版本返回 IDEMPOTENCY_CONFLICT；摘要不一致按存储损坏报错。
@@ -47,7 +47,7 @@ schema 40 在目标 inbox 独立保存不可变 target_shard_id / target_epoch�
 schema 41 允许目标 inbox 在终态后单向转换为 payload=NULL，并记录 payload_compacted_at。
 约束和触发器要求原记录已是 completed/rejected、时间不早于 completed_at，且其他所有字段不变；
 不允许未完成任务清理、正文恢复、身份/结果改写或删除记录。
-`PostgresV2ForwardInboxCompactor` 按完成时间和主键扫描，单批 1...1024，FOR UPDATE SKIP LOCKED；
+`PostgresForwardInboxCompactor` 按完成时间和主键扫描，单批 1...1024，FOR UPDATE SKIP LOCKED；
 一条 SQL 原子清理，重复执行无效。Gateway 原有维护生命周期按配置批量调用各 owner 后台数据库。
 默认保留终态正文 7 天用于排查；这不是幂等身份有效期，身份、摘要、结果及媒体映射继续保留。
 schema 42 的源 export 增加 delivery_completed_at / payload_compacted_at。

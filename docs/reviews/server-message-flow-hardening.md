@@ -35,7 +35,7 @@
 
 逐条接受遇到回复目标不存在、附件不可用或非法引用集合时，在该项 savepoint 内回滚正文，持久化 `invalidContent` 拒绝回执及迟到追加围栏；提及授权失败持久化 `permissionDenied`。有效相邻消息继续参与尾部额度结算，已有回执优先重放，同操作重复请求返回原终态。批次尾部准入失败后仍原子恢复这些拒绝回执。回执写入、共享配置或数据库故障继续向外传播，消息执行器不得把一个逃逸的批次异常复制为所有操作的业务错误。
 
-真实 PostgreSQL 回归覆盖单聊/群聊的回复、提及、附件六个场景，混合永久回执重放、拒绝项前后的有效发送和同批重复拒绝；核对消息顺序、实际分片用量与提交后通知。额外覆盖尾部准入回滚后的拒绝重建、拒绝回执写入失败时所有尚未提交的写入原子回滚，以及共享容量配置故障向外传播。回归位于 `PostgresV2MessageSendOperationBatchIsolationTests.swift`。
+真实 PostgreSQL 回归覆盖单聊/群聊的回复、提及、附件六个场景，混合永久回执重放、拒绝项前后的有效发送和同批重复拒绝；核对消息顺序、实际分片用量与提交后通知。额外覆盖尾部准入回滚后的拒绝重建、拒绝回执写入失败时所有尚未提交的写入原子回滚，以及共享容量配置故障向外传播。回归位于 `PostgresMessageSendOperationBatchIsolationTests.swift`。
 
 ## 4. 当前入口的微批与观测
 
@@ -53,7 +53,7 @@
 
 当前协议承诺永久重放与迟到操作围栏，不能通过 TTL 删除操作身份来限制台账增长。台账行数线性增长是该协议的存储下限，本轮不虚构已经根除这一点。
 
-落地只读 `IMV2/sql/diagnostics/operation-ledger-capacity.sql`，一次查询固定台账的估计行数、heap/index/TOAST 总量与 ANALYZE 时间，不扫描业务行、不输出用户身份。运维应保存不同日期的结果，按真实每日新增量、总存储容量和恢复窗口预测耗尽时间，不能用空数据库样本估计每条生产记录的大小。
+落地只读 `IM/sql/diagnostics/operation-ledger-capacity.sql`，一次查询固定台账的估计行数、heap/index/TOAST 总量与 ANALYZE 时间，不扫描业务行、不输出用户身份。运维应保存不同日期的结果，按真实每日新增量、总存储容量和恢复窗口预测耗尽时间，不能用空数据库样本估计每条生产记录的大小。
 
 若容量要求需要冷热分离，后续协议必须实现：固定操作身份的 hot/cold 路由；cold 保留完整指纹、终态和原 resolvedAt；恢复与迟到追加始终访问两层；迁移有校验、双读和故障恢复；负面墓碑不能先于路由/证明发布删除。只压缩重复载荷可降低常数成本，但不消除永久身份增长。该协议涉及外部存储和运行部署，本轮没有自动迁移生产台账。
 
@@ -65,7 +65,7 @@
 
 ## 实际结果
 
-生产装配中 `V2RoomServerActivation` 调用 durable `sendBatch`；批次正文调用 `acceptForOperationBatch`，累计成功 reservation 后只在尾部调用一次 `reserveShardAdmissionBatch`。控制授权按最多 128 项分组预留，再绑定每条命令自己的 grant，避免逐项反复完成整批授权。指标按物理 owner 聚合，由现有 metrics 路由导出。
+生产装配中 `RoomServerActivation` 调用 durable `sendBatch`；批次正文调用 `acceptForOperationBatch`，累计成功 reservation 后只在尾部调用一次 `reserveShardAdmissionBatch`。控制授权按最多 128 项分组预留，再绑定每条命令自己的 grant，避免逐项反复完成整批授权。指标按物理 owner 聚合，由现有 metrics 路由导出。
 
 本机 PostgreSQL 16 临时数据库验证：Swift 构建通过；服务端 17 个定向测试和 Actor lane 20 个测试通过，共 37 个。覆盖 direct/group 永久回执、剩余 1 条额度的双消息批次、尾部条件失败后的 `[A,A,expired]` 回滚与拒绝重建、实际 Actor 入口指标、用户事件队首隔离/事务回滚/丢失确认恢复、worker 有界并发/取消/租约过期和 metrics 渲染。schema bootstrap、漂移/readiness 契约检查通过；容量诊断返回全部 7 张预期台账；`git diff --check` 通过。
 
@@ -77,8 +77,8 @@
 
 ```sh
 PGHOST=127.0.0.1 PGPORT=<temporary-port> PGUSER=<temporary-role> \
-  bash scripts/test_v2_server_native_postgres.sh --filter \
-  'PostgresV2RoomWriteStoreIntegrationTests/(durableSend.*|permanentMessageSendReceipts)'
+  bash scripts/test_server_native_postgres.sh --filter \
+  'PostgresRoomWriteStoreIntegrationTests/(durableSend.*|permanentMessageSendReceipts)'
 ```
 
 可复现命令：
@@ -86,10 +86,10 @@ PGHOST=127.0.0.1 PGPORT=<temporary-port> PGUSER=<temporary-role> \
 ```sh
 # 指向专用临时 PostgreSQL；脚本自行创建和删除五个测试数据库。
 PGHOST=127.0.0.1 PGPORT=<temporary-port> PGUSER=<temporary-role> \
-  bash scripts/test_v2_server_native_postgres.sh --filter \
-  'V2RoomTurnLaneTests|V2SendOperationBatchMetricsTests|V2UserStateEventWorkerTests|V2VaporMetricsRoutesTests/rendersRuntimePressureMetrics|PostgresV2UserStateEventTests/(claimsOneStreamHeadPerUser|recoversLostAcknowledgement|sourceTransactionAtomicity)|PostgresV2RoomWriteStoreIntegrationTests/(permanentMessageSendReceipts|durableSendBatch.*|actorFactoryRestoresSendAndQueries)'
+  bash scripts/test_server_native_postgres.sh --filter \
+  'RoomTurnLaneTests|SendOperationBatchMetricsTests|UserStateEventWorkerTests|VaporMetricsRoutesTests/rendersRuntimePressureMetrics|PostgresUserStateEventTests/(claimsOneStreamHeadPerUser|recoversLostAcknowledgement|sourceTransactionAtomicity)|PostgresRoomWriteStoreIntegrationTests/(permanentMessageSendReceipts|durableSendBatch.*|actorFactoryRestoresSendAndQueries)'
 PGHOST=127.0.0.1 PGPORT=<temporary-port> PGUSER=<temporary-role> \
-  IMV2_SCHEMA_BOOTSTRAP_NATIVE=1 bash scripts/test_v2_postgres_schema_bootstrap.sh
+  IM_SCHEMA_BOOTSTRAP_NATIVE=1 bash scripts/test_postgres_schema_bootstrap.sh
 ```
 
 此次未运行完整测试套件或大型压测。仍保留的约束：批次内正文 SQL 是逐项标量路径，尚未复用旧 set-based 快追加；用户工作窗口排空后才填充下一窗口；永久身份台账仍线性增长。当前证据证明相关正确性与装配，不能据此宣称吞吐或 P95/P99 已达到生产容量目标。current64 仍遵循项目的新库合同，不提供 current63 的在线迁移；现存旧库会被 readiness 拒绝。

@@ -9,37 +9,37 @@
 ### 已有代码
 
 - Core 的 `ResourceDescriptor.swift`：资源身份、规范化展示名、有验证的持久描述，解码复用验证；ready 资源必须有摘要。
-- ClientKit `Resources/GRDBV2ResourceDirectory.swift`：规范 schema、描述/引用事务、多个来源去重、独立版本下界、撤销先于内容的处理、按类型/会话/名称过滤和稳定分页。
-- `Resources/GRDBV2ResourceCatalog.swift`：与账号同步库共用 writer 的文件索引、文件依赖及发布/删除 journal。
-- `Resources/V2ResourceFileStore.swift`：有界复制、完整性校验、文件/目录同步、rename 后发布、三个发布边界恢复、保留/原件保护、消费者借用、清理计划提交前复核、实际删除计数及关闭等待借用结束。
-- `Resources/V2ResourceCenter.swift`：账号归属核验、本地目录快照、最新值缓冲、读取代次防迟到结果、关闭观察与文件消费者。
+- ClientKit `Resources/GRDBResourceDirectory.swift`：规范 schema、描述/引用事务、多个来源去重、独立版本下界、撤销先于内容的处理、按类型/会话/名称过滤和稳定分页。
+- `Resources/GRDBResourceCatalog.swift`：与账号同步库共用 writer 的文件索引、文件依赖及发布/删除 journal。
+- `Resources/ResourceFileStore.swift`：有界复制、完整性校验、文件/目录同步、rename 后发布、三个发布边界恢复、保留/原件保护、消费者借用、清理计划提交前复核、实际删除计数及关闭等待借用结束。
+- `Resources/ResourceCenter.swift`：账号归属核验、本地目录快照、最新值缓冲、读取代次防迟到结果、关闭观察与文件消费者。
 - 投影观察器新增 `.resources` 作用域：资源表变化不再通过 unknown-table fallback 刷新全部会话或撤销展示资格。
 - schema 直接加入当前新库定义，无历史读取器和迁移兼容路径。
 - 上传请求要求展示名；App 照片/文件、群头像和失败替换保留展示名，服务端持久化到 resource_catalog；导入和跨 owner 转发也传递展示名。
-- `GRDBV2AcceptedResourceBindings`：在真实发送接受回执的同一事务内，用真实 messageID 绑定已确认 ready 的本机上传；未接受的上传不进入聊天资源目录。撤销版本和本地墓碑阻止旧回执/迟到页恢复资源。
-- `POST /v2/rooms/{roomID}/resources/query`：HTTP 鉴权后经 RoomRef/Actor 查询，使用现有成员区间和编辑可见性规则；游标绑定账号、会话、筛选和快照，逐页重新授权。只返回描述和来源，不返回对象地址。
+- `GRDBAcceptedResourceBindings`：在真实发送接受回执的同一事务内，用真实 messageID 绑定已确认 ready 的本机上传；未接受的上传不进入聊天资源目录。撤销版本和本地墓碑阻止旧回执/迟到页恢复资源。
+- `POST /api/rooms/{roomID}/resources/query`：HTTP 鉴权后经 RoomRef/Actor 查询，使用现有成员区间和编辑可见性规则；游标绑定账号、会话、筛选和快照，逐页重新授权。只返回描述和来源，不返回对象地址。
 - 附件绑定新增受数据库触发器验证的 room/sequence 列和部分索引；规范 schema 与 readiness/SQL contract 同步更新。
-- `V2HTTPRoomResourceDirectoryClient`、`GRDBV2ResourceDirectorySync`、ResourceCenter.synchronize：有界响应验证、扫描代次、目录/引用/继续游标一次提交，支持继续分页并拒绝过期响应；关闭会取消并排空网络及事务准入。
+- `HTTPRoomResourceDirectoryClient`、`GRDBResourceDirectorySync`、ResourceCenter.synchronize：有界响应验证、扫描代次、目录/引用/继续游标一次提交，支持继续分页并拒绝过期响应；关闭会取消并排空网络及事务准入。
 - 目录访问代次与成员状态、消息授权、撤回/编辑、墓碑、屏蔽和快照切换关联。在途分页不能越过权限代次；服务端拒绝也会阻止本地目录继续展示该会话。真实快照激活测试验证新 live 表的触发器继续生效。
-- `V2ResourceDownloadCache`：每位调用者先获取当前授权，再复用账号内已验证字节；同摘要/大小的传输合并，缓存版本和别名持久化。换版本后停止旧 handle 的新借用，已经开始的真实消费者继续持有原文件。头像按 variant 区分。
+- `ResourceDownloadCache`：每位调用者先获取当前授权，再复用账号内已验证字节；同摘要/大小的传输合并，缓存版本和别名持久化。换版本后停止旧 handle 的新借用，已经开始的真实消费者继续持有原文件。头像按 variant 区分。
 - 下载的稳定随机暂存路径、Range 部分文件和预留容量计入同一 journal；中断重建后使用新授权恢复同一暂存路径。每个下载在网络开始前持久预留源文件和未来发布副本，发布事务将副本额度交给文件记录，不产生空窗或重复计费；清理预览包含不活跃暂存，跳过真实生产者和借用者。
 - 损坏的已发布文件和中断 rename 可隔离为 invalid，不再污染字节去重；保留文件和原件不因校验失败被自动删除。实际占用仍被统计；借用、过期和容量淘汰读取 journal 事实，不信任文件 mtime。
-- App 账号激活时创建 ResourceCenter，并为真实聊天附件、个人/群头像下载装配同一 cache。`V2ConversationMediaDownloadService` 已移除独立缓存路径、索引、清理器和借用计数，只保留展示接口桥接。正常关闭保留缓存，并等待传输和真实文件消费者结束；账号退役仍由既有 incarnation 生命周期执行删除。
+- App 账号激活时创建 ResourceCenter，并为真实聊天附件、个人/群头像下载装配同一 cache。`ConversationMediaDownloadService` 已移除独立缓存路径、索引、清理器和借用计数，只保留展示接口桥接。正常关闭保留缓存，并等待传输和真实文件消费者结束；账号退役仍由既有 incarnation 生命周期执行删除。
 - 系统后台文件发布改为受管文件层验证复制后，由协调器删除其收件文件并提交完成；覆盖复制和原移动语义的测试。尚不代表锁屏或真实 OSS 后台链路已经验收。
 - 后台 reconciliation 对创建/安装/恢复中的系统任务保留保护，取消前重新读取真实任务，孤儿任务判定重新核对 journal，防止先前快照把新任务误判为消失。并发取消验收保留物理额度直到真实 drain；测试驱动使用与原生 URLSession 一致的多等待者唤醒。
-- 本地原件基础：`V2LocalResourceAsset` 以独立资产 ID 保存显示名、已验证 MIME、摘要、大小和用途（具体会话草稿/个人头像/群头像），不持久化导入源 URL。导入先记计划，再由同一 FileStore 发布和绑定；崩溃后只有已完整发布的字节可恢复为可用资产，部分文件不能变成可用草稿。
+- 本地原件基础：`LocalResourceAsset` 以独立资产 ID 保存显示名、已验证 MIME、摘要、大小和用途（具体会话草稿/个人头像/群头像），不持久化导入源 URL。导入先记计划，再由同一 FileStore 发布和绑定；崩溃后只有已完整发布的字节可恢复为可用资产，部分文件不能变成可用草稿。
 - 持久文件依赖区分 selection、upload、profileIntent、manualOriginal 和普通 hold。草稿与上传即使采用同一 UUID，也有各自的命名空间；事务交接不再依赖文件名碰巧不同。实际发送/个人头像/群头像冻结已使用同库绑定；替换操作显式继承原消费者，旧上传释放不能移除新上传的保护。
-- `v2_resource_file_pins` 保留文件层显式保护用途；用户入口已改为按逻辑 variant 保存到 `v2_resource_retention_intents`，不是给物理 fileID 打标记。`V2ResourceFileRecord.isPinned` 同时派生显式文件保护和所有逻辑保留；原件依赖优先决定 original，依赖结束后再派生 retained/cache。
-- ResourceCenter 已提供导入、草稿原件查询、独立借用、丢弃选择，以及保留/清理计划/提交入口。`V2FileConversationAttachmentStager` 现为平台导入桥接，持有 security-scoped 访问到导入结束；不再管理独立原件目录或启动扫描器。正常关闭不会删除原件。
+- `resource_file_pins` 保留文件层显式保护用途；用户入口已改为按逻辑 variant 保存到 `resource_retention_intents`，不是给物理 fileID 打标记。`ResourceFileRecord.isPinned` 同时派生显式文件保护和所有逻辑保留；原件依赖优先决定 original，依赖结束后再派生 retained/cache。
+- ResourceCenter 已提供导入、草稿原件查询、独立借用、丢弃选择，以及保留/清理计划/提交入口。`FileConversationAttachmentStager` 现为平台导入桥接，持有 security-scoped 访问到导入结束；不再管理独立原件目录或启动扫描器。正常关闭不会删除原件。
 - TransferEngine、发送服务和群头像管理不再拼原件路径或保存 file token；Job/PreparedUpload/个人头像 intent 持有强类型 LocalAssetID，实际上传通过 `.upload(jobID)` 借用，个人头像预览通过 selection/profileIntent 资格借用。原件依赖释放为同库事务，不再由引擎 unlink 文件。
 - 原上传分片辅助器已删除；FileStore 由真实源 lease 创建前台及后台有界切片，计入同一账号暂存预算，上传执行器只消费切片，不自行复制或删除。后台上传已移除独立目录扫描和全局 budget；后台下载 inbox 仍需后续收敛。
 - 待释放原件进入账号 preparation 调度：消息 ACK 或头像提交闭合会唤醒依赖释放，不必等下一次发送。结果未知、未闭合业务仍保护源；独立业务可各自释放而不影响共享 blob 的其他依赖。
 - 聊天附件、个人头像和群头像恢复本机选择。群头像页面展示尚未提交的草稿、受管缩略预览、继续提交及移除；提交失败前未冻结的选择保留，冻结后从选择列表消失并由上传独立持有。聊天重复刷新不重复加入草稿。
 - 个人头像导入用选择代次阻止取消/移除后的迟到结果重新出现；导入期间禁止保存。选择清理可由已取消调用者执行，且只释放自身依赖。OperationScope 对成功产出但因取消未交付的值执行清理，close 等待清理结束；App 先排空 stager，再关闭共享文件所有者及数据库。
 - 账号存储现在显式注入 persistent/cache 两根，按同一账号散列及 incarnation 派生范围。App 的缓存根来自系统 Library/Caches；原件/保留字节仍在 Application Support。取消了旧单根 bootstrap 参数和无用 media-staging 路径，无历史兼容分支。两根的退役共用持久标记，删除任一根后中断均可继续恢复，旧实例迟到清理不能影响新实例。
-- `V2ResourceFileRecord.storage` 与 publish/delete/relocate journal 明确物理位置。普通下载、Range 文件及上传切片位于 cache 根；真实导入原件在冻结业务之前进入持久根。保留/取消保留及原件依赖结束后，FileStore 按依赖事实调整位置。
+- `ResourceFileRecord.storage` 与 publish/delete/relocate journal 明确物理位置。普通下载、Range 文件及上传切片位于 cache 根；真实导入原件在冻结业务之前进入持久根。保留/取消保留及原件依赖结束后，FileStore 按依赖事实调整位置。
 - 同卷位置切换只给受管不可变字节建立硬链接，先同步目标目录再提交 SQL；已有 lease 的旧 URL 留到真实消费者归还后再删除。崩溃恢复先处理位置 journal，再恢复导入选择，最后按 retention 调整位置。保留切换期间仍只统计同一份物理字节；外部导入源始终复制而非硬链接。损坏的中断切换隔离到自身记录，正常文件仍可用。
-- Core `V2ResourceVariantKey` 区分不可变原件和 `derived(id, version)`；版本构造/解码必须正数。`V2ResourceVariantDescriptor` 保存不可变摘要/长度，不含传输计划或访问资格。`v2_resource_variants` 以 home/resource/rendition/version 为身份，关联可缺失的物理文件；同一版本不能替换摘要或长度。原件身份不跟随文件名称等 descriptor revision 改变。
+- Core `ResourceVariantKey` 区分不可变原件和 `derived(id, version)`；版本构造/解码必须正数。`ResourceVariantDescriptor` 保存不可变摘要/长度，不含传输计划或访问资格。`resource_variants` 以 home/resource/rendition/version 为身份，关联可缺失的物理文件；同一版本不能替换摘要或长度。原件身份不跟随文件名称等 descriptor revision 改变。
 - 真实会话下载按 room/home 注册原件，头像缓存按资料目标账号或群聊上下文注册衍生版本；摘要相同可以共享 blob，但不同 home 和版本保留独立意图。下载缓存别名和 variant 到文件的绑定在同一个 SQL 事务更新；已请求保留时先进入持久根，再交接新文件。文件缺失、损坏或旧文件行清除后，逻辑保留仍存在，新授权下载会重绑定。消息接受回执同库关联已验证上传原件，不额外下载。
 - ResourceCenter 按当前可见引用读取 variant 快照，撤权后不暴露旧资源详情；保留不会绕过下载/借用授权。无法访问的资源仍可移除本机保留偏好。目录条目新增保留标记与 retainedOnly 筛选，保留变化通过现有资源投影流发布，不重排条目，也不使聊天/头像展示授权失效。
 - 下载发布和第一份真实借用在 FileStore 同步完成；共享 flight 持有发布 lease，各调用者获得自己的交接 lease，直到重授权、逻辑绑定和 handle 创建结束才释放。预算准入失败、取消及关闭仍排空实际生产者并释放这些 lease，不把运行时计数持久化。头像解码现在直接消费独立 lease，删除 URL → 借用表和 releaseFile 桥接；关闭不能抢先释放仍在解码的借用。
@@ -49,17 +49,17 @@
 2026-10-23 在本机运行：
 
 ```sh
-cd IMV2ClientKit
-swift test --filter 'V2AcceptedResourceBindingTests|V2Resource(Center|Directory|DirectorySync|FileStore|Journal|Recovery)Tests|V2RoomResourceDirectoryClientTests|V2ProjectionChangeTests'
-cd ../IMV2Core
+cd IMClientKit
+swift test --filter 'AcceptedResourceBindingTests|Resource(Center|Directory|DirectorySync|FileStore|Journal|Recovery)Tests|RoomResourceDirectoryClientTests|ProjectionChangeTests'
+cd ../IMCore
 swift test --filter Resource
-cd ../IMV2Server
-swift test --filter 'V2RoomResourceDirectoryTests|V2RoomActorForwardWireTests|V2ResourceRouteContractTests'
+cd ../IMServer
+swift test --filter 'RoomResourceDirectoryTests|RoomActorForwardWireTests|ResourceRouteContractTests'
 ```
 
 最新结果：客户端 37 个测试通过；Core 资源相关 24 个测试通过；服务端上述 8 个测试通过。包含既有发送意图、未知结果恢复、事务提交观察，以及新分页和接受回执绑定的回归。
 
-另外，在本轮创建的独立本机 PostgreSQL 测试库完成：规范 schema 初始化和 SQL contract；`resourceDirectoryPostgresAuthorityAndPagination` 实际执行通过（不是环境禁用后跳过）；`V2ResourceHTTPPostgresTests` 两个前台 PUT/分片用例通过并检查上传名称入库，真实 OSS 用例未启用。它们分别通过 `IMV2_RESOURCE_DIRECTORY_DATABASE_URL`/`IMV2_RESOURCE_DIRECTORY_DISPOSABLE=1` 和 `IMV2_RESOURCE_TEST_DATABASE_URL` 指向隔离库。
+另外，在本轮创建的独立本机 PostgreSQL 测试库完成：规范 schema 初始化和 SQL contract；`resourceDirectoryPostgresAuthorityAndPagination` 实际执行通过（不是环境禁用后跳过）；`ResourceHTTPPostgresTests` 两个前台 PUT/分片用例通过并检查上传名称入库，真实 OSS 用例未启用。它们分别通过 `IM_RESOURCE_DIRECTORY_DATABASE_URL`/`IM_RESOURCE_DIRECTORY_DISPOSABLE=1` 和 `IM_RESOURCE_TEST_DATABASE_URL` 指向隔离库。
 
 iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/IMResourceCenterDerivedData CODE_SIGNING_ALLOWED=NO build` 成功。当前没有新增管理页面的 UI 验证，也没有后台/锁屏真机验收。每次后续改动仍需验证受影响链路。
 
@@ -95,7 +95,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 分类策略追加验证与当前边界：
 
-- `V2ResourceStoragePolicy` 取代生产路径的单一标量预算，按账号数据库持久化；普通缓存默认 512 MiB、待发送原件 2 GiB、受管临时预留 512 MiB，保留内容达到 2 GiB 时提示，最低可用空间 16 MiB。默认不设置额外总量上限，支持显式配置总量限制。这些是当前准入默认值，尚无设置页面。
+- `ResourceStoragePolicy` 取代生产路径的单一标量预算，按账号数据库持久化；普通缓存默认 512 MiB、待发送原件 2 GiB、受管临时预留 512 MiB，保留内容达到 2 GiB 时提示，最低可用空间 16 MiB。默认不设置额外总量上限，支持显式配置总量限制。这些是当前准入默认值，尚无设置页面。
 - 实际 FileStore 的发布、原件导入、缓存淘汰和冷启动恢复均使用分类策略。降低额度只回收无消费者的可重建缓存及不活跃暂存；原件、保留意图和真实消费者保持有效，快照报告分类超额。已验证原件即使超过新额度也完成恢复，后续新增原件才受限。已有临时检查点可在额度降低后继续恢复，新预留仍须满足额度。
 - 准入以 `max(逻辑长度, 已测分配量)` 计费，不把最终分配量与逻辑长度混为一谈。最终发布采用已验证字节并报告分配舍入产生的超额；这不是整体磁盘绝对硬上限。下载的源/未来发布预留按逻辑长度持久计入额度；后台上传源/保守系统副本已加入同一额度，见后续追加记录。分配块舍入、Range journal 原子写入开销、分享及后台下载 inbox 尚未全部统一。照片规范化应用临时副本已消除；实际 ENOSPC 及整体物理峰值仍须后续收敛。
 - 保留下载直接使用持久根和保留类别，无需先占普通缓存额度；最终 SQL 发布与已有逻辑保留绑定原子提交，崩溃恢复执行同一事务。取消逻辑保留不会遗留隐式物理 pin。匹配摘要和长度仅建立本地可用性，不合并资源身份、授予读取资格或导入服务端资源。
@@ -112,8 +112,8 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 照片规范化与内存原件追加实现（2026-10-24）：
 
-- 删除照片选择路径的 `im-photo-*` 临时目录和 `V2ImportedPhotoFile`。Transferable 在系统提供者文件有效期内同步读取，使用 ImageIO 有界消费回调产生内存编码，保留输入 50 MiB、最多 8000 万输入像素、输出最长边 4096 的限制，并在每次编码写入前检查 50 MiB 输出上界。透明图输出 PNG，其余静态图输出 JPEG；应用方向变换并剥离源定位等元数据。系统提供者的文件仍由 Photos 管理，应用不删除或持久保存其 URL。
-- 新 `ResourceCenter.importLocal(data:)` 及 `V2ResourcePublicationInput` 直接将不可变 Data 分块哈希/写入唯一的受管 partial，沿用既有容量准入、发布 journal、校验、同步、rename 和业务依赖交接。无第二个应用规范化文件，也无需为其建立独立目录或清理器。文件与内存来源共用去重和恢复事务；只有发布后的原件由 selection/upload/profileIntent 等业务事实保护。
+- 删除照片选择路径的 `im-photo-*` 临时目录和 `ImportedPhotoFile`。Transferable 在系统提供者文件有效期内同步读取，使用 ImageIO 有界消费回调产生内存编码，保留输入 50 MiB、最多 8000 万输入像素、输出最长边 4096 的限制，并在每次编码写入前检查 50 MiB 输出上界。透明图输出 PNG，其余静态图输出 JPEG；应用方向变换并剥离源定位等元数据。系统提供者的文件仍由 Photos 管理，应用不删除或持久保存其 URL。
+- 新 `ResourceCenter.importLocal(data:)` 及 `ResourcePublicationInput` 直接将不可变 Data 分块哈希/写入唯一的受管 partial，沿用既有容量准入、发布 journal、校验、同步、rename 和业务依赖交接。无第二个应用规范化文件，也无需为其建立独立目录或清理器。文件与内存来源共用去重和恢复事务；只有发布后的原件由 selection/upload/profileIntent 等业务事实保护。
 - 实际聊天 PhotosPicker → 页面 Store → 账号 stager 已接入数据入口；文件选择及头像文件导入仍使用有效的文件来源 API。stager 与 Center 各自沿用 OperationScope 关闭/取消排空及迟到成功值清理，关闭后拒绝新照片导入；没有引入生产默认实现或把图片字节交给 UI 持久化。
 - ClientKit 最终 207 项、33 个 suite 通过，日志 `/tmp/im-resource-photo-original-final-client.log`。新增四个测试覆盖跨多个分块且非零索引 Data、文件/内存同字节共享与冷恢复、输入和额度拒绝无幻影选择、三个发布中断点和发布后取消可回收。数据原件专项 13 项通过，日志 `/tmp/im-resource-data-original-tests.log`。
 - App 及全部测试 target 构建成功，日志 `/tmp/im-resource-photo-owner-final-app-build.log`；专用 iOS 27 模拟器 5 个选择 suite、151 项通过，日志 `/tmp/im-resource-photo-owner-final-app-tests.log`，包括聊天全套、实际照片编码、原件/上传/资源闭合。新增验证方向与定位清除、透明 PNG、编码输出超限、规范化不创建磁盘文件、单个账号原件、真实聊天草稿入口、照片额度/取消/关闭及冷恢复。受控输出超限测试会触发 ImageIO finalize 写入失败诊断，该测试与整体执行均通过；无 SQLite 未关闭删除告警。
@@ -122,7 +122,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 后台上传文件所有权追加实现（2026-10-24）：
 
 - Scope 增加按 incarnation 派生的 `backgroundDirectory`，是 Complete 账号目录的 AFU 同级目录，随 persistent/cache 一同退役。上传原生 session/inbox 已改用此目录；普通原件及账号 DB 不降级保护。根目录、session 目录、sources、partial 和最终上传副本分别请求 UntilFirstAuthentication/noBackup；副本是明确后台授权覆盖的最多 8 MiB 分片。
-- `v2_resource_background_upload_sources` 只保存物理源的 session/opaque ID、准备/可用/删除状态、长度/分配量和摘要，不另建任务真相。FileStore 从同一 owner 的真实原件 lease 创建源，先记录容量，再有界复制、同步、摘要验证、rename、提交可用；后台协调器和原生上传 completion 均不再直接写入或删除上传源。协调器构造限于模块内，原生装配校验 Center 与 store 的账号身份。
+- `resource_background_upload_sources` 只保存物理源的 session/opaque ID、准备/可用/删除状态、长度/分配量和摘要，不另建任务真相。FileStore 从同一 owner 的真实原件 lease 创建源，先记录容量，再有界复制、同步、摘要验证、rename、提交可用；后台协调器和原生上传 completion 均不再直接写入或删除上传源。协调器构造限于模块内，原生装配校验 Center 与 store 的账号身份。
 - 暂存及可选总量共同计入 `max(源逻辑长度, 源实测分配量) + 一份源长度的保守系统上传副本`，一直持有到真实 system completion 或 cancelAndDrain。系统实际 spool 的分配量/元数据开销不可直接观测，不把该预留称为实测磁盘峰值。存储快照分别提供背景预留与应用源的实测分配量；普通缓存清理和降低额度均不能删除系统任务正在使用的源。
 - 冷恢复先接管所有实际网络槽位，再对持久源摘要和路径进行验证。无法接管的源先取消/排空实际任务，再闭合原映射并按事实恢复同一上传作业；不能把物理源可用或系统 200 当作服务端媒体 Ready。孤儿行、准备中断和删除 journal 由同一 FileStore 在 OS 任务对账后回收，跳过创建中的与已接管的真实消费者。新旧实例目录隔离，旧 owner 迟到释放不会选中替代账号目录。
 - SQL 不可用时，已排空任务仍可归还 FileStore 运行时 claim，使账号关闭完成；文件和 durable charge 保留，解锁/冷重开后的对账再清理。测试通过关闭 pool 确定性覆盖此分支，不声称模拟了 Data Protection 锁屏。系统回调只先写不含 URL/凭证/正文的最小结果；上传源不再由回调 unlink。
@@ -132,7 +132,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 后台重唤醒定位与创建/关闭边界追加实现（2026-10-24）：
 
-- `V2BackgroundSessionDirectory` 持久化不超过 2 KiB 的本地 session UUID、incarnation、沙盒相对目录和 upload/download 种类；账号 AFU 范围内另有匹配锚点。记录及锚点均请求 AFU/noBackup，原子写入后同步文件和父目录，不包含业务账号 ID、消息、服务器 URL、请求头或凭证。这是 session 定位，不是尚待完成的每任务 AFU 传输映射。
+- `BackgroundSessionDirectory` 持久化不超过 2 KiB 的本地 session UUID、incarnation、沙盒相对目录和 upload/download 种类；账号 AFU 范围内另有匹配锚点。记录及锚点均请求 AFU/noBackup，原子写入后同步文件和父目录，不包含业务账号 ID、消息、服务器 URL、请求头或凭证。这是 session 定位，不是尚待完成的每任务 AFU 传输映射。
 - 生产定位的受信根为当前应用沙盒容器，索引位于 Application Support 专属目录。允许项目合法注入的沙盒内 Library/Documents/tmp 账号库；拒绝容器外路径、上级/绝对组件、错实例锚点、符号链接和超长记录。索引最多 128 个记录、单次扫描最多 256 项。解析只读取已有目录与锚点，不修复或创建账号目录；经过账号授权的装配才可修复自己损坏的小索引。普通关闭按种类撤销登记，退休后的残留指针不能重新创建旧目录，并在后续注册时安全清理。
 - 上传及下载原生工厂都从 ResourceCenter 取得当前作用域，下载 session/inbox 已迁入该实例的 `backgroundDirectory/downloads`。系统重唤醒入口不再按全局根猜测账号；有有效定位就重接原 session，无有效定位只建立不接受新任务/下载字节的临时隔离 session，取消并等待实际 OS 任务结束，再归还系统 completion。隔离目录不作为账号数据或可显示资源。
 - 原生 registry 拒绝同一系统标识被另一路径抢占。实例专属 `eventOwnerID` 约束 UIKit completion；旧实例的迟到完成/重复 invalidate 不能移除新实例或结束新 callback。隔离排空 Task 有明确的有界 registry 所有权。创建原生 session 同样纳入 Center OperationScope：账号关闭等待 SDK 创建返回，并关闭取消后迟到成功的 coordinator，然后才关闭文件所有者；关闭后的账号不再调用创建工厂。
@@ -168,8 +168,8 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本节覆盖此前“后台下载字节仍由独立 native/coordinator 管理”的在途状态，完整目标继续保持 active，尚无资源管理页面交付。
 
-- `v2_resource_transfer_staging` 增加强类型位置与 session/mapping，前台与后台下载使用同一持久容量账本。后台预留同时覆盖原始收件与未来发布副本；Cache 不再另做前台预留。普通暂存清理始终跳过后台任务，只有系统任务所有者完成真实 adoption/drain 后才能回收。
-- 新增 `V2ResourceBackgroundDownloadInbox`，作为 FileStore 的同步 OS callback 边界：只有容量准入成功才能生成最小 AFU permit；创建 suspended task 后持久化业务映射、安装实际 task ID，再 resume。许可文件有大小/数量上界，绑定 grant、长度、摘要、来源摘要和 task ID，不保存 URL、请求头或正文。
+- `resource_transfer_staging` 增加强类型位置与 session/mapping，前台与后台下载使用同一持久容量账本。后台预留同时覆盖原始收件与未来发布副本；Cache 不再另做前台预留。普通暂存清理始终跳过后台任务，只有系统任务所有者完成真实 adoption/drain 后才能回收。
+- 新增 `ResourceBackgroundDownloadInbox`，作为 FileStore 的同步 OS callback 边界：只有容量准入成功才能生成最小 AFU permit；创建 suspended task 后持久化业务映射、安装实际 task ID，再 resume。许可文件有大小/数量上界，绑定 grant、长度、摘要、来源摘要和 task ID，不保存 URL、请求头或正文。
 - Native delegate 只在 callback 返回前接管精确长度、精确来源的原始文件，应用 AFU/noBackup 并同步文件及目录；不查询 Complete SQLite，不做大文件摘要计算，不走全局 staging budget，也不直接删除收件字节。已撤销许可或已退役目录的迟到回调不能重新建目录。
 - 解锁后 FileStore 验证长度与 SHA-256，再用原预留的 publication credit 发布到正式 Complete 文件。协调器实际排空后由 FileStore 撤销许可、删原始文件、释放同一份预留；失败的复制保留原始所有权，重试前重新准入已花费的发布额度，不给清理留下空窗。复用已有已验证 blob 也结算发布额度。
 - 后台协调器返回的是内部字节源，不是展示授权。共享 flight 完成后 Cache 对每位消息调用者分别获取新授权；撤销一个调用者不影响另一个合法调用者。发布到账号字节池本身不能使撤权调用者取得 handle/lease。
@@ -188,12 +188,12 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ## 追加实施：接收消息与快照资源索引（2026-10-24）
 
-- 共享 `V2MediaPresentation` 增加可核验的 `resourceDescriptor`，携带 home/media、描述修订、规范显示名、MIME、长度、摘要及可选尺寸/时长，不含对象地址或凭证。构造和 Codable 解码都验证描述与展示包络的身份/类型/长度一致。本地草稿展示值允许无描述，但这不是旧协议兼容：客户端同步附件与服务端共享接受状态的 wire 均要求完整描述，缺失或错误归属直接拒绝。
-- `RoomWriteMediaAcceptance` 在既有接受事务和媒体锁内，从目标 room 的 resource_catalog 与 active placement 读取名称、generation、已核验摘要，核对长度后构造描述。逐条/附件消息接受事件与共享 `V2MessageProjectionState` 都持久化同一 `resource_descriptor`；完整编辑与快照折叠继续保留它。未引入客户端提供描述的可信路径。
+- 共享 `MediaPresentation` 增加可核验的 `resourceDescriptor`，携带 home/media、描述修订、规范显示名、MIME、长度、摘要及可选尺寸/时长，不含对象地址或凭证。构造和 Codable 解码都验证描述与展示包络的身份/类型/长度一致。本地草稿展示值允许无描述，但这不是旧协议兼容：客户端同步附件与服务端共享接受状态的 wire 均要求完整描述，缺失或错误归属直接拒绝。
+- `RoomWriteMediaAcceptance` 在既有接受事务和媒体锁内，从目标 room 的 resource_catalog 与 active placement 读取名称、generation、已核验摘要，核对长度后构造描述。逐条/附件消息接受事件与共享 `MessageProjectionState` 都持久化同一 `resource_descriptor`；完整编辑与快照折叠继续保留它。未引入客户端提供描述的可信路径。
 - 客户端普通消息接受、完整内容替换及文本编辑在原投影事务内更新目录/原件 variant，并在相同提交内推进游标。引用按 message/ordinal 和业务修订管理；替换后不匹配的槽位撤销，重排不会留下重复来源，撤回和墓碑继续阻止迟到页恢复资源。当前消息能证明的附件位置必须精确匹配 ordinal 与 mediaID。
-- 完整快照的资源描述保存在权威消息影子投影中；新增仅含 messageID/room/revision 的 `v2_resource_projection_index_jobs`，随投影银行原子切换。页面导入及 ACK 前准备完成队列构造，最终 activate 不扫描消息或复制资源目录。激活后每批最多 100、默认 50 条，从当前 live 投影派生同一目录，提交后删除任务；崩溃/取消不会丢未完成 ID。ResourceCenter 的账号观察任务持续处理批次，关闭时取消并排空；目录页面提供 `isIndexing`，不把未完成当作空目录。
+- 完整快照的资源描述保存在权威消息影子投影中；新增仅含 messageID/room/revision 的 `resource_projection_index_jobs`，随投影银行原子切换。页面导入及 ACK 前准备完成队列构造，最终 activate 不扫描消息或复制资源目录。激活后每批最多 100、默认 50 条，从当前 live 投影派生同一目录，提交后删除任务；崩溃/取消不会丢未完成 ID。ResourceCenter 的账号观察任务持续处理批次，关闭时取消并排空；目录页面提供 `isIndexing`，不把未完成当作空目录。
 - 引用新增 `validated_snapshot_id`：快照切换后，旧查询独有且当前消息不能证明的引用先停止展示，不能靠旧目录绕过新投影。新的已授权会话页可以用相同业务修订重新验证；同一 snapshot 下不重复写入未变化引用。该 stamp 不授予文件访问权，实际读取仍使用现有上下文授权和访问代次。
-- 新增 `V2MessageResourceIndexTests`，覆盖接收即索引与来源去重、缺失/错房间/错大小/错身份拒绝并回滚游标、第二个附件冲突时整事务回滚、重排/移除/撤回、防迟到恢复、ACK 前不可见、激活后分批与冷启动恢复、ResourceCenter 自动排空，以及新 snapshot 下相同修订重新验证。
+- 新增 `MessageResourceIndexTests`，覆盖接收即索引与来源去重、缺失/错房间/错大小/错身份拒绝并回滚游标、第二个附件冲突时整事务回滚、重排/移除/撤回、防迟到恢复、ACK 前不可见、激活后分批与冷启动恢复、ResourceCenter 自动排空，以及新 snapshot 下相同修订重新验证。
 - 扩大回归时暴露并修复上传/下载对账的真实时序窗口：对账 Task 已完成、但外部 await 的调用者尚未清理所有权时，迟到请求可能加入已完成的 Task 并留下无人处理的 dirty pulse。现由 Task 自己在结束前的同一 actor turn 释放对账所有权，外层等待者不再清理后来任务的状态。
 
 本次没有新增历史迁移或旧 wire fallback，没有部署/清库、真实 OSS 操作或手机安装。头像引用、派生尺寸/时长的实际采集、统一任务读模型、完整物理预算、所有管理页面与最终真机/OSS 门槛仍未完成，完整目标保持 active。
@@ -211,7 +211,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本节覆盖此前“尚无管理页面/入口”的状态。完整目标仍未完成，以下不是发布或完整验收声明。
 
-- 新增 `IMApp/V2/Resources/`：账号级管理 service、资源列表/详情/存储 Store 和对应页面；从“我的 → 文件与存储”进入，沿用登录后 root navigation。会话菜单和设置提供“聊天文件”，设置 sheet 先关闭再导航。路由只携带资源/会话身份。
+- 新增 `IMApp/Features/Resources/`：账号级管理 service、资源列表/详情/存储 Store 和对应页面；从“我的 → 文件与存储”进入，沿用登录后 root navigation。会话菜单和设置提供“聊天文件”，设置 sheet 先关闭再导航。路由只携带资源/会话身份。
 - 本地目录按图片（含动图）、视频、音频、文件筛选，支持名称搜索、保留筛选及每页 50 条游标翻页。页面先观察本地快照；会话页另由持有 UUID/category 的请求向既有服务分页补齐，取消或旧请求结果不能覆盖新筛选。替换分页而不是保留不可重新验证的旧页尾。当前只有 List，图片网格和缩略图仍待完成。
 - ClientKit 增加详情元数据和来源分页，沿用目录的可见引用、成员资格、撤回与 snapshot 边界；sources 不含对象 URL。打开前后再次校验来源，调用既有下载缓存和授权路径，不把资源目录可见性当作字节访问凭证。支持定位原消息、预览、分享、逻辑原件保留；撤权后详情不可用并撤下其 presentation。
 - 存储页读取真实 FileStore 分配值及策略，提供缓存额度、清理预览、提交及实际结果。政策修改保留其他分类额度；清理不更改消息、收藏或云端对象。修复 SwiftUI sheet 在结果完成后回写 nil 导致实际结果被清空的问题，关闭 acknowledgement 只处理尚在 preview 的状态。
@@ -235,20 +235,20 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本节覆盖此前“无统一任务读模型/传输页面”的状态；完整 R3 和整体目标仍未完成。
 
-- 新增 `V2ManagedResourceTransferID`、阶段/失败/用途/分组值、分页 query/page 和快照。上传、系统后台下载、服务端导入直接读取各自 canonical journal，在同一 GRDB 事务中 UNION 身份和创建时间后读取有界记录，没有新增第二份可写 task state。相同 UUID 的三类任务不会冲突；按 `(created_at, kind, job_id)` 降序 keyset，进度/阶段变化不重排。新增创建时间索引，默认每页 50、最多 100。
+- 新增 `ManagedResourceTransferID`、阶段/失败/用途/分组值、分页 query/page 和快照。上传、系统后台下载、服务端导入直接读取各自 canonical journal，在同一 GRDB 事务中 UNION 身份和创建时间后读取有界记录，没有新增第二份可写 task state。相同 UUID 的三类任务不会冲突；按 `(created_at, kind, job_id)` 降序 keyset，进度/阶段变化不重排。新增创建时间索引，默认每页 50、最多 100。
 - ResourceCenter 通过已有资源投影变化合并刷新、去重、bufferingNewest(1) 发布任务快照；目录/任务共享至多 16 个订阅，关闭时结束所有订阅。快照不携带请求、签名、回执字符串、文件路径、数据库对象或后台 task 定位。后台下载记录的文件名和详情路由必须通过当前可见消息引用读取；撤回/撤权后退回通用任务标签。
 - 显示 provider 已确认的分片字节；无确认事实时不显示伪造进度，资源 ready 后才显示完整确认值。`downloaded` 表示待校验/发布，下载的 `cancelled` 记录仍显示“正在取消”，直到真实任务和字节排空，不能把取消请求当作已停止。
 - 新增“文件与存储 → 传输任务”，提供进行中/需处理/已结束、来源用途图标及阶段颜色、状态详情 sheet（完成在右上角）、游标分页、当前可访问下载资源的详情入口。沿用统一导航，页面任务仅观察快照。传输完成与消息确认分开展示。
 - 只开放当前可证明的上传/导入“继续处理”：在同一写事务重新核对暂停/注意状态、取消、执行所有权与终态；然后调用原有重试 SQL，保持同一个上传会话/导入操作、目标 mediaID 和服务器冷却。原账号恢复观察被 DB 变更唤醒，不由页面另开执行循环。不存在、已完成、取消中或仍被执行的任务返回 typed actionUnavailable。未完成的暂停/取消及下载重试能力没有放成假按钮。
 - 发现并收口服务端导入没有持久执行所有权的窗口：第 5 次请求尚在 I/O 时，UI 原本可能重置其预算。canonical 导入表增加 execution_owner，claim 在事务中占有，due 查询和重试排除已执行记录；成功/错误/取消后由实际 owner 释放。状态保存和暂停校验精确 owner，旧 owner 的迟到结果不能覆盖新实例；错误 release 不会释放新 owner。冷恢复清旧 owner，保留原请求、次数、deadline 和服务器冷却。每次已排空后的恢复 activity 使用新 execution generation，以便 protected DB 锁定期间 release 失败后重新接管。
-- 实际 `V2DurableConversationSendService` 的普通导入和取消路径已接入 claim/save/release，关闭继续等待实际 I/O；上传的共用重试 SQL 也排除 execution_owner，防止聊天入口绕过同一边界。测试的 accepted-import 元数据 fixture 改为 test target 内部注入 helper；生产旧无 owner 状态保存 API 已删除，没有添加兼容 fallback。
+- 实际 `DurableConversationSendService` 的普通导入和取消路径已接入 claim/save/release，关闭继续等待实际 I/O；上传的共用重试 SQL 也排除 execution_owner，防止聊天入口绕过同一边界。测试的 accepted-import 元数据 fixture 改为 test target 内部注入 helper；生产旧无 owner 状态保存 API 已删除，没有添加兼容 fallback。
 
 仍需继续的完整范围：前台/头像下载的 canonical 执行记录、完整下载完成历史（当前后台下载发布/排空后原 journal 会删除）、500 条/30 天历史保留、原生实时字节进度、统一暂停/继续/取消与每消费者策略、全局并发/公平调度和自动下载策略。当前传输页覆盖现有上传、导入及系统后台下载记录，不代表所有下载已经纳管；尚不能将 R3/P5 判为全部完成。其他 R1/R2/R4/R6 的物理预算、头像索引、派生元数据/缩略图、AFU 上传 mapping、真机/OSS 等门槛继续保留。
 
 
 本阶段验证结果：
 
-- ClientKit 最终资源/任务、准备调度、导入/上传、发送观察、操作工作与群头像闭合相关 **147 项、26 个 suite 通过**：`/tmp/im-managed-transfer-final-client.log`。新增 `V2ManagedResourceTransferTests` 覆盖三类同 UUID 不碰撞、分页期间状态变化、确认字节、同一操作重试与冷却、无权下载隐藏名称/路由、取消未排空不报完成、流关闭、执行中禁止重试、错误/旧 owner 不能发布或释放新 owner，以及不存在任务的 typed 拒绝。
+- ClientKit 最终资源/任务、准备调度、导入/上传、发送观察、操作工作与群头像闭合相关 **147 项、26 个 suite 通过**：`/tmp/im-managed-transfer-final-client.log`。新增 `ManagedResourceTransferTests` 覆盖三类同 UUID 不碰撞、分页期间状态变化、确认字节、同一操作重试与冷却、无权下载隐藏名称/路由、取消未排空不报完成、流关闭、执行中禁止重试、错误/旧 owner 不能发布或释放新 owner，以及不存在任务的 typed 拒绝。
 - iOS 最终 App/所有测试 target 构建成功；管理 Store 和真实 DurableResourceLifecycle **9 项、2 个 suite 通过**：`/tmp/im-managed-transfer-final-adoption-app.log`。导入生命周期现实际先留下前一个 owner 的中断 claim，再由正式恢复 activity 接管；断言 charged attempts 从 1 到 2、实际 I/O 期间不可再次调度、close 等待迟到 I/O、取消后仍保留原请求且归还 execution claim。此前 `/tmp/im-managed-transfer-final-owner-app.log` 的 9 项为执行 generation 调整后的初验。
 - 实际 UI **1 项通过**：`/tmp/im-managed-transfer-final-app.log`，结果包 `/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_05-31-42-+0800.xcresult`。包含我的入口 → 任务页需处理 → 原任务重试 → 进行中 → 资源详情/保留/真实 PNG 预览 → 安全清理。正式页面、导航、文件 owner 与 journal 被使用，只有远端 leaf 替换。已导出并查看任务页截图：`/tmp/im-managed-transfer-ui-attachments/6BDC0F7D-4A12-4093-91BC-D04A6DBB85BB.png`。该 UI 路径先于最后的导入 recovery generation 调整及冷接管断言，后续变化已通过上述最终实际服务测试；不据此宣称全机型、VoiceOver 或真实后台/OSS 验收。
 - `/tmp/im-managed-transfer-app-tests.log` 的初始 UI 失败来自行 accessibilityIdentifier 覆盖子按钮，已将身份放到标题并保留按钮自己的标识。`/tmp/im-managed-transfer-verified-app.log` 的第二次 UI 清理断言失败来自 fixture 图片与上传原件共享同一 blob，保护原件导致没有可清理项，属于正确生产行为；最终 fixture 使用不同真实 PNG，验证可清理缓存与受保护原件并存。失败日志不作绿色证据。
@@ -259,7 +259,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本节覆盖此前“前台/头像下载无 canonical 记录、后台完成即删除”的状态；完整资源中心目标仍保持 active。
 
-- 将下载表直接统一为 `v2_resource_download_jobs`，增加 foreground/background 路由、不可变校验身份/长度、执行 owner、受控 issue、完成时间和终态。没有保留旧表读取、迁移或平行 task state。原 `V2BackgroundDownloadJob` 仅作为该表的原生后台适配读值，过滤前台及终态记录，原有系统任务映射/权限许可仍走单一事实。
+- 将下载表直接统一为 `resource_download_jobs`，增加 foreground/background 路由、不可变校验身份/长度、执行 owner、受控 issue、完成时间和终态。没有保留旧表读取、迁移或平行 task state。原 `BackgroundDownloadJob` 仅作为该表的原生后台适配读值，过滤前台及终态记录，原有系统任务映射/权限许可仍走单一事实。
 - 真实 DownloadCache 的消息和头像字节下载在网络 I/O 前持久化前台任务；相同 checksum/length 的共享 flight 只有一条物理下载记录。中断保留原 UUID 和 FileStore 断点；新请求重新授权后恢复同一条任务。缓存命中不会伪造新网络任务，亦不因一个等待者取消而停止其他合法消费者的共享传输。
 - 前台收到完整字节后先标记待校验，FileStore 验证及发布后才提交 completed。任务完成写入须持有正确 owner，并核对已发布文件的摘要/长度。错误仅保存 network/integrity/space/unavailable/interrupted 等枚举原因；归还实际暂存写入 claim 后才暴露可管理的等待状态。
 - 账号资源中心建立时立即将旧前台执行标为 interrupted/paused，不等到第一次新下载才恢复，避免冷启动假显示传输中。缓存构造同样完成接管。旧 owner 的待校验、暂停和完成写入不能覆盖新 owner。字节已发布而任务终态未提交时，后续已授权、已验证的缓存命中可补齐原任务；当前 owner 仅在 actor 确认对应 physical flight 已排空时结算自己的遗留 claim。开始实际 flight 前再次检查其他合法发布者已提供的相同字节，避免无必要的网络传输。
@@ -272,7 +272,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本阶段实际验证：
 
-- 最终 ClientKit 资源、canonical 下载/任务、后台下载、目录/原件/预算等受影响回归 **137 项、27 个 suite 通过**：`/tmp/im-canonical-download-final-verified-client.log`。命令为 `swift test --package-path IMV2ClientKit --filter 'V2CanonicalDownloadJournalTests|V2ManagedResourceTransferTests|V2Resource|V2BackgroundDownload'`；不是全库测试声明。
+- 最终 ClientKit 资源、canonical 下载/任务、后台下载、目录/原件/预算等受影响回归 **137 项、27 个 suite 通过**：`/tmp/im-canonical-download-final-verified-client.log`。命令为 `swift test --package-path IMClientKit --filter 'CanonicalDownloadJournalTests|ManagedResourceTransferTests|Resource|BackgroundDownload'`；不是全库测试声明。
 - 新增/扩展测试覆盖：真实中断 checkpoint 保留并沿用同一 UUID，等待取消只删自己的临时字节并保留其他 retained 文件，再次请求使用新 ID；冷取消重建排空；前台/后台完成进入历史；500/30 天维护不阻挡 active 准入或删除 pending；旧 owner 拒绝；未发布文件不能完成；冷启动在无新下载时显示 interrupted；共享传输取消一位等待者不误停另一位；已发布/同 owner 遗留完成 claim 的缓存命中闭合且无第二次网络下载。
 - 最终 App 与所有测试 target 构建成功；专用模拟器资源管理 Store、下载生命周期和文件借用 **17 项、3 个 suite 通过**，实际 UI **1 项通过**：`/tmp/im-canonical-download-final-ui-app.log`。结果包 `/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_05-54-56-+0800.xcresult`。包括等待下载取消、历史显示、原上传任务恢复、资源详情/保留、蓝色 PNG 像素验证、清理结果和本测试 scope 清理。截图已查看，阶段导出文件 `/tmp/im-canonical-download-ui-attachments/2077E3E5-251D-4356-BF08-5C6F12BD0F62.png` 显示真实完成和已取消记录。最后新增的纯 ClientKit 冷启动/过期断言随后通过上述 137 项，未修改后续 App 生产代码。
 - 早期 `/tmp/im-canonical-download-flow-tests.log` 有测试把第二个 actor 属性写入非异步断言 autoclosure 的编译失败，已显式 await；`/tmp/im-canonical-download-final-client.log` 有新测试在 #require 内遗漏嵌套 try 的编译失败，已把查询和 unwrap 分开。它们不作绿色证据；`/tmp/im-canonical-download-regression-tests.log`、`...verified-client.log`、`...recovery-client.log` 为阶段通过结果，最终结论以上述 final-verified 日志为准。
@@ -283,9 +283,9 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本节覆盖上一节“下载任务页不能直接授权重试”的缺口；仍不代表完整 R3 或资源中心全部交付。
 
-- `v2_resource_download_jobs.resume_requested` 保存用户重试请求及消息下载崩溃后的恢复意图。约束禁止后台、无消息上下文、已取消或终态携带该标记。没有独立 UI 恢复表或兼容 schema。任务页只写入请求、重置本次显式重试预算，仍以原 job ID 和 checksum/length 断点恢复。
+- `resource_download_jobs.resume_requested` 保存用户重试请求及消息下载崩溃后的恢复意图。约束禁止后台、无消息上下文、已取消或终态携带该标记。没有独立 UI 恢复表或兼容 schema。任务页只写入请求、重置本次显式重试预算，仍以原 job ID 和 checksum/length 断点恢复。
 - 只有 idle foreground、paused、尚未请求且原消息引用当前可见的任务提供 retry；相同事务重新检查能力，拒绝重复/过时操作。排队尚未 claim 时仍可取消；开始实际执行后不伪装为可安全取消的等待任务。头像、原生后台及活动共享传输尚未开放该操作。
-- 新 `GRDBV2DownloadRecovery` 在 claim 时重新验证原消息引用，固定原媒体、位置、摘要与长度，按 owner 及至多5次崩溃恢复预算接管。排队后撤权直接解除请求并标记来源不可访问，不访问远端。执行前取得新授权；版本/长度变化在重用 partial 前拒绝。正常网络/授权失败记录为需处理并清除请求，不自动无限循环；用户可再次明确重试。
+- 新 `GRDBDownloadRecovery` 在 claim 时重新验证原消息引用，固定原媒体、位置、摘要与长度，按 owner 及至多5次崩溃恢复预算接管。排队后撤权直接解除请求并标记来源不可访问，不访问远端。执行前取得新授权；版本/长度变化在重用 partial 前拒绝。正常网络/授权失败记录为需处理并清除请求，不自动无限循环；用户可再次明确重试。
 - DownloadCache 持有实际重试 SharedOperation；`runRecovery` 是账号活动，AppStore 以 `resourceDownloadRecovery` 接入已有账号 runtime。页面只发命令，取消 scheduler 等待者不会误取消其已拥有的实际下载。Center/Cache close 会停止准入、取消并等待实际重试和共享字节写入排空，才允许 FileStore/DB 关闭。
 - 重试保持原前台任务路由，不因新临时计划支持后台而另建后台任务；允许共享合法字节 flight。缓存命中仍重新授权，真实 FileStore 校验/发布后才结算原任务。授权401/403映射为来源/权限不可用，避免误标网络错误；对应页面说明同时覆盖本地来源与访问权限。
 - 恢复阶段的数据库写入失败会传回账号活动诊断，不能吞掉并留下永远 preparing 的任务。普通业务失败在 canonical journal 确实记录后才结束当前重试。
@@ -320,7 +320,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 尚未完成：上传/导入及原生后台任务的完整暂停/继续/取消、完整全局公平调度、实时字节进度、自动下载/蜂窝偏好、上传/导入历史保留，以及原R0–R6中的头像引用、派生媒体展示、全物理预算、AFU上传映射、真实OSS/真机后台、无障碍和性能门槛。未提交、推送、部署或安装手机。
 
-本阶段最终截图已查看：`/tmp/im-active-download-ui-attachments/446194E2-E7D3-4F46-9AF0-C63657198AC7.png` 显示真实已暂停及继续入口；`0F7B835A-800D-4711-81E5-1F654BE3BBB4.png` 显示同一任务恢复后完成。专用模拟器中的隔离 `v2-resource-center-ui-<UUID>` 测试遗留已在测试进程结束后清理，同前缀剩余0；未操作真实账号目录。`git diff --check` 通过。
+本阶段最终截图已查看：`/tmp/im-active-download-ui-attachments/446194E2-E7D3-4F46-9AF0-C63657198AC7.png` 显示真实已暂停及继续入口；`0F7B835A-800D-4711-81E5-1F654BE3BBB4.png` 显示同一任务恢复后完成。专用模拟器中的隔离 `resource-center-ui-<UUID>` 测试遗留已在测试进程结束后清理，同前缀剩余0；未操作真实账号目录。`git diff --check` 通过。
 
 
 ## 追加实施：系统后台下载取消、重新授权重试与无人查看时发布（2026-10-24）
@@ -375,9 +375,9 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本轮把此前仍串行的canonical恢复生产者接入事件驱动的有界执行；没有第二份可写任务表，没有新增历史兼容读取或fallback。
 
-- `V2ResourceTransferEngine` 使用既有flights最多执行两个步骤，一个结束即处理下一个，慢任务不阻塞已空闲的位置。查询排除实际运行ID；持久观察包含任务身份而非只MIN(retry_at)，同到期时间的新任务也会触发重新查询。
-- `V2ResourceDownloadCache` 使用既有resumedDownloads最多执行两个恢复任务，正常失败写入原journal后继续其他任务；显式暂停/取消不结束整个恢复activity。持久观察包含ID和优先级，不以相同COUNT误判没有变化。
-- `V2CommandRetrySchedule.waking` 合并持久数据库变化和运行时容量变化。每轮activity使用独立流，结束时取消其观察者；容量事件是提示，所有决策重新读取canonical事实。
+- `ResourceTransferEngine` 使用既有flights最多执行两个步骤，一个结束即处理下一个，慢任务不阻塞已空闲的位置。查询排除实际运行ID；持久观察包含任务身份而非只MIN(retry_at)，同到期时间的新任务也会触发重新查询。
+- `ResourceDownloadCache` 使用既有resumedDownloads最多执行两个恢复任务，正常失败写入原journal后继续其他任务；显式暂停/取消不结束整个恢复activity。持久观察包含ID和优先级，不以相同COUNT误判没有变化。
+- `CommandRetrySchedule.waking` 合并持久数据库变化和运行时容量变化。每轮activity使用独立流，结束时取消其观察者；容量事件是提示，所有决策重新读取canonical事实。
 - 恢复下载在四个实际physical flight已占满时等待释放；不会把等待写成space错误。相同identity仍可合并，实际flight完全释放才唤醒容量等待；close终止等待并排空实际I/O。
 - 上传activity取消或基础设施错误会取消并等待实际步骤结束；重新启动且无live flight时更换执行owner，回收上轮数据库释放失败留下的claim。下载activity取消维持此前的账号所有权语义，只分离scheduler；同cache重启仅释放既无live resumption也无未结束physical identity的闲置claim。
 - journal写入失败向账号activity传播，不默默遗留不可调度任务。测试注入SQLite trigger阻止释放，移除故障后直接在同一engine/cache重启恢复，无需重建账号对象。
@@ -419,9 +419,9 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本轮交付网络政策的纵向链路，未把未实现的自动下载分类或触发器做成假开关。没有历史兼容读取、新旧双写或服务端合同变更。
 
-- 新增V2ResourceDownloadNetworkPreferences及目标schema表，账号内持久化allows_cellular与allows_constrained；默认允许蜂窝、不允许低数据模式。ResourceCenter提供账号关闭边界下的读取和写入，GRDB投影将变化通知为resources。
-- 新增短期V2ResourceDownloadNetworkConstraints，临时下载target只可交集收紧约束，不可由后续较宽松的适配器暗中放开；这些限制不进入签名、资源身份或日志，也不使本地已验证字节失效。
-- V2ResourceDownloadCache的消息、头像及冷恢复读取当前账号偏好。V2URLSessionMediaByteTransfer对每一条实际Range请求设置allowsCellularAccess、allowsExpensiveNetworkAccess和allowsConstrainedNetworkAccess；原生后台prepare重新读取偏好，V2BackgroundDownloadRequest对实际交给URLSession的请求设置同样限制。
+- 新增ResourceDownloadNetworkPreferences及目标schema表，账号内持久化allows_cellular与allows_constrained；默认允许蜂窝、不允许低数据模式。ResourceCenter提供账号关闭边界下的读取和写入，GRDB投影将变化通知为resources。
+- 新增短期ResourceDownloadNetworkConstraints，临时下载target只可交集收紧约束，不可由后续较宽松的适配器暗中放开；这些限制不进入签名、资源身份或日志，也不使本地已验证字节失效。
+- ResourceDownloadCache的消息、头像及冷恢复读取当前账号偏好。URLSessionMediaByteTransfer对每一条实际Range请求设置allowsCellularAccess、allowsExpensiveNetworkAccess和allowsConstrainedNetworkAccess；原生后台prepare重新读取偏好，BackgroundDownloadRequest对实际交给URLSession的请求设置同样限制。
 - 后台载体不等于自动预取：用户下载仍按interactive/recovery处理，只有background意图应用自动网络收紧（禁蜂窝、昂贵、受限网络）；既有持久priority恢复不暗中升级。已启动的OS任务保持原设置，新请求和重试读取新偏好；没有假装即时暂停旧任务。
 - 存储管理新增两行连续Toggle；页面任务负责执行命令，保存期间禁止并发修改；保存失败保持上次确认值并给出反馈。离页返回从账号DB读取，不使用全局UserDefaults。
 
@@ -431,7 +431,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 - `/tmp/im-resource-network-persistence.log`：追加1项真实关闭GRDB再打开测试通过，并验证另一账号读取默认值而不是前一账号偏好。这是后加测试，未重新运行前述完整组合。
 - `/tmp/im-resource-network-app-final.log`：App及测试target构建成功，37项、7个suite通过；新增Store保存成功、页面重建读取，以及SQLite trigger注入写入失败后保留确认值。结果包 `/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_07-27-15-+0800.xcresult`。
 - `/tmp/im-resource-network-ui.log`：原目录/详情/保留/真实像素预览/清理UI通过；新增开关UI首次失败，检查测试隔离库发现没有触发写入。该次已明确失败的xcodebuild结果收尾未退出，随后终止该已失败进程。测试点击改为AX开关框右侧实际控件后，`/tmp/im-resource-network-ui-retry.log`单独重跑新增网络开关用例通过：两个开关保存成功、离页返回值一致，且自动清理本次fixture。
-- UI最终结果包 `/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_07-31-50-+0800.xcresult`。导出并人工检查截图 `/tmp/im-resource-network-ui-final-attachments/C5C8A10B-19AF-4714-AA60-20D40FBF8D07.png`：蜂窝关闭、低数据模式开启，同组连续分隔，标题与页脚无重叠。进程结束后检查首次失败的精确隔离fixture `v2-resource-center-ui-300D5FE9-051F-4A3D-A03B-12066EDC4C98`，该路径已不存在，未再执行删除；没有删除其他账号或用户数据。
+- UI最终结果包 `/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_07-31-50-+0800.xcresult`。导出并人工检查截图 `/tmp/im-resource-network-ui-final-attachments/C5C8A10B-19AF-4714-AA60-20D40FBF8D07.png`：蜂窝关闭、低数据模式开启，同组连续分隔，标题与页脚无重叠。进程结束后检查首次失败的精确隔离fixture `resource-center-ui-300D5FE9-051F-4A3D-A03B-12066EDC4C98`，该路径已不存在，未再执行删除；没有删除其他账号或用户数据。
 - `git diff --check`通过；未提交、推送、部署或安装手机。没有真实蜂窝网络、真实URLSession低数据模式或真实OSS的本轮验收证据；受控请求属性测试不能替代真机网络政策验收。
 
 仍须继续完整目标：自动下载媒体分类/大小阈值/实际生产队列和网络恢复触发、上传/导入管理控制与历史、共享flight交互优先级提升、直接新请求完整排队、实时字节进度、头像/衍生媒体目录与展示、完整物理预算/AFU上传映射、真实OSS/真机/AX/Release性能门槛。网络开关已纵向接通不代表整个自动下载系统或R0–R6完成。
@@ -441,12 +441,12 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本轮将上一阶段明确未交付的自动分类与生产者接入真实执行。直接修改目标schema，不增加历史兼容读取或双写。
 
-- V2ResourceAutomaticDownloadPolicy使用明确分类集合及1至512MiB范围内的大小上限；拒绝all这一查询类别作为自动策略。默认图片、10MiB，视频/音频/文件默认关闭。策略与网络偏好同表持久化并触发资源投影。
+- ResourceAutomaticDownloadPolicy使用明确分类集合及1至512MiB范围内的大小上限；拒绝all这一查询类别作为自动策略。默认图片、10MiB，视频/音频/文件默认关闭。策略与网络偏好同表持久化并触发资源投影。
 - 存储管理增加同组四个分类开关和大小Picker。Store命令沿用页面.task执行；保存网络字段时保留自动策略，分类/阈值修改也保留网络字段，失败仍保留确认值。
-- GRDBV2AutomaticDownloads只从当前账号本机目录的可见消息引用、ready状态、非空摘要、启用类别与大小范围选择资源；跳过已有published缓存或下载记录，单次最多2条，服从16条未结束download的准入上限。创建既有foreground canonical job，background优先级、冻结摘要/长度、resume_requested，随后原cache恢复worker进行新授权和字节执行。
-- 将目录、引用、偏好、缓存和既有任务读入恢复ValueObservation跟踪范围。偏好或目录改变可改变候选集合并唤醒调度，不需要页面轮询或另建后台循环。实际App账号装配已核对：V2AppStore的mediaCacheMaintenance.runRecovery连接同一cache，因此生产者处于账号活动范围。
+- GRDBAutomaticDownloads只从当前账号本机目录的可见消息引用、ready状态、非空摘要、启用类别与大小范围选择资源；跳过已有published缓存或下载记录，单次最多2条，服从16条未结束download的准入上限。创建既有foreground canonical job，background优先级、冻结摘要/长度、resume_requested，随后原cache恢复worker进行新授权和字节执行。
+- 将目录、引用、偏好、缓存和既有任务读入恢复ValueObservation跟踪范围。偏好或目录改变可改变候选集合并唤醒调度，不需要页面轮询或另建后台循环。实际App账号装配已核对：AppStore的mediaCacheMaintenance.runRecovery连接同一cache，因此生产者处于账号活动范围。
 - 资源目录条目的automatic_download_admitted是一次性准入事实，不复制任务阶段或重试计数。测试删除完成历史并清除物理缓存后，目录重扫不会再建同一资源的自动任务，避免容量淘汰与预取互相循环。
-- V2ResourceDownloadCache对background意图重新校验元数据与策略；原生prepare同样在create之前核验。新增policy下载issue和automaticDownloadRestricted展示原因。原生准备被规则拦下时保存paused/policy；显式管理重试仍提升为用户意图，禁止把分类/大小规则套到主动下载上。手动暂停、取消、原权限、冻结版本及网络限制继续生效。
+- ResourceDownloadCache对background意图重新校验元数据与策略；原生prepare同样在create之前核验。新增policy下载issue和automaticDownloadRestricted展示原因。原生准备被规则拦下时保存paused/policy；显式管理重试仍提升为用户意图，禁止把分类/大小规则套到主动下载上。手动暂停、取消、原权限、冻结版本及网络限制继续生效。
 - 原有自动优先级测试使用通用文件夹具；现在显式开启file类别后继续验证原优先级不变，未删除原断言或绕过政策。数据库重开测试也覆盖非默认的video/audio/file集合和大小。
 
 验证证据：
@@ -465,7 +465,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本轮补齐前一阶段明确保留的网络事件、有限自动重试与受限任务恢复。目标schema直接增加canonical重试资格列，无旧schema读取或兼容层。
 
-- 新增V2ResourceAutomaticNetworkSource和不可变conditions。system通过NWPathMonitor将可用性、蜂窝、昂贵、受限网络转换成有界AsyncStream；DispatchQueue只用于SDK回调桥接。每个账号recovery activity单独订阅、取消、generation校验，不绑定任何页面。测试可注入同合同源，不读取实际外网状态作为断言依据。
+- 新增ResourceAutomaticNetworkSource和不可变conditions。system通过NWPathMonitor将可用性、蜂窝、昂贵、受限网络转换成有界AsyncStream；DispatchQueue只用于SDK回调桥接。每个账号recovery activity单独订阅、取消、generation校验，不绑定任何页面。测试可注入同合同源，不读取实际外网状态作为断言依据。
 - Cache在未知/不合规路径下不生产自动job，不claim需要新字节的background优先级意图；手动请求仍可尝试，受原URLRequest设置和业务权限限制。合规路径更新唤醒原调度；已下载的native后台收件可以继续授权发布，不受新自动字节门槛误拦。
 - 对明确可恢复的URLError、HTTP超时/408/429/5xx以及targetExpired，在实际writer排空后记录原job的automatic_retry_allowed和retry_at_milliseconds。采用指数退避及0.75–1.25倍jitter，与Retry-After取较晚值；request查询和claim都核验到期时间，调度查询返回未来最早时间而非到期空转。普通进度不影响时间或排序。
 - 每次claim清除旧重试资格，只有本次明确临时/政策错误才重新授予；不会把泛化的network issue当成重试许可。恢复仍用原消息、摘要/长度、jobID和原attempt_count，最多5次。重启activity或网络反复切换不能重置次数。用户明确retry/resume才重置本轮、清除旧自动标记及冷却时间并提升interactive。
@@ -488,7 +488,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 本轮补齐上传/导入完成历史，统一本已存在的下载历史政策。直接修改目标schema并替换内部download-only维护入口，没有旧schema读取器、兼容别名或双写。
 
 - 上传和导入canonical表增加finished_at及history_retired，上传/导入目标schema触发器在首次ready/cancelled时记录SQLite当前终态时间；重复回包不延长年龄。源文件、业务绑定、请求及执行状态仍在原owner/journal，不另建history任务表。
-- GRDBV2ResourceTransferHistory对无执行owner及无活跃native映射的ready/cancelled上传/导入、completed/stopped下载统一计算最近500条及30天展示范围。创建很久但刚完成的任务仍保留；未知、失败和待处理任务不自动隐藏。
+- GRDBResourceTransferHistory对无执行owner及无活跃native映射的ready/cancelled上传/导入、completed/stopped下载统一计算最近500条及30天展示范围。创建很久但刚完成的任务仍保留；未知、失败和待处理任务不自动隐藏。
 - 物理metadata GC每类最多64条，仅回收已退役且无任何恢复依赖的事实。上传额外要求source_released且无原件消费者，发送依赖、个人头像非FK引用、群头像FK引用、active/completed原生映射均保护原行；导入发送依赖保护原行。GC不删除依赖边、文件、保留意图、消息或OSS对象。
 - 接入账号资源中心初始化、历史订阅、终态upload step/import execution释放、上传源释放及原下载完成/恢复路径。所有旧pruneResourceDownloadHistory调用替换为统一pruneResourceTransferHistory，不保留旧入口。
 - 仍有本地执行owner或active原生upload映射时，终态ready/cancelled留在进行中并显示verifying/cancelling，直到实际owner释放或系统任务映射结束，防止取消尚未排空却被算作历史并隐藏。
@@ -507,7 +507,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ### 共享前台flight交互提升（2026-10-24）
 
-- 增加`V2ByteTransferDemand`：同步小边界只保存单调需求与调度订阅，回调离开Mutex后执行，不在锁内做业务或I/O。TaskLocal传递同一物理flight的需求；只供下载byte准入使用，不改变ordinary/authentication/upload流量。
+- 增加`ByteTransferDemand`：同步小边界只保存单调需求与调度订阅，回调离开Mutex后执行，不在锁内做业务或I/O。TaskLocal传递同一物理flight的需求；只供下载byte准入使用，不改变ordinary/authentication/upload流量。
 - Scheduler在不挂起的登记/入队边界观察需求，支持登记前和排队后的提升；回调按私有waiter ID定位，乱序提升不能降级，保留service/kind/orderingKey/isRetry、原排队时间与原continuation。订阅在准入返回、取消、过期/关闭退出时清除。不提前归还活跃字节槽位。
 - DownloadCache合并消费者时提升同一需求，并按job ID+owner更新前台journal优先级；不改attempt/控制状态/唯一ID，不创建第二个writer。尚未开始的flight以最新需求创建journal，已有journal的自动退避不会重新覆盖已提升为交互的任务。网络限制保持原冻结策略。
 - 新增4项行为测试：调度器中提升仅放行对应共享下载、其他自动任务继续等候且占用permit未被释放；登记前提升不会丢失且取消清理订阅；真实GRDB/FileStore共享flight提升持久优先级、原消费者取消后另一个仍读到校验字节且仅1次传输/1条历史；实际URLSession Range传输使用用户预留名额完成且释放订阅与字节permit。HTTP通过隔离URLProtocol提供，不属于真实OSS测试。
@@ -518,9 +518,9 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ### 原生后台需求提升与冷回接（2026-10-24）
 
-- `GRDBV2BackgroundDownloads.promoteBackgroundDownload`按账号/精确job事务单调更新优先级，仅接受control=run且preparing/transferring/downloaded；不改attempt、retryAt、mapping或状态。暂停/取消/终态返回无可提升结果，跨账号明确失败。
+- `GRDBBackgroundDownloads.promoteBackgroundDownload`按账号/精确job事务单调更新优先级，仅接受control=run且preparing/transferring/downloaded；不改attempt、retryAt、mapping或状态。暂停/取消/终态返回无可提升结果，跨账号明确失败。
 - 协调器订阅共享flight需求，将更新合批为有界待处理命令；account activity先提交持久事实，再更新准备任务的需求和运行permit。失败继续向activity传播，并保留未提交的优先级脉冲，不静默只改内存。protected data保护检查之后才处理业务命令。
-- 原生prepare每任务显式拥有自己的`V2ByteTransferDemand`。共享token在等待SQL前建立，避免准备快照与提升交错时替换掉新需求。读取方/准备任务退出均清理不再需要的需求；调用方取消只撤等待者，实际OS传输沿用原owner排空语义。
+- 原生prepare每任务显式拥有自己的`ByteTransferDemand`。共享token在等待SQL前建立，避免准备快照与提升交错时替换掉新需求。读取方/准备任务退出均清理不再需要的需求；调用方取消只撤等待者，实际OS传输沿用原owner排空语义。
 - scheduler增加受身份验证的下载permit提升；只改变准入分类，不多给一个名额，不释放活跃字节，也不改变系统task或网络限制。初始回接先保守adopt所有actual task；业务库可读后按持久priority校正，避免所有用户任务重启后永远记作background。
 - 新增共享cache→后台协调器→真实GRDB/FileStore→受控driver的排队与已运行两个参数场景：只创建一次系统task、原job/attempt/retry不变、用户加入提升、原自动等待者取消后用户仍读到完整字节、结束释放真实permit。既有冷owner测试扩为锁定/解锁×interactive/background四种，验证保守回接及可读后的分类。新增实际数据库关闭/重开与域控制保护，以及scheduler活动permit身份/方向/单调性测试。
 
@@ -542,7 +542,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ### 媒体网格及本机缩略图（2026-10-24）
 
-- `V2ResourceDirectoryEntry.localState`按原件variant精确主键及file发布状态查询；该字段参与既有不可变快照比较。`V2ResourceLibraryView`的图片/视频分类为ScrollView+LazyVGrid，其他分类继续List，同源筛选/分页与详情路由。新增`V2ResourceMediaCell`，顶部对齐、可扩展名称与状态、视频标识、保留标记；大字体使用更宽自适应列。
+- `ResourceDirectoryEntry.localState`按原件variant精确主键及file发布状态查询；该字段参与既有不可变快照比较。`ResourceLibraryView`的图片/视频分类为ScrollView+LazyVGrid，其他分类继续List，同源筛选/分页与详情路由。新增`ResourceMediaCell`，顶部对齐、可扩展名称与状态、视频标识、保留标记；大字体使用更宽自适应列。
 - 新增cached-only借用能力并将App协议与全部实际/测试实现同步接通，没有默认伪返回。它只做授权及已验证本机文件读取，miss不enqueue/download；消息的授权计划须符合索引原件摘要/长度。操作scope处理取消时未交付lease的释放；service解码后归还lease并重新确认源仍可见。局部权限边界沿用安全/隐私技能要求，没有改成“文件存在即可读”。
 - 账号缩略图缓存接入持久/缓存双根，校正根与路径符号链接，非file URL先拒绝。原来只接收scope.directory会拒绝独立Caches文件；现按账号精确根列表约束。缓存kind加入键，视频通过AVAssetImageGenerator异步抽帧、限制像素并应用轨道变换；图片继续ImageIO下采样。两个实际解码名额满后有界等待，close结束等待并排空实际任务；不在MainActor解码或复制原件生成缩略图。
 - 新增真实GRDB/FileStore cached-only用例，证明miss/版本不符/403均不下载、已有文件可借用、使用中清理跳过、释放后清理成功且目录转needsDownload。新增双根及符号链接逃逸、第三个解码等待、AVAssetWriter生成真实视频再抽帧的测试；延续已有账号关闭/解码取消/隔离测试。
@@ -561,9 +561,9 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ### 消息附件准备的依赖取消（2026-10-24）
 
-- 新增`V2ResourcePreparationCancellationPlan`及同库事务：确认计划绑定center私有owner和incarnation，包含精确、排序后的未提交父消息集合。实际执行再次读取集合，在写资源取消标记前先原子取消所有父；集合改变、handoff或其他受保护依赖会拒绝旧计划。SQLite失败整体回滚，未提交任何消息/资源部分副作用。
+- 新增`ResourcePreparationCancellationPlan`及同库事务：确认计划绑定center私有owner和incarnation，包含精确、排序后的未提交父消息集合。实际执行再次读取集合，在写资源取消标记前先原子取消所有父；集合改变、handoff或其他受保护依赖会拒绝旧计划。SQLite失败整体回滚，未提交任何消息/资源部分副作用。
 - 目录任务快照派生`cancellableMessageCount`及cancel能力，上传/导入按钮改为“取消发送”，两阶段操作先审阅再确认。UI显示影响数量，保留冻结payload，不从冻结消息里删除单个附件。共用兄弟资源保留，ready/拒绝等资源事实不改；ready发生在确认前也允许撤回尚未提交父消息，handoff后不能撤回。
-- `V2ResourceCenter.attachUploads`校验执行器精确持有同center和同store；生产runtime已接通。账号拥有确认后的有界共享取消命令，页面取消仅分离等待者；单独的`drainRequestedCancellation`不重置取消预算，只显式停止/排空原上传flight与native owner。center关闭合并为同一关闭任务，先停止附加上传owner再等待资源操作/文件，以免提前关闭文件或遗留循环持有。
+- `ResourceCenter.attachUploads`校验执行器精确持有同center和同store；生产runtime已接通。账号拥有确认后的有界共享取消命令，页面取消仅分离等待者；单独的`drainRequestedCancellation`不重置取消预算，只显式停止/排空原上传flight与native owner。center关闭合并为同一关闭任务，先停止附加上传owner再等待资源操作/文件，以免提前关闭文件或遗留循环持有。
 - 没有在线上传owner时先持久写入父撤回/子取消命令。导入继续由已有durable sender查询或以原operation ID定位，再发原locator取消；新App恢复测试证明原ID仅创建/取消一次且没有消息提交。取消与服务端先完成的两种响应都保留原资源事实，父消息仍撤回。
 - 修正旧聊天取消共享导入的路径：`requestImportCancellation`只在没有preparing/handedOff父时写标记，防止取消一条消息误伤另一条。已标记取消的导入不能被新的SendIntent引用。个人/群头像仍由其领域规则保护，本轮没有给它们或无父任务添加伪取消按钮。
 - 新增12个Core测试方法及参数场景：混合上传/导入同批取消；多父目标及共享兄弟保护；确认范围改变/已handoff拒绝；ready在确认前及取消回复先完成竞争；已拒绝资源撤回父但不改终态；SQLite注入失败回滚再用原计划成功；离线数据库重开后原import标识不变；共享导入单条聊天取消保护；外来center/engine拒绝；已取消调用者不发命令；页面等待取消后账号命令继续、close等待受控writer排空。数据与原件由真实GRDB/FileStore创建，传输和服务端响应是受控fixture，不是OSS/真机结果。
@@ -614,14 +614,14 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ## 39. 导入本机跟进的持久暂停/继续（2026-10-24）
 
-- 新import user_control schema与upload共用V2ResourceTransferControl强类型。due、claim、部分索引和准备调度观察都排除pause，普通retry不能解除用户暂停；取消父消息或原import取消会将control恢复run以完成取消确认。
+- 新import user_control schema与upload共用ResourceTransferControl强类型。due、claim、部分索引和准备调度观察都排除pause，普通retry不能解除用户暂停；取消父消息或原import取消会将control恢复run以完成取消确认。
 - 本机暂停不终止服务端复制，也不取消其他import或恢复活动。已claim请求保留owner到实际返回，随后无后续查询，phase由pausing变paused；owner未释放时resume事务拒绝。继续沿原status/operation，不改冻结消息载荷/目标media ID，遵守server retry floor；权威终态胜出，父消息withdraw能力独立保留。
 - sender在claim后重读job再选取消或跟进，不再用due候选的旧取消状态。已计费attempt的首值为1，retry context同步改为>1。advance在本机pause时停止追加请求，已有请求的迟到非终态不会清除控制。
 - pending快照、会话观察签名增加import control；消息提示改为“附件准备已暂停，可在文件与存储中继续”，不提供无效普通retry。管理按钮和状态明确写“本机跟进”，详情说明服务器仍可能处理。
 
 证据与修复：
 
-- 新测试首次误用不存在的V2ResourceImportStatus.State，按Core实际V2ResourceImportState修正。随后针对性测试中两项终态断言误要求所有动作为空，但失败/已取消资源的未提交父消息仍允许撤回；保留生产能力，仅修正测试为无pause/resume/retry、父撤回仍可用。
+- 新测试首次误用不存在的ResourceImportStatus.State，按Core实际ResourceImportState修正。随后针对性测试中两项终态断言误要求所有动作为空，但失败/已取消资源的未提交父消息仍允许撤回；保留生产能力，仅修正测试为无pause/resume/retry、父撤回仍可用。
 - 最终`/tmp/im-import-pause-verified-client.log`339项Swift Testing/50个suite和32项调度器XCTest通过。6个新增测试方法覆盖冷库重开、服务端冷却、owner排空、迟到状态、取消覆盖、ready/cancelled/failed竞争、原retry不解pause及仅control变化唤醒会话快照。
 - `/tmp/im-import-pause-app.log`：App及测试target构建、19项/2个suite通过；实际durable sender与受控import gate证明create一次、暂停后恢复status一次使用同locator、父消息不重复创建/提交。Store另外验证本地命令与反馈。
 - 1项`testImportPauseExplainsLocalScopeAndContinuesOriginalTask`UI通过；xcresult为`/tmp/IMResourceCenterDerivedData/Logs/Test/Test-IMApp-2026.10.24_10-16-13-+0800.xcresult`。已查看`/tmp/im-import-pause-attachments/44246D1C-5D84-4F80-9A64-BE82FEEDC7A9.png`详情及`160E1998-6B88-41EF-A83F-BEAF87C8E801.png`原任务继续。UIfixture无远端worker，网络恢复由App集成另证；不作为真实OSS/锁屏验证。
@@ -674,7 +674,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 本轮修复基础回执校验：`saveResourceImport` 以前只对 messageAttachment 检查目标 room，现统一用 targetUsage.home(actorUserID:) 验证全部用途。actorUserID 从绑定数据库的 local_installation 读取，不取服务端 locator 或源资源上下文；原 operation、mediaID、已接受 locator 以及执行 owner 校验继续保留。错误回执在写入状态/重试事实前拒绝，不将错误账号或群的 ready 当成当前任务成功。正确的后续回执仍可沿原任务保存。
 
-新增 `V2ResourceImportAuthorityTests`：参数覆盖附件、个人头像、群头像的错误 home kind 和同 kind 不同身份；验证 pending 与已接受 copying 均不被错误回执覆盖，随后同 job 正确 ready 成功；另测数据库重开后个人头像仍按绑定账号、而非源消息 room 归属。
+新增 `ResourceImportAuthorityTests`：参数覆盖附件、个人头像、群头像的错误 home kind 和同 kind 不同身份；验证 pending 与已接受 copying 均不被错误回执覆盖，随后同 job 正确 ready 成功；另测数据库重开后个人头像仍按绑定账号、而非源消息 room 归属。
 
 证据：
 
@@ -688,7 +688,7 @@ iOS 验证：`xcodebuild -project IMApp/IMApp.xcodeproj -scheme IMApp -configura
 
 ## 43. 前台上传的实际字节进度与账号快照（2026-10-24）
 
-新增账号内有界 `V2ResourceTransferProgressHub`，最多 4 个并存 attempt；URLSession 的 didSendBodyData 同步报告实际 totalBytesSent，不创建逐回调 Task、不写数据库、不保存 URL 或源路径。单槽脉冲流合并为约 250ms 一次的快照发布；使用已读取的 canonical 页面合并进度，不为每次字节变化重扫 SQL。目录/传输原有总订阅上限仍生效。
+新增账号内有界 `ResourceTransferProgressHub`，最多 4 个并存 attempt；URLSession 的 didSendBodyData 同步报告实际 totalBytesSent，不创建逐回调 Task、不写数据库、不保存 URL 或源路径。单槽脉冲流合并为约 250ms 一次的快照发布；使用已读取的 canonical 页面合并进度，不为每次字节变化重扫 SQL。目录/传输原有总订阅上限仍生效。
 
 前台 upload engine 在真正调用 executor 的范围内建立 TaskLocal reporter，实际 executor 返回/排空后结束 attempt。计数限制在当前计划的 expectedBytes 内、单次 attempt 单调增长；重试使用新的 attemptID，归零仅表示新一次实际传输。迟到回调、旧 reporter.end、账号 close 不能污染新 attempt。同 job 不允许同时建立两个 reporter。multipart 的本次进度只覆盖当前 part，不能与 provider confirmedParts 混为同一计数。
 

@@ -4,7 +4,7 @@
 
 ## 请求前取消
 
-V2HTTPAccountAssertionDeviceCredentialProvider 在设备身份读取、账号因子返回、注册操作读取和注册操作准备完成后检查取消。取消后不会启动下一步因子/持久写入/HTTP。已经进入保存的操作可以完成，保留其 deviceID 与 operationID 供恢复，不在取消路径清除它。
+HTTPAccountAssertionDeviceCredentialProvider 在设备身份读取、账号因子返回、注册操作读取和注册操作准备完成后检查取消。取消后不会启动下一步因子/持久写入/HTTP。已经进入保存的操作可以完成，保留其 deviceID 与 operationID 供恢复，不在取消路径清除它。
 
 原实现四个挂起点取消后都继续发送签发请求，新增反例产生 14 个失败断言；修复后全通过。另一个反例确认 URLSession 的 URLError.cancelled 被误报为 networkFailure，现保留 CancellationError，同时保留已经写入的重放记录。取消网络等待不证明服务器没有提交。
 

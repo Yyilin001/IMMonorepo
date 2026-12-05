@@ -9,7 +9,7 @@
 详情关闭在首次 await 前捕获分片路由表中的原 stream；订阅状态只拥有连接到房间的身份索引，不再复制房间到 socket 的字典。原容量验收未通过，本轮不启动大档测试；最新正确性证据见 [增量审计](account-membership-incremental-audit.md)。
 
 
-本设计针对 `IMV2ServerGateway` 的连接与恢复管线。不改变持久消息、幂等发送、回执与 Wake Relay 的语义，不把 Registry 的每个字典机械包装成一个 Actor。实现和验收记录见同目录 `connection-recovery-refactor.md`；结构测试通过不等于容量测试通过。
+本设计针对 `IMServerGateway` 的连接与恢复管线。不改变持久消息、幂等发送、回执与 Wake Relay 的语义，不把 Registry 的每个字典机械包装成一个 Actor。实现和验收记录见同目录 `connection-recovery-refactor.md`；结构测试通过不等于容量测试通过。
 
 ## 1. 为什么可重入仍会卡住
 
@@ -30,17 +30,17 @@ Swift 的 Actor 保证隔离访问，`await` 后允许其他任务进入，但�
 
 | 所有者 | 拥有的状态 | 不应拥有的状态或等待 |
 |---|---|---|
-| `V2DeviceConnectionRegistry` + `V2ConnectionDirectory` | 连接身份、生命周期、用户/设备索引、注册/注销入口、订阅入口编排 | 恢复轮转、授权证明、socket 等待占用查询名额 |
-| `V2ConnectionLeaseController` | 准入与续期实际操作、已确认租约截止时间、过期、迟到补偿、清理任务 | 房间水位与 Ready；SQL 回调不能等待依赖同一 SQL 的连接关闭 |
-| `V2RealtimeRecoveryCoordinator` | scope 代次、恢复需求、H、证明、覆盖确认、尝试身份、队列与位置账本 | 连接身份的镜像字典、数据库驱动、物理 Channel |
+| `DeviceConnectionRegistry` + `ConnectionDirectory` | 连接身份、生命周期、用户/设备索引、注册/注销入口、订阅入口编排 | 恢复轮转、授权证明、socket 等待占用查询名额 |
+| `ConnectionLeaseController` | 准入与续期实际操作、已确认租约截止时间、过期、迟到补偿、清理任务 | 房间水位与 Ready；SQL 回调不能等待依赖同一 SQL 的连接关闭 |
+| `RealtimeRecoveryCoordinator` | scope 代次、恢复需求、H、证明、覆盖确认、尝试身份、队列与位置账本 | 连接身份的镜像字典、数据库驱动、物理 Channel |
 | Coordinator 内部的有界查询执行阶段 | 房间/Presence 恢复查询根任务、实际尝试、实际完成与排空 | Ready/socket 写入；不要求新增 Actor 类型 |
-| `V2PresenceObservationExecutor` | presence 查询批次、结果完整性、实际任务 | socket 等待；它也必须分离查询和交付 |
-| `V2GatewayRecoveryOutbound` | 每连接有界交付意图、单 worker、实际结束回调、撤销与排空 | 用户全局路由、权限查询、无限 payload 缓冲 |
-| `V2GatewayByteStream` / NIO writer | 编码、已有覆盖槽、字节/帧预算、可写性、实际 enqueue | 再次建立全局恢复调度器 |
+| `PresenceObservationExecutor` | presence 查询批次、结果完整性、实际任务 | socket 等待；它也必须分离查询和交付 |
+| `GatewayRecoveryOutbound` | 每连接有界交付意图、单 worker、实际结束回调、撤销与排空 | 用户全局路由、权限查询、无限 payload 缓冲 |
+| `GatewayByteStream` / NIO writer | 编码、已有覆盖槽、字节/帧预算、可写性、实际 enqueue | 再次建立全局恢复调度器 |
 
 Directory 是由 Registry 隔离的结构体，不需要额外 Actor。恢复和租约具有不同的等待和关闭生命周期，使用独立 Actor。物理 socket 继续留在所属进程；跨节点入口继续使用现有分布式 Gateway 引用。此次拆分不要求把 Channel 变为分布式 Actor。
 
-Presence 刷新不能只迁移存储调用：查询队列、活动键、等待者、批次、原始证明、结果交接与真实排空一起归 `V2PresenceRefreshCoordinator`。Registry 只从当前订阅索引选取不可变目标并提供精确有效性检查。结果按批次、请求、连接 lifecycle 与 scopeGeneration 的精确目标票据结算，不能仅扣减剩余数量；重复回调不能替另一设备归还位置。
+Presence 刷新不能只迁移存储调用：查询队列、活动键、等待者、批次、原始证明、结果交接与真实排空一起归 `PresenceRefreshCoordinator`。Registry 只从当前订阅索引选取不可变目标并提供精确有效性检查。结果按批次、请求、连接 lifecycle 与 scopeGeneration 的精确目标票据结算，不能仅扣减剩余数量；重复回调不能替另一设备归还位置。
 
 Coordinator 获取不可变的连接执行能力：`connectionID + lifecycle + identity + stream`。这不是第二个可修改的在线连接 Registry。安装和撤销由连接所有者控制；不得依据旧执行能力重新查询一个同 ID 的新连接。
 
@@ -189,15 +189,15 @@ Presence 查询队列的唯一所有者合并周期刷新与冷恢复入口的�
 
 ## 9. Registry 剩余职责收拢
 
-新增 Registry 隔离的同步 V2ConnectionSubscriptionState，拥有 Foreground、Presence 和 Typing 的正反索引与 mutation token。身份与注册 lifecycle 仍仅由 Directory 管理；物理 interest ticket 与授权证明仍由原所有者管理。detach 在第一次 await 前成对移除索引并返回精确旧 stream，异步清理不再重新查询后继连接。
+新增 Registry 隔离的同步 ConnectionSubscriptionState，拥有 Foreground、Presence 和 Typing 的正反索引与 mutation token。身份与注册 lifecycle 仍仅由 Directory 管理；物理 interest ticket 与授权证明仍由原所有者管理。detach 在第一次 await 前成对移除索引并返回精确旧 stream，异步清理不再重新查询后继连接。
 
-退休 Writer 的 stream、队列、实际 worker、年龄和真实 join 由 V2GatewayLifecycleSupervisor 管理。Registry 注销先同步撤销身份、scope 和写入能力，保留 Directory 的真实退休操作责任，再同步转交。worker 最多16，实际 stream drain 与精确生命周期回调结束后才归还位置；shutdown 不能在异步转交间隙遗漏 stream。
+退休 Writer 的 stream、队列、实际 worker、年龄和真实 join 由 GatewayLifecycleSupervisor 管理。Registry 注销先同步撤销身份、scope 和写入能力，保留 Directory 的真实退休操作责任，再同步转交。worker 最多16，实际 stream drain 与精确生命周期回调结束后才归还位置；shutdown 不能在异步转交间隙遗漏 stream。
 
 完整位置指标来自 Coordinator 同一隔离点：queued + authorization returns + selected handoff + outbound = occupied，capacity1024。prepared 属于 queued 时不另加；scope/root gauges 不加入总量。固定 stage 导出计数与原始最老年龄，空账本输出零。
 
 ## 10. 有界调度执行与独立耗时采样
 
-通知、授权返回与出站结算只合并一个调度请求，不在调用者续体中遍历全部需求。V2RecoveryOrderedStore 的单一节点拥有值与前后链接，稳定游标在插入和删除后仍可推进；它是 primary 状态，不复制第二份需求。唯一1024队列也使用同一类有序节点操作，替代数组搬移及 membership Set。
+通知、授权返回与出站结算只合并一个调度请求，不在调用者续体中遍历全部需求。RecoveryOrderedStore 的单一节点拥有值与前后链接，稳定游标在插入和删除后仍可推进；它是 primary 状态，不复制第二份需求。唯一1024队列也使用同一类有序节点操作，替代数组搬移及 membership Set。
 
 一个持有句柄的 scheduler 根每次最多扫描128个 primary 需求和128个 queued 项；两个量分别计数。整轮中通过 yield 允许其他 Actor 任务推进，不对每个 quantum 加固定 sleep。每个新增队列节点延续完整游标轮，避免空闲 lane 的尾部工作被已满 lane 遮挡。Prepared cohort 使用同节点表的独立指针，整个 root 合计最多128次队列访问。原serviceclass轮转、4/4/4根名额、128查询批次和原始重试时间仍适用；跨scope不承诺严格FIFO。
 

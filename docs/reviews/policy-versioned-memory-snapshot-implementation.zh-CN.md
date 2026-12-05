@@ -4,7 +4,7 @@
 
 ## 状态与职责
 
-新增 `V2PolicyFactsSnapshot(scope, version, facts)` 和独立 Snapshot Wire。快照不包含 Owner ID、epoch、租约期限或剩余生命周期。双方关系的两个方向规范化为同一个 scope，避免相同版本被误判为内容冲突。账号、双方关系、陌生人设置分别按 scope 共享；房间不长期保存最终权限结果。每次发送组合当前内存事实做判断。
+新增 `PolicyFactsSnapshot(scope, version, facts)` 和独立 Snapshot Wire。快照不包含 Owner ID、epoch、租约期限或剩余生命周期。双方关系的两个方向规范化为同一个 scope，避免相同版本被误判为内容冲突。账号、双方关系、陌生人设置分别按 scope 共享；房间不长期保存最终权限结果。每次发送组合当前内存事实做判断。
 
 消息准备仍有执行截止时间，它限制单次发送尝试，不表示权限事实过期。既有消息事务、Room Owner 围栏、幂等回执保持原有职责。
 
@@ -30,7 +30,7 @@ Owner 先注册更新接收者，再返回内存快照；未初始化时由 Jour
 
 ## 移除旧读取限制
 
-Gateway 不再创建 `V2PolicyStateRequestScheduler`，current-state service 不再返回需要该 scheduler 的 preparation stages。房间 current-state 快照加载也不再用 maximumInFlight 限制读取；消息执行本身原有的并发和排队保护仍保留。
+Gateway 不再创建 `PolicyStateRequestScheduler`，current-state service 不再返回需要该 scheduler 的 preparation stages。房间 current-state 快照加载也不再用 maximumInFlight 限制读取；消息执行本身原有的并发和排队保护仍保留。
 
 Gateway 不启动节点缓存续租任务。正常读取不查数据库、不调用 Owner、不检查租约时间。变更更新快照而非删除快照。
 
@@ -52,9 +52,9 @@ Gateway 和权威快照缓存默认各保留最多 32,768 个 scope，LRU 淘汰
 ### 最终结果
 
 - Release Gateway、Account、LoadGenerator 构建成功；最后一次 Gateway 检查构建成功。
-- 快照缓存与 PostgreSQL/TCP 测试：9 项、2 个 suite，通过；日志 `/tmp/imv2-snapshot-final-native-tests.log`。
+- 快照缓存与 PostgreSQL/TCP 测试：9 项、2 个 suite，通过；日志 `/tmp/im-snapshot-final-native-tests.log`。
 - 新旧 Policy RPC 权限验证：4 项（含参数化场景）、1 个 suite，通过，同一日志。
-- 消息准备、发送、回放、策略修改及房间隔离：5 项（含参数化场景）、1 个 suite，通过；日志 `/tmp/imv2-snapshot-final-room-tests.log`。
+- 消息准备、发送、回放、策略修改及房间隔离：5 项（含参数化场景）、1 个 suite，通过；日志 `/tmp/im-snapshot-final-room-tests.log`。
 - 共 18 项相关测试通过。没有运行整个仓库的全套测试。
 - R26 全部 10,000 连接 ready；1,000 msg/s 在约 20 秒因重试耗尽停止，未完成 60 秒，只有 2/12 客户端报告。消息 Owner 正文仍约 35.832 ms；整体吞吐尚未达标。详见 [压测报告及限制](https://github.com/Yyilin001/IMMonorepo/blob/21fb3cc8/docs/reviews/performance-policy-versioned-snapshot-10000-online-1000msg-20261006.md)。
 - R25 的源端口冲突启动失败已排除；有效 R26 的所有进程已结束，没有强制 kill，但两个 Gateway 出现连接 drain 超时退出 1。测试和压测 PostgreSQL 均已停止。
@@ -62,12 +62,12 @@ Gateway 和权威快照缓存默认各保留最多 32,768 个 scope，LRU 淘汰
 
 ## 单条 SQL 冷加载优化（2026-10-06）
 
-`PostgresV2PolicyFactsSnapshotReader` 使用参数绑定的 scope 输入表，一次返回版本及账号、关系和陌生人设置事实。保留缺省版本 1、缺省陌生人允许、账号不存在时不可用，以及 pending change 拒绝读取的语义。策略写入仍然使用事务原子提交事实和版本。
+`PostgresPolicyFactsSnapshotReader` 使用参数绑定的 scope 输入表，一次返回版本及账号、关系和陌生人设置事实。保留缺省版本 1、缺省陌生人允许、账号不存在时不可用，以及 pending change 拒绝读取的语义。策略写入仍然使用事务原子提交事实和版本。
 
 保留原 `policy_owner_state_transaction` 指标名称以兼容现有监控；新读取路径中它表示整个单语句加载耗时，不再表示显式事务。`policy_owner_state_facts` 包含单语句执行与结果转换。R26 的事务耗时属于优化前数据，不能用作本次优化后的测量。
 
-本次验证：快照缓存与真实 PostgreSQL/TCP 共 10 项测试、2 个 suite 通过（`/tmp/imv2-policy-single-statement-tests.log`）。新增测试覆盖缺省事实、请求顺序、并发原子写入下版本/事实一致性及 pending-change 拒绝。测试数据库已停止。本次未重跑 10,000 在线 / 1,000 msg/s 压测，没有新的端到端提升比例。
+本次验证：快照缓存与真实 PostgreSQL/TCP 共 10 项测试、2 个 suite 通过（`/tmp/im-policy-single-statement-tests.log`）。新增测试覆盖缺省事实、请求顺序、并发原子写入下版本/事实一致性及 pending-change 拒绝。测试数据库已停止。本次未重跑 10,000 在线 / 1,000 msg/s 压测，没有新的端到端提升比例。
 
-本次 Release Gateway 构建成功（`/tmp/imv2-policy-single-statement-release.log`）。
+本次 Release Gateway 构建成功（`/tmp/im-policy-single-statement-release.log`）。
 
 单条 SQL 后 R27 已复测：10,000 在线全部 ready，权限状态获取观测均值 15.855 → 7.183 ms；冷加载 19.119 → 7.376 ms。整体仍约 20 秒重试耗尽，6/12 报告，未完成 60 秒目标。详细对比见性能报告的 R27 节。压测服务和 PostgreSQL 已结束。

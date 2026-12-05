@@ -2,21 +2,21 @@
 
 ## 当前实现与验收（2026-09-25）
 
-Account 将邀请 HTTP 路由接到 `V2ActorGroupInvitationClient` 和 `V2ActorInvitationCoordinator`。协调器在 control 数据库保存 token 目录、身份和跨 owner 申请配额，通过房间 Actor 在持久 owner/epoch 对应的数据库执行房间操作；创建及申请中断由持久恢复 worker 补全。错误 owner 或旧 epoch 失败关闭，不向其他数据库盲目重试。当前部署只承诺静态数据 owner 路由，不支持在线搬迁房间数据。
+Account 将邀请 HTTP 路由接到 `ActorGroupInvitationClient` 和 `ActorInvitationCoordinator`。协调器在 control 数据库保存 token 目录、身份和跨 owner 申请配额，通过房间 Actor 在持久 owner/epoch 对应的数据库执行房间操作；创建及申请中断由持久恢复 worker 补全。错误 owner 或旧 epoch 失败关闭，不向其他数据库盲目重试。当前部署只承诺静态数据 owner 路由，不支持在线搬迁房间数据。
 
 原 B27 缺陷已验证：`routedInvitationsUseControlIdentity` 在独立 control、两个无身份资料的 owner 数据库上，以 standard/large 两档覆盖创建、列表、预览、提交、审批、拒绝、撤销、旧操作重放、错误 owner/epoch、控制身份及 HTTP 状态；相关创建恢复、全局配额和 SIGKILL 六检查点同在 `6597d53b` 的定向测试中通过（共 17 项、2 套件）。这不是当前提交的 Linux 全量、真实多 Host 容量或在线数据迁移证明。B23 的全局 20 条待审配额已有独立 control 账本与恢复路径；状态见[问题总表](status.md)。
 
 ## 2026-09-06 历史实现记录
 
-以下记载旧 `V2RoutedGroupInvitationStore` 与旧审批/导入计划，只用于追溯；不代表当前 Account 组装、当前 schema 或首版范围。当时 Account 已从固定 control 库切换到持久 room route、owner epoch 与 control 身份读取，B27 尚未按当前 Actor 入口验收。
+以下记载旧 `RoutedGroupInvitationStore` 与旧审批/导入计划，只用于追溯；不代表当前 Account 组装、当前 schema 或首版范围。当时 Account 已从固定 control 库切换到持久 room route、owner epoch 与 control 身份读取，B27 尚未按当前 Actor 入口验收。
 
 ### 当时的运行组装
 
-`V2RoutedGroupInvitationStore` 作为现有 `V2GroupInvitationService` 的存储边界。Account 为配置中的各物理 owner 初始化池、检查 session/schema/capacity，再注册邀请 HTTP 路由；与本地媒体共用已创建的同 URL 连接池。本地媒体关闭也会初始化邀请 owner。
+`RoutedGroupInvitationStore` 作为现有 `GroupInvitationService` 的存储边界。Account 为配置中的各物理 owner 初始化池、检查 session/schema/capacity，再注册邀请 HTTP 路由；与本地媒体共用已创建的同 URL 连接池。本地媒体关闭也会初始化邀请 owner。
 
-Account 必须显式提供 `IM_V2_ROOM_SHARD_STORES_JSON`；既有 user store 配置要求保留。单库部署也须列出实际逻辑 shard，不允许空注册表时回退到 control。仓库 local Compose 已提供 rooms-primary 的显式映射。额外数据库连接纳入既有总预算；本批没有部署或修改运行中的生产配置。
+Account 必须显式提供 `IM_ROOM_SHARD_STORES_JSON`；既有 user store 配置要求保留。单库部署也须列出实际逻辑 shard，不允许空注册表时回退到 control。仓库 local Compose 已提供 rooms-primary 的显式映射。额外数据库连接纳入既有总预算；本批没有部署或修改运行中的生产配置。
 
-每个操作读取持久 route，再按注册表解析唯一数据库。未知 shard 抛出明确错误，没有广播、哈希重选或单物理库捷径。当前实现仅接受 `im_v2` schema，配置也拒绝其他 schema。
+每个操作读取持久 route，再按注册表解析唯一数据库。未知 shard 抛出明确错误，没有广播、哈希重选或单物理库捷径。当前实现仅接受 `im` schema，配置也拒绝其他 schema。
 
 ### Owner 事务边界
 
@@ -30,7 +30,7 @@ Account 必须显式提供 `IM_V2_ROOM_SHARD_STORES_JSON`；既有 user store �
 
 ### Control 身份与展示
 
-`PostgresV2GroupInvitationIdentityReader` 一次读取至多 100 个身份，返回 public identity 与 active 状态。active 要求 profile.state=active 且无 account_disables。创建/撤销/列表/提交等操作在 owner 事务开始前取当前 actor 状态；批准先读取不可变 applicant ID，再从 control 读取 reviewer/applicant 状态，进入 owner 事务后核对 applicant ID 并传给共享成员变更函数。
+`PostgresGroupInvitationIdentityReader` 一次读取至多 100 个身份，返回 public identity 与 active 状态。active 要求 profile.state=active 且无 account_disables。创建/撤销/列表/提交等操作在 owner 事务开始前取当前 actor 状态；批准先读取不可变 applicant ID，再从 control 读取 reviewer/applicant 状态，进入 owner 事务后核对 applicant ID 并传给共享成员变更函数。
 
 Owner 仍在真实事务内执行成员、角色、权限、revision、容量和旧 operation fence 校验。身份快照不代表跨数据库全局可串行化：停用发生在快照之后的竞态仍依赖既有账号认证/会话阻断合同；本批没有声称跨库原子账号停用。
 

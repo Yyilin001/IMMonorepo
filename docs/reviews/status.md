@@ -1,16 +1,16 @@
-# IM V2 当前设计与实现问题总表
+# IM 当前设计与实现问题总表
 
 > **本文件保留 2026-09 审查的问题编号和关闭证据，不是 2026-11 全功能表的统计口径。**
 > 逐批追加的验证过程已移出到 [历史时间线](https://github.com/Yyilin001/IMMonorepo/blob/21fb3cc8/docs/reviews/archive/2026-09-05-remediation-timeline.md)；
 > 某个主题当前生效的设计合同见 [合同索引](README.md)。
 >
-> **当前版本核对：2026-11-01，审查基线 `186bb354` 为 protocol 54 / `im-v2-current-76`；公告清除与上传暂存回收修复后的新建库合同为 `im-v2-current-78`。**
+> **当前版本核对：2026-11-01，审查基线 `186bb354` 为 protocol 54 / `im-current-76`；公告清除与上传暂存回收修复后的新建库合同为 `im-current-78`。**
 > 全功能表覆盖 151 项，其中 39 项需要跟进，包含实现缺陷、设计取舍和验证缺口；报告位于工作区 `build/reports/2026-11-01-feature-audit/`。这组 A01–K05 编号与下文历史 B/D/E 编号分别统计。
 > 下文问题状态最后逐项校正于 2026-09-25，基线为 `6597d53b`：当时只重核 B27 邀请静态 owner 路由、schema 与相应入口；其他编号沿用 2026-09-20 的证据。
 > “已验证”沿用原问题已有的修复证据，不表示本次重新运行了业务测试，也不代表整个相关功能已完成。
 > 后续验收的通过、失败、跳过及版本范围分别保留；没有完整关闭证据的项目继续开放。
 
-2026-09-25 历史校正：B27 原问题限定为邀请按房间静态 owner 路由，当时已由 Account 的 `V2ActorInvitationCoordinator` 经房间 Actor 执行；独立 control/双 owner PostgreSQL 的 standard/large 测试覆盖创建、预览、提交、审批、拒绝、撤销、重放、错误 owner/epoch 与 HTTP 状态，并在该提交上通过。B27 按原缺陷标记已验证；在线房间搬迁不在当时首版范围。当时 schema 为 `im-v2-current-53`，协议为 30；该版本不再是当前建库或通信合同。该次记录的完整 Linux 回归冻结源码为 `ee142084`，相关邀请与 wire 定向测试为 17 项、2 套件，均不能作为 2026-11 当前提交的全量回归证据。
+2026-09-25 历史校正：B27 原问题限定为邀请按房间静态 owner 路由，当时已由 Account 的 `ActorInvitationCoordinator` 经房间 Actor 执行；独立 control/双 owner PostgreSQL 的 standard/large 测试覆盖创建、预览、提交、审批、拒绝、撤销、重放、错误 owner/epoch 与 HTTP 状态，并在该提交上通过。B27 按原缺陷标记已验证；在线房间搬迁不在当时首版范围。当时 schema 为 `im-current-53`，协议为 30；该版本不再是当前建库或通信合同。该次记录的完整 Linux 回归冻结源码为 `ee142084`，相关邀请与 wire 定向测试为 17 项、2 套件，均不能作为 2026-11 当前提交的全量回归证据。
 
 原始审查日期：2026-09-05。范围：IMApp、ClientKit、Core、Server、协议、PostgreSQL schema、部署与运维证据。
 
@@ -31,7 +31,7 @@
 
 ### 代码增长的实际口径
 
-本次审计基线为 HEAD `90d93711`，统计已跟踪文件相对 HEAD 的差异，加上未跟踪文本文件；不含被忽略的构建产物。它覆盖整个工作区，不能全部归因于当前任务或当前服务端阶段。快照明细位于 `/tmp/imv2-convergence-line-audit-20260920.json`；下表是此次文档更新前的数字。
+本次审计基线为 HEAD `90d93711`，统计已跟踪文件相对 HEAD 的差异，加上未跟踪文本文件；不含被忽略的构建产物。它覆盖整个工作区，不能全部归因于当前任务或当前服务端阶段。快照明细位于 `/tmp/im-convergence-line-audit-20260920.json`；下表是此次文档更新前的数字。
 
 | 类别 | 新增行 | 删除行 | 净变化 |
 | --- | ---: | ---: | ---: |
@@ -48,7 +48,7 @@
 
 ### 已确认的收敛点
 
-- **测试维护成本：** `PostgresV2RoomWriteStoreIntegrationTests.swift` 审计时有 34,976 行，最近局部修改的编译耗时约 211–217 秒。后续应复用公共夹具并按职责拆分，避免继续在该文件添加巨型参数矩阵；拆文件本身不算业务缺陷关闭。
+- **测试维护成本：** `PostgresRoomWriteStoreIntegrationTests.swift` 审计时有 34,976 行，最近局部修改的编译耗时约 211–217 秒。后续应复用公共夹具并按职责拆分，避免继续在该文件添加巨型参数矩阵；拆文件本身不算业务缺陷关闭。
 - **B27 范围扩大：** 原条目是邀请按房间归属路由，完整在线搬迁不属于该缺陷。已删除房间迁移准备/冻结和用户分片复制/双写/切换/回滚；保留实际 owner/epoch 校验。原邀请路由独立验收，不声称迁移已完成。
 - **B11 范围扩大：** 原条目是编辑/撤回后的发送重放误报冲突，当前已改用不可变接受事实。安全 GC 需要另外的旧操作拒绝边界；永久保留记录与实现 GC 是不同策略。建议单列容量/保留决策，不为关闭原缺陷默认新增协议代次或复杂清理状态机；禁止直接删除幂等记录。
 - **D07 收尾方式：** 持久授权解决的是已复现的跨库断连后迟到写入，应保留。剩余工作须逐项对应现存生产路径和不变量，不把所有未来迁移能力或任意故障组合自动作为此条目的关闭条件。已有同库真实 Gateway 生命周期证据；跨库扩展尚未实施。
@@ -87,9 +87,9 @@
 - **模块边界基本合理。** SwiftUI App 负责交互，ClientKit 负责认证/SQLite/outbox，Core 保存领域规则，Gateway/Account 提供传输入口，PostgreSQL 保存权威提交。无需因为发现问题而整体重写。
 - **公共内容已统一。** 旧 planner/preplanned/fanout/hybrid 投递分支已移除，单聊和两类群使用房间日志。仍需验证实时事件、恢复页、快照及权限撤销的组合，不能沿用旧多模式矩阵作为待办。
 - **授权应随内容版本绑定。** 当前成员身份不能证明能看到历史消息或某次编辑。B04 已补源可见性检查，跨库转发的终态保留仍需闭环。
-- **恢复工作已持久化。** `V2RoomRecoveryRunner` / `V2RoomRecoveryEngine` 管理目录、通知和恢复待办；自身成员授予与待办同事务提交，撤销时清理房间投影。B03/B06/D08 的剩余范围见下表。
+- **恢复工作已持久化。** `RoomRecoveryRunner` / `RoomRecoveryEngine` 管理目录、通知和恢复待办；自身成员授予与待办同事务提交，撤销时清理房间投影。B03/B06/D08 的剩余范围见下表。
 - **异步任务必须有唯一所有者和恢复步骤。** Push、退出和文件擦除仍需以持久用户意图驱动；模拟器成功不能替代真机锁屏和系统后台期限证据。
-- **组件通过与整轮通过分开计。** 当前 PostgreSQL 为 `im-v2-current-78`，协议为 54。下述会话恢复证据来自历史版本：真实双 Gateway、PostgreSQL/NATS 和 App/TLS 分层记录，前台自动重连驱动漏计设备修复，以及三次断线、App 和数据库终验；这些记录不代表当前提交的整轮验收，也不关闭剩余后台及多设备组合。
+- **组件通过与整轮通过分开计。** 当前 PostgreSQL 为 `im-current-78`，协议为 54。下述会话恢复证据来自历史版本：真实双 Gateway、PostgreSQL/NATS 和 App/TLS 分层记录，前台自动重连驱动漏计设备修复，以及三次断线、App 和数据库终验；这些记录不代表当前提交的整轮验收，也不关闭剩余后台及多设备组合。
 
 ## 状态汇总
 
@@ -113,9 +113,9 @@ E 类“未开始”表示尚无对应生产发布验收的关闭证据，不否
 | ID | 原优先级 | 问题/风险 | 当前状态 | 当前判断与关闭要求 |
 | --- | --- | --- | --- | --- |
 | B01 | P1 | 幂等比较可因 revision 整数越界终止 Gateway | 实施中 | 已补 Core/响应边界、服务端计数与配置、客户端命令/搜索/投影、已识别快照及恢复入口保护；各批次范围与证据集中见[逐入口核对](message-projection-integer-boundaries.md)。恢复待办读取/合并/重试已有时间校验；最新进度检查同时校验重试时间最小/最大值，发现被到期筛选或正常行掩盖的异常时间，59 项恢复专项通过，见[证据](verification-records.md#20260920-recovery-progress-dates)。前台/后台遇错停止及修复后重启的 4 场景、24 项运行器回归通过，见[生命周期验证](verification-records.md#20260920-recovery-invalid-date-runner)。剩余：其他普通表/派生查询及跨文件转换、计数、递增、恢复入口的完整映射；未被选中待办的其他字段与查询前排序仍需核对，本机专项不代替真机容量或全范围关闭。 |
-| B02 | P1 | 编辑旧消息绕过当前群写入权限 | 已验证 | 发送与编辑现共用 `v2AuthorizeContentWrite`（房间冻结、角色权限、禁言），`PostgresV2RoomWriteStore` 与 `V2PostgresMessageEditPersistence` 同源；24 个真实 PostgreSQL 提交顺序场景与 91 项回归通过。剩余：全局账号/设备问题按其他条目跟踪。 |
+| B02 | P1 | 编辑旧消息绕过当前群写入权限 | 已验证 | 发送与编辑现共用 `authorizeContentWrite`（房间冻结、角色权限、禁言），`PostgresRoomWriteStore` 与 `PostgresMessageEditPersistence` 同源；24 个真实 PostgreSQL 提交顺序场景与 91 项回归通过。剩余：全局账号/设备问题按其他条目跟踪。 |
 | B03 | P1 | room-log 消息的 mutation 缺少原始消息投影，阻塞恢复 | 实施中 | 公共 accepted 与 mutation 已统一进入房间日志；持久恢复、通知补拉和自身成员授予已有实现。已补恢复结果的资格/个人流代次栅栏，最新目录页也绑定扫描轮次、代次及游标，65 项回归、真实快照七入口专项及 8 个目录 SIGKILL 参数通过，见[目录复验](verification-records.md#20260920-directory-flight-fence)与[成员/代次合同](member-role-snapshot-contract.md)。旧 personal 公共积压不属支持范围。剩余：快照重置、裁剪、首次安装与实际实时投递并发，以及跨分片/权限变化的完整恢复验收，见[恢复矩阵](client-owned-conversation-sync-acceptance.md)。 |
-| B04 | P1 | 转发源缺少消息提交时的成员可见性检查 | 实施中 | `v2ForwardSourceVisibility` 统一要求当前与历史成员区间并校验正文修订成员资格，被转发、导出、媒体、群能力与写库共用。跨库已提交终态新增身份/源修订/摘要预查，命中后无需解码完整载荷；终态回执改为 ID/摘要/结果，目标生成与源端记录不再读正文，26 个双库场景通过；目标 receive/status 与导入终态重放也已解除存量正文依赖，未完成任务继续读取和校验正文；源端 prepareForDelivery 同一 SQL 快照选择回执或载荷，已覆盖预查后回执提交的窗口；schema 40 独立保存目标归属，operator 媒体重放不再读正文，缺字段启动拒绝与重放专项通过；schema 41/42 已接入目标 inbox 与源 export 终态正文的有界清理，身份/摘要/结果保留；源清理要求投递完成和匹配回执，双端实际清理/回滚/并发重放专项通过；本地媒体复制完成后成功/拒绝、清理及迟到回调组合通过。已修复本地文件删除后迟到上传/转发重新落盘，持久删除标记与对象锁专项通过。本地文件三个、清理事务提交前后八个真实 SIGKILL 与新进程恢复已通过。18 组 SQL 成本测量发现并修复源端小批清理扫描历史回执，1 万条记录下按候选主键查询；本机测量不替代生产容量。真实导入工作器复制前/回执返回前与媒体过期及清除的两种交错通过，18 场景回归保持终态和删除栅栏。本地提供方并发初始化会重复清理暂存目录的问题已复现并修复，32 并发初始化和失败重试专项通过。完整媒体投递运行器的回执丢失、目标正文清理及注入不可达重试组合通过，19 场景保持原结果和附件。剩余：跨进程运行器强杀、生产复制/存储故障、长期保留/生产容量；[载荷清理边界](forward-terminal-payload-retention.md)列出未完成的 schema、读者和并发栅栏。 |
+| B04 | P1 | 转发源缺少消息提交时的成员可见性检查 | 实施中 | `forwardSourceVisibility` 统一要求当前与历史成员区间并校验正文修订成员资格，被转发、导出、媒体、群能力与写库共用。跨库已提交终态新增身份/源修订/摘要预查，命中后无需解码完整载荷；终态回执改为 ID/摘要/结果，目标生成与源端记录不再读正文，26 个双库场景通过；目标 receive/status 与导入终态重放也已解除存量正文依赖，未完成任务继续读取和校验正文；源端 prepareForDelivery 同一 SQL 快照选择回执或载荷，已覆盖预查后回执提交的窗口；schema 40 独立保存目标归属，operator 媒体重放不再读正文，缺字段启动拒绝与重放专项通过；schema 41/42 已接入目标 inbox 与源 export 终态正文的有界清理，身份/摘要/结果保留；源清理要求投递完成和匹配回执，双端实际清理/回滚/并发重放专项通过；本地媒体复制完成后成功/拒绝、清理及迟到回调组合通过。已修复本地文件删除后迟到上传/转发重新落盘，持久删除标记与对象锁专项通过。本地文件三个、清理事务提交前后八个真实 SIGKILL 与新进程恢复已通过。18 组 SQL 成本测量发现并修复源端小批清理扫描历史回执，1 万条记录下按候选主键查询；本机测量不替代生产容量。真实导入工作器复制前/回执返回前与媒体过期及清除的两种交错通过，18 场景回归保持终态和删除栅栏。本地提供方并发初始化会重复清理暂存目录的问题已复现并修复，32 并发初始化和失败重试专项通过。完整媒体投递运行器的回执丢失、目标正文清理及注入不可达重试组合通过，19 场景保持原结果和附件。剩余：跨进程运行器强杀、生产复制/存储故障、长期保留/生产容量；[载荷清理边界](forward-terminal-payload-retention.md)列出未完成的 schema、读者和并发栅栏。 |
 | B05 | P1 | 密码长度规则与 bcrypt 实际输入不一致 | 已验证 | 改为 Argon2id v19 完整 UTF-8 输入，拒绝 NUL、不截断，固定 worker 预算；认证成功后再用事务复核完整 PHC。剩余：生产可信恢复与 Linux 容量按 E 类跟踪。 |
 | B06 | P1 | 同一编辑/撤回经两条事件流到达时不幂等 | 实施中 | 已修复旧正文响应借用重入后新状态授权的缺口：正文提交绑定请求捕获的成员资格与 owner，64 项恢复回归通过，见[正文资格栅栏](verification-records.md#20260920-recovery-body-authorization-fence)。消息效果去重及本人资格恢复已有实现；反应快照已修复新旧状态分离复制导致移除复活/新状态丢失，按房间序号合并并重建可见反应，同源冲突回滚、撤回抑制及重开重放共 11 个新增场景通过，143 项同步/成员回归通过，见[反应快照证据](verification-records.md#20260919-reaction-snapshot-order)；已修复较新本人状态导致其他成员历史移除被跳过、角色残留的问题，目标角色按自身修订删除；UUID统一、房间/序号校验及逐成员 add/remove/role 来源摘要持久化已补齐，快照合并、重开与冲突回滚专项通过；App 名录失效清理和刷新期间迟到响应已修。成员名录已按 owner/控制库拆分读取，归属与资格复核、受控三库裁剪/重入专项通过。剩余：首次安装/裁剪 App 整链、本人重入代次组合与来源记录保留/容量，见[成员合同](member-role-snapshot-contract.md)。 |
 | B07 | P1 | outbox 记录了重试时间，却没有到时唤醒任务 | 已实现待验证 | App runtime 已注入 `commandRetrySchedule`（13 条 lane）并在每轮前执行 `expireStalePendingCommands`；持久 nextAttemptAt 唤醒与真实 SQLite／网络组合已验证。剩余：真实设备后台与挂起恢复。 |
@@ -123,16 +123,16 @@ E 类“未开始”表示尚无对应生产发布验收的关闭证据，不否
 | B09 | P1 | 刷新凭据的终止错误未映射成重新登录 | 已验证 | 业务 HTTP 统一接入认证代次与刷新判定，Gateway 的认证拒绝不再退化为裸 EOF。部署类证据按 E 类跟踪。 |
 | B10 | P1 | 邀请预览与实际提交 token 可指向不同群 | 已验证 | 预览与 secret 绑定为同一 ready 状态，token 变化先撤销旧提交能力，joinGeneration 丢弃迟到结果。 |
 | B11 | P2 | 编辑/撤回后重放原 SendMessage 被误判冲突 | 实施中 | 发送重放按不可变接受指纹比较，当前普通发送/转发统一 v3 指纹，已移除旧 targetRule；修改/撤回/清理正文后重试有回归记录；超过 35 天运行真实维护后重放与改参冲突专项通过。同库转发绑定曾被通用清理删除，导致迟到重试重复发送；现已移出过期清理，见[复现与回归](verification-records.md#20260920-forward-operation-retention)。剩余：完成记录的保留/GC 与重试窗口及写入成本证据；当前没有旧发送的服务端过期拒绝边界，来源授权也依赖接受成员修订，35 天不能直接作为删除期限，见[保留合同](message-send-contract.md)。不以恢复旧指纹版本为关闭条件。 |
-| B12 | P2 | 房间追赶的一轮预算耗尽后不继续 | 已验证 | 原单轮预算耗尽后丢弃剩余工作的触发点已修；当前由 V2RoomRecoveryRunner/Engine 和持久待办接替已删除的 V2RoomLogCatchUpWorker，前台继续调度，后台有界运行留待下次恢复。受控取消续跑已有 SQLite 记录；系统后台期限仍由 D03 跟踪。 |
-| B13 | P2 | 并发 flush 同时取到同一 pending 命令 | 已验证 | 各 outbox 共用 `V2CommandFlushFlight` actor 单飞，终态结果幂等提交。 |
+| B12 | P2 | 房间追赶的一轮预算耗尽后不继续 | 已验证 | 原单轮预算耗尽后丢弃剩余工作的触发点已修；当前由 RoomRecoveryRunner/Engine 和持久待办接替已删除的 RoomLogCatchUpWorker，前台继续调度，后台有界运行留待下次恢复。受控取消续跑已有 SQLite 记录；系统后台期限仍由 D03 跟踪。 |
+| B13 | P2 | 并发 flush 同时取到同一 pending 命令 | 已验证 | 各 outbox 共用 `CommandFlushFlight` actor 单飞，终态结果幂等提交。 |
 | B14 | P2 | 取消单个请求会把迟到响应升级为整条 TLS 失败 | 已验证 | `cancelRequest` 保留 cancelledOnWire 关联项（continuation 置空但不删除），迟到响应被匹配后清理，不再升级为整条连接失败。 |
-| B15 | P2 | 擦除主 SQLite 时遗漏保存正文的独立搜索库 | 已实现待验证 | 新增 `V2AccountStorageScope` 统一主库、搜索库及两者 WAL／SHM，删除前显式关闭 pool。剩余：真实冷启动与旧媒体目录闭环。 |
+| B15 | P2 | 擦除主 SQLite 时遗漏保存正文的独立搜索库 | 已实现待验证 | 新增 `AccountStorageScope` 统一主库、搜索库及两者 WAL／SHM，删除前显式关闭 pool。剩余：真实冷启动与旧媒体目录闭环。 |
 | B16 | P2 | Push 关闭后，迟到的注册仍可重建远端端点 | 已实现待验证 | 服务端 `push_device_intents` 版本条件写（intent_revision／digest 加 FOR UPDATE），客户端持久意图、单飞 reconciler 与 App 开关/退出接线均已存在。剩余：真实网络、账号切换与退出组合。 |
 | B17 | P2 | 连接恢复后，仍打开的会话不重建实时订阅 | 已验证 | runtime 持有详细房间订阅意图，连接代次变化后重新安装并清理旧任务。账号级目录覆盖与新恢复链路的生产 App 自动重连验收仍由 D08 跟踪，不用原订阅修复结论代替。 |
 | B18 | P2 | 800 条滑动窗口使更旧搜索命中无法定位 | 已验证 | 改为在同一 SQLite 快照内按目标主键与共同排序定位，取消 800 条数量增长循环。 |
 | B19 | P2 | 搜索连续加载可重复追加同一页 | 已验证 | 搜索分页增加 `paginationOperation` 单飞、命中去重与 cursor 停滞检测。 |
 | B20 | P2 | 搜索索引建好后页面仍停在 indexing | 已验证 | `observeIndexState` 订阅索引状态流，ready 时自动重跑搜索，仅 building 显示 indexing。 |
-| B21 | P2 | 实时刷新把已加载会话/联系人分页重置为第一页 | 已验证 | 列表改为窗口化并配 `V2ListViewport` 读门，实时刷新不再重置到第一页。 |
+| B21 | P2 | 实时刷新把已加载会话/联系人分页重置为第一页 | 已验证 | 列表改为窗口化并配 `ListViewport` 读门，实时刷新不再重置到第一页。 |
 | B22 | P2 | 文件时间戳 API 缺少 App 隐私清单声明 | 待外部验收 | `PrivacyInfo.xcprivacy` 已声明 FileTimestamp (C617.1) 与 UserDefaults。剩余：归档合并报告核对。 |
 | B23 | P2 | 跨邀请并发申请可突破每人 20 条待审上限 | 已验证 | schema 39 已接入 control 全局预留、重复操作绑定、owner 原子回执与 Account 有界后台恢复。真实双 owner 40 次提交只接受 20 条；旧操作取消重放、全部终态释放、6 个 SIGKILL 检查点及 operator 恢复/归属失败专项通过，见[合同](group-join-global-quota-contract.md)与[证据](verification-records.md#20260919-group-join-global-quota)。生产容量按 E 类验收。 |
 | B24 | P2 | 待审批游标随着审批状态变化而失效 | 已验证 | 待审批游标改为绑定 (created_at, request_id) 不可变排序键，不再要求锚点仍处于 pending。 |
@@ -143,8 +143,8 @@ E 类“未开始”表示尚无对应生产发布验收的关闭证据，不否
 | B29 | P3 | 当前协议版本文档已漂移 | 已验证 | 当前协议源文件与 Server/ClientKit 生成物均为 31；本表旧值 27 已校正。协议文档门禁核对 implementation-status，尚不自动覆盖所有专题文档中的历史版本叙述。 |
 | D01 | P2 | 旧 TLS reader 的迟到失败可能关闭新连接 | 已验证 | 连接引入 generation，`requireGeneration` 阻止旧 reader 回调影响新连接。 |
 | D02 | P2 | Push handler 依赖页面出现，无 scene 冷启动不能恢复会话 | 已实现待验证 | App delegate 可在 scene 之前构造 store 并恢复会话；后续 headless 专项已有真实 Keychain、HTTPS/TLS/SQLite 和设备撤销整轮通过记录。剩余：系统实际 APNs 无 scene 冷启动、真机锁屏；直接调用 delegate 不等同系统投递。 |
-| D03 | P2 | 后台 Push 跑完整 runtime，缺总时间预算 | 已实现待验证 | 后台同步有页数/时间预算，并接入 V2RoomRecoveryRunner.runBounded；受控取消后重新执行可恢复持久待办。剩余：真实 APNs、系统期限耗尽与非空多房间后台收敛；空正文页的取消续跑不替代这些证据。 |
-| D04 | P2 | 媒体文件和缩略图缺账号/安装级生命周期 | 已实现待验证 | 媒体缓存移入 `V2AccountStorageScope.mediaCacheDirectory`，并有孤立临时文件清理与缓存策略维护。剩余：真实冷启动与跨账号验收。 |
+| D03 | P2 | 后台 Push 跑完整 runtime，缺总时间预算 | 已实现待验证 | 后台同步有页数/时间预算，并接入 RoomRecoveryRunner.runBounded；受控取消后重新执行可恢复持久待办。剩余：真实 APNs、系统期限耗尽与非空多房间后台收敛；空正文页的取消续跑不替代这些证据。 |
+| D04 | P2 | 媒体文件和缩略图缺账号/安装级生命周期 | 已实现待验证 | 媒体缓存移入 `AccountStorageScope.mediaCacheDirectory`，并有孤立临时文件清理与缓存策略维护。剩余：真实冷启动与跨账号验收。 |
 | D05 | P2 | 原审批人失去权限后，孤立 approving 无接管路径 | 已验证 | 当前审批为单事务，schema 51 已移除 approving 中间态及旧恢复入口、审计和阻断表；项目未上线，不保留历史恢复需求。 |
 | D06 | P2 | 待审申请缺少申请人取消或清理机制 | 已验证 | 申请人取消已贯通 owner 事务、HTTPS、ClientKit 和 App。cancelled 释放本 owner 待审配额，旧提交/取消重放保持终态，新操作可重新申请；到期/撤销后仍可取消原 pending。真实 PostgreSQL 审批竞态、跨库路由/epoch、HTTP 和 App 隔离专项通过，见[取消合同](group-join-cancellation-contract.md)与[证据](verification-records.md#20260919-group-join-cancellation)。跨 owner 全局配额仍按 B23 跟踪。 |
 | D07 | P1 | 不同消息路径重复实现授权、准入和投影规则 | 实施中 | 普通、原子批量和转发入口现统一先提交持久控制授权，再在 owner 消息事务中校验代次并写入不可变回执；转发在媒体就绪后才登记，旧 withControlPolicies 应用回调已移除。Gateway/Operator 已接独立处理池、撤权协调器及 Gateway 有界恢复；确认失败保留授权，不归还已消耗额度。原普通发送断连故障已在冷/预热下修复并复验，20 个受影响场景通过，见[自动发送证据](verification-records.md#20260920-direct-automatic-authorization)。转发新增 14 个无附件/真实附件场景通过，加上相关 25 个回归，覆盖媒体等待、权限拒绝、准入、收尾/确认失败、正文清理后补确认及既有迁移边界，见[自动转发证据](verification-records.md#20260920-forward-automatic-authorization)。历史断连失败见[原复现](verification-records.md#20260920-direct-control-connection-loss)，当前协议与运行边界见[持久授权合同](room-owner-migration-contract.md)。当前应用权限写者已按六张控制表核对：四类撤权入口均排空授权，展示资料不改权限，特殊账号表没有在线应用写者。转发控制后端断开与真实并发拉黑已补冷/预热两场景，并与普通发送两场景同轮通过，见[写者清点与转发断连证据](verification-records.md#20260920-forward-control-connection-loss)。普通、批量、转发在登记前、登记后、owner 提交后、确认后四个时点的真实 SIGKILL 与新进程恢复共 12 场景通过，见[进程恢复证据](verification-records.md#20260920-direct-authorization-process-crash)。准入等待后撤权先完成、旧授权迟到及新代次拒绝的两个场景已通过，见[撤权证据](verification-records.md#20260920-forward-revocation-first)。预检后媒体状态/有效期变化的两个精确窗口通过，见[媒体窗口证据](verification-records.md#20260920-forward-media-window)。实际 Gateway 后台启动恢复、强杀重启及在途正常停机已通过本机同库探针，见[生命周期证据](verification-records.md#20260920-authorization-gateway-lifecycle)。剩余：前台网络发送与跨库部署的进程故障矩阵、其他在途撤权/媒体维护竞争、管理员直接 SQL 和外部特殊账号配置不在当前应用接口证据内；继续核对发送/转发/编辑/管理路径的授权、幂等及准入一致性，收敛大型写入存储。旧多模式矩阵不再是待办；局部接线与专项通过不关闭整个 D07。 |
@@ -167,15 +167,15 @@ E 类“未开始”表示尚无对应生产发布验收的关闭证据，不否
 
 | 事项 | 当前实现入口 | 证据与关闭边界 |
 | --- | --- | --- |
-| B01 整数边界 | [时间戳转换](../../IMV2Server/Sources/IMV2ServerContracts/V2PersistenceTimestampBounds.swift)、[变更结果边界测试](../../IMV2Core/Tests/IMV2CoreTests/MessageMutationResultBoundsTests.swift)、[恢复 DTO 测试](../../IMV2ClientKit/Tests/IMV2ClientKitTests/V2ProjectionRecoveryBoundsTests.swift) | 已有多层边界保护；[消息投影专项与入口核对](message-projection-integer-boundaries.md)记录当前修复，快照计数、Core 发送序号、私聊缓存及部分 worker 已对应；其余 worker、客户端 outbox 计数及分页/响应转换仍需完成映射 |
-| B03/B12 房间恢复 | [Runner](../../IMV2ClientKit/Sources/IMV2ClientKit/V2RoomRecoveryRunner.swift)、[Engine](../../IMV2ClientKit/Sources/IMV2ClientKit/V2RoomRecoveryEngine.swift)、[持久待办](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2RoomRecoveryStore.swift) | [验收矩阵](client-owned-conversation-sync-acceptance.md)、[事务边界](client-owned-conversation-sync-transaction-audit.md)、[规模结果](client-owned-conversation-sync-scale-results.md)；原单轮预算问题已修，完整恢复目标仍开放 |
-| B06 成员与角色 | [本地 reducer](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2LocalSyncStore.swift) 的 applyMembershipAwareRoomProjection / applyGroupCapability | 本人 membership 状态保留撤销版本，新的授予同时创建待办；其他成员 add/remove/role 按独立持久来源历史归并，快照保留撤销事实并拒绝冲突；缺失历史时的权威基线与代次组合仍开放 |
-| B04/B11 转发与接受记录 | [Actor 转发协调器](../../IMV2Server/Sources/IMV2ServerApplication/Room/V2ActorForwardingCoordinator.swift)、[接受记录](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2SendCompletion.swift)、[清理器](../../IMV2Server/Sources/IMV2ServerInfrastructure/V2ControlPlaneHousekeepingWorker.swift) | [房间日志改造](room-log-only-implementation.md)记录 v3 指纹和接受回执验证；终态保留/清理不由这些记录替代 |
-| B08 退出与凭据恢复 | [App Store](../../IMApp/IMApp/V2/V2AppStore.swift)、[撤销恢复测试](../../IMV2ClientKit/Tests/IMV2ClientKitTests/V2DeviceRevocationRecoveryTests.swift) | [受控进程中断](https://github.com/Yyilin001/IMMonorepo/blob/21fb3cc8/docs/reviews/archive/legacy-registration-app-process-contract.md)、[撤销状态](device-revocation-status-contract.md)保留真机、系统后台及 GC 边界 |
-| B15/B16/D02–D04 生命周期 | [App runtime](../../IMApp/IMApp/V2/V2AppRealtimeRuntime.swift)、[Push reconciler](../../IMV2ClientKit/Sources/IMV2ClientKit/V2PushIntentReconciler.swift) | 后续 headless 整轮通过见[恢复验收](client-owned-conversation-sync-acceptance.md)；不等同真实 APNs、磁盘擦除或账号切换全组合通过 |
-| B23/B24/B25/B26/D06 邀请与审批 | [申请存储](../../IMV2Server/Sources/IMV2ServerInfrastructure/PostgresV2GroupInvitationStore.swift)、[服务接口](../../IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift)、[schema](../../IMV2/sql/schema.sql) | owner 内锁串行申请；schema 39 的 control 账本承担跨 owner 配额并保存重复操作绑定，owner 保存原子提交回执；B23 全局配额专项已通过。分页使用不可变键，审批单事务提交；申请人可取消旧 pending，终态保留重放记录 |
-| B27 owner 路由 | [Account 组装](../../IMV2Server/Sources/IMV2AccountServerApp/main.swift)、[Actor 邀请协调器](../../IMV2Server/Sources/IMV2ServerApplication/Room/Invitations/V2ActorInvitationCoordinator.swift)、[三库测试](../../IMV2Server/Tests/IMV2ServerTests/PostgresV2RoomWriteStoreIntegrationTests+GroupCapabilities.swift) | 原邀请静态 owner 路由已验证；在线搬迁不作为关闭条件 |
-| B29 版本 | [协议版本源](../../Protocol/im_realtime/v2/protocol_version.txt)、[客户端与服务端共用的版本](../../IMV2Core/Sources/IMV2RealtimeProtocol/Generated/IMV2ProtocolVersion.swift) | 均为31；schema 为 im-v2-current-53，不再沿用旧表的27/30组合 |
+| B01 整数边界 | [时间戳转换](../../IMServer/Sources/IMServerContracts/PersistenceTimestampBounds.swift)、[变更结果边界测试](../../IMCore/Tests/IMCoreTests/MessageMutationResultBoundsTests.swift)、[恢复 DTO 测试](../../IMClientKit/Tests/IMClientKitTests/ProjectionRecoveryBoundsTests.swift) | 已有多层边界保护；[消息投影专项与入口核对](message-projection-integer-boundaries.md)记录当前修复，快照计数、Core 发送序号、私聊缓存及部分 worker 已对应；其余 worker、客户端 outbox 计数及分页/响应转换仍需完成映射 |
+| B03/B12 房间恢复 | [Runner](../../IMClientKit/Sources/IMClientKit/RoomRecoveryRunner.swift)、[Engine](../../IMClientKit/Sources/IMClientKit/RoomRecoveryEngine.swift)、[持久待办](../../IMClientKit/Sources/IMClientKit/GRDBRoomRecoveryStore.swift) | [验收矩阵](client-owned-conversation-sync-acceptance.md)、[事务边界](client-owned-conversation-sync-transaction-audit.md)、[规模结果](client-owned-conversation-sync-scale-results.md)；原单轮预算问题已修，完整恢复目标仍开放 |
+| B06 成员与角色 | [本地 reducer](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift) 的 applyMembershipAwareRoomProjection / applyGroupCapability | 本人 membership 状态保留撤销版本，新的授予同时创建待办；其他成员 add/remove/role 按独立持久来源历史归并，快照保留撤销事实并拒绝冲突；缺失历史时的权威基线与代次组合仍开放 |
+| B04/B11 转发与接受记录 | [Actor 转发协调器](../../IMServer/Sources/IMServerApplication/Room/ActorForwardingCoordinator.swift)、[接受记录](../../IMServer/Sources/IMServerInfrastructure/PostgresSendCompletion.swift)、[清理器](../../IMServer/Sources/IMServerInfrastructure/ControlPlaneHousekeepingWorker.swift) | [房间日志改造](room-log-only-implementation.md)记录 v3 指纹和接受回执验证；终态保留/清理不由这些记录替代 |
+| B08 退出与凭据恢复 | [App Store](../../IMApp/IMApp/Features/AppStore.swift)、[撤销恢复测试](../../IMClientKit/Tests/IMClientKitTests/DeviceRevocationRecoveryTests.swift) | [受控进程中断](https://github.com/Yyilin001/IMMonorepo/blob/21fb3cc8/docs/reviews/archive/legacy-registration-app-process-contract.md)、[撤销状态](device-revocation-status-contract.md)保留真机、系统后台及 GC 边界 |
+| B15/B16/D02–D04 生命周期 | [App runtime](../../IMApp/IMApp/Features/AppRealtimeRuntime.swift)、[Push reconciler](../../IMClientKit/Sources/IMClientKit/PushIntentReconciler.swift) | 后续 headless 整轮通过见[恢复验收](client-owned-conversation-sync-acceptance.md)；不等同真实 APNs、磁盘擦除或账号切换全组合通过 |
+| B23/B24/B25/B26/D06 邀请与审批 | [申请存储](../../IMServer/Sources/IMServerInfrastructure/PostgresGroupInvitationStore.swift)、[服务接口](../../IMServer/Sources/IMServerApplication/GroupInvitationService.swift)、[schema](../../IM/sql/schema.sql) | owner 内锁串行申请；schema 39 的 control 账本承担跨 owner 配额并保存重复操作绑定，owner 保存原子提交回执；B23 全局配额专项已通过。分页使用不可变键，审批单事务提交；申请人可取消旧 pending，终态保留重放记录 |
+| B27 owner 路由 | [Account 组装](../../IMServer/Sources/IMAccountServerApp/main.swift)、[Actor 邀请协调器](../../IMServer/Sources/IMServerApplication/Room/Invitations/ActorInvitationCoordinator.swift)、[三库测试](../../IMServer/Tests/IMServerTests/PostgresRoomWriteStoreIntegrationTests+GroupCapabilities.swift) | 原邀请静态 owner 路由已验证；在线搬迁不作为关闭条件 |
+| B29 版本 | [协议版本源](../../Protocol/im_realtime/protocol_version.txt)、[客户端与服务端共用的版本](../../IMCore/Sources/IMRealtimeProtocol/Generated/IMProtocolVersion.swift) | 均为31；schema 为 im-current-53，不再沿用旧表的27/30组合 |
 | D07/D08 新架构与组合证据 | [已完成改造](room-log-only-implementation.md)、[当前有界运行验收](room-log-current-runtime-2026-09-13.md)、[会话恢复矩阵](client-owned-conversation-sync-acceptance.md) | 旧流水线移除已完成；新恢复矩阵仍开放。自动重连漏计设备已修，三次断线、13台设备总数及该账号2台设备终验通过；历史失败保留，见[治理专项](verification-records.md#20260919-governance-recovery) |
 
 ## 修复顺序与验收要求

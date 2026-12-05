@@ -17,30 +17,30 @@
 
 | 边界 | 当前实现 | 结论 |
 |---|---|---|
-| Source → Gateway | `V2RoomSubscriptionDeliveryPump` 按 peer/shard 合批；限制实际 calls、批次条目和编码字节；active RPC 与 retry 由同一 owner 关停并 join | 已有跨节点有界窗口，未等待设备 C |
-| 房间共享 | `V2RoomSubscriptionRelay` 按 Gateway 共享 fence、成员控制和 pending 前缀；普通广播不携带每设备成员表 | 不应改为每设备跨节点订阅 |
-| Gateway ingress | `V2GatewayRoomSubscriptionIngress.applyRoomSubscription` 验签来源/fence，经 Authority 应用后同步 offer 本地工作并返回 cumulative receipt | ACK 是 Gateway admission，不是设备持久提交 |
+| Source → Gateway | `RoomSubscriptionDeliveryPump` 按 peer/shard 合批；限制实际 calls、批次条目和编码字节；active RPC 与 retry 由同一 owner 关停并 join | 已有跨节点有界窗口，未等待设备 C |
+| 房间共享 | `RoomSubscriptionRelay` 按 Gateway 共享 fence、成员控制和 pending 前缀；普通广播不携带每设备成员表 | 不应改为每设备跨节点订阅 |
+| Gateway ingress | `GatewayRoomSubscriptionIngress.applyRoomSubscription` 验签来源/fence，经 Authority 应用后同步 offer 本地工作并返回 cumulative receipt | ACK 是 Gateway admission，不是设备持久提交 |
 | 正文 fanout | Registry 编码一次，按真实 room/user/device interest 选目标，调用 `prepareNIOGroupEventAvailable` 与 `submitBatch` | 不跨 await 等待慢 socket；慢设备当前不直接占住 Source RPC |
-| 设备队列 | `V2NIOGatewayForegroundWriter` 默认普通队列 256 KiB/32 帧；单次 drain 默认 64 KiB/32 帧；按 EventLoop lane 批调度，非 writable 时等待 channel 通知 | 已有本地队列预算与调度，没有 C 驱动的正文 flight 额度 |
+| 设备队列 | `NIOGatewayForegroundWriter` 默认普通队列 256 KiB/32 帧；单次 drain 默认 64 KiB/32 帧；按 EventLoop lane 批调度，非 writable 时等待 channel 通知 | 已有本地队列预算与调度，没有 C 驱动的正文 flight 额度 |
 | 实际写入权限 | NIO drain 在 `channel.write` 前调用 `Authority.enqueueIfCurrent`；scoped writer 在 `writeAndFlush` 前同样执行同步 gate | exact room/user/connection lifecycle、interest nonce、授权代、期限检查与 enqueue 不跨 await |
 | H 保留 | HeadWorker 有界保留每 room 最大 H；ByteStream 单 detail-room 保留最新 H、offer 身份、实际提交身份 | 新的可信同 H offer 能再次实际提交；失效 permit 暂停等待新 offer，不忙重试 |
 | H 补齐 | Owner/Relay 有序投递、可信基线；设备心跳读取 Gateway 已接纳的 H | 无逐设备 SQL；原生节点存活检测不查询或推进房间 H |
 | 设备 C | Session 复用 Heartbeat；Authority 按 connection O(1) 读取合法 interest；ByteStream 接纳同 scope 单调 C 且 C≤H，即使无报告也返回本地状态 | 已有进度交换，尚未用它结算正文 bytes 或控制慢端状态 |
-| 客户端持久边界 | `GRDBV2LocalSyncStore.roomProgressAppliedSequence` 只读取已提交房间 cursor；排除 snapshot activation、明确撤权、`history_incomplete` | 正文接收、服务端 G、latest-visible 摘要均不能替代 C |
+| 客户端持久边界 | `GRDBLocalSyncStore.roomProgressAppliedSequence` 只读取已提交房间 cursor；排除 snapshot activation、明确撤权、`history_incomplete` | 正文接收、服务端 G、latest-visible 摘要均不能替代 C |
 
 源码依据：
 
-- [共享 Pump](../../IMV2Server/Sources/IMV2ServerApplication/V2RoomSubscriptionDeliveryPump.swift)、[Relay](../../IMV2Server/Sources/IMV2ServerApplication/V2RoomSubscriptionRelay.swift)
-- [Registry](../../IMV2Server/Sources/IMV2ServerGateway/V2DeviceConnectionRegistry.swift)、[NIO writer 与 queue](../../IMV2Server/Sources/IMV2ServerGateway/V2NIOGatewayChannelHandler.swift)
-- [Authority](../../IMV2Server/Sources/IMV2ServerGateway/Gateway/V2GatewayRoomSubscriptionAuthority.swift)、[Ingress](../../IMV2Server/Sources/IMV2ServerGateway/Gateway/V2GatewayRoomSubscriptionIngress.swift)
-- [ByteStream](../../IMV2Server/Sources/IMV2ServerGateway/V2GatewayByteStream.swift)、[HeadWorker](../../IMV2Server/Sources/IMV2ServerGateway/Gateway/V2GatewayRoomSubscriptionHeadWorker.swift)
-- [客户端 heartbeat](../../IMV2ClientKit/Sources/IMV2ClientKit/V2ProtobufSyncTransport.swift)、[GRDB 提交游标](../../IMV2ClientKit/Sources/IMV2ClientKit/GRDBV2LocalSyncStore.swift)
+- [共享 Pump](../../IMServer/Sources/IMServerApplication/RoomSubscriptionDeliveryPump.swift)、[Relay](../../IMServer/Sources/IMServerApplication/RoomSubscriptionRelay.swift)
+- [Registry](../../IMServer/Sources/IMServerGateway/DeviceConnectionRegistry.swift)、[NIO writer 与 queue](../../IMServer/Sources/IMServerGateway/NIOGatewayChannelHandler.swift)
+- [Authority](../../IMServer/Sources/IMServerGateway/Gateway/GatewayRoomSubscriptionAuthority.swift)、[Ingress](../../IMServer/Sources/IMServerGateway/Gateway/GatewayRoomSubscriptionIngress.swift)
+- [ByteStream](../../IMServer/Sources/IMServerGateway/GatewayByteStream.swift)、[HeadWorker](../../IMServer/Sources/IMServerGateway/Gateway/GatewayRoomSubscriptionHeadWorker.swift)
+- [客户端 heartbeat](../../IMClientKit/Sources/IMClientKit/ProtobufSyncTransport.swift)、[GRDB 提交游标](../../IMClientKit/Sources/IMClientKit/GRDBLocalSyncStore.swift)
 
 ## 尚缺的机制
 
 ### 溢出槽并非纯恢复提示
 
-`V2GatewayForegroundWriteQueue.recoveryFrame` 保存的是调用者传入的完整 `ByteBuffer`，没有把正文转成 metadata-only H。普通队列满后，下一帧进入额外单槽；后续帧替换该槽。因此当前内存上界是普通 queue 预算加一个经上游 frame limit 验证的完整帧，不能声称所有 bytes 都包含在 256 KiB 内，也不能声称溢出已完成纯 H 降级。
+`GatewayForegroundWriteQueue.recoveryFrame` 保存的是调用者传入的完整 `ByteBuffer`，没有把正文转成 metadata-only H。普通队列满后，下一帧进入额外单槽；后续帧替换该槽。因此当前内存上界是普通 queue 预算加一个经上游 frame limit 验证的完整帧，不能声称所有 bytes 都包含在 256 KiB 内，也不能声称溢出已完成纯 H 降级。
 
 普通队列保存帧与 permit closure；它没有 room/授权代/body sequence 的显式类型化索引。Authority 自己的 `stage/commit` pending 有索引、byte accounting 和撤权 purge，但真实 Registry NIO 快路径不经过这个 pending。撤权后的 NIO 旧帧会被实际 gate 拒绝；尚未具备在 room/授权代退休时立即移除它们并结算设备 credit 的实际接线。这里已保证权限拒绝，不能把它描述成已实现及时释放所有 queue 内存。
 
@@ -62,7 +62,7 @@ Heartbeat 响应走原请求/响应预算，能在所有正文和 H notification
 
 ### 一个 Gateway 本地 credit owner
 
-新增 `V2GatewayDeviceDeliveryCredit`，以 authenticated connection lifecycle 为键，每 connection 仅保留当前 detail-room scope。它管理两类本地责任：
+新增 `GatewayDeviceDeliveryCredit`，以 authenticated connection lifecycle 为键，每 connection 仅保留当前 detail-room scope。它管理两类本地责任：
 
 1. **queued bytes**：持有实际 ByteBuffer 的本地待写正文；写入、丢弃、撤权或关闭时精确结算。
 2. **body flight bytes**：已实际 enqueue、尚未被该设备 C 覆盖的正文范围；只保留有界 sequence/bytes spans，不再复制正文。C 或设备降级退休旧 flight 时结算。
@@ -158,9 +158,9 @@ func retire(scope: DeviceScope)
 
 ### 确定存在的代码路径缺口
 
-`V2GatewayRoomSubscriptionCoordinator.prepare` 在代表用户取得新 fence 并 activate 后，遍历 `keysByRoom`，把其他本地用户 relation 的 receipt 与 acquisition 直接替换成新 fence。该循环没有为这些用户向新 Owner 重新调用 subscribe。
+`GatewayRoomSubscriptionCoordinator.prepare` 在代表用户取得新 fence 并 activate 后，遍历 `keysByRoom`，把其他本地用户 relation 的 receipt 与 acquisition 直接替换成新 fence。该循环没有为这些用户向新 Owner 重新调用 subscribe。
 
-而 `V2RoomSubscriptionOwner.subscribe` 在新 activation 没有旧 Gateway 状态时，创建 `Gateway(users: [:])`，只加入本次请求的用户。Relay 的新 Gateway subscribe 分支也明确创建 `members: [user: revision]`，baseline 只带这个 member。新 Owner 不会因为 Gateway 本地替换了其他用户 receipt，就自动获得这些用户的订阅关系。
+而 `RoomSubscriptionOwner.subscribe` 在新 activation 没有旧 Gateway 状态时，创建 `Gateway(users: [:])`，只加入本次请求的用户。Relay 的新 Gateway subscribe 分支也明确创建 `members: [user: revision]`，baseline 只带这个 member。新 Owner 不会因为 Gateway 本地替换了其他用户 receipt，就自动获得这些用户的订阅关系。
 
 因此发生 activation 重建时，“同 activation 既有共享 Gateway 的 full-member reset”与“新 activation 首次 Gateway subscribe”是两种不同情况。当前 Coordinator 对二者都执行同样的本地 receipt replacement，可能产生：
 

@@ -1,0 +1,124 @@
+@testable import IMServerApplication
+@testable import IMServerContracts
+import Foundation
+import IMCore
+@testable import IMServerInfrastructure
+import Testing
+
+@Suite("media purge worker")
+struct MediaPurgeWorkerTests {
+    @Test("Invalid retry clocks keep the media lease unreleased", arguments: Array(0...8))
+    func invalidRetryClockDoesNotRelease(_ boundary: Int) async throws {
+        let clock = WorkerRetryClockFixture(boundary)
+        let lease = try MediaPurgeLease(mediaID: .init("media"), reason: .unreferencedExpired, claimToken: UUID())
+        let store = RecordingMediaPurgeStore(leases: [lease])
+        let worker = try MediaPurgeWorker(store: store, provider: FailingMediaPurgeProvider(), retryPolicy: clock.policy, now: { clock.now() })
+        await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await worker.runOnce(limit: 1) }
+        #expect(await store.retries().isEmpty)
+        #expect(await store.completedLeases().isEmpty)
+        let recoveredAt = Date(timeIntervalSince1970: 1_750_000_010)
+        let recovered = try MediaPurgeWorker(store: store, provider: FailingMediaPurgeProvider(),
+            retryPolicy: .init(initialDelay: 0.5, maximumDelay: 0.5, maximumAttempts: 3, jitterFraction: 0), now: { recoveredAt })
+        #expect(try await recovered.runOnce(limit: 1).releasedCount == 1)
+        #expect(await store.retries().map(\.disposition) == [.retry(at: recoveredAt.addingTimeInterval(0.5))])
+    }
+
+    @Test("provider failure releases only the cleanup work for retry")
+    func providerFailureIsRetryable() async throws {
+        let lease = try MediaPurgeLease(mediaID: .init("media"), reason: .withdrawnRetentionElapsed, claimToken: UUID())
+        let store = RecordingMediaPurgeStore(leases: [lease])
+        let worker = try MediaPurgeWorker(store: store, provider: FailingMediaPurgeProvider())
+
+        #expect(try await worker.runOnce(limit: 1) == .init(claimedCount: 1, completedCount: 0, releasedCount: 1))
+        #expect(await store.retries().count == 1)
+        guard case .retry = try #require(await store.retries().first?.disposition) else {
+            Issue.record("expected a delayed retry")
+            return
+        }
+        #expect(await store.completedLeases().isEmpty)
+    }
+
+    @Test("retry exhaustion pauses cleanup for audited replay")
+    func exhaustedPurgeRetriesLease() async throws {
+        let lease = try MediaPurgeLease(
+            mediaID: .init("media"),
+            reason: .withdrawnRetentionElapsed,
+            claimToken: UUID(),
+            attempt: 2
+        )
+        let store = RecordingMediaPurgeStore(leases: [lease])
+        let worker = try MediaPurgeWorker(
+            store: store,
+            provider: FailingMediaPurgeProvider(),
+            retryPolicy: .init(initialDelay: 1, maximumDelay: 1, maximumAttempts: 2, jitterFraction: 0)
+        )
+
+        // A purge-provider outage is transient; the attempt budget must not
+        // convert it into operator-only work.
+        #expect(try await worker.runOnce(limit: 1) == .init(claimedCount: 1, completedCount: 0, releasedCount: 1))
+        #expect(await store.retries().map(\.disposition) != [.pause])
+    }
+
+    @Test("a purge invariant violation pauses the cleanup on its first attempt")
+    func invariantPurgeFailurePausesLease() async throws {
+        let lease = try MediaPurgeLease(
+            mediaID: .init("media"),
+            reason: .withdrawnRetentionElapsed,
+            claimToken: UUID(),
+            attempt: 1
+        )
+        let store = RecordingMediaPurgeStore(leases: [lease])
+        let worker = try MediaPurgeWorker(
+            store: store,
+            provider: InvariantFailingMediaPurgeProvider(),
+            retryPolicy: .init(initialDelay: 1, maximumDelay: 1, maximumAttempts: 10, jitterFraction: 0)
+        )
+
+        #expect(try await worker.runOnce(limit: 1) == .init(claimedCount: 1, completedCount: 0, releasedCount: 0, pausedCount: 1))
+        #expect(await store.retries().map(\.disposition) == [.pause])
+    }
+
+    @Test("successful purge marks only the fenced cleanup lease complete")
+    func providerSuccessCompletesLease() async throws {
+        let lease = try MediaPurgeLease(mediaID: .init("media"), reason: .unreferencedExpired, claimToken: UUID())
+        let store = RecordingMediaPurgeStore(leases: [lease])
+        let provider = RecordingMediaPurgeProvider()
+        let worker = try MediaPurgeWorker(store: store, provider: provider)
+
+        #expect(try await worker.runOnce(limit: 1) == .init(claimedCount: 1, completedCount: 1, releasedCount: 0))
+        #expect(await provider.purgedMedia() == [lease.mediaID])
+        #expect(await store.completedLeases() == [lease])
+    }
+}
+
+private actor RecordingMediaPurgeStore: MediaPurgeStore {
+    struct Retry: Equatable, Sendable { let lease: MediaPurgeLease; let disposition: DurableRetryDisposition }
+    private let leases: [MediaPurgeLease]
+    private var completed: [MediaPurgeLease] = []
+    private var retryValues: [Retry] = []
+
+    init(leases: [MediaPurgeLease]) { self.leases = leases }
+    func claimPending(now _: Date, leaseDuration _: TimeInterval, limit: Int) -> [MediaPurgeLease] { Array(leases.prefix(limit)) }
+    func markCompleted(_ lease: MediaPurgeLease, now _: Date) { completed.append(lease) }
+    func scheduleRetry(_ lease: MediaPurgeLease, disposition: DurableRetryDisposition, now _: Date) {
+        retryValues.append(.init(lease: lease, disposition: disposition))
+    }
+    func completedLeases() -> [MediaPurgeLease] { completed }
+    func retries() -> [Retry] { retryValues }
+}
+
+private actor RecordingMediaPurgeProvider: MediaPurgeProvider {
+    private var media: [MediaID] = []
+    func purge(mediaID: MediaID) { media.append(mediaID) }
+    func purgedMedia() -> [MediaID] { media }
+}
+
+private struct FailingMediaPurgeProvider: MediaPurgeProvider {
+    func purge(mediaID _: MediaID) throws { throw MediaPurgeFailure.failed }
+    private enum MediaPurgeFailure: Error { case failed }
+}
+
+/// 抛出确定性失败：提供商返回与持久状态矛盾的结果，重试不会改变结论。
+private struct InvariantFailingMediaPurgeProvider: MediaPurgeProvider {
+    func purge(mediaID _: MediaID) throws { throw RoomWriteStoreError.corruptPersistenceState }
+}

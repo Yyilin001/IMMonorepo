@@ -1,0 +1,131 @@
+import Foundation
+import IMServerContracts
+import IMActorContracts
+import IMCore
+import SQLKit
+
+
+/// PostgreSQL 16 无法用 transaction_timeout 限制整个事务。
+/// 这些 LOCAL 限制分别约束锁等待、语句和空闲间隔；
+/// 调用方还必须为外围业务操作设置有限的截止时间。
+public struct RoomActivationSQLTimeouts: Sendable, Equatable {
+    public let lockMilliseconds: Int
+    public let statementMilliseconds: Int
+    public let idleTransactionMilliseconds: Int
+
+    public init(lockMilliseconds: Int = 2_000, statementMilliseconds: Int = 10_000, idleTransactionMilliseconds: Int = 10_000) throws {
+        guard (1...30_000).contains(lockMilliseconds),
+              (lockMilliseconds...60_000).contains(statementMilliseconds),
+              (lockMilliseconds...60_000).contains(idleTransactionMilliseconds)
+        else { throw ActorContractError.invalidConfiguration("room activation SQL timeouts") }
+        self.lockMilliseconds = lockMilliseconds
+        self.statementMilliseconds = statementMilliseconds
+        self.idleTransactionMilliseconds = idleTransactionMilliseconds
+    }
+
+    public static let `default` = try! Self()
+
+    /// Applied at physical connection startup; custom transactions use LOCAL overrides.
+    public var startupParameters: [(String, String)] {
+        [("options", "-c statement_timeout=\(statementMilliseconds) -c lock_timeout=\(lockMilliseconds) -c idle_in_transaction_session_timeout=\(idleTransactionMilliseconds)")]
+    }
+}
+
+/// 在业务事务中设置自定义 SQL 超时。
+func setRoomActivationSQLTimeouts(_ timeouts: RoomActivationSQLTimeouts, sql: any SQLDatabase) async throws {
+    RoomSQLContinuationObservation.current?.willDispatch()
+    // 三项 LOCAL 设置均在下一次加锁或业务语句前生效。
+    // 一次往返即可维持相同的事务范围限制。
+    try await sql.raw("""
+        SELECT set_config('lock_timeout', \(bind: "\(timeouts.lockMilliseconds)ms"), true),
+               set_config('statement_timeout', \(bind: "\(timeouts.statementMilliseconds)ms"), true),
+               set_config('idle_in_transaction_session_timeout', \(bind: "\(timeouts.idleTransactionMilliseconds)ms"), true)
+        """).run()
+}
+
+/// 资料展示写入核对持久化数据归属。房间实例的执行权限由 Actor 生命周期管理。
+func requireRoomOwner(roomID: UUID, route: RoomShardRoute, sql: any SQLDatabase, schema: String = "im") async throws {
+    preconditionSQLSchema(schema)
+    guard let room = try await sql.raw("""
+        SELECT room_shard_id, owner_epoch FROM \(unsafeRaw: schema).rooms WHERE room_id = \(bind: roomID) FOR UPDATE
+        """).first(decoding: RoomOwnerFenceRow.self),
+          room.shardID == route.shardID, room.epoch == route.epoch
+    else { throw RoomOwnerFenceError.ownerChanged }
+}
+
+/// Host owns the exact activation and retains it through physical SQL completion.
+/// SQL checks only the durable data-owner route, in canonical room order.
+func requireRoomActivations(
+    tokens: [RoomActivationToken],
+    sql: any SQLDatabase,
+    schema: String = "im",
+    timeouts: RoomActivationSQLTimeouts = .default
+) async throws {
+    defer { RoomSQLContinuationObservation.current?.finishWithoutDispatch() }
+    preconditionSQLSchema(schema)
+    try await setRoomActivationSQLTimeouts(timeouts, sql: sql)
+    let ordered = try tokens.map { token -> (UUID, RoomActivationToken) in
+        guard let roomUUID = token.roomID.uuidValue else { throw CoreError.invalidIdentifier }
+        return (roomUUID, token)
+    }.sorted { $0.0.uuidString < $1.0.uuidString }
+    guard !ordered.isEmpty, Set(ordered.map { $0.0 }).count == ordered.count else {
+        throw RoomActorStateError.activationChanged
+    }
+    for (roomUUID, token) in ordered {
+        try await lockRoomActivationOwner(roomID: roomUUID, owner: token.owner, sql: sql, schema: schema, source: .scalarFenceRooms)
+    }
+
+}
+
+func requireRoomActivation(
+    token: RoomActivationToken,
+    sql: any SQLDatabase,
+    schema: String = "im",
+    timeouts: RoomActivationSQLTimeouts = .default
+) async throws {
+    try await requireRoomActivations(tokens: [token], sql: sql, schema: schema, timeouts: timeouts)
+}
+
+func lockRoomActivationOwner(roomID: UUID, owner: RoomDataOwner, sql: any SQLDatabase, schema: String,
+    source: RoomSQLContinuationSource? = nil) async throws {
+    let query = sql.raw("""
+        SELECT room_shard_id, owner_epoch FROM \(unsafeRaw: schema).rooms WHERE room_id = \(bind: roomID) FOR NO KEY UPDATE
+        """)
+    let room: RoomOwnerFenceRow?
+    if let source {
+        room = try await roomSQLObservedFirst(query, decoding: RoomOwnerFenceRow.self, source: source)
+    } else {
+        // Other users do not promise that their next SQL is instrumented.
+        RoomSQLContinuationObservation.current?.willDispatch()
+        room = try await query.first(decoding: RoomOwnerFenceRow.self)
+    }
+    guard let room else { throw RoomActorStateError.roomNotFound }
+    guard room.shardID == owner.shardID, room.epoch == owner.epoch else {
+        throw RoomActorStateError.ownerChanged
+    }
+}
+
+func roomActivationDatabaseClock(sql: any SQLDatabase) async throws -> Date {
+    RoomSQLContinuationObservation.current?.willDispatch()
+    guard let row = try await sql.raw("SELECT clock_timestamp() AS observed_at")
+        .first(decoding: RoomActivationClockRow.self) else {
+        throw RoomActorStateError.activationChanged
+    }
+    return row.observedAt
+}
+
+func preconditionSQLSchema(_ schema: String) {
+    if schema == "im" { return }
+    precondition(schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil)
+}
+
+private struct RoomOwnerFenceRow: Decodable {
+    let shardID: String
+    let epoch: Int64
+    enum CodingKeys: String, CodingKey { case shardID = "room_shard_id", epoch = "owner_epoch" }
+}
+
+private struct RoomActivationClockRow: Decodable {
+    let observedAt: Date
+    enum CodingKeys: String, CodingKey { case observedAt = "observed_at" }
+}

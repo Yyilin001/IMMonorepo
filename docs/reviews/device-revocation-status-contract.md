@@ -16,7 +16,7 @@ App 在前台观察状态，后台取消观察并保留上次状态。观察和�
 
 此前“请联网后移除 Push 端点”的本地退出失败文案已改为解锁、保存退出任务和删除本机凭据，匹配当前本地退出合同。
 
-新文案使用 SwiftUI LocalizedStringKey，包括状态标题、解释、按钮及 hint；沿用当前中文源文案方式，未新增全局 String Catalog 或宣称完整翻译。状态以文本表达，按钮保留系统角色、至少 44pt 高度，文字允许换行，布局使用 leading。无障碍字号默认折叠解释，用户可展开；主要定位 ID 为 `v2.revocation.status`、`v2.revocation.retry` 和 `v2.revocation.details`；hint 说明重试不退出当前账号。
+新文案使用 SwiftUI LocalizedStringKey，包括状态标题、解释、按钮及 hint；沿用当前中文源文案方式，未新增全局 String Catalog 或宣称完整翻译。状态以文本表达，按钮保留系统角色、至少 44pt 高度，文字允许换行，布局使用 leading。无障碍字号默认折叠解释，用户可展开；主要定位 ID 为 `im.revocation.status`、`im.revocation.retry` 和 `im.revocation.details`；hint 说明重试不退出当前账号。
 
 ## 验证范围
 

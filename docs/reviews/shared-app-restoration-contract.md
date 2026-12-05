@@ -1,10 +1,10 @@
 # D02：共享 App 启动与 Push 恢复
 
-D02 为实施中。App delegate 初始化时创建并持有唯一 `V2AppStore`，同时绑定 token receiver 和 wake handler；SwiftUI 根页面使用这个实例。生产与 debug 测试域选择移至 App 启动配置，避免后台启动和页面启动打开不同账号目录。页面 `onAppear` 不再负责注册 Push 入口。
+D02 为实施中。App delegate 初始化时创建并持有唯一 `AppStore`，同时绑定 token receiver 和 wake handler；SwiftUI 根页面使用这个实例。生产与 debug 测试域选择移至 App 启动配置，避免后台启动和页面启动打开不同账号目录。页面 `onAppear` 不再负责注册 Push 入口。
 
 ## 恢复所有权
 
-`V2SessionRestoration` 为 MainActor 所有者，scene 和 Push 共享同一个恢复任务。调用方取消或等待期限到达只移除自己的等待，不取消其他调用方需要的恢复。恢复所有者本身有 25 秒工作期限；到期取消任务、结束等待，但直到底层操作实际返回才释放所有权，避免不可立即取消的磁盘回调与新恢复重叠。
+`SessionRestoration` 为 MainActor 所有者，scene 和 Push 共享同一个恢复任务。调用方取消或等待期限到达只移除自己的等待，不取消其他调用方需要的恢复。恢复所有者本身有 25 秒工作期限；到期取消任务、结束等待，但直到底层操作实际返回才释放所有权，避免不可立即取消的磁盘回调与新恢复重叠。
 
 App 恢复在打开及激活前检查取消和认证代次。普通 signed-out 不因 Push 再读旧凭据；持久退出标记仍先于会话恢复检查。恢复失败的受保护数据状态保留，前台按原路径重试。所有者取消不能强制中断已进入的原生磁盘调用，本机测试不证明真机磁盘收尾上限。
 

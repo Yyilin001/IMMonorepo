@@ -1,0 +1,260 @@
+# metrics are exposed only on a loopback listener. Prometheus must scrape
+# from the same pod/network namespace (or an authenticated local collector),
+# and Alertmanager must route owner=im-platform-oncall to the approved IM
+# platform rotation. Do not put user-, room-, device-, or shard identifiers in
+# labels or annotations.
+groups:
+  - name: im-durable-work
+    rules:
+      - alert: IMDurableWorkMetricsUnavailable
+        expr: absent(im_durable_work_metrics_available) or max by (job, instance) (im_durable_work_metrics_available) == 0
+        for: 5m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM durable-work metrics are unavailable
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      # Personal events pause on deterministic errors; transient failures keep
+      # retrying. Paused work is never skipped, so any non-zero value is actionable.
+      # Use max rather than sum because multiple gateway replicas can scrape
+      # the same authoritative PostgreSQL aggregate.
+      - alert: IMPausedUserStateEvent
+        expr: max(im_user_state_event_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM personal-event work is paused pending operator replay
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMStalledUserStateEvent
+        expr: max(im_user_state_event_oldest_unfinished_age_seconds) > 1800
+        for: 15m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM personal-event work has not reached a terminal state for over 30 minutes
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMPausedContentReview
+        expr: max(im_content_review_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM content-review work is paused pending operator replay
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMPausedMediaScan
+        expr: max(im_media_scan_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM media scan work is paused pending operator replay
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMPausedMediaPurge
+        expr: max(im_media_purge_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM media cleanup work is paused pending operator replay
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMPausedReadReceiptPreferencePropagation
+        expr: max(im_read_receipt_preference_propagation_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM read-receipt privacy propagation is paused pending operator replay
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMPausedUserProjection
+        expr: max(im_user_projection_backlog{state="paused"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM canonical user projection is paused on poison input
+          runbook: IM/docs/10-operations/durable-work-operator-replay.md
+
+      - alert: IMUserProjectionLag
+        expr: max(im_user_projection_maximum_lag_records) > 10000
+        for: 10m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM canonical projection is falling behind sync append
+          runbook: IM/docs/10-operations/observability.md
+
+      - alert: IMSnapshotBuildStalled
+        expr: max(im_snapshot_oldest_building_age_seconds) > 900
+        for: 5m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM snapshot artifact build has stalled
+          runbook: IM/docs/10-operations/observability.md
+
+      - alert: IMSnapshotBuildFailures
+        expr: max(im_snapshot_artifacts{state="failed"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM has failed snapshot artifacts awaiting expiry cleanup
+          runbook: IM/docs/10-operations/observability.md
+
+      - alert: IMProjectionGCBacklog
+        expr: max(im_projection_version_gc_backlog_estimated_rows) > 1000000
+        for: 30m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM closed projection versions are not being reclaimed
+          runbook: IM/docs/10-operations/observability.md
+
+      - alert: IMSyncCompactionBacklog
+        expr: max(im_sync_uncompacted_projected_records) > 10000000
+        for: 30m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM retained sync floors are falling behind projection
+          runbook: IM/docs/10-operations/observability.md
+
+      # This table is the stable result side of control-operation
+      # idempotency, not replayable sync history. Alert on capacity instead of
+      # deleting it with the ordered-log compactor.
+      - alert: IMProjectionEffectStorageHigh
+        expr: max(im_user_projection_effects_relation_bytes) > 10737418240
+        for: 30m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM stable projection-effect storage exceeded 10 GiB
+          runbook: IM/docs/10-operations/observability.md
+
+      # Deployment must calibrate this example against the approved physical
+      # storage budget. Permanent send results must not be deleted to clear it.
+      - alert: IMSendCompletionStorageHigh
+        expr: max(im_send_completions_relation_bytes{component="total"}) > 10737418240
+        for: 30m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM permanent send-result storage exceeded 10 GiB
+          runbook: IM/docs/10-operations/observability.md
+
+      # Device-revocation events close already-authenticated gateway channels
+      # after an account or device fence. A short non-zero interval is normal
+      # during consumption; persistence means a gateway may retain a revoked
+      # session, so it is a security incident rather than replayable work.
+      - alert: IMDeviceRevocationBacklog
+        expr: max(im_device_revocation_events_pending) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM gateway has unconsumed device-revocation events
+          runbook: IM/docs/10-operations/account-disable-runbook.md
+
+      - alert: IMRevokedDeviceProjectionCleanupBacklog
+        expr: max(im_revoked_device_projection_cleanup_events_pending) > 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM revoked-device shard cleanup is not converging
+          runbook: IM/docs/10-operations/account-disable-runbook.md
+
+
+  - name: im-runtime-pressure
+    rules:
+      # A non-empty short queue is allowed during a brief burst. Remaining
+      # non-empty for one minute means work is reaching the process-local
+      # database admission fence before it reaches Fluent's pool timeout.
+      - alert: IMDatabaseWorkQueueSustained
+        expr: sum by (job, instance, class) (im_database_work_queued) > 0
+        for: 1m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM database work admission queue is continuously occupied
+          runbook: IM/docs/10-operations/single-node-performance-rollout-runbook.md
+
+      - alert: IMDatabaseWorkRejectionRatioHigh
+        expr: sum by (job, instance) (rate(im_database_work_rejections_total[5m])) / clamp_min(sum by (job, instance) (rate(im_gateway_commands_total[5m])), 0.001) > 0.005
+        for: 5m
+        labels:
+          severity: critical
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM is rejecting more than 0.5 percent of commands before database pool wait
+          runbook: IM/docs/10-operations/single-node-performance-rollout-runbook.md
+
+      # Hints are best-effort and cursor Pull remains authoritative, but a
+      # continuing drop rate means the configured coalescer capacity or flush
+      # latency no longer matches the live audience.
+      - alert: IMSyncWakeDropsContinuing
+        expr: sum by (job, instance) (increase(im_sync_wake_dropped_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM is continuously dropping bounded best-effort Sync hints
+          runbook: IM/docs/10-operations/single-node-performance-rollout-runbook.md
+
+      - alert: IMSyncWakeDeliveryStalled
+        expr: max by (job, instance) (im_sync_wake_in_flight_users) > 0 and on (job, instance) sum by (job, instance) (rate(im_sync_wake_delivered_total[2m])) == 0
+        for: 2m
+        labels:
+          severity: warning
+          owner: im-platform-oncall
+          service: im
+        annotations:
+          summary: IM Sync hint delivery is in flight without downstream progress
+          runbook: IM/docs/10-operations/single-node-performance-rollout-runbook.md

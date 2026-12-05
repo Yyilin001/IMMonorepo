@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "methods": [
+    {
+      "id": 1001,
+      "actor": "RoomHostEndpoint",
+      "method": "closeSession",
+      "traffic": "control",
+      "argument": "packet",
+      "void": true
+    },
+    {
+      "id": 1002,
+      "actor": "RoomHostEndpoint",
+      "method": "openSession",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1003,
+      "actor": "RoomHostEndpoint",
+      "method": "exchange",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1005,
+      "actor": "RoomDiscoveryBeacon",
+      "method": "advertise",
+      "traffic": "control",
+      "argument": "challenge",
+      "void": false
+    },
+    {
+      "id": 1006,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "openSession",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1007,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "deliverySession",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1008,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "projectJournal",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1009,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "deliverRoomSubscriptionBatch",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1010,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "deliverRoomSubscription",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1011,
+      "actor": "GatewayRealtimeEndpoint",
+      "method": "exchange",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1012,
+      "actor": "RealtimeShardEndpoint",
+      "method": "openSession",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1013,
+      "actor": "RealtimeShardEndpoint",
+      "method": "exchange",
+      "traffic": "rpc",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1014,
+      "actor": "RealtimeShardDiscoveryBeacon",
+      "method": "advertise",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1016,
+      "actor": "RoomHostEndpoint",
+      "method": "transfer",
+      "traffic": "bulk",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1017,
+      "actor": "RoomHostEndpoint",
+      "method": "submitMessage",
+      "traffic": "message",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1018,
+      "actor": "RoomHostEndpoint",
+      "method": "submitMessageBatch",
+      "traffic": "message",
+      "argument": "packet",
+      "void": false
+    },
+    {
+      "id": 1019,
+      "actor": "RoomHostEndpoint",
+      "method": "updateSendWindow",
+      "traffic": "control",
+      "argument": "packet",
+      "void": false
+    }
+  ]
+}

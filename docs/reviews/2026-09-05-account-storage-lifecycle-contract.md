@@ -4,18 +4,18 @@
 
 ## 已实施
 
-- `V2LocalDatabaseArtifacts` 统一主数据库及其搜索库、两者 WAL/SHM 共六个精确文件路径。保留现有命名：`V2.sqlite` 对应 `V2Search.sqlite`，其他主库对应 `<primary>.search.sqlite`。安装绑定擦除和 App E2E 清理使用同一集合；App 文件保护验证也覆盖搜索库。
-- `GRDBV2LocalSyncStore.close()` 在非 MainActor 的 store actor 上显式关闭两个 GRDB pool。GRDB barrier 排空既有访问，关闭后的旧 store 引用访问失败；关闭抛错时不允许删除文件。初始化中迁移、安装绑定验证或备份策略失败，也先显式关闭已经打开的 pool，再向 bootstrap 返回错误，避免随后擦除仍打开的句柄。
-- `V2AccountStorageScope` 为一次存储生命周期提供随机 UUID 目录；主库、搜索库、媒体 staging/cache 与 partial/派生文件归属这一目录。账号名不参与删除目标的拼接。
-- `V2AccountStorageDirectory` 是文件系统目录管理组件。`active.json` 选择当前 incarnation，`retired/<UUID>.json` 是待清理记录。先原子写入待清理记录，再撤去 active 指针；active 即使因进程中断残留，也不能越过已存在的清理记录重新打开。
+- `LocalDatabaseArtifacts` 统一主数据库及其搜索库、两者 WAL/SHM 共六个精确文件路径。保留现有命名：`IM.sqlite` 对应 `Search.sqlite`，其他主库对应 `<primary>.search.sqlite`。安装绑定擦除和 App E2E 清理使用同一集合；App 文件保护验证也覆盖搜索库。
+- `GRDBLocalSyncStore.close()` 在非 MainActor 的 store actor 上显式关闭两个 GRDB pool。GRDB barrier 排空既有访问，关闭后的旧 store 引用访问失败；关闭抛错时不允许删除文件。初始化中迁移、安装绑定验证或备份策略失败，也先显式关闭已经打开的 pool，再向 bootstrap 返回错误，避免随后擦除仍打开的句柄。
+- `AccountStorageScope` 为一次存储生命周期提供随机 UUID 目录；主库、搜索库、媒体 staging/cache 与 partial/派生文件归属这一目录。账号名不参与删除目标的拼接。
+- `AccountStorageDirectory` 是文件系统目录管理组件。`active.json` 选择当前 incarnation，`retired/<UUID>.json` 是待清理记录。先原子写入待清理记录，再撤去 active 指针；active 即使因进程中断残留，也不能越过已存在的清理记录重新打开。
 - `completeCleanup` 必须经过调用方提供的成功关闭边界后才能移除旧目录。关闭失败保留文件和清理记录；重复已完成的 cleanup 无副作用。等待旧关闭时允许创建新 incarnation，旧 cleanup 只删除旧 UUID 路径。
 - 新进程在首次发放 scope 前恢复清理记录；当前 manager 发放 scope 后禁止再调用“启动恢复”入口，避免把它当作运行中关闭操作。未知版本/无效记录失败，记录内不接受任意路径。
 - 切换到不同账号不会隐式删除旧 scope，返回 cleanupRequired，要求外层按产品规则处理。组件没有擅自改变未发送 outbox 的保留/放弃语义。
 
 ## 已接入的生产启动与普通退出
 
-- `V2ClientSessionBootstrapper` 接收 `accountStorageRoot`，生产 App 使用 `<databaseURL>.accounts`。每账号以 UserID 的 SHA-256 选择 catalog，catalog 内再以随机 UUID incarnation 选择文件目录。UserID 不作为任意路径组件使用。普通退出保留账号主库和未发送 outbox，重新登录通过新数据库对象打开原 scope；显式擦除仍是单独动作。
-- `V2AccountLocalStoreOwner` 串行所有 open/close transition，包括跨 actor await；同账号 20 个并发 open 共用一对 pool。切换账号先关闭原对象，迟到 close 使用调用者捕获的对象，不能按当前 userID 找到并关闭新 A。已关闭对象的 SQLite 读写失败。
+- `ClientSessionBootstrapper` 接收 `accountStorageRoot`，生产 App 使用 `<databaseURL>.accounts`。每账号以 UserID 的 SHA-256 选择 catalog，catalog 内再以随机 UUID incarnation 选择文件目录。UserID 不作为任意路径组件使用。普通退出保留账号主库和未发送 outbox，重新登录通过新数据库对象打开原 scope；显式擦除仍是单独动作。
+- `AccountLocalStoreOwner` 串行所有 open/close transition，包括跨 actor await；同账号 20 个并发 open 共用一对 pool。切换账号先关闭原对象，迟到 close 使用调用者捕获的对象，不能按当前 userID 找到并关闭新 A。已关闭对象的 SQLite 读写失败。
 - 项目未上线，不迁移旧固定路径主库：账号 scope 只从当前 schema 创建，旧全局主库及其 FTS 不读取、不导入。
 - App 新 runtime、stager、media downloader 使用 scope 中的主库和媒体路径，移除旧全局媒体路径生成函数。生产主库和搜索库的 iOS 文件保护继续对实际 scoped 路径执行；随机 E2E cleanup 同时清理它自己的 scoped root。
 - App signOut 先推进认证尝试代次并隐藏账号视图；restore 成功/失败与 activate 检查该代次。`discardAuthenticatedPresentation` 捕获当前 indexer/store，取消并等待 indexer，停止 runtime 后关闭精确 store 对象。runtime 的 public stop 取消任务、断开连接后等待启动任务和 owned loops 完全结束，避免仅 cancel/nil 后即认为数据库可关闭。

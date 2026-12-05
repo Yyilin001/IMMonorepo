@@ -14,13 +14,13 @@
 
 | 当前代码证据 | 设计决定 | 尚需验收 |
 | --- | --- | --- |
-| ClientKit `Resources/V2ResourceCenter.swift` 已有账号级 actor、查询快照、上传下载接入 | 收敛为命令与只读快照入口；执行器继续拥有各自状态迁移 | 页面/账号关闭、取消和迟到事件的完整边界 |
-| `V2AccountStorageScope` 已按账号与 incarnation 隔离 | 所有目录、任务和系统回调均绑定同一作用域 | 切换账号和旧系统回调不能串号 |
-| `V2ResourceFileStore`、下载缓存、上传/下载 journal 已存在 | 统一文件所有权、容量和恢复；不再另建文件管理器 | 崩溃点、使用中清理、真实磁盘不足 |
-| `V2PhotoLibraryPicker` 已使用文件表示、有界 ImageIO 解码及规范化 | 接入统一导入意图；不把选择器临时 URL 当持久源 | iCloud 取回、取消、大图和批量导入 |
+| ClientKit `Resources/ResourceCenter.swift` 已有账号级 actor、查询快照、上传下载接入 | 收敛为命令与只读快照入口；执行器继续拥有各自状态迁移 | 页面/账号关闭、取消和迟到事件的完整边界 |
+| `AccountStorageScope` 已按账号与 incarnation 隔离 | 所有目录、任务和系统回调均绑定同一作用域 | 切换账号和旧系统回调不能串号 |
+| `ResourceFileStore`、下载缓存、上传/下载 journal 已存在 | 统一文件所有权、容量和恢复；不再另建文件管理器 | 崩溃点、使用中清理、真实磁盘不足 |
+| `PhotoLibraryPicker` 已使用文件表示、有界 ImageIO 解码及规范化 | 接入统一导入意图；不把选择器临时 URL 当持久源 | iCloud 取回、取消、大图和批量导入 |
 | App `Resources/` 已有目录、详情、任务和存储页面 | 优化并验证已有页面，删除重复入口和独立队列 | 原生导航、深色、大字体、VoiceOver |
-| `V2OSSUploadTransport` 声明 `httpPut`、上限 256 MiB | 首版整文件上传；暂停保留原件，继续可能从零重传 | 真实 OSS、过期计划、超时与幂等确认 |
-| `V2VaporRoomResourceDirectoryRoutes` 已有会话资源查询路由 | 复用并核验服务端可见范围与稳定分页 | 退群/撤回/撤权、旧游标与迟到响应 |
+| `OSSUploadTransport` 声明 `httpPut`、上限 256 MiB | 首版整文件上传；暂停保留原件，继续可能从零重传 | 真实 OSS、过期计划、超时与幂等确认 |
+| `VaporRoomResourceDirectoryRoutes` 已有会话资源查询路由 | 复用并核验服务端可见范围与稳定分页 | 退群/撤回/撤权、旧游标与迟到响应 |
 
 以上仅证明代码存在。已有测试记录以 [验证台账](../verification/client-resource-center-20261025.json) 为证据，不能用文件数量或局部测试通过替代完整交付。
 
@@ -188,13 +188,13 @@ OSS Bucket 私有；客户端只取得短期传输资格，不存 AccessKey。�
 
 | 代码落点 | 承担任务 | 禁止产生的重复机制 |
 | --- | --- | --- |
-| `IMV2Core` 的资源 descriptor、版本和 query 合同 | 明确必填字段、不可变字节身份、合法枚举、分页边界和能力协商 | 旧字段 fallback、把对象 URL 当资源身份 |
-| `IMV2ClientKit/Resources/GRDBV2ResourceDirectory.swift`、`GRDBV2MessageResourceIndex.swift` | 引用索引与消息写入同事务；撤回和快照替换时同步更新 | 只在进入页面时扫描消息补目录 |
-| `V2ResourceCenter`、上传/下载 journal 和执行器 | 账号级任务、统一控制入口、派生只读传输快照 | View 自建上传 Task；额外可写“总任务表” |
-| `V2ResourceFileStore`、catalog、LocalAsset | 导入、临时预算、文件发布/借用/清理和崩溃恢复 | 各页面自行拼路径、复制原件和删除文件 |
-| App 的 `V2PhotoLibraryPicker`、附件/头像 service | 系统选择器桥接、及时接管临时文件、冻结业务意图 | 选择器 URL 跨进程持久化，后台上传只持有 Data |
-| App 的 `V2/Resources/` 页面及 Store | 目录、详情、任务、存储、预览、分享和来源导航 | 页面成为数据库或网络状态所有者 |
-| Server 的 `V2VaporResourceRoutes`、会话目录和 OSS adapter | 权限、上传状态闭合、ready、绑定和目录可见性 | 客户端上传成功即自行宣布 ready |
+| `IMCore` 的资源 descriptor、版本和 query 合同 | 明确必填字段、不可变字节身份、合法枚举、分页边界和能力协商 | 旧字段 fallback、把对象 URL 当资源身份 |
+| `IMClientKit/Resources/GRDBResourceDirectory.swift`、`GRDBMessageResourceIndex.swift` | 引用索引与消息写入同事务；撤回和快照替换时同步更新 | 只在进入页面时扫描消息补目录 |
+| `ResourceCenter`、上传/下载 journal 和执行器 | 账号级任务、统一控制入口、派生只读传输快照 | View 自建上传 Task；额外可写“总任务表” |
+| `ResourceFileStore`、catalog、LocalAsset | 导入、临时预算、文件发布/借用/清理和崩溃恢复 | 各页面自行拼路径、复制原件和删除文件 |
+| App 的 `PhotoLibraryPicker`、附件/头像 service | 系统选择器桥接、及时接管临时文件、冻结业务意图 | 选择器 URL 跨进程持久化，后台上传只持有 Data |
+| App 的 `Features/Resources/` 页面及 Store | 目录、详情、任务、存储、预览、分享和来源导航 | 页面成为数据库或网络状态所有者 |
+| Server 的 `VaporResourceRoutes`、会话目录和 OSS adapter | 权限、上传状态闭合、ready、绑定和目录可见性 | 客户端上传成功即自行宣布 ready |
 
 当前照片导入实现已有 50 MiB 输入、4096 像素输出边长和 8000 万输入像素约束；透明图片输出 PNG，其他静态图片规范化为 JPEG，并去除源元数据。先保留这条明确的“发送图片”路径；“以文件发送”是另一种不改字节的导入方式，界面须区分，不能把压缩结果标作原图。视频、音频先支持文件导入、类型识别、元数据和系统可支持格式的播放，不把拍摄、录音编辑和完整转码纳入同一交付。
 
@@ -202,11 +202,11 @@ OSS Bucket 私有；客户端只取得短期传输资格，不存 AccessKey。�
 
 | 操作 | 当前入口 / 目标约束 |
 | --- | --- |
-| 获取能力 | `GET /v2/resource-capabilities`；服务端返回模式、大小限制，客户端必须遵守，页面不硬编码假定分片可用 |
-| 创建上传 | `POST /v2/resource-uploads`；记录可恢复 locator 与幂等身份，包含受控名称、类型、长度和摘要 |
-| 查状态 / 取目标 | `POST /v2/resource-uploads/status`、`/targets`；目标 URL 短期有效，刷新不能新建业务发送 |
-| 完成 / 取消 | `POST /v2/resource-uploads/finalize`、`/cancel`；服务端校验实际对象并闭合原操作，取消竞争返回真实结果 |
-| 查询会话资源 | `POST /v2/rooms/:roomID/resources/query`；复用现有路由，按用户可见消息范围分页，不直接列 Bucket |
+| 获取能力 | `GET /api/resource-capabilities`；服务端返回模式、大小限制，客户端必须遵守，页面不硬编码假定分片可用 |
+| 创建上传 | `POST /api/resource-uploads`；记录可恢复 locator 与幂等身份，包含受控名称、类型、长度和摘要 |
+| 查状态 / 取目标 | `POST /api/resource-uploads/status`、`/targets`；目标 URL 短期有效，刷新不能新建业务发送 |
+| 完成 / 取消 | `POST /api/resource-uploads/finalize`、`/cancel`；服务端校验实际对象并闭合原操作，取消竞争返回真实结果 |
+| 查询会话资源 | `POST /api/rooms/:roomID/resources/query`；复用现有路由，按用户可见消息范围分页，不直接列 Bucket |
 | 获取字节 | 沿用现有资源访问/字节路由与授权上下文；先授权，再发放短期计划，按版本验收字节 |
 | 业务绑定 | 消息或头像提交使用已 ready 的 descriptor；验证 home、所有权和版本，提交幂等且原子 |
 
@@ -262,7 +262,7 @@ OSS Bucket 私有；客户端只取得短期传输资格，不存 AccessKey。�
 
 ### 14.1 离线可见、离线读取与撤权分别处理
 
-“本地优先”首先承诺本地目录、消息、缩略图状态和发送意图不因刷新而消失，不代表持有字节就获得永久访问权。当前 `V2ResourceDownloadCache.performDownloadAttempt` 在命中本机文件之前调用 `authorizedTarget`；因此当前实现不能被描述为已支持断网打开所有已下载原件。
+“本地优先”首先承诺本地目录、消息、缩略图状态和发送意图不因刷新而消失，不代表持有字节就获得永久访问权。当前 `ResourceDownloadCache.performDownloadAttempt` 在命中本机文件之前调用 `authorizedTarget`；因此当前实现不能被描述为已支持断网打开所有已下载原件。
 
 首版明确采用以下行为：本地目录可离线浏览；新打开附件需要有效授权，无法验证时保留条目并提示“联网后验证访问权限”；本机保留只阻止自动清理，不绕过授权。已知撤回、退群或撤权立即使相应上下文失效；同一字节有其他有效引用时，不误伤其他上下文。已导出到系统 Files 或分享给其他应用的副本无法远程收回，UI 不能承诺能撤销它们。
 
@@ -320,7 +320,7 @@ OSS Bucket 私有；客户端只取得短期传输资格，不存 AccessKey。�
 2. **最小基础与发送闭环一起交付**：先固定原件持久化、lease 和预算，再接离线 SendIntent、原身份上传/确认以及对端实时显示。不要先完成全部管理页面才验证发送。
 3. **后台整文件 PUT 专项**：计划必须绑定 session/generation/media/长度/摘要；客户端根据实际 `httpPut` 能力选择后台执行，不以支持分片为前提。测试超过 8 MiB 的整文件，证明未错误套用分片上限；持久任务映射完成后才能 resume。取消必须排空实际系统任务，再释放源文件与并发名额。
 4. **文件与索引故障闭环**：补齐 ENOSPC、进程中断、下载源版本变化、重复回调、退出账号、撤权和清理竞争；修复后再开放批量控制。
-5. **统一管理界面**：复用现有 `V2ResourceLibraryStore`、详情/传输/存储 Store；只订阅快照与发送命令。联调默认缓存、网络偏好、保留和清理计划，确认设置影响真实执行器。
+5. **统一管理界面**：复用现有 `ResourceLibraryStore`、详情/传输/存储 Store；只订阅快照与发送命令。联调默认缓存、网络偏好、保留和清理计划，确认设置影响真实执行器。
 6. **配对发布**：本机构建 Linux 目标需使用对应 Linux 构建环境，不把 macOS 二进制直接上传运行。固定源码、依赖、配置、镜像和客户端构建标识；隔离测试环境通过后再切换入口。
 
 步骤 2 依赖步骤 1 和最小文件能力；步骤 3、4 完成后才能关闭传输交付门槛；步骤 5 不阻塞首条纵向联调。按验收结果拆提交，不因现有代码多而估算已经完成的比例。

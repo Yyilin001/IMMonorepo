@@ -1,0 +1,33 @@
+import Foundation
+import IMCore
+
+/// 消息编辑的处理结果。
+public enum MessageEditOutcome: Equatable, Sendable {
+    /// 本次调用实际完成了编辑。
+    case edited(MessageEdit)
+    /// 该操作此前已成功提交，本次为重放，返回相同编辑结果。
+    case idempotent(MessageEdit)
+    /// 同一操作标识提交了与首次不同的载荷。
+    case idempotencyConflict
+    /// 消息修订与期望不一致；关联值为当前服务端修订。
+    case revisionConflict(current: UInt64)
+    /// 目标消息已撤回，无法编辑。
+    case alreadyWithdrawn
+    /// 触发限流；关联值为建议的重试等待秒数。
+    case rateLimited(retryAfterSeconds: Int)
+    /// 房间写入准入暂时不可用。
+    case unavailable(CommandAdmissionUnavailableReason)
+}
+
+
+/// 消息编辑存储的错误分类。
+public enum MessageEditStoreError: Error, Equatable, Sendable {
+    /// 目标房间不存在。
+    case roomNotFound
+    /// 目标消息不存在。
+    case messageNotFound
+    /// 发起者不是该消息的作者。
+    case actorNotAuthor
+    /// 持久化状态与预期不一致。
+    case corruptPersistenceState
+}

@@ -27,12 +27,12 @@ extension IMAppLocalTwoInstallE2ETests {
 
     @MainActor
     private func openNativeUploadGroup(in app: XCUIApplication) throws {
-        XCTAssertTrue(app.buttons["v2.conversation.new-direct"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.conversation.new-direct"].waitForExistence(timeout: 30))
         let title = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_GROUP_TITLE"])
         let group = app.staticTexts[title].firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 30) && group.isHittable)
         group.tap()
-        XCTAssertTrue(app.textFields["v2.message.draft"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.textFields["im.message.draft"].waitForExistence(timeout: 15))
     }
 
     @MainActor
@@ -44,12 +44,12 @@ extension IMAppLocalTwoInstallE2ETests {
     func testResourceFacadeLogsIntoFreshDownloadInstallation() throws {
         let app = XCUIApplication()
         app.activate()
-        let submit = app.buttons["v2.password.submit"]
+        let submit = app.buttons["im.password.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 15))
         submit.tap()
         try openNativeUploadGroup(in: app)
         let id = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_ID"]))).uuidString
-        XCTAssertTrue(app.buttons["v2.message.media.\(id).0"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["im.message.media.\(id).0"].waitForExistence(timeout: 30))
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -73,8 +73,8 @@ extension IMAppLocalTwoInstallE2ETests {
         try openNativeUploadGroup(in: app)
         let folder = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_FILE_FOLDER"])
         let text = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_TEXT"])
-        app.buttons["v2.message.composer.options"].tap()
-        let addAttachment = app.buttons["v2.message.attachment.add"]
+        app.buttons["im.message.composer.options"].tap()
+        let addAttachment = app.buttons["im.message.attachment.add"]
         XCTAssertTrue(addAttachment.waitForExistence(timeout: 5) && addAttachment.isEnabled)
         addAttachment.tap()
 
@@ -106,11 +106,11 @@ extension IMAppLocalTwoInstallE2ETests {
         // The actual file Cell is hittable; its thumbnail Image was not.
         // Select the ordinary document Cell rather than its decorative image.
         file.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "v2.message.attachments").firstMatch.waitForExistence(timeout: 15))
-        let draft = app.textFields["v2.message.draft"]
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "im.message.attachments").firstMatch.waitForExistence(timeout: 15))
+        let draft = app.textFields["im.message.draft"]
         draft.tap()
         draft.typeText(text)
-        let send = app.buttons["v2.message.send"]
+        let send = app.buttons["im.message.send"]
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
@@ -145,7 +145,7 @@ extension IMAppLocalTwoInstallE2ETests {
         XCTAssertEqual(observation.readBytes, 512 * 1024)
         XCTAssertFalse(observation.expired)
         app.activate()
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "v2.message.body.", text)).firstMatch.waitForExistence(timeout: 60))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "im.message.body.", text)).firstMatch.waitForExistence(timeout: 60))
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -158,10 +158,10 @@ extension IMAppLocalTwoInstallE2ETests {
         let text = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_TEXT"])
         let rawID = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_ID"])
         let id = try XCTUnwrap(UUID(uuidString: rawID)).uuidString
-        let body = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@", "v2.message.body.\(id)", text))
+        let body = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@", "im.message.body.\(id)", text))
         XCTAssertTrue(body.firstMatch.waitForExistence(timeout: 30))
         XCTAssertEqual(body.count, 1)
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "v2.message.attachments.\(id)").firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "im.message.attachments.\(id)").firstMatch.exists)
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }
@@ -204,10 +204,10 @@ extension IMAppLocalTwoInstallE2ETests {
         try openNativeUploadGroup(in: app)
         let id = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_ID"]))).uuidString
         let text = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_TEXT"])
-        let original = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@", "v2.message.body.\(id)", text))
+        let original = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@", "im.message.body.\(id)", text))
         XCTAssertTrue(original.firstMatch.waitForExistence(timeout: 30))
         XCTAssertEqual(original.count, 1)
-        let button = app.buttons["v2.message.media.\(id).0"]
+        let button = app.buttons["im.message.media.\(id).0"]
         XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isHittable)
         XCTAssertEqual(button.label, "下载文件")
         return button
@@ -284,7 +284,7 @@ extension IMAppLocalTwoInstallE2ETests {
         app.activate()
         try openNativeUploadGroup(in: app)
         let id = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_ID"]))).uuidString
-        let shared = app.buttons["v2.message.media.\(id).0.open"]
+        let shared = app.buttons["im.message.media.\(id).0.open"]
         XCTAssertTrue(shared.waitForExistence(timeout: 30))
         shared.tap()
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 10))
@@ -319,9 +319,9 @@ extension IMAppLocalTwoInstallE2ETests {
         let rawID = try XCTUnwrap(ProcessInfo.processInfo.environment["IMAPP_BACKGROUND_MESSAGE_ID"])
         let id = try XCTUnwrap(UUID(uuidString: rawID)).uuidString
         if mode == "withdrawal" {
-            let original = app.descendants(matching: .any).matching(identifier: "v2.message.body.\(id)").firstMatch
+            let original = app.descendants(matching: .any).matching(identifier: "im.message.body.\(id)").firstMatch
             original.press(forDuration: 1)
-            let withdraw = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "v2.message.withdraw.\(id)", "撤回")).firstMatch
+            let withdraw = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "im.message.withdraw.\(id)", "撤回")).firstMatch
             XCTAssertTrue(withdraw.waitForExistence(timeout: 5) && withdraw.isHittable)
             withdraw.tap()
             let tombstone = expectation(for: NSPredicate(format: "label == %@", "消息已撤回"), evaluatedWith: original)
@@ -329,12 +329,12 @@ extension IMAppLocalTwoInstallE2ETests {
         } else {
             app.navigationBars.buttons.firstMatch.tap()
             app.tabBars.buttons["我的"].tap()
-            let signOut = app.buttons["v2.sign-out"]
+            let signOut = app.buttons["im.sign-out"]
             if !signOut.isHittable { app.swipeUp() }
             XCTAssertTrue(signOut.waitForExistence(timeout: 10) && signOut.isHittable)
             signOut.tap()
-            XCTAssertTrue(app.buttons["v2.password.submit"].waitForExistence(timeout: 30))
-            XCTAssertFalse(app.buttons["v2.sign-out.pending.retry"].exists)
+            XCTAssertTrue(app.buttons["im.password.submit"].waitForExistence(timeout: 30))
+            XCTAssertFalse(app.buttons["im.sign-out.pending.retry"].exists)
         }
         let drainedBy = ContinuousClock.now + .seconds(30)
         observation = try await nativeDownloadObservation()
@@ -353,7 +353,7 @@ extension IMAppLocalTwoInstallE2ETests {
         XCTAssertEqual(observation.persistedBytes, 0)
         XCTAssertEqual(observation.artifactCount, 0)
         XCTAssertEqual(observation.pendingJobs, 0)
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "v2.message.media.\(id).0.open", "查看文件")).firstMatch.exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "im.message.media.\(id).0.open", "查看文件")).firstMatch.exists)
         XCTContext.runActivity(named: "two-install-functional-stage-complete") { _ in }
         app.terminate()
     }

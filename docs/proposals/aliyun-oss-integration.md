@@ -2,11 +2,11 @@
 
 ## 接入边界
 
-业务服务继续使用 `V2ObjectStorage`、`V2UploadTransport`、`V2ResourceDelivery`，客户端继续执行通用传输计划。OSS 的签名、Bucket、Endpoint、请求和错误转换集中在 `IMV2ServerInfrastructure/Resources/Adapters/OSS`。Account 与 Gateway 通过 `V2ResourceStorageAssembly` 装配同一份后端配置，资源会话与旧对象仍按 binding ID 和 revision 解析。
+业务服务继续使用 `ObjectStorage`、`UploadTransport`、`ResourceDelivery`，客户端继续执行通用传输计划。OSS 的签名、Bucket、Endpoint、请求和错误转换集中在 `IMServerInfrastructure/Resources/Adapters/OSS`。Account 与 Gateway 通过 `ResourceStorageAssembly` 装配同一份后端配置，资源会话与旧对象仍按 binding ID 和 revision 解析。
 
 上传使用 OSS V4 预签名 PUT，签名绑定内容类型、声明长度、防覆盖和私有对象 ACL。临时凭据只出现在短期能力中，不进入业务持久化。当前 OSS 适配器提供单次 PUT、逐片 PUT 及各自的后台授权计划，最大 256 MiB；双方支持分片时优先选择逐片传输，每片最多 8 MiB、最多 32 片。客户端最终 SHA-256 由资源发布流程核验，不能将用户提交的 OSS 元数据当作已核验摘要。
 
-下载沿用通用的 `V2SignedResourceDelivery` 和 Account 的 `/v2/resource-bytes/:placementID`，保留现有授权、到期、Range、完整性校验和缓存合同。该实现已从本地适配目录移到基础设施目录；原 `V2LocalResourceDelivery` 名称保留为兼容别名。当前没有启用公开 Bucket 或 CDN。
+下载沿用通用的 `SignedResourceDelivery` 和 Account 的 `/api/resource-bytes/:placementID`，保留现有授权、到期、Range、完整性校验和缓存合同。该实现已从本地适配目录移到基础设施目录；原 `LocalResourceDelivery` 名称保留为兼容别名。当前没有启用公开 Bucket 或 CDN。
 
 ## 对象身份与删除
 
@@ -24,22 +24,22 @@
 
 finalize 比对完整片清单和 ETag，再顺序读取各片；打开时及每次 Range 请求均检查对应 ETag，并在流结束前核对全文 SHA-256。最终对象继续通过已有的服务端暂存、摘要核验和不可覆盖 PUT 发布。这会使用服务端磁盘及双向流量，不能把客户端断点续传等同于已通过吞吐或费用验收。单次缺片查询最多执行 32 个 HEAD，显式片号只检查所请求的片；状态确认、最终校验和读取还会产生 HEAD/GET，部署需按实际文件大小与重试率计入请求预算。条件读取语义见 [GetObject](https://www.alibabacloud.com/help/en/oss/developer-reference/getobject)。
 
-新建库 `im-v2-current-78` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
+新建库 `im-current-78` 在发布事务内把上传会话标记为待清理；Account 为每个物理 owner 启动独立的 `resource_staging_cleanup` 循环。清理只读已完成会话的冻结 binding 和请求，不依赖用户设备仍在线，也不删除最终 placement。每次只领取一个会话，租约五分钟，单次提供方工作预算两分钟；取消会等待子任务结束，失败三十秒后重试，旧租约令牌不能确认或推迟新领取的工作。成功清理全部暂存 key 后才清除待办，发布响应不再等待云端清理成功。未完成会话的取消/到期仍由持久 purge outbox 恢复。
 
 清理会把已上传与尚未上传的全部可能片 key 都写为永久 tombstone，确保已经签发或在途的旧 PUT 不能晚到复活。最多 32 片加整文件暂存 key，以及最终 placement，每次上传最多涉及 34 个永久对象身份；取消也可能为尚未上传的片创建标记。临时字节会被回收，标记本身继续保留。容量盘点的 `uploads/` 分类包含这些片 key；完成和取消后的标记都计入数量与费用。现场应监控 `resource_upload_sessions` 中 `staging_cleanup_pending=true` 的数量与最早重试时间；长期积压时排查凭据、提供方可用性和 worker 生命周期，不能清除待办或删除围栏来隐藏失败。
 
 ## 永久对象的容量盘点与保留
 
-[`audit_v2_oss_capacity.py`](../../scripts/audit_v2_oss_capacity.py) 是独立的只读运维入口。按每个实际 OSS binding/revision 的 Bucket、地域、prefix 分别运行；配置指向相同物理 prefix 的条目只算一次，不把父子 prefix 的报告相加。它先拒绝启用或暂停版本控制的 Bucket，再分页列举整个 prefix；分别统计 `objects/`、`uploads/` 和非预期 key 的对象数、字节数、零字节对象数。每个零字节对象必须经过带 ETag 条件的 HEAD，确认 `x-oss-meta-im-deleted=true` 才计为 tombstone；未标记对象、可见的过期规则、异常 key、跨次统计数量下降均要求调查。
+[`audit_oss_capacity.py`](../../scripts/audit_oss_capacity.py) 是独立的只读运维入口。按每个实际 OSS binding/revision 的 Bucket、地域、prefix 分别运行；配置指向相同物理 prefix 的条目只算一次，不把父子 prefix 的报告相加。它先拒绝启用或暂停版本控制的 Bucket，再分页列举整个 prefix；分别统计 `objects/`、`uploads/` 和非预期 key 的对象数、字节数、零字节对象数。每个零字节对象必须经过带 ETag 条件的 HEAD，确认 `x-oss-meta-im-deleted=true` 才计为 tombstone；未标记对象、可见的过期规则、异常 key、跨次统计数量下降均要求调查。
 
-使用 Python 3.11+ 与 OpenSSL 1.1.1+，在独立虚拟环境安装[固定 SDK 版本](../../scripts/requirements-oss-capacity.txt)。沿用 `IM_V2_OSS_*` 环境凭据或 `IM_V2_OSS_CREDENTIAL_FILE`；每次签名重新读取轮换文件，文件错误或过期时不回退到环境凭据。凭据、签名 URL 和逐对象 key 不写入报告。盘点凭据只需目标 Bucket 的 `oss:GetBucketVersioning`、`oss:ListObjects`，以及被盘点 prefix 的 `oss:GetObject`（HEAD）；权限与元数据口径见 [ListObjectsV2](https://help.aliyun.com/en/oss/developer-reference/listobjectsv2) 和 [HeadObject](https://www.alibabacloud.com/help/en/oss/developer-reference/headobject)。不要为了盘点给运行服务增加列举、删除或 Bucket 策略写入权限。
+使用 Python 3.11+ 与 OpenSSL 1.1.1+，在独立虚拟环境安装[固定 SDK 版本](../../scripts/requirements-oss-capacity.txt)。沿用 `IM_OSS_*` 环境凭据或 `IM_OSS_CREDENTIAL_FILE`；每次签名重新读取轮换文件，文件错误或过期时不回退到环境凭据。凭据、签名 URL 和逐对象 key 不写入报告。盘点凭据只需目标 Bucket 的 `oss:GetBucketVersioning`、`oss:ListObjects`，以及被盘点 prefix 的 `oss:GetObject`（HEAD）；权限与元数据口径见 [ListObjects](https://help.aliyun.com/en/oss/developer-reference/listobjects) 和 [HeadObject](https://www.alibabacloud.com/help/en/oss/developer-reference/headobject)。不要为了盘点给运行服务增加列举、删除或 Bucket 策略写入权限。
 
 ```sh
-python3 -m venv /tmp/imv2-oss-capacity
-/tmp/imv2-oss-capacity/bin/python -m pip install -r scripts/requirements-oss-capacity.txt
+python3 -m venv /tmp/im-oss-capacity
+/tmp/im-oss-capacity/bin/python -m pip install -r scripts/requirements-oss-capacity.txt
 # 以下数量是调用示例，不是生产容量承诺；按部署预算填写。
-/tmp/imv2-oss-capacity/bin/python scripts/audit_v2_oss_capacity.py \
-  --bucket YOUR_PRIVATE_BUCKET --region cn-shenzhen --prefix imv2/ \
+/tmp/im-oss-capacity/bin/python scripts/audit_oss_capacity.py \
+  --bucket YOUR_PRIVATE_BUCKET --region cn-shenzhen --prefix im/ \
   --object-budget 1000000 --warning-fraction 0.8 \
   --max-requests 10000 --max-seconds 600 --requests-per-second 5 \
   --output /tmp/oss-capacity-2026-11-01.json
@@ -57,17 +57,17 @@ python3 -m venv /tmp/imv2-oss-capacity
 
 ## 配置
 
-参见 [oss.env.example](../../IMV2Server/oss.env.example)。Account 和 Gateway 必须使用一致的 bindings、分发域名和 32 字节分发密钥。`IM_V2_RESOURCE_MODE=enabled` 不需要本地媒体的 unsafe 测试开关；不要同时设置 `IM_V2_LOCAL_MEDIA_MODE`。
+参见 [oss.env.example](../../IMServer/oss.env.example)。Account 和 Gateway 必须使用一致的 bindings、分发域名和 32 字节分发密钥。`IM_RESOURCE_MODE=enabled` 不需要本地媒体的 unsafe 测试开关；不要同时设置 `IM_LOCAL_MEDIA_MODE`。
 
-新资源默认改用 OSS 时，在 `IM_V2_RESOURCE_STORAGE_BINDINGS_JSON` 保留已有的本地条目与准确目录，只修改默认 binding。启动 readiness 会检查历史引用，不支持把找不到的旧对象静默映射到新 Bucket。
+新资源默认改用 OSS 时，在 `IM_RESOURCE_STORAGE_BINDINGS_JSON` 保留已有的本地条目与准确目录，只修改默认 binding。启动 readiness 会检查历史引用，不支持把找不到的旧对象静默映射到新 Bucket。
 
-凭据通过运行环境注入。STS 使用 `IM_V2_OSS_SECURITY_TOKEN` 和 ISO-8601 `IM_V2_OSS_CREDENTIAL_EXPIRATION`；环境变量模式的进程需要在凭据过期前轮换并重启。ECS RAM Role 部署可设置 `IM_V2_OSS_CREDENTIAL_FILE=/run/im-oss-role/credentials.json`：服务按请求读取有界的凭据文件，拒绝缺失、损坏或过期内容，文件配置失败时不回退到环境变量凭据。宿主机通过 `scripts/refresh_v2_ecs_oss_credentials.py --role-name <role> --output <absolute-path>` 使用 IMDSv2 获取角色凭据，原子替换权限为 0600 的文件；由 systemd timer 每 5 分钟执行。容器应只读挂载整个凭据目录，以便原子替换后的新文件立即可见。角色轮换无需重启 Account/Gateway。`V2OSSCredentialProvider(load:)` 仍支持装配层注入其他凭据来源。不得将本机 CLI 的临时登录当作长期部署凭据。
+凭据通过运行环境注入。STS 使用 `IM_OSS_SECURITY_TOKEN` 和 ISO-8601 `IM_OSS_CREDENTIAL_EXPIRATION`；环境变量模式的进程需要在凭据过期前轮换并重启。ECS RAM Role 部署可设置 `IM_OSS_CREDENTIAL_FILE=/run/im-oss-role/credentials.json`：服务按请求读取有界的凭据文件，拒绝缺失、损坏或过期内容，文件配置失败时不回退到环境变量凭据。宿主机通过 `scripts/refresh_ecs_oss_credentials.py --role-name <role> --output <absolute-path>` 使用 IMDS 获取角色凭据，原子替换权限为 0600 的文件；由 systemd timer 每 5 分钟执行。容器应只读挂载整个凭据目录，以便原子替换后的新文件立即可见。角色轮换无需重启 Account/Gateway。`OSSCredentialProvider(load:)` 仍支持装配层注入其他凭据来源。不得将本机 CLI 的临时登录当作长期部署凭据。
 
 运行权限应限制为目标 Bucket 的 `oss:GetBucketAcl`、`oss:GetBucketVersioning`，以及绑定 prefix 下的 `oss:GetObject`、`oss:PutObject`。Bucket 版本控制、ACL、生命周期变更不属于运行权限。
 
 ## 资源扫描配置
 
-`IM_V2_RESOURCE_MODE=enabled` 必须同时配置 `IM_V2_RESOURCE_SCANNER=clamav`、绝对路径 `IM_V2_RESOURCE_CLAMSCAN_EXECUTABLE` 和 `IM_V2_RESOURCE_CLAMAV_DATABASE_DIRECTORY`。Account 的上传扫描与 Gateway 的转发扫描都通过同一装配入口创建 `V2ClamAVResourceScanner`；缺配置、二进制不可用、签名库缺失或启动样本检查不通过时启动失败。本地 EICAR 字符串夹具仅供显式 `IM_V2_LOCAL_MEDIA_MODE=filesystem` 加 `IM_V2_LOCAL_MEDIA_UNSAFE_TEST_ONLY=1` 的测试模式使用。
+`IM_RESOURCE_MODE=enabled` 必须同时配置 `IM_RESOURCE_SCANNER=clamav`、绝对路径 `IM_RESOURCE_CLAMSCAN_EXECUTABLE` 和 `IM_RESOURCE_CLAMAV_DATABASE_DIRECTORY`。Account 的上传扫描与 Gateway 的转发扫描都通过同一装配入口创建 `ClamAVResourceScanner`；缺配置、二进制不可用、签名库缺失或启动样本检查不通过时启动失败。本地 EICAR 字符串夹具仅供显式 `IM_LOCAL_MEDIA_MODE=filesystem` 加 `IM_LOCAL_MEDIA_UNSAFE_TEST_ONLY=1` 的测试模式使用。
 
 运行镜像安装 `clamscan`，签名库由部署环境只读挂载并持续更新，服务不自行下载签名。每次调用只加载官方签名并拒绝超过两天的签名库。启动检查同时要求干净样本通过、完整 EICAR 样本命中 EICAR 签名，使用实际扫描策略；固定探针的单文件限额至少为 68 字节，大小超限告警不能冒充签名检测成功。原生 OSS 验收脚本也要求传入上述三个扫描器变量；历史使用夹具的 OSS 验收不能作为真实 ClamAV 证据。
 
@@ -75,13 +75,13 @@ python3 -m venv /tmp/imv2-oss-capacity
 
 `clamscan` 每次加载签名库，当前并发由已有扫描/转发 Worker 限制。部署须按物理 owner 数及每个 Worker 的并发配置进程总内存、临时磁盘和队列告警，实际签名加载开销、误报、恶意样本覆盖与大对象性能仍需验收。
 
-[真实引擎定向测试](../../IMV2Server/Tests/IMV2ServerTests/V2ClamAVLiveTests.swift) 显式启用后，使用指定引擎和已有签名库，检查启动探针、实际存储字节的干净/EICAR 判定，以及缺失签名库时的启动拒绝。测试不下载或修改传入的签名库，也不启动守护进程：
+[真实引擎定向测试](../../IMServer/Tests/IMServerTests/ClamAVLiveTests.swift) 显式启用后，使用指定引擎和已有签名库，检查启动探针、实际存储字节的干净/EICAR 判定，以及缺失签名库时的启动拒绝。测试不下载或修改传入的签名库，也不启动守护进程：
 
 ```bash
-IM_V2_CLAMAV_LIVE_TEST=1 \
-IM_V2_RESOURCE_CLAMSCAN_EXECUTABLE=/absolute/path/to/clamscan \
-IM_V2_RESOURCE_CLAMAV_DATABASE_DIRECTORY=/absolute/path/to/signatures \
-swift test --package-path IMV2Server --no-parallel --filter V2ClamAVLiveTests
+IM_CLAMAV_LIVE_TEST=1 \
+IM_RESOURCE_CLAMSCAN_EXECUTABLE=/absolute/path/to/clamscan \
+IM_RESOURCE_CLAMAV_DATABASE_DIRECTORY=/absolute/path/to/signatures \
+swift test --package-path IMServer --no-parallel --filter ClamAVLiveTests
 ```
 
 2026-11-01 已使用 ClamAV 1.4.6 与 FreshClam 获取并校验的官方签名库，通过上述 2 个方法；另用过期的官方 `main.cvd` 与相同扫描参数确认退出码 2，未产生通过结论。引擎来自官方 macOS 包，校验发布摘要及 GPG 签名后，仅在临时副本中调整库路径并重新签名运行；未全局安装。该证据覆盖本机适配链路，尚不能代替 Linux 容器、生产签名更新/恢复、误报、并发资源和吞吐验收。详见[扫描验证记录](../verification/resource-scanner-clamav-20261101.json)。
@@ -90,29 +90,29 @@ swift test --package-path IMV2Server --no-parallel --filter V2ClamAVLiveTests
 
 2026-11-01 的逐片 PUT 与暂存回收修复通过 13 个定向测试方法：OSS 分片/Range、本地分片和取消所有权共 10 项（0.042 秒）；原生隔离 PostgreSQL 的发布/清理失败重试、重建、过期租约和 schema/index 准入 2 项（0.324 秒）；本地 HTTP/PostgreSQL 上传链路 1 项、整文件/逐片两个参数用例（最终重跑 0.126 秒，测试入口实际驱动回收 worker，确认上传/导入暂存待办清空且最终下载可用）。OSS 部分使用签名后受控 HTTP 响应，PostgreSQL 是真实临时实例；重建服务对象不等于操作系统杀进程验收。当前构建通过，已扩展显式启用的真实 OSS 分片和 HTTP 测试入口，但该批未运行云端写入、Linux、真实 ClamAV、手机后台或全量测试。以下 2026-10-23/25 的历史云端记录不能替代新增分片路径的现场证据。
 
-2026-10-23 已开通 OSS，创建并通过 API 核验测试 Bucket `imv2-oss-validation-20261023-7f2a9c`：深圳地域、private ACL、Standard、LRS。用户授权本次验证预算为 ¥5；仅使用合成测试字节，不上传个人文件。
+2026-10-23 已开通 OSS，创建并通过 API 核验测试 Bucket `im-oss-validation-20261023-7f2a9c`：深圳地域、private ACL、Standard、LRS。用户授权本次验证预算为 ¥5；仅使用合成测试字节，不上传个人文件。
 
 第一轮真实云端合同测试已通过：180,000 字节写入、同内容幂等重试、拒绝不同内容覆盖、分块读取、删除重试、删除后拒绝写入、预签名直传、取消后旧 URL 返回 409、服务端导入重试。测试结束将涉及对象写为零字节 tombstone。普通/STS/附加头/预签名 URL 的签名使用阿里云官方 SDK 固定向量验证。
 
 显式执行真实测试（使用已登录的本机 CLI，凭据只传给子进程）：
 
 ```sh
-python3 scripts/run_v2_oss_live_tests.py \
-  --bucket imv2-oss-validation-20261023-7f2a9c \
+python3 scripts/run_oss_live_tests.py \
+  --bucket im-oss-validation-20261023-7f2a9c \
   --region cn-shenzhen --aliyun-profile default
 ```
 
-省略 `--aliyun-profile` 时读取调用者的 `IM_V2_OSS_*` 凭据。每次测试使用独立 UUID prefix。普通测试不会自动访问云端；仅 `IM_V2_OSS_LIVE_TEST=1` 启用真实合同测试。该脚本也运行本地存储和分发合同，检查兼容性。
+省略 `--aliyun-profile` 时读取调用者的 `IM_OSS_*` 凭据。每次测试使用独立 UUID prefix。普通测试不会自动访问云端；仅 `IM_OSS_LIVE_TEST=1` 启用真实合同测试。该脚本也运行本地存储和分发合同，检查兼容性。
 
-2026-10-23 的历史回归共 21 项测试、5 个测试套件全部通过（macOS Swift 6.4）。真实 OSS 测试还验证了通用签名下载分发，并暂停已经开始发送的 PUT，在删除同一 key 后恢复发送：旧 PUT 返回 409，后续 inspect 仍返回 notFound。日志为 `/tmp/imv2-oss-race-tests.log`；该次真实测试耗时约 3.9 秒。Account/Gateway 构建、服务端依赖边界、文档链接和运行环境示例检查均通过。
+2026-10-23 的历史回归共 21 项测试、5 个测试套件全部通过（macOS Swift 6.4）。真实 OSS 测试还验证了通用签名下载分发，并暂停已经开始发送的 PUT，在删除同一 key 后恢复发送：旧 PUT 返回 409，后续 inspect 仍返回 notFound。日志为 `/tmp/im-oss-race-tests.log`；该次真实测试耗时约 3.9 秒。Account/Gateway 构建、服务端依赖边界、文档链接和运行环境示例检查均通过。
 
-客户端的通用上传恢复流程已补齐不可覆盖对象的重试：单次 PUT 收到 provider HTTP 409 后进入控制面的 finalize，由服务端验证大小和 SHA-256；不直接判为成功，也不影响分片上传。`V2ResourceStepTests` 的 9 项测试通过，包含单次/分片冲突分支，日志 `/tmp/imv2-oss-client-recovery.log`。
+客户端的通用上传恢复流程已补齐不可覆盖对象的重试：单次 PUT 收到 provider HTTP 409 后进入控制面的 finalize，由服务端验证大小和 SHA-256；不直接判为成功，也不影响分片上传。`ResourceStepTests` 的 9 项测试通过，包含单次/分片冲突分支，日志 `/tmp/im-oss-client-recovery.log`。
 
-HTTP 与 PostgreSQL 集成验证可通过同一脚本追加 `--http-pipeline` 执行；必须显式设置已初始化的隔离数据库 `IMV2_RESOURCE_TEST_DATABASE_URL`，测试仅使用合成数据。该入口覆盖真实 OSS 直传、最终校验、扫描、带 Range 的 HTTP 下载和跨资源导入，认证与 room authorization 使用测试替身，不能替代 App 登录验收。
+HTTP 与 PostgreSQL 集成验证可通过同一脚本追加 `--http-pipeline` 执行；必须显式设置已初始化的隔离数据库 `IM_RESOURCE_TEST_DATABASE_URL`，测试仅使用合成数据。该入口覆盖真实 OSS 直传、最终校验、扫描、带 Range 的 HTTP 下载和跨资源导入，认证与 room authorization 使用测试替身，不能替代 App 登录验收。
 
-HTTP/PostgreSQL + OSS 联调已通过：2 项测试（本地上传含单次和分片两个参数用例），耗时约 2.7 秒，日志 `/tmp/imv2-oss-http-live.log`。共享数据库扫描器的用例已串行隔离，临时验证数据库已删除，云端合成内容已转为零字节 tombstone。
+HTTP/PostgreSQL + OSS 联调已通过：2 项测试（本地上传含单次和分片两个参数用例），耗时约 2.7 秒，日志 `/tmp/im-oss-http-live.log`。共享数据库扫描器的用例已串行隔离，临时验证数据库已删除，云端合成内容已转为零字节 tombstone。
 
-真实原生 ClientKit + 独立 Account/Gateway/PostgreSQL + OSS 网络验收已通过，证据目录 `/tmp/imv2-oss-native-20261023-r2`：`summary.json` 的 `clientExitCode=0`、`requiredTestPassed=true`、`readyAvatars=1`、`variants=2`。资源主场景约 10.2 秒，覆盖真实注册登录、头像上传/处理/绑定、TLS 作者信息分发、128px 图片内容校验、Range 下载、房间附件、消息撤回后停止发新下载能力、拉黑后拒绝访问。其余未启用的扩展场景不可计为已验证。
+真实原生 ClientKit + 独立 Account/Gateway/PostgreSQL + OSS 网络验收已通过，证据目录 `/tmp/im-oss-native-20261023-r2`：`summary.json` 的 `clientExitCode=0`、`requiredTestPassed=true`、`readyAvatars=1`、`variants=2`。资源主场景约 10.2 秒，覆盖真实注册登录、头像上传/处理/绑定、TLS 作者信息分发、128px 图片内容校验、Range 下载、房间附件、消息撤回后停止发新下载能力、拉黑后拒绝访问。其余未启用的扩展场景不可计为已验证。
 
 测试栈已正常关闭；本次 native 前缀中的合成对象已写为 private 零字节 tombstone，前后清单保存在证据目录。客户端日志与 HTTP 聚合统计均可复核。未部署到现有 ECS，未执行 Linux 或 iOS UI 实机验收；上述证据仅证明本次 macOS 原生服务栈与真实云存储的业务链路。
 
@@ -121,10 +121,10 @@ HTTP/PostgreSQL + OSS 联调已通过：2 项测试（本地上传含单次和�
 使用支持 TLS 1.3 的 Python，在已安装 PostgreSQL 命令行工具的 macOS 上运行：
 
 ```sh
-python3 scripts/run_v2_oss_live_tests.py \
-  --bucket imv2-oss-validation-20261023-7f2a9c \
+python3 scripts/run_oss_live_tests.py \
+  --bucket im-oss-validation-20261023-7f2a9c \
   --region cn-shenzhen --aliyun-profile default \
-  --native-output /tmp/imv2-oss-native-evidence
+  --native-output /tmp/im-oss-native-evidence
 ```
 
 输出目录必须不存在。脚本启动独立 PostgreSQL、placement、Account、Gateway 和 HTTPS 入口，运行真正的 ClientKit 网络验收并关闭所建本地服务。服务端使用独立 `validation/native-<uuid>/` 前缀，凭据仅经环境注入服务端。`oss-fixture.json` 记录非敏感的 Bucket 与前缀；云端合成对象需在验收后转成零字节删除标记，不能删除标记后允许旧 capability 重新写入。客户端对 localhost 使用测试 CA，对 OSS 使用系统证书校验。

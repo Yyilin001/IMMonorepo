@@ -1,320 +1,320 @@
 {
   "base": "f1cdd78d6a21bf0ae23da627c0710c65115236aa",
-  "meaning": "explicit Codable declaration or V2Identifier alias; other Sendable types require wire mapping",
+  "meaning": "explicit Codable declaration or Identifier alias; other Sendable types require wire mapping",
   "types": [
     {
       "name": "ClientMessageID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 172,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias ClientMessageID = V2Identifier<ClientMessageIDTag>",
+      "declaration": "public typealias ClientMessageID = Identifier<ClientMessageIDTag>",
       "members": []
     },
     {
       "name": "ContactAliasOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 199,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias ContactAliasOperationID = V2Identifier<ContactAliasOperationIDTag>",
+      "declaration": "public typealias ContactAliasOperationID = Identifier<ContactAliasOperationIDTag>",
       "members": []
     },
     {
       "name": "DeviceID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 169,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias DeviceID = V2Identifier<DeviceIDTag>",
+      "declaration": "public typealias DeviceID = Identifier<DeviceIDTag>",
       "members": []
     },
     {
       "name": "DirectRoomOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 181,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias DirectRoomOperationID = V2Identifier<DirectRoomOperationIDTag>",
+      "declaration": "public typealias DirectRoomOperationID = Identifier<DirectRoomOperationIDTag>",
       "members": []
     },
     {
       "name": "EventID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 171,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias EventID = V2Identifier<EventIDTag>",
+      "declaration": "public typealias EventID = Identifier<EventIDTag>",
       "members": []
     },
     {
       "name": "GroupAnnouncementOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 192,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupAnnouncementOperationID = V2Identifier<GroupAnnouncementOperationIDTag>",
+      "declaration": "public typealias GroupAnnouncementOperationID = Identifier<GroupAnnouncementOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupAvatarOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "line": 4,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupAvatarOperationID = V2Identifier<GroupAvatarOperationIDTag>",
+      "declaration": "public typealias GroupAvatarOperationID = Identifier<GroupAvatarOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupInviteID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 203,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupInviteID = V2Identifier<GroupInviteIDTag>",
+      "declaration": "public typealias GroupInviteID = Identifier<GroupInviteIDTag>",
       "members": []
     },
     {
       "name": "GroupInviteOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 204,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupInviteOperationID = V2Identifier<GroupInviteOperationIDTag>",
+      "declaration": "public typealias GroupInviteOperationID = Identifier<GroupInviteOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupJoinDecisionOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 207,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupJoinDecisionOperationID = V2Identifier<GroupJoinDecisionOperationIDTag>",
+      "declaration": "public typealias GroupJoinDecisionOperationID = Identifier<GroupJoinDecisionOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupJoinRequestID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 205,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupJoinRequestID = V2Identifier<GroupJoinRequestIDTag>",
+      "declaration": "public typealias GroupJoinRequestID = Identifier<GroupJoinRequestIDTag>",
       "members": []
     },
     {
       "name": "GroupJoinRequestOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 206,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupJoinRequestOperationID = V2Identifier<GroupJoinRequestOperationIDTag>",
+      "declaration": "public typealias GroupJoinRequestOperationID = Identifier<GroupJoinRequestOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupNicknameOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 200,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupNicknameOperationID = V2Identifier<GroupNicknameOperationIDTag>",
+      "declaration": "public typealias GroupNicknameOperationID = Identifier<GroupNicknameOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupPermissionOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 193,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupPermissionOperationID = V2Identifier<GroupPermissionOperationIDTag>",
+      "declaration": "public typealias GroupPermissionOperationID = Identifier<GroupPermissionOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupRoleOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 194,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupRoleOperationID = V2Identifier<GroupRoleOperationIDTag>",
+      "declaration": "public typealias GroupRoleOperationID = Identifier<GroupRoleOperationIDTag>",
       "members": []
     },
     {
       "name": "GroupRoomOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 182,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias GroupRoomOperationID = V2Identifier<GroupRoomOperationIDTag>",
+      "declaration": "public typealias GroupRoomOperationID = Identifier<GroupRoomOperationIDTag>",
       "members": []
     },
     {
-      "name": "IMV2Envelope",
-      "target": "IMV2RealtimeProtocol",
-      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "name": "IMEnvelope",
+      "target": "IMRealtimeProtocol",
+      "path": "IMCore/Sources/IMRealtimeProtocol/Generated/Protobuf/im_realtime/realtime.pb.swift",
       "line": 540,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public nonisolated struct IMV2Envelope: Sendable",
+      "declaration": "public nonisolated struct IMEnvelope: Sendable",
       "members": [
         "public var requestID: UInt64 = 0",
         "public var protocolVersion: UInt32 = 0",
-        "public var body: IMV2Envelope.OneOf_Body? = nil",
-        "public var clientHello: IMV2ClientHello {",
-        "public var serverHello: IMV2ServerHello {",
-        "public var authenticate: IMV2Authenticate {",
-        "public var authenticated: IMV2Authenticated {",
-        "public var heartbeat: IMV2Heartbeat {",
-        "public var heartbeatAck: IMV2HeartbeatAck {",
-        "public var sendMessage: IMV2SendMessage {",
-        "public var messageAccepted: IMV2MessageAccepted {",
-        "public var changeRoomMembership: IMV2ChangeRoomMembership {",
-        "public var membershipChanged: IMV2MembershipChanged {",
-        "public var withdrawMessage: IMV2WithdrawMessage {",
-        "public var messageWithdrawn: IMV2MessageWithdrawn {",
-        "public var changeMessageReaction: IMV2ChangeMessageReaction {",
-        "public var messageReactionChanged: IMV2MessageReactionChanged {",
-        "public var editMessage: IMV2EditMessage {",
-        "public var messageEdited: IMV2MessageEdited {",
-        "public var syncPull: IMV2SyncPull {",
-        "public var syncBatch: IMV2SyncBatch {",
-        "public var syncAck: IMV2SyncAck {",
-        "public var resetRequired: IMV2ResetRequired {",
-        "public var snapshotAck: IMV2SnapshotAck {",
-        "public var acknowledged: IMV2Acknowledged {",
-        "public var syncSnapshot: IMV2SyncSnapshot {",
-        "public var snapshotManifest: IMV2SnapshotManifest {",
-        "public var snapshotPagePull: IMV2SnapshotPagePull {",
-        "public var snapshotPage: IMV2SnapshotPage {",
-        "public var syncAvailable: IMV2SyncAvailable {",
-        "public var recordReadReceipt: IMV2RecordReadReceipt {",
-        "public var readReceiptRecorded: IMV2ReadReceiptRecorded {",
-        "public var openDirectRoom: IMV2OpenDirectRoom {",
-        "public var directRoomOpened: IMV2DirectRoomOpened {",
-        "public var setStrangerMessagePermission: IMV2SetStrangerMessagePermission {",
-        "public var strangerMessagePermissionSet: IMV2StrangerMessagePermissionSet {",
-        "public var changeRelationship: IMV2ChangeRelationship {",
-        "public var relationshipChanged: IMV2RelationshipChanged {",
-        "public var changeUserBlock: IMV2ChangeUserBlock {",
-        "public var userBlockChanged: IMV2UserBlockChanged {",
-        "public var moderateMessage: IMV2ModerateMessage {",
-        "public var messageRedacted: IMV2MessageRedacted {",
-        "public var muteMember: IMV2MuteMember {",
-        "public var memberMuted: IMV2MemberMuted {",
-        "public var moderateMemberRemoval: IMV2ModerateMemberRemoval {",
-        "public var memberRemovedByModerator: IMV2MemberRemovedByModerator {",
-        "public var groupRoomCreated: IMV2GroupRoomCreated {",
-        "public var listRoomMembers: IMV2ListRoomMembers {",
-        "public var roomMembersPage: IMV2RoomMembersPage {",
-        "public var groupEventPull: IMV2GroupEventPull {",
-        "public var groupEventPage: IMV2GroupEventPage {",
-        "public var groupEventSubscribe: IMV2GroupEventSubscribe {",
-        "public var groupEventSubscribed: IMV2GroupEventSubscribed {",
-        "public var groupEventUnsubscribe: IMV2GroupEventUnsubscribe {",
-        "public var groupEventAvailable: IMV2GroupEventAvailable {",
-        "public var beginGroupRoomCreation: IMV2BeginGroupRoomCreation {",
-        "public var groupRoomCreationPrepared: IMV2GroupRoomCreationPrepared {",
-        "public var appendGroupRoomCreationMembers: IMV2AppendGroupRoomCreationMembers {",
-        "public var groupRoomCreationMembersAppended: IMV2GroupRoomCreationMembersAppended {",
-        "public var finalizeGroupRoomCreation: IMV2FinalizeGroupRoomCreation {",
-        "public var cancelGroupRoomCreation: IMV2CancelGroupRoomCreation {",
-        "public var groupRoomCreationCancelled: IMV2GroupRoomCreationCancelled {",
-        "public var setUserAddPermission: IMV2SetUserAddPermission {",
-        "public var userAddPermissionSet: IMV2UserAddPermissionSet {",
-        "public var setReadReceiptPreferences: IMV2SetReadReceiptPreferences {",
-        "public var readReceiptPreferencesSet: IMV2ReadReceiptPreferencesSet {",
-        "public var listReadReceiptReaders: IMV2ListReadReceiptReaders {",
-        "public var readReceiptReadersPage: IMV2ReadReceiptReadersPage {",
-        "public var setLiveActivityPreferences: IMV2SetLiveActivityPreferences {",
-        "public var liveActivityPreferencesSet: IMV2LiveActivityPreferencesSet {",
-        "public var subscribePresence: IMV2SubscribePresence {",
-        "public var presenceSubscribed: IMV2PresenceSubscribed {",
-        "public var unsubscribePresence: IMV2UnsubscribePresence {",
-        "public var subscribeTyping: IMV2SubscribeTyping {",
-        "public var unsubscribeTyping: IMV2UnsubscribeTyping {",
-        "public var setTypingState: IMV2SetTypingState {",
-        "public var typingStateChanged: IMV2TypingStateChanged {",
-        "public var presenceChanged: IMV2PresenceChanged {",
-        "public var error: IMV2Error {",
-        "public var getLiveActivityPreferences: IMV2GetLiveActivityPreferences {",
-        "public var liveActivityPreferences: IMV2LiveActivityPreferences {",
-        "public var setConversationState: IMV2SetConversationState {",
-        "public var conversationStateSet: IMV2ConversationStateSet {",
-        "public var setMessageFavorite: IMV2SetMessageFavorite {",
-        "public var messageFavoriteChanged: IMV2MessageFavoriteChanged {",
-        "public var setPinnedMessage: IMV2SetPinnedMessage {",
-        "public var pinnedMessageChanged: IMV2PinnedMessageChanged {",
-        "public var setGroupAnnouncement: IMV2SetGroupAnnouncement {",
-        "public var groupAnnouncementChanged: IMV2GroupAnnouncementChanged {",
-        "public var setGroupRolePermissions: IMV2SetGroupRolePermissions {",
-        "public var groupRolePermissionsChanged: IMV2GroupRolePermissionsChanged {",
-        "public var changeGroupMemberRole: IMV2ChangeGroupMemberRole {",
-        "public var groupMemberRoleChanged: IMV2GroupMemberRoleChanged {",
-        "public var forwardMessages: IMV2ForwardMessages {",
-        "public var messagesForwarded: IMV2MessagesForwarded {",
-        "public var getGroupRolePolicyBaseline: IMV2GetGroupRolePolicyBaseline {",
-        "public var groupRolePolicyBaseline: IMV2GroupRolePolicyBaseline {",
-        "public var userRoomDirectoryList: IMV2UserRoomDirectoryList {",
-        "public var userRoomDirectoryPage: IMV2UserRoomDirectoryPage {",
-        "public var roomSyncStateBatch: IMV2RoomSyncStateBatch {",
-        "public var roomSyncStateBatchResult: IMV2RoomSyncStateBatchResult {",
-        "public var accountRoomChangesStart: IMV2AccountRoomChangesStart {",
-        "public var accountRoomChangesReady: IMV2AccountRoomChangesReady {",
-        "public var accountRoomChanged: IMV2AccountRoomChanged {",
-        "public var accountRoomResyncRequired: IMV2AccountRoomResyncRequired {",
-        "public var roomLatestVisibleBatch: IMV2RoomLatestVisibleBatch {",
-        "public var roomLatestVisibleBatchResult: IMV2RoomLatestVisibleBatchResult {",
+        "public var body: IMEnvelope.OneOf_Body? = nil",
+        "public var clientHello: IMClientHello {",
+        "public var serverHello: IMServerHello {",
+        "public var authenticate: IMAuthenticate {",
+        "public var authenticated: IMAuthenticated {",
+        "public var heartbeat: IMHeartbeat {",
+        "public var heartbeatAck: IMHeartbeatAck {",
+        "public var sendMessage: IMSendMessage {",
+        "public var messageAccepted: IMMessageAccepted {",
+        "public var changeRoomMembership: IMChangeRoomMembership {",
+        "public var membershipChanged: IMMembershipChanged {",
+        "public var withdrawMessage: IMWithdrawMessage {",
+        "public var messageWithdrawn: IMMessageWithdrawn {",
+        "public var changeMessageReaction: IMChangeMessageReaction {",
+        "public var messageReactionChanged: IMMessageReactionChanged {",
+        "public var editMessage: IMEditMessage {",
+        "public var messageEdited: IMMessageEdited {",
+        "public var syncPull: IMSyncPull {",
+        "public var syncBatch: IMSyncBatch {",
+        "public var syncAck: IMSyncAck {",
+        "public var resetRequired: IMResetRequired {",
+        "public var snapshotAck: IMSnapshotAck {",
+        "public var acknowledged: IMAcknowledged {",
+        "public var syncSnapshot: IMSyncSnapshot {",
+        "public var snapshotManifest: IMSnapshotManifest {",
+        "public var snapshotPagePull: IMSnapshotPagePull {",
+        "public var snapshotPage: IMSnapshotPage {",
+        "public var syncAvailable: IMSyncAvailable {",
+        "public var recordReadReceipt: IMRecordReadReceipt {",
+        "public var readReceiptRecorded: IMReadReceiptRecorded {",
+        "public var openDirectRoom: IMOpenDirectRoom {",
+        "public var directRoomOpened: IMDirectRoomOpened {",
+        "public var setStrangerMessagePermission: IMSetStrangerMessagePermission {",
+        "public var strangerMessagePermissionSet: IMStrangerMessagePermissionSet {",
+        "public var changeRelationship: IMChangeRelationship {",
+        "public var relationshipChanged: IMRelationshipChanged {",
+        "public var changeUserBlock: IMChangeUserBlock {",
+        "public var userBlockChanged: IMUserBlockChanged {",
+        "public var moderateMessage: IMModerateMessage {",
+        "public var messageRedacted: IMMessageRedacted {",
+        "public var muteMember: IMMuteMember {",
+        "public var memberMuted: IMMemberMuted {",
+        "public var moderateMemberRemoval: IMModerateMemberRemoval {",
+        "public var memberRemovedByModerator: IMMemberRemovedByModerator {",
+        "public var groupRoomCreated: IMGroupRoomCreated {",
+        "public var listRoomMembers: IMListRoomMembers {",
+        "public var roomMembersPage: IMRoomMembersPage {",
+        "public var groupEventPull: IMGroupEventPull {",
+        "public var groupEventPage: IMGroupEventPage {",
+        "public var groupEventSubscribe: IMGroupEventSubscribe {",
+        "public var groupEventSubscribed: IMGroupEventSubscribed {",
+        "public var groupEventUnsubscribe: IMGroupEventUnsubscribe {",
+        "public var groupEventAvailable: IMGroupEventAvailable {",
+        "public var beginGroupRoomCreation: IMBeginGroupRoomCreation {",
+        "public var groupRoomCreationPrepared: IMGroupRoomCreationPrepared {",
+        "public var appendGroupRoomCreationMembers: IMAppendGroupRoomCreationMembers {",
+        "public var groupRoomCreationMembersAppended: IMGroupRoomCreationMembersAppended {",
+        "public var finalizeGroupRoomCreation: IMFinalizeGroupRoomCreation {",
+        "public var cancelGroupRoomCreation: IMCancelGroupRoomCreation {",
+        "public var groupRoomCreationCancelled: IMGroupRoomCreationCancelled {",
+        "public var setUserAddPermission: IMSetUserAddPermission {",
+        "public var userAddPermissionSet: IMUserAddPermissionSet {",
+        "public var setReadReceiptPreferences: IMSetReadReceiptPreferences {",
+        "public var readReceiptPreferencesSet: IMReadReceiptPreferencesSet {",
+        "public var listReadReceiptReaders: IMListReadReceiptReaders {",
+        "public var readReceiptReadersPage: IMReadReceiptReadersPage {",
+        "public var setLiveActivityPreferences: IMSetLiveActivityPreferences {",
+        "public var liveActivityPreferencesSet: IMLiveActivityPreferencesSet {",
+        "public var subscribePresence: IMSubscribePresence {",
+        "public var presenceSubscribed: IMPresenceSubscribed {",
+        "public var unsubscribePresence: IMUnsubscribePresence {",
+        "public var subscribeTyping: IMSubscribeTyping {",
+        "public var unsubscribeTyping: IMUnsubscribeTyping {",
+        "public var setTypingState: IMSetTypingState {",
+        "public var typingStateChanged: IMTypingStateChanged {",
+        "public var presenceChanged: IMPresenceChanged {",
+        "public var error: IMError {",
+        "public var getLiveActivityPreferences: IMGetLiveActivityPreferences {",
+        "public var liveActivityPreferences: IMLiveActivityPreferences {",
+        "public var setConversationState: IMSetConversationState {",
+        "public var conversationStateSet: IMConversationStateSet {",
+        "public var setMessageFavorite: IMSetMessageFavorite {",
+        "public var messageFavoriteChanged: IMMessageFavoriteChanged {",
+        "public var setPinnedMessage: IMSetPinnedMessage {",
+        "public var pinnedMessageChanged: IMPinnedMessageChanged {",
+        "public var setGroupAnnouncement: IMSetGroupAnnouncement {",
+        "public var groupAnnouncementChanged: IMGroupAnnouncementChanged {",
+        "public var setGroupRolePermissions: IMSetGroupRolePermissions {",
+        "public var groupRolePermissionsChanged: IMGroupRolePermissionsChanged {",
+        "public var changeGroupMemberRole: IMChangeGroupMemberRole {",
+        "public var groupMemberRoleChanged: IMGroupMemberRoleChanged {",
+        "public var forwardMessages: IMForwardMessages {",
+        "public var messagesForwarded: IMMessagesForwarded {",
+        "public var getGroupRolePolicyBaseline: IMGetGroupRolePolicyBaseline {",
+        "public var groupRolePolicyBaseline: IMGroupRolePolicyBaseline {",
+        "public var userRoomDirectoryList: IMUserRoomDirectoryList {",
+        "public var userRoomDirectoryPage: IMUserRoomDirectoryPage {",
+        "public var roomSyncStateBatch: IMRoomSyncStateBatch {",
+        "public var roomSyncStateBatchResult: IMRoomSyncStateBatchResult {",
+        "public var accountRoomChangesStart: IMAccountRoomChangesStart {",
+        "public var accountRoomChangesReady: IMAccountRoomChangesReady {",
+        "public var accountRoomChanged: IMAccountRoomChanged {",
+        "public var accountRoomResyncRequired: IMAccountRoomResyncRequired {",
+        "public var roomLatestVisibleBatch: IMRoomLatestVisibleBatch {",
+        "public var roomLatestVisibleBatchResult: IMRoomLatestVisibleBatchResult {",
         "public var unknownFields = SwiftProtobuf.UnknownStorage()"
       ]
     },
     {
-      "name": "IMV2RoomLatestVisibleBatch",
-      "target": "IMV2RealtimeProtocol",
-      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "name": "IMRoomLatestVisibleBatch",
+      "target": "IMRealtimeProtocol",
+      "path": "IMCore/Sources/IMRealtimeProtocol/Generated/Protobuf/im_realtime/realtime.pb.swift",
       "line": 3900,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public nonisolated struct IMV2RoomLatestVisibleBatch: Sendable",
+      "declaration": "public nonisolated struct IMRoomLatestVisibleBatch: Sendable",
       "members": [
         "public var roomIds: [String] = []",
         "public var unknownFields = SwiftProtobuf.UnknownStorage()"
       ]
     },
     {
-      "name": "IMV2RoomSyncStateBatch",
-      "target": "IMV2RealtimeProtocol",
-      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "name": "IMRoomSyncStateBatch",
+      "target": "IMRealtimeProtocol",
+      "path": "IMCore/Sources/IMRealtimeProtocol/Generated/Protobuf/im_realtime/realtime.pb.swift",
       "line": 2979,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public nonisolated struct IMV2RoomSyncStateBatch: Sendable",
+      "declaration": "public nonisolated struct IMRoomSyncStateBatch: Sendable",
       "members": [
         "public var roomIds: [String] = []",
         "public var unknownFields = SwiftProtobuf.UnknownStorage()"
       ]
     },
     {
-      "name": "IMV2UserRoomDirectoryList",
-      "target": "IMV2RealtimeProtocol",
-      "path": "IMV2Core/Sources/IMV2RealtimeProtocol/Generated/Protobuf/im_realtime/v2/im_v2.pb.swift",
+      "name": "IMUserRoomDirectoryList",
+      "target": "IMRealtimeProtocol",
+      "path": "IMCore/Sources/IMRealtimeProtocol/Generated/Protobuf/im_realtime/realtime.pb.swift",
       "line": 2930,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public nonisolated struct IMV2UserRoomDirectoryList: Sendable",
+      "declaration": "public nonisolated struct IMUserRoomDirectoryList: Sendable",
       "members": [
         "public var cursor: String = String()",
         "public var pageSize: UInt32 = 0",
@@ -323,205 +323,205 @@
     },
     {
       "name": "MediaDownloadSessionID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 202,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MediaDownloadSessionID = V2Identifier<MediaDownloadSessionIDTag>",
+      "declaration": "public typealias MediaDownloadSessionID = Identifier<MediaDownloadSessionIDTag>",
       "members": []
     },
     {
       "name": "MediaID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 196,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MediaID = V2Identifier<MediaIDTag>",
+      "declaration": "public typealias MediaID = Identifier<MediaIDTag>",
       "members": []
     },
     {
       "name": "MediaUploadOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 197,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MediaUploadOperationID = V2Identifier<MediaUploadOperationIDTag>",
+      "declaration": "public typealias MediaUploadOperationID = Identifier<MediaUploadOperationIDTag>",
       "members": []
     },
     {
       "name": "MediaUploadSessionID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 201,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MediaUploadSessionID = V2Identifier<MediaUploadSessionIDTag>",
+      "declaration": "public typealias MediaUploadSessionID = Identifier<MediaUploadSessionIDTag>",
       "members": []
     },
     {
       "name": "MembershipOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 175,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MembershipOperationID = V2Identifier<MembershipOperationIDTag>",
+      "declaration": "public typealias MembershipOperationID = Identifier<MembershipOperationIDTag>",
       "members": []
     },
     {
       "name": "MessageEditOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 179,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MessageEditOperationID = V2Identifier<MessageEditOperationIDTag>",
+      "declaration": "public typealias MessageEditOperationID = Identifier<MessageEditOperationIDTag>",
       "members": []
     },
     {
       "name": "MessageForwardOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 195,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MessageForwardOperationID = V2Identifier<MessageForwardOperationIDTag>",
+      "declaration": "public typealias MessageForwardOperationID = Identifier<MessageForwardOperationIDTag>",
       "members": []
     },
     {
       "name": "MessageID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 170,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MessageID = V2Identifier<MessageIDTag>",
+      "declaration": "public typealias MessageID = Identifier<MessageIDTag>",
       "members": []
     },
     {
       "name": "MessageReactionOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 178,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MessageReactionOperationID = V2Identifier<MessageReactionOperationIDTag>",
+      "declaration": "public typealias MessageReactionOperationID = Identifier<MessageReactionOperationIDTag>",
       "members": []
     },
     {
       "name": "MessageWithdrawalOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 176,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias MessageWithdrawalOperationID = V2Identifier<MessageWithdrawalOperationIDTag>",
+      "declaration": "public typealias MessageWithdrawalOperationID = Identifier<MessageWithdrawalOperationIDTag>",
       "members": []
     },
     {
       "name": "ModerationOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 177,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias ModerationOperationID = V2Identifier<ModerationOperationIDTag>",
+      "declaration": "public typealias ModerationOperationID = Identifier<ModerationOperationIDTag>",
       "members": []
     },
     {
       "name": "PinnedMessageOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 191,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias PinnedMessageOperationID = V2Identifier<PinnedMessageOperationIDTag>",
+      "declaration": "public typealias PinnedMessageOperationID = Identifier<PinnedMessageOperationIDTag>",
       "members": []
     },
     {
       "name": "ReadReceiptOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 180,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias ReadReceiptOperationID = V2Identifier<ReadReceiptOperationIDTag>",
+      "declaration": "public typealias ReadReceiptOperationID = Identifier<ReadReceiptOperationIDTag>",
       "members": []
     },
     {
       "name": "ReadReceiptPreferenceOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 185,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias ReadReceiptPreferenceOperationID = V2Identifier<ReadReceiptPreferenceOperationIDTag>",
+      "declaration": "public typealias ReadReceiptPreferenceOperationID = Identifier<ReadReceiptPreferenceOperationIDTag>",
       "members": []
     },
     {
       "name": "RoomID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 167,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias RoomID = V2Identifier<RoomIDTag>",
+      "declaration": "public typealias RoomID = Identifier<RoomIDTag>",
       "members": []
     },
     {
       "name": "StrangerMessagePreferenceOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 183,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias StrangerMessagePreferenceOperationID = V2Identifier<StrangerMessagePreferenceOperationIDTag>",
+      "declaration": "public typealias StrangerMessagePreferenceOperationID = Identifier<StrangerMessagePreferenceOperationIDTag>",
       "members": []
     },
     {
       "name": "UserAddPreferenceOperationID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 184,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias UserAddPreferenceOperationID = V2Identifier<UserAddPreferenceOperationIDTag>",
+      "declaration": "public typealias UserAddPreferenceOperationID = Identifier<UserAddPreferenceOperationIDTag>",
       "members": []
     },
     {
       "name": "UserID",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Identifiers.swift",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Identifiers.swift",
       "line": 168,
       "kind": "typealias",
       "explicitCodable": true,
-      "declaration": "public typealias UserID = V2Identifier<UserIDTag>",
+      "declaration": "public typealias UserID = Identifier<UserIDTag>",
       "members": []
     },
     {
-      "name": "V2AcceptanceIdentifiers",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageAcceptance.swift",
+      "name": "AcceptanceIdentifiers",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/SendMessageAcceptance.swift",
       "line": 416,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AcceptanceIdentifiers: Equatable, Sendable",
+      "declaration": "public struct AcceptanceIdentifiers: Equatable, Sendable",
       "members": [
         "public let messageID: MessageID",
         "public let eventID: EventID"
       ]
     },
     {
-      "name": "V2AcceptedMessage",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageAcceptance.swift",
+      "name": "AcceptedMessage",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/SendMessageAcceptance.swift",
       "line": 257,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AcceptedMessage: Equatable, Sendable",
+      "declaration": "public struct AcceptedMessage: Equatable, Sendable",
       "members": [
         "public let messageID: MessageID",
         "public let roomID: RoomID",
@@ -530,12 +530,12 @@
         "public let senderUserID: UserID",
         "public let clientMessageID: ClientMessageID",
         "public let text: String",
-        "public let media: [V2MediaReference]",
-        "public let mediaPresentations: [V2MediaPresentation]",
-        "public let mentions: [V2MentionTarget]",
-        "public let entities: [V2MessageEntity]",
-        "public let replyTo: V2MessageReplyReference?",
-        "public let groupCapacityClass: V2GroupCapacityClass?",
+        "public let media: [MediaReference]",
+        "public let mediaPresentations: [MediaPresentation]",
+        "public let mentions: [MentionTarget]",
+        "public let entities: [MessageEntity]",
+        "public let replyTo: MessageReplyReference?",
+        "public let groupCapacityClass: GroupCapacityClass?",
         "public let sourceEventID: EventID?",
         "public let acceptedMembershipRevision: UInt64?",
         "public let directRecipientUserID: UserID?",
@@ -544,13 +544,13 @@
       ]
     },
     {
-      "name": "V2AccountKind",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/PublicIdentity.swift",
+      "name": "AccountKind",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/PublicIdentity.swift",
       "line": 6,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2AccountKind: String, Codable, CaseIterable, Equatable, Sendable",
+      "declaration": "public enum AccountKind: String, Codable, CaseIterable, Equatable, Sendable",
       "members": [
         "case regular",
         "case system",
@@ -558,53 +558,53 @@
       ]
     },
     {
-      "name": "V2ActorGroupAvatarRecoveryWire",
-      "target": "IMV2ActorContracts",
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Administration/V2RoomAdministrationCommandWire.swift",
+      "name": "ActorGroupAvatarRecoveryWire",
+      "target": "IMActorContracts",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Administration/RoomAdministrationCommandWire.swift",
       "line": 25,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ActorGroupAvatarRecoveryWire: Codable, Equatable, Sendable {",
+      "declaration": "public struct ActorGroupAvatarRecoveryWire: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2ActorGroupAvatarVisibilitySnapshotWire",
-      "target": "IMV2ActorContracts",
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/MediaAuthorization/V2ActorRoomMediaAuthorizationWire.swift",
+      "name": "ActorGroupAvatarVisibilitySnapshotWire",
+      "target": "IMActorContracts",
+      "path": "IMServer/Sources/IMActorContracts/Wire/MediaAuthorization/ActorRoomMediaAuthorizationWire.swift",
       "line": 83,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ActorGroupAvatarVisibilitySnapshotWire: Codable, Equatable, Sendable {",
+      "declaration": "public struct ActorGroupAvatarVisibilitySnapshotWire: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2ActorGroupAvatarVisibilityWire",
-      "target": "IMV2ActorContracts",
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/MediaAuthorization/V2ActorRoomMediaAuthorizationWire.swift",
+      "name": "ActorGroupAvatarVisibilityWire",
+      "target": "IMActorContracts",
+      "path": "IMServer/Sources/IMActorContracts/Wire/MediaAuthorization/ActorRoomMediaAuthorizationWire.swift",
       "line": 74,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ActorGroupAvatarVisibilityWire: Codable, Equatable, Sendable {",
+      "declaration": "public struct ActorGroupAvatarVisibilityWire: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2ActorGroupAvatarWire",
-      "target": "IMV2ActorContracts",
-      "path": "IMV2Server/Sources/IMV2ActorContracts/Wire/Administration/V2RoomAdministrationCommandWire.swift",
+      "name": "ActorGroupAvatarWire",
+      "target": "IMActorContracts",
+      "path": "IMServer/Sources/IMActorContracts/Wire/Administration/RoomAdministrationCommandWire.swift",
       "line": 16,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ActorGroupAvatarWire: Codable, Equatable, Sendable {",
+      "declaration": "public struct ActorGroupAvatarWire: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2AuthenticatedMessageEdit",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageEditOutcomes.swift",
+      "name": "AuthenticatedMessageEdit",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageEditOutcomes.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedMessageEdit: Sendable",
+      "declaration": "public struct AuthenticatedMessageEdit: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -615,38 +615,38 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2EditMessageCommand"
+        "EditMessageCommand"
       ]
     },
     {
-      "name": "V2AuthenticatedMessageReaction",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageReactionOutcomes.swift",
+      "name": "AuthenticatedMessageReaction",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedMessageReaction: Sendable",
+      "declaration": "public struct AuthenticatedMessageReaction: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: MessageReactionOperationID",
         "public let messageID: MessageID",
         "public let reaction: String",
-        "public let action: V2MessageReactionAction"
+        "public let action: MessageReactionAction"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2ChangeMessageReactionCommand"
+        "ChangeMessageReactionCommand"
       ]
     },
     {
-      "name": "V2AuthenticatedMessageWithdrawal",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageWithdrawalOutcomes.swift",
+      "name": "AuthenticatedMessageWithdrawal",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageWithdrawalOutcomes.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedMessageWithdrawal: Sendable",
+      "declaration": "public struct AuthenticatedMessageWithdrawal: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -656,40 +656,40 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2WithdrawMessageCommand"
+        "WithdrawMessageCommand"
       ]
     },
     {
-      "name": "V2AuthenticatedModeration",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2ModerationService.swift",
+      "name": "AuthenticatedModeration",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/ModerationService.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedModeration: Sendable",
+      "declaration": "public struct AuthenticatedModeration: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: ModerationOperationID",
-        "public let action: V2ModerationAction",
+        "public let action: ModerationAction",
         "public let targetUserID: UserID?",
         "public let messageID: MessageID?",
         "public let muteUntil: Date?",
-        "public let reasonCode: V2ModerationReasonCode"
+        "public let reasonCode: ModerationReasonCode"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2TrustedSafetyModeration"
+        "TrustedSafetyModeration"
       ]
     },
     {
-      "name": "V2AuthenticatedReadReceipt",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "AuthenticatedReadReceipt",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedReadReceipt: Sendable",
+      "declaration": "public struct AuthenticatedReadReceipt: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -698,85 +698,85 @@
       ]
     },
     {
-      "name": "V2AuthenticatedSendMessage",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2SendMessageContracts.swift",
+      "name": "AuthenticatedSendMessage",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/SendMessageContracts.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2AuthenticatedSendMessage: Sendable",
+      "declaration": "public struct AuthenticatedSendMessage: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let clientMessageID: ClientMessageID",
         "public let text: String",
-        "public let media: [V2MediaReference]",
-        "public let mentions: [V2MentionTarget]",
-        "public let entities: [V2MessageEntity]",
-        "public let replyTo: V2MessageReplyReference?"
+        "public let media: [MediaReference]",
+        "public let mentions: [MentionTarget]",
+        "public let entities: [MessageEntity]",
+        "public let replyTo: MessageReplyReference?"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2SendMessageCommand"
+        "SendMessageCommand"
       ],
-      "note": "生产接口使用 V2SendMessageCommand；旧输入仅保留于测试辅助服务。"
+      "note": "生产接口使用 SendMessageCommand；旧输入仅保留于测试辅助服务。"
     },
     {
-      "name": "V2CapacityProfile",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2SendMessageContracts.swift",
+      "name": "CapacityProfile",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/SendMessageContracts.swift",
       "line": 118,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2CapacityProfile: Equatable, Sendable",
+      "declaration": "public struct CapacityProfile: Equatable, Sendable",
       "members": [
         "public let id: String",
         "public let limits: RoomCapacityProfile"
       ]
     },
     {
-      "name": "V2ChangeMessageReactionCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageReaction.swift",
+      "name": "ChangeMessageReactionCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
       "line": 22,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ChangeMessageReactionCommand: Equatable, Sendable",
+      "declaration": "public struct ChangeMessageReactionCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: MessageReactionOperationID",
         "public let messageID: MessageID",
         "public let reaction: String",
-        "public let action: V2MessageReactionAction"
+        "public let action: MessageReactionAction"
       ]
     },
     {
-      "name": "V2ChangeRoomMembershipCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomMembership.swift",
+      "name": "ChangeRoomMembershipCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomMembership.swift",
       "line": 24,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ChangeRoomMembershipCommand: Equatable, Sendable",
+      "declaration": "public struct ChangeRoomMembershipCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: MembershipOperationID",
         "public let targetUserID: UserID",
-        "public let action: V2RoomMembershipAction",
-        "public let expectedRevision: V2MembershipRevision",
+        "public let action: RoomMembershipAction",
+        "public let expectedRevision: MembershipRevision",
         "public var expectedMembershipRevision: UInt64 { expectedRevision.rawValue }"
       ]
     },
     {
-      "name": "V2ClaimedMediaDownload",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MediaProviderSessionService.swift",
+      "name": "ClaimedMediaDownload",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MediaProviderSessionService.swift",
       "line": 20,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ClaimedMediaDownload: Equatable, Sendable",
+      "declaration": "public struct ClaimedMediaDownload: Equatable, Sendable",
       "members": [
         "public let mediaID: MediaID",
         "public let downloadSessionID: MediaDownloadSessionID",
@@ -785,54 +785,54 @@
       ]
     },
     {
-      "name": "V2CommandAdmissionUnavailableReason",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/CommandAdmission.swift",
+      "name": "CommandAdmissionUnavailableReason",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/CommandAdmission.swift",
       "line": 112,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2CommandAdmissionUnavailableReason: Equatable, Sendable",
+      "declaration": "public enum CommandAdmissionUnavailableReason: Equatable, Sendable",
       "members": [
         "case missingShardLease",
         "case expiredShardLease"
       ]
     },
     {
-      "name": "V2ContactAlias",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ProfilePresentation.swift",
+      "name": "ContactAlias",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ProfilePresentation.swift",
       "line": 221,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ContactAlias: Codable, Equatable, Sendable",
+      "declaration": "public struct ContactAlias: Codable, Equatable, Sendable",
       "members": [
         "public let ownerUserID: UserID",
         "public let targetUserID: UserID",
         "public let remarkName: String?",
-        "public let revision: V2ProfileRevision"
+        "public let revision: ProfileRevision"
       ]
     },
     {
-      "name": "V2ContactAliasPage",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ProfilePresentationService.swift",
+      "name": "ContactAliasPage",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ProfilePresentationService.swift",
       "line": 57,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ContactAliasPage: Equatable, Sendable",
+      "declaration": "public struct ContactAliasPage: Equatable, Sendable",
       "members": [
-        "public let values: [V2ContactAlias]",
+        "public let values: [ContactAlias]",
         "public let nextCursor: UserID?"
       ]
     },
     {
-      "name": "V2ContentReviewFinding",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewFinding",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 42,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ContentReviewFinding: Equatable, Sendable",
+      "declaration": "public struct ContentReviewFinding: Equatable, Sendable",
       "members": [
         "public let category: String",
         "public let severity: Int",
@@ -840,13 +840,13 @@
       ]
     },
     {
-      "name": "V2ContentReviewInput",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewInput",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ContentReviewInput: Sendable",
+      "declaration": "public struct ContentReviewInput: Sendable",
       "members": [
         "public let messageID: MessageID",
         "public let roomID: RoomID",
@@ -856,28 +856,28 @@
       ]
     },
     {
-      "name": "V2ContentReviewLease",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewLease",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 126,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ContentReviewLease: Sendable",
+      "declaration": "public struct ContentReviewLease: Sendable",
       "members": [
-        "public let input: V2ContentReviewInput",
+        "public let input: ContentReviewInput",
         "public let claimToken: UUID",
         "public let attempt: Int",
-        "public let stagedViolation: V2ContentReviewFinding?"
+        "public let stagedViolation: ContentReviewFinding?"
       ]
     },
     {
-      "name": "V2ContentReviewLeaseValidation",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewLeaseValidation",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 145,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ContentReviewLeaseValidation: Equatable, Sendable",
+      "declaration": "public enum ContentReviewLeaseValidation: Equatable, Sendable",
       "members": [
         "case current",
         "case superseded",
@@ -885,13 +885,13 @@
       ]
     },
     {
-      "name": "V2ContentReviewReport",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewReport",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 211,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ContentReviewReport: Equatable, Sendable",
+      "declaration": "public struct ContentReviewReport: Equatable, Sendable",
       "members": [
         "public let claimedCount: Int",
         "public let resolvedCount: Int",
@@ -900,27 +900,27 @@
       ]
     },
     {
-      "name": "V2ContentReviewVerdict",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ContentReviewWorker.swift",
+      "name": "ContentReviewVerdict",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ContentReviewWorker.swift",
       "line": 66,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ContentReviewVerdict: Equatable, Sendable",
+      "declaration": "public enum ContentReviewVerdict: Equatable, Sendable",
       "members": [
         "case clear",
-        "case reviewRequired(V2ContentReviewFinding)",
-        "case violation(V2ContentReviewFinding)"
+        "case reviewRequired(ContentReviewFinding)",
+        "case violation(ContentReviewFinding)"
       ]
     },
     {
-      "name": "V2ControlPlaneHousekeepingReport",
-      "target": "IMV2ServerInfrastructure",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2ControlPlaneHousekeepingWorker.swift",
+      "name": "ControlPlaneHousekeepingReport",
+      "target": "IMServerInfrastructure",
+      "path": "IMServer/Sources/IMServerInfrastructure/ControlPlaneHousekeepingWorker.swift",
       "line": 7,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ControlPlaneHousekeepingReport: Equatable, Sendable",
+      "declaration": "public struct ControlPlaneHousekeepingReport: Equatable, Sendable",
       "members": [
         "public let deletedRows: Int",
         "public let purgedIdempotencyRows: Int",
@@ -931,13 +931,13 @@
       ]
     },
     {
-      "name": "V2CreateGroupInviteRequest",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "CreateGroupInviteRequest",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 121,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2CreateGroupInviteRequest: Sendable",
+      "declaration": "public struct CreateGroupInviteRequest: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -947,41 +947,41 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupInvitationOperationAction"
+        "GroupInvitationOperationAction"
       ]
     },
     {
-      "name": "V2CreateGroupRoomCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupMessaging.swift",
+      "name": "CreateGroupRoomCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupMessaging.swift",
       "line": 47,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2CreateGroupRoomCommand: Equatable, Sendable",
+      "declaration": "public struct CreateGroupRoomCommand: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: GroupRoomOperationID",
         "public let title: String",
-        "public let capacityClass: V2GroupCapacityClass",
+        "public let capacityClass: GroupCapacityClass",
         "public let initialMemberUserIDs: [UserID]",
         "public var allMemberUserIDs: [UserID] {"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationIntent"
+        "GroupCreationIntent"
       ]
     },
     {
-      "name": "V2CreateGroupRoomOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupMessagingService.swift",
+      "name": "CreateGroupRoomOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupMessagingService.swift",
       "line": 6,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2CreateGroupRoomOutcome: Equatable, Sendable",
+      "declaration": "public enum CreateGroupRoomOutcome: Equatable, Sendable",
       "members": [
-        "case created(V2GroupRoom)",
-        "case idempotent(V2GroupRoom)",
+        "case created(GroupRoom)",
+        "case idempotent(GroupRoom)",
         "case idempotencyConflict",
         "case invalidMembers",
         "case memberLimitReached",
@@ -990,46 +990,46 @@
       ]
     },
     {
-      "name": "V2CrossOwnerForwardOutcome",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardDeliveryContracts.swift",
+      "name": "CrossOwnerForwardOutcome",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardDeliveryContracts.swift",
       "line": 145,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2CrossOwnerForwardOutcome: Sendable",
+      "declaration": "public enum CrossOwnerForwardOutcome: Sendable",
       "members": [
-        "case completed(V2ForwardMessageResult)",
+        "case completed(ForwardMessageResult)",
         "case pending(paused: Bool)"
       ]
     },
     {
-      "name": "V2DecideGroupJoinRequest",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "DecideGroupJoinRequest",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 151,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2DecideGroupJoinRequest: Sendable",
+      "declaration": "public struct DecideGroupJoinRequest: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let requestID: GroupJoinRequestID",
         "public let reviewerUserID: UserID",
         "public let operationID: GroupJoinDecisionOperationID",
-        "public let decision: V2GroupJoinDecision"
+        "public let decision: GroupJoinDecision"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupInvitationOperationAction"
+        "GroupInvitationOperationAction"
       ]
     },
     {
-      "name": "V2DirectMessageDenied",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2SendMessageContracts.swift",
+      "name": "DirectMessageDenied",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/SendMessageContracts.swift",
       "line": 77,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2DirectMessageDenied: Equatable, Sendable",
+      "declaration": "public struct DirectMessageDenied: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let sourceEventID: EventID",
@@ -1039,13 +1039,13 @@
       ]
     },
     {
-      "name": "V2DirectRoom",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/DirectMessaging.swift",
+      "name": "DirectRoom",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/DirectMessaging.swift",
       "line": 95,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2DirectRoom: Equatable, Sendable",
+      "declaration": "public struct DirectRoom: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -1054,39 +1054,39 @@
       ]
     },
     {
-      "name": "V2DurableRetryDisposition",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2DurableRetryDisposition.swift",
+      "name": "DurableRetryDisposition",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/DurableRetryDisposition.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2DurableRetryDisposition: Equatable, Sendable",
+      "declaration": "public enum DurableRetryDisposition: Equatable, Sendable",
       "members": [
         "case retry(at: Date)",
         "case pause"
       ]
     },
     {
-      "name": "V2DurableWorkReplayOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DurableWorkOperatorReplay.swift",
+      "name": "DurableWorkReplayOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/DurableWorkOperatorReplay.swift",
       "line": 110,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2DurableWorkReplayOutcome: String, Codable, Equatable, Sendable",
+      "declaration": "public enum DurableWorkReplayOutcome: String, Codable, Equatable, Sendable",
       "members": [
         "case requeued",
         "case notPaused = \"not_paused\""
       ]
     },
     {
-      "name": "V2DurableWorkReplayReason",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DurableWorkOperatorReplay.swift",
+      "name": "DurableWorkReplayReason",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/DurableWorkOperatorReplay.swift",
       "line": 26,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2DurableWorkReplayReason: String, CaseIterable, Codable, Equatable, Sendable",
+      "declaration": "public enum DurableWorkReplayReason: String, CaseIterable, Codable, Equatable, Sendable",
       "members": [
         "case dependencyRecovered = \"dependency_recovered\"",
         "case dataRepaired = \"data_repaired\"",
@@ -1094,45 +1094,45 @@
       ]
     },
     {
-      "name": "V2DurableWorkReplayResult",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DurableWorkOperatorReplay.swift",
+      "name": "DurableWorkReplayResult",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/DurableWorkOperatorReplay.swift",
       "line": 120,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2DurableWorkReplayResult: Equatable, Sendable",
+      "declaration": "public struct DurableWorkReplayResult: Equatable, Sendable",
       "members": [
         "public let operationID: UUID",
-        "public let outcome: V2DurableWorkReplayOutcome",
+        "public let outcome: DurableWorkReplayOutcome",
         "public let wasIdempotent: Bool"
       ]
     },
     {
-      "name": "V2EditMessageCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageEdit.swift",
+      "name": "EditMessageCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageEdit.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2EditMessageCommand: Equatable, Sendable",
+      "declaration": "public struct EditMessageCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: MessageEditOperationID",
         "public let messageID: MessageID",
-        "public let expectedRevision: V2MessageRevision",
+        "public let expectedRevision: MessageRevision",
         "public var expectedMessageRevision: UInt64 { expectedRevision.rawValue }",
         "public let text: String"
       ]
     },
     {
-      "name": "V2ForwardDeliveryReport",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardDeliveryContracts.swift",
+      "name": "ForwardDeliveryReport",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardDeliveryContracts.swift",
       "line": 29,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardDeliveryReport: Equatable, Sendable",
+      "declaration": "public struct ForwardDeliveryReport: Equatable, Sendable",
       "members": [
         "public var claimed = 0",
         "public var completed = 0",
@@ -1143,27 +1143,27 @@
       ]
     },
     {
-      "name": "V2ForwardExport",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardExport.swift",
+      "name": "ForwardExport",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardExport.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardExport: Equatable, Sendable",
+      "declaration": "public struct ForwardExport: Equatable, Sendable",
       "members": [
         "public let payload: Data",
         "public let digest: Data",
-        "public let intent: V2ForwardExportIntent"
+        "public let intent: ForwardExportIntent"
       ]
     },
     {
-      "name": "V2ForwardExportIntent",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardExport.swift",
+      "name": "ForwardExportIntent",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardExport.swift",
       "line": 84,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ForwardExportIntent: Codable, Equatable, Sendable",
+      "declaration": "public struct ForwardExportIntent: Codable, Equatable, Sendable",
       "members": [
         "public let version: Int",
         "public let exportID: UUID",
@@ -1180,32 +1180,32 @@
         "public let targetShardID: String",
         "public let targetEpoch: Int64",
         "public let text: String",
-        "public let entities: [V2MessageEntity]",
-        "public let media: [V2ForwardExportMedia]"
+        "public let entities: [MessageEntity]",
+        "public let media: [ForwardExportMedia]"
       ]
     },
     {
-      "name": "V2ForwardImportOutcome",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardInboxContracts.swift",
+      "name": "ForwardImportOutcome",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardInboxContracts.swift",
       "line": 15,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ForwardImportOutcome: Equatable, Sendable",
+      "declaration": "public enum ForwardImportOutcome: Equatable, Sendable",
       "members": [
         "case accepted(messageID: MessageID, roomSequence: UInt64)",
         "case rejected(code: String)",
-        "case pending(V2ForwardImportPendingReason)"
+        "case pending(ForwardImportPendingReason)"
       ]
     },
     {
-      "name": "V2ForwardImportPendingReason",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardInboxContracts.swift",
+      "name": "ForwardImportPendingReason",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardInboxContracts.swift",
       "line": 5,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ForwardImportPendingReason: Equatable, Sendable",
+      "declaration": "public enum ForwardImportPendingReason: Equatable, Sendable",
       "members": [
         "case media",
         "case admission",
@@ -1213,27 +1213,27 @@
       ]
     },
     {
-      "name": "V2ForwardMessageReference",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ConversationCapabilities.swift",
+      "name": "ForwardMessageReference",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ConversationCapabilities.swift",
       "line": 103,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ForwardMessageReference: Equatable, Hashable, Codable, Sendable",
+      "declaration": "public struct ForwardMessageReference: Equatable, Hashable, Codable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
-        "public let revision: V2MessageRevision"
+        "public let revision: MessageRevision"
       ]
     },
     {
-      "name": "V2ForwardMessageResult",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ConversationCapabilities.swift",
+      "name": "ForwardMessageResult",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ConversationCapabilities.swift",
       "line": 179,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardMessageResult: Equatable, Sendable",
+      "declaration": "public struct ForwardMessageResult: Equatable, Sendable",
       "members": [
         "public let sourceMessageID: MessageID",
         "public let targetRoomID: RoomID",
@@ -1243,109 +1243,109 @@
       ]
     },
     {
-      "name": "V2ForwardMessageSource",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageAcceptance.swift",
+      "name": "ForwardMessageSource",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/SendMessageAcceptance.swift",
       "line": 113,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardMessageSource: Equatable, Sendable",
+      "declaration": "public struct ForwardMessageSource: Equatable, Sendable",
       "members": [
         "public let messageID: MessageID",
         "public let senderUserID: UserID",
-        "public let sourceRevision: V2MessageRevision"
+        "public let sourceRevision: MessageRevision"
       ]
     },
     {
-      "name": "V2ForwardMessagesCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ConversationCapabilities.swift",
+      "name": "ForwardMessagesCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ConversationCapabilities.swift",
       "line": 144,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardMessagesCommand: Equatable, Sendable",
+      "declaration": "public struct ForwardMessagesCommand: Equatable, Sendable",
       "members": [
         "public let operationID: MessageForwardOperationID",
-        "public let sources: [V2ForwardMessageReference]",
+        "public let sources: [ForwardMessageReference]",
         "public let targetRoomIDs: [RoomID]",
         "public var sourceMessageIDs: [MessageID] { sources.map(\\.messageID) }"
       ]
     },
     {
-      "name": "V2ForwardTerminalReceipt",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ForwardTerminalReceipt.swift",
+      "name": "ForwardTerminalReceipt",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ForwardTerminalReceipt.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardTerminalReceipt: Equatable, Sendable",
+      "declaration": "public struct ForwardTerminalReceipt: Equatable, Sendable",
       "members": [
         "public let exportID: UUID",
         "public let payloadDigest: Data",
-        "public let outcome: V2ForwardImportOutcome"
+        "public let outcome: ForwardImportOutcome"
       ]
     },
     {
-      "name": "V2ForwardWorkReplayCommand",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ForwardWorkOperatorReplay.swift",
+      "name": "ForwardWorkReplayCommand",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ForwardWorkOperatorReplay.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ForwardWorkReplayCommand: Equatable, Sendable",
+      "declaration": "public struct ForwardWorkReplayCommand: Equatable, Sendable",
       "members": [
         "public let operationID: UUID",
         "public let shardID: String",
-        "public let kind: V2ForwardWorkReplayKind",
+        "public let kind: ForwardWorkReplayKind",
         "public let exportID: UUID",
         "public let ordinal: Int?",
-        "public let reason: V2DurableWorkReplayReason"
+        "public let reason: DurableWorkReplayReason"
       ]
     },
     {
-      "name": "V2ForwardWorkReplayKind",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ForwardWorkOperatorReplay.swift",
+      "name": "ForwardWorkReplayKind",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ForwardWorkOperatorReplay.swift",
       "line": 5,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2ForwardWorkReplayKind: String, Codable, Sendable",
+      "declaration": "public enum ForwardWorkReplayKind: String, Codable, Sendable",
       "members": [
         "case delivery, media"
       ]
     },
     {
-      "name": "V2GroupAnnouncement",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupAnnouncement",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 64,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAnnouncement: Equatable, Sendable",
+      "declaration": "public struct GroupAnnouncement: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID; public let body: String; public let revision: UInt64; public let roomSequence: UInt64; public let updatedAt: Date"
       ]
     },
     {
-      "name": "V2GroupAnnouncementCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupAnnouncementCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 41,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAnnouncementCommand: Equatable, Sendable",
+      "declaration": "public struct GroupAnnouncementCommand: Equatable, Sendable",
       "members": [
         "public let operationID: GroupAnnouncementOperationID; public let roomID: RoomID; public let body: String; public let expectedRevision: UInt64"
       ]
     },
     {
-      "name": "V2GroupAudienceDraft",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupAudienceImportService.swift",
+      "name": "GroupAudienceDraft",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupAudienceImportService.swift",
       "line": 97,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAudienceDraft: Equatable, Sendable",
+      "declaration": "public struct GroupAudienceDraft: Equatable, Sendable",
       "members": [
         "public let operationID: GroupRoomOperationID",
         "public let title: String",
@@ -1353,17 +1353,17 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationOperationResult"
+        "GroupCreationOperationResult"
       ]
     },
     {
-      "name": "V2GroupAudienceImport",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupAudienceImportService.swift",
+      "name": "GroupAudienceImport",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupAudienceImportService.swift",
       "line": 10,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAudienceImport: Equatable, Sendable",
+      "declaration": "public struct GroupAudienceImport: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: GroupRoomOperationID",
@@ -1374,17 +1374,17 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationOperationResult"
+        "GroupCreationOperationResult"
       ]
     },
     {
-      "name": "V2GroupAudienceImportPolicy",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupAudienceImportService.swift",
+      "name": "GroupAudienceImportPolicy",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupAudienceImportService.swift",
       "line": 66,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAudienceImportPolicy: Equatable, Sendable",
+      "declaration": "public struct GroupAudienceImportPolicy: Equatable, Sendable",
       "members": [
         "public let maximumActiveDraftsPerActor: Int",
         "public let maximumStagedMembersPerActor: Int",
@@ -1394,124 +1394,124 @@
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationIntent"
+        "GroupCreationIntent"
       ]
     },
     {
-      "name": "V2GroupAudienceRecoveryCandidate",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupAudienceImportService.swift",
+      "name": "GroupAudienceRecoveryCandidate",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupAudienceImportService.swift",
       "line": 103,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupAudienceRecoveryCandidate: Equatable, Sendable",
+      "declaration": "public struct GroupAudienceRecoveryCandidate: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: GroupRoomOperationID"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationRecoveryRequest"
+        "GroupCreationRecoveryRequest"
       ]
     },
     {
-      "name": "V2GroupAvatarChange",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "name": "GroupAvatarChange",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "line": 62,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarChange: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarChange: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "name": "GroupAvatarCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "line": 16,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarCommand: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarCommand: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarCommandResponse",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarCommandResponse.swift",
+      "name": "GroupAvatarCommandResponse",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatarCommandResponse.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarCommandResponse: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarCommandResponse: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarMutation",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "name": "GroupAvatarMutation",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "line": 6,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupAvatarMutation: Equatable, Codable, Sendable {",
+      "declaration": "public enum GroupAvatarMutation: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarPresentation",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarPresentation.swift",
+      "name": "GroupAvatarPresentation",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatarPresentation.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarPresentation: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarPresentation: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarRecoveryRequest",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarRecovery.swift",
+      "name": "GroupAvatarRecoveryRequest",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatarRecovery.swift",
       "line": 3,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarRecoveryRequest: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarRecoveryRequest: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarRecoveryResponse",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarRecovery.swift",
+      "name": "GroupAvatarRecoveryResponse",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatarRecovery.swift",
       "line": 18,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarRecoveryResponse: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarRecoveryResponse: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarRecoveryResult",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatarRecovery.swift",
+      "name": "GroupAvatarRecoveryResult",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatarRecovery.swift",
       "line": 10,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupAvatarRecoveryResult: Equatable, Codable, Sendable {",
+      "declaration": "public enum GroupAvatarRecoveryResult: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupAvatarState",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupAvatar.swift",
+      "name": "GroupAvatarState",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupAvatar.swift",
       "line": 42,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupAvatarState: Equatable, Codable, Sendable {",
+      "declaration": "public struct GroupAvatarState: Equatable, Codable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupCapabilitiesOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupCapabilitiesService.swift",
+      "name": "GroupCapabilitiesOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupCapabilitiesService.swift",
       "line": 60,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupCapabilitiesOutcome<Value: Equatable & Sendable>: Equatable, Sendable",
+      "declaration": "public enum GroupCapabilitiesOutcome<Value: Equatable & Sendable>: Equatable, Sendable",
       "members": [
         "case applied(Value)",
         "case idempotent(Value)",
@@ -1519,70 +1519,70 @@
         "case alreadyInDesiredState",
         "case revisionConflict",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2GroupCapacityClass",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupMessaging.swift",
+      "name": "GroupCapacityClass",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupMessaging.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupCapacityClass: String, CaseIterable, Codable, Equatable, Sendable",
+      "declaration": "public enum GroupCapacityClass: String, CaseIterable, Codable, Equatable, Sendable",
       "members": [
         "case standard = \"standard\"",
         "case large = \"large\""
       ]
     },
     {
-      "name": "V2GroupCreationAppendRequest",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCreationOperation.swift",
+      "name": "GroupCreationAppendRequest",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCreationOperation.swift",
       "line": 60,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupCreationAppendRequest: Codable, Equatable, Sendable {",
+      "declaration": "public struct GroupCreationAppendRequest: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupCreationIntent",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCreationOperation.swift",
+      "name": "GroupCreationIntent",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCreationOperation.swift",
       "line": 31,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupCreationIntent: Codable, Equatable, Sendable {",
+      "declaration": "public struct GroupCreationIntent: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupCreationOperationResult",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCreationOperation.swift",
+      "name": "GroupCreationOperationResult",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCreationOperation.swift",
       "line": 134,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupCreationOperationResult: Codable, Equatable, Sendable {",
+      "declaration": "public enum GroupCreationOperationResult: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupCreationRecoveryRequest",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCreationOperation.swift",
+      "name": "GroupCreationRecoveryRequest",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCreationOperation.swift",
       "line": 129,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupCreationRecoveryRequest: Codable, Equatable, Sendable {",
+      "declaration": "public struct GroupCreationRecoveryRequest: Codable, Equatable, Sendable {",
       "members": []
     },
     {
-      "name": "V2GroupEventLogEntry",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventLogContracts.swift",
+      "name": "GroupEventLogEntry",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/GroupEventLogContracts.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupEventLogEntry: Equatable, Sendable",
+      "declaration": "public struct GroupEventLogEntry: Equatable, Sendable",
       "members": [
         "public let sourceEventID: EventID",
         "public let roomSequence: UInt64",
@@ -1591,29 +1591,29 @@
       ]
     },
     {
-      "name": "V2GroupEventLogPage",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventLogContracts.swift",
+      "name": "GroupEventLogPage",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/GroupEventLogContracts.swift",
       "line": 34,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupEventLogPage: Equatable, Sendable",
+      "declaration": "public struct GroupEventLogPage: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
-        "public let events: [V2GroupEventLogEntry]",
+        "public let events: [GroupEventLogEntry]",
         "public let nextRoomSequence: UInt64",
         "public let hasMore: Bool",
         "public let logTrimmedThroughRoomSequence: UInt64"
       ]
     },
     {
-      "name": "V2GroupEventSubscription",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupEventLogContracts.swift",
+      "name": "GroupEventSubscription",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/GroupEventLogContracts.swift",
       "line": 79,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupEventSubscription: Equatable, Sendable",
+      "declaration": "public struct GroupEventSubscription: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let highWatermark: UInt64",
@@ -1621,13 +1621,13 @@
       ]
     },
     {
-      "name": "V2GroupInviteCreatePersistenceRequest",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupInviteCreatePersistenceRequest",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 240,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteCreatePersistenceRequest: Sendable",
+      "declaration": "public struct GroupInviteCreatePersistenceRequest: Sendable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
@@ -1643,40 +1643,40 @@
       ]
     },
     {
-      "name": "V2GroupInviteCreationIntent",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteDirectory.swift",
+      "name": "GroupInviteCreationIntent",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteDirectory.swift",
       "line": 20,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteCreationIntent: Sendable",
+      "declaration": "public struct GroupInviteCreationIntent: Sendable",
       "members": [
-        "public let request: V2GroupInviteCreatePersistenceRequest",
+        "public let request: GroupInviteCreatePersistenceRequest",
         "public let isReady: Bool"
       ]
     },
     {
-      "name": "V2GroupInviteCreationRecoveryClaim",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteCreationRecoveryWorker.swift",
+      "name": "GroupInviteCreationRecoveryClaim",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteCreationRecoveryWorker.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteCreationRecoveryClaim: Sendable",
+      "declaration": "public struct GroupInviteCreationRecoveryClaim: Sendable",
       "members": [
-        "public let intent: V2GroupInviteCreationIntent",
+        "public let intent: GroupInviteCreationIntent",
         "public let claimToken: UUID",
         "public let attemptCount: Int"
       ]
     },
     {
-      "name": "V2GroupInviteCreationRecoveryFailure",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteCreationRecoveryWorker.swift",
+      "name": "GroupInviteCreationRecoveryFailure",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteCreationRecoveryWorker.swift",
       "line": 21,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupInviteCreationRecoveryFailure: String, Sendable",
+      "declaration": "public enum GroupInviteCreationRecoveryFailure: String, Sendable",
       "members": [
         "case dependencyUnavailable = \"dependency_unavailable\"",
         "case ownerChanged = \"owner_changed\"",
@@ -1687,13 +1687,13 @@
       ]
     },
     {
-      "name": "V2GroupInviteCreationRecoveryReport",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteCreationRecoveryWorker.swift",
+      "name": "GroupInviteCreationRecoveryReport",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteCreationRecoveryWorker.swift",
       "line": 76,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteCreationRecoveryReport: Equatable, Sendable",
+      "declaration": "public struct GroupInviteCreationRecoveryReport: Equatable, Sendable",
       "members": [
         "public var attempted = 0",
         "public var completed = 0",
@@ -1703,32 +1703,32 @@
       ]
     },
     {
-      "name": "V2GroupInviteCreationTimestamps",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupInviteCreationTimestamps",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 280,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "struct V2GroupInviteCreationTimestamps: Equatable, Sendable",
+      "declaration": "struct GroupInviteCreationTimestamps: Equatable, Sendable",
       "members": [
-        "let createdAt: V2PostgresTimestamp",
-        "let expiresAt: V2PostgresTimestamp"
+        "let createdAt: PostgresTimestamp",
+        "let expiresAt: PostgresTimestamp"
       ]
     },
     {
-      "name": "V2GroupInviteLink",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupInviteLink",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 68,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteLink: Equatable, Sendable, Identifiable",
+      "declaration": "public struct GroupInviteLink: Equatable, Sendable, Identifiable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
         "public let roomTitle: String",
-        "public let secret: V2GroupInviteSecret",
-        "public let state: V2GroupInviteState",
+        "public let secret: GroupInviteSecret",
+        "public let state: GroupInviteState",
         "public let expiresAt: Date",
         "public let maximumApprovedUses: Int",
         "public let approvedUseCount: Int",
@@ -1737,75 +1737,75 @@
       ]
     },
     {
-      "name": "V2GroupInviteLocation",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInviteDirectory.swift",
+      "name": "GroupInviteLocation",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInviteDirectory.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteLocation: Equatable, Sendable",
+      "declaration": "public struct GroupInviteLocation: Equatable, Sendable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID"
       ]
     },
     {
-      "name": "V2GroupInvitePreview",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupInvitePreview",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 136,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInvitePreview: Equatable, Sendable",
+      "declaration": "public struct GroupInvitePreview: Equatable, Sendable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
         "public let roomTitle: String",
         "public let expiresAt: Date",
-        "public let requestState: V2GroupJoinRequestState?",
+        "public let requestState: GroupJoinRequestState?",
         "public let requestID: GroupJoinRequestID?",
         "public let isAlreadyMember: Bool"
       ]
     },
     {
-      "name": "V2GroupInvitePreviewPersistenceOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupInvitePreviewPersistenceOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 317,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupInvitePreviewPersistenceOutcome: Equatable, Sendable",
+      "declaration": "public enum GroupInvitePreviewPersistenceOutcome: Equatable, Sendable",
       "members": [
-        "case available(V2GroupInvitePreviewRecord)",
+        "case available(GroupInvitePreviewRecord)",
         "case unavailable"
       ]
     },
     {
-      "name": "V2GroupInvitePreviewRecord",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupInvitePreviewRecord",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 194,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInvitePreviewRecord: Equatable, Sendable",
+      "declaration": "public struct GroupInvitePreviewRecord: Equatable, Sendable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
         "public let roomTitle: String",
         "public let expiresAt: Date",
-        "public let requestState: V2GroupJoinRequestState?",
+        "public let requestState: GroupJoinRequestState?",
         "public let requestID: GroupJoinRequestID?",
         "public let isAlreadyMember: Bool"
       ]
     },
     {
-      "name": "V2GroupInviteSecret",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupInviteSecret",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupInviteSecret: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible",
+      "declaration": "public struct GroupInviteSecret: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible",
       "members": [
         "public let rawValue: String",
         "public var description: String { \"<redacted-group-invite-secret>\" }",
@@ -1813,13 +1813,13 @@
       ]
     },
     {
-      "name": "V2GroupInviteState",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupInviteState",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 32,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupInviteState: String, Codable, Equatable, Sendable",
+      "declaration": "public enum GroupInviteState: String, Codable, Equatable, Sendable",
       "members": [
         "case active",
         "case revoked",
@@ -1828,16 +1828,16 @@
       ]
     },
     {
-      "name": "V2GroupJoinApprovalPersistenceOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinApprovalPersistenceOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 343,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupJoinApprovalPersistenceOutcome: Equatable, Sendable",
+      "declaration": "public enum GroupJoinApprovalPersistenceOutcome: Equatable, Sendable",
       "members": [
-        "case approved(V2GroupJoinRequestRecord)",
-        "case alreadyDecided(V2GroupJoinRequestRecord)",
+        "case approved(GroupJoinRequestRecord)",
+        "case alreadyDecided(GroupJoinRequestRecord)",
         "case conflict",
         "case memberLimitReached",
         "case rateLimited(retryAfterSeconds: Int)",
@@ -1845,30 +1845,30 @@
       ]
     },
     {
-      "name": "V2GroupJoinDecision",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupJoinDecision",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 58,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupJoinDecision: String, Codable, Equatable, Sendable",
+      "declaration": "public enum GroupJoinDecision: String, Codable, Equatable, Sendable",
       "members": [
         "case approve",
         "case reject"
       ]
     },
     {
-      "name": "V2GroupJoinDecisionOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinDecisionOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 358,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupJoinDecisionOutcome: Equatable, Sendable",
+      "declaration": "public enum GroupJoinDecisionOutcome: Equatable, Sendable",
       "members": [
-        "case approved(V2GroupJoinRequest)",
-        "case rejected(V2GroupJoinRequest)",
-        "case alreadyDecided(V2GroupJoinRequest)",
+        "case approved(GroupJoinRequest)",
+        "case rejected(GroupJoinRequest)",
+        "case alreadyDecided(GroupJoinRequest)",
         "case conflict",
         "case memberLimitReached",
         "case rateLimited(retryAfterSeconds: Int)",
@@ -1876,29 +1876,29 @@
       ]
     },
     {
-      "name": "V2GroupJoinDecisionPreparationOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinDecisionPreparationOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 332,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupJoinDecisionPreparationOutcome: Equatable, Sendable",
+      "declaration": "public enum GroupJoinDecisionPreparationOutcome: Equatable, Sendable",
       "members": [
-        "case rejected(V2GroupJoinRequestRecord)",
-        "case alreadyApproved(V2GroupJoinRequestRecord)",
-        "case alreadyRejected(V2GroupJoinRequestRecord)",
+        "case rejected(GroupJoinRequestRecord)",
+        "case alreadyApproved(GroupJoinRequestRecord)",
+        "case alreadyRejected(GroupJoinRequestRecord)",
         "case decisionConflict",
         "case inviteExhausted"
       ]
     },
     {
-      "name": "V2GroupJoinQuotaRecoveryReport",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupJoinQuotaRecoveryWorker.swift",
+      "name": "GroupJoinQuotaRecoveryReport",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupJoinQuotaRecoveryWorker.swift",
       "line": 10,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinQuotaRecoveryReport: Equatable, Sendable",
+      "declaration": "public struct GroupJoinQuotaRecoveryReport: Equatable, Sendable",
       "members": [
         "public var attempted = 0",
         "public var reconciled = 0",
@@ -1906,20 +1906,20 @@
       ]
     },
     {
-      "name": "V2GroupJoinRequest",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupJoinRequest",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 188,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinRequest: Equatable, Sendable, Identifiable",
+      "declaration": "public struct GroupJoinRequest: Equatable, Sendable, Identifiable",
       "members": [
         "public let requestID: GroupJoinRequestID",
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
-        "public let applicant: V2PublicIdentity",
+        "public let applicant: PublicIdentity",
         "public let note: String?",
-        "public let state: V2GroupJoinRequestState",
+        "public let state: GroupJoinRequestState",
         "public let resumableDecisionOperationID: GroupJoinDecisionOperationID?",
         "public let createdAt: Date",
         "public let decidedAt: Date?",
@@ -1927,33 +1927,33 @@
       ]
     },
     {
-      "name": "V2GroupJoinRequestPage",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupJoinRequestPage",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 254,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinRequestPage: Equatable, Sendable",
+      "declaration": "public struct GroupJoinRequestPage: Equatable, Sendable",
       "members": [
-        "public let requests: [V2GroupJoinRequest]",
+        "public let requests: [GroupJoinRequest]",
         "public let nextCursor: String?"
       ]
     },
     {
-      "name": "V2GroupJoinRequestRecord",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinRequestRecord",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 210,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinRequestRecord: Equatable, Sendable",
+      "declaration": "public struct GroupJoinRequestRecord: Equatable, Sendable",
       "members": [
         "public let requestID: GroupJoinRequestID",
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
-        "public let applicant: V2PublicIdentity",
+        "public let applicant: PublicIdentity",
         "public let note: String?",
-        "public let state: V2GroupJoinRequestState",
+        "public let state: GroupJoinRequestState",
         "public let decisionOperationID: GroupJoinDecisionOperationID?",
         "public let decidedByUserID: UserID?",
         "public let createdAt: Date",
@@ -1961,26 +1961,26 @@
       ]
     },
     {
-      "name": "V2GroupJoinRequestRecordPage",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinRequestRecordPage",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 232,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinRequestRecordPage: Equatable, Sendable",
+      "declaration": "public struct GroupJoinRequestRecordPage: Equatable, Sendable",
       "members": [
-        "public let requests: [V2GroupJoinRequestRecord]",
+        "public let requests: [GroupJoinRequestRecord]",
         "public let nextCursor: String?"
       ]
     },
     {
-      "name": "V2GroupJoinRequestState",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitations.swift",
+      "name": "GroupJoinRequestState",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitations.swift",
       "line": 44,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupJoinRequestState: String, Codable, Equatable, Sendable",
+      "declaration": "public enum GroupJoinRequestState: String, Codable, Equatable, Sendable",
       "members": [
         "case pending",
         "case approving",
@@ -1990,31 +1990,31 @@
       ]
     },
     {
-      "name": "V2GroupJoinSubmissionPersistenceOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinSubmissionPersistenceOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 322,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupJoinSubmissionPersistenceOutcome: Equatable, Sendable",
+      "declaration": "public enum GroupJoinSubmissionPersistenceOutcome: Equatable, Sendable",
       "members": [
-        "case submitted(V2GroupJoinRequestRecord)",
-        "case alreadyPending(V2GroupJoinRequestRecord)",
-        "case alreadyMember(V2GroupInvitePreviewRecord)",
-        "case rejected(V2GroupJoinRequestRecord)",
-        "case cancelled(V2GroupJoinRequestRecord)",
+        "case submitted(GroupJoinRequestRecord)",
+        "case alreadyPending(GroupJoinRequestRecord)",
+        "case alreadyMember(GroupInvitePreviewRecord)",
+        "case rejected(GroupJoinRequestRecord)",
+        "case cancelled(GroupJoinRequestRecord)",
         "case unavailable",
         "case rateLimited"
       ]
     },
     {
-      "name": "V2GroupJoinSubmissionPersistenceRequest",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "GroupJoinSubmissionPersistenceRequest",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 296,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupJoinSubmissionPersistenceRequest: Sendable",
+      "declaration": "public struct GroupJoinSubmissionPersistenceRequest: Sendable",
       "members": [
         "public let requestID: GroupJoinRequestID",
         "public let applicantUserID: UserID",
@@ -2027,65 +2027,65 @@
       ]
     },
     {
-      "name": "V2GroupMemberPresentation",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ProfilePresentation.swift",
+      "name": "GroupMemberPresentation",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ProfilePresentation.swift",
       "line": 267,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2GroupMemberPresentation: Codable, Equatable, Sendable",
+      "declaration": "public struct GroupMemberPresentation: Codable, Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let userID: UserID",
         "public let groupNickname: String?",
-        "public let revision: V2ProfileRevision"
+        "public let revision: ProfileRevision"
       ]
     },
     {
-      "name": "V2GroupMemberRoleChange",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupMemberRoleChange",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 146,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupMemberRoleChange: Equatable, Sendable",
+      "declaration": "public struct GroupMemberRoleChange: Equatable, Sendable",
       "members": [
-        "public let roomID: RoomID; public let targetUserID: UserID; public let role: V2RoomMembershipRole; public let membershipRevision: UInt64; public let roomSequence: UInt64"
+        "public let roomID: RoomID; public let targetUserID: UserID; public let role: RoomMembershipRole; public let membershipRevision: UInt64; public let roomSequence: UInt64"
       ]
     },
     {
-      "name": "V2GroupMemberRoleCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupMemberRoleCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 124,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupMemberRoleCommand: Equatable, Sendable",
+      "declaration": "public struct GroupMemberRoleCommand: Equatable, Sendable",
       "members": [
-        "public let operationID: GroupRoleOperationID; public let roomID: RoomID; public let targetUserID: UserID; public let role: V2RoomMembershipRole; public let expectedMembershipRevision: UInt64"
+        "public let operationID: GroupRoleOperationID; public let roomID: RoomID; public let targetUserID: UserID; public let role: RoomMembershipRole; public let expectedMembershipRevision: UInt64"
       ]
     },
     {
-      "name": "V2GroupNicknamePage",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ProfilePresentationService.swift",
+      "name": "GroupNicknamePage",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ProfilePresentationService.swift",
       "line": 75,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupNicknamePage: Equatable, Sendable",
+      "declaration": "public struct GroupNicknamePage: Equatable, Sendable",
       "members": [
-        "public let values: [V2GroupMemberPresentation]",
+        "public let values: [GroupMemberPresentation]",
         "public let nextCursor: UserID?"
       ]
     },
     {
-      "name": "V2GroupPermission",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupPermissions.swift",
+      "name": "GroupPermission",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupPermissions.swift",
       "line": 6,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupPermission: String, CaseIterable, Codable, Hashable, Sendable",
+      "declaration": "public enum GroupPermission: String, CaseIterable, Codable, Hashable, Sendable",
       "members": [
         "case sendMessages = \"send_messages\"",
         "case inviteMembers = \"invite_members\"",
@@ -2098,126 +2098,126 @@
       ]
     },
     {
-      "name": "V2GroupReadReceiptBatchResult",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "GroupReadReceiptBatchResult",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 139,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupReadReceiptBatchResult: Equatable, Sendable",
+      "declaration": "public enum GroupReadReceiptBatchResult: Equatable, Sendable",
       "members": [
-        "case success(V2GroupReadReceiptRecordingAttempt)",
-        "case failure(V2ReadReceiptStoreError)"
+        "case success(GroupReadReceiptRecordingAttempt)",
+        "case failure(ReadReceiptStoreError)"
       ]
     },
     {
-      "name": "V2GroupReadReceiptReaderCandidate",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "GroupReadReceiptReaderCandidate",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 199,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupReadReceiptReaderCandidate: Equatable, Sendable",
+      "declaration": "public struct GroupReadReceiptReaderCandidate: Equatable, Sendable",
       "members": [
         "public let userID: UserID",
         "public let readThroughRoomSequence: UInt64"
       ]
     },
     {
-      "name": "V2GroupReadReceiptReaderCandidatePage",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "GroupReadReceiptReaderCandidatePage",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 217,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupReadReceiptReaderCandidatePage: Equatable, Sendable",
+      "declaration": "public struct GroupReadReceiptReaderCandidatePage: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
-        "public let candidates: [V2GroupReadReceiptReaderCandidate]",
+        "public let candidates: [GroupReadReceiptReaderCandidate]",
         "public let nextCursor: String?"
       ]
     },
     {
-      "name": "V2GroupReadReceiptRecordingAttempt",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "GroupReadReceiptRecordingAttempt",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 189,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupReadReceiptRecordingAttempt: Equatable, Sendable",
+      "declaration": "public enum GroupReadReceiptRecordingAttempt: Equatable, Sendable",
       "members": [
-        "case handled(V2ReadReceiptOutcome)",
+        "case handled(ReadReceiptOutcome)",
         "case notGroup"
       ]
     },
     {
-      "name": "V2GroupRolePermissionsChange",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupRolePermissionsChange",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 105,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRolePermissionsChange: Equatable, Sendable",
+      "declaration": "public struct GroupRolePermissionsChange: Equatable, Sendable",
       "members": [
-        "public let roomID: RoomID; public let role: V2RoomMembershipRole; public let permissions: Set<V2GroupPermission>; public let revision: UInt64; public let roomSequence: UInt64"
+        "public let roomID: RoomID; public let role: RoomMembershipRole; public let permissions: Set<GroupPermission>; public let revision: UInt64; public let roomSequence: UInt64"
       ]
     },
     {
-      "name": "V2GroupRolePermissionsCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "GroupRolePermissionsCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 83,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRolePermissionsCommand: Equatable, Sendable",
+      "declaration": "public struct GroupRolePermissionsCommand: Equatable, Sendable",
       "members": [
-        "public let operationID: GroupPermissionOperationID; public let roomID: RoomID; public let role: V2RoomMembershipRole; public let permissions: Set<V2GroupPermission>; public let expectedRevision: UInt64"
+        "public let operationID: GroupPermissionOperationID; public let roomID: RoomID; public let role: RoomMembershipRole; public let permissions: Set<GroupPermission>; public let expectedRevision: UInt64"
       ]
     },
     {
-      "name": "V2GroupRolePolicyBaseline",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupRolePolicyBaseline.swift",
+      "name": "GroupRolePolicyBaseline",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupRolePolicyBaseline.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRolePolicyBaseline: Equatable, Sendable",
+      "declaration": "public struct GroupRolePolicyBaseline: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let permissionRevision: UInt64",
         "public let membershipRevision: UInt64",
         "public let roomSequence: UInt64",
-        "public let adminPermissions: Set<V2GroupPermission>",
-        "public let memberPermissions: Set<V2GroupPermission>"
+        "public let adminPermissions: Set<GroupPermission>",
+        "public let memberPermissions: Set<GroupPermission>"
       ]
     },
     {
-      "name": "V2GroupRoom",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupMessaging.swift",
+      "name": "GroupRoom",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupMessaging.swift",
       "line": 104,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRoom: Equatable, Sendable",
+      "declaration": "public struct GroupRoom: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let ownerUserID: UserID",
         "public let title: String",
-        "public let capacityClass: V2GroupCapacityClass",
+        "public let capacityClass: GroupCapacityClass",
         "public let memberCount: Int",
         "public let memberUserIDs: [UserID]",
         "public let createdAt: Date"
       ]
     },
     {
-      "name": "V2GroupRoomCreationIntent",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationIntent.swift",
+      "name": "GroupRoomCreationIntent",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/GroupRoomCreationIntent.swift",
       "line": 15,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRoomCreationIntent: Equatable, Sendable",
+      "declaration": "public struct GroupRoomCreationIntent: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: GroupRoomOperationID",
@@ -2227,30 +2227,30 @@
         "public let routeEpoch: Int64",
         "public let requestFingerprint: Data",
         "public let audienceMemberCount: Int",
-        "public let state: V2GroupRoomCreationIntentState"
+        "public let state: GroupRoomCreationIntentState"
       ]
     },
     {
-      "name": "V2GroupRoomCreationIntentState",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2GroupRoomCreationIntent.swift",
+      "name": "GroupRoomCreationIntentState",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/GroupRoomCreationIntent.swift",
       "line": 5,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2GroupRoomCreationIntentState: String, Equatable, Sendable",
+      "declaration": "public enum GroupRoomCreationIntentState: String, Equatable, Sendable",
       "members": [
         "case prepared",
         "case committed"
       ]
     },
     {
-      "name": "V2GroupRoomCreationManifestPage",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2GroupRoomCreationManifest.swift",
+      "name": "GroupRoomCreationManifestPage",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/Room/GroupRoomCreationManifest.swift",
       "line": 27,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRoomCreationManifestPage: Equatable, Sendable",
+      "declaration": "public struct GroupRoomCreationManifestPage: Equatable, Sendable",
       "members": [
         "public let pageNumber: Int",
         "public let memberUserIDs: [UserID]",
@@ -2259,30 +2259,30 @@
       ]
     },
     {
-      "name": "V2GroupRoomCreationManifestSlice",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/Room/V2GroupRoomCreationManifest.swift",
+      "name": "GroupRoomCreationManifestSlice",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/Room/GroupRoomCreationManifest.swift",
       "line": 7,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2GroupRoomCreationManifestSlice: Equatable, Sendable",
+      "declaration": "public struct GroupRoomCreationManifestSlice: Equatable, Sendable",
       "members": [
         "public let memberUserIDs: [UserID]",
         "public let hasMore: Bool"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupRoomCreationManifestPage"
+        "GroupRoomCreationManifestPage"
       ]
     },
     {
-      "name": "V2MediaDownloadGrant",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MediaReference.swift",
+      "name": "MediaDownloadGrant",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaReference.swift",
       "line": 68,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MediaDownloadGrant: Equatable, Sendable",
+      "declaration": "public struct MediaDownloadGrant: Equatable, Sendable",
       "members": [
         "public let mediaID: MediaID",
         "public let downloadSessionID: MediaDownloadSessionID",
@@ -2290,26 +2290,26 @@
       ]
     },
     {
-      "name": "V2MediaMessageLocation",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MediaMessageLocation.swift",
+      "name": "MediaMessageLocation",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaMessageLocation.swift",
       "line": 2,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MediaMessageLocation: Equatable, Hashable, Sendable",
+      "declaration": "public struct MediaMessageLocation: Equatable, Hashable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID"
       ]
     },
     {
-      "name": "V2MediaObjectState",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MediaReference.swift",
+      "name": "MediaObjectState",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaReference.swift",
       "line": 120,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2MediaObjectState: String, Codable, Equatable, Sendable",
+      "declaration": "public enum MediaObjectState: String, Codable, Equatable, Sendable",
       "members": [
         "case pendingUpload",
         "case scanning",
@@ -2319,25 +2319,25 @@
       ]
     },
     {
-      "name": "V2MediaReference",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MediaReference.swift",
+      "name": "MediaReference",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MediaReference.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2MediaReference: Hashable, Codable, Sendable",
+      "declaration": "public struct MediaReference: Hashable, Codable, Sendable",
       "members": [
         "public let mediaID: MediaID"
       ]
     },
     {
-      "name": "V2MembershipIdentitySnapshot",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2MembershipIdentitySnapshot.swift",
+      "name": "MembershipIdentitySnapshot",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/MembershipIdentitySnapshot.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MembershipIdentitySnapshot: Equatable, Sendable",
+      "declaration": "public struct MembershipIdentitySnapshot: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let targetUserID: UserID",
@@ -2346,39 +2346,39 @@
       ]
     },
     {
-      "name": "V2MembershipRevision",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Revisions.swift",
+      "name": "MembershipRevision",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Revisions.swift",
       "line": 26,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MembershipRevision: Equatable, Hashable, Sendable",
+      "declaration": "public struct MembershipRevision: Equatable, Hashable, Sendable",
       "members": [
         "public let signedValue: Int64",
         "public var rawValue: UInt64 { UInt64(signedValue) }"
       ]
     },
     {
-      "name": "V2MentionTarget",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Mention.swift",
+      "name": "MentionTarget",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Mention.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2MentionTarget: Hashable, Sendable",
+      "declaration": "public enum MentionTarget: Hashable, Sendable",
       "members": [
         "case user(UserID)",
         "case everyone"
       ]
     },
     {
-      "name": "V2MessageAcceptanceReceipt",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageAcceptanceReceipt.swift",
+      "name": "MessageAcceptanceReceipt",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageAcceptanceReceipt.swift",
       "line": 7,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MessageAcceptanceReceipt: Equatable, Sendable",
+      "declaration": "public struct MessageAcceptanceReceipt: Equatable, Sendable",
       "members": [
         "public let messageID: MessageID",
         "public let roomID: RoomID",
@@ -2386,7 +2386,7 @@
         "public let timelineSequence: UInt64",
         "public let senderUserID: UserID",
         "public let clientMessageID: ClientMessageID",
-        "public let groupCapacityClass: V2GroupCapacityClass?",
+        "public let groupCapacityClass: GroupCapacityClass?",
         "public let sourceEventID: EventID?",
         "public let acceptedMembershipRevision: UInt64?",
         "public let directRecipientUserID: UserID?",
@@ -2394,13 +2394,13 @@
       ]
     },
     {
-      "name": "V2MessageEdit",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageEdit.swift",
+      "name": "MessageEdit",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageEdit.swift",
       "line": 52,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MessageEdit: Equatable, Sendable",
+      "declaration": "public struct MessageEdit: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
@@ -2412,31 +2412,31 @@
       ]
     },
     {
-      "name": "V2MessageEditOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageEditOutcomes.swift",
+      "name": "MessageEditOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageEditOutcomes.swift",
       "line": 38,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2MessageEditOutcome: Equatable, Sendable",
+      "declaration": "public enum MessageEditOutcome: Equatable, Sendable",
       "members": [
-        "case edited(V2MessageEdit)",
-        "case idempotent(V2MessageEdit)",
+        "case edited(MessageEdit)",
+        "case idempotent(MessageEdit)",
         "case idempotencyConflict",
         "case revisionConflict(current: UInt64)",
         "case alreadyWithdrawn",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2MessageEntity",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RichMessageContent.swift",
+      "name": "MessageEntity",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RichMessageContent.swift",
       "line": 7,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2MessageEntity: Hashable, Codable, Sendable",
+      "declaration": "public struct MessageEntity: Hashable, Codable, Sendable",
       "members": [
         "public let offsetUTF16: Int",
         "public let lengthUTF16: Int",
@@ -2445,87 +2445,87 @@
       ]
     },
     {
-      "name": "V2MessageReactionAction",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageReaction.swift",
+      "name": "MessageReactionAction",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2MessageReactionAction: String, Codable, Equatable, Sendable",
+      "declaration": "public enum MessageReactionAction: String, Codable, Equatable, Sendable",
       "members": [
         "case add",
         "case remove"
       ]
     },
     {
-      "name": "V2MessageReactionChange",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageReaction.swift",
+      "name": "MessageReactionChange",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageReaction.swift",
       "line": 59,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MessageReactionChange: Equatable, Sendable",
+      "declaration": "public struct MessageReactionChange: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
         "public let actorUserID: UserID",
         "public let reaction: String",
-        "public let action: V2MessageReactionAction",
+        "public let action: MessageReactionAction",
         "public let roomSequence: UInt64",
         "public let eventID: EventID",
         "public let createdAt: Date"
       ]
     },
     {
-      "name": "V2MessageReactionOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageReactionOutcomes.swift",
+      "name": "MessageReactionOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageReactionOutcomes.swift",
       "line": 39,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2MessageReactionOutcome: Equatable, Sendable",
+      "declaration": "public enum MessageReactionOutcome: Equatable, Sendable",
       "members": [
-        "case changed(V2MessageReactionChange)",
-        "case idempotent(V2MessageReactionChange)",
+        "case changed(MessageReactionChange)",
+        "case idempotent(MessageReactionChange)",
         "case idempotencyConflict",
         "case alreadyInDesiredState",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2MessageReplyReference",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RichMessageContent.swift",
+      "name": "MessageReplyReference",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RichMessageContent.swift",
       "line": 66,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2MessageReplyReference: Hashable, Codable, Sendable",
+      "declaration": "public struct MessageReplyReference: Hashable, Codable, Sendable",
       "members": [
         "public let messageID: MessageID"
       ]
     },
     {
-      "name": "V2MessageRevision",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Revisions.swift",
+      "name": "MessageRevision",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Revisions.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MessageRevision: Equatable, Hashable, Sendable",
+      "declaration": "public struct MessageRevision: Equatable, Hashable, Sendable",
       "members": [
         "public let signedValue: Int64",
         "public var rawValue: UInt64 { UInt64(signedValue) }"
       ]
     },
     {
-      "name": "V2MessageWithdrawal",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageWithdrawal.swift",
+      "name": "MessageWithdrawal",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageWithdrawal.swift",
       "line": 43,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2MessageWithdrawal: Equatable, Sendable",
+      "declaration": "public struct MessageWithdrawal: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
@@ -2536,31 +2536,31 @@
       ]
     },
     {
-      "name": "V2MessageWithdrawalOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2MessageWithdrawalOutcomes.swift",
+      "name": "MessageWithdrawalOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/MessageWithdrawalOutcomes.swift",
       "line": 36,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2MessageWithdrawalOutcome: Equatable, Sendable",
+      "declaration": "public enum MessageWithdrawalOutcome: Equatable, Sendable",
       "members": [
-        "case withdrawn(V2MessageWithdrawal)",
-        "case idempotent(V2MessageWithdrawal)",
+        "case withdrawn(MessageWithdrawal)",
+        "case idempotent(MessageWithdrawal)",
         "case idempotencyConflict",
         "case revisionConflict(current: UInt64)",
         "case alreadyWithdrawn",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2ModerationAction",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Moderation.swift",
+      "name": "ModerationAction",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Moderation.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2ModerationAction: String, Codable, CaseIterable, Equatable, Sendable",
+      "declaration": "public enum ModerationAction: String, Codable, CaseIterable, Equatable, Sendable",
       "members": [
         "case redactMessage",
         "case removeMember",
@@ -2570,68 +2570,68 @@
       ]
     },
     {
-      "name": "V2ModerationCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Moderation.swift",
+      "name": "ModerationCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Moderation.swift",
       "line": 37,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ModerationCommand: Equatable, Sendable",
+      "declaration": "public struct ModerationCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: ModerationOperationID",
-        "public let action: V2ModerationAction",
+        "public let action: ModerationAction",
         "public let targetUserID: UserID?",
         "public let messageID: MessageID?",
         "public let expectedMessageRevision: UInt64?",
         "public let muteUntil: Date?",
-        "public let reasonCode: V2ModerationReasonCode"
+        "public let reasonCode: ModerationReasonCode"
       ]
     },
     {
-      "name": "V2ModerationOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ModerationService.swift",
+      "name": "ModerationOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ModerationService.swift",
       "line": 74,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ModerationOutcome: Equatable, Sendable",
+      "declaration": "public enum ModerationOutcome: Equatable, Sendable",
       "members": [
-        "case applied(V2ModerationResult)",
-        "case idempotent(V2ModerationResult)",
+        "case applied(ModerationResult)",
+        "case idempotent(ModerationResult)",
         "case idempotencyConflict",
         "case targetNotMember",
         "case messageAlreadyRedacted",
         "case actionAlreadyInDesiredState",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2ModerationReasonCode",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/Moderation.swift",
+      "name": "ModerationReasonCode",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/Moderation.swift",
       "line": 20,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ModerationReasonCode: Hashable, Codable, Sendable",
+      "declaration": "public struct ModerationReasonCode: Hashable, Codable, Sendable",
       "members": [
         "public let rawValue: String"
       ]
     },
     {
-      "name": "V2ModerationResult",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ModerationService.swift",
+      "name": "ModerationResult",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ModerationService.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ModerationResult: Equatable, Sendable",
+      "declaration": "public struct ModerationResult: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let operationID: ModerationOperationID",
-        "public let action: V2ModerationAction",
+        "public let action: ModerationAction",
         "public let targetUserID: UserID?",
         "public let messageID: MessageID?",
         "public let messageRevision: UInt64?",
@@ -2643,13 +2643,13 @@
       ]
     },
     {
-      "name": "V2OpenDirectRoomCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/DirectMessaging.swift",
+      "name": "OpenDirectRoomCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/DirectMessaging.swift",
       "line": 22,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2OpenDirectRoomCommand: Equatable, Sendable",
+      "declaration": "public struct OpenDirectRoomCommand: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: DirectRoomOperationID",
@@ -2657,112 +2657,112 @@
       ]
     },
     {
-      "name": "V2OpenDirectRoomOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DirectMessagingService.swift",
+      "name": "OpenDirectRoomOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/DirectMessagingService.swift",
       "line": 88,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2OpenDirectRoomOutcome: Equatable, Sendable",
+      "declaration": "public enum OpenDirectRoomOutcome: Equatable, Sendable",
       "members": [
-        "case opened(V2DirectRoom)",
-        "case idempotent(V2DirectRoom)",
+        "case opened(DirectRoom)",
+        "case idempotent(DirectRoom)",
         "case idempotencyConflict",
         "case unavailable"
       ]
     },
     {
-      "name": "V2PinnedMessage",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "PinnedMessage",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 22,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2PinnedMessage: Equatable, Sendable",
+      "declaration": "public struct PinnedMessage: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID; public let messageID: MessageID; public let isPinned: Bool; public let roomSequence: UInt64; public let updatedAt: Date"
       ]
     },
     {
-      "name": "V2PinnedMessageCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupCapabilities.swift",
+      "name": "PinnedMessageCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupCapabilities.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2PinnedMessageCommand: Equatable, Sendable",
+      "declaration": "public struct PinnedMessageCommand: Equatable, Sendable",
       "members": [
         "public let operationID: PinnedMessageOperationID; public let roomID: RoomID; public let messageID: MessageID; public let isPinned: Bool"
       ]
     },
     {
-      "name": "V2PrepareGroupRoomCreationIntentOutcome",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupRoomCreationIntent.swift",
+      "name": "PrepareGroupRoomCreationIntentOutcome",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupRoomCreationIntent.swift",
       "line": 105,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2PrepareGroupRoomCreationIntentOutcome: Equatable, Sendable",
+      "declaration": "public enum PrepareGroupRoomCreationIntentOutcome: Equatable, Sendable",
       "members": [
-        "case prepared(V2GroupRoomCreationIntent)",
-        "case idempotent(V2GroupRoomCreationIntent)",
+        "case prepared(GroupRoomCreationIntent)",
+        "case idempotent(GroupRoomCreationIntent)",
         "case idempotencyConflict",
         "case invalidMembers"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupRoomCreationIntent"
+        "GroupRoomCreationIntent"
       ]
     },
     {
-      "name": "V2ProfileRevision",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ProfilePresentation.swift",
+      "name": "ProfileRevision",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ProfilePresentation.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ProfileRevision: RawRepresentable, Codable, Hashable, Comparable, Sendable",
+      "declaration": "public struct ProfileRevision: RawRepresentable, Codable, Hashable, Comparable, Sendable",
       "members": [
         "public let rawValue: UInt64",
         "public var signedValue: Int64 { Int64(rawValue) }"
       ]
     },
     {
-      "name": "V2PublicHandle",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/PublicIdentity.swift",
+      "name": "PublicHandle",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/PublicIdentity.swift",
       "line": 19,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2PublicHandle: Hashable, Codable, Sendable, CustomStringConvertible",
+      "declaration": "public struct PublicHandle: Hashable, Codable, Sendable, CustomStringConvertible",
       "members": [
         "public let rawValue: String",
         "public var description: String { \"@\\(rawValue)\" }"
       ]
     },
     {
-      "name": "V2PublicIdentity",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/PublicIdentity.swift",
+      "name": "PublicIdentity",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/PublicIdentity.swift",
       "line": 50,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2PublicIdentity: Codable, Equatable, Sendable",
+      "declaration": "public struct PublicIdentity: Codable, Equatable, Sendable",
       "members": [
         "public let userID: UserID",
-        "public let handle: V2PublicHandle",
+        "public let handle: PublicHandle",
         "public let displayName: String",
-        "public let accountKind: V2AccountKind"
+        "public let accountKind: AccountKind"
       ]
     },
     {
-      "name": "V2ReadReceipt",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "ReadReceipt",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 129,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ReadReceipt: Equatable, Sendable",
+      "declaration": "public struct ReadReceipt: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let userID: UserID",
@@ -2771,27 +2771,27 @@
       ]
     },
     {
-      "name": "V2ReadReceiptOutcome",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "ReadReceiptOutcome",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 25,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ReadReceiptOutcome: Equatable, Sendable",
+      "declaration": "public enum ReadReceiptOutcome: Equatable, Sendable",
       "members": [
-        "case recorded(V2ReadReceipt)",
-        "case idempotent(V2ReadReceipt)",
+        "case recorded(ReadReceipt)",
+        "case idempotent(ReadReceipt)",
         "case idempotencyConflict"
       ]
     },
     {
-      "name": "V2ReadReceiptPreferences",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "ReadReceiptPreferences",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ReadReceiptPreferences: Equatable, Sendable",
+      "declaration": "public struct ReadReceiptPreferences: Equatable, Sendable",
       "members": [
         "public let allowsDirectReadReceipts: Bool",
         "public let allowsGroupReadReceipts: Bool",
@@ -2799,67 +2799,67 @@
       ]
     },
     {
-      "name": "V2ReadReceiptReader",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "ReadReceiptReader",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 69,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ReadReceiptReader: Equatable, Sendable",
+      "declaration": "public struct ReadReceiptReader: Equatable, Sendable",
       "members": [
         "public let userID: UserID",
-        "public let publicIdentity: V2PublicIdentity"
+        "public let publicIdentity: PublicIdentity"
       ]
     },
     {
-      "name": "V2ReadReceiptReadersPage",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "ReadReceiptReadersPage",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 84,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ReadReceiptReadersPage: Equatable, Sendable",
+      "declaration": "public struct ReadReceiptReadersPage: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let messageID: MessageID",
-        "public let readers: [V2ReadReceiptReader]",
+        "public let readers: [ReadReceiptReader]",
         "public let nextCursor: String?"
       ]
     },
     {
-      "name": "V2ReadReceiptRecordRequest",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "ReadReceiptRecordRequest",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 80,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ReadReceiptRecordRequest: Sendable",
+      "declaration": "public struct ReadReceiptRecordRequest: Sendable",
       "members": [
-        "public let command: V2RecordReadReceiptCommand",
+        "public let command: RecordReadReceiptCommand",
         "public let now: Date"
       ]
     },
     {
-      "name": "V2ReadReceiptRecordResult",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "ReadReceiptRecordResult",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 101,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2ReadReceiptRecordResult: Equatable, Sendable",
+      "declaration": "public enum ReadReceiptRecordResult: Equatable, Sendable",
       "members": [
-        "case success(V2ReadReceiptOutcome)",
-        "case failure(V2ReadReceiptStoreError)"
+        "case success(ReadReceiptOutcome)",
+        "case failure(ReadReceiptStoreError)"
       ]
     },
     {
-      "name": "V2RecordReadReceiptCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "RecordReadReceiptCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 108,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RecordReadReceiptCommand: Equatable, Sendable",
+      "declaration": "public struct RecordReadReceiptCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -2868,51 +2868,51 @@
       ]
     },
     {
-      "name": "V2ResolvedSpecialAccount",
-      "target": "IMV2ServerInfrastructure",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SpecialAccountMessagingService.swift",
+      "name": "ResolvedSpecialAccount",
+      "target": "IMServerInfrastructure",
+      "path": "IMServer/Sources/IMServerInfrastructure/SpecialAccountMessagingService.swift",
       "line": 88,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2ResolvedSpecialAccount: Equatable, Sendable",
+      "declaration": "public struct ResolvedSpecialAccount: Equatable, Sendable",
       "members": [
         "public let userID: UserID",
         "public let stableKey: String",
-        "public let kind: V2AccountKind"
+        "public let kind: AccountKind"
       ]
     },
     {
-      "name": "V2ResourceTransferPlan",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ResourceTransferPlan.swift",
+      "name": "ResourceTransferPlan",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ResourceTransferPlan.swift",
       "line": 73,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2ResourceTransferPlan: Equatable, Codable, Sendable",
+      "declaration": "public struct ResourceTransferPlan: Equatable, Codable, Sendable",
       "members": [
         "public let version: Int",
-        "public let mode: V2ResourceTransferMode",
+        "public let mode: ResourceTransferMode",
         "public let url: URL",
-        "public let headers: [V2ResourceTransferHeader]",
+        "public let headers: [ResourceTransferHeader]",
         "public let formFields: [String: String]",
         "public let formFileField: String?",
         "public let expiresAtUnixMilliseconds: Int64",
         "public let expectedByteCount: Int64",
-        "public let byteRange: V2ResourceByteRange?",
+        "public let byteRange: ResourceByteRange?",
         "public let partNumber: Int?",
-        "public let checksum: V2ResourceChecksum?",
-        "public var expiresAt: Date { V2ResourceTime.date(expiresAtUnixMilliseconds) }",
+        "public let checksum: ResourceChecksum?",
+        "public var expiresAt: Date { ResourceTime.date(expiresAtUnixMilliseconds) }",
         "public var httpMethod: String { mode.httpMethod }"
       ]
     },
     {
-      "name": "V2RoomActivationSQLTimeouts",
-      "target": "IMV2ServerInfrastructure",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomOwnerTransactionFence.swift",
+      "name": "RoomActivationSQLTimeouts",
+      "target": "IMServerInfrastructure",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomOwnerTransactionFence.swift",
       "line": 13,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomActivationSQLTimeouts: Sendable, Equatable",
+      "declaration": "public struct RoomActivationSQLTimeouts: Sendable, Equatable",
       "members": [
         "public let lockMilliseconds: Int",
         "public let statementMilliseconds: Int",
@@ -2920,28 +2920,28 @@
       ]
     },
     {
-      "name": "V2RoomActivationToken",
-      "target": "IMV2ActorContracts",
-      "path": "IMV2Server/Sources/IMV2ActorContracts/V2RoomActivationIdentity.swift",
+      "name": "RoomActivationToken",
+      "target": "IMActorContracts",
+      "path": "IMServer/Sources/IMActorContracts/RoomActivationIdentity.swift",
       "line": 78,
       "kind": "struct",
       "explicitCodable": true,
-      "declaration": "public struct V2RoomActivationToken: Hashable, Codable, Sendable",
+      "declaration": "public struct RoomActivationToken: Hashable, Codable, Sendable",
       "members": [
         "public let roomID: RoomID",
-        "public let owner: V2RoomDataOwner",
-        "public let activationEpoch: V2ActorEpoch",
-        "public let host: V2ActorHostIdentity"
+        "public let owner: RoomDataOwner",
+        "public let activationEpoch: ActorEpoch",
+        "public let host: ActorHostIdentity"
       ]
     },
     {
-      "name": "V2RoomLatestVisible",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomLatestVisible.swift",
+      "name": "RoomLatestVisible",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomLatestVisible.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomLatestVisible: Equatable, Sendable",
+      "declaration": "public struct RoomLatestVisible: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let ownerEpoch: UInt64",
@@ -2951,40 +2951,40 @@
       ]
     },
     {
-      "name": "V2RoomLatestVisibleResult",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomLatestVisibleReading.swift",
+      "name": "RoomLatestVisibleResult",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomLatestVisibleReading.swift",
       "line": 3,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2RoomLatestVisibleResult: Equatable, Sendable",
+      "declaration": "public enum RoomLatestVisibleResult: Equatable, Sendable",
       "members": [
-        "case snapshot(V2RoomLatestVisible)",
+        "case snapshot(RoomLatestVisible)",
         "case unavailable",
         "case retry"
       ]
     },
     {
-      "name": "V2RoomLogRetentionMode",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomMaintenanceCapabilities.swift",
+      "name": "RoomLogRetentionMode",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomMaintenanceCapabilities.swift",
       "line": 7,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2RoomLogRetentionMode: String, Equatable, Sendable",
+      "declaration": "public enum RoomLogRetentionMode: String, Equatable, Sendable",
       "members": [
         "case window",
         "case permanent"
       ]
     },
     {
-      "name": "V2RoomLogTrimReport",
-      "target": "IMV2ServerInfrastructure",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2RoomLogRetention.swift",
+      "name": "RoomLogTrimReport",
+      "target": "IMServerInfrastructure",
+      "path": "IMServer/Sources/IMServerInfrastructure/RoomLogRetention.swift",
       "line": 18,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomLogTrimReport: Equatable, Sendable",
+      "declaration": "public struct RoomLogTrimReport: Equatable, Sendable",
       "members": [
         "public let scannedRooms: Int",
         "public let trimmedRooms: Int",
@@ -2992,30 +2992,30 @@
       ]
     },
     {
-      "name": "V2RoomMembershipAction",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomMembership.swift",
+      "name": "RoomMembershipAction",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomMembership.swift",
       "line": 14,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2RoomMembershipAction: String, Codable, Equatable, Sendable",
+      "declaration": "public enum RoomMembershipAction: String, Codable, Equatable, Sendable",
       "members": [
         "case add",
         "case remove"
       ]
     },
     {
-      "name": "V2RoomMembershipChange",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomMembership.swift",
+      "name": "RoomMembershipChange",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomMembership.swift",
       "line": 71,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomMembershipChange: Equatable, Sendable",
+      "declaration": "public struct RoomMembershipChange: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let targetUserID: UserID",
-        "public let action: V2RoomMembershipAction",
+        "public let action: RoomMembershipAction",
         "public let membershipRevision: UInt64",
         "public let roomSequence: UInt64",
         "public let eventID: EventID",
@@ -3023,63 +3023,63 @@
       ]
     },
     {
-      "name": "V2RoomMembershipChangeOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2RoomMembershipService.swift",
+      "name": "RoomMembershipChangeOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/RoomMembershipService.swift",
       "line": 40,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2RoomMembershipChangeOutcome: Equatable, Sendable",
+      "declaration": "public enum RoomMembershipChangeOutcome: Equatable, Sendable",
       "members": [
-        "case changed(V2RoomMembershipChange)",
-        "case idempotent(V2RoomMembershipChange)",
+        "case changed(RoomMembershipChange)",
+        "case idempotent(RoomMembershipChange)",
         "case idempotencyConflict",
         "case revisionConflict(current: UInt64)",
         "case targetAlreadyMember",
         "case targetNotMember",
         "case memberLimitReached",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)"
+        "case unavailable(CommandAdmissionUnavailableReason)"
       ]
     },
     {
-      "name": "V2RoomMembershipDirectoryEntry",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomMembershipDirectoryContracts.swift",
+      "name": "RoomMembershipDirectoryEntry",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomMembershipDirectoryContracts.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomMembershipDirectoryEntry: Equatable, Sendable",
+      "declaration": "public struct RoomMembershipDirectoryEntry: Equatable, Sendable",
       "members": [
         "public let userID: UserID",
-        "public let role: V2RoomMembershipRole",
-        "public let publicIdentity: V2PublicIdentity"
+        "public let role: RoomMembershipRole",
+        "public let publicIdentity: PublicIdentity"
       ]
     },
     {
-      "name": "V2RoomMembershipDirectoryPage",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomMembershipDirectoryContracts.swift",
+      "name": "RoomMembershipDirectoryPage",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomMembershipDirectoryContracts.swift",
       "line": 33,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomMembershipDirectoryPage: Equatable, Sendable",
+      "declaration": "public struct RoomMembershipDirectoryPage: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let membershipRevision: UInt64",
-        "public let actorRole: V2RoomMembershipRole",
-        "public let entries: [V2RoomMembershipDirectoryEntry]",
+        "public let actorRole: RoomMembershipRole",
+        "public let entries: [RoomMembershipDirectoryEntry]",
         "public let nextCursor: String?"
       ]
     },
     {
-      "name": "V2RoomMembershipDirectoryRequest",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomMembershipDirectoryContracts.swift",
+      "name": "RoomMembershipDirectoryRequest",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomMembershipDirectoryContracts.swift",
       "line": 67,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomMembershipDirectoryRequest: Equatable, Sendable",
+      "declaration": "public struct RoomMembershipDirectoryRequest: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
@@ -3088,13 +3088,13 @@
       ]
     },
     {
-      "name": "V2RoomMembershipRole",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomMembership.swift",
+      "name": "RoomMembershipRole",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomMembership.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2RoomMembershipRole: String, Codable, Equatable, Sendable",
+      "declaration": "public enum RoomMembershipRole: String, Codable, Equatable, Sendable",
       "members": [
         "case owner",
         "case admin",
@@ -3102,40 +3102,40 @@
       ]
     },
     {
-      "name": "V2RoomShardRoute",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomShardRouting.swift",
+      "name": "RoomShardRoute",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomShardRouting.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomShardRoute: Equatable, Sendable",
+      "declaration": "public struct RoomShardRoute: Equatable, Sendable",
       "members": [
         "public let shardID: String",
         "public let epoch: Int64"
       ]
     },
     {
-      "name": "V2RoomStateReadResult",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomRecoveryReading.swift",
+      "name": "RoomStateReadResult",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomRecoveryReading.swift",
       "line": 11,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2RoomStateReadResult: Equatable, Sendable",
+      "declaration": "public enum RoomStateReadResult: Equatable, Sendable",
       "members": [
-        "case state(V2RoomSynchronizationState)",
+        "case state(RoomSynchronizationState)",
         "case unavailable",
         "case retry"
       ]
     },
     {
-      "name": "V2RoomSynchronizationState",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/RoomSynchronizationState.swift",
+      "name": "RoomSynchronizationState",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/RoomSynchronizationState.swift",
       "line": 5,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomSynchronizationState: Equatable, Sendable",
+      "declaration": "public struct RoomSynchronizationState: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let ownerEpoch: UInt64",
@@ -3148,80 +3148,80 @@
       ]
     },
     {
-      "name": "V2RoomWriteRequest",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2SendMessageContracts.swift",
+      "name": "RoomWriteRequest",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/SendMessageContracts.swift",
       "line": 166,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2RoomWriteRequest: Sendable",
+      "declaration": "public struct RoomWriteRequest: Sendable",
       "members": [
-        "public let command: V2SendMessageCommand",
-        "public let capacityProfile: V2CapacityProfile",
-        "public let identifiers: V2AcceptanceIdentifiers",
+        "public let command: SendMessageCommand",
+        "public let capacityProfile: CapacityProfile",
+        "public let identifiers: AcceptanceIdentifiers",
         "public let now: Date"
       ]
     },
     {
-      "name": "V2SendMessageCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageAcceptance.swift",
+      "name": "SendMessageCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/SendMessageAcceptance.swift",
       "line": 28,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2SendMessageCommand: Equatable, Sendable",
+      "declaration": "public struct SendMessageCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let senderUserID: UserID",
         "public let clientMessageID: ClientMessageID",
         "public let text: String",
-        "public let media: [V2MediaReference]",
-        "public let mentions: [V2MentionTarget]",
-        "public let entities: [V2MessageEntity]",
-        "public let replyTo: V2MessageReplyReference?",
-        "public let forwardedFrom: V2ForwardMessageSource?",
-        "public let fingerprint: V2SendMessageFingerprint"
+        "public let media: [MediaReference]",
+        "public let mentions: [MentionTarget]",
+        "public let entities: [MessageEntity]",
+        "public let replyTo: MessageReplyReference?",
+        "public let forwardedFrom: ForwardMessageSource?",
+        "public let fingerprint: SendMessageFingerprint"
       ]
     },
     {
-      "name": "V2SendMessageFingerprint",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/SendMessageFingerprint.swift",
+      "name": "SendMessageFingerprint",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/SendMessageFingerprint.swift",
       "line": 8,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2SendMessageFingerprint: Equatable, Encodable, Sendable",
+      "declaration": "public struct SendMessageFingerprint: Equatable, Encodable, Sendable",
       "members": [
         "public let version: UInt16",
         "public let digest: Data"
       ]
     },
     {
-      "name": "V2SendMessageOutcome",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2SendMessageContracts.swift",
+      "name": "SendMessageOutcome",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/SendMessageContracts.swift",
       "line": 52,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2SendMessageOutcome: Equatable, Sendable",
+      "declaration": "public enum SendMessageOutcome: Equatable, Sendable",
       "members": [
-        "case accepted(V2AcceptedMessage)",
-        "case idempotent(V2MessageAcceptanceReceipt)",
+        "case accepted(AcceptedMessage)",
+        "case idempotent(MessageAcceptanceReceipt)",
         "case idempotencyConflict",
         "case rateLimited(retryAfterSeconds: Int)",
-        "case unavailable(V2CommandAdmissionUnavailableReason)",
-        "case denied(V2DirectMessageDenied)",
-        "public var acceptanceReceipt: V2MessageAcceptanceReceipt? {"
+        "case unavailable(CommandAdmissionUnavailableReason)",
+        "case denied(DirectMessageDenied)",
+        "public var acceptanceReceipt: MessageAcceptanceReceipt? {"
       ]
     },
     {
-      "name": "V2SetReadReceiptPreferencesCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/ReadReceipt.swift",
+      "name": "SetReadReceiptPreferencesCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/ReadReceipt.swift",
       "line": 23,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2SetReadReceiptPreferencesCommand: Equatable, Sendable",
+      "declaration": "public struct SetReadReceiptPreferencesCommand: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: ReadReceiptPreferenceOperationID",
@@ -3230,166 +3230,166 @@
       ]
     },
     {
-      "name": "V2SetReadReceiptPreferencesOutcome",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2ReadReceiptContracts.swift",
+      "name": "SetReadReceiptPreferencesOutcome",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/ReadReceiptContracts.swift",
       "line": 35,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2SetReadReceiptPreferencesOutcome: Equatable, Sendable",
+      "declaration": "public enum SetReadReceiptPreferencesOutcome: Equatable, Sendable",
       "members": [
-        "case updated(V2ReadReceiptPreferences)",
-        "case idempotent(V2ReadReceiptPreferences)",
+        "case updated(ReadReceiptPreferences)",
+        "case idempotent(ReadReceiptPreferences)",
         "case idempotencyConflict"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2ReadReceiptPreferences"
+        "ReadReceiptPreferences"
       ]
     },
     {
-      "name": "V2SetUserAddPermissionCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/DirectMessaging.swift",
+      "name": "SetUserAddPermissionCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/DirectMessaging.swift",
       "line": 71,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2SetUserAddPermissionCommand: Equatable, Sendable",
+      "declaration": "public struct SetUserAddPermissionCommand: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: UserAddPreferenceOperationID",
-        "public let permission: V2UserAddPermission"
+        "public let permission: UserAddPermission"
       ]
     },
     {
-      "name": "V2SetUserAddPermissionOutcome",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2DirectMessagingService.swift",
+      "name": "SetUserAddPermissionOutcome",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/DirectMessagingService.swift",
       "line": 110,
       "kind": "enum",
       "explicitCodable": false,
-      "declaration": "public enum V2SetUserAddPermissionOutcome: Equatable, Sendable",
+      "declaration": "public enum SetUserAddPermissionOutcome: Equatable, Sendable",
       "members": [
-        "case updated(permission: V2UserAddPermission, updatedAt: Date)",
-        "case idempotent(permission: V2UserAddPermission, updatedAt: Date)",
+        "case updated(permission: UserAddPermission, updatedAt: Date)",
+        "case idempotent(permission: UserAddPermission, updatedAt: Date)",
         "case idempotencyConflict"
       ]
     },
     {
-      "name": "V2StagedGroupRoomCommand",
-      "target": "IMV2Server",
-      "path": "IMV2Server/Sources/IMV2Server/V2GroupMessagingService.swift",
+      "name": "StagedGroupRoomCommand",
+      "target": "IMServer",
+      "path": "IMServer/Sources/IMServer/GroupMessagingService.swift",
       "line": 103,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2StagedGroupRoomCommand: Equatable, Sendable",
+      "declaration": "public struct StagedGroupRoomCommand: Equatable, Sendable",
       "members": [
         "public let actorUserID: UserID",
         "public let operationID: GroupRoomOperationID",
         "public let title: String",
-        "public let capacityClass: V2GroupCapacityClass",
+        "public let capacityClass: GroupCapacityClass",
         "public let stagedMemberCount: Int",
         "public var allMemberCount: Int { stagedMemberCount + 1 }"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupCreationIntent"
+        "GroupCreationIntent"
       ]
     },
     {
-      "name": "V2StoredGroupInvite",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "StoredGroupInvite",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 167,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2StoredGroupInvite: Equatable, Sendable",
+      "declaration": "public struct StoredGroupInvite: Equatable, Sendable",
       "members": [
         "public let inviteID: GroupInviteID",
         "public let roomID: RoomID",
         "public let roomTitle: String",
         "public let createdByUserID: UserID",
         "public let creationOperationID: GroupInviteOperationID",
-        "public let state: V2GroupInviteState",
+        "public let state: GroupInviteState",
         "public let expiresAt: Date",
         "public let maximumApprovedUses: Int",
         "public let approvedUseCount: Int",
         "public let createdAt: Date",
-        "var persistedTimestamps: V2GroupInviteCreationTimestamps? = nil"
+        "var persistedTimestamps: GroupInviteCreationTimestamps? = nil"
       ]
     },
     {
-      "name": "V2StrangerMessagePermission",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/DirectMessaging.swift",
+      "name": "StrangerMessagePermission",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/DirectMessaging.swift",
       "line": 4,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2StrangerMessagePermission: String, Codable, Equatable, Sendable",
+      "declaration": "public enum StrangerMessagePermission: String, Codable, Equatable, Sendable",
       "members": [
         "case allow",
         "case deny"
       ]
     },
     {
-      "name": "V2SubmitGroupJoinRequest",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2GroupInvitationService.swift",
+      "name": "SubmitGroupJoinRequest",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/GroupInvitationService.swift",
       "line": 137,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2SubmitGroupJoinRequest: Sendable",
+      "declaration": "public struct SubmitGroupJoinRequest: Sendable",
       "members": [
         "public let applicantUserID: UserID",
         "public let operationID: GroupJoinRequestOperationID",
-        "public let secret: V2GroupInviteSecret",
+        "public let secret: GroupInviteSecret",
         "public let note: String?"
       ],
       "status": "retired",
       "replacedBy": [
-        "V2GroupInvitationOperationAction"
+        "GroupInvitationOperationAction"
       ]
     },
     {
-      "name": "V2TrustedSafetyModeration",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ModerationService.swift",
+      "name": "TrustedSafetyModeration",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ModerationService.swift",
       "line": 132,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2TrustedSafetyModeration: Sendable",
+      "declaration": "public struct TrustedSafetyModeration: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let operationID: ModerationOperationID",
-        "public let action: V2ModerationAction",
+        "public let action: ModerationAction",
         "public let messageID: MessageID?",
         "public let expectedMessageRevision: UInt64?",
-        "public let reasonCode: V2ModerationReasonCode"
+        "public let reasonCode: ModerationReasonCode"
       ]
     },
     {
-      "name": "V2TrustedSafetyRoomControl",
-      "target": "IMV2ServerApplication",
-      "path": "IMV2Server/Sources/IMV2ServerApplication/V2ModerationService.swift",
+      "name": "TrustedSafetyRoomControl",
+      "target": "IMServerApplication",
+      "path": "IMServer/Sources/IMServerApplication/ModerationService.swift",
       "line": 97,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2TrustedSafetyRoomControl: Sendable",
+      "declaration": "public struct TrustedSafetyRoomControl: Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let operationID: ModerationOperationID",
-        "public let action: V2ModerationAction",
-        "public let reasonCode: V2ModerationReasonCode"
+        "public let action: ModerationAction",
+        "public let reasonCode: ModerationReasonCode"
       ]
     },
     {
-      "name": "V2TrustedSpecialAccountMessage",
-      "target": "IMV2ServerInfrastructure",
-      "path": "IMV2Server/Sources/IMV2ServerInfrastructure/V2SpecialAccountMessagingService.swift",
+      "name": "TrustedSpecialAccountMessage",
+      "target": "IMServerInfrastructure",
+      "path": "IMServer/Sources/IMServerInfrastructure/SpecialAccountMessagingService.swift",
       "line": 9,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2TrustedSpecialAccountMessage: Sendable",
+      "declaration": "public struct TrustedSpecialAccountMessage: Sendable",
       "members": [
         "public let stableAccountKey: String",
         "public let servicePrincipal: String",
@@ -3398,85 +3398,85 @@
         "public let requestFingerprint: String",
         "public let customerUserID: UserID",
         "public let text: String",
-        "public let media: [V2MediaReference]",
-        "public let mentions: [V2MentionTarget]",
-        "public let entities: [V2MessageEntity]",
-        "public let replyTo: V2MessageReplyReference?"
+        "public let media: [MediaReference]",
+        "public let mentions: [MentionTarget]",
+        "public let entities: [MessageEntity]",
+        "public let replyTo: MessageReplyReference?"
       ]
     },
     {
-      "name": "V2UserAddPermission",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/DirectMessaging.swift",
+      "name": "UserAddPermission",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/DirectMessaging.swift",
       "line": 12,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2UserAddPermission: String, Codable, Equatable, Sendable",
+      "declaration": "public enum UserAddPermission: String, Codable, Equatable, Sendable",
       "members": [
         "case allow",
         "case deny"
       ]
     },
     {
-      "name": "V2UserRoomDirectoryEntry",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomRecoveryReading.swift",
+      "name": "UserRoomDirectoryEntry",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomRecoveryReading.swift",
       "line": 22,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2UserRoomDirectoryEntry: Equatable, Sendable",
+      "declaration": "public struct UserRoomDirectoryEntry: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
-        "public let roomKind: V2RoomKind",
+        "public let roomKind: RoomKind",
         "public let viewerMembershipRevision: UInt64",
         "public let ownerEpoch: UInt64"
       ]
     },
     {
-      "name": "V2UserRoomDirectorySlice",
-      "target": "IMV2ServerContracts",
-      "path": "IMV2Server/Sources/IMV2ServerContracts/V2RoomRecoveryReading.swift",
+      "name": "UserRoomDirectorySlice",
+      "target": "IMServerContracts",
+      "path": "IMServer/Sources/IMServerContracts/RoomRecoveryReading.swift",
       "line": 39,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2UserRoomDirectorySlice: Sendable",
+      "declaration": "public struct UserRoomDirectorySlice: Sendable",
       "members": [
-        "public let entries: [V2UserRoomDirectoryEntry]",
+        "public let entries: [UserRoomDirectoryEntry]",
         "public let scannedThrough: RoomID?",
         "public let hasMore: Bool"
       ]
     },
     {
-      "name": "V2WithdrawMessageCommand",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/MessageWithdrawal.swift",
+      "name": "WithdrawMessageCommand",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/MessageWithdrawal.swift",
       "line": 6,
       "kind": "struct",
       "explicitCodable": false,
-      "declaration": "public struct V2WithdrawMessageCommand: Equatable, Sendable",
+      "declaration": "public struct WithdrawMessageCommand: Equatable, Sendable",
       "members": [
         "public let roomID: RoomID",
         "public let actorUserID: UserID",
         "public let operationID: MessageWithdrawalOperationID",
         "public let messageID: MessageID",
-        "public let expectedRevision: V2MessageRevision",
+        "public let expectedRevision: MessageRevision",
         "public var expectedMessageRevision: UInt64 { expectedRevision.rawValue }"
       ]
     },
     {
-      "name": "V2GroupInvitationOperationAction",
-      "target": "IMV2Core",
-      "path": "IMV2Core/Sources/IMV2Core/GroupInvitationOperation.swift",
+      "name": "GroupInvitationOperationAction",
+      "target": "IMCore",
+      "path": "IMCore/Sources/IMCore/GroupInvitationOperation.swift",
       "line": 8,
       "kind": "enum",
       "explicitCodable": true,
-      "declaration": "public enum V2GroupInvitationOperationAction: Codable, Equatable, Sendable",
+      "declaration": "public enum GroupInvitationOperationAction: Codable, Equatable, Sendable",
       "members": [
         "case create(lifetimeSeconds: UInt64, maximumApprovedUses: Int, expectedMembershipRevision: UInt64)",
         "case revoke(inviteID: GroupInviteID, expectedMembershipRevision: UInt64)",
         "case submit(inviteID: GroupInviteID, tokenDigest: Data, note: String?)",
         "case cancel(requestID: GroupJoinRequestID)",
-        "case decide(requestID: GroupJoinRequestID, decision: V2GroupJoinDecision, expectedMembershipRevision: UInt64)"
+        "case decide(requestID: GroupJoinRequestID, decision: GroupJoinDecision, expectedMembershipRevision: UInt64)"
       ]
     }
   ]

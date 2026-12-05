@@ -1,14 +1,14 @@
 # B06 客户端公告效果合同
 
-当前补充：2026-11-01，protocol 54 / `im-v2-current-78`。群公告增加明确的清除入口：提交空字符串，沿用 `manageAnnouncements` 权限、原操作身份和预期公告版本；保留空正文记录并递增版本。编辑框的纯空白输入仍不能提交。清除后客户端隐藏横幅，但保留版本用于后续发布。
+当前补充：2026-11-01，protocol 54 / `im-current-78`。群公告增加明确的清除入口：提交空字符串，沿用 `manageAnnouncements` 权限、原操作身份和预期公告版本；保留空正文记录并递增版本。编辑框的纯空白输入仍不能提交。清除后客户端隐藏横幅，但保留版本用于后续发布。
 
 下文的跨流和迁移叙述来自 2026-09-06 历史实施记录，用于解释已有验证证据。当前公共公告通过房间日志和授权快照投影，不新增个人流兼容或旧库迁移路径。
 
 ## 排序与幂等
 
-`V2LocalAnnouncementEffect` 在 ClientKit 边界解析 UUID room/actor、正数 Int64 revision、非负时间及至多 4096 UTF-8 字节正文。公告 revision 决定新旧；个人同步 sequence 只用于该流的消费位置。旧 payload 可以没有 room_sequence，此时保存 NULL；房间入口若提供源序号，必须与 envelope 一致，并验证 payload room 与入口 room 一致。
+`LocalAnnouncementEffect` 在 ClientKit 边界解析 UUID room/actor、正数 Int64 revision、非负时间及至多 4096 UTF-8 字节正文。公告 revision 决定新旧；个人同步 sequence 只用于该流的消费位置。旧 payload 可以没有 room_sequence，此时保存 NULL；房间入口若提供源序号，必须与 envelope 一致，并验证 payload room 与入口 room 一致。
 
-规范摘要绑定 room、revision、正文、时间和可选 actor，使用解析后的 ID，而非 JSON 原文。`v2_announcement_effects` 以 sourceEventID/room 保存摘要、revision 和可选源序号。receipt、投影和当前流 cursor 在同一 SQLite 事务中提交。
+规范摘要绑定 room、revision、正文、时间和可选 actor，使用解析后的 ID，而非 JSON 原文。`announcement_effects` 以 sourceEventID/room 保存摘要、revision 和可选源序号。receipt、投影和当前流 cursor 在同一 SQLite 事务中提交。
 
 - 同源同事实重复消费不再重写可见公告；已知旧 revision 只能推进所在流，不覆盖新状态。
 - 同源不同事实、同 revision 不同事实或不同 sourceEventID，均拒绝并回滚本次事务。

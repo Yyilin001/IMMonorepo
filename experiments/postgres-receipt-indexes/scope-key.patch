@@ -4,7 +4,7 @@
  -- make an acknowledged operation eligible for acceptance a second time.
  -- Its primary key is the operation uniqueness boundary. The acceptance
  -- transaction writes the body and its completion together.
-+CREATE TABLE im_v2.message_send_scopes (
++CREATE TABLE im.message_send_scopes (
 +    room_id uuid NOT NULL,
 +    sender_user_id uuid NOT NULL,
 +    scope_id bigint GENERATED ALWAYS AS IDENTITY (CACHE 32),
@@ -12,17 +12,17 @@
 +    UNIQUE (scope_id)
 +);
 +
-+CREATE FUNCTION im_v2.assign_message_send_scope() RETURNS trigger
++CREATE FUNCTION im.assign_message_send_scope() RETURNS trigger
 +LANGUAGE plpgsql AS $$
 +BEGIN
-+    SELECT s.scope_id INTO NEW.scope_id FROM im_v2.message_send_scopes AS s
++    SELECT s.scope_id INTO NEW.scope_id FROM im.message_send_scopes AS s
 +    WHERE (s.room_id,s.sender_user_id) = (NEW.room_id,NEW.sender_user_id);
 +    IF NOT FOUND THEN
-+        INSERT INTO im_v2.message_send_scopes (room_id,sender_user_id)
++        INSERT INTO im.message_send_scopes (room_id,sender_user_id)
 +        VALUES (NEW.room_id,NEW.sender_user_id)
 +        ON CONFLICT (room_id,sender_user_id) DO NOTHING RETURNING scope_id INTO NEW.scope_id;
 +        IF NOT FOUND THEN
-+            SELECT s.scope_id INTO STRICT NEW.scope_id FROM im_v2.message_send_scopes AS s
++            SELECT s.scope_id INTO STRICT NEW.scope_id FROM im.message_send_scopes AS s
 +            WHERE (s.room_id,s.sender_user_id) = (NEW.room_id,NEW.sender_user_id);
 +        END IF;
 +    END IF;
@@ -30,7 +30,7 @@
 +END;
 +$$;
 +
- CREATE TABLE im_v2.message_send_completions (
+ CREATE TABLE im.message_send_completions (
 +    scope_id bigint NOT NULL,
      room_id uuid NOT NULL,
      sender_user_id uuid NOT NULL,
@@ -50,12 +50,12 @@
  $$;
 +
 +CREATE TRIGGER message_send_scopes_immutable
-+    BEFORE UPDATE OR DELETE ON im_v2.message_send_scopes
-+    FOR EACH ROW EXECUTE FUNCTION im_v2.reject_message_send_completion_mutation();
++    BEFORE UPDATE OR DELETE ON im.message_send_scopes
++    FOR EACH ROW EXECUTE FUNCTION im.reject_message_send_completion_mutation();
 +
 +CREATE TRIGGER completions_assign_scope
-+    BEFORE INSERT ON im_v2.message_send_completions
-+    FOR EACH ROW EXECUTE FUNCTION im_v2.assign_message_send_scope();
++    BEFORE INSERT ON im.message_send_completions
++    FOR EACH ROW EXECUTE FUNCTION im.assign_message_send_scope();
  
  CREATE TRIGGER message_send_completions_immutable
-     BEFORE UPDATE OR DELETE ON im_v2.message_send_completions
+     BEFORE UPDATE OR DELETE ON im.message_send_completions

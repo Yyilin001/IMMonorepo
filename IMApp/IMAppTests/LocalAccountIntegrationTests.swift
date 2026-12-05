@@ -1,14 +1,15 @@
 import Foundation
-@testable import IMV2ClientKit
-@testable import IMV2ClientRuntime
-import IMV2Core
+@testable import IMClientKit
+@testable import IMClientRuntime
+import IMCore
+import IMRealtimeProtocol
 import Testing
 
-@Suite("Local account transport and persistence", .enabled(if: ProcessInfo.processInfo.environment["IMV2_LOCAL_ACCOUNT_E2E"] == "1"))
+@Suite("Local account transport and persistence", .enabled(if: ProcessInfo.processInfo.environment["IM_LOCAL_ACCOUNT_E2E"] == "1"))
 struct IMAppLocalAccountIntegrationTests {
     @Test
     func testSimulatorCanReachLocalAccountEdge() async throws {
-        var request = URLRequest(url: try #require(URL(string: "https://localhost:8443/v2/account-auth/password/assertion")))
+        var request = URLRequest(url: try #require(URL(string: "https://localhost:8443/api/account-auth/password/assertion")))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
@@ -25,7 +26,7 @@ struct IMAppLocalAccountIntegrationTests {
         let accountHandle = "kit_\(suffix.prefix(20))"
         let publicHandle = "kit\(suffix.prefix(20))"
         let registration = try await localJSONRequest(
-            endpoint: try #require(URL(string: "https://localhost:8443/v2/account-auth/password/register")),
+            endpoint: try #require(URL(string: "https://localhost:8443/api/account-auth/password/register")),
             body: [
                 "accountHandle": accountHandle,
                 "password": "local-clientkit-password",
@@ -36,9 +37,9 @@ struct IMAppLocalAccountIntegrationTests {
         )
         let assertion = try #require(registration["accountAssertion"] as? String)
         #expect(!(assertion.isEmpty))
-        let pending = try V2PendingDeviceCredentialRegistration.prepare(deviceID: DeviceID(deviceID), operationID: UUID())
+        let pending = try PendingDeviceCredentialRegistration.prepare(deviceID: DeviceID(deviceID), operationID: UUID())
         let issued = try await localJSONRequest(
-            endpoint: try #require(URL(string: "https://localhost:8443/v2/device-credentials")),
+            endpoint: try #require(URL(string: "https://localhost:8443/api/device-credentials")),
             body: [
                 "accountAssertion": assertion,
                 "deviceID": deviceID,
@@ -56,52 +57,52 @@ struct IMAppLocalAccountIntegrationTests {
 
     /// Requires an explicitly owned ACK-cut proxy and an external PostgreSQL
     /// COMMIT gate. The default local suite never arms a transport fault.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["IMV2_APP_ACK_CUT_E2E"] == "1"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["IM_APP_ACK_CUT_E2E"] == "1"))
     func unexpectedTCPDisconnectReplaysDurableWorkAcrossGateway() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let proxyPort = try #require(environment["IMV2_APP_ACK_CUT_PORT"].flatMap(UInt16.init))
-        let controlPort = try #require(environment["IMV2_APP_ACK_CUT_CONTROL_PORT"].flatMap(UInt16.init))
-        let receiverPort = try #require(environment["IMV2_APP_ACK_CUT_RECEIVER_PORT"].flatMap(UInt16.init))
+        let proxyPort = try #require(environment["IM_APP_ACK_CUT_PORT"].flatMap(UInt16.init))
+        let controlPort = try #require(environment["IM_APP_ACK_CUT_CONTROL_PORT"].flatMap(UInt16.init))
+        let receiverPort = try #require(environment["IM_APP_ACK_CUT_RECEIVER_PORT"].flatMap(UInt16.init))
         #expect(Set([proxyPort, controlPort, receiverPort]).count == 3)
         let sender = try await registerLocalAccount(displayName: "ACK-cut sender")
         let receiver = try await registerLocalAccount(displayName: "ACK-cut receiver")
         let room = try await localOpenDirectRoom(account: sender, target: receiver.userID)
-        let limits = try V2FrameLimits(maximumPayloadBytes: 65_536,
-            acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)])
-        let connection = V2TLSFrameConnection(endpoint: try .init(host: "localhost", port: proxyPort), frameLimits: limits)
-        let receiverConnection = V2TLSFrameConnection(endpoint: try .init(host: "localhost", port: receiverPort), frameLimits: limits)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("imv2-app-ack-cut-\(UUID())", isDirectory: true)
+        let limits = try FrameLimits(maximumPayloadBytes: 65_536,
+            acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
+        let connection = TLSFrameConnection(endpoint: try .init(host: "localhost", port: proxyPort), frameLimits: limits)
+        let receiverConnection = TLSFrameConnection(endpoint: try .init(host: "localhost", port: receiverPort), frameLimits: limits)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("im-app-ack-cut-\(UUID())", isDirectory: true)
         let binding = LocalE2EInstallationBindingStore()
         let senderDatabaseURL = directory.appendingPathComponent("sender.sqlite")
-        let store = try await V2LocalStoreBootstrapper(bindingStore: binding)
+        let store = try await LocalStoreBootstrapper(bindingStore: binding)
             .open(databaseURL: senderDatabaseURL, userID: sender.userID)
-        let receiverStore = try await V2LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
+        let receiverStore = try await LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
             .open(databaseURL: directory.appendingPathComponent("receiver.sqlite"), userID: receiver.userID)
-        let account = V2AccountRuntime()
-        let auth = V2AuthSession(credentialStore: ACKCutCredentials(sender.credentials),
+        let account = AccountRuntime()
+        let auth = AuthSession(credentialStore: ACKCutCredentials(sender.credentials),
             transport: ACKCutNoRefresh(), revocationScheduler: ACKCutNoRevocation())
-        let session = V2RealtimeSessionCoordinator(authSession: auth, connection: connection, supportedCapabilityProfiles: ["base"])
-        let transport = V2ProtobufSyncTransport(wire: connection, protocolVersion: UInt8(IMV2ProtocolVersion.current))
-        let sync = V2SyncEngine(transport: transport, store: store, capabilityProfile: "base")
+        let session = RealtimeSessionCoordinator(authSession: auth, connection: connection, supportedCapabilityProfiles: ["base"])
+        let transport = ProtobufSyncTransport(wire: connection, protocolVersion: UInt8(IMProtocolVersion.current))
+        let sync = SyncEngine(transport: transport, store: store, capabilityProfile: "base")
         let coverage = ACKCutCoverage()
         // Use the same subscription and durable room-recovery owners as the App.
         // A Ready frame is a server coverage witness; it never advances SQLite.
-        let roomSubscriptions = V2RoomSubscriptionCoordinator(subscriptions: transport, activity: transport,
+        let roomSubscriptions = RoomSubscriptionCoordinator(subscriptions: transport, activity: transport,
             groupEvents: connection, activityEvents: connection,
             isAuthorized: { try await store.groupEventAccess(roomID: $0)?.isAuthorized == true },
             roomCursor: { try await store.groupEventCursor(roomID: $0) })
         let roomLease = try await roomSubscriptions.acquire(roomID: room.roomID, channels: [.roomEvents])
-        let roomRecovery = V2RoomRecoveryRunner(engine: V2RoomRecoveryEngine(transport: transport,
+        let roomRecovery = RoomRecoveryRunner(engine: RoomRecoveryEngine(transport: transport,
             latestVisible: transport, store: store,
-            groupEvents: V2GroupEventSyncEngine(transport: transport, store: store)),
+            groupEvents: GroupEventSyncEngine(transport: transport, store: store)),
             source: connection, personalSync: sync)
-        let activity = V2DefaultClientRuntimeActivity(syncEngine: sync, availabilitySource: connection,
+        let activity = DefaultClientRuntimeActivity(syncEngine: sync, availabilitySource: connection,
             heartbeatSender: transport, heartbeatInterval: .seconds(30),
             afterDurableSynchronization: {
                 await roomRecovery.requestCatchUp()
                 await roomSubscriptions.authorityDidChange()
             }, roomSubscriptionLoop: { connectionID in
-                guard let connectionID else { throw V2TLSFrameConnectionError.notConnected }
+                guard let connectionID else { throw TLSFrameConnectionError.notConnected }
                 try await roomSubscriptions.run(connectionID: connectionID)
             }, roomCatchUpLoop: {
                 try await roomRecovery.run(userID: sender.userID)
@@ -111,27 +112,27 @@ struct IMAppLocalAccountIntegrationTests {
                     await coverage.receive(value)
                 }
             }])
-        let runtime = V2ClientRuntime(connection: session, activity: activity)
+        let runtime = ClientRuntime(connection: session, activity: activity)
         let realtimeTask = Task { try await account.runRealtime(runtime) }
-        let client = ACKCutObservedClient(base: V2RoutedMessageSendOperationClient(accountID: sender.userID,
-            realtime: V2ProtobufMessageSendOperationClient(transport: transport, connection: connection)))
-        let service = V2MessageSendOperationService(accountID: sender.userID, store: store, client: client)
-        let dispatcher = V2OperationWorkDispatcher(store: store,
+        let client = ACKCutObservedClient(base: RoutedMessageSendOperationClient(accountID: sender.userID,
+            realtime: ProtobufMessageSendOperationClient(transport: transport, connection: connection)))
+        let service = MessageSendOperationService(accountID: sender.userID, store: store, client: client)
+        let dispatcher = OperationWorkDispatcher(store: store,
             handlers: [.init(kind: .sendMessage) { try await service.execute($0) }])
         do {
             let receiverSession = try await receiverConnection.connectAndAuthenticate(accessToken: receiver.accessToken,
                 deviceID: receiver.deviceID, supportedCapabilityProfiles: ["base"])
-            let receiverTransport = V2ProtobufSyncTransport(wire: receiverConnection, protocolVersion: receiverSession.protocolVersion)
-            let receiverSync = V2SyncEngine(transport: receiverTransport, store: receiverStore,
+            let receiverTransport = ProtobufSyncTransport(wire: receiverConnection, protocolVersion: receiverSession.protocolVersion)
+            let receiverSync = SyncEngine(transport: receiverTransport, store: receiverStore,
                 capabilityProfile: receiverSession.capabilityProfile)
             // A fresh direct room is not bilateral message visibility. Establish
             // the actual receiver reply fact before arming the lost-ACK fault;
             // acceptance of the main operation must not bypass stranger policy.
-            let baseline = try V2MessageSendOperationCommand(command: .init(roomID: room.roomID,
+            let baseline = try MessageSendOperationCommand(command: .init(roomID: room.roomID,
                 senderUserID: receiver.userID, clientMessageID: .init(UUID().uuidString),
                 text: "ACK-cut receiver baseline reply", limits: .init(maxUTF8Bytes: 65_536)),
                 firstSubmissionDeadlineMilliseconds: UInt64(Date().addingTimeInterval(60).timeIntervalSince1970 * 1_000))
-            let baselineResult = try await V2ProtobufMessageSendOperationClient(transport: receiverTransport,
+            let baselineResult = try await ProtobufMessageSendOperationClient(transport: receiverTransport,
                 connection: receiverConnection).submit(baseline)
             guard case .receipt(let baselineReceipt) = baselineResult,
                   case .accepted = baselineReceipt.outcome,
@@ -192,7 +193,7 @@ struct IMAppLocalAccountIntegrationTests {
             // lives in the room log. Pull/apply that log BEFORE inspecting the
             // message projection, rather than waiting for user sync to invent it.
             try await synchronizeInitialState(receiverSync)
-            let groupSync = V2GroupEventSyncEngine(transport: receiverTransport, store: receiverStore)
+            let groupSync = GroupEventSyncEngine(transport: receiverTransport, store: receiverStore)
             try await groupSync.synchronizeUntilCaughtUp(roomID: room.roomID)
             let projection = try #require(try await receiverStore.messages(in: room.roomID)
                 .first { $0.messageID == acceptance.messageID })
@@ -206,14 +207,14 @@ struct IMAppLocalAccountIntegrationTests {
             await dispatcher.stopAndDrain(); await account.close()
             realtimeTask.cancel(); _ = await realtimeTask.result
             try await store.close()
-            let reopened = try await V2LocalStoreBootstrapper(bindingStore: binding)
+            let reopened = try await LocalStoreBootstrapper(bindingStore: binding)
                 .open(databaseURL: senderDatabaseURL, userID: sender.userID)
             do {
                 #expect(try await reopened.operationWork(id: work.id)?.execution == .committed)
                 #expect(try await reopened.messageSendCommand(workID: work.id) == command)
                 try await reopened.close()
             } catch { try? await reopened.close(); throw error }
-            print("IMV2_APP_ACK_CUT_PROOF " + String(data: try JSONSerialization.data(withJSONObject: [
+            print("IM_APP_ACK_CUT_PROOF " + String(data: try JSONSerialization.data(withJSONObject: [
                 "nonce": nonce, "workID": work.id.uuidString, "messageID": acceptance.messageID.rawValue,
                 "roomID": room.roomID.rawValue, "roomSequence": acceptance.roomSequence,
                 "oldConnectionGeneration": initial.generation.uuidString,
@@ -245,15 +246,15 @@ struct IMAppLocalAccountIntegrationTests {
     func testTwoLocalClientsDeliverDirectMessageIntoReceiverProjection() async throws {
         let sender = try await registerLocalAccount(displayName: "Local sender")
         let receiver = try await registerLocalAccount(displayName: "Local receiver")
-        let frameLimits = try V2FrameLimits(
+        let frameLimits = try FrameLimits(
             maximumPayloadBytes: 65_536,
-            acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]
+            acceptedVersions: [0, UInt8(IMProtocolVersion.current)]
         )
-        let endpoint = try V2RealtimeEndpoint(host: "localhost", port: 7_443)
-        let senderConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let receiverConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let reconnectingSenderConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let reconnectingReceiverConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let endpoint = try RealtimeEndpoint(host: "localhost", port: 7_443)
+        let senderConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let receiverConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let reconnectingSenderConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let reconnectingReceiverConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
 
         do {
             let senderSession = try await senderConnection.connectAndAuthenticate(
@@ -269,27 +270,27 @@ struct IMAppLocalAccountIntegrationTests {
             #expect((senderSession.userID) == (sender.userID))
             #expect((receiverSession.userID) == (receiver.userID))
 
-            let senderTransport = V2ProtobufSyncTransport(
+            let senderTransport = ProtobufSyncTransport(
                 wire: senderConnection,
                 protocolVersion: senderSession.protocolVersion
             )
-            let receiverTransport = V2ProtobufSyncTransport(
+            let receiverTransport = ProtobufSyncTransport(
                 wire: receiverConnection,
                 protocolVersion: receiverSession.protocolVersion
             )
             let databaseDirectory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("im-v2-dual-client-e2e-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("im-dual-client-e2e-\(UUID().uuidString)", isDirectory: true)
             let senderDatabaseURL = databaseDirectory.appendingPathComponent("sender.sqlite")
             let databaseURL = databaseDirectory.appendingPathComponent("receiver.sqlite")
             defer { try? FileManager.default.removeItem(at: databaseDirectory) }
             let senderBinding = LocalE2EInstallationBindingStore()
-            let senderStore = try await V2LocalStoreBootstrapper(
+            let senderStore = try await LocalStoreBootstrapper(
                 bindingStore: senderBinding
             ).open(databaseURL: senderDatabaseURL, userID: sender.userID)
-            let receiverStore = try await V2LocalStoreBootstrapper(
+            let receiverStore = try await LocalStoreBootstrapper(
                 bindingStore: LocalE2EInstallationBindingStore()
             ).open(databaseURL: databaseURL, userID: receiver.userID)
-            let receiverSync = V2SyncEngine(
+            let receiverSync = SyncEngine(
                 transport: receiverTransport,
                 store: receiverStore,
                 capabilityProfile: receiverSession.capabilityProfile
@@ -301,9 +302,10 @@ struct IMAppLocalAccountIntegrationTests {
             let expectedText = "dual-client-local-\(UUID().uuidString.lowercased())"
             await senderConnection.disconnect()
             let client = LocalE2EMessageClient(account: sender, online: false)
-            let service = V2MessageSendOperationService(accountID: sender.userID, store: senderStore, client: client)
-            _ = try await service.enqueueMessage(roomID: directRoom.roomID, text: expectedText)
-            let work = try #require(try await senderStore.dueOperationWork(now: Date(), kinds: [.sendMessage]).first)
+            let service = MessageSendOperationService(accountID: sender.userID, store: senderStore, client: client)
+            let intentID = try await service.enqueueMessage(roomID: directRoom.roomID, text: expectedText)
+            _ = try await senderStore.handOffSendIntent(intentID)
+            let work = try #require(try await senderStore.dueOperationWork(now: Date(), kinds: [.sendMessage]).first { $0.intentID == intentID })
             guard case .sendMessage(let clientMessageID) = work.identity.operation,
                   case .claimed(let claim) = try await senderStore.claimOperationWork(id: work.id, ownerID: UUID(), action: .submit, now: Date()) else {
                 throw LocalE2EContractError.missingValue
@@ -311,12 +313,14 @@ struct IMAppLocalAccountIntegrationTests {
             try await service.execute(claim)
             let scheduled = try #require(try await senderStore.operationWork(id: work.id))
             #expect(scheduled.execution == .awaitingConfirmation)
+            #expect(scheduled.scheduling == .waitingForNetwork)
             #expect(scheduled.attemptCount == 1)
             try await senderStore.close()
-            let restoredSenderStore = try await V2LocalStoreBootstrapper(
+            let restoredSenderStore = try await LocalStoreBootstrapper(
                 bindingStore: senderBinding
             ).open(databaseURL: senderDatabaseURL, userID: sender.userID)
             await client.setOnline()
+            try await restoredSenderStore.resumeNetworkWaitingMessageSends(accountID: sender.userID)
             let receipt = try await awaitSenderReplay(store: restoredSenderStore, account: sender, client: client, workID: work.id)
             #expect(receipt.identity.operation == .sendMessage(clientMessageID))
             guard case .accepted(let acceptance) = receipt.outcome else { throw LocalE2EContractError.missingValue }
@@ -331,11 +335,12 @@ struct IMAppLocalAccountIntegrationTests {
                 supportedCapabilityProfiles: ["base"]
             )
             #expect((reconnectedReceiverSession.userID) == (receiver.userID))
-            let reconnectedReceiverSync = V2SyncEngine(
-                transport: V2ProtobufSyncTransport(
-                    wire: reconnectingReceiverConnection,
-                    protocolVersion: reconnectedReceiverSession.protocolVersion
-                ),
+            let reconnectedReceiverTransport = ProtobufSyncTransport(
+                wire: reconnectingReceiverConnection,
+                protocolVersion: reconnectedReceiverSession.protocolVersion
+            )
+            let reconnectedReceiverSync = SyncEngine(
+                transport: reconnectedReceiverTransport,
                 store: receiverStore,
                 capabilityProfile: reconnectedReceiverSession.capabilityProfile
             )
@@ -343,7 +348,8 @@ struct IMAppLocalAccountIntegrationTests {
                 in: receiverStore,
                 roomID: directRoom.roomID,
                 messageID: acceptedMessageID,
-                syncEngine: reconnectedReceiverSync
+                syncEngine: reconnectedReceiverSync,
+                roomSync: GroupEventSyncEngine(transport: reconnectedReceiverTransport, store: receiverStore)
             )
             #expect((delivered.messageID) == (acceptedMessageID))
             #expect((delivered.senderUserID) == (sender.userID))
@@ -366,13 +372,13 @@ struct IMAppLocalAccountIntegrationTests {
     func testReceiverCanDenyAndRestoreStrangerMessageDelivery() async throws {
         let sender = try await registerLocalAccount(displayName: "Stranger sender")
         let receiver = try await registerLocalAccount(displayName: "Stranger receiver")
-        let frameLimits = try V2FrameLimits(
+        let frameLimits = try FrameLimits(
             maximumPayloadBytes: 65_536,
-            acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]
+            acceptedVersions: [0, UInt8(IMProtocolVersion.current)]
         )
-        let endpoint = try V2RealtimeEndpoint(host: "localhost", port: 7_443)
-        let senderConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let receiverConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let endpoint = try RealtimeEndpoint(host: "localhost", port: 7_443)
+        let senderConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let receiverConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
 
         do {
             let senderSession = try await senderConnection.connectAndAuthenticate(
@@ -388,11 +394,11 @@ struct IMAppLocalAccountIntegrationTests {
             #expect((senderSession.userID) == (sender.userID))
             #expect((receiverSession.userID) == (receiver.userID))
 
-            let senderTransport = V2ProtobufSyncTransport(
+            let senderTransport = ProtobufSyncTransport(
                 wire: senderConnection,
                 protocolVersion: senderSession.protocolVersion
             )
-            let receiverTransport = V2ProtobufSyncTransport(
+            let receiverTransport = ProtobufSyncTransport(
                 wire: receiverConnection,
                 protocolVersion: receiverSession.protocolVersion
             )
@@ -426,10 +432,10 @@ struct IMAppLocalAccountIntegrationTests {
     func testTwoLocalClientsCanRequestAndAcceptRelationshipBeforeMessaging() async throws {
         let requester = try await registerLocalAccount(displayName: "Relationship requester")
         let recipient = try await registerLocalAccount(displayName: "Relationship recipient")
-        let frameLimits = try V2FrameLimits(maximumPayloadBytes: 65_536, acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)])
-        let endpoint = try V2RealtimeEndpoint(host: "localhost", port: 7_443)
-        let requesterConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let recipientConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let frameLimits = try FrameLimits(maximumPayloadBytes: 65_536, acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
+        let endpoint = try RealtimeEndpoint(host: "localhost", port: 7_443)
+        let requesterConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let recipientConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
 
         do {
             let requesterSession = try await requesterConnection.connectAndAuthenticate(accessToken: requester.accessToken, deviceID: requester.deviceID, supportedCapabilityProfiles: ["base"])
@@ -437,8 +443,8 @@ struct IMAppLocalAccountIntegrationTests {
             #expect((requesterSession.userID) == (requester.userID))
             #expect((recipientSession.userID) == (recipient.userID))
 
-            let requesterTransport = V2ProtobufSyncTransport(wire: requesterConnection, protocolVersion: requesterSession.protocolVersion)
-            let recipientTransport = V2ProtobufSyncTransport(wire: recipientConnection, protocolVersion: recipientSession.protocolVersion)
+            let requesterTransport = ProtobufSyncTransport(wire: requesterConnection, protocolVersion: requesterSession.protocolVersion)
+            let recipientTransport = ProtobufSyncTransport(wire: recipientConnection, protocolVersion: recipientSession.protocolVersion)
             let requested = try await localChangeRelationship(account:requester,target:recipient.userID,action:.request)
             #expect((requested) == (.pending))
             let accepted = try await localChangeRelationship(account:recipient,target:requester.userID,action:.accept)
@@ -466,13 +472,13 @@ struct IMAppLocalAccountIntegrationTests {
     func testStrangerMessageRateLimitIsEnforcedByGateway() async throws {
         let sender = try await registerLocalAccount(displayName: "Rate-limit sender")
         let receiver = try await registerLocalAccount(displayName: "Rate-limit receiver")
-        let frameLimits = try V2FrameLimits(
+        let frameLimits = try FrameLimits(
             maximumPayloadBytes: 65_536,
-            acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]
+            acceptedVersions: [0, UInt8(IMProtocolVersion.current)]
         )
-        let endpoint = try V2RealtimeEndpoint(host: "localhost", port: 7_443)
-        let senderConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let receiverConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let endpoint = try RealtimeEndpoint(host: "localhost", port: 7_443)
+        let senderConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let receiverConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
 
         do {
             let senderSession = try await senderConnection.connectAndAuthenticate(
@@ -488,7 +494,7 @@ struct IMAppLocalAccountIntegrationTests {
             #expect((senderSession.userID) == (sender.userID))
             #expect((receiverSession.userID) == (receiver.userID))
 
-            let senderTransport = V2ProtobufSyncTransport(
+            let senderTransport = ProtobufSyncTransport(
                 wire: senderConnection,
                 protocolVersion: senderSession.protocolVersion
             )
@@ -522,14 +528,14 @@ struct IMAppLocalAccountIntegrationTests {
         let owner = try await registerLocalAccount(displayName: "Group owner")
         let initialMember = try await registerLocalAccount(displayName: "Initial group member")
         let addedMember = try await registerLocalAccount(displayName: "Added group member")
-        let frameLimits = try V2FrameLimits(
+        let frameLimits = try FrameLimits(
             maximumPayloadBytes: 65_536,
-            acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]
+            acceptedVersions: [0, UInt8(IMProtocolVersion.current)]
         )
-        let endpoint = try V2RealtimeEndpoint(host: "localhost", port: 7_443)
-        let ownerConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let initialMemberConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
-        let addedMemberConnection = V2TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let endpoint = try RealtimeEndpoint(host: "localhost", port: 7_443)
+        let ownerConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let initialMemberConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
+        let addedMemberConnection = TLSFrameConnection(endpoint: endpoint, frameLimits: frameLimits)
 
         do {
             let ownerSession = try await ownerConnection.connectAndAuthenticate(
@@ -551,15 +557,15 @@ struct IMAppLocalAccountIntegrationTests {
             #expect((initialMemberSession.userID) == (initialMember.userID))
             #expect((addedMemberSession.userID) == (addedMember.userID))
 
-            let ownerTransport = V2ProtobufSyncTransport(
+            let ownerTransport = ProtobufSyncTransport(
                 wire: ownerConnection,
                 protocolVersion: ownerSession.protocolVersion
             )
-            let initialMemberTransport = V2ProtobufSyncTransport(
+            let initialMemberTransport = ProtobufSyncTransport(
                 wire: initialMemberConnection,
                 protocolVersion: initialMemberSession.protocolVersion
             )
-            let addedMemberTransport = V2ProtobufSyncTransport(
+            let addedMemberTransport = ProtobufSyncTransport(
                 wire: addedMemberConnection,
                 protocolVersion: addedMemberSession.protocolVersion
             )
@@ -622,18 +628,18 @@ struct IMAppLocalAccountIntegrationTests {
 
 struct LocalE2EAccountCredentials: Sendable {
     let accountHandle: String
-    let credentials: V2AuthCredentials
+    let credentials: AuthCredentials
     var accessToken: String { credentials.accessToken }
     var deviceID: DeviceID { credentials.deviceID }
     var userID: UserID { credentials.userID }
 }
 
-actor LocalE2EInstallationBindingStore: V2InstallationBindingStore {
-    private var binding: V2LocalInstallationBinding?
+actor LocalE2EInstallationBindingStore: InstallationBindingStore {
+    private var binding: LocalInstallationBinding?
 
-    func load() -> V2LocalInstallationBinding? { binding }
+    func load() -> LocalInstallationBinding? { binding }
 
-    func save(_ binding: V2LocalInstallationBinding) {
+    func save(_ binding: LocalInstallationBinding) {
         self.binding = binding
     }
 
@@ -657,7 +663,7 @@ func registerLocalAccount(displayName: String) async throws -> LocalE2EAccountCr
     let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     let deviceID = try DeviceID(UUID().uuidString.lowercased())
     let registration = try await localJSONRequest(
-        endpoint: try requireLocalE2E(URL(string: "https://localhost:8443/v2/account-auth/password/register")),
+        endpoint: try requireLocalE2E(URL(string: "https://localhost:8443/api/account-auth/password/register")),
         body: [
             "accountHandle": "dual_\(suffix.prefix(20))",
             "password": "local-clientkit-password",
@@ -667,9 +673,9 @@ func registerLocalAccount(displayName: String) async throws -> LocalE2EAccountCr
         ]
     )
     let assertion = try requireLocalE2E(registration["accountAssertion"] as? String)
-    let pending = try V2PendingDeviceCredentialRegistration.prepare(deviceID: deviceID, operationID: UUID())
+    let pending = try PendingDeviceCredentialRegistration.prepare(deviceID: deviceID, operationID: UUID())
     let issued = try await localJSONRequest(
-        endpoint: try requireLocalE2E(URL(string: "https://localhost:8443/v2/device-credentials")),
+        endpoint: try requireLocalE2E(URL(string: "https://localhost:8443/api/device-credentials")),
         body: [
             "accountAssertion": assertion,
             "deviceID": deviceID.rawValue,
@@ -683,11 +689,11 @@ func registerLocalAccount(displayName: String) async throws -> LocalE2EAccountCr
 func registerSiblingLocalDevice(_ account: LocalE2EAccountCredentials) async throws -> LocalE2EAccountCredentials {
     let deviceID = DeviceID(uuid: UUID())
     let assertion = try await localJSONRequest(
-        endpoint: requireLocalE2E(URL(string: "https://localhost:8443/v2/account-auth/password/assertion")),
+        endpoint: requireLocalE2E(URL(string: "https://localhost:8443/api/account-auth/password/assertion")),
         body: ["accountHandle": account.accountHandle, "password": "local-clientkit-password", "deviceID": deviceID.rawValue])
-    let pending = try V2PendingDeviceCredentialRegistration.prepare(deviceID: deviceID, operationID: UUID())
+    let pending = try PendingDeviceCredentialRegistration.prepare(deviceID: deviceID, operationID: UUID())
     let issued = try await localJSONRequest(
-        endpoint: requireLocalE2E(URL(string: "https://localhost:8443/v2/device-credentials")),
+        endpoint: requireLocalE2E(URL(string: "https://localhost:8443/api/device-credentials")),
         body: ["accountAssertion": requireLocalE2E(assertion["accountAssertion"] as? String),
             "deviceID": deviceID.rawValue, "operationID": pending.operationID.uuidString], cancellation: pending.cancellation)
     let credentials = try localIssuedCredentials(issued, deviceID: deviceID)
@@ -695,7 +701,7 @@ func registerSiblingLocalDevice(_ account: LocalE2EAccountCredentials) async thr
     return .init(accountHandle: account.accountHandle, credentials: credentials)
 }
 
-private func localIssuedCredentials(_ issued: [String: Any], deviceID: DeviceID) throws -> V2AuthCredentials {
+private func localIssuedCredentials(_ issued: [String: Any], deviceID: DeviceID) throws -> AuthCredentials {
     guard try DeviceID(requireLocalE2E(issued["deviceID"] as? String)) == deviceID else { throw LocalE2EContractError.missingValue }
     return try .init(
             userID: .init(requireLocalE2E(issued["userID"] as? String)), deviceID: deviceID,
@@ -707,7 +713,7 @@ private func localIssuedCredentials(_ issued: [String: Any], deviceID: DeviceID)
         )
 }
 
-func synchronizeInitialState(_ syncEngine: V2SyncEngine) async throws {
+func synchronizeInitialState(_ syncEngine: SyncEngine) async throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(30))
     while true {
         do {
@@ -715,21 +721,23 @@ func synchronizeInitialState(_ syncEngine: V2SyncEngine) async throws {
                 try await syncEngine.completePendingReset()
             }
             return
-        } catch V2RealtimeTransportError.server(code: _, retryable: true, retryAfterSeconds: let seconds, currentRevision: _) {
-            guard ContinuousClock.now < deadline else { throw V2RealtimeTransportError.unexpectedResponse }
+        } catch RealtimeTransportError.server(code: _, retryable: true, retryAfterSeconds: let seconds, currentRevision: _) {
+            guard ContinuousClock.now < deadline else { throw RealtimeTransportError.unexpectedResponse }
             try await Task.sleep(for: .seconds(max(1, seconds)))
         }
     }
 }
 
 private func awaitReceiverProjection(
-    in store: GRDBV2LocalSyncStore,
+    in store: GRDBLocalSyncStore,
     roomID: RoomID,
     messageID: MessageID,
-    syncEngine: V2SyncEngine
-) async throws -> V2ClientMessageProjection {
+    syncEngine: SyncEngine,
+    roomSync: GroupEventSyncEngine
+) async throws -> ClientMessageProjection {
     for _ in 0 ..< 50 {
         try await synchronizeInitialState(syncEngine)
+        try await roomSync.synchronizeUntilCaughtUp(roomID: roomID)
         if let message = try await store.messages(in: roomID).first(where: { $0.messageID == messageID }) {
             return message
         }
@@ -741,12 +749,12 @@ private func awaitReceiverProjection(
 
 func localCreateGroup(account: LocalE2EAccountCredentials, title: String, members: [UserID]) async throws
     -> (roomID: RoomID, title: String, memberCount: Int) {
-    let client = try V2HTTPGroupCreationOperationClient(baseURL: #require(URL(string: "https://localhost:8443")),
+    let client = try HTTPGroupCreationOperationClient(baseURL: #require(URL(string: "https://localhost:8443")),
         credentials: LocalE2EMessageCredentials(account: account), transport: LocalE2EMessageHTTP())
-    let audience = try V2GroupCreationAudience.canonical(members, actorUserID: account.userID)
-    let intent = try V2GroupCreationIntent(identity: .init(accountID: account.userID, scope: .account(account.userID),
+    let audience = try GroupCreationAudience.canonical(members, actorUserID: account.userID)
+    let intent = try GroupCreationIntent(identity: .init(accountID: account.userID, scope: .account(account.userID),
         operation: .groupRoom(.init(uuid: UUID()))), title: title, capacityClass: .standard,
-        initialMemberCount: audience.count, audienceDigest: V2GroupCreationAudience.digest(audience),
+        initialMemberCount: audience.count, audienceDigest: GroupCreationAudience.digest(audience),
         firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000) + 600_000)
     _ = try await client.begin(intent)
     if !audience.isEmpty { _ = try await client.append(.init(intent: intent, offset: 0, memberUserIDs: audience)) }
@@ -764,66 +772,66 @@ func localCreateGroup(account: LocalE2EAccountCredentials, title: String, member
 }
 
 func localChangeMembership(account: LocalE2EAccountCredentials, roomID: RoomID, target: UserID,
-    action: V2RoomMembershipAction, revision: UInt64) async throws -> V2MembershipApplied {
-    let client = try V2HTTPMembershipOperationClient(baseURL: #require(URL(string: "https://localhost:8443")),
+    action: RoomMembershipAction, revision: UInt64) async throws -> MembershipApplied {
+    let client = try HTTPMembershipOperationClient(baseURL: #require(URL(string: "https://localhost:8443")),
         credentials: LocalE2EMessageCredentials(account: account), transport: LocalE2EMessageHTTP())
-    let intent = try V2MembershipIntent(roomID: roomID, actorUserID: account.userID, operationID: .init(uuid: UUID()),
+    let intent = try MembershipIntent(roomID: roomID, actorUserID: account.userID, operationID: .init(uuid: UUID()),
         targetUserID: target, action: action, expectedMembershipRevision: revision,
         confirmedUntilMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000) + 120_000)
     guard case .admitted(let admission) = try await client.admit(intent) else { throw LocalE2EMembershipFailure.noAdmission }
-    let command = try V2MembershipOperationCommand(intent: intent, admission: admission)
+    let command = try MembershipOperationCommand(intent: intent, admission: admission)
     guard case .receipt(let proof) = try await client.submit(command), proof.validates(command: command),
           case .changed(let applied) = proof.outcome else { throw LocalE2EMembershipFailure.noReceipt }
     return applied
 }
 
-private struct LocalE2EMessageCredentials: V2ClientMediaEdgeCredentialProvider {
+private struct LocalE2EMessageCredentials: ClientMediaEdgeCredentialProvider {
     let account: LocalE2EAccountCredentials
-    func mediaEdgeCredentials() async throws -> V2ClientMediaEdgeCredentials {
+    func mediaEdgeCredentials() async throws -> ClientMediaEdgeCredentials {
         .init(accessToken: account.accessToken, deviceID: account.deviceID)
     }
 }
-private struct LocalE2EMessageHTTP: V2ClientMediaEdgeHTTPTransport {
-    let executor = V2HTTPExecutor()
+private struct LocalE2EMessageHTTP: ClientMediaEdgeHTTPTransport {
+    let executor = HTTPExecutor()
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try await executor.execute(request)
     }
 }
-private actor LocalE2EMessageClient: V2MessageSendOperationClient {
+private actor LocalE2EMessageClient: MessageSendOperationClient {
     let account: LocalE2EAccountCredentials
     var online: Bool
-    private(set) var receipt: V2MessageSendOperationReceipt?
+    private(set) var receipt: MessageSendOperationReceipt?
     init(account: LocalE2EAccountCredentials, online: Bool = true) { self.account = account; self.online = online }
     func setOnline() { online = true }
-    private func withRemote<Value: Sendable>(_ operation: (V2ProtobufMessageSendOperationClient) async throws -> Value) async throws -> Value {
-        guard online else { throw V2MessageSendTransportError.unavailableBeforeSubmission }
-        let connection = V2TLSFrameConnection(endpoint: try .init(host: "localhost", port: 7_443),
-            frameLimits: try .init(maximumPayloadBytes: 65_536, acceptedVersions: [0, UInt8(IMV2ProtocolVersion.current)]))
+    private func withRemote<Value: Sendable>(_ operation: (ProtobufMessageSendOperationClient) async throws -> Value) async throws -> Value {
+        guard online else { throw MessageSendTransportError.unavailableBeforeSubmission }
+        let connection = TLSFrameConnection(endpoint: try .init(host: "localhost", port: 7_443),
+            frameLimits: try .init(maximumPayloadBytes: 65_536, acceptedVersions: [0, UInt8(IMProtocolVersion.current)]))
         do {
             let session = try await connection.connectAndAuthenticate(accessToken: account.accessToken,
                 deviceID: account.deviceID, supportedCapabilityProfiles: ["base"])
-            guard session.userID == account.userID else { throw V2MessageSendTransportError.authenticationRequired }
-            let transport = V2ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
+            guard session.userID == account.userID else { throw MessageSendTransportError.authenticationRequired }
+            let transport = ProtobufSyncTransport(wire: connection, protocolVersion: session.protocolVersion)
             let value = try await operation(.init(transport: transport, connection: connection))
             await connection.disconnect(); return value
         } catch { await connection.disconnect(); throw error }
     }
-    func submit(_ command: V2MessageSendOperationCommand) async throws -> V2MessageSendOperationRecoveryResult {
+    func submit(_ command: MessageSendOperationCommand) async throws -> MessageSendOperationRecoveryResult {
         let result = try await withRemote { try await $0.submit(command) }
         if case .receipt(let value) = result { receipt = value }
         return result
     }
-    func recover(_ request: V2MessageSendOperationRecoveryRequest) async throws -> V2MessageSendOperationRecoveryResult {
+    func recover(_ request: MessageSendOperationRecoveryRequest) async throws -> MessageSendOperationRecoveryResult {
         let result = try await withRemote { try await $0.recover(request) }
         if case .receipt(let value) = result { receipt = value }
         return result
     }
 }
 
-private func awaitSenderReplay(store: GRDBV2LocalSyncStore, account: LocalE2EAccountCredentials,
-    client: LocalE2EMessageClient, workID: UUID) async throws -> V2MessageSendOperationReceipt {
-    let service = V2MessageSendOperationService(accountID: account.userID, store: store, client: client)
-    let dispatcher = V2OperationWorkDispatcher(store: store, handlers: [.init(kind: .sendMessage) { try await service.execute($0) }])
+private func awaitSenderReplay(store: GRDBLocalSyncStore, account: LocalE2EAccountCredentials,
+    client: LocalE2EMessageClient, workID: UUID) async throws -> MessageSendOperationReceipt {
+    let service = MessageSendOperationService(accountID: account.userID, store: store, client: client)
+    let dispatcher = OperationWorkDispatcher(store: store, handlers: [.init(kind: .sendMessage) { try await service.execute($0) }])
     let worker = Task { try await dispatcher.run() }
     do {
         for _ in 0..<300 {
@@ -842,8 +850,8 @@ private func awaitSenderReplay(store: GRDBV2LocalSyncStore, account: LocalE2EAcc
 }
 
 private func localMessageResult(account: LocalE2EAccountCredentials, roomID: RoomID,
-    clientMessageID: ClientMessageID, text: String, media: [V2MediaReference] = [], mentions: [V2MentionTarget] = []) async throws -> V2MessageSendOperationRecoveryResult {
-    let command = try V2MessageSendOperationCommand(command: .init(roomID: roomID, senderUserID: account.userID,
+    clientMessageID: ClientMessageID, text: String, media: [MediaReference] = [], mentions: [MentionTarget] = []) async throws -> MessageSendOperationRecoveryResult {
+    let command = try MessageSendOperationCommand(command: .init(roomID: roomID, senderUserID: account.userID,
         clientMessageID: clientMessageID, text: text, media: media, mentions: mentions, limits: .init(maxUTF8Bytes: 65_536)),
         firstSubmissionDeadlineMilliseconds: UInt64(Date().addingTimeInterval(86_400).timeIntervalSince1970 * 1_000))
     return try await LocalE2EMessageClient(account: account).submit(command)
@@ -853,7 +861,7 @@ private struct LocalE2EAcceptedMessage {
     let messageID: MessageID
 }
 private func localAcceptedMessage(account: LocalE2EAccountCredentials, roomID: RoomID,
-    clientMessageID: ClientMessageID, text: String, media: [V2MediaReference], mentions: [V2MentionTarget]) async throws -> LocalE2EAcceptedMessage {
+    clientMessageID: ClientMessageID, text: String, media: [MediaReference], mentions: [MentionTarget]) async throws -> LocalE2EAcceptedMessage {
     guard case .receipt(let receipt) = try await localMessageResult(account: account, roomID: roomID,
         clientMessageID: clientMessageID, text: text, media: media, mentions: mentions),
         case .accepted(let acceptance) = receipt.outcome else { throw LocalE2EContractError.missingValue }
@@ -897,7 +905,7 @@ private enum LocalE2EDeliveryError: Error, LocalizedError {
     }
 }
 
-func localJSONRequest(endpoint: URL, body: [String: String], cancellation: V2DeviceRegistrationCancellation? = nil) async throws -> [String: Any] {
+func localJSONRequest(endpoint: URL, body: [String: String], cancellation: DeviceRegistrationCancellation? = nil) async throws -> [String: Any] {
     var request = URLRequest(url: endpoint)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -913,7 +921,7 @@ func localJSONRequest(endpoint: URL, body: [String: String], cancellation: V2Dev
     let result = try requireLocalE2E(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     if let cancellation {
         let confirmation = try requireLocalE2E(result["registrationCancellation"])
-        let decoded = try JSONDecoder().decode(V2DeviceRegistrationCancellation.self,
+        let decoded = try JSONDecoder().decode(DeviceRegistrationCancellation.self,
             from: JSONSerialization.data(withJSONObject: confirmation))
         guard decoded == cancellation else { throw LocalE2EContractError.mismatchedCancellation }
     }
@@ -922,31 +930,31 @@ func localJSONRequest(endpoint: URL, body: [String: String], cancellation: V2Dev
 
 private enum LocalE2EMembershipFailure:Error { case noAdmission,noReceipt }
 
-private func localSetAccountPreference(account:LocalE2EAccountCredentials,value:V2AccountPreferenceValue) async throws {
-    let client=try V2HTTPAccountPreferenceOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
+private func localSetAccountPreference(account:LocalE2EAccountCredentials,value:AccountPreferenceValue) async throws {
+    let client=try HTTPAccountPreferenceOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
     let snapshot=try await client.baseline(kind:value.kind)
-    let reference:V2OperationReference
+    let reference:OperationReference
     switch value { case .strangerMessage:reference = .strangerMessagePreference(.init(uuid:UUID()));case .userAdd:reference = .userAddPreference(.init(uuid:UUID()));case .readReceipt:reference = .readReceiptPreference(.init(uuid:UUID()));case .liveActivity:reference = .liveActivityPreference(.init(uuid:UUID())) }
-    let command=try V2AccountPreferenceCommand(identity:.init(accountID:account.userID,scope:.account(account.userID),operation:reference),value:value,expectedRevision:snapshot.revision,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+120000)
+    let command=try AccountPreferenceCommand(identity:.init(accountID:account.userID,scope:.account(account.userID),operation:reference),value:value,expectedRevision:snapshot.revision,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+120000)
     guard case .receipt(let proof)=try await client.submit(command),proof.validates(command:command),case .applied=proof.outcome else { throw LocalE2EMembershipFailure.noReceipt }
 }
-private func localChangeRelationship(account:LocalE2EAccountCredentials,target:UserID,action:V2RelationshipAction) async throws -> V2RelationshipState {
-    let client=try V2HTTPSocialOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
+private func localChangeRelationship(account:LocalE2EAccountCredentials,target:UserID,action:RelationshipAction) async throws -> RelationshipState {
+    let client=try HTTPSocialOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
     let snapshot=try await client.baseline(targetUserID:target)
-    let command=try V2SocialOperationCommand(identity:.init(accountID:account.userID,scope:.userPair(account.userID,target),operation:.relationship(.init(uuid:UUID()))),action:.relationship(action),expectedRevision:snapshot.relationshipRevision,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+600000)
+    let command=try SocialOperationCommand(identity:.init(accountID:account.userID,scope:.userPair(account.userID,target),operation:.relationship(.init(uuid:UUID()))),action:.relationship(action),expectedRevision:snapshot.relationshipRevision,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+600000)
     guard case .receipt(let proof)=try await client.submit(command),proof.validates(command:command),case .applied(.relationship(let state,_))=proof.outcome else { throw LocalE2EMembershipFailure.noReceipt };return state
 }
 
 struct LocalE2EOpenedRoom {let roomID:RoomID}
 func localOpenDirectRoom(account:LocalE2EAccountCredentials,target:UserID) async throws -> LocalE2EOpenedRoom {
-    let client=try V2HTTPDirectRoomOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
-    let command=try V2DirectRoomOperationCommand(actorUserID:account.userID,operationID:.init(uuid:UUID()),targetUserID:target,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+600000)
+    let client=try HTTPDirectRoomOperationClient(baseURL:#require(URL(string:"https://localhost:8443")),credentials:LocalE2EMessageCredentials(account:account),transport:LocalE2EMessageHTTP())
+    let command=try DirectRoomOperationCommand(actorUserID:account.userID,operationID:.init(uuid:UUID()),targetUserID:target,firstSubmissionDeadlineMilliseconds:UInt64(Date().timeIntervalSince1970*1000)+600000)
     var result = try await client.submit(command)
     let deadline = ContinuousClock.now + .seconds(90)
     var reconciliationAttempt = 0
     while case .processing(let proof) = result {
         guard proof.validates(command: command), ContinuousClock.now < deadline else { throw LocalE2EMembershipFailure.noReceipt }
-        let delay = V2NetworkWorkPolicy.acceptedResultPollDelay(attempt: reconciliationAttempt)
+        let delay = NetworkWorkPolicy.acceptedResultPollDelay(attempt: reconciliationAttempt)
         try await Task.sleep(for: min(.seconds(delay), ContinuousClock.now.duration(to: deadline)))
         guard ContinuousClock.now < deadline else { throw LocalE2EMembershipFailure.noReceipt }
         reconciliationAttempt += 1
@@ -957,27 +965,27 @@ func localOpenDirectRoom(account:LocalE2EAccountCredentials,target:UserID) async
 }
 
 // Test-boundary credential storage; the issued credential remains authoritative.
-private actor ACKCutCredentials: V2CredentialStore {
-    var record: V2AuthCredentialRecord?
-    init(_ value: V2AuthCredentials) { record = .init(credentials: value) }
-    func load() -> V2AuthCredentialRecord? { record }
-    func save(_ value: V2AuthCredentialRecord) { record = value }
+private actor ACKCutCredentials: CredentialStore {
+    var record: AuthCredentialRecord?
+    init(_ value: AuthCredentials) { record = .init(credentials: value) }
+    func load() -> AuthCredentialRecord? { record }
+    func save(_ value: AuthCredentialRecord) { record = value }
     func delete() { record = nil }
 }
-private struct ACKCutNoRefresh: V2AuthTransport {
-    func refresh(_ request: V2RefreshRequest) throws -> V2AuthCredentials { throw LocalE2EContractError.missingValue }
+private struct ACKCutNoRefresh: AuthTransport {
+    func refresh(_ request: RefreshRequest) throws -> AuthCredentials { throw LocalE2EContractError.missingValue }
 }
-private struct ACKCutNoRevocation: V2DeviceRevocationScheduling {
-    func enqueue(_ intent: V2DeviceRevocationIntent) throws { throw LocalE2EContractError.missingValue }
+private struct ACKCutNoRevocation: DeviceRevocationScheduling {
+    func enqueue(_ intent: DeviceRevocationIntent) throws { throw LocalE2EContractError.missingValue }
 }
 private actor ACKCutCoverage {
-    private var states: [String: V2RealtimeCoverageState] = [:]
-    func receive(_ value: V2RealtimeCoverageState) {
+    private var states: [String: RealtimeCoverageState] = [:]
+    func receive(_ value: RealtimeCoverageState) {
         let key = value.connectionGeneration.uuidString + ":" + String(value.scope.rawValue)
         states[key] = value
         if states.count > 16 { states = states.filter { $0.value.connectionGeneration == value.connectionGeneration } }
     }
-    func ready(room: RoomID, excluding: UUID?, atLeast: UInt64) -> V2RealtimeCoverageState? {
+    func ready(room: RoomID, excluding: UUID?, atLeast: UInt64) -> RealtimeCoverageState? {
         states.values.first { value in
             value.scope == .room && value.scopeID.lowercased() == room.rawValue.lowercased()
                 && value.connectionGeneration != excluding && value.status == .ready && value.highWatermark >= atLeast
@@ -985,28 +993,28 @@ private actor ACKCutCoverage {
         }
     }
 }
-private actor ACKCutObservedClient: V2MessageSendOperationClient {
-    let base: V2RoutedMessageSendOperationClient
-    var originalIdentity: V2OperationIdentity?
-    var originalFingerprint: V2OperationFingerprint?
+private actor ACKCutObservedClient: MessageSendOperationClient {
+    let base: RoutedMessageSendOperationClient
+    var originalIdentity: OperationIdentity?
+    var originalFingerprint: OperationFingerprint?
     private(set) var identitiesAreUnchanged = true
     private(set) var sawUnknown = false
     private(set) var recoveryCount = 0
-    private(set) var receipt: V2MessageSendOperationReceipt?
-    init(base: V2RoutedMessageSendOperationClient) { self.base = base }
-    func submit(_ command: V2MessageSendOperationCommand) async throws -> V2MessageSendOperationRecoveryResult {
+    private(set) var receipt: MessageSendOperationReceipt?
+    init(base: RoutedMessageSendOperationClient) { self.base = base }
+    func submit(_ command: MessageSendOperationCommand) async throws -> MessageSendOperationRecoveryResult {
         let identity = try command.identity, fingerprint = try command.fingerprint
         if let originalIdentity { identitiesAreUnchanged = identitiesAreUnchanged && originalIdentity == identity && originalFingerprint == fingerprint }
         else { originalIdentity = identity; originalFingerprint = fingerprint }
         do { return record(try await base.submit(command)) }
-        catch { if error as? V2MessageSendTransportError == .outcomeUnknown { sawUnknown = true }; throw error }
+        catch { if error as? MessageSendTransportError == .outcomeUnknown { sawUnknown = true }; throw error }
     }
-    func recover(_ request: V2MessageSendOperationRecoveryRequest) async throws -> V2MessageSendOperationRecoveryResult {
+    func recover(_ request: MessageSendOperationRecoveryRequest) async throws -> MessageSendOperationRecoveryResult {
         recoveryCount += 1
         identitiesAreUnchanged = identitiesAreUnchanged && originalIdentity == request.identity && originalFingerprint == request.fingerprint
         return record(try await base.recover(request))
     }
-    private func record(_ result: V2MessageSendOperationRecoveryResult) -> V2MessageSendOperationRecoveryResult {
+    private func record(_ result: MessageSendOperationRecoveryResult) -> MessageSendOperationRecoveryResult {
         if case .receipt(let value) = result { receipt = value }
         return result
     }
@@ -1031,7 +1039,7 @@ private func ackCutControl(port: UInt16, path: String, body: [String: Any]?) asy
 /// Plain-text fixture uses the actual App preparation primitives. It creates no
 /// operation records itself and never dispatches a request. Attachment/import
 /// preparation remains outside this intentionally narrow fixture.
-private func runACKCutPlainSendPreparation(store: GRDBV2LocalSyncStore) async throws {
+private func runACKCutPlainSendPreparation(store: GRDBLocalSyncStore) async throws {
     try await store.runResourcePreparation {
         for intent in try await store.duePreparedSendIntents() {
             try Task.checkCancellation()
@@ -1048,10 +1056,10 @@ struct ACKCutDurablePreparationBoundaryTests {
     @Test func createsExactWorkBeforeAnyNetworkSubmission() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ack-cut-preflight-\(UUID())", isDirectory: true)
         let accountID = try UserID(UUID().uuidString), room = try RoomID(UUID().uuidString)
-        let store = try await V2LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
+        let store = try await LocalStoreBootstrapper(bindingStore: LocalE2EInstallationBindingStore())
             .open(databaseURL: directory.appendingPathComponent("local.sqlite"), userID: accountID)
         let client = ACKCutNeverSubmit()
-        let service = V2MessageSendOperationService(accountID: accountID, store: store, client: client)
+        let service = MessageSendOperationService(accountID: accountID, store: store, client: client)
         let intentID = try await service.enqueueMessage(roomID: room, text: "real frozen preparation")
         let intent = try #require(try await store.preparingSendIntent(id: intentID))
         #expect(try await store.dueOperationWork(now: Date(), kinds: [.sendMessage]).isEmpty)
@@ -1077,12 +1085,12 @@ struct ACKCutDurablePreparationBoundaryTests {
         try? FileManager.default.removeItem(at: directory)
     }
 }
-private actor ACKCutNeverSubmit: V2MessageSendOperationClient {
+private actor ACKCutNeverSubmit: MessageSendOperationClient {
     private(set) var calls = 0
-    func submit(_ command: V2MessageSendOperationCommand) throws -> V2MessageSendOperationRecoveryResult {
+    func submit(_ command: MessageSendOperationCommand) throws -> MessageSendOperationRecoveryResult {
         calls += 1; throw LocalE2EContractError.missingValue
     }
-    func recover(_ request: V2MessageSendOperationRecoveryRequest) throws -> V2MessageSendOperationRecoveryResult {
+    func recover(_ request: MessageSendOperationRecoveryRequest) throws -> MessageSendOperationRecoveryResult {
         calls += 1; throw LocalE2EContractError.missingValue
     }
 }
