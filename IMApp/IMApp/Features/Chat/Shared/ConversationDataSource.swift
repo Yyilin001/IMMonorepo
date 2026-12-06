@@ -203,7 +203,7 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
         let value = try await service(for: userID).timeline(in: RoomID(roomID), before: cursor.map {
             .init(timelineSequence: $0.timelineSequence, itemID: $0.itemID, kind: $0.kind)
         }, limit: limit)
-        return Self.timelinePage(value.page, userID: userID)
+        return try await makeTimelinePage(value.page, roomID: RoomID(roomID), userID: userID)
     }
 
     func sendTimeline(in roomID: RoomID, for userID: UserID, before cursor: ConversationTimelineCursor?,
@@ -211,7 +211,7 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
         let snapshot = try await service(for: userID.rawValue).timeline(in: roomID, before: cursor.map {
             .init(timelineSequence: $0.timelineSequence, itemID: $0.itemID, kind: $0.kind)
         }, limit: limit, pendingPage: pendingPage)
-        return (Self.timelinePage(snapshot.page, userID: userID.rawValue), snapshot.pending)
+        return (try await makeTimelinePage(snapshot.page, roomID: roomID, userID: userID.rawValue), snapshot.pending)
     }
 
     func sendTimelineChanges(in roomID: RoomID, page: Int) -> AsyncThrowingStream<Void, any Error> {
@@ -224,13 +224,14 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
         case .unavailable: return .unavailable
         case .withdrawn: return .withdrawn
         case .found(let window):
-            return .found(page: Self.timelinePage(window.page, userID: userID), newerBoundary: window.newerBoundary.map {
+            return .found(page: try await makeTimelinePage(window.page, roomID: RoomID(roomID), userID: userID), newerBoundary: window.newerBoundary.map {
                 .init(timelineSequence: $0.timelineSequence, itemID: $0.itemID, kind: $0.kind)
             })
         }
     }
 
-    private static func timelinePage(_ page: ClientConversationTimelinePage, userID: String) -> ConversationTimelinePage {
+    private func makeTimelinePage(_ page: ClientConversationTimelinePage, roomID: RoomID,
+                                  userID: String) async throws -> ConversationTimelinePage {
         let renderedMessages: [ConversationTimelineItem] = page.messages.map { message in
             .message(
                 Self.messageItem(
@@ -255,12 +256,37 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
             if lhs.storageItemID != rhs.storageItemID { return lhs.storageItemID < rhs.storageItemID }
             return lhs.cursor.kind.rawValue < rhs.cursor.kind.rawValue
         }
+        let participants = await participantBasicInfo(for: page, roomID: roomID)
         return .init(
             items: items,
             olderCursor: page.olderCursor.map {
                 .init(timelineSequence: $0.timelineSequence, itemID: $0.itemID, kind: $0.kind)
-            }
+            },
+            participants: participants
         )
+    }
+
+    private func participantBasicInfo(for page: ClientConversationTimelinePage,
+                                      roomID: RoomID) async -> [ParticipantBasicInfo] {
+        let senders = Set(page.messages.map(\.senderUserID))
+        guard !senders.isEmpty else { return [] }
+        let ids = Array(senders)
+        let cached = (try? await localStore.participantBasicInfo(roomID: roomID, userIDs: ids)) ?? [:]
+        let profiles = (try? await localStore.profileViews(userIDs: ids)) ?? [:]
+        var result: [UserID: ParticipantBasicInfo] = [:]
+        for userID in ids {
+            if let value = cached[userID] { result[userID] = value; continue }
+            guard let profile = profiles[userID], profile.state == .active,
+                  let displayName = profile.publicIdentity?.displayName else { continue }
+            result[userID] = .init(
+                userID: userID,
+                roomID: roomID,
+                displayName: displayName,
+                avatar: profile.avatar.map { .init(home: .account(userID), mediaID: $0.mediaID) },
+                revision: profile.revision.rawValue
+            )
+        }
+        return result.values.sorted { $0.userID.rawValue < $1.userID.rawValue }
     }
 
     func directSendingCapability(in roomID: String) async throws -> Bool? {

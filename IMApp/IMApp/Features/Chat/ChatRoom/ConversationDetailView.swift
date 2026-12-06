@@ -292,9 +292,16 @@ struct ConversationDetailView: View {
                 ToolbarItem(placement: .principal) {
                     Button { userProfile = .init(key: key) } label: {
                         HStack(spacing: 8) {
-                            AuthorizedAvatarView(key: key, size: 32)
+                            if let image = store.headerAvatar {
+                                Image(uiImage: image.image).resizable().scaledToFill()
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10.24))
+                                    .accessibilityHidden(true)
+                            } else {
+                                AuthorizedAvatarView(key: key, size: 32)
+                            }
                             VStack(alignment: .leading, spacing: 1) {
-                                AuthorizedProfileNameView(key: key).font(.headline).lineLimit(1)
+                                Text(store.headerDisplay?.name ?? store.title).font(.headline).lineLimit(1)
                                 headerActivity
                             }
                         }
@@ -303,7 +310,14 @@ struct ConversationDetailView: View {
             } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
-                        AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
+                        if let image = store.headerAvatar {
+                            Image(uiImage: image.image).resizable().scaledToFill()
+                                .frame(width: 32, height: 32)
+                                .clipShape(RoundedRectangle(cornerRadius: 10.24))
+                                .accessibilityHidden(true)
+                        } else {
+                            AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(store.title).font(.headline).lineLimit(1)
                             headerActivity

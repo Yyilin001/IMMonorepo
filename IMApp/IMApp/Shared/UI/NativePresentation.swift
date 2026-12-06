@@ -58,23 +58,32 @@ struct UnreadBadge: View {
 }
 
 struct ConversationSummaryRow: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.secondaryText == rhs.secondaryText }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item && lhs.secondaryText == rhs.secondaryText
+            && lhs.display?.id == rhs.display?.id
+            && lhs.avatarImage?.image === rhs.avatarImage?.image
+    }
     let item: ConversationListItem
+    var display: ProfileDisplay?
+    var avatarImage: SendableImage?
     var secondaryText: Color = .secondary
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
         HStack(spacing: 14) {
-            if let key = item.presentationKey {
-                AuthorizedAvatarView(key: key, size: avatarSize)
-            } else if item.kind == .group, let room = try? RoomID(item.id) {
-                AuthorizedGroupAvatarView(roomID: room, size: avatarSize, fallbackTitle: item.title)
+            if let avatarImage {
+                Image(uiImage: avatarImage.image).resizable().scaledToFill()
+                    .frame(width: avatarSize, height: avatarSize)
+                    .clipShape(RoundedRectangle(cornerRadius: avatarSize * 0.32))
+                    .accessibilityHidden(true)
+            } else if item.kind == .group {
+                AvatarPlaceholder(symbol: "person.2.fill", title: item.title, size: avatarSize)
             } else {
-                AvatarPlaceholder(size: avatarSize)
+                AvatarPlaceholder(title: display?.name ?? item.title, size: avatarSize)
             }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    ConversationLabelView(label: .init(item: item))
+                    Text(display?.name ?? item.title)
                         .font(.body.weight(.semibold))
                         .lineLimit(1)
                     if let kind = item.kind.directAccountKind, let badge = kind.badgeTitle {
@@ -141,6 +150,7 @@ struct AccountHomeView: View {
     var handle: String = ""
     var avatarKey: ProfileViewLookupKey? = nil
     var avatar: AvatarReference? = nil
+    var avatarResource: ResourceKey? = nil
     let canOpenPublicIdentity: Bool
     let canOpenDevices: Bool
     let canOpenSecurity: Bool
@@ -150,10 +160,17 @@ struct AccountHomeView: View {
     let openSecurity: () -> Void
     let openFavorites: () -> Void
     let signOut: () -> Void
+    @Environment(\.avatarImageStore) private var avatarImageStore
+    @State private var avatarImage: SendableImage?
 
     private var profileHeader: some View {
         HStack(spacing: 16) {
-            if let avatarKey {
+            if let avatarImage {
+                Image(uiImage: avatarImage.image).resizable().scaledToFill()
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 20.48))
+                    .accessibilityHidden(true)
+            } else if let avatarKey {
                 AuthorizedAvatarView(key: avatarKey, size: 64)
                     .id(avatar?.mediaID)
             } else {
@@ -171,7 +188,15 @@ struct AccountHomeView: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary).accessibilityHidden(true)
             }
-        }.padding(.vertical, 12)
+        }
+        .padding(.vertical, 12)
+        .task(id: avatarResource) {
+            guard let avatarResource, let avatarImageStore else { avatarImage = nil; return }
+            let request = AvatarResourceRequest(key: avatarResource, roomID: nil)
+            guard let image = await avatarImageStore.image(for: request, pixels: 192) else { return }
+            guard !Task.isCancelled else { return }
+            avatarImage = image
+        }
     }
 
     var body: some View {

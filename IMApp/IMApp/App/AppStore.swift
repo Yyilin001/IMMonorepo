@@ -264,6 +264,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
     @ObservationIgnored private var mediaCacheDownloader: ForegroundConversationMediaDownloader?
     private(set) var mediaThumbnailCache: LocalMediaThumbnailCache? = nil
     private(set) var avatarPipeline: AvatarPipeline? = nil
+    private(set) var profileDirectory: ProfileDirectoryActor? = nil
+    private(set) var avatarStore: AvatarImageStore? = nil
     @ObservationIgnored private var avatarInvalidationTask: Task<Void, Never>?
     @ObservationIgnored private var accountActivityObservation: Task<Void, Never>?
     @ObservationIgnored private var networkDiagnosticsObservation: Task<Void, Never>?
@@ -890,6 +892,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
         closingAvatarInvalidations?.cancel(); avatarInvalidationTask = nil
         let oldAvatarPipeline = avatarPipeline
         avatarPipeline = nil
+        profileDirectory = nil
+        avatarStore = nil
         mediaThumbnailCache = nil
         let localStore = authenticatedLocalStore
         let closingSearch = accountSearch; accountSearch = nil
@@ -1068,12 +1072,31 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
             let contactsDataSource = ContactsDataSource(contacts: realtime.contacts, profiles: realtime.profileRepository)
             let thumbnails = LocalMediaThumbnailCache(directories: [scope.directory, scope.cacheDirectory])
             activation.onDiscard { await thumbnails.close() }
+            let profileDirectory = ProfileDirectoryActor(
+                profiles: realtime.profiles.presentations,
+                groups: realtime.resources.groupAvatars.presentations
+            )
+            activation.onDiscard { await profileDirectory.close() }
+            let avatarAccess = ProfileAvatarAccessProvider(
+                profiles: realtime.profiles.presentations,
+                groups: realtime.resources.groupAvatars.presentations
+            )
+            let avatarStore = AvatarImageStore(
+                access: avatarAccess,
+                files: realtime.mediaCacheMaintenance,
+                thumbnails: thumbnails
+            )
+            activation.onDiscard {
+                await avatarStore.close()
+                await avatarAccess.close()
+            }
             let conversationEnvironment = ConversationFeatureEnvironment(
                 userID: userID.rawValue,
                 projections: .init(
                     dataSource: conversationDataSource,
                     messageSearcher: conversationDataSource
                 ),
+                identity: .init(directory: profileDirectory, avatars: avatarStore),
                 messages: .init(
                     sender: realtime.sender,
                     withdrawer: realtime.messageWithdrawer,
@@ -1134,7 +1157,9 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
                 directConversationOpener: realtime.directConversationOpener,
                 currentUserID: userID,
                 projectionChangeNotifier: conversationBusiness.changes,
-                profileNames: realtime.nameOperations
+                profileNames: realtime.nameOperations,
+                profileDirectory: profileDirectory,
+                avatarStore: avatarStore
             )
             let userBlockSettings = UserBlockSettingsStore(
                 resolver: publicIdentityDirectory,
@@ -1179,7 +1204,12 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
                 manager: try HTTPDeviceSessionClient(endpoint: configuration.endpoint("api/devices"),
                     credentials: accountHTTP, transport: accountHTTP), operations: remoteDeviceRevocations)
             activation.onDiscard { await deviceSessions.close() }
-            let groupInvitations = GroupInvitationStore(client: realtime.groups, operations: invitationOperations)
+            let groupInvitations = GroupInvitationStore(
+                client: realtime.groups,
+                operations: invitationOperations,
+                profileDirectory: profileDirectory,
+                avatarStore: avatarStore
+            )
             let pushWakeSettings: PushWakeSettingsStore?
             if let remoteNotificationRegistrar {
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
@@ -1245,6 +1275,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
             mediaCacheDownloader = realtime.mediaCacheMaintenance
             mediaThumbnailCache = thumbnails
             avatarPipeline = pipeline
+            self.profileDirectory = profileDirectory
+            self.avatarStore = avatarStore
             avatarInvalidationTask?.cancel()
             avatarInvalidationTask = Task {
                 let notifier = realtime.projectionChangeNotifier

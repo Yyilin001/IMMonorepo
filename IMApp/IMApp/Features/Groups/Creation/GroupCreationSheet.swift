@@ -34,7 +34,7 @@ struct GroupCreationSheet: View {
                     ForEach(selectedHandles, id: \.self) { handle in
                         HStack(spacing: 12) {
                             if let friend = userContext?.contacts.friends.first(where: { $0.handle == handle }) {
-                                ContactRow(item: friend)
+                                ContactRow(item: friend, display: userContext?.contacts.profileDisplay(for: friend), avatarImage: userContext?.contacts.profileAvatar(for: friend))
                             } else {
                                 Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
                                 Text(handle)

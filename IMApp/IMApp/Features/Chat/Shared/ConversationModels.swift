@@ -205,6 +205,15 @@ enum ConversationTimelineLocation: Sendable {
 struct ConversationTimelinePage: Equatable, Sendable {
     let items: [ConversationTimelineItem]
     let olderCursor: ConversationTimelineCursor?
+    /// 本页消息发送者去重后的基本信息；头像只含资源标识。
+    let participants: [ParticipantBasicInfo]
+
+    init(items: [ConversationTimelineItem], olderCursor: ConversationTimelineCursor?,
+         participants: [ParticipantBasicInfo] = []) {
+        self.items = items
+        self.olderCursor = olderCursor
+        self.participants = participants
+    }
 }
 
 struct ConversationAttachmentItem: Hashable, Identifiable, Sendable {

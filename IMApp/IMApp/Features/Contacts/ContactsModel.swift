@@ -33,6 +33,12 @@ final class ContactsStore {
     private let directConversationOpener: any DirectConversationOpening
     private let currentUserID: UserID
     private let projectionChangeNotifier: ProjectionChangeNotifier?
+    private let profileDirectory: ProfileDirectoryActor?
+    private let avatarStore: AvatarImageStore?
+    private(set) var profileDisplays: [UserID: ProfileDisplay] = [:]
+    private(set) var profileAvatars: [UserID: SendableImage] = [:]
+    @ObservationIgnored private var profileHydrationTask: Task<Void, Never>?
+    @ObservationIgnored private var profileAvatarKeys: [UserID: ResourceKey] = [:]
     private var allItems: [ContactListItem] = []
     private var friendSearchResults: [ContactListItem] = []
     private var addFriendDemand = UUID()
@@ -89,7 +95,9 @@ final class ContactsStore {
         currentUserID: UserID,
         projectionChangeNotifier: ProjectionChangeNotifier? = nil,
         nameOperations: NameOperationService? = nil,
-        profileNames: ProfileNameService? = nil
+        profileNames: ProfileNameService? = nil,
+        profileDirectory: ProfileDirectoryActor? = nil,
+        avatarStore: AvatarImageStore? = nil
     ) {
         self.dataSource = dataSource
         self.identityResolver = identityResolver
@@ -98,6 +106,16 @@ final class ContactsStore {
         self.currentUserID = currentUserID
         self.projectionChangeNotifier = projectionChangeNotifier
         self.nameOperations = profileNames ?? nameOperations.map { ProfileNameService(service: $0) }
+        self.profileDirectory = profileDirectory
+        self.avatarStore = avatarStore
+    }
+
+    func profileDisplay(for item: ContactListItem) -> ProfileDisplay? {
+        profileDisplays[item.userID]
+    }
+
+    func profileAvatar(for item: ContactListItem) -> SendableImage? {
+        profileAvatars[item.userID]
     }
 
     private let nameOperations: ProfileNameService?
@@ -823,6 +841,43 @@ final class ContactsStore {
             if appending { appendUnique(items, to: &outgoingRequests) } else { outgoingRequests = items }
         }
         rebuildAllItems()
+        scheduleProfileHydration()
+    }
+
+    private func scheduleProfileHydration() {
+        guard let profileDirectory else { return }
+        let subjects = Set(allItems.map { ProfileSubject.user($0.userID, .contact) })
+        profileHydrationTask?.cancel()
+        profileHydrationTask = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await profileDirectory.resolve(subjects)
+            guard !Task.isCancelled else { return }
+            var displays: [UserID: ProfileDisplay] = [:]
+            for (subject, display) in resolved {
+                if case .user(let userID, _) = subject { displays[userID] = display }
+            }
+            self.profileDisplays = displays
+            self.loadProfileAvatars(displays)
+        }
+    }
+
+    private func loadProfileAvatars(_ displays: [UserID: ProfileDisplay]) {
+        guard let avatarStore else { return }
+        for (userID, display) in displays {
+            guard let key = display.avatar else {
+                profileAvatars[userID] = nil
+                profileAvatarKeys[userID] = nil
+                continue
+            }
+            if profileAvatarKeys[userID] == key, profileAvatars[userID] != nil { continue }
+            profileAvatarKeys[userID] = key
+            let request = AvatarResourceRequest(key: key, roomID: nil)
+            Task { [weak self] in
+                let image = await avatarStore.image(for: request, pixels: 144)
+                guard !Task.isCancelled, let self, let image else { return }
+                self.profileAvatars[userID] = image
+            }
+        }
     }
 
     private func makeItems(_ projections: [ContactProjection]) -> [ContactListItem] {

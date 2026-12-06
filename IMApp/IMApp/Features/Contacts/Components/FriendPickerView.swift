@@ -24,7 +24,7 @@ struct FriendPickerView: View {
                         else if selected.count < maximumSelection { selected.insert(friend.id); selectedHandles[friend.id] = handle }
                     } label: {
                         HStack {
-                            ContactRow(item: friend)
+                            ContactRow(item: friend, display: store.profileDisplay(for: friend), avatarImage: store.profileAvatar(for: friend))
                             Spacer()
                             Image(systemName: selected.contains(friend.id) ? "checkmark.circle.fill" : "circle")
                         }

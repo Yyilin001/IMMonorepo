@@ -20,7 +20,7 @@ struct AddFriendView: View {
             if scenePhase == .active, let snapshot = store.resolvedAddFriend,
                let item = store.item(userID: snapshot.identity.userID.rawValue) {
                 Section("当前关系") {
-                    ContactRow(item: item)
+                    ContactRow(item: item, display: store.profileDisplay(for: item), avatarImage: store.profileAvatar(for: item))
                     switch item.relationship {
                     case .friend: NavigationLink("查看资料", value: ContactsRoute.contact(item.userID))
                     case .incomingRequest: Button("接受好友申请") { run { await store.accept(item) } }

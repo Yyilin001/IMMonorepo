@@ -21,16 +21,30 @@ struct ConversationMessageRow: View {
             if message.isOutgoing { Spacer(minLength: 56) }
             if !message.isOutgoing, let key = store.authorPresentationKey(for: message) {
                 Button { userProfile = .init(key: key) } label: {
-                    AuthorizedAvatarView(key: key, size: 32)
-                        .frame(minWidth: 44, minHeight: 44)
+                    if let image = store.participantAvatar(for: message) {
+                        Image(uiImage: image.image).resizable().scaledToFill()
+                            .frame(width: 32, height: 32)
+                            .clipShape(RoundedRectangle(cornerRadius: 10.24))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityHidden(true)
+                    } else {
+                        AuthorizedAvatarView(key: key, size: 32)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
                 }.buttonStyle(.plain).accessibilityLabel("查看发送者资料")
                     .accessibilityIdentifier("im.message.author-profile.\(message.id)")
             }
             VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
-                if !message.isOutgoing, store.isGroupConversation, let key = store.authorPresentationKey(for: message) {
-                    AuthorizedProfileNameView(key: key)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, 12)
+                if !message.isOutgoing, store.isGroupConversation {
+                    if let info = store.participantInfo(for: message) {
+                        Text(info.displayName)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.leading, 12)
+                    } else if let key = store.authorPresentationKey(for: message) {
+                        AuthorizedProfileNameView(key: key)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.leading, 12)
+                    }
                 }
                 ConversationMessageBubble(store: store, message: message, beginEditing: beginEditing, showReadReceipts: showReadReceipts, beginForward: beginForward, beginCopyAttachments: beginCopyAttachments)
             }

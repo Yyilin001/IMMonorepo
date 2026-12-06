@@ -46,6 +46,8 @@ final class ConversationDetailStore {
     private let projectionChangeNotifier: ProjectionChangeNotifier?
     private let roomSubscriptions: RoomSubscriptionCoordinator?
     private let activeHybridGroupSynchronizer: (any ActiveHybridGroupSynchronizing)?
+    private let avatarStore: AvatarImageStore?
+    private let profileDirectory: ProfileDirectoryActor?
     let liveActivity: ConversationActivityStore
     let groupReadReceipts: GroupReadReceiptStore
     let groupManagement: GroupManagementStore
@@ -68,11 +70,87 @@ final class ConversationDetailStore {
         }
     }
 
+    func loadHeader() async {
+        guard let directory = profileDirectory else { return }
+        headerLoadTask?.cancel()
+        let subject: ProfileSubject
+        let audience: ProfileAudience
+        let requestRoomID: RoomID?
+        if let presentationKey {
+            audience = .directPeer
+            subject = .user(presentationKey.userID, audience)
+            requestRoomID = nil
+        } else if let roomID = try? RoomID(roomID) {
+            audience = .room(roomID)
+            subject = .group(roomID)
+            requestRoomID = roomID
+        } else { return }
+        let resolved = await directory.resolve([subject])
+        guard !Task.isCancelled else { return }
+        headerDisplay = resolved[subject]
+        guard let avatar = resolved[subject]?.avatar, let avatarStore else { return }
+        let request = AvatarResourceRequest(key: avatar, roomID: requestRoomID, audience: audience)
+        if let image = await avatarStore.image(for: request, pixels: 96) {
+            guard !Task.isCancelled else { return }
+            headerAvatar = image
+        }
+    }
+
+    func participantInfo(for message: ConversationMessageItem) -> ParticipantBasicInfo? {
+        guard let sender = message.senderUserID else { return nil }
+        return participantInfo[sender]
+    }
+
+    func participantAvatar(for message: ConversationMessageItem) -> SendableImage? {
+        guard let sender = message.senderUserID else { return nil }
+        return participantAvatars[sender]
+    }
+
+    private func mergeParticipants(_ values: [ParticipantBasicInfo]) {
+        for value in values {
+            if let existing = participantInfo[value.userID], existing.revision > value.revision { continue }
+            participantInfo[value.userID] = value
+        }
+        scheduleParticipantAvatars()
+    }
+
+    private func scheduleParticipantAvatars() {
+        guard let avatarStore, let roomID = try? RoomID(roomID) else { return }
+        for info in participantInfo.values where info.avatar == nil {
+            participantAvatars[info.userID] = nil
+            participantAvatarKeys[info.userID] = nil
+        }
+        let pending = participantInfo.values.filter { info in
+            guard let key = info.avatar else { return false }
+            let previous = participantAvatarKeys[info.userID].flatMap { $0 }
+            return previous != key || participantAvatars[info.userID] == nil
+        }
+        guard !pending.isEmpty else { return }
+        for info in pending { participantAvatarKeys[info.userID] = info.avatar }
+        participantAvatarTask?.cancel()
+        participantAvatarTask = Task { [weak self] in
+            for info in pending {
+                guard !Task.isCancelled, let key = info.avatar, let self else { return }
+                let request = AvatarResourceRequest(key: key, roomID: roomID, audience: .room(roomID))
+                guard let image = await avatarStore.image(for: request, pixels: 128) else { continue }
+                guard !Task.isCancelled else { return }
+                self.participantAvatars[info.userID] = image
+            }
+        }
+    }
+
     func authorPresentationKey(for message: ConversationMessageItem) -> ProfileViewLookupKey? {
         guard let sender = message.senderUserID else { return nil }
         return authorPresentationContext?.key(for: sender)
     }
     private(set) var messages: [ConversationMessageItem] = []
+    private(set) var participantInfo: [UserID: ParticipantBasicInfo] = [:]
+    private(set) var participantAvatars: [UserID: SendableImage] = [:]
+    private(set) var headerDisplay: ProfileDisplay?
+    private(set) var headerAvatar: SendableImage?
+    @ObservationIgnored private var headerLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var participantAvatarTask: Task<Void, Never>?
+    @ObservationIgnored private var participantAvatarKeys: [UserID: ResourceKey?] = [:]
     private(set) var timeline: [ConversationTimelineItem] = []
     private(set) var timelineRevision: UInt64 = 0
     private(set) var canLoadOlderTimeline = false
@@ -241,7 +319,8 @@ final class ConversationDetailStore {
             policyReader: environment.projections.groupRolePolicyReader
                 ?? (environment.projections.dataSource as? any GroupRolePolicyAccessing),
             messagePinner: environment.messages.groupPinner, messageModerator: environment.messages.moderator,
-            publicIdentityResolver: environment.discovery.publicIdentityResolver, messageActions: messageActions)
+            publicIdentityResolver: environment.discovery.publicIdentityResolver, messageActions: messageActions,
+            profileDirectory: environment.identity?.directory, avatarStore: environment.identity?.avatars)
         messageSearcher = environment.projections.messageSearcher
         messageWithdrawer = environment.messages.withdrawer
         messageEditor = environment.messages.editor
@@ -275,6 +354,8 @@ final class ConversationDetailStore {
         projectionChangeNotifier = environment.runtime.projectionChangeNotifier
         activeHybridGroupSynchronizer = environment.runtime.activeHybridGroupSynchronizer
         roomSubscriptions = environment.runtime.roomSubscriptions
+        avatarStore = environment.identity?.avatars
+        profileDirectory = environment.identity?.directory
     }
 
     var canSearchMessages: Bool { messageSearcher != nil && (try? RoomID(roomID)) != nil }
@@ -329,6 +410,7 @@ final class ConversationDetailStore {
                 guard pendingPage == composer.pendingResourceSendPage else { return }
                 composer.applyPendingPage(pending)
             }
+            if let page { mergeParticipants(page.participants) }
             let timelineChanged = refreshTimeline && refreshedTimeline != timeline
             if refreshTimeline {
                 if timelineChanged {
@@ -405,6 +487,7 @@ final class ConversationDetailStore {
             )
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
+            mergeParticipants(page.participants)
             let existingIDs = Set(timeline.map(\.id))
             let older = page.items.filter { !existingIDs.contains($0.id) }
             let combined = older + timeline
@@ -468,6 +551,7 @@ final class ConversationDetailStore {
                 if timeline.isEmpty { state = .failed }
                 messageActionFeedback = "这条消息已撤回。"
             case .found(let page, let boundary):
+                mergeParticipants(page.participants)
                 let refreshedMessages = Self.messages(in: page.items)
                 await discardMediaRevokedByRedaction(previous: messages, refreshed: refreshedMessages)
                 try Task.checkCancellation()

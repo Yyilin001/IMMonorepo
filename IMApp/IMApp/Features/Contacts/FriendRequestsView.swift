@@ -23,7 +23,7 @@ struct FriendRequestsView: View {
                 }
                 ForEach(store.incomingRequests) { item in
                     VStack(alignment: .leading, spacing: 8) {
-                        Button { userProfile = .init(key: .init(userID: item.userID, context: .relationship)) } label: { ContactRow(item: item) }.buttonStyle(.plain)
+                        Button { userProfile = .init(key: .init(userID: item.userID, context: .relationship)) } label: { ContactRow(item: item, display: store.profileDisplay(for: item), avatarImage: store.profileAvatar(for: item)) }.buttonStyle(.plain)
                         HStack {
                             Button("接受") { run { await store.accept(item) } }
                                 .buttonStyle(.borderedProminent)
@@ -52,7 +52,7 @@ struct FriendRequestsView: View {
                 }
                 ForEach(store.outgoingRequests) { item in
                     VStack(alignment: .leading, spacing: 8) {
-                        Button { userProfile = .init(key: .init(userID: item.userID, context: .relationship)) } label: { ContactRow(item: item) }.buttonStyle(.plain)
+                        Button { userProfile = .init(key: .init(userID: item.userID, context: .relationship)) } label: { ContactRow(item: item, display: store.profileDisplay(for: item), avatarImage: store.profileAvatar(for: item)) }.buttonStyle(.plain)
                         Button("撤销申请", role: .destructive) { run { await store.remove(item) } }
                             .buttonStyle(.bordered)
                             .disabled(store.isUpdating(item))

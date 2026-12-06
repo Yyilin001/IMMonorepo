@@ -444,8 +444,19 @@ struct GroupMembersSheet: View {
                         if let user = try? UserID(member.id), let key = store.groupPresentationKey(for: user) {
                             Button { userProfile = .init(key: key) } label: {
                                 HStack(spacing: 12) {
-                                    AuthorizedAvatarView(key: key, size: 44)
-                                    AuthorizedProfileNameView(key: key).font(.body).foregroundStyle(.primary)
+                                    if let image = store.memberAvatar(for: member) {
+                                        Image(uiImage: image.image).resizable().scaledToFill()
+                                            .frame(width: 44, height: 44)
+                                            .clipShape(RoundedRectangle(cornerRadius: 14.08))
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        AuthorizedAvatarView(key: key, size: 44)
+                                    }
+                                    if let display = store.memberDisplay(for: member) {
+                                        Text(display.name ?? "成员").font(.body).foregroundStyle(.primary)
+                                    } else {
+                                        AuthorizedProfileNameView(key: key).font(.body).foregroundStyle(.primary)
+                                    }
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }
                                 .buttonStyle(.plain).accessibilityLabel("查看成员资料")

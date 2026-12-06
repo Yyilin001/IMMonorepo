@@ -43,9 +43,11 @@ struct GroupAvatarPipelineTests {
         let displayed = OSAllocatedUnfairLock(initialState: false)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
+        let directory = inCollection ? f.directory(thumbnails) : nil
         let listStore = ConversationListStore(environment: .init(userID: f.presentation.actorUserID.rawValue,
             projections: .init(dataSource: GroupAvatarSettingsDataSource(item: .init(id: f.presentation.state.roomID.rawValue,
-                title: "冷启动测试群", preview: "测试", lastActivity: .now, isOutgoing: false, kind: .group)))))
+                title: "冷启动测试群", preview: "测试", lastActivity: .now, isOutgoing: false, kind: .group))),
+            identity: directory.map { .init(directory: $0) }))
         await listStore.refresh()
         let host = UIHostingController(rootView: ColdAvatarLaunchView(state: state, room: f.presentation.state.roomID,
             listStore: inCollection ? listStore : nil)
@@ -56,13 +58,54 @@ struct GroupAvatarPipelineTests {
         let appearedBy = ContinuousClock.now + .seconds(5)
         while !state.appeared && ContinuousClock.now < appearedBy { await Task.yield() }
         #expect(state.appeared)
-        state.pipeline = pipeline
-        let loadedBy = ContinuousClock.now + .seconds(5)
-        while !displayed.withLock({ $0 }) && ContinuousClock.now < loadedBy {
+        if inCollection {
+            let loadedBy = ContinuousClock.now + .seconds(5)
+            while listStore.profileDisplays[.group(f.presentation.state.roomID)]?.avatar == nil && ContinuousClock.now < loadedBy {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(listStore.profileDisplays[.group(f.presentation.state.roomID)]?.avatar != nil,
+                    "The list must hydrate its avatar before first render")
+        } else {
+            state.pipeline = pipeline
+            let loadedBy = ContinuousClock.now + .seconds(5)
+            while !displayed.withLock({ $0 }) && ContinuousClock.now < loadedBy {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(displayed.withLock { $0 }, "The first visible avatar must load without switching tabs")
+        }
+        await directory?.close()
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
+    @Test("directory notifies subscribed pages after authorization invalidation")
+    func directoryNotifiesSubscribers() async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let f = try await GroupPipelineFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root])
+        let components = f.directoryAndGroups(thumbnails)
+        let directory = components.directory, groups = components.groups
+        let subject = ProfileSubject.group(f.presentation.state.roomID)
+        let subscription = await directory.subscribe(to: [subject])
+        let initial = await directory.resolve([subject])
+        #expect(initial[subject]?.avatar != nil)
+        let received = OSAllocatedUnfairLock<ProfileDirectoryUpdate?>(initialState: nil)
+        let consumer = Task {
+            var iterator = subscription.updates.makeAsyncIterator()
+            if let update = await iterator.next() { received.withLock { $0 = update } }
+        }
+        await groups.invalidate(roomID: f.presentation.state.roomID)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while received.withLock({ $0 }) == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(displayed.withLock { $0 }, "The first visible avatar must load without switching tabs")
-        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+        let update = try #require(received.withLock { $0 })
+        #expect(update.displays[subject]?.avatar != nil)
+        consumer.cancel()
+        await directory.close()
+        await thumbnails.close()
+        try await f.files.close()
     }
 
     @Test("shared group pixels survive row recreation but clear on revocation and page exit")
@@ -295,6 +338,18 @@ private struct GroupPipelineFixture {
         let profiles = ProfilePresentationRepository(actorUserID: presentation.actorUserID, deviceID: presentation.deviceID,
             reader: NoGroupByteIO())
         return .init(profiles: profiles, groups: groups, files: files.downloader, thumbnails: thumbnails, now: now)
+    }
+
+    func directory(_ thumbnails: LocalMediaThumbnailCache) -> ProfileDirectoryActor {
+        directoryAndGroups(thumbnails).directory
+    }
+
+    func directoryAndGroups(_ thumbnails: LocalMediaThumbnailCache) -> (directory: ProfileDirectoryActor, groups: GroupAvatarPresentationRepository) {
+        let groups = GroupAvatarPresentationRepository(actorUserID: presentation.actorUserID, deviceID: presentation.deviceID,
+            reader: reader, minimumRevision: { _ in 0 })
+        let profiles = ProfilePresentationRepository(actorUserID: presentation.actorUserID, deviceID: presentation.deviceID,
+            reader: NoGroupByteIO())
+        return (.init(profiles: profiles, groups: groups), groups)
     }
 }
 

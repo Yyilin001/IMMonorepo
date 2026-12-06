@@ -118,6 +118,7 @@ struct ConversationSettingsView: View {
         }
         // Include sheet presentation in the same live avatar authority scope.
         .authorPresentationPage(context: .list(avatarPageID))
+        .task { await store.loadHeader() }
         .task(id: context?.conversations.items) {
             guard let context,
                   let source = context.conversations.items.first(where: { $0.id == store.roomID }) ?? lastItem else { return }
@@ -130,9 +131,16 @@ struct ConversationSettingsView: View {
             Section {
                 Button { profile = .init(key: peerKey) } label: {
                     HStack(spacing: 12) {
-                        AuthorizedAvatarView(key: peerKey, size: 52)
+                        if let image = store.headerAvatar {
+                            Image(uiImage: image.image).resizable().scaledToFill()
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 16.64))
+                                .accessibilityHidden(true)
+                        } else {
+                            AuthorizedAvatarView(key: peerKey, size: 52)
+                        }
                         VStack(alignment: .leading, spacing: 4) {
-                            AuthorizedProfileNameView(key: peerKey).font(.headline)
+                            Text(store.headerDisplay?.name ?? "对话").font(.headline)
                             Text("查看用户资料").font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -159,7 +167,14 @@ struct ConversationSettingsView: View {
 
     private func groupIdentity(room: RoomID) -> some View {
         HStack(spacing: 12) {
-            AuthorizedGroupAvatarView(roomID: room, size: 52, fallbackTitle: store.title)
+            if let image = store.headerAvatar {
+                Image(uiImage: image.image).resizable().scaledToFill()
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 16.64))
+                    .accessibilityHidden(true)
+            } else {
+                AuthorizedGroupAvatarView(roomID: room, size: 52, fallbackTitle: store.title)
+            }
             Text(store.title).font(.headline)
             Spacer()
             if store.hasGroupAvatarManagement {
