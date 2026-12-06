@@ -6,9 +6,7 @@ import IMCore
 
 @MainActor @Observable
 final class AvatarPipeline {
-    private(set) var generation: UInt64 = 0
-    private(set) var isSuspending = false
-    private var isClosed = false
+    private(set) var isClosed = false
     struct Snapshot: Sendable {
         let key: ProfileViewLookupKey
         let name: String
@@ -31,7 +29,10 @@ final class AvatarPipeline {
         self.authors = authors
         self.readNow = now
     }
-    private(set) var localDisplay: LocalProfileDisplaySnapshot?
+    let users = UserDirectory()
+    @ObservationIgnored private(set) var localDisplay: LocalProfileDisplaySnapshot? {
+        didSet { users.updateDisplay() }
+    }
     @ObservationIgnored private var localDisplayTask: Task<Void, Never>?
     func prepareLocalDisplay() async throws {
         localDisplay = try await profiles.restoreLocalDisplay()
@@ -53,8 +54,7 @@ final class AvatarPipeline {
     }
 
     func snapshot(key: ProfileViewLookupKey, activation: ProfilePageActivation, pixels: Int?) async throws -> Snapshot? {
-        guard !isClosed, !isSuspending else { throw ProfilePresentationError.inactive }
-        let startedGeneration = generation
+        guard !isClosed else { throw ProfilePresentationError.inactive }
         guard let presentation = try await profiles.presentation(for: key, activation: activation),
               let initial = await profiles.cachedSnapshot(for: key, activation: activation),
               initial.presentation == presentation else { return nil }
@@ -71,7 +71,7 @@ final class AvatarPipeline {
         }
         try Task.checkCancellation()
         let latest = await profiles.cachedSnapshot(for: key, activation: activation)
-        guard !isClosed, !isSuspending, generation == startedGeneration, let current = latest,
+        guard !isClosed, let current = latest,
               current.presentation.view == initial.presentation.view,
               current.presentation.groupMember == initial.presentation.groupMember,
               current.presentation.contactAlias == initial.presentation.contactAlias,
@@ -91,8 +91,7 @@ final class AvatarPipeline {
         var avatarRetryAt: ContinuousClock.Instant?
     }
     func groupSnapshot(activation: GroupAvatarActivation, pixels: Int) async throws -> GroupSnapshot {
-        guard !isClosed, !isSuspending else { throw GroupAvatarPresentationError.inactive }
-        let startedGeneration = generation
+        guard !isClosed else { throw GroupAvatarPresentationError.inactive }
         let presentation = try await groups.presentation(for: activation)
         var decoded: AuthorizedAvatarImage?, retryAt: ContinuousClock.Instant?
         if presentation.state.mediaID != nil {
@@ -106,14 +105,14 @@ final class AvatarPipeline {
             catch { decoded = nil; retryAt = avatarRetryDeadline(error) }
         }
         try Task.checkCancellation()
-        guard !isClosed, !isSuspending, generation == startedGeneration,
+        guard !isClosed,
               let current = try await groups.cachedPresentation(for: activation),
               current.state == presentation.state, current.resourceGeneration == presentation.resourceGeneration,
               current.membershipRevision == presentation.membershipRevision,
               let deadline = try await groups.authorizationDeadline(for: activation) else {
             throw GroupAvatarPresentationError.inactive
         }
-        guard !isClosed, !isSuspending, generation == startedGeneration else { throw GroupAvatarPresentationError.inactive }
+        guard !isClosed else { throw GroupAvatarPresentationError.inactive }
         if let value = decoded, value.deadline <= readNow() || current.avatar?.hasSameContent(as: value.avatar) != true {
             decoded = nil; retryAt = avatarRetryDeadline()
         }
@@ -165,21 +164,18 @@ final class AvatarPipeline {
         let bounded = requested.isFinite ? min(315_576_000, max(0, requested)) : 0
         return readNow() + .seconds(max(bounded, Double.random(in: 2.5...3.5)))
     }
-    func suspend() async {
-        guard !isClosed, !isSuspending else { return }
-        isSuspending = true
-        generation &+= 1
-        await authors?.suspend()
-        await profiles.endAllActivations()
-        await groups.endAllActivations()
+    func projectionsChanged(_ changes: PresentationChanges = .all) async {
         guard !isClosed else { return }
-        isSuspending = false
-        generation &+= 1
+        let renew = await profiles.invalidatePresentations(changes)
+        await groups.invalidatePresentations(changes)
+        if renew { await authors?.renewAuthorization() }
+        do { try await reloadLocalDisplay() }
+        catch { localDisplay = nil }
     }
+
     func close() async {
         isClosed = true
-        isSuspending = true
-        generation &+= 1
+        users.close()
         localDisplayTask?.cancel()
         await localDisplayTask?.value; localDisplayTask = nil; localDisplay = nil
         await authors?.close()
@@ -204,130 +200,134 @@ struct AuthorizedAvatarView: View {
     let key: ProfileViewLookupKey
     var showsName = false
     var size: CGFloat = 36
-    var body: some View { AuthorizedProfileView(key: key, appearance: .avatar(size: size, showsName: showsName)) }
+    var body: some View {
+        ProfilePresentationView(key: key, size: size) { profile in
+            VStack(spacing: 3) {
+                ProfileAvatar(user: profile, size: size)
+                if showsName { Text(profile.name ?? "用户").font(.caption2).lineLimit(1) }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(profile.name ?? "用户")
+        }
+    }
 }
 
 struct AuthorizedProfileNameView: View {
     let key: ProfileViewLookupKey
     var placeholder = "用户"
-    var body: some View { AuthorizedProfileView(key: key, appearance: .name, placeholder: placeholder) }
+    var body: some View {
+        ProfilePresentationView(key: key) { profile in
+            Text(profile.name ?? placeholder).fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+    }
 }
 
 struct AuthorizedPublicHandleView: View {
     let key: ProfileViewLookupKey
     var onIdentity: ((PublicIdentity?) -> Void)? = nil
-    var body: some View { AuthorizedProfileView(key: key, appearance: .handle, placeholder: "公开 ID 暂不可用", onIdentity: onIdentity) }
+    var body: some View {
+        ProfilePresentationView(key: key) { profile in
+            Text(profile.identity?.handle.description ?? "公开 ID 暂不可用")
+                .accessibilityIdentifier("im.user.public-handle")
+                .onChange(of: profile.identity, initial: true) { _, identity in onIdentity?(identity) }
+        }
+    }
 }
 
-private enum ProfileAppearance: Equatable {
-    case avatar(size: CGFloat, showsName: Bool)
-    case name
-    case handle
+/// 保持属性读取延迟到实际使用处。后台只允许显示本地公开资料。
+@MainActor
+struct UserPresentation {
+    let node: UserNode?
+    let background: Bool
+    var name: String? { background ? node?.local?.name : node?.nickname }
+    var identity: PublicIdentity? { background ? node?.local?.identity : node?.identity }
+    var image: SendableImage? { background ? nil : node?.image }
 }
 
-private struct AuthorizedProfileView: View {
+struct ProfileAvatar: View {
+    let user: UserPresentation
+    let size: CGFloat
+    var body: some View {
+        ZStack {
+            if let image = user.image { Image(uiImage: image.image).resizable().scaledToFill() }
+            else { AvatarPlaceholder(title: user.name, size: size) }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.32))
+        .accessibilityHidden(true)
+    }
+}
+
+/// 视图仅声明展示需求。相同资料键的所有消息共享同一节点和加载任务。
+struct ProfilePresentationView<Content: View>: View {
     let key: ProfileViewLookupKey
-    let appearance: ProfileAppearance
-    var placeholder = "用户"
-    var onIdentity: ((PublicIdentity?) -> Void)? = nil
+    var size: CGFloat? = nil
+    @ViewBuilder let content: (UserPresentation) -> Content
     @Environment(\.avatarPipeline) private var pipeline
+    @Environment(\.authorPresentationPageScope) private var pageScope
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var scale
-    @Environment(\.authorPresentationPageScope) private var pageScope
-    @State private var model = AuthorizedProfileModel()
-
-    private var sharedPage: AuthorPresentationPageScope? {
-        guard let pageScope, pageScope.accepts(key) else { return nil }
-        return pageScope
-    }
-    private var requestedPixels: Int? {
-        if case .avatar(let size, _) = appearance { min(512, max(1, Int(size * scale))) }
-        else { nil }
-    }
-    private var displaySnapshot: AvatarPipeline.Snapshot? {
-        // Scene activity controls new I/O, not whether an unexpired grant may
-        // render. Inactive scenes are also used to capture app-switcher cards.
-        model.displayed(pipeline: pipeline, pageScope: pageScope, key: key,
-                        requestedPixels: requestedPixels)
-    }
-    private var canDisplay: Bool { displaySnapshot != nil }
 
     var body: some View {
-        VStack(spacing: 3) {
-            switch appearance {
-            case .avatar(let size, let showsName):
-                Group {
-                    if canDisplay, let image = displaySnapshot?.image { Image(uiImage: image.image).resizable().scaledToFill() }
-                    else { AvatarPlaceholder(title: placeholderTitle, size: size) }
-                }
-                .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.32)).accessibilityHidden(true)
-                if showsName { Text(displayName).font(.caption2).lineLimit(1) }
-            case .handle:
-                Text(displayHandle)
-                    .accessibilityIdentifier("im.user.public-handle")
-            case .name:
-                Text(displayName).fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
+        if let pipeline, !pipeline.isClosed {
+            if let pageScope, pageScope.accepts(key) {
+                row(pipeline, pageScope)
+            } else {
+                StandaloneUserScope(pipeline: pipeline) { scope in row(pipeline, scope) }
             }
+        } else {
+            content(.init(node: nil, background: true))
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(appearance == .handle ? displayHandle : displayName)
-        .task(id: TaskKey(pipeline: pipeline.map(ObjectIdentifier.init), key: key, phase: phase,
-                          generation: pipeline?.generation ?? 0, visible: model.isVisible, refresh: model.refresh,
-                          activation: sharedPage?.activation, pageRevision: sharedPage?.revision(for: key),
-                          appearance: appearance)) {
-            // A restarted task may still own a valid presentation. Do not blank
-            // it while the replacement read is in flight; canDisplay continues
-            // to enforce expiry, generation and page-revision boundaries.
-            if !canDisplay { model.clearSnapshot() }
-            guard phase == .active, model.isVisible, let pipeline, !pipeline.isSuspending else { return }
-            await model.load(pipeline: pipeline, key: key, requestedPixels: requestedPixels,
-                             pageScope: pageScope, isActive: phase == .active)
-        }
-        .task(id: model.invalidationActivation) {
-            guard let activation = model.invalidationActivation, let updates = model.invalidationUpdates() else { return }
-            for await _ in updates {
-                guard !Task.isCancelled, model.consumeInvalidation(activation) else { return }
-                return
-            }
-        }
-        .task(id: model.deadline) {
-            guard let deadline = model.deadline else { return }
-            do {
-                try await ContinuousClock().sleep(until: deadline)
-                try Task.checkCancellation()
-                model.clearIfExpired(deadline)
-            } catch { }
-        }
-        .onChange(of: localIdentity ?? (pipeline?.localDisplay == nil && canDisplay ? displaySnapshot?.identity : nil), initial: true) { _, identity in onIdentity?(identity) }
-        .onAppear { model.setVisible(true) }
-        .avatarVisibility { model.setVisible($0) }
-        .onDisappear { model.setVisible(false) }
     }
-    private var placeholderTitle: String? {
-        if let local = pipeline?.localDisplay { return local.value(for: key)?.name }
-        return canDisplay ? displaySnapshot?.name : nil
-    }
-    private var displayHandle: String {
-        if let local = pipeline?.localDisplay { return local.value(for: key)?.identity.handle.description ?? placeholder }
-        return canDisplay ? displaySnapshot?.identity?.handle.description ?? placeholder : placeholder
-    }
-    private var localIdentity: PublicIdentity? { pipeline?.localDisplay?.value(for: key)?.identity }
-    private var displayName: String {
-        if let local = pipeline?.localDisplay { return local.value(for: key)?.name ?? placeholder }
-        return canDisplay ? displaySnapshot?.name ?? placeholder : placeholder
-    }
-    private struct TaskKey: Equatable {
-        let pipeline: ObjectIdentifier?
-        let key: ProfileViewLookupKey; let phase: ScenePhase; let generation: UInt64; let visible: Bool; let refresh: UInt64
-        let activation: ProfilePageActivation?; let pageRevision: UUID?
-        let appearance: ProfileAppearance
+
+    private func row(_ pipeline: AvatarPipeline, _ scope: AuthorPresentationPageScope) -> some View {
+        let pixels = size.map { min(512, max(1, Int($0 * scale))) }
+        let node = pipeline.users.node(for: key, scope: scope, pipeline: pipeline, pixels: pixels)
+        return UserNodeView(node: node, activation: scope.activation, pixels: pixels,
+                            phase: phase, content: content)
     }
 }
 
-extension View {
-    @ViewBuilder func avatarVisibility(_ changed: @escaping (Bool) -> Void) -> some View {
-        if #available(iOS 18, *) { onScrollVisibilityChange(threshold: 0.1, changed) }
-        else { self } // Row appearance and disappearance own the iOS 17 fallback.
+private struct UserNodeView<Content: View>: View {
+    let node: UserNode
+    let activation: ProfilePageActivation?
+    let pixels: Int?
+    let phase: ScenePhase
+    let content: (UserPresentation) -> Content
+    @State private var visible = false
+
+    var body: some View {
+        content(.init(node: node, background: phase == .background))
+            .task(id: Demand(node: ObjectIdentifier(node), activation: activation,
+                             pixels: pixels, active: visible && phase == .active)) {
+                guard visible, phase == .active, activation != nil else { return }
+                await node.observe(pixels: pixels)
+            }
+            .onAppear { visible = true }
+            .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+            .onDisappear { visible = false }
+    }
+
+    private struct Demand: Equatable {
+        let node: ObjectIdentifier
+        let activation: ProfilePageActivation?
+        let pixels: Int?
+        let active: Bool
+    }
+}
+
+private struct StandaloneUserScope<Content: View>: View {
+    let pipeline: AvatarPipeline
+    let content: (AuthorPresentationPageScope) -> Content
+    @State private var scope = AuthorPresentationPageScope(context: .list(UUID()))
+
+    var body: some View {
+        content(scope)
+            .task(id: ObjectIdentifier(pipeline)) {
+                scope.hide()
+                await scope.run(pipeline: pipeline, useAuthorStream: false)
+            }
+            .onDisappear { scope.hide() }
     }
 }

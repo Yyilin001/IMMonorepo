@@ -100,7 +100,7 @@ struct IMAppLocalAccountIntegrationTests {
             heartbeatSender: transport, heartbeatInterval: .seconds(30),
             afterDurableSynchronization: {
                 await roomRecovery.requestCatchUp()
-                await roomSubscriptions.authorityDidChange()
+                await roomSubscriptions.reconcileAfterSynchronization()
             }, roomSubscriptionLoop: { connectionID in
                 guard let connectionID else { throw TLSFrameConnectionError.notConnected }
                 try await roomSubscriptions.run(connectionID: connectionID)

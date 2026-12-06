@@ -140,10 +140,6 @@ struct UserProfileSheet: View {
     @State private var messageTask: Task<Void, Never>?
     @State private var messageFeedback: String?
     @State private var localNavigation = RootNavigationStore()
-    @Environment(\.profileDirectory) private var profileDirectory
-    @Environment(\.avatarImageStore) private var avatarImageStore
-    @State private var directoryDisplay: ProfileDisplay?
-    @State private var directoryAvatar: SendableImage?
     private let injectedNavigation: RootNavigationStore?
     init(key: ProfileViewLookupKey, usesNavigationStack: Bool = true,
          navigation: RootNavigationStore? = nil) {
@@ -182,40 +178,28 @@ struct UserProfileSheet: View {
             messageTask = nil
         }
     }
-    private var audience: ProfileAudience {
-        switch key.context {
-        case .directConversation: .directPeer
-        case .relationship: .contact
-        case .room(let room): .room(room)
-        case .groupJoinReview(let room): .joinReview(room)
-        }
-    }
-
     private var profileContent: some View {
         Group {
             List {
                 Section {
-                    HStack(alignment: .center, spacing: 16) {
-                        if let directoryAvatar {
-                            Image(uiImage: directoryAvatar.image).resizable().scaledToFill()
-                                .frame(width: 72, height: 72)
-                                .clipShape(RoundedRectangle(cornerRadius: 23.04))
-                                .accessibilityHidden(true)
-                        } else {
-                            AuthorizedAvatarView(key: key, size: 72)
-                        }
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text(directoryDisplay?.name ?? knownIdentity?.displayName ?? "资料暂不可用")
-                                .font(.title3.weight(.semibold))
-                            Text(directoryDisplay?.handle ?? knownIdentity?.handle.description ?? "公开 ID 暂不可用")
-                                .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-                            if let actions, actions.relationship != nil {
-                                Text(actions.relationshipTitle)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .accessibilityIdentifier("im.user.relationship")
+                    ProfilePresentationView(key: key, size: 72) { profile in
+                        HStack(alignment: .center, spacing: 16) {
+                            ProfileAvatar(user: profile, size: 72)
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text(profile.name ?? knownIdentity?.displayName ?? "资料暂不可用")
+                                    .font(.title3.weight(.semibold))
+                                Text(profile.identity?.handle.description ?? "公开 ID 暂不可用")
+                                    .accessibilityIdentifier("im.user.public-handle")
+                                    .onChange(of: profile.identity, initial: true) { _, value in identity = value }
+                                    .font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                                if let actions, actions.relationship != nil {
+                                    Text(actions.relationshipTitle)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("im.user.relationship")
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.vertical, 12)
                     .listRowSeparator(.hidden)
@@ -285,18 +269,6 @@ struct UserProfileSheet: View {
             .task(id: key) {
                 actions = context?.contacts.profileActions(for: key.userID)
                 await actions?.run()
-                guard let profileDirectory else { return }
-                let subject = ProfileSubject.user(key.userID, audience)
-                let resolved = await profileDirectory.resolve([subject])
-                guard !Task.isCancelled else { return }
-                directoryDisplay = resolved[subject]
-                if let presentedIdentity = resolved[subject]?.identity { identity = presentedIdentity }
-                guard let avatar = resolved[subject]?.avatar, let avatarImageStore else { return }
-                let request = AvatarResourceRequest(key: avatar, roomID: key.context.authorizationRoomID, audience: audience)
-                if let image = await avatarImageStore.image(for: request, pixels: 216) {
-                    guard !Task.isCancelled else { return }
-                    directoryAvatar = image
-                }
             }
         }
         .authorPresentationPage(context: .list(pageID))

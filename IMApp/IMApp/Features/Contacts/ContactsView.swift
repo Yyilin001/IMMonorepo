@@ -12,95 +12,105 @@ struct ContactsRootView: View {
 
     var body: some View {
         Group {
-            Group {
-                switch store.state {
-                case .loading:
-                    ProgressView("正在加载联系人…")
-                case .failed:
-                    ContentUnavailableView("无法读取联系人", systemImage: "person.crop.circle.badge.exclamationmark", description: Text(store.readFeedback ?? "请检查网络或本地数据后重试。"))
-                case .loaded:
-                    contactList
+            switch store.state {
+            case .loading:
+                ProgressView("正在加载联系人…")
+            case .failed:
+                ContentUnavailableView {
+                    Label("无法读取联系人", systemImage: "person.crop.circle.badge.exclamationmark")
+                } description: {
+                    Text(store.readFeedback ?? "请检查网络或本地数据后重试。")
+                } actions: {
+                    Button("重新加载") { Task { await store.refresh(revalidateProfiles: true) } }
+                }
+            case .loaded:
+                contactList
+            }
+        }
+        .pageSurface()
+        .navigationTitle("联系人")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                SocialProposalList(proposals: store.socialProposals,
+                    prepare: { await store.prepareSocialProposal($0) },
+                    discard: { await store.discardSocialProposal($0) })
+                SocialPendingStatusView(pending: store.socialPending) { id in
+                    await store.resumeSocialOperation(id)
                 }
             }
-            .groupedPageSurface()
-            .navigationTitle("联系人")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge:.bottom) { VStack { SocialProposalList(proposals:store.socialProposals,prepare:{await store.prepareSocialProposal($0)},discard:{await store.discardSocialProposal($0)})
-                SocialPendingStatusView(pending:store.socialPending) { id in await store.resumeSocialOperation(id) } } }
-            .confirmationDialog("确认联系人操作",isPresented:Binding(get:{store.socialConfirmation != nil},set:{if !$0 {store.socialConfirmation=nil}})) { Button("确认") { Task {await store.confirmSocialOperation()} } } message: { Text(store.socialConfirmation?.description ?? "") }
-            .task { await store.observeSocialProposals() }
-            .task { await store.observeSocialOperations() }
-            .task { await store.observeProjectionChanges() }
-            .refreshable { await store.refresh(revalidateProfiles: true) }
         }
+        .confirmationDialog("确认联系人操作", isPresented: Binding(
+            get: { store.socialConfirmation != nil },
+            set: { if !$0 { store.socialConfirmation = nil } }
+        )) {
+            Button("确认") { Task { await store.confirmSocialOperation() } }
+        } message: {
+            Text(store.socialConfirmation?.description ?? "")
+        }
+        .task { await store.observeSocialProposals() }
+        .task { await store.observeSocialOperations() }
+        .task { await store.observeProjectionChanges() }
+        .refreshable { await store.refresh(revalidateProfiles: true) }
     }
 
-    @ViewBuilder
     private var contactList: some View {
         List {
             if let message = store.readFeedback {
                 Text(message).foregroundStyle(.secondary).accessibilityIdentifier("im.contacts.readFeedback")
             }
-            NavigationLink(value: ContactsRoute.requests) {
-                HStack(spacing: 14) {
-                    Image(systemName: "person.badge.plus")
-                        .font(.title3).foregroundStyle(VisualStyle.accent)
-                        .frame(width: 48, height: 48)
-                        .background(VisualStyle.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("新的朋友").font(.body.weight(.semibold))
-                        Text("好友申请与邀请").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if store.incomingRequestCount > 0 { UnreadBadge(count: UInt64(store.incomingRequestCount)) }
-                }.padding(.vertical, 8)
+            if !searching {
+                shortcuts
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 8, trailing: 20))
+                    .listRowSeparator(.hidden)
             }
-            .accessibilityValue(store.incomingRequestCount == 0 ? "" : "\(store.incomingRequestCount) 个待处理申请")
-            .accessibilityIdentifier("im.contacts.requests")
+            Text(searching ? "搜索结果" : "我的好友")
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
+                .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 2, trailing: 20))
+                .listRowSeparator(.hidden)
 
-            NavigationLink(value: ContactsRoute.groups) {
-                HStack(spacing: 14) {
-                    Image(systemName: "person.2")
-                        .font(.title3).foregroundStyle(.blue)
-                        .frame(width: 48, height: 48)
-                        .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("我的群组").font(.body.weight(.semibold))
-                        Text("查看、创建和加入群聊").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 8)
+            if store.hasEarlierFriends {
+                Button("查看前面的好友") { Task { await store.loadEarlierFriends() } }
+                    .accessibilityIdentifier("im.contacts.friends.load-earlier")
+                Button("回到好友列表开头") { Task { await store.returnToFirstFriends() } }
+                    .accessibilityIdentifier("im.contacts.friends.return-to-first")
             }
-            .accessibilityIdentifier("im.contacts.groups")
-
-            Section("我的好友") {
-                if store.hasEarlierFriends {
-                    Button("查看前面的好友") { Task { await store.loadEarlierFriends() } }
-                        .accessibilityIdentifier("im.contacts.friends.load-earlier")
-                    Button("回到好友列表开头") { Task { await store.returnToFirstFriends() } }
-                        .accessibilityIdentifier("im.contacts.friends.return-to-first")
+            if store.filteredFriends.isEmpty {
+                ContentUnavailableView {
+                    Label(searching ? "未找到联系人" : "还没有好友",
+                          systemImage: searching ? "magnifyingglass" : "person.2")
+                } description: {
+                    Text(searching ? "试试其他昵称或公开账号" : "通过公开账号添加好友，开始聊天。")
+                } actions: {
+                    if searching {
+                        Button("清除搜索") { store.searchQuery = "" }
+                    } else {
+                        Button("添加好友") { rootNavigation.push(ContactsRoute.addFriend) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.blue)
+                    }
                 }
-                if store.filteredFriends.isEmpty {
-                    ContentUnavailableView(
-                        store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无好友" : "未找到联系人",
-                        systemImage: "person.2"
-                    )
-                } else {
-                    ForEach(store.filteredFriends) { item in
-                        NavigationLink(value: ContactsRoute.contact(item.userID)) {
-                            ContactRow(item: item, display: store.profileDisplay(for: item), avatarImage: store.profileAvatar(for: item))
-                        }
-                        .accessibilityIdentifier("im.contacts.friend.\(item.id)")
-                        .id(item.id)
-                        .modifier(ListViewportRow(viewport: store.friendsViewport, itemID: item.id, coordinateSpace: "im.contacts.friends.viewport"))
+                .listRowSeparator(.hidden)
+            } else {
+                ForEach(store.filteredFriends) { item in
+                    NavigationLink(value: ContactsRoute.contact(item.userID)) {
+                        ContactRow(item: item)
                     }
-                    if store.canLoadMoreFriends {
-                        contactLoadMoreButton("加载更多好友") { await store.loadMoreFriends() }
-                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowSeparatorTint(VisualStyle.separator)
+                    .accessibilityIdentifier("im.contacts.friend.\(item.id)")
+                    .id(item.id)
+                    .modifier(ListViewportRow(viewport: store.friendsViewport, itemID: item.id, coordinateSpace: "im.contacts.friends.viewport"))
+                }
+                if store.canLoadMoreFriends {
+                    contactLoadMoreButton("加载更多好友") { await store.loadMoreFriends() }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .groupedPageSurface()
+        .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
         .modifier(ListViewportContainer(viewport: store.friendsViewport, coordinateSpace: "im.contacts.friends.viewport"))
         .accessibilityIdentifier("im.contacts.list")
         .safeAreaInset(edge: .top) {
@@ -116,6 +126,52 @@ struct ContactsRootView: View {
             await store.refreshFriendSearch()
         }
         .authorPresentationPage(context: .list(profilePageID))
+    }
+
+    private var searching: Bool {
+        !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var shortcuts: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10))
+                                                 : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            shortcut("新的朋友", symbol: "person.badge.plus.fill", tint: .orange,
+                     route: .requests, count: store.incomingRequestCount)
+                .accessibilityIdentifier("im.contacts.requests")
+            shortcut("我的群组", symbol: "person.2.fill", tint: .blue, route: .groups)
+                .accessibilityIdentifier("im.contacts.groups")
+        }
+    }
+
+    private func shortcut(_ title: String, symbol: String, tint: Color,
+                          route: ContactsRoute, count: Int = 0) -> some View {
+        Button { rootNavigation.push(route) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if count > 0 {
+                            UnreadBadge(count: UInt64(count)).fixedSize().offset(x: 6, y: -6)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(count > 0 ? "\(count) 个待处理申请" : "")
     }
 
     private func contactLoadMoreButton(

@@ -167,15 +167,9 @@ struct ConversationRuntimeDependencies {
 ///
 /// 应用组合层只创建一次该环境，列表与详情存储收到的是内聚的能力分组，
 /// 而不是几十个彼此无关的构造参数。
-struct ConversationIdentityDependencies {
-    let directory: ProfileDirectoryActor
-    var avatars: AvatarImageStore? = nil
-}
-
 struct ConversationFeatureEnvironment {
     let userID: String
     let projections: ConversationProjectionDependencies
-    let identity: ConversationIdentityDependencies?
     let messages: ConversationMessageDependencies
     let groups: ConversationGroupDependencies
     let discovery: ConversationDiscoveryDependencies
@@ -185,7 +179,6 @@ struct ConversationFeatureEnvironment {
     init(
         userID: String,
         projections: ConversationProjectionDependencies,
-        identity: ConversationIdentityDependencies? = nil,
         messages: ConversationMessageDependencies = .init(),
         groups: ConversationGroupDependencies = .init(),
         discovery: ConversationDiscoveryDependencies = .init(),
@@ -194,7 +187,6 @@ struct ConversationFeatureEnvironment {
     ) {
         self.userID = userID
         self.projections = projections
-        self.identity = identity
         self.messages = messages
         self.groups = groups
         self.discovery = discovery

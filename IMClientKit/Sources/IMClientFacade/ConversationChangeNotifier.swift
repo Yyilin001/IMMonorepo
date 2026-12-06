@@ -16,13 +16,15 @@ public actor ConversationChangeNotifier {
         public let conversationCommit: ConversationCommitMeasurement?
         public let scopes: ProjectionScopes
         public let roomIDs: Set<String>?
+        public let presentations: PresentationChanges
         public init(generation: UInt64, requiresImmediateRefresh: Bool, conversationCommit: ConversationCommitMeasurement? = nil,
-             scopes: ProjectionScopes = .all, roomIDs: Set<String>? = nil) {
+             scopes: ProjectionScopes = .all, roomIDs: Set<String>? = nil, presentations: PresentationChanges = .all) {
+            self.presentations = scopes.contains(.presentations) ? presentations : .none
             self.generation = generation; self.requiresImmediateRefresh = requiresImmediateRefresh
             self.conversationCommit = conversationCommit; self.scopes = scopes; self.roomIDs = roomIDs
         }
         public static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.generation == rhs.generation && lhs.requiresImmediateRefresh == rhs.requiresImmediateRefresh && lhs.scopes == rhs.scopes && lhs.roomIDs == rhs.roomIDs
+            lhs.generation == rhs.generation && lhs.requiresImmediateRefresh == rhs.requiresImmediateRefresh && lhs.scopes == rhs.scopes && lhs.roomIDs == rhs.roomIDs && lhs.presentations == rhs.presentations
         }
     }
     /// 单个订阅者的失效请求流。
@@ -56,6 +58,7 @@ public actor ConversationChangeNotifier {
     private var subscribers: [UUID: Subscriber] = [:]
     private var pending: ProjectionScopes = []
     private var pendingConversationCommit: ConversationCommitMeasurement?
+    private var pendingPresentations: PresentationChanges = .none
     private var pendingRoomIDs: Set<String>?
     private var timer: (id: UUID, task: Task<Void, Never>)?
     private var observer: (id: UUID, task: Task<Void, Never>)?
@@ -100,6 +103,7 @@ public actor ConversationChangeNotifier {
         guard !closed, !change.scopes.isEmpty else { return }
         let hadPendingChanges = !pending.isEmpty
         pending.formUnion(change.scopes)
+        pendingPresentations = pendingPresentations.merging(change.presentations)
         pendingRoomIDs = hadPendingChanges ? Self.mergeRoomIDs(pendingRoomIDs, change.roomIDs) : change.roomIDs
         pendingConversationCommit = ConversationCommitMeasurement.earliest(pendingConversationCommit, change.conversationCommit)
         if change.requiresImmediateRefresh || change.scopes.contains(.conversations) {
@@ -163,6 +167,8 @@ public actor ConversationChangeNotifier {
     private func flush(requiresImmediateRefresh: Bool) {
         guard !pending.isEmpty else { return }
         let scopes = pending
+        let presentations = pendingPresentations
+        pendingPresentations = .none
         let roomIDs = pendingRoomIDs
         let conversationCommit = pendingConversationCommit
         pendingConversationCommit = nil
@@ -177,7 +183,8 @@ public actor ConversationChangeNotifier {
                 requiresImmediateRefresh: requiresImmediateRefresh || subscriber.pending?.requiresImmediateRefresh == true,
                 conversationCommit: ConversationCommitMeasurement.earliest(conversationCommit, subscriber.pending?.conversationCommit),
                 scopes: (previous?.scopes ?? []).union(scopes),
-                roomIDs: previous.map { Self.mergeRoomIDs(roomIDs, $0.roomIDs) } ?? roomIDs)
+                roomIDs: previous.map { Self.mergeRoomIDs(roomIDs, $0.roomIDs) } ?? roomIDs,
+                presentations: (previous?.presentations ?? .none).merging(presentations))
             subscriber.continuation.yield(())
         }
     }

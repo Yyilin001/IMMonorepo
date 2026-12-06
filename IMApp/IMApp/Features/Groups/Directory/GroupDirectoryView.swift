@@ -12,12 +12,6 @@ final class GroupDirectoryStore {
     enum State { case loading, loaded, failed }
     private let reader: (any GroupDirectoryReading)?
     private let notifier: ProjectionChangeNotifier?
-    private let profileDirectory: ProfileDirectoryActor?
-    private let avatarStore: AvatarImageStore?
-    private(set) var groupDisplays: [RoomID: ProfileDisplay] = [:]
-    private(set) var groupAvatars: [RoomID: SendableImage] = [:]
-    @ObservationIgnored private var groupAvatarTask: Task<Void, Never>?
-    @ObservationIgnored private var groupAvatarKeys: [RoomID: ResourceKey] = [:]
     private var generation = 0
     private var loadedQuery = ""
     private(set) var state: State = .loading
@@ -27,46 +21,8 @@ final class GroupDirectoryStore {
     private(set) var feedback: String?
     var query = ""
 
-    init(reader: (any GroupDirectoryReading)?, notifier: ProjectionChangeNotifier? = nil,
-         profileDirectory: ProfileDirectoryActor? = nil, avatarStore: AvatarImageStore? = nil) {
+    init(reader: (any GroupDirectoryReading)?, notifier: ProjectionChangeNotifier? = nil) {
         self.reader = reader; self.notifier = notifier
-        self.profileDirectory = profileDirectory; self.avatarStore = avatarStore
-    }
-
-    func avatar(for item: ClientGroupDirectoryItem) -> SendableImage? {
-        groupAvatars[item.roomID]
-    }
-
-    private func loadGroupAvatars() {
-        guard let profileDirectory else { return }
-        let subjects = Set(items.map { ProfileSubject.group($0.roomID) })
-        groupAvatarTask?.cancel()
-        groupAvatarTask = Task { [weak self] in
-            guard let self else { return }
-            let resolved = await profileDirectory.resolve(subjects)
-            guard !Task.isCancelled else { return }
-            var displays: [RoomID: ProfileDisplay] = [:]
-            for (subject, display) in resolved {
-                if case .group(let roomID) = subject { displays[roomID] = display }
-            }
-            self.groupDisplays = displays
-            self.loadGroupAvatarImages(displays)
-        }
-    }
-
-    private func loadGroupAvatarImages(_ displays: [RoomID: ProfileDisplay]) {
-        guard let avatarStore else { return }
-        for (roomID, display) in displays {
-            guard let key = display.avatar else { continue }
-            if groupAvatarKeys[roomID] == key, groupAvatars[roomID] != nil { continue }
-            groupAvatarKeys[roomID] = key
-            let request = AvatarResourceRequest(key: key, roomID: roomID, audience: .room(roomID))
-            Task { [weak self] in
-                let image = await avatarStore.image(for: request, pixels: 144)
-                guard !Task.isCancelled, let self, let image else { return }
-                self.groupAvatars[roomID] = image
-            }
-        }
     }
 
     func refresh() async {
@@ -89,7 +45,6 @@ final class GroupDirectoryStore {
             try Task.checkCancellation()
             guard operation == generation else { return }
             items = refreshed; nextCursor = cursor; loadedQuery = search; state = .loaded; feedback = nil
-            loadGroupAvatars()
         } catch is CancellationError { }
         catch {
             guard operation == generation else { return }
@@ -109,7 +64,6 @@ final class GroupDirectoryStore {
             guard operation == generation else { return }
             let existing = Set(items.map(\.id))
             items += page.items.filter { !existing.contains($0.id) }
-            loadGroupAvatars()
             nextCursor = page.nextCursor; feedback = nil
         } catch is CancellationError { }
         catch { if operation == generation { feedback = "无法加载更多群组，请重试。" } }
@@ -161,14 +115,7 @@ struct GroupDirectoryView: View {
                             navigation.pushConversation(.room(.init(roomID: item.roomID)))
                         } label: {
                             HStack(spacing: 12) {
-                                if let image = store.avatar(for: item) {
-                                Image(uiImage: image.image).resizable().scaledToFill()
-                                    .frame(width: 48, height: 48)
-                                    .clipShape(RoundedRectangle(cornerRadius: 15.36))
-                                    .accessibilityHidden(true)
-                            } else {
                                 AuthorizedGroupAvatarView(roomID: item.roomID, size: 48, fallbackTitle: item.title)
-                            }
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.title).font(.body.weight(.medium))
                                     if item.isArchived { Label("隐藏的聊天", systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary) }

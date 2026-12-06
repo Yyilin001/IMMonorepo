@@ -270,13 +270,13 @@ struct RoomSubscriptionCoordinatorTests {
         var snapshots = lease.updates.makeAsyncIterator()
         _ = try await next(&snapshots) { $0.state == .subscribed }
         await authority.set(false)
-        await owner.authorityDidChange()
+        await owner.reconcileAfterSynchronization()
         let revoked = try await next(&snapshots) { $0.state == .revoked }
         #expect(revoked.wake == nil && revoked.typing.isEmpty)
         #expect(await wire.count("unsubscribe-room") == 1)
         #expect(await wire.count("unsubscribe-typing") == 1)
         await authority.set(true)
-        await owner.authorityDidChange()
+        await owner.reconcileAfterSynchronization()
         _ = try await next(&snapshots) { $0.state == .subscribed }
         #expect(await wire.count("subscribe-room") == 2)
         await owner.release(roomID: lease.roomID, consumerID: lease.id)

@@ -12,6 +12,237 @@ import os
 @MainActor
 @Suite("Profile avatar pixels and display authority", .timeLimit(.minutes(1)))
 struct ProfileAvatarPipelineTests {
+    @Test("同一页的消息共享作者、图片和可见登记，最后一行离开前仍响应改名和撤权")
+    func sharedAuthor() async throws {
+        let f = try await ProfilePipelineFixture(directPeer: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
+        try await pipeline.prepareLocalDisplay()
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        try await waitForProfilePage { scope.activation != nil }
+        let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
+        #expect(pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: nil) === node)
+        let other = ProfileViewLookupKey(userID: f.key.userID, context: .room(.init(uuid: UUID())))
+        #expect(pipeline.users.node(for: other, scope: scope, pipeline: pipeline, pixels: 96) !== node)
+        let rows = (0..<600).map { _ in Task { await node.observe(pixels: 96) } }
+        defer { rows.forEach { $0.cancel() } }
+        try await waitForProfilePage { node.image != nil && node.nickname == "Original" }
+        #expect(await pipeline.profiles.diagnostics().visibleRows == 2) // 可见登记和页面缓存各一份
+        #expect(await f.reader.calls == 1)
+        let activation = try #require(scope.activation)
+        let title = try await scope.snapshot(key: f.key, activation: activation, pipeline: pipeline, pixels: nil)
+        #expect(title?.image?.image === node.image?.image)
+        for row in rows.dropFirst() { row.cancel() }
+        for row in rows.dropFirst() { await row.value }
+        try await f.reader.replaceName()
+        await pipeline.profiles.invalidate([f.key])
+        try await waitForProfilePage { node.nickname == "Updated" && node.image != nil }
+        await f.reader.deny()
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage { node.nickname == nil && node.image == nil }
+        rows[0].cancel()
+        await rows[0].value
+        running.cancel()
+        await running.value
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
+    @Test("其他作者占满订阅额度时，离屏节点放弃失去跟踪的头像")
+    func evictedAuthor() async throws {
+        let f = try await ProfilePipelineFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        try await waitForProfilePage { scope.activation != nil }
+        let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
+        let row = Task { await node.observe(pixels: 96) }
+        defer { row.cancel() }
+        try await waitForProfilePage { node.image != nil }
+        row.cancel()
+        await row.value
+        #expect(node.image != nil)
+        let page = await pipeline.profiles.activateVisiblePage()
+        // 等最后一个可见登记释放，仅剩页面缓存。
+        for _ in 0..<100 where await pipeline.profiles.diagnostics().visibleRows > 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for _ in 0..<AuthorPresentationInterests.maximumAuthors {
+            _ = try await pipeline.profiles.retainVisibleInterest(
+                for: .init(userID: .init(uuid: UUID()), context: .relationship), activation: page)
+        }
+        try await waitForProfilePage { node.image == nil }
+        #expect(scope.cachedSnapshot(key: f.key, pixels: 96, pipeline: pipeline) == nil)
+        await pipeline.profiles.deactivate(page)
+        running.cancel()
+        await running.value
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
+    @Test("本地改名只通知对应昵称的读取者")
+    func independentAuthorFields() async throws {
+        let f = try await ProfilePipelineFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
+        try await pipeline.prepareLocalDisplay()
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: nil)
+        let other = ProfileViewLookupKey(userID: .init(uuid: UUID()), context: .relationship)
+        let peer = pipeline.users.node(for: other, scope: scope, pipeline: pipeline, pixels: nil)
+        let page = await pipeline.profiles.activate()
+        _ = try await pipeline.profiles.presentation(for: f.key, activation: page)
+        try await waitForProfilePage { node.nickname == "Original" }
+        let name = OSAllocatedUnfairLock(initialState: false)
+        let unrelated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = node.nickname } onChange: { name.withLock { $0 = true } }
+        withObservationTracking { _ = node.image; _ = peer.nickname } onChange: { unrelated.withLock { $0 = true } }
+        try await f.reader.replaceName()
+        await pipeline.profiles.invalidate([f.key])
+        let next = await pipeline.profiles.activate()
+        _ = try await pipeline.profiles.presentation(for: f.key, activation: next)
+        try await waitForProfilePage { node.nickname == "Updated" }
+        #expect(name.withLock { $0 })
+        #expect(!unrelated.withLock { $0 })
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
+    @Test("进入和重进聊天页首帧复用有效头像，撤权后不再复用", arguments: [false, true])
+    func chatAvatarFirstFrame(direct: Bool) async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let f = try await ProfilePipelineFixture(direct: direct, directPeer: direct)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root])
+        let pipeline = f.pipeline(thumbnails)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let probe = ChatAvatarProbe()
+        window.rootViewController = UIHostingController(rootView:
+            ChatAvatarHost(probe: probe, key: f.key, room: f.pageContext)
+                .environment(\.avatarPipeline, pipeline)
+                .environment(\.displayScale, 3))
+        window.isHidden = false
+        try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == true } }
+        try await Task.sleep(for: .milliseconds(50))
+        probe.phase = .background
+        try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == false } }
+        try await Task.sleep(for: .milliseconds(50))
+        probe.frames.withLock { $0[0] = [] }
+        probe.phase = .active
+        try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == true } }
+        #expect(probe.frames.withLock { $0[0]?.first == true })
+        for page in 1...3 {
+            probe.page = page
+            try await waitForProfilePage { probe.frames.withLock { $0[page] != nil } }
+            #expect(probe.frames.withLock { $0[page]?.allSatisfy { $0 } == true })
+        }
+        #expect(await f.reader.calls == 1)
+        await f.reader.deny()
+        await pipeline.projectionsChanged()
+        try await waitForProfilePage { probe.frames.withLock { $0[3]?.last == false } }
+        probe.page = 4
+        try await waitForProfilePage { probe.frames.withLock { $0[4] != nil } }
+        #expect(probe.frames.withLock { $0[4]?.first == false })
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
+    @Test("可见私聊行在同一页面内响应头像添加、移除和授权拒绝")
+    func visibleAvatarFollowsChanges() async throws {
+        await UITestWindowOwnership.acquire()
+        defer { UITestWindowOwnership.release() }
+        let f = try await ProfilePipelineFixture(directPeer: true, seedCache: false)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root])
+        let pipeline = f.pipeline(thumbnails)
+        try await pipeline.prepareLocalDisplay()
+        try await f.reader.setAvatar(false, revision: 2)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        let rendered = OSAllocatedUnfairLock(initialState: false)
+        window.rootViewController = UIHostingController(rootView:
+            ProfilePresentationView(key: f.key, size: 52) { profile in
+                ProfileAvatar(user: profile, size: 52)
+                    .onChange(of: profile.image != nil, initial: true) { _, visible in
+                        rendered.withLock { $0 = visible }
+                    }
+            }
+            .environment(\.avatarPipeline, pipeline)
+            .environment(\.authorPresentationPageScope, scope)
+            .environment(\.displayScale, 2)
+            .environment(\.scenePhase, .active))
+        window.makeKeyAndVisible()
+        try await waitForProfilePage { pipeline.localDisplay?.value(for: f.key) != nil }
+        let page = try #require(scope.activation)
+        #expect(!rendered.withLock { $0 })
+        try await f.reader.setAvatar(true, revision: 3)
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage { rendered.withLock { $0 } }
+        try await f.reader.setAvatar(false, revision: 4)
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage {
+            !rendered.withLock { $0 } && scope.cachedSnapshot(key: f.key, pixels: 104, pipeline: pipeline) != nil
+        }
+        try await f.reader.setAvatar(true, revision: 5)
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage { rendered.withLock { $0 } }
+        await f.reader.deny()
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage { !rendered.withLock { $0 } && pipeline.localDisplay?.value(for: f.key) == nil }
+        #expect(scope.activation == page)
+        running.cancel()
+        await running.value
+        await pipeline.close()
+        await thumbnails.close()
+        try await f.files.close()
+    }
+
+    @Test("资料变化保留页面订阅，重新授权后显示头像，拒绝后清除旧像素")
+    func projectionRefreshKeepsPage() async throws {
+        let f = try await ProfilePipelineFixture(seedCache: false)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root])
+        let pipeline = f.pipeline(thumbnails)
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        try await waitForProfilePage { scope.activation != nil }
+        let (page, interest) = try await scope.retain(f.key, pipeline: pipeline)
+        let first = try await scope.snapshot(key: f.key, activation: page, pipeline: pipeline, pixels: 52)
+        #expect(first?.image != nil)
+        let original = scope.revision(for: f.key)
+        await pipeline.projectionsChanged(.subjects(users: [], rooms: [UUID().uuidString]))
+        #expect(scope.cachedSnapshot(key: f.key, pixels: 52, pipeline: pipeline)?.image != nil)
+        try await f.reader.replaceName()
+        await pipeline.projectionsChanged()
+        try await waitForProfilePage { scope.revision(for: f.key) != original }
+        #expect(scope.activation == page)
+        #expect(scope.cachedSnapshot(key: f.key, pixels: 52, pipeline: pipeline) == nil)
+        let updated = try await scope.snapshot(key: f.key, activation: page, pipeline: pipeline, pixels: 52)
+        #expect(updated?.name == "Updated")
+        #expect(updated?.image != nil)
+        let revision = scope.revision(for: f.key)
+        await f.reader.deny()
+        await pipeline.projectionsChanged()
+        try await waitForProfilePage { scope.revision(for: f.key) != revision }
+        #expect(scope.cachedSnapshot(key: f.key, pixels: 52, pipeline: pipeline) == nil)
+        #expect(try await pipeline.snapshot(key: f.key, activation: page, pixels: 52) == nil)
+        await pipeline.profiles.releaseVisibleInterest(interest)
+        running.cancel()
+        await running.value
+        await pipeline.close()
+        await thumbnails.close()
+        try await f.files.close()
+    }
+
     @Test("cold avatar recovery keeps the name, refreshes missing or rejected capabilities and reuses warm bytes",
           arguments: ["missing", "metadata", "rejected", "notFound", "transport", "unsigned"])
     func coldAvatarRecovery(scenario: String) async throws {
@@ -174,7 +405,7 @@ struct ProfileAvatarPipelineTests {
         probe.visible = true
         try await waitForProfilePage { probe.identities.count >= 2 }
         #expect(probe.identities.allSatisfy { $0 == "Original" })
-        await pipeline.suspend()
+        await pipeline.projectionsChanged()
         #expect(pipeline.localDisplay?.value(for: f.key)?.name == "Original")
         await pipeline.close(); await thumbnails.close(); try await f.files.close()
     }
@@ -230,7 +461,7 @@ struct ProfileAvatarPipelineTests {
         await pipeline.close(); await thumbnails.close(); try await f.files.close(); entered.continuation.finish()
     }
 
-    @Test("nested list pages reuse foreground authority and retire it across backgrounding")
+    @Test("nested list pages preserve the original grant deadline across a short background transition")
     func nestedListReentry() async throws {
         let f = try await ProfilePipelineFixture(direct: true)
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -257,27 +488,31 @@ struct ProfileAvatarPipelineTests {
         let activation = original.activation
         let deadline = try #require(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline)?.deadline)
         try await waitForProfilePage { probe.displayedIdentityName == "Original" }
+        try await Task.sleep(for: .milliseconds(50))
         probe.phase = .inactive
         try await waitForProfilePage { probe.observedPhase == .inactive }
         #expect(probe.displayedIdentityName == "Original")
         #expect(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline)?.deadline == deadline)
+        try await Task.sleep(for: .milliseconds(50))
         probe.phase = .background
-        try await waitForProfilePage { probe.observedPhase == .background && original.activation == nil }
-        #expect(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline) == nil)
+        try await waitForProfilePage { probe.observedPhase == .background && probe.displayedIdentityName == nil }
+        #expect(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline)?.deadline == deadline)
         #expect(await f.reader.calls == 1)
+        try await Task.sleep(for: .milliseconds(50))
         probe.phase = .active
         try await waitForProfilePage {
-            probe.observedPhase == .active && original.activation != nil &&
+            probe.observedPhase == .active && probe.displayedIdentityName == "Original" &&
             original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline)?.name == "Original"
         }
         #expect(probe.displayedIdentityName == "Original")
-        #expect(original.activation != activation)
+        #expect(original.activation == activation)
         #expect(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline)?.name == "Original")
-        #expect(await f.reader.calls == 2)
+        #expect(await f.reader.calls == 1)
         // Sharing must not turn a revoked value into a stale-while-revalidate name.
+        try await Task.sleep(for: .milliseconds(50))
         await pipeline.profiles.invalidate([f.key])
         try await waitForProfilePage { original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline) == nil }
-        await pipeline.suspend()
+        await pipeline.projectionsChanged()
         #expect(original.cachedSnapshot(key: f.key, pixels: nil, pipeline: pipeline) == nil)
         await pipeline.close(); await thumbnails.close(); try await f.files.close()
     }
@@ -400,7 +635,7 @@ struct ProfileAvatarPipelineTests {
         await pipeline.close(); await thumbnails.close(); try await f.files.close()
     }
 
-    @Test("a delayed image decode cannot cross profile invalidation, suspension or close", arguments: ["invalidate", "suspend", "close"])
+    @Test("a delayed image decode cannot cross profile invalidation, projection change or close", arguments: ["invalidate", "projection", "close"])
     func lateDecode(boundary: String) async throws {
         let f = try await ProfilePipelineFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -414,7 +649,7 @@ struct ProfileAvatarPipelineTests {
         var entered = starts.stream.makeAsyncIterator(); _ = await entered.next()
         switch boundary {
         case "invalidate": await pipeline.profiles.invalidate([f.key])
-        case "suspend": await pipeline.suspend()
+        case "projection": await pipeline.projectionsChanged()
         default: await pipeline.close()
         }
         await gate.release()
@@ -575,6 +810,36 @@ struct ProfileAvatarPipelineTests {
 
 @MainActor
 @Observable
+private final class ChatAvatarProbe {
+    var page = 0
+    var phase = ScenePhase.active
+    let rootID = UUID()
+    let frames = OSAllocatedUnfairLock(initialState: [Int: [Bool]]())
+}
+
+private struct ChatAvatarHost: View {
+    let probe: ChatAvatarProbe
+    let key: ProfileViewLookupKey
+    let room: AuthorPresentationPageScope.Context
+
+    var body: some View {
+        let page = probe.page
+        let inChat = !page.isMultiple(of: 2)
+        let size: CGFloat = inChat ? 32 : 52
+        ProfilePresentationView(key: key, size: size) { value in
+            let hasImage = value.image != nil
+            let _ = probe.frames.withLock { $0[page, default: []].append(hasImage) }
+            ProfileAvatar(user: value, size: size)
+        }
+        .authorPresentationPage(context: inChat ? room : nil)
+        .id(page)
+        .authorPresentationPage(context: .list(probe.rootID))
+        .environment(\.scenePhase, probe.phase)
+    }
+}
+
+@MainActor
+@Observable
 private final class ProfileListLifecycleProbe {
     var page = 0
     var phase = ScenePhase.active
@@ -645,7 +910,7 @@ private struct ProfilePipelineFixture {
     let pageContext: AuthorPresentationPageScope.Context
     let actor = UserID(uuid: UUID()), device = DeviceID(uuid: UUID())
     let reader: ProfilePipelineReader, files: ResourceMediaTestOwner
-    init(direct: Bool = false, relationship: Bool = false, seedCache: Bool = true, initialByteError: (any Error)? = nil) async throws {
+    init(direct: Bool = false, relationship: Bool = false, directPeer: Bool = false, seedCache: Bool = true, initialByteError: (any Error)? = nil) async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("profile-pipeline-\(UUID())")
         let png = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).pngData { context in
             UIColor.blue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
@@ -653,7 +918,7 @@ private struct ProfilePipelineFixture {
         let media = MediaID(uuid: UUID()), variant = ResourceVariantID(uuid: UUID())
         let checksum = try ResourceChecksum(value: SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined())
         let room = RoomID(uuid: UUID())
-        key = .init(userID: .init(uuid: UUID()), context: relationship ? .relationship : .room(room))
+        key = .init(userID: .init(uuid: UUID()), context: directPeer ? .directConversation : relationship ? .relationship : .room(room))
         pageContext = direct ? .direct(roomID: room, actorUserID: actor, peerUserID: key.userID) : .group(room)
         let now = Date(), rev = try #require(ProfileRevision(rawValue: 1))
         let view = try ProfileView(userID: key.userID,
@@ -712,6 +977,16 @@ private actor ProfilePipelineReader: ProfilePresentationReading {
             groupNickname: name, revision: #require(.init(rawValue: (value.groupMember?.revision.rawValue ?? 0) + 1)))
         value = try .init(view: value.view, lease: value.lease, groupMember: member, contactAlias: value.contactAlias)
     }
+    func setAvatar(_ enabled: Bool, revision: UInt64) throws {
+        let rev = try #require(ProfileRevision(rawValue: revision))
+        let view = try ProfileView(userID: value.view.userID, publicIdentity: value.view.publicIdentity,
+            avatar: enabled ? .init(mediaID: avatar.mediaID) : nil, state: .active,
+            revision: rev, visibilityRevision: rev)
+        let lease = try PresentationAccessLease(actorUserID: value.lease.actorUserID, deviceID: value.lease.deviceID,
+            key: value.lease.key, profileRevision: rev, visibilityRevision: rev, contextRevision: 1,
+            observedAt: Date(), validUntil: Date().addingTimeInterval(299))
+        value = try .init(view: view, lease: lease)
+    }
     func replaceName() throws {
         let rev = try #require(ProfileRevision(rawValue: 2)), previous = value
         let view = try ProfileView(userID: previous.view.userID,
@@ -739,7 +1014,7 @@ private actor ProfilePipelineReader: ProfilePresentationReading {
         }
         return .init(presentations: denied ? [:] : [key: response],
             denials: denied ? Dictionary(uniqueKeysWithValues: keys.map { ($0, value.lease.authorityVersion) }) : [:],
-                     serverNow: Date(), avatars: denied || (omitFirstAvatar && calls == 1) ? [:] : [key: (omitFirstPlan && calls == 1) || omitAllPlans ? avatar.withoutDownloadPlan() : avatar])
+                     serverNow: Date(), avatars: denied || response.view.avatar == nil || (omitFirstAvatar && calls == 1) ? [:] : [key: (omitFirstPlan && calls == 1) || omitAllPlans ? avatar.withoutDownloadPlan() : avatar])
     }
 }
 private actor ProfilePipelineBytes: ClientMediaByteTransfer {

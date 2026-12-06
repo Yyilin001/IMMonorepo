@@ -118,7 +118,6 @@ struct ConversationSettingsView: View {
         }
         // Include sheet presentation in the same live avatar authority scope.
         .authorPresentationPage(context: .list(avatarPageID))
-        .task { await store.loadHeader() }
         .task(id: context?.conversations.items) {
             guard let context,
                   let source = context.conversations.items.first(where: { $0.id == store.roomID }) ?? lastItem else { return }
@@ -130,22 +129,17 @@ struct ConversationSettingsView: View {
         if let peerKey = store.presentationKey {
             Section {
                 Button { profile = .init(key: peerKey) } label: {
-                    HStack(spacing: 12) {
-                        if let image = store.headerAvatar {
-                            Image(uiImage: image.image).resizable().scaledToFill()
-                                .frame(width: 52, height: 52)
-                                .clipShape(RoundedRectangle(cornerRadius: 16.64))
-                                .accessibilityHidden(true)
-                        } else {
-                            AuthorizedAvatarView(key: peerKey, size: 52)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(store.headerDisplay?.name ?? "对话").font(.headline)
-                            Text("查看用户资料").font(.footnote).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-                    }.foregroundStyle(.primary).padding(.vertical, 6)
+                    ProfilePresentationView(key: peerKey, size: 52) { profile in
+                        HStack(spacing: 12) {
+                            ProfileAvatar(user: profile, size: 52)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(profile.name ?? "用户").font(.headline)
+                                Text("查看用户资料").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                        }.foregroundStyle(.primary).padding(.vertical, 6)
+                    }
                 }.accessibilityIdentifier("im.chat-settings.profile")
             }
         } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
@@ -167,14 +161,7 @@ struct ConversationSettingsView: View {
 
     private func groupIdentity(room: RoomID) -> some View {
         HStack(spacing: 12) {
-            if let image = store.headerAvatar {
-                Image(uiImage: image.image).resizable().scaledToFill()
-                    .frame(width: 52, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 16.64))
-                    .accessibilityHidden(true)
-            } else {
-                AuthorizedGroupAvatarView(roomID: room, size: 52, fallbackTitle: store.title)
-            }
+            AuthorizedGroupAvatarView(roomID: room, size: 52, fallbackTitle: store.title)
             Text(store.title).font(.headline)
             Spacer()
             if store.hasGroupAvatarManagement {

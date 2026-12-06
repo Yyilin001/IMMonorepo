@@ -139,13 +139,6 @@ struct SignedInRootView: View {
                 handle: publicIdentitySettingsStore?.handle ?? "",
                 avatarKey: publicIdentitySettingsStore?.profileUserID.map { .init(userID: $0, context: .relationship) },
                 avatar: publicIdentitySettingsStore?.currentAvatar,
-                avatarResource: publicIdentitySettingsStore.flatMap { settings in
-                    settings.profileUserID.flatMap { userID in
-                        settings.currentAvatar.map { avatar in
-                            ResourceKey(home: .account(userID), mediaID: avatar.mediaID)
-                        }
-                    }
-                },
                 canOpenPublicIdentity: publicIdentitySettingsStore != nil,
                 canOpenDevices: deviceSessionsStore != nil,
                 canOpenSecurity: passwordLifecycleClient != nil,

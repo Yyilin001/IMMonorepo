@@ -8,6 +8,42 @@ import Testing
 
 @Suite("Connection author view and foreground page ownership", .timeLimit(.minutes(1)))
 struct AuthorPresentationPageCoordinatorTests {
+    @Test("主动切后台保留原页面的剩余期限，重连后接收新资料", arguments: ["valid", "revoked", "expired"])
+    func backgroundResume(scenario: String) async throws {
+        let f = Fixture(), page = await f.profiles.activateVisiblePage()
+        let key = ProfileViewLookupKey(userID: f.author, context: .directConversation)
+        let row = try await f.profiles.retainVisibleInterest(for: key, activation: page)
+        let running = Task { try await f.pages.run(messageRoomID: nil, activation: page) }
+        let first = Task { try await f.rooms.run(connectionID: UUID()) }
+        defer { running.cancel(); first.cancel() }
+        try await wait { await f.wire.interests.last?.keys == [key] }
+        let expiry: ContinuousClock.Instant? = scenario == "expired" ? .now + .milliseconds(500) : nil
+        try await f.wire.emit(f.value(revision: 1, for: key), presentationDeadline: expiry)
+        try await wait { await f.wire.receipts.count == 1 }
+        let deadline = try #require(await f.profiles.authorizationDeadline(for: key, activation: page))
+        let old = try #require(await f.wire.views.last)
+        await f.pages.setBackgrounded(true)
+        first.cancel(); _ = await first.result
+        try await wait { await f.wire.ended.count == 1 }
+        #expect(await f.profiles.authorizationDeadline(for: key, activation: page) == deadline)
+        if scenario == "revoked" { await f.profiles.invalidate([key]) }
+        if let expiry { try await ContinuousClock().sleep(until: expiry) }
+        await f.pages.setBackgrounded(false)
+        let second = Task { try await f.rooms.run(connectionID: UUID()) }
+        defer { second.cancel() }
+        try await wait { await f.wire.interests.count >= 2 }
+        #expect(await f.wire.views.last?.viewID != old.viewID)
+        let connection = try #require(await f.rooms.currentAuthorConnectionScope())
+        await f.rooms.reconcileAfterSynchronization()
+        await f.rooms.reconcileAfterSynchronization()
+        #expect(await f.rooms.currentAuthorConnectionScope() == connection)
+        #expect(await f.profiles.authorizationDeadline(for: key, activation: page) == (scenario == "valid" ? deadline : nil))
+        try await f.wire.emit(f.value(revision: 2, for: key))
+        try await wait { await f.profiles.cachedPresentation(for: key, activation: page)?.view.revision.rawValue == 2 }
+        await f.profiles.releaseVisibleInterest(row)
+        await f.pages.close(); await f.profiles.close()
+    }
+
     @Test("a list starts on the account connection without a room subscription")
     func listOnlyConnection() async throws {
         let f = Fixture(), page = await f.profiles.activateVisiblePage()
@@ -28,6 +64,35 @@ struct AuthorPresentationPageCoordinatorTests {
         await f.profiles.releaseVisibleInterest(row)
         runtime.cancel(); _ = await runtime.result
         await f.pages.close(); await f.profiles.close()
+    }
+
+    @Test("撤销旧授权后保留列表订阅，同一页面可以收到新版资料")
+    func renewsWithoutReplacingPage() async throws {
+        let f = Fixture(), page = await f.profiles.activateVisiblePage()
+        let key = ProfileViewLookupKey(userID: f.author, context: .relationship)
+        let row = try await f.profiles.retainVisibleInterest(for: key, activation: page)
+        let runtime = Task { try await f.rooms.run(connectionID: UUID()) }
+        let running = Task { try await f.pages.run(messageRoomID: nil, activation: page) }
+        defer { running.cancel(); runtime.cancel() }
+        try await wait { await f.wire.interests.last?.keys == [key] }
+        try await f.wire.emit(f.value(revision: 1, for: key))
+        try await wait { await f.wire.receipts.count == 1 }
+        let old = try #require(await f.wire.views.last)
+        #expect(await f.profiles.invalidatePresentations(.subjects(users: [f.author.rawValue], rooms: [])))
+        #expect(await f.profiles.cachedPresentation(for: key, activation: page) == nil)
+        await f.pages.renewAuthorization()
+        try await wait { await f.wire.interests.count >= 2 }
+        #expect(await f.wire.views.last?.viewID != old.viewID)
+        try await f.wire.emit(f.value(revision: 2, for: key))
+        try await wait { await f.profiles.cachedPresentation(for: key, activation: page)?.view.revision.rawValue == 2 }
+        #expect(await f.wire.maximumReceivers == 1)
+        await f.profiles.releaseVisibleInterest(row)
+        running.cancel()
+        _ = await running.result
+        runtime.cancel()
+        _ = await runtime.result
+        await f.pages.close()
+        await f.profiles.close()
     }
 
     @Test("joining and leaving pages share one receiver and preserve only independently granted page access")

@@ -362,6 +362,7 @@ struct ConversationStoreTests {
         let store = ConversationDetailStore(
             environment: .init(userID: actor.rawValue, projections: .init(dataSource: source)),
             context: .init(roomID: room.rawValue, kind: kind, presentationKey: .init(userID: peer, context: .directConversation)))
+        #expect(store.ownAvatarKey == .init(userID: actor, context: .relationship))
         for user in [actor, peer, stranger] {
             for outgoing in [false, true] {
                 let message = ConversationMessageItem(id: "author-context", revision: 1, text: "", createdAt: .now,
@@ -375,6 +376,14 @@ struct ConversationStoreTests {
                 case .unknown: expected = nil
                 }
                 #expect(store.authorPresentationKey(for: message) == expected)
+                if let expected {
+                    let avatar = store.avatarKey(forAuthor: expected)
+                    if case .direct = kind, user == peer {
+                        #expect(avatar == store.presentationKey)
+                    } else {
+                        #expect(avatar == expected)
+                    }
+                }
             }
         }
         if case .direct = kind {

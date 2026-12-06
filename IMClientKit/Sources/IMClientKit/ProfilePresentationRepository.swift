@@ -158,6 +158,9 @@ public actor ProfilePresentationRepository {
     private var mergeID: UUID?
     private var mergeDeadline: ContinuousClock.Instant?
     private var binding: ProfileAuthorBinding?
+    // 仅用于下一次绑定时核对原页面。暂停期间旧流不能再提交任何资料。
+    private var parkedBinding: ProfileAuthorBinding?
+    private var authorDeliveryPaused = false
     private var retiredAuthorPages: Set<ProfilePageActivation> = []
     // Keep the nonce's original page set after unbinding as well: dropping a
     // binding must not make that nonce reusable to authorize a different page.
@@ -165,7 +168,7 @@ public actor ProfilePresentationRepository {
     private var candidates: [ProfileViewLookupKey: Candidate] = [:]
     private var candidateBytes = 0
     private var visibleRows = 0
-    private var cachedVisibleRows: [UUID: (token: ProfileVisibleInterest, retainedAt: ContinuousClock.Instant)] = [:]
+    private var cachedVisibleRows: [UUID: (token: ProfileVisibleInterest, retainedAt: ContinuousClock.Instant, evicted: @Sendable () -> Void)] = [:]
     private var authorNotBefore: ContinuousClock.Instant?
     private var authorDenials: [ProfileViewLookupKey: PresentationAuthorityVersion] = [:]
     private var bytes = 0
@@ -276,10 +279,25 @@ public actor ProfilePresentationRepository {
             removed.visibleObserver?.finish()
         }
         if let binding, liveActivations(in: binding).isEmpty { self.binding = nil; clearCandidates() }
+        if let parkedBinding, liveActivations(in: parkedBinding).isEmpty { self.parkedBinding = nil }
         pruneCandidates()
         removeWaiters { $0.activation == activation }
         evictUnreferencedAccess()
     }
+    /// 投影变更只撤销相关读取资格。页面和观察流继续存活，下一次读取重新鉴权。
+    public func invalidatePresentations(_ changes: PresentationChanges) -> Bool {
+        let tracked = Set(states.keys).union(access.keys).union(candidates.keys).union(demand.keys)
+        let affected = tracked.filter { key in
+            guard case let .subjects(users, roomIDs) = changes else { return true }
+            if users.contains(key.userID.rawValue) { return true }
+            guard let room = key.context.authorizationRoomID else { return false }
+            return roomIDs.contains(room.rawValue)
+        }
+        guard !affected.isEmpty else { return false }
+        invalidate(affected)
+        return true
+    }
+
     public func invalidate(_ keys: Set<ProfileViewLookupKey>) {
         invalidate(keys, fenceAuthorView: true)
     }
@@ -396,7 +414,7 @@ public actor ProfilePresentationRepository {
         for activation in activations.values {
             activation.observer?.finish(); activation.visibleObserver?.finish()
         }
-        epoch = UUID(); binding = nil; lastBoundView = nil; retiredAuthorPages.removeAll(); clearCandidates(); visibleRows = 0; cachedVisibleRows.removeAll(); authorNotBefore = nil; authorDenials.removeAll()
+        epoch = UUID(); binding = nil; parkedBinding = nil; lastBoundView = nil; retiredAuthorPages.removeAll(); clearCandidates(); visibleRows = 0; cachedVisibleRows.removeAll(); authorNotBefore = nil; authorDenials.removeAll()
         activations.removeAll(); access.removeAll(); states.removeAll(); negative.removeAll(); bytes = 0
         removeWaiters { _ in true }
         mergeTask?.cancel(); mergeTask = nil; mergeID = nil; mergeDeadline = nil
@@ -485,11 +503,13 @@ public actor ProfilePresentationRepository {
 
     /// An offscreen snapshot may retain a best-effort subscription, but must
     /// yield its budget to actual visible rows on any page of this account.
-    public func retainCachedVisibleInterest(for key: ProfileViewLookupKey, activation: ProfilePageActivation) throws -> ProfileVisibleInterest {
-        try retainVisibleInterest(for: key, activation: activation, cached: true)
+    public func retainCachedVisibleInterest(for key: ProfileViewLookupKey, activation: ProfilePageActivation,
+                                            onEviction: @escaping @Sendable () -> Void = {}) throws -> ProfileVisibleInterest {
+        try retainVisibleInterest(for: key, activation: activation, cached: true, onEviction: onEviction)
     }
 
-    private func retainVisibleInterest(for key: ProfileViewLookupKey, activation: ProfilePageActivation, cached: Bool) throws -> ProfileVisibleInterest {
+    private func retainVisibleInterest(for key: ProfileViewLookupKey, activation: ProfilePageActivation, cached: Bool,
+                                       onEviction: @escaping @Sendable () -> Void = {}) throws -> ProfileVisibleInterest {
         try Task.checkCancellation(); try requireActive(activation)
         guard activations[activation.id]?.tracksVisibleRows == true else { throw ProfilePresentationError.inactive }
         if !cached { makeRoomForVisibleInterest(key) }
@@ -504,7 +524,7 @@ public actor ProfilePresentationRepository {
         }
         try registerInterest(key, activation: activation)
         let token = ProfileVisibleInterest(id: UUID(), activation: activation, key: key)
-        if cached { cachedVisibleRows[token.id] = (token, readNow()) }
+        if cached { cachedVisibleRows[token.id] = (token, readNow(), onEviction) }
         activations[activation.id]?.visibleRows[key, default: []].insert(token.id)
         visibleRows += 1
         if activations[activation.id]?.visibleRows[key]?.count == 1 {
@@ -525,8 +545,14 @@ public actor ProfilePresentationRepository {
                         (page.visibleRows[candidate.token.key] ?? []).allSatisfy { cachedVisibleRows[$0] != nil }
                     }
                 })?.token.key else { return }
-                for entry in cached where entry.token.key == victim { releaseVisibleInterest(entry.token) }
-            } else if let victim = cached.first { releaseVisibleInterest(victim.token) }
+                for entry in cached where entry.token.key == victim {
+                    releaseVisibleInterest(entry.token)
+                    entry.evicted()
+                }
+            } else if let victim = cached.first {
+                releaseVisibleInterest(victim.token)
+                victim.evicted()
+            }
         }
     }
     public func releaseVisibleInterest(_ token: ProfileVisibleInterest) {
@@ -673,10 +699,18 @@ public actor ProfilePresentationRepository {
         schedule()
     }
 
+    func pauseAuthorDelivery(_ paused: Bool) {
+        authorDeliveryPaused = paused
+        guard paused else { return }
+        parkedBinding = binding ?? parkedBinding
+        binding = nil
+        clearCandidates()
+    }
+
     public func bindAuthorView(_ view: AuthorPresentationView,
                                activations pages: Set<ProfilePageActivation>) throws -> ProfileAuthorBinding {
         try Task.checkCancellation()
-        guard !pages.isEmpty, pages.count <= 256, view.renewBy > readNow() else { throw ProfilePresentationError.inactive }
+        guard !authorDeliveryPaused, !pages.isEmpty, pages.count <= 256, view.renewBy > readNow() else { throw ProfilePresentationError.inactive }
         for page in pages {
             try requireActive(page)
             guard let active = activations[page.id], active.started <= view.started else { throw ProfilePresentationError.inactive }
@@ -689,7 +723,7 @@ public actor ProfilePresentationRepository {
             }
         }
         let next = ProfileAuthorBinding(id: UUID(), activations: pages, view: view)
-        if let previous = binding {
+        if let previous = binding ?? parkedBinding {
             // An unchanged page may retain an already-issued display lease
             // during nonce renewal. Newly joined pages receive no copied grant.
             for page in previous.activations {
@@ -703,7 +737,7 @@ public actor ProfilePresentationRepository {
                 }
             }
         }
-        clearCandidates(); binding = next; lastBoundView = (view, pages); retiredAuthorPages.removeAll()
+        clearCandidates(); parkedBinding = nil; binding = next; lastBoundView = (view, pages); retiredAuthorPages.removeAll()
         evictUnreferencedAccess(); return next
     }
 
@@ -723,7 +757,7 @@ public actor ProfilePresentationRepository {
     /// Retire one page before its socket work drains. Other pages retain their
     /// independently issued grants and HTTP ownership is left to the caller.
     public func detachAuthorPage(_ page: ProfilePageActivation) {
-        guard let binding, binding.activations.contains(page) else { return }
+        guard let binding = binding ?? parkedBinding, binding.activations.contains(page) else { return }
         retiredAuthorPages.insert(page)
         for (key, grant) in activations[page.id]?.grants ?? [:] where grant.authorBindingID == binding.id {
             activations[page.id]?.grants.removeValue(forKey: key)

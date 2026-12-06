@@ -113,6 +113,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             }
             try databasePool.write { db in
                 try Self.establishInstallationBinding(installationBinding, userID: userID, db: db)
+                try db.execute(sql: "DROP TABLE IF EXISTS conversation_participant_basic_info")
             }
             let searchPool = try Self.openSearchDatabase(url: messageSearchDatabaseURL, primary: databasePool, configuration: configuration)
             openedSearchPool = searchPool
@@ -3008,83 +3009,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         }
     }
 
-    /// 读取房间内按用户去重的参与者基本信息。
-    public func participantBasicInfo(roomID: RoomID, userIDs: [UserID]) throws -> [UserID: ParticipantBasicInfo] {
-        let uniqueIDs = Array(Set(userIDs)).sorted()
-        guard !uniqueIDs.isEmpty else { return [:] }
-        return try databasePool.read { db in
-            let placeholders = Array(repeating: "?", count: uniqueIDs.count).joined(separator: ", ")
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT user_id, display_name, avatar_home_kind, avatar_home_id, avatar_media_id, revision
-                FROM conversation_participant_basic_info
-                WHERE room_id = ? AND user_id IN (\(placeholders))
-                """, arguments: StatementArguments([roomID.rawValue] + uniqueIDs.map(\.rawValue)))
-            var result: [UserID: ParticipantBasicInfo] = [:]
-            for row in rows {
-                guard let userID = try? UserID(row["user_id"] as String) else { continue }
-                let avatar: ResourceKey? = {
-                    guard let kind = row["avatar_home_kind"] as String?,
-                          let homeID = row["avatar_home_id"] as String?,
-                          let mediaIDText = row["avatar_media_id"] as String?,
-                          let mediaID = try? MediaID(mediaIDText) else { return nil }
-                    switch kind {
-                    case "account":
-                        guard let id = try? UserID(homeID) else { return nil }
-                        return .init(home: .account(id), mediaID: mediaID)
-                    case "room":
-                        guard let id = try? RoomID(homeID) else { return nil }
-                        return .init(home: .room(id), mediaID: mediaID)
-                    default: return nil
-                    }
-                }()
-                result[userID] = .init(
-                    userID: userID,
-                    roomID: roomID,
-                    displayName: row["display_name"],
-                    avatar: avatar,
-                    revision: UInt64(row["revision"] as Int64)
-                )
-            }
-            return result
-        }
-    }
-
-    /// 写入或更新参与者基本信息；旧 revision 不覆盖新 revision。
-    public func saveParticipantBasicInfo(_ infos: [ParticipantBasicInfo]) throws {
-        guard !infos.isEmpty else { return }
-        try databasePool.write { db in
-            for info in infos {
-                guard info.revision > 0, info.revision <= UInt64(Int64.max) else { continue }
-                let avatarHomeKind: String?
-                let avatarHomeID: String?
-                let avatarMediaID: String?
-                switch info.avatar?.home {
-                case .account(let userID):
-                    avatarHomeKind = "account"; avatarHomeID = userID.rawValue; avatarMediaID = info.avatar?.mediaID.rawValue
-                case .room(let roomID):
-                    avatarHomeKind = "room"; avatarHomeID = roomID.rawValue; avatarMediaID = info.avatar?.mediaID.rawValue
-                case nil:
-                    avatarHomeKind = nil; avatarHomeID = nil; avatarMediaID = nil
-                }
-                try db.execute(sql: """
-                    INSERT INTO conversation_participant_basic_info
-                        (room_id, user_id, display_name, avatar_home_kind, avatar_home_id, avatar_media_id, revision, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(room_id, user_id) DO UPDATE SET
-                        display_name = excluded.display_name,
-                        avatar_home_kind = excluded.avatar_home_kind,
-                        avatar_home_id = excluded.avatar_home_id,
-                        avatar_media_id = excluded.avatar_media_id,
-                        revision = excluded.revision,
-                        updated_at = excluded.updated_at
-                    WHERE excluded.revision >= conversation_participant_basic_info.revision
-                    """, arguments: [info.roomID.rawValue, info.userID.rawValue, info.displayName,
-                                     avatarHomeKind, avatarHomeID, avatarMediaID,
-                                     Int64(info.revision), Date().timeIntervalSince1970])
-            }
-        }
-    }
-
     /// 保存资料视图。
     ///
     /// 只有在拿到完整授权服务端响应时才允许调用。安全版本下限保留，
@@ -5040,24 +4964,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
 
 
 
-    private static let conversationParticipantBasicInfoSchemaSQL = """
-        CREATE TABLE IF NOT EXISTS conversation_participant_basic_info (
-            room_id TEXT NOT NULL,
-            user_id TEXT NOT NULL,
-            display_name TEXT NOT NULL CHECK(length(display_name) BETWEEN 1 AND 80),
-            avatar_home_kind TEXT CHECK(avatar_home_kind IN ('account', 'room')),
-            avatar_home_id TEXT,
-            avatar_media_id TEXT,
-            revision INTEGER NOT NULL CHECK(revision > 0),
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (room_id, user_id),
-            CHECK ((avatar_home_kind IS NULL AND avatar_home_id IS NULL AND avatar_media_id IS NULL)
-                OR (avatar_home_kind IS NOT NULL AND avatar_home_id IS NOT NULL AND avatar_media_id IS NOT NULL))
-        );
-        CREATE INDEX IF NOT EXISTS conversation_participant_basic_info_room
-            ON conversation_participant_basic_info (room_id, updated_at DESC);
-        """
-
     private static let migrator: DatabaseMigrator = {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("createCurrentSchema") { db in
@@ -5089,9 +4995,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             try db.execute(sql: localDirectMessagesSchemaSQL)
             try db.execute(sql: localProfileDisplaySchemaSQL)
             try db.execute(sql: favoriteSchemaSQL)
-        }
-        migrator.registerMigration("addConversationParticipantBasicInfo") { db in
-            try db.execute(sql: conversationParticipantBasicInfoSchemaSQL)
         }
         return migrator
     }()

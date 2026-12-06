@@ -16,12 +16,6 @@ import VisionKit
 final class GroupInvitationStore {
     private let client: any ClientGroupInvitationManaging
     private let operations:GroupInvitationService
-    private let profileDirectory: ProfileDirectoryActor?
-    private let avatarStore: AvatarImageStore?
-    private(set) var requestDisplays: [UserID: ProfileDisplay] = [:]
-    private(set) var requestAvatars: [UserID: SendableImage] = [:]
-    @ObservationIgnored private var requestProfileTask: Task<Void, Never>?
-    @ObservationIgnored private var requestAvatarKeys: [UserID: ResourceKey] = [:]
     private(set) var pending:[InvitationPending]=[]
     private var managementBaseline:GroupInvitationOperationBaseline?
     private var baselineDeadline:ContinuousClock.Instant?
@@ -94,60 +88,8 @@ final class GroupInvitationStore {
     var isPresentingJoin = false
     var isPresentingScanner = false
 
-    init(client: any ClientGroupInvitationManaging, operations: GroupInvitationService,
-         profileDirectory: ProfileDirectoryActor? = nil, avatarStore: AvatarImageStore? = nil) {
-        self.client = client; self.operations = operations
-        self.profileDirectory = profileDirectory; self.avatarStore = avatarStore
-    }
-    init(client: any ClientGroupInvitationManaging, operations: InvitationOperationService,
-         profileDirectory: ProfileDirectoryActor? = nil, avatarStore: AvatarImageStore? = nil) {
-        self.client = client; self.operations = .init(service: operations)
-        self.profileDirectory = profileDirectory; self.avatarStore = avatarStore
-    }
-
-    func requestDisplay(for request: ClientGroupJoinRequest) -> ProfileDisplay? {
-        requestDisplays[request.applicantUserID]
-    }
-
-    func requestAvatar(for request: ClientGroupJoinRequest) -> SendableImage? {
-        requestAvatars[request.applicantUserID]
-    }
-
-    private func scheduleRequestProfiles() {
-        guard let profileDirectory else { return }
-        var subjects = Set<ProfileSubject>()
-        for request in requests {
-            subjects.insert(.user(request.applicantUserID, .joinReview(request.roomID)))
-        }
-        requestProfileTask?.cancel()
-        requestProfileTask = Task { [weak self] in
-            guard let self else { return }
-            let resolved = await profileDirectory.resolve(subjects)
-            guard !Task.isCancelled else { return }
-            var displays: [UserID: ProfileDisplay] = [:]
-            for (subject, display) in resolved {
-                if case .user(let userID, _) = subject { displays[userID] = display }
-            }
-            self.requestDisplays = displays
-            self.loadRequestAvatars(displays)
-        }
-    }
-
-    private func loadRequestAvatars(_ displays: [UserID: ProfileDisplay]) {
-        guard let avatarStore else { return }
-        let roomByUser = Dictionary(requests.map { ($0.applicantUserID, $0.roomID) }, uniquingKeysWith: { first, _ in first })
-        for (userID, display) in displays {
-            guard let key = display.avatar, let roomID = roomByUser[userID] else { continue }
-            if requestAvatarKeys[userID] == key, requestAvatars[userID] != nil { continue }
-            requestAvatarKeys[userID] = key
-            let request = AvatarResourceRequest(key: key, roomID: roomID, audience: .joinReview(roomID))
-            Task { [weak self] in
-                let image = await avatarStore.image(for: request, pixels: 96)
-                guard !Task.isCancelled, let self, let image else { return }
-                self.requestAvatars[userID] = image
-            }
-        }
-    }
+    init(client: any ClientGroupInvitationManaging, operations: GroupInvitationService) { self.client = client; self.operations = operations }
+    init(client: any ClientGroupInvitationManaging, operations: InvitationOperationService) { self.client = client; self.operations = .init(service: operations) }
 
     var canManage:Bool {!isInvalidated && managementRoomID != nil && managementBaseline != nil && (baselineDeadline.map {$0 > .now} ?? false)}
     func observePending(roomID:String) async {
@@ -284,7 +226,6 @@ final class GroupInvitationStore {
             try validate(page, room: room, cursor: cursor)
             let existing = Set(requests.map(\.requestID))
             requests.append(contentsOf: page.requests.filter { !existing.contains($0.requestID) })
-            scheduleRequestProfiles()
             if requests.count > 1_000 {
                 requests.removeFirst(requests.count - 1_000)
                 hasEarlierRequests = true
@@ -436,7 +377,6 @@ final class GroupInvitationStore {
         managementBaseline=authority;baselineDeadline = .now.advanced(by:.seconds(30))
         links = newLinks
         requests = requestPage.requests
-        scheduleRequestProfiles()
         nextRequestCursor = requestPage.nextCursor
         hasEarlierRequests = false
         feedback = nil
@@ -514,21 +454,7 @@ struct GroupInvitationManagementSheet: View {
                     if store.requests.isEmpty { Text("暂无入群申请").foregroundStyle(.secondary) }
                     ForEach(store.requests) { request in
                         VStack(alignment: .leading, spacing: 8) {
-                            if let display = store.requestDisplay(for: request) {
-                                HStack(spacing: 10) {
-                                    if let image = store.requestAvatar(for: request) {
-                                        Image(uiImage: image.image).resizable().scaledToFill()
-                                            .frame(width: 36, height: 36)
-                                            .clipShape(RoundedRectangle(cornerRadius: 11.52))
-                                            .accessibilityHidden(true)
-                                    } else {
-                                        AuthorizedAvatarView(key: request.presentationKey, size: 36)
-                                    }
-                                    Text(display.name ?? "申请人").font(.body.weight(.medium))
-                                }
-                            } else {
-                                AuthorizedAvatarView(key: request.presentationKey, showsName: true)
-                            }
+                            AuthorizedAvatarView(key: request.presentationKey, showsName: true)
                             if let note = request.note { Text(note) }
                             HStack {
                                 Button("拒绝", role: .destructive) { Task { await store.decide(request, decision: .reject) } }.accessibilityIdentifier("im.group-join-request.reject.\(request.requestID.rawValue)")

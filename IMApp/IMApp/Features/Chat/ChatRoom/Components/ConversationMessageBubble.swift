@@ -15,23 +15,25 @@ struct ConversationMessageBubble: View {
     let beginForward: () -> Void
     let beginCopyAttachments: () -> Void
 
+    private var textOnly: Bool {
+        !message.text.isEmpty && message.replyTo == nil && message.mentions.isEmpty &&
+            message.media.isEmpty && !message.entities.contains { $0.kind == .link && $0.linkURL != nil }
+    }
+
     @ViewBuilder
     private var messageBody: some View {
         switch message.body {
         case .text(let text, let entities):
             if !text.isEmpty {
-                ZStack(alignment: message.isOutgoing ? .trailing : .leading) {
-                    RichMessageText(text: text, entities: entities)
-                        // A withdrawn-message bubble already has a neutral
-                        // background. Keep its tombstone readable rather than
-                        // using low-contrast secondary text on that surface.
-                        .foregroundStyle(message.isOutgoing && !message.isWithdrawn ? Color.white : Color.primary)
-                        .accessibilityHidden(true)
+                Group {
+                    if textOnly {
+                        RichMessageText(text: text, entities: entities).modifier(MessageBubbleInsets())
+                    } else {
+                        RichMessageText(text: text, entities: entities)
+                    }
                 }
-                // Do not let a short Text view become the accessible node:
-                // the wrapper is the message body and owns a full target.
-                .frame(minWidth: 44, minHeight: 44, alignment: message.isOutgoing ? .trailing : .leading)
-                .accessibilityElement()
+                .foregroundStyle(message.isOutgoing && !message.isWithdrawn ? Color.white : Color.primary)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(text)
                 .accessibilityValue(Text(message.createdAt, format: .dateTime.hour().minute()))
                 .accessibilityIdentifier("im.message.body.\(message.id)")
@@ -86,7 +88,7 @@ struct ConversationMessageBubble: View {
                     .accessibilityIdentifier("im.message.attachments.\(message.id)")
                 }
             }
-            .modifier(MessageBubbleSurface(isOutgoing: message.isOutgoing, isWithdrawn: message.isWithdrawn))
+            .modifier(MessageBubbleSurface(isOutgoing: message.isOutgoing, isWithdrawn: message.isWithdrawn, hasPaddedText: textOnly))
             .contextMenu { messageActions }
             // The message body (or attachment summary) announces this time.
             // Keep one readable message target instead of a second tiny node.

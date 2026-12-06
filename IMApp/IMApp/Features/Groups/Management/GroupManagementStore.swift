@@ -21,8 +21,6 @@ final class GroupManagementStore {
     private let groupMemberMuter: (any GroupMemberMuting)?
     private let moderatedGroupMemberRemover: (any ModeratedGroupMemberRemoving)?
     private let publicIdentityResolver: (any ConversationPublicIdentityResolving)?
-    private let profileDirectory: ProfileDirectoryActor?
-    private let avatarStore: AvatarImageStore?
     private let messageActions: ConversationMessageActionActivity
     private let userID: String
     let roomID: String
@@ -32,10 +30,6 @@ final class GroupManagementStore {
     @ObservationIgnored private var metadataReadGeneration: UInt64 = 0
 
     private(set) var groupMembers: [GroupMemberItem] = []
-    private(set) var memberDisplays: [UserID: ProfileDisplay] = [:]
-    private(set) var memberAvatars: [UserID: SendableImage] = [:]
-    @ObservationIgnored private var memberProfileTask: Task<Void, Never>?
-    @ObservationIgnored private var memberAvatarKeys: [UserID: ResourceKey] = [:]
     private(set) var hasEarlierGroupMembers = false
     private(set) var groupMemberRevision: UInt64?
     private(set) var groupMemberDirectoryIsStale = true
@@ -66,17 +60,13 @@ final class GroupManagementStore {
         messagePinner: (any GroupMessagePinning)?,
         messageModerator: MessageModerationOperationService?,
         publicIdentityResolver: (any ConversationPublicIdentityResolving)?,
-        messageActions: ConversationMessageActionActivity,
-        profileDirectory: ProfileDirectoryActor? = nil,
-        avatarStore: AvatarImageStore? = nil
+        messageActions: ConversationMessageActionActivity
     ) {
         self.roomID = roomID
         self.userID = userID
         self.kind = kind
         self.messageActions = messageActions
         self.publicIdentityResolver = publicIdentityResolver
-        self.profileDirectory = profileDirectory
-        self.avatarStore = avatarStore
         self.messageModerator = messageModerator
         groupMessagePinner = messagePinner
         groupAnnouncementReader = announcementReader
@@ -116,56 +106,6 @@ final class GroupManagementStore {
         } catch {
             guard !Task.isCancelled, generation == metadataReadGeneration else { return }
             feedback = "无法刷新群信息，请稍后重试。"
-        }
-    }
-
-    func memberDisplay(for member: GroupMemberItem) -> ProfileDisplay? {
-        guard let userID = try? UserID(member.id) else { return nil }
-        return memberDisplays[userID]
-    }
-
-    func memberAvatar(for member: GroupMemberItem) -> SendableImage? {
-        guard let userID = try? UserID(member.id) else { return nil }
-        return memberAvatars[userID]
-    }
-
-    private func scheduleMemberProfiles() {
-        guard let profileDirectory, let roomID = try? RoomID(roomID) else { return }
-        var subjects = Set<ProfileSubject>()
-        for member in groupMembers {
-            guard let userID = try? UserID(member.id) else { continue }
-            subjects.insert(.user(userID, .room(roomID)))
-        }
-        memberProfileTask?.cancel()
-        memberProfileTask = Task { [weak self] in
-            guard let self else { return }
-            let resolved = await profileDirectory.resolve(subjects)
-            guard !Task.isCancelled else { return }
-            var displays: [UserID: ProfileDisplay] = [:]
-            for (subject, display) in resolved {
-                if case .user(let userID, _) = subject { displays[userID] = display }
-            }
-            self.memberDisplays = displays
-            self.loadMemberAvatars(displays, roomID: roomID)
-        }
-    }
-
-    private func loadMemberAvatars(_ displays: [UserID: ProfileDisplay], roomID: RoomID) {
-        guard let avatarStore else { return }
-        for (userID, display) in displays {
-            guard let key = display.avatar else {
-                memberAvatars[userID] = nil
-                memberAvatarKeys[userID] = nil
-                continue
-            }
-            if memberAvatarKeys[userID] == key, memberAvatars[userID] != nil { continue }
-            memberAvatarKeys[userID] = key
-            let request = AvatarResourceRequest(key: key, roomID: roomID, audience: .room(roomID))
-            Task { [weak self] in
-                let image = await avatarStore.image(for: request, pixels: 132)
-                guard !Task.isCancelled, let self, let image else { return }
-                self.memberAvatars[userID] = image
-            }
         }
     }
 
@@ -616,7 +556,6 @@ final class GroupManagementStore {
                 nextGroupMemberCursor = page.nextCursor
                 canLoadMoreGroupMembers = page.nextCursor != nil
                 groupMemberFeedback = nil
-                scheduleMemberProfiles()
                 return
             } catch is CancellationError {
                 return

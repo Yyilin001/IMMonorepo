@@ -209,6 +209,16 @@ public actor RoomSubscriptionCoordinator {
     /// 个人同步在成员关系变化完成后会调用它触发协调。
     public func requestReconciliation() { runState?.wake.yield(()) }
 
+    /// 同步完成只要求重新核对房间。若服务器曾拒绝订阅，允许重新申请；
+    /// 普通同步不撤销仍有效的资料授权。实际成员权限变化由 reconcile 检测。
+    public func reconcileAfterSynchronization() {
+        if rooms.values.contains(where: { $0.serverRevoked }) {
+            authorityDidChange()
+        } else {
+            requestReconciliation()
+        }
+    }
+
     /// 通知授权状态发生变化。
     ///
     /// 会清除各房间的服务端吊销标记并请求一次协调，使订阅按新的授权重新建立。

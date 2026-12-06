@@ -100,9 +100,17 @@ public actor GroupAvatarPresentationRepository {
         if !activations.values.contains(where: { $0.roomID == token.roomID && $0.authorized }) { removeAccess(token.roomID) }
     }
 
+    public func invalidatePresentations(_ changes: PresentationChanges) {
+        let rooms = Set(activations.values.map(\.roomID)).union(access.keys).union(demand.keys)
+        for room in rooms {
+            if case let .subjects(_, ids) = changes, !ids.contains(room.rawValue) { continue }
+            invalidate(roomID: room)
+        }
+    }
+
     public func invalidate(roomID: RoomID) {
         removeAccess(roomID); cooldowns.removeValue(forKey: roomID)
-        revokeVisibleAccess(roomID)
+        revokeVisibleAccess(roomID, notifyPending: true)
         complete(roomID, result: .failure(GroupAvatarPresentationError.inactive))
         flights[roomID]?.task.cancel()
     }
@@ -142,12 +150,12 @@ public actor GroupAvatarPresentationRepository {
         activations[token.id]?.observer = nil; activations[token.id]?.observerID = nil
     }
 
-    private func revokeVisibleAccess(_ room: RoomID) {
+    private func revokeVisibleAccess(_ room: RoomID, notifyPending: Bool = false) {
         for id in activations.keys where activations[id]?.roomID == room {
             let wasVisible = activations[id]?.authorized == true
             activations[id]?.authorized = false
             activations[id]?.authorityGeneration = UUID()
-            if wasVisible { activations[id]?.observer?.yield(()) }
+            if wasVisible || notifyPending { activations[id]?.observer?.yield(()) }
         }
     }
 

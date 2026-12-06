@@ -106,8 +106,6 @@ struct RootView: View {
             )
             .environment(\.mediaThumbnailCache, store.mediaThumbnailCache)
             .environment(\.avatarPipeline, store.avatarPipeline)
-            .environment(\.profileDirectory, store.profileDirectory)
-            .environment(\.avatarImageStore, store.avatarStore)
         } else {
             ProgressView("正在打开本地会话…")
         }

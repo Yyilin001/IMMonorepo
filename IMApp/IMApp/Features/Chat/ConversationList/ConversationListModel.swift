@@ -25,15 +25,8 @@ final class ConversationListStore {
     private let publicIdentityResolver: (any ConversationPublicIdentityResolving)?
     private let groupConversationCreator: (any GroupConversationCreating)?
     private let projectionChangeNotifier: ProjectionChangeNotifier?
-    private let profileDirectory: ProfileDirectoryActor?
-    private let avatarStore: AvatarImageStore?
-    @ObservationIgnored private var profileLoadTask: Task<Void, Never>?
-    @ObservationIgnored private var profileSubscriptionID: UUID?
     private(set) var listRevision: UInt64 = 0
     private(set) var items: [ConversationListItem] = [] { didSet { listRevision &+= 1 } }
-    private(set) var profileDisplays: [ProfileSubject: ProfileDisplay] = [:]
-    private(set) var profileAvatars: [ProfileSubject: SendableImage] = [:]
-    @ObservationIgnored private var profileAvatarKeys: [ProfileSubject: ResourceKey] = [:]
     private(set) var favoriteMessages: [LocalFavorite] = []
     private var favoriteReadRequest: UUID?
     private(set) var isLoadingFavorites = false
@@ -90,106 +83,6 @@ final class ConversationListStore {
         publicIdentityResolver = environment.discovery.publicIdentityResolver
         groupConversationCreator = environment.groups.conversationCreator
         projectionChangeNotifier = environment.runtime.projectionChangeNotifier
-        profileDirectory = environment.identity?.directory
-        avatarStore = environment.identity?.avatars
-    }
-
-    func profileAvatar(for item: ConversationListItem) -> SendableImage? {
-        switch item.kind {
-        case .group:
-            guard let roomID = try? RoomID(item.id) else { return nil }
-            return profileAvatars[.group(roomID)]
-        case .direct, .unknown:
-            guard let userID = item.presentationKey?.userID else { return nil }
-            return profileAvatars[.user(userID, .directPeer)]
-        }
-    }
-
-    func profileAvatar(for request: DirectRoomPending) -> SendableImage? {
-        profileAvatars[.user(request.command.targetUserID, .contact)]
-    }
-
-    private func loadProfileAvatars(_ displays: [ProfileSubject: ProfileDisplay]) {
-        guard let avatarStore else { return }
-        for (subject, display) in displays {
-            guard let key = display.avatar else {
-                profileAvatars[subject] = nil
-                profileAvatarKeys[subject] = nil
-                continue
-            }
-            if profileAvatarKeys[subject] == key, profileAvatars[subject] != nil { continue }
-            profileAvatarKeys[subject] = key
-            let roomID: RoomID? = if case .group(let room) = subject { room } else { nil }
-            let request = AvatarResourceRequest(key: key, roomID: roomID)
-            Task { [weak self] in
-                let image = await avatarStore.image(for: request, pixels: 160)
-                guard !Task.isCancelled, let self, let image else { return }
-                self.profileAvatars[subject] = image
-            }
-        }
-    }
-
-    func profileDisplay(for item: ConversationListItem) -> ProfileDisplay? {
-        switch item.kind {
-        case .group:
-            guard let roomID = try? RoomID(item.id) else { return nil }
-            return profileDisplays[.group(roomID)]
-        case .direct, .unknown:
-            guard let userID = item.presentationKey?.userID else { return nil }
-            return profileDisplays[.user(userID, .directPeer)]
-        }
-    }
-
-    func profileDisplay(for request: DirectRoomPending) -> ProfileDisplay? {
-        profileDisplays[.user(request.command.targetUserID, .contact)]
-    }
-
-    private func profileSubjects() -> Set<ProfileSubject> {
-        var subjects = Set<ProfileSubject>()
-        for item in items {
-            if item.kind.isGroup, let roomID = try? RoomID(item.id) {
-                subjects.insert(.group(roomID))
-            } else if let userID = item.presentationKey?.userID {
-                subjects.insert(.user(userID, .directPeer))
-            }
-        }
-        for request in directConversationRequests {
-            subjects.insert(.user(request.command.targetUserID, .contact))
-        }
-        return subjects
-    }
-
-    private func startProfileObservation() {
-        guard let profileDirectory else { return }
-        let subjects = profileSubjects()
-        profileLoadTask?.cancel()
-        if let profileSubscriptionID {
-            Task { await profileDirectory.unsubscribe(profileSubscriptionID) }
-        }
-        profileSubscriptionID = nil
-        profileLoadTask = Task { [weak self] in
-            guard let self else { return }
-            let subscription = await profileDirectory.subscribe(to: subjects)
-            self.profileSubscriptionID = subscription.id
-            let initial = await profileDirectory.resolve(subjects)
-            guard !Task.isCancelled else {
-                await profileDirectory.unsubscribe(subscription.id)
-                return
-            }
-            self.profileDisplays = initial
-            self.loadProfileAvatars(initial)
-            for await update in subscription.updates {
-                guard !Task.isCancelled else { break }
-                self.profileDisplays.merge(update.displays) { _, new in new }
-                for subject in update.removed {
-                    self.profileDisplays[subject] = nil
-                    self.profileAvatars[subject] = nil
-                    self.profileAvatarKeys[subject] = nil
-                }
-                self.loadProfileAvatars(update.displays)
-            }
-            await profileDirectory.unsubscribe(subscription.id)
-        }
     }
 
     struct CompletedGroupCreation: Equatable {
@@ -209,12 +102,7 @@ final class ConversationListStore {
 
     func makeGroupDirectoryStore() -> GroupDirectoryStore {
         if let cachedGroupDirectoryStore { return cachedGroupDirectoryStore }
-        let directory = GroupDirectoryStore(
-            reader: dataSource as? any GroupDirectoryReading,
-            notifier: projectionChangeNotifier,
-            profileDirectory: profileDirectory,
-            avatarStore: avatarStore
-        )
+        let directory = GroupDirectoryStore(reader: dataSource as? any GroupDirectoryReading, notifier: projectionChangeNotifier)
         cachedGroupDirectoryStore = directory
         return directory
     }
@@ -394,7 +282,6 @@ final class ConversationListStore {
             viewport.reconcile(ids: items.map(\.id))
             viewport.restore(to: restoration)
             state = .loaded
-            startProfileObservation()
             await restoreDurableGroupCreationStatusIfNeeded()
         } catch is CancellationError { return }
         catch {

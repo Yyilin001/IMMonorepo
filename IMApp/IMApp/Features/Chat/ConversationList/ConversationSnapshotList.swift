@@ -28,7 +28,7 @@ struct ConversationSnapshotList: View {
                         ForEach(visibleRows) { row in
                             ConversationSnapshotRow(row: row, store: store, navigation: navigation, openSwipe: $openSwipe)
                                 .overlay(alignment: .bottom) {
-                                    Divider().padding(.leading, 16 + avatarSize + 14).allowsHitTesting(false)
+                                    Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
                                 }
                                 .id(row.id)
                         }
@@ -67,8 +67,8 @@ private struct ConversationSnapshotRow: View {
                 if openSwipe != nil { openSwipe = nil }
                 else if let roomID = try? RoomID(item.id) { navigation.pushConversation(.init(roomID: roomID)) }
             } label: {
-                ConversationSummaryRow(item: item, display: store.profileDisplay(for: item), avatarImage: store.profileAvatar(for: item), secondaryText: secondaryText).equatable()
-                    .padding(.horizontal, 16)
+                ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
+                    .padding(.horizontal, 12)
                     .contentShape(Rectangle())
             }
             .buttonStyle(ConversationRowButtonStyle())
@@ -82,24 +82,15 @@ private struct ConversationSnapshotRow: View {
             Button {
                 navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))
             } label: {
-                let display = store.profileDisplay(for: request)
-                let avatarImage = store.profileAvatar(for: request)
                 HStack(spacing: 14) {
-                    if let avatarImage {
-                        Image(uiImage: avatarImage.image).resizable().scaledToFill()
-                            .frame(width: 52, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 16.64))
-                            .accessibilityHidden(true)
-                    } else {
-                        AvatarPlaceholder(title: display?.name ?? request.publicIdentity?.displayName ?? "聊天", size: 52)
-                    }
+                    AuthorizedAvatarView(key: .init(userID: request.command.targetUserID, context: .relationship), size: 52)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(display?.name ?? request.publicIdentity?.displayName ?? "聊天").font(.body.weight(.semibold))
+                        Text(request.publicIdentity?.displayName ?? "聊天").font(.body.weight(.semibold))
                         Text(status).font(.subheadline).foregroundStyle(secondaryText).lineLimit(1)
                     }
                     Spacer()
                     Image(systemName: "clock").foregroundStyle(.orange)
-                }.padding(.vertical, 12).padding(.horizontal, 16).contentShape(Rectangle())
+                }.padding(.vertical, 12).padding(.horizontal, 12).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("im.conversation.local.\(request.work.id.uuidString)")

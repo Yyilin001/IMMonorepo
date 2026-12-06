@@ -22,6 +22,28 @@ final class ProjectionTransactionObserver: TransactionObserver {
     private var pending = ProjectionChange.none
     private var roomRows: [String: Set<Int64>] = [:]
     private var hasUnscopedRoomChange = false
+    // 只记录有限数量的 rowid，提交后按表批量读取。删除或范围不明时保守地重新鉴权。
+    private static let presentationColumns = [
+        "profile_views": "user_id", "profile_invalidations": "user_id",
+        "relationship_projections": "target_user_id",
+        "group_avatar_invalidations": "room_id", "group_member_roles": "room_id"
+    ]
+    private var presentationRows: [String: Set<Int64>]? = [:]
+
+    private func presentationChanges(_ db: Database) -> PresentationChanges {
+        guard let presentationRows else { return .all }
+        var users = Set<String>(), rooms = Set<String>()
+        for (table, rows) in presentationRows {
+            guard let column = Self.presentationColumns[table] else { return .all }
+            let marks = Array(repeating: "?", count: rows.count).joined(separator: ",")
+            guard let ids = try? String.fetchAll(db,
+                sql: "SELECT \(column) FROM \(table) WHERE rowid IN (\(marks))",
+                arguments: StatementArguments(rows.sorted())), ids.count == rows.count else { return .all }
+            if column == "room_id" { rooms.formUnion(ids) } else { users.formUnion(ids) }
+        }
+        return .subjects(users: users, rooms: rooms)
+    }
+
     private var willCommit: ContinuousClock.Instant?
     /// 以变更中枢构造观察者。
     ///
@@ -41,6 +63,14 @@ final class ProjectionTransactionObserver: TransactionObserver {
     func databaseDidChange(with event: DatabaseEvent) {
         let change = Self.change(table: event.tableName, kind: event.kind)
         pending = pending.merging(change)
+        if change.scopes.contains(.presentations), presentationRows != nil {
+            if event.kind == .delete || Self.presentationColumns[event.tableName] == nil {
+                presentationRows = nil
+            } else {
+                presentationRows?[event.tableName, default: []].insert(event.rowID)
+                if (presentationRows?.values.reduce(0) { $0 + $1.count } ?? 0) > 256 { presentationRows = nil }
+            }
+        }
         if change.scopes.contains(.conversationTimeline), Self.roomScopedTables.contains(event.tableName) {
             if event.kind == .delete { hasUnscopedRoomChange = true }
             else {
@@ -89,13 +119,15 @@ final class ProjectionTransactionObserver: TransactionObserver {
         if committed.scopes.contains(.conversations), let sink {
             stamp = .init(committedAt: didCommit, diagnostics: sink)
         } else { stamp = nil }
+        let presentations = committed.scopes.contains(.presentations) ? presentationChanges(db) : .none
+        presentationRows = [:]
         hub.publish(.init(scopes: committed.scopes, requiresImmediateRefresh: committed.requiresImmediateRefresh, conversationCommit: stamp,
-            roomIDs: unscoped ? nil : committed.roomIDs))
+            roomIDs: unscoped ? nil : committed.roomIDs, presentations: presentations))
     }
     /// 事务回滚后丢弃累积的变更。
     ///
     /// - Parameter db: 已回滚的数据库。
-    func databaseDidRollback(_ db: Database) { pending = .none; roomRows.removeAll(); hasUnscopedRoomChange = false; willCommit = nil }
+    func databaseDidRollback(_ db: Database) { pending = .none; presentationRows = [:]; roomRows.removeAll(); hasUnscopedRoomChange = false; willCommit = nil }
 
     private static let roomScopedTables: Set<String> = ["message_projections", "direct_read_receipt_projections", "room_read_watermarks"]
 
@@ -135,7 +167,9 @@ final class ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: .resources, requiresImmediateRefresh: true)
         case "local_profile_display", "resource_file_operations", "resource_query_checkpoints": return .none
         case "resource_transfer_staging": return .init(scopes: .resources, requiresImmediateRefresh: false)
-        case "room_recovery_work", "room_recovery_scan", "send_intent_dependencies", "send_intent_import_dependencies":
+        // Account heads schedule recovery. Only the resulting room state,
+        // messages and permission changes affect visible projections.
+        case "account_room_heads", "room_recovery_work", "room_recovery_scan", "send_intent_dependencies", "send_intent_import_dependencies":
             return .none
         case "room_sync_states", "room_latest_visible":
             return .init(scopes: conversation, requiresImmediateRefresh: kind == .delete)
@@ -151,8 +185,10 @@ final class ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: [.conversations, .conversationTimeline], requiresImmediateRefresh: kind != .insert)
         case "room_profile_projections", "direct_room_profile_projections", "direct_room_identities":
             return .init(scopes: [.conversations, .conversationDetails], requiresImmediateRefresh: kind != .insert)
-        case "profile_views":
-            return .init(scopes: [.contacts, .conversations, .conversationDetails, .presentations], requiresImmediateRefresh: kind != .insert)
+        // 资料由共享节点发布，改名和头像变化无需重读消息时间线。
+        case "profile_views", "profile_invalidations":
+            return .init(scopes: [.contacts, .conversationMetadata, .presentations],
+                         requiresImmediateRefresh: table == "profile_invalidations" || kind != .insert)
         case "role_policy_recovery_requests":
             return .init(scopes: .conversationMetadata, requiresImmediateRefresh: false)
         case "direct_read_receipt_projections", "room_read_watermarks", "read_receipt_intents", "read_receipt_operations":
@@ -181,7 +217,7 @@ final class ProjectionTransactionObserver: TransactionObserver {
              "direct_sending_capabilities", "member_administration_intents",
              "membership_intents", "group_capability_intents":
             return .init(scopes: [.conversations, .conversationMetadata], requiresImmediateRefresh: true)
-        case "relationship_projections", "social_operations", "profile_invalidations":
+        case "relationship_projections", "social_operations":
             return .init(scopes: [.contacts, .conversations, .conversationDetails, .presentations], requiresImmediateRefresh: true)
         case "account_preference_operations", "read_receipt_preference", "stranger_message_preference", "user_add_preference":
             return .init(scopes: [.privacy, .conversationDetails], requiresImmediateRefresh: true)

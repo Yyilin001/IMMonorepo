@@ -7,29 +7,28 @@ import UIKit
 
 struct ContactRow: View {
     let item: ContactListItem
-    var display: ProfileDisplay? = nil
-    var avatarImage: SendableImage? = nil
 
     var body: some View {
         let key = ProfileViewLookupKey(userID: item.userID, context: .relationship)
-        HStack(spacing: 14) {
-            if let avatarImage {
-                Image(uiImage: avatarImage.image).resizable().scaledToFill()
-                    .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 15.36))
-                    .accessibilityHidden(true)
-            } else {
-                AuthorizedAvatarView(key: key, size: 48)
+        ProfilePresentationView(key: key, size: 48) { profile in
+            HStack(spacing: 14) {
+                ProfileAvatar(user: profile, size: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(profile.name ?? "资料暂不可用")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let handle = profile.identity?.handle {
+                        Text(verbatim: handle.description)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let display {
-                Text(display.name ?? item.displayName)
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                AuthorizedProfileNameView(key: key, placeholder: "资料暂不可用")
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }.padding(.vertical, 6)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
     }
 }

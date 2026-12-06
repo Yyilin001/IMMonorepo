@@ -1192,7 +1192,7 @@ struct AppRealtimeRuntime {
                 // Request bounded room work after priority commands; the
                 // runtime-owned worker continues without blocking startup.
                 await roomCatchUpWorker.requestCatchUp()
-                await roomSubscriptions.authorityDidChange()
+                await roomSubscriptions.reconcileAfterSynchronization()
                 // Durable security invalidations already remove local display facts.
                 // Only visible presentation demand may request fresh authority.
             },

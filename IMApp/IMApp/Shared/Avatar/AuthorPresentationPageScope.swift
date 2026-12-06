@@ -39,96 +39,74 @@ final class AuthorPresentationPageScope {
     }
 
     let context: Context
+    let directoryID = UUID()
     private(set) var activation: ProfilePageActivation?
-    private var revisions: [ProfileViewLookupKey: UUID] = [:]
+    @ObservationIgnored private var revisions: [ProfileViewLookupKey: UUID] = [:]
+    @ObservationIgnored private weak var owner: AvatarPipeline?
     private var runID: UUID?
     private struct SnapshotKey: Hashable {
         let profile: ProfileViewLookupKey
         let pixels: Int?
+
+        init(profile: ProfileViewLookupKey, pixels: Int?) {
+            self.profile = profile
+            // 列表、标题和气泡共用同一缩略图，覆盖 3x 下的常用尺寸。
+            self.pixels = pixels.map { max(192, $0) }
+        }
     }
+    // SDK 可能在登记返回主线程之前就收回缓存额度。
+    @MainActor private final class Admission { var evicted = false }
     private struct CachedSnapshot {
+        let admission: Admission
         let value: AvatarPipeline.Snapshot
-        let generation: UInt64
         let revision: UUID?
         let interest: ProfileVisibleInterest
     }
-    private var snapshots: [SnapshotKey: CachedSnapshot] = [:]
+    @ObservationIgnored private var snapshots: [SnapshotKey: CachedSnapshot] = [:]
 
     init(context: Context) { self.context = context }
     func accepts(_ key: ProfileViewLookupKey) -> Bool { context.accepts(key) }
     func revision(for key: ProfileViewLookupKey) -> UUID? { revisions[key] }
-    private struct GroupKey: Hashable { let room: RoomID; let pixels: Int }
-    private struct GroupEntry { let id: UUID; let generation: UInt64; var value: AvatarPipeline.GroupSnapshot?; let task: Task<Void, Never> }
-    private var groupEntries: [GroupKey: GroupEntry] = [:]
+    let groupDirectory = GroupAvatarDirectory()
+
     func hide() {
-        activation = nil; revisions = [:]; snapshots = [:]
-        for entry in groupEntries.values { entry.task.cancel() }
-        groupEntries = [:]
-    }
-
-    func cachedGroup(room: RoomID, pixels: Int, pipeline: AvatarPipeline) -> AvatarPipeline.GroupSnapshot? {
-        guard activation != nil, !pipeline.isSuspending else { return nil }
-        func usable(_ entry: GroupEntry) -> Bool {
-            entry.generation == pipeline.generation && entry.value?.image != nil &&
-                entry.value.map { $0.deadline > .now } == true
-        }
-        if let exact = groupEntries[.init(room: room, pixels: pixels)], usable(exact) { return exact.value }
-        // A larger presentation may reuse authorized smaller pixels while its
-        // own decode is pending. An empty decode must never mask a real image.
-        return groupEntries.filter { $0.key.room == room && usable($0.value) }
-            .max(by: { $0.key.pixels < $1.key.pixels })?.value.value
-    }
-
-    func prepareGroup(room: RoomID, pixels: Int, pipeline: AvatarPipeline) {
-        guard activation != nil, !pipeline.isSuspending else { return }
-        let key = GroupKey(room: room, pixels: pixels)
-        if groupEntries[key] != nil { return }
-        if groupEntries.count >= 64, let oldest = groupEntries.keys.first {
-            groupEntries.removeValue(forKey: oldest)?.task.cancel()
-        }
-        let id = UUID()
-        let task = Task { [weak self] in
-            guard let token = try? await pipeline.groups.activate(roomID: room) else {
-                if self?.groupEntries[key]?.id == id { self?.groupEntries.removeValue(forKey: key) }
-                return
-            }
-            do {
-                let updates = try await pipeline.groups.invalidations(for: token)
-                let value = try await pipeline.groupSnapshot(activation: token, pixels: pixels)
-                try Task.checkCancellation()
-                if self?.groupEntries[key]?.id == id { self?.groupEntries[key]?.value = value }
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { for await _ in updates { return } }
-                    group.addTask { try? await ContinuousClock().sleep(until: value.deadline) }
-                    _ = await group.next(); group.cancelAll()
-                }
-            } catch { }
-            if self?.groupEntries[key]?.id == id { self?.groupEntries.removeValue(forKey: key) }
-            await pipeline.groups.deactivate(token)
-        }
-        groupEntries[key] = .init(id: id, generation: pipeline.generation, value: nil, task: task)
+        activation = nil
+        revisions = [:]
+        snapshots = [:]
+        owner?.users.invalidate(scope: directoryID)
+        groupDirectory.clear()
     }
 
     /// Synchronous reuse is restricted to this active page and the original
     /// authorization deadline. It never persists a private name or extends a lease.
     func cachedSnapshot(key: ProfileViewLookupKey, pixels: Int?, pipeline: AvatarPipeline) -> AvatarPipeline.Snapshot? {
-        guard activation != nil, accepts(key), !pipeline.isSuspending,
+        guard owner === pipeline, activation != nil, accepts(key), !pipeline.isClosed,
               let cached = snapshots[SnapshotKey(profile: key, pixels: pixels)],
-              cached.generation == pipeline.generation, cached.revision == revisions[key],
+              cached.revision == revisions[key],
               cached.value.deadline > .now else { return nil }
         return cached.value
     }
 
-    func run(pipeline: AvatarPipeline) async {
+    func initialSnapshot(key: ProfileViewLookupKey, pixels: Int?, pipeline: AvatarPipeline) -> AvatarPipeline.Snapshot? {
+        // 标题和消息行可能先后出现。只在同一完整资料键内复用有效图片。
+        let thumbnail = cachedSnapshot(key: key, pixels: 192, pipeline: pipeline)
+        if pixels == nil, thumbnail?.image != nil { return thumbnail }
+        return cachedSnapshot(key: key, pixels: pixels, pipeline: pipeline)
+            ?? thumbnail ?? cachedSnapshot(key: key, pixels: nil, pipeline: pipeline)
+    }
+
+    func run(pipeline: AvatarPipeline, useAuthorStream: Bool = true) async {
         let id = UUID(); runID = id
-        let active = await pipeline.profiles.activateVisiblePage(delivery: pipeline.authors == nil ? .http : .authorStream)
+        let authors = useAuthorStream ? pipeline.authors : nil
+        let active = await pipeline.profiles.activateVisiblePage(delivery: authors == nil ? .http : .authorStream)
         do {
             try Task.checkCancellation()
             let updates = try await pipeline.profiles.invalidations(for: active)
             guard runID == id, !Task.isCancelled else { throw CancellationError() }
+            owner = pipeline
             activation = active; revisions = [:]; snapshots = [:]
             await withTaskGroup(of: Void.self) { group in
-                if let authors = pipeline.authors {
+                if let authors {
                     let roomID = context.authorRoomID
                     group.addTask { try? await authors.run(messageRoomID: roomID, activation: active) }
                 }
@@ -138,7 +116,14 @@ final class AuthorPresentationPageScope {
                           !Task.isCancelled, runID == id, activation == active else { break }
                     // Retained snapshots observe revocations while admitted.
                     // Their bounded cache interests yield to actual visible rows.
+                    let previous = revisions
                     revisions = next
+                    let obsolete = snapshots.filter { next[$0.key.profile] != $0.value.revision }
+                    for key in obsolete.keys { snapshots.removeValue(forKey: key) }
+                    pipeline.users.invalidate(scope: directoryID) { previous[$0] != next[$0] }
+                    for entry in obsolete.values {
+                        await pipeline.profiles.releaseVisibleInterest(entry.interest)
+                    }
                 }
                 group.cancelAll()
             }
@@ -161,20 +146,35 @@ final class AuthorPresentationPageScope {
     func snapshot(key: ProfileViewLookupKey, activation: ProfilePageActivation,
                   pipeline: AvatarPipeline, pixels: Int?) async throws -> AvatarPipeline.Snapshot? {
         guard accepts(key), self.activation == activation, let runID else { throw ProfilePresentationError.inactive }
+        // 仅剩标题可见时不下载图片，也不把已授权的缩略图替换成空值。
+        if pixels == nil, let current = cachedSnapshot(key: key, pixels: 192, pipeline: pipeline),
+           current.image != nil { return current }
+        if let current = cachedSnapshot(key: key, pixels: pixels, pipeline: pipeline),
+           current.avatarRetryAt == nil { return current }
         let revision = revisions[key]
-        let value = try await pipeline.snapshot(key: key, activation: activation, pixels: pixels)
-        guard self.activation == activation, self.runID == runID, revisions[key] == revision else { return nil }
         let cacheKey = SnapshotKey(profile: key, pixels: pixels)
+        let value = try await pipeline.snapshot(key: key, activation: activation, pixels: cacheKey.pixels)
+        guard self.activation == activation, self.runID == runID, revisions[key] == revision else { return nil }
         if let value {
             let cachedInterest: ProfileVisibleInterest?
-            do { cachedInterest = try await pipeline.profiles.retainCachedVisibleInterest(for: key, activation: activation) }
+            let admission = Admission()
+            do {
+                cachedInterest = try await pipeline.profiles.retainCachedVisibleInterest(for: key, activation: activation) { [weak self] in
+                    Task { @MainActor in
+                        admission.evicted = true
+                        guard let self, self.snapshots[cacheKey]?.admission === admission else { return }
+                        self.snapshots.removeValue(forKey: cacheKey)
+                        self.owner?.users.refreshIdle(key, scope: self)
+                    }
+                }
+            }
             catch ProfilePresentationError.overloaded { cachedInterest = nil }
             guard self.activation == activation, self.runID == runID, revisions[key] == revision,
                   !Task.isCancelled else {
                 if let cachedInterest { await pipeline.profiles.releaseVisibleInterest(cachedInterest) }
                 return nil
             }
-            guard let interest = cachedInterest else { return value }
+            guard let interest = cachedInterest, !admission.evicted else { return value }
             var removed: [ProfileVisibleInterest] = []
             for (key, cached) in snapshots where cached.value.deadline <= .now {
                 removed.append(cached.interest)
@@ -184,9 +184,11 @@ final class AuthorPresentationPageScope {
             if snapshots.count >= 128,
                let oldest = snapshots.min(by: { $0.value.value.deadline < $1.value.value.deadline })?.key,
                let evicted = snapshots.removeValue(forKey: oldest) { removed.append(evicted.interest) }
-            snapshots[cacheKey] = .init(value: value, generation: pipeline.generation, revision: revision, interest: interest)
+            snapshots[cacheKey] = .init(admission: admission, value: value, revision: revision, interest: interest)
+            for token in removed { pipeline.users.refreshIdle(token.key, scope: self) }
             for token in removed { await pipeline.profiles.releaseVisibleInterest(token) }
         } else if let previous = snapshots.removeValue(forKey: cacheKey) {
+            pipeline.users.refreshIdle(key, scope: self)
             await pipeline.profiles.releaseVisibleInterest(previous.interest)
         }
         return value
@@ -211,31 +213,35 @@ private struct AuthorPresentationPageModifier: ViewModifier {
     init(context: AuthorPresentationPageScope.Context) { _scope = State(initialValue: .init(context: context)) }
     @ViewBuilder
     func body(content: Content) -> some View {
-        if case .list = scope.context, let inheritedScope, case .list = inheritedScope.context {
-            // The signed-in navigation container owns list authority. A child
-            // tab, selector or profile must not replace it with a short-lived
-            // activation, otherwise every return starts with placeholders.
-            // Complete lookup keys still separate relationship/direct contexts;
-            // room author scopes deliberately keep their own lifecycle.
-            content
+        if let inheritedScope, case .list = inheritedScope.context {
+            // 资料由前台账号持有。进入房间只增加消息订阅，返回时不销毁资料授权。
+            if let room = scope.context.authorRoomID {
+                content.task(id: taskKey) {
+                    guard phase != .background, let pipeline, !pipeline.isClosed,
+                          let authors = pipeline.authors else { return }
+                    let token = await pipeline.profiles.activateVisiblePage(delivery: .authorStream)
+                    try? await authors.run(messageRoomID: room, activation: token)
+                    await pipeline.profiles.deactivate(token)
+                }
+            } else {
+                content
+            }
         } else {
-        content
-            .environment(\.authorPresentationPageScope, scope)
-            .task(id: TaskKey(pipeline: pipeline.map(ObjectIdentifier.init), phase: phase != .background ? .active : .background, generation: pipeline?.generation ?? 0)) {
-                scope.hide()
-                // All pages contribute to the account connection's foreground
-                // view. Backgrounding retires their grants and subscriptions.
-                guard phase != .background,
-                      let pipeline, !pipeline.isSuspending else { return }
-                await scope.run(pipeline: pipeline)
-            }
-            .onChange(of: phase) { _, value in
-                if value == .background { scope.hide() }
-            }
-            .onDisappear { scope.hide() }
+            content
+                .environment(\.authorPresentationPageScope, scope)
+                // 页面仍挂载时保留原授权期限。切后台只暂停传输和行读取。
+                .task(id: pipeline.map(ObjectIdentifier.init)) {
+                    scope.hide()
+                    guard let pipeline, !pipeline.isClosed else { return }
+                    await scope.run(pipeline: pipeline)
+                }
+                .onDisappear { scope.hide() }
         }
     }
-    private struct TaskKey: Equatable { let pipeline: ObjectIdentifier?; let phase: ScenePhase; let generation: UInt64 }
+    private var taskKey: TaskKey {
+        TaskKey(pipeline: pipeline.map(ObjectIdentifier.init), phase: phase == .background ? .background : .active)
+    }
+    private struct TaskKey: Equatable { let pipeline: ObjectIdentifier?; let phase: ScenePhase }
 }
 extension View {
     @ViewBuilder

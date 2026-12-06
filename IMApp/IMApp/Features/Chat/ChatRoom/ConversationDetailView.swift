@@ -291,18 +291,13 @@ struct ConversationDetailView: View {
             if let key = store.presentationKey {
                 ToolbarItem(placement: .principal) {
                     Button { userProfile = .init(key: key) } label: {
-                        HStack(spacing: 8) {
-                            if let image = store.headerAvatar {
-                                Image(uiImage: image.image).resizable().scaledToFill()
-                                    .frame(width: 32, height: 32)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10.24))
-                                    .accessibilityHidden(true)
-                            } else {
-                                AuthorizedAvatarView(key: key, size: 32)
-                            }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(store.headerDisplay?.name ?? store.title).font(.headline).lineLimit(1)
-                                headerActivity
+                        ProfilePresentationView(key: key, size: 32) { profile in
+                            HStack(spacing: 8) {
+                                ProfileAvatar(user: profile, size: 32)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(profile.name ?? "用户").font(.headline).lineLimit(1)
+                                    headerActivity
+                                }
                             }
                         }
                     }.buttonStyle(.plain).accessibilityLabel("查看对方资料").accessibilityValue(headerActivityText ?? "").accessibilityIdentifier("im.chat.peer-profile")
@@ -310,14 +305,7 @@ struct ConversationDetailView: View {
             } else if store.isGroupConversation, let room = try? RoomID(store.roomID) {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
-                        if let image = store.headerAvatar {
-                            Image(uiImage: image.image).resizable().scaledToFill()
-                                .frame(width: 32, height: 32)
-                                .clipShape(RoundedRectangle(cornerRadius: 10.24))
-                                .accessibilityHidden(true)
-                        } else {
-                            AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
-                        }
+                        AuthorizedGroupAvatarView(roomID: room, size: 32, fallbackTitle: store.title)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(store.title).font(.headline).lineLimit(1)
                             headerActivity
@@ -536,14 +524,14 @@ struct ConversationDetailView: View {
                 case .committed(.activity(let activity)):
                     ConversationTimelineActivityRow(activity: activity)
                 case .pending(let pending):
-                    PendingMessageRow(pending: pending,
+                    PendingMessageRow(pending: pending, avatarKey: store.ownAvatarKey,
                         retry: { Task { await store.composer.retryResourceSend(pending.id) } },
                         cancel: { Task { await store.composer.cancelResourceSend(pending.id) } },
                         rememberImage: store.rememberOutgoingPreview,
                         borrowImage: { try await store.composer.borrowPendingImage(jobID: $0) })
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
         } composer: {
             floatingComposer

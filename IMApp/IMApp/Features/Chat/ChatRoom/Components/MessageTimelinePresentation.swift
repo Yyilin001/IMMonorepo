@@ -75,35 +75,63 @@ final class MessageTimelinePresentation {
 
 }
 
-struct MessageBubbleSurface: ViewModifier {
-    let isOutgoing: Bool
-    var isWithdrawn = false
+struct OwnMessageAvatar: View {
+    let key: ProfileViewLookupKey?
 
+    var body: some View {
+        Group {
+            if let key {
+                AuthorizedAvatarView(key: key, size: 40)
+            } else {
+                AvatarPlaceholder(title: "我", size: 40)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .accessibilityHidden(true)
+    }
+}
+
+struct MessageBubbleInsets: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(isOutgoing && !isWithdrawn ? VisualStyle.outgoing : VisualStyle.incoming,
-                in: UnevenRoundedRectangle(topLeadingRadius: isOutgoing ? 19 : 5,
-                    bottomLeadingRadius: 19, bottomTrailingRadius: 19, topTrailingRadius: isOutgoing ? 5 : 19))
+            .frame(minWidth: 44, minHeight: 44)
+    }
+}
+
+struct MessageBubbleSurface: ViewModifier {
+    let isOutgoing: Bool
+    var isWithdrawn = false
+    var hasPaddedText = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Group {
+            if hasPaddedText { content }
+            else { content.modifier(MessageBubbleInsets()) }
+        }
+        .background(isOutgoing && !isWithdrawn ? VisualStyle.outgoing : VisualStyle.incoming, in: shape)
+        .overlay { shape.strokeBorder(VisualStyle.separator, lineWidth: 0.5).allowsHitTesting(false) }
+        .contentShape(shape)
     }
 }
 
 struct PendingMessageRow: View {
     let pending: DurableConversationSendService.Pending
+    var avatarKey: ProfileViewLookupKey? = nil
     let retry: () -> Void
     let cancel: () -> Void
     var rememberImage: (@MainActor (UIImage, MediaID) -> Void)? = nil
     var borrowImage: (@MainActor (UUID) async throws -> ResourceFileLease)? = nil
 
     var body: some View {
-        HStack(alignment: .top) {
-            Spacer(minLength: 56)
+        HStack(alignment: .top, spacing: 8) {
+            Spacer(minLength: 44)
             VStack(alignment: .trailing, spacing: 5) {
                 VStack(alignment: .trailing, spacing: 3) {
                     if !pending.text.isEmpty || (pending.images.isEmpty && pending.total == 0) {
                         Text(verbatim: pending.text.isEmpty ? "附件" : pending.text)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     }
                     if !pending.images.isEmpty {
                         ForEach(pending.images, id: \.jobID) { image in
@@ -128,6 +156,7 @@ struct PendingMessageRow: View {
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 4)
             }
+            OwnMessageAvatar(key: avatarKey)
         }
         .accessibilityIdentifier("im.message.pending.\(pending.id.uuidString)")
     }

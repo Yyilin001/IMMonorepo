@@ -36,6 +36,21 @@ public struct ProjectionScopes: OptionSet, Equatable, Sendable {
     public static let all: Self = [.conversations, .conversationDetails, .contacts, .privacy, .presentations, .groupNicknames, .contactAliases, .conversationTimeline, .conversationMetadata, .resources]
 }
 
+/// 资料变更与消息时间线的房间范围独立合并。无法确定范围时重新校验已有展示资格。
+public enum PresentationChanges: Equatable, Sendable {
+    case all
+    case subjects(users: Set<String>, rooms: Set<String>)
+
+    public static let none = Self.subjects(users: [], rooms: [])
+
+    public func merging(_ other: Self) -> Self {
+        guard case let .subjects(users, rooms) = self,
+              case let .subjects(moreUsers, moreRooms) = other else { return .all }
+        let people = users.union(moreUsers), groups = rooms.union(moreRooms)
+        return people.count + groups.count <= 256 ? .subjects(users: people, rooms: groups) : .all
+    }
+}
+
 /// 一次投影变更摘要。
 public struct ProjectionChange: Equatable, Sendable {
     /// 受影响的作用域。
@@ -45,20 +60,22 @@ public struct ProjectionChange: Equatable, Sendable {
     public let conversationCommit: ConversationCommitMeasurement?
     /// 已确定受影响的房间；nil 表示全局或无法安全确定范围。
     public let roomIDs: Set<String>?
+    public let presentations: PresentationChanges
 
     /// 保存变更摘要。
     ///
     /// - Parameters:
     ///   - scopes: 受影响的作用域。
     ///   - requiresImmediateRefresh: 是否要求立即刷新。
-    public init(scopes: ProjectionScopes, requiresImmediateRefresh: Bool, conversationCommit: ConversationCommitMeasurement? = nil, roomIDs: Set<String>? = nil) {
+    public init(scopes: ProjectionScopes, requiresImmediateRefresh: Bool, conversationCommit: ConversationCommitMeasurement? = nil, roomIDs: Set<String>? = nil, presentations: PresentationChanges = .all) {
+        self.presentations = scopes.contains(.presentations) ? presentations : .none
         self.conversationCommit = conversationCommit
         self.roomIDs = roomIDs
         self.scopes = scopes
         self.requiresImmediateRefresh = requiresImmediateRefresh
     }
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.scopes == rhs.scopes && lhs.requiresImmediateRefresh == rhs.requiresImmediateRefresh && lhs.roomIDs == rhs.roomIDs
+        lhs.scopes == rhs.scopes && lhs.requiresImmediateRefresh == rhs.requiresImmediateRefresh && lhs.roomIDs == rhs.roomIDs && lhs.presentations == rhs.presentations
     }
     /// 表示全部作用域且要求立即刷新的变更。
     public static let all = Self(scopes: .all, requiresImmediateRefresh: true)
@@ -75,7 +92,7 @@ public struct ProjectionChange: Equatable, Sendable {
         return .init(scopes: scopes.union(other.scopes),
               requiresImmediateRefresh: requiresImmediateRefresh || other.requiresImmediateRefresh,
               conversationCommit: ConversationCommitMeasurement.earliest(conversationCommit, other.conversationCommit),
-              roomIDs: Self.mergedRoomIDs(roomIDs, other.roomIDs))
+              roomIDs: Self.mergedRoomIDs(roomIDs, other.roomIDs), presentations: presentations.merging(other.presentations))
     }
 
     private static func mergedRoomIDs(_ lhs: Set<String>?, _ rhs: Set<String>?) -> Set<String>? {

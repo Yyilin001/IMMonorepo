@@ -8,6 +8,49 @@ import Testing
 
 @Suite("Committed projection invalidations", .timeLimit(.minutes(1)))
 struct ProjectionChangeTests {
+    @Test("修改用户昵称不会触发聊天记录重读")
+    func renameLeavesTimelineIntact() async throws {
+        let store = try makeStore()
+        var updates = await store.projectionChanges().makeAsyncIterator()
+        _ = await updates.next()
+        try await store.databasePool.write { db in
+            try db.execute(sql: """
+                INSERT INTO profile_views (user_id,public_handle,display_name,state,revision,visibility_revision,account_kind,updated_at)
+                VALUES ('alice','alice','Original','active',1,1,'regular',1)
+                """)
+        }
+        _ = await updates.next()
+        try await store.databasePool.write { db in
+            try db.execute(sql: "UPDATE profile_views SET display_name='Updated', revision=2 WHERE user_id='alice'")
+        }
+        let change = try #require(await updates.next())
+        #expect(change.presentations == .subjects(users: ["alice"], rooms: []))
+        #expect(change.scopes.intersection([.conversationTimeline, .conversationDetails]).isEmpty)
+        #expect(change.scopes.contains(.contacts))
+        try await store.close()
+    }
+
+    @Test("资料变更按用户和房间合并，删除时保守地重新鉴权")
+    func scopedPresentationChanges() async throws {
+        let store = try makeStore()
+        var updates = await store.projectionChanges().makeAsyncIterator()
+        _ = await updates.next()
+        try await store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO profile_invalidations VALUES ('alice', 2, 'hidden', 0)")
+        }
+        try await store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO group_avatar_invalidations VALUES ('room', 1, 1, 0, 'event', zeroblob(32))")
+            try insertMessage(1, db: db)
+        }
+        let merged = try #require(await updates.next())
+        #expect(merged.presentations == .subjects(users: ["alice"], rooms: ["room"]))
+        try await store.databasePool.write { db in
+            try db.execute(sql: "DELETE FROM profile_invalidations")
+        }
+        #expect(await updates.next()?.presentations == .all)
+        try await store.close()
+    }
+
     @Test("commit metrics originate from successful transactions, never rollback or cold subscription")
     func realCommitVisibilityMeasurement() async throws {
         let store = try makeStore(), diagnostics = NetworkDiagnostics()

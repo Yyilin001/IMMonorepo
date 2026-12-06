@@ -9,6 +9,39 @@ import Testing
 
 @Suite("Durable account room heads")
 struct AccountRoomHeadTests {
+    @Test("receiving messages advances room recovery and the timeline without invalidating avatars", .timeLimit(.minutes(1)))
+    func incomingMessagesPreservePresentationGrants() async throws {
+        try await withStore { store, user in
+            let room = RoomID(uuid: UUID()), sender = UserID(uuid: UUID())
+            let scope = try await store.beginRoomRecoveryScan(userID: user)
+            var updates = await store.projectionChanges().makeAsyncIterator()
+            _ = await updates.next()
+            for sequence: UInt64 in 1...2 {
+                _ = try await store.apply(batch([record(sequence, room, sequence, 1)]))
+                let work = try #require(try await store.roomRecoveryWork(
+                    scope: scope, limit: 1, oldestFirst: true, now: .now).first)
+                #expect(work.targetHead == sequence)
+                _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1,
+                    viewerMembershipRevision: 1, head: sequence, trimmedThrough: 0, readThrough: 0,
+                    latestOwnMessageSequence: 0), work: work, now: .now)
+                let payload = try JSONSerialization.data(withJSONObject: [
+                    "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": sequence,
+                    "message_id": MessageID(uuid: UUID()).rawValue, "message_revision": 1,
+                    "sender_user_id": sender.rawValue, "text": "hello", "server_created_at_ms": 1_750_000_000_000
+                ])
+                _ = try await store.applyGroupEventPage(.init(roomID: room, events: [
+                    .init(sourceEventID: .init(uuid: UUID()), roomSequence: sequence,
+                          projectionKind: "message", payload: payload)
+                ], nextRoomSequence: sequence, hasMore: false))
+                let change = try #require(await updates.next())
+                #expect(change.scopes.contains(.conversations))
+                #expect(change.scopes.contains(.conversationTimeline))
+                #expect(!change.scopes.contains(.presentations))
+                #expect(change.presentations == .none)
+            }
+        }
+    }
+
     @Test("personal cursor and recovery responsibility roll back together; stale heads do not rewind work")
     func incrementalAtomicityAndOrdering() async throws {
         try await withStore { store, user in

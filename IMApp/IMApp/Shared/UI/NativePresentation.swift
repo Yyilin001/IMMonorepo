@@ -58,34 +58,31 @@ struct UnreadBadge: View {
 }
 
 struct ConversationSummaryRow: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item == rhs.item && lhs.secondaryText == rhs.secondaryText
-            && lhs.display?.id == rhs.display?.id
-            && lhs.avatarImage?.image === rhs.avatarImage?.image
-    }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.secondaryText == rhs.secondaryText }
     let item: ConversationListItem
-    var display: ProfileDisplay?
-    var avatarImage: SendableImage?
     var secondaryText: Color = .secondary
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
-        HStack(spacing: 14) {
-            if let avatarImage {
-                Image(uiImage: avatarImage.image).resizable().scaledToFill()
-                    .frame(width: avatarSize, height: avatarSize)
-                    .clipShape(RoundedRectangle(cornerRadius: avatarSize * 0.32))
-                    .accessibilityHidden(true)
-            } else if item.kind == .group {
-                AvatarPlaceholder(symbol: "person.2.fill", title: item.title, size: avatarSize)
-            } else {
-                AvatarPlaceholder(title: display?.name ?? item.title, size: avatarSize)
+        if case .profile(let key) = ConversationLabel(item: item) {
+            ProfilePresentationView(key: key, size: avatarSize) { profile in
+                row(title: profile.name ?? "会话") { ProfileAvatar(user: profile, size: avatarSize) }
             }
+        } else if item.kind == .group, let room = try? RoomID(item.id) {
+            row(title: item.title) {
+                AuthorizedGroupAvatarView(roomID: room, size: avatarSize, fallbackTitle: item.title)
+            }
+        } else {
+            row(title: "会话") { AvatarPlaceholder(size: avatarSize) }
+        }
+    }
+
+    private func row(title: String, @ViewBuilder avatar: () -> some View) -> some View {
+        HStack(spacing: 14) {
+            avatar()
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(display?.name ?? item.title)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
+                    Text(title).font(.body.weight(.semibold)).lineLimit(1)
                     if let kind = item.kind.directAccountKind, let badge = kind.badgeTitle {
                         Text(badge).font(.caption2).foregroundStyle(secondaryText)
                             .accessibilityIdentifier("im.conversation.account-kind.\(kind.rawValue)")
@@ -150,7 +147,6 @@ struct AccountHomeView: View {
     var handle: String = ""
     var avatarKey: ProfileViewLookupKey? = nil
     var avatar: AvatarReference? = nil
-    var avatarResource: ResourceKey? = nil
     let canOpenPublicIdentity: Bool
     let canOpenDevices: Bool
     let canOpenSecurity: Bool
@@ -160,17 +156,10 @@ struct AccountHomeView: View {
     let openSecurity: () -> Void
     let openFavorites: () -> Void
     let signOut: () -> Void
-    @Environment(\.avatarImageStore) private var avatarImageStore
-    @State private var avatarImage: SendableImage?
 
     private var profileHeader: some View {
         HStack(spacing: 16) {
-            if let avatarImage {
-                Image(uiImage: avatarImage.image).resizable().scaledToFill()
-                    .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 20.48))
-                    .accessibilityHidden(true)
-            } else if let avatarKey {
+            if let avatarKey {
                 AuthorizedAvatarView(key: avatarKey, size: 64)
                     .id(avatar?.mediaID)
             } else {
@@ -188,15 +177,7 @@ struct AccountHomeView: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary).accessibilityHidden(true)
             }
-        }
-        .padding(.vertical, 12)
-        .task(id: avatarResource) {
-            guard let avatarResource, let avatarImageStore else { avatarImage = nil; return }
-            let request = AvatarResourceRequest(key: avatarResource, roomID: nil)
-            guard let image = await avatarImageStore.image(for: request, pixels: 192) else { return }
-            guard !Task.isCancelled else { return }
-            avatarImage = image
-        }
+        }.padding(.vertical, 12)
     }
 
     var body: some View {

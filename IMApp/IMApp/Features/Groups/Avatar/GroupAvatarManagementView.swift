@@ -17,30 +17,15 @@ struct GroupAvatarManagementView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.avatarPipeline) private var pipeline
-    @Environment(\.avatarImageStore) private var avatarImageStore
-    @State private var groupAvatarImage: SendableImage?
 
     init(store: GroupAvatarManagementStore) { self.store = store }
-
-    private var groupAvatarResource: ResourceKey? {
-        guard let mediaID = store.authority?.state.mediaID else { return nil }
-        return .init(home: .room(store.roomID), mediaID: mediaID)
-    }
 
     var body: some View {
         NavigationStack(path: $groupAvatarPath) {
             Form {
                 Section {
-                    Group {
-                        if let groupAvatarImage {
-                            Image(uiImage: groupAvatarImage.image).resizable().scaledToFill()
-                                .frame(width: 144, height: 144)
-                                .clipShape(RoundedRectangle(cornerRadius: 46.08))
-                        } else {
-                            AuthorizedGroupAvatarView(roomID: store.roomID, size: 144)
-                        }
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+                    AuthorizedGroupAvatarView(roomID: store.roomID, size: 144)
+                        .frame(maxWidth: .infinity).padding(.vertical, 24)
                 }.listRowBackground(Color.clear).listRowSeparator(.hidden)
                 Section {
                     Button("从相册选择", systemImage: "photo.on.rectangle") { isChoosingPhoto = true }
@@ -89,13 +74,6 @@ struct GroupAvatarManagementView: View {
                     }
                 }
             }
-        }
-        .task(id: groupAvatarResource) {
-            guard let groupAvatarResource, let avatarImageStore else { groupAvatarImage = nil; return }
-            let request = AvatarResourceRequest(key: groupAvatarResource, roomID: store.roomID, audience: .room(store.roomID))
-            guard let image = await avatarImageStore.image(for: request, pixels: 432) else { return }
-            guard !Task.isCancelled else { return }
-            groupAvatarImage = image
         }
         .task(id: phase) {
             if phase == .active { await store.observe() }
@@ -161,11 +139,6 @@ private struct GroupAvatarDraftRow: View {
     let image: StagedConversationAttachment
     @Environment(\.mediaThumbnailCache) private var cache
     @State private var model = GroupAvatarDraftPreviewModel()
-
-    private var groupAvatarResource: ResourceKey? {
-        guard let mediaID = store.authority?.state.mediaID else { return nil }
-        return .init(home: .room(store.roomID), mediaID: mediaID)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

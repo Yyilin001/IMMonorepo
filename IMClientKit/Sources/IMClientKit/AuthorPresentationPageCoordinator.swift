@@ -31,6 +31,7 @@ public actor AuthorPresentationPageCoordinator {
     private var activeBinding: ProfileAuthorBinding?
     private var suspending: Flight?
     private var closed = false
+    private var backgrounded = false
 
     public init(rooms: RoomSubscriptionCoordinator, source: any AuthorPresentationSource,
                 subscriptions: any ClientAuthorPresentationSubscriptionTransport,
@@ -73,6 +74,15 @@ public actor AuthorPresentationPageCoordinator {
             let result = await task.result
             try Task.checkCancellation(); try result.get()
         }, onCancel: { task.cancel() })
+    }
+
+    /// 仅主动切后台时保留已签发的展示期限。意外断线、拒绝和退出仍撤销授权。
+    public func setBackgrounded(_ value: Bool) async {
+        guard !closed, backgrounded != value else { return }
+        backgrounded = value
+        await profiles.pauseAuthorDelivery(value)
+        guard !closed, backgrounded == value else { return }
+        replacePageSet()
     }
 
     public func close() async {
@@ -143,6 +153,12 @@ public actor AuthorPresentationPageCoordinator {
         // arrived. A replacement view excludes this page and is unaffected.
         await profiles.detachAuthorPage(activation)
     }
+    /// 旧订阅的开始时间早于撤权边界。保留页面和房间订阅，只更新资料流的 nonce。
+    public func renewAuthorization() {
+        guard !closed, !pages.isEmpty else { return }
+        replacePageSet()
+    }
+
     private func replacePageSet() {
         generation = UUID(); worker?.task.cancel(); wake?.yield(())
     }
@@ -183,7 +199,7 @@ public actor AuthorPresentationPageCoordinator {
                 previous.task.cancel(); await previous.task.value
                 if worker?.id == previous.id { worker = nil }
             }
-            guard !Task.isCancelled, !closed, suspending == nil, !pages.isEmpty, let scope = connectionScope else {
+            guard !Task.isCancelled, !closed, !backgrounded, suspending == nil, !pages.isEmpty, let scope = connectionScope else {
                 await retireActiveBinding(); continue
             }
             let snapshot = Array(pages.values), version = generation, id = UUID()
@@ -203,7 +219,7 @@ public actor AuthorPresentationPageCoordinator {
     }
     private func requireCurrent(_ version: UUID, scope: Scope) async throws {
         try Task.checkCancellation()
-        guard !closed, suspending == nil, generation == version, connectionScope == scope,
+        guard !closed, !backgrounded, suspending == nil, generation == version, connectionScope == scope,
               await rooms.currentAuthorConnectionScope() == scope else { throw CancellationError() }
         try Task.checkCancellation()
         guard generation == version, connectionScope == scope else { throw CancellationError() }

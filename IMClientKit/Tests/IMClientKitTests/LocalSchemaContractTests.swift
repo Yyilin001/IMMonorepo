@@ -48,6 +48,21 @@ struct LocalSchemaContractTests {
         #expect(try schemaObjectExists(named: "message_char_fts", in: search))
     }
 
+    @Test("opening a store discards the retired participant cache")
+    func removesParticipantCache() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "im-retired-cache-\(UUID().uuidString).sqlite")
+        let binding = UUID()
+        _ = try GRDBLocalSyncStore(databaseURL: url, installationBinding: .init(value: binding))
+        let database = try DatabasePool(path: url.path)
+        try database.write { db in
+            try db.execute(sql: "CREATE TABLE conversation_participant_basic_info (user_id TEXT)")
+            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('addConversationParticipantBasicInfo')")
+        }
+        _ = try GRDBLocalSyncStore(databaseURL: url, installationBinding: .init(value: binding))
+        #expect(try !schemaObjectExists(named: "conversation_participant_basic_info", in: database))
+    }
+
     @Test("current identity and room-profile columns enforce their complete domains")
     func currentDomainConstraintsRejectMalformedRows() throws {
         let url = FileManager.default.temporaryDirectory
