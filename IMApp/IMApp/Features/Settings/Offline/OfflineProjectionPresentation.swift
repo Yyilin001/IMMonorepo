@@ -16,6 +16,7 @@ final class OfflineProjectionPresentation {
     private(set) var isLoading = false
     private var conversationCursor: ClientConversationListCursor?
     private var timelineCursor: ClientTimelineCursor?
+    private let images: LocalAvatarImages
     private let store: GRDBLocalSyncStore
     private let validate: @Sendable () async throws -> Void
     private let onTrustFailure: @MainActor @Sendable (any Error) async -> Void
@@ -23,6 +24,7 @@ final class OfflineProjectionPresentation {
     private var generation: UInt64 = 0
     init(userID: UserID, store: GRDBLocalSyncStore, validate: @escaping @Sendable () async throws -> Void,
          onTrustFailure: @escaping @MainActor @Sendable (any Error) async -> Void) {
+        self.images = LocalAvatarImages(store: store)
         self.userID = userID; self.store = store; self.validate = validate; self.onTrustFailure = onTrustFailure
     }
     private func requireTrust() async throws {
@@ -73,9 +75,47 @@ final class OfflineProjectionPresentation {
             messages = []; timelineCursor = nil; feedback = "无法读取此会话的本地内容。"
         }
     }
+    fileprivate func avatar(_ source: OfflineAvatar.Source) async -> SendableImage? {
+        let id: MediaID?
+        switch source {
+        case .user(let key): id = localProfiles?.avatarMediaID(for: key)
+        case .group(let room): id = try? await store.localGroupAvatarID(room)
+        }
+        guard !closed, let id else { return nil }
+        let image = await images.load(id)
+        return closed ? nil : image
+    }
+
     func invalidate() {
         closed = true; generation &+= 1
         conversations = []; messages = []; ownProfile = nil; localProfiles = nil; feedback = nil; isLoading = false
+    }
+}
+
+private struct OfflineAvatar: View {
+    enum Source: Hashable {
+        case user(ProfileViewLookupKey)
+        case group(RoomID)
+    }
+    let presentation: OfflineProjectionPresentation
+    let source: Source
+    @State private var loaded: (Source, SendableImage)?
+
+    var body: some View {
+        Group {
+            if let loaded, loaded.0 == source {
+                Image(uiImage: loaded.1.image).resizable().scaledToFill()
+            } else {
+                AvatarPlaceholder(size: 36)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityHidden(true)
+        .task(id: source) {
+            let value = await presentation.avatar(source)
+            if !Task.isCancelled { loaded = value.map { (source, $0) } }
+        }
     }
 }
 
@@ -98,18 +138,28 @@ struct OfflineRootView: View {
                         .accessibilityIdentifier("im.offline.retry")
                 }
                 if let identity = presentation.ownProfile?.publicIdentity {
-                    Section("我的资料") { Text(identity.displayName) }
+                    Section("我的资料") {
+                        HStack {
+                            OfflineAvatar(presentation: presentation, source: .user(.init(userID: presentation.userID, context: .relationship)))
+                            Text(identity.displayName)
+                        }
+                    }
                 }
                 Section("本地会话") {
                     ForEach(presentation.conversations, id: \.roomID) { row in
                         NavigationLink(value: OfflineRoute.messages(row.roomID)) {
-                            VStack(alignment: .leading) {
-                                Text(row.roomProfile?.title ?? row.directIdentity.flatMap {
-                                    presentation.localProfiles?.value(for: .init(userID: $0.publicIdentity.userID, context: .directConversation))?.name
-                                } ?? "会话")
-                                if let message = row.lastMessage {
-                                    Text(message.isWithdrawn ? "消息已撤回" : message.text.isEmpty ? "附件（联网后查看）" : message.text)
-                                        .lineLimit(1).foregroundStyle(.secondary)
+                            HStack {
+                                OfflineAvatar(presentation: presentation, source: row.directIdentity.map {
+                                    .user(.init(userID: $0.publicIdentity.userID, context: .directConversation))
+                                } ?? .group(row.roomID))
+                                VStack(alignment: .leading) {
+                                    Text(row.roomProfile?.title ?? row.directIdentity.flatMap {
+                                        presentation.localProfiles?.value(for: .init(userID: $0.publicIdentity.userID, context: .directConversation))?.name
+                                    } ?? "会话")
+                                    if let message = row.lastMessage {
+                                        Text(message.isWithdrawn ? "消息已撤回" : message.text.isEmpty ? "附件（联网后查看）" : message.text)
+                                            .lineLimit(1).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
@@ -136,11 +186,18 @@ private struct OfflineMessagesView: View {
                 Button("查看更早消息") { Task { await presentation.loadMessages(roomID: roomID, older: true) } }
             }
             ForEach(presentation.messages, id: \.messageID) { message in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(message.senderUserID == presentation.userID ? "你" : presentation.localProfiles?.value(for: .init(userID: message.senderUserID, context: .room(roomID)))?.name ?? "消息")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(message.isWithdrawn ? "消息已撤回" : message.text.isEmpty ? "附件（联网后查看）" : message.text)
-                    Text(message.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
+                let own = message.senderUserID == presentation.userID
+                let direct = presentation.conversations.first { $0.roomID == roomID }?.directIdentity?.publicIdentity.userID
+                let key = ProfileViewLookupKey(userID: message.senderUserID,
+                    context: own ? .relationship : (direct == message.senderUserID ? .directConversation : .room(roomID)))
+                HStack(alignment: .top) {
+                    OfflineAvatar(presentation: presentation, source: .user(key))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(own ? "你" : presentation.localProfiles?.value(for: key)?.name ?? "消息")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(message.isWithdrawn ? "消息已撤回" : message.text.isEmpty ? "附件（联网后查看）" : message.text)
+                        Text(message.createdAt, style: .time).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             if let feedback = presentation.feedback { Text(feedback).foregroundStyle(.secondary) }

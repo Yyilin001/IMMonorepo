@@ -13,9 +13,7 @@ struct FriendRequestsView: View {
 
     var body: some View {
         List {
-            if store.incomingRequests.isEmpty && store.outgoingRequests.isEmpty &&
-                !store.hasEarlierIncomingRequests && !store.hasEarlierOutgoingRequests &&
-                store.incomingRequestsNextCursor == nil && store.outgoingRequestsNextCursor == nil {
+            if store.incomingRequests.isEmpty && store.outgoingRequests.isEmpty {
                 ContentUnavailableView {
                     Label("暂无好友申请", systemImage: "person.2")
                 } description: {
@@ -46,10 +44,6 @@ struct FriendRequestsView: View {
     @ViewBuilder
     private var requests: some View {
         Section("收到的申请") {
-            if store.hasEarlierIncomingRequests {
-                Button("查看前面的收到申请") { run { await store.loadEarlierIncomingRequests() } }
-                    .accessibilityIdentifier("im.contacts.incoming.load-earlier")
-            }
             if store.incomingRequests.isEmpty {
                 Text("暂无待处理申请").foregroundStyle(.secondary)
             }
@@ -68,18 +62,10 @@ struct FriendRequestsView: View {
                     }
                     .padding(.leading, 62)
                 }
-                .id(item.id)
                 .modifier(ListViewportRow(viewport: store.requestsViewport, itemID: item.id, coordinateSpace: "im.contacts.requests.viewport"))
-            }
-            if store.incomingRequestsNextCursor != nil {
-                loadMoreButton("加载更多收到的申请") { await store.loadMoreIncomingRequests() }
             }
         }
         Section("已发出的申请") {
-            if store.hasEarlierOutgoingRequests {
-                Button("查看前面的已发申请") { run { await store.loadEarlierOutgoingRequests() } }
-                    .accessibilityIdentifier("im.contacts.outgoing.load-earlier")
-            }
             if store.outgoingRequests.isEmpty {
                 Text("暂无已发申请").foregroundStyle(.secondary)
             }
@@ -92,11 +78,7 @@ struct FriendRequestsView: View {
                         .padding(.leading, 62)
                         .accessibilityIdentifier("im.contacts.request.cancel.\(item.id)")
                 }
-                .id(item.id)
                 .modifier(ListViewportRow(viewport: store.requestsViewport, itemID: item.id, coordinateSpace: "im.contacts.requests.viewport"))
-            }
-            if store.outgoingRequestsNextCursor != nil {
-                loadMoreButton("加载更多已发申请") { await store.loadMoreOutgoingRequests() }
             }
         }
     }
@@ -113,20 +95,5 @@ struct FriendRequestsView: View {
     private func run(_ operation: @escaping @MainActor @Sendable () async -> Void) {
         actionTask?.cancel()
         actionTask = Task { await operation() }
-    }
-
-    private func loadMoreButton(
-        _ title: String,
-        action: @escaping @MainActor @Sendable () async -> Void
-    ) -> some View {
-        HStack {
-            Spacer()
-            if store.isLoadingMoreContacts {
-                ProgressView().accessibilityLabel("正在加载更多联系人")
-            } else {
-                Button(title) { run(action) }
-            }
-            Spacer()
-        }
     }
 }

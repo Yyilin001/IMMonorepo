@@ -6,6 +6,7 @@ import IMCore
 public struct LocalProfileDisplay: Codable, Equatable, Sendable {
     public let key: ProfileViewLookupKey
     public let identity: PublicIdentity
+    public let avatarMediaID: MediaID?
     public let profileRevision: ProfileRevision
     public let visibilityRevision: ProfileRevision
     public let contextRevision: UInt64
@@ -16,6 +17,7 @@ public struct LocalProfileDisplay: Codable, Equatable, Sendable {
     init?(_ presentation: AuthorizedProfilePresentation) {
         guard presentation.view.state == .active, let identity = presentation.view.publicIdentity else { return nil }
         key = presentation.lease.key; self.identity = identity
+        avatarMediaID = presentation.view.avatar?.mediaID
         profileRevision = presentation.view.revision; visibilityRevision = presentation.view.visibilityRevision
         contextRevision = presentation.lease.contextRevision; alias = presentation.contactAlias
         member = presentation.groupMember; observedAt = presentation.lease.observedAtUnixMilliseconds
@@ -33,11 +35,13 @@ public struct LocalProfileDisplay: Codable, Equatable, Sendable {
 /// entries. Denying one room cannot roll another screen back to an older name.
 struct LocalProfileDisplayBasics: Codable, Sendable {
     let identity: PublicIdentity
+    let avatarMediaID: MediaID?
     let profileRevision: ProfileRevision
     let visibilityRevision: ProfileRevision
     let alias: ContactAlias?
     init(_ record: LocalProfileDisplay, previous: Self? = nil) {
         let newer = previous.map { record.profileRevision >= $0.profileRevision && record.visibilityRevision >= $0.visibilityRevision } ?? true
+        avatarMediaID = newer ? record.avatarMediaID : previous?.avatarMediaID
         identity = newer ? record.identity : previous!.identity
         profileRevision = newer ? record.profileRevision : previous!.profileRevision
         visibilityRevision = newer ? record.visibilityRevision : previous!.visibilityRevision
@@ -57,7 +61,10 @@ public struct LocalProfileDisplaySnapshot: Sendable {
          basics: [UserID: LocalProfileDisplayBasics] = [:]) {
         self.records = records; self.deniedKeys = deniedKeys; self.deniedUsers = deniedUsers
         var merged = basics
-        for record in records.values {
+        // 已保存的用户资料包含最近一次确认的头像。旧范围可能版本相同却缺少头像，
+        // 不能按字典遍历顺序覆盖它。仅为缺失的用户资料从范围记录恢复。
+        let missing = records.values.filter { basics[$0.key.userID] == nil }
+        for record in missing.sorted(by: { $0.observedAt < $1.observedAt }) {
             merged[record.key.userID] = .init(record, previous: merged[record.key.userID])
         }
         self.basics = merged
@@ -66,6 +73,12 @@ public struct LocalProfileDisplaySnapshot: Sendable {
     public struct Value: Sendable, Equatable {
         public let name: String
         public let identity: PublicIdentity
+    }
+    /// 只展示该范围曾获得的头像。其他范围观察到删除或换图后，不再复用旧图。
+    public func avatarMediaID(for key: ProfileViewLookupKey) -> MediaID? {
+        guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID),
+              let id = records[key]?.avatarMediaID, basics[key.userID]?.avatarMediaID == id else { return nil }
+        return id
     }
     public func value(for key: ProfileViewLookupKey) -> Value? {
         guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID),

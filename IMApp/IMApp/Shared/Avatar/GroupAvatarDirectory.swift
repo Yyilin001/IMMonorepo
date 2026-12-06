@@ -4,7 +4,7 @@ import IMCore
 import Observation
 
 /// 同一页面中，同一群的列表、标题和设置共用一次授权和一份头像。
-/// 最后一行离开后只保留尚未到期的快照，撤权或到期时立即释放。
+/// 在线快照到期只影响重新读取。已保存的图片由本地群成员资格和头像版本决定。
 @MainActor @Observable
 final class GroupAvatarDirectory {
     private final class Entry {
@@ -17,6 +17,22 @@ final class GroupAvatarDirectory {
     @ObservationIgnored private var entries: [RoomID: Entry] = [:]
     private var values: [RoomID: AvatarPipeline.GroupSnapshot] = [:]
 
+    private var local: [RoomID: SendableImage] = [:]
+
+    func image(_ room: RoomID, pipeline: AvatarPipeline) -> SendableImage? {
+        // 首帧尚未登记观察者，仍需订阅图片变化。
+        let image = local[room] ?? snapshot(room, pipeline: pipeline)?.image
+        return entries[room]?.pipeline === pipeline && !pipeline.isClosed ? image : nil
+    }
+
+    private func restore(_ room: RoomID, entry: Entry, pipeline: AvatarPipeline) async {
+        let id = await pipeline.groups.localAvatarID(for: room)
+        let image: SendableImage?
+        if let id { image = await pipeline.localImages.load(id) } else { image = nil }
+        guard !Task.isCancelled, entries[room] === entry else { return }
+        if local[room]?.image !== image?.image { local[room] = image }
+    }
+
     func snapshot(_ room: RoomID, pipeline: AvatarPipeline) -> AvatarPipeline.GroupSnapshot? {
         guard let value = values[room], entries[room]?.pipeline === pipeline,
               !pipeline.isClosed, value.deadline > .now else { return nil }
@@ -27,6 +43,7 @@ final class GroupAvatarDirectory {
         for entry in entries.values { entry.task?.cancel() }
         entries.removeAll()
         values.removeAll()
+        local.removeAll()
     }
 
     func observe(_ room: RoomID, pipeline: AvatarPipeline) async {
@@ -58,8 +75,12 @@ final class GroupAvatarDirectory {
                         self?.values[room] = nil
                         guard entry.viewers > 0 else { self?.remove(room); break }
                         read = Task { [weak self, weak entry] in
+                            guard let entry else { return }
+                            await self?.restore(room, entry: entry, pipeline: pipeline)
                             let expired = await Self.load(pipeline: pipeline, token: token, publish: { value in
-                                guard let entry, self?.entries[room] === entry else { return }
+                                guard !Task.isCancelled, self?.entries[room] === entry else { return }
+                                await self?.restore(room, entry: entry, pipeline: pipeline)
+                                guard !Task.isCancelled, self?.entries[room] === entry else { return }
                                 self?.values[room] = value
                                 if value == nil && entry.viewers == 0 { self?.remove(room) }
                             })
@@ -89,7 +110,7 @@ final class GroupAvatarDirectory {
 
     /// 到期后由观察任务清除快照，再根据是否仍有可见行决定续期。
     private static func load(pipeline: AvatarPipeline, token: GroupAvatarActivation,
-                             publish: (AvatarPipeline.GroupSnapshot?) -> Void) async -> Bool {
+                             publish: (AvatarPipeline.GroupSnapshot?) async -> Void) async -> Bool {
         var retries = AvatarRetrySchedule()
         var failures = 0
         while !Task.isCancelled {
@@ -97,14 +118,14 @@ final class GroupAvatarDirectory {
                 // 服务端展示授权提供 128 像素头像，各尺寸共享解码结果。
                 let value = try await pipeline.groupSnapshot(activation: token, pixels: 128)
                 try Task.checkCancellation()
-                publish(value)
+                await publish(value)
                 failures = 0
                 let retry = retries.next(retryAt: value.avatarRetryAt, deadline: value.deadline)
                 try await ContinuousClock().sleep(until: retry ?? value.deadline)
                 if value.deadline <= .now { return true }
             } catch {
                 guard !Task.isCancelled else { return false }
-                publish(nil)
+                await publish(nil)
                 failures += 1
                 guard failures < 5 else { return false }
                 do { try await Task.sleep(for: .seconds(1 << failures)) }
@@ -117,5 +138,6 @@ final class GroupAvatarDirectory {
     private func remove(_ room: RoomID) {
         entries.removeValue(forKey: room)?.task?.cancel()
         values[room] = nil
+        local[room] = nil
     }
 }

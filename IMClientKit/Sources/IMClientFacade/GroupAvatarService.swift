@@ -56,7 +56,7 @@ public actor GroupAvatarService {
         self.actorUserID = actorUserID; self.deviceID = deviceID; self.store = store
         self.intents = intents; self.reader = reader
         self.presentations = .init(actorUserID: actorUserID, deviceID: deviceID, reader: reader,
-            minimumRevision: { try await store.groupAvatarRevision(roomID: $0) })
+            minimumRevision: { try await store.groupAvatarRevision(roomID: $0) }, localDisplay: store.displayJournal)
         self.capabilities = capabilities; self.resources = resources; self.now = now
     }
 

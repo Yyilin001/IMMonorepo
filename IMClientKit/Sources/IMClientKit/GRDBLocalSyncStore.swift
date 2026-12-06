@@ -2714,13 +2714,38 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
 
     /// 批量读取全部关系，供测试与诊断使用。
     ///
-    /// 生产环境联系人使用有界分页接口，避免刷新时把庞大关系图整体物化。
+    /// 联系人界面通过 contactDirectory 在同一事务读取有效关系和可展示资料。
     ///
     /// - Returns: 关系投影列表。
     /// - Throws: 数据库读取失败时抛出。
     func relationships() throws -> [ClientRelationshipProjection] {
         try databasePool.read { db in
             try Row.fetchAll(db, sql: "SELECT target_user_id, state, requested_by_user_id, updated_at FROM relationship_projections ORDER BY target_user_id").map(Self.decodeRelationshipProjection)
+        }
+    }
+
+    /// 在同一份本地快照中读取完整目录。失效资料保留关系，但不返回身份。
+    public func contactDirectory() throws -> [(relationship: ClientRelationshipProjection, identity: PublicIdentity?)] {
+        try databasePool.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT r.target_user_id, r.state AS relationship_state, r.requested_by_user_id, r.updated_at,
+                       p.user_id, p.public_handle, p.display_name, p.account_kind, p.avatar_media_id,
+                       p.state, p.revision, p.visibility_revision
+                FROM relationship_projections r
+                LEFT JOIN profile_invalidations i ON i.user_id = r.target_user_id
+                LEFT JOIN profile_views p ON p.user_id = r.target_user_id
+                    AND (i.minimum_revision IS NULL OR p.revision > i.minimum_revision)
+                WHERE r.state IN (?, ?)
+                ORDER BY r.updated_at DESC, r.target_user_id ASC
+                """, arguments: [RelationshipState.accepted.rawValue, RelationshipState.pending.rawValue])
+            var result: [(ClientRelationshipProjection, PublicIdentity?)] = []
+            while let row = try rows.next() {
+                try Task.checkCancellation()
+                let relationship = try Self.decodeRelationshipProjection(row, stateColumn: "relationship_state")
+                let identity = (row["user_id"] as String?) == nil ? nil : try Self.decodeProfileView(row).publicIdentity
+                result.append((relationship, identity))
+            }
+            return result
         }
     }
 
@@ -2768,9 +2793,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 )
             } : nil
 
-            // Exact counts are opt-in because an index COUNT is still linear
-            // work. The contacts UI requests it only for the first incoming-
-            // request page that owns the badge.
+            // Exact counts are opt-in because an index COUNT is still linear work.
             let totalCount: Int? = if includeTotalCount {
                 try Int.fetchOne(
                     db,
@@ -3322,7 +3345,11 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     }
 
     static func decodeRelationshipProjection(_ row: Row) throws -> ClientRelationshipProjection {
-        guard let state = RelationshipState(rawValue: row["state"] as String) else { throw ClientSocialProjectionError.invalidPayload }
+        try decodeRelationshipProjection(row, stateColumn: "state")
+    }
+
+    private static func decodeRelationshipProjection(_ row: Row, stateColumn: String) throws -> ClientRelationshipProjection {
+        guard let state = RelationshipState(rawValue: row[stateColumn] as String) else { throw ClientSocialProjectionError.invalidPayload }
         let requestedBy = try (row["requested_by_user_id"] as String?).map(UserID.init)
         guard (state == .pending) == (requestedBy != nil) else { throw ClientSocialProjectionError.invalidPayload }
         return try .init(targetUserID: .init(row["target_user_id"] as String), state: state, requestedByUserID: requestedBy, updatedAt: Date(timeIntervalSince1970: row["updated_at"] as Double))
@@ -4995,6 +5022,16 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             try db.execute(sql: localDirectMessagesSchemaSQL)
             try db.execute(sql: localProfileDisplaySchemaSQL)
             try db.execute(sql: favoriteSchemaSQL)
+        }
+        migrator.registerMigration("localAvatarThumbnails") { db in
+            try db.execute(sql: """
+                CREATE TABLE local_avatar_thumbnails (
+                    media_id TEXT PRIMARY KEY, image BLOB NOT NULL, saved_at REAL NOT NULL
+                );
+                CREATE TABLE local_group_avatar_display (
+                    room_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, media_id TEXT NOT NULL
+                );
+                """)
         }
         return migrator
     }()

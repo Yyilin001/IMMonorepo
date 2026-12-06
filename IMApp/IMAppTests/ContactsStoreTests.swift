@@ -243,199 +243,61 @@ struct ContactsStoreTests {
         #expect(store.resolvedAddFriend == nil)
     }
 
-    @Test func contactListLoadsStableAdditionalPages() async throws {
+    @Test("启动时完整载入好友和申请，搜索与好友选择直接复用内存")
+    func completeDirectoryAndIndependentSearch() async throws {
         let current = UserID(uuid: UUID())
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-contact-pages-\(UUID()).sqlite"), installationBinding: .init(value: UUID()))
-        _ = try await seedContactGroup(local, current: current, group: 0, range: 1...51, after: 0)
-        let reads = try ContactReadFixture(local: local, current: current)
-        let store = makeStore(dataSource: reads.source, currentUserID: current)
-
-        await store.refresh()
-        #expect(store.friends.count == 50)
-        #expect(store.friendsNextCursor != nil)
-        await store.loadMoreFriends()
-        #expect(store.friends.count == 51)
-        #expect(Set(store.friends.map(\.id)).count == 51)
-        #expect(store.friendsNextCursor == nil)
-        await store.refresh()
-        #expect(store.friends.count == 51)
-        #expect(store.friendsNextCursor == nil)
-        await reads.close()
-        await #expect(throws: DirectoryServiceError.self) {
-            try await reads.source.contactProjectionPage(
-                scope: .friends, matching: nil, before: nil, limit: 50, includeTotalCount: false
-            )
-        }
-        try await local.close()
-    }
-
-    @Test func refreshRetainsIndependentContactAndSearchWindows() async throws {
-        let current = UserID(uuid: UUID())
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-contact-independent-windows-\(UUID()).sqlite"), installationBinding: .init(value: UUID()))
+        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-directory-\(UUID()).sqlite"), installationBinding: .init(value: UUID()))
         var sequence: UInt64 = 0
-        for (group, count) in [120, 80, 75].enumerated() {
+        for (group, count) in [1000, 170, 180].enumerated() {
             sequence = try await seedContactGroup(local, current: current, group: group, range: 1...count, after: sequence)
         }
         let reads = try ContactReadFixture(local: local, current: current)
-        let store = makeStore(dataSource: reads.source, currentUserID: current)
-        await store.refresh()
-        await store.loadMoreFriends()
-        await store.loadMoreFriends()
-        await store.loadMoreIncomingRequests()
-        await store.loadMoreOutgoingRequests()
-        #expect(store.friends.count == 120 && store.incomingRequests.count == 80 && store.outgoingRequests.count == 75)
-        store.searchQuery = "Member"
-        await store.refreshFriendSearch()
-        await store.loadMoreFriends()
-        #expect(store.filteredFriends.count == 100)
-        await store.refresh()
-        #expect(store.friends.count == 120 && store.incomingRequests.count == 80 && store.outgoingRequests.count == 75)
-        #expect(store.filteredFriends.count == 100 && store.friendSearchNextCursor != nil)
-        #expect(store.incomingRequestCount == 80)
-        #expect(store.friendsNextCursor == nil && store.incomingRequestsNextCursor == nil && store.outgoingRequestsNextCursor == nil)
-        let removed = try #require(store.filteredFriends.first?.userID)
-        let record = try ClientSyncRecord(sequence: sequence + 1, sourceEventID: .init(UUID().uuidString), projectionKind: "relationship",
-            payload: JSONSerialization.data(withJSONObject: ["target_user_id": removed.rawValue, "state": "none", "updated_at_ms": 1_750_100_000_000]))
-        _ = try await local.apply(.init(generation: 1, records: [record], nextSyncToken: .init("removed"), receipt: .init("removed-receipt"), hasMore: false, capabilityProfile: "base"))
-        await store.refresh()
-        #expect(store.friends.count == 119)
-        #expect(!store.filteredFriends.contains { $0.userID == removed })
-        #expect(store.item(userID: removed.rawValue) == nil)
-        store.searchQuery = "Member 0 1"
-        await store.refreshFriendSearch()
-        #expect(store.filteredFriends.count <= 50)
-        await reads.close()
-        try await local.close()
-    }
-
-    @Test("contact refresh follows scrolling across windows and request sections", arguments: [false, true])
-    func scrollingDuringContactRead(searching: Bool) async throws {
-        let current = UserID(uuid: UUID())
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-contact-scroll-read-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
-        var sequence: UInt64 = 0
-        for group in 0...2 { sequence = try await seedContactGroup(local, current: current, group: group, range: 1...500, after: sequence) }
         let gate = ListWindowReadGate()
-        let reads = try ContactReadFixture(local: local, current: current)
-        let source = GatedContactWindows(source: reads.source, gate: gate)
-        let store = makeStore(dataSource: source, currentUserID: current)
-        await store.refresh()
-        if searching { store.searchQuery = "Member 0"; await store.refreshFriendSearch() }
-        for _ in 0..<7 { await store.loadMoreFriends() }
-        for _ in 0..<4 { await store.loadMoreIncomingRequests(); await store.loadMoreOutgoingRequests() }
-        let friendIDs = store.filteredFriends.map(\.id)
-        let requestIDs = (store.incomingRequests + store.outgoingRequests).map(\.id)
-        let latestFriend = friendIDs[0]
-        let latestRequest = store.outgoingRequests[20].id
-        showContact(friendIDs[200], viewport: store.friendsViewport, ids: friendIDs)
-        showContact(store.incomingRequests[100].id, viewport: store.requestsViewport, ids: requestIDs)
+        let store = makeStore(dataSource: GatedContactDirectory(source: reads.source, gate: gate), currentUserID: current)
+        await store.loadInitialLocalContent()
+        #expect(store.friends.count == 1000)
+        #expect(store.incomingRequestCount == 170)
+        #expect(store.outgoingRequests.count == 180)
+        let last = try #require(store.friends.last)
+        #expect(store.item(userID: last.id)?.displayName == "Member 0 1")
+        store.searchQuery = " ＭＥＭＢＥＲ 0 "
+        #expect(store.filteredFriends.count == 1000)
+        #expect(store.friends(matching: "MEMBER0X999").count == 1)
+        #expect(store.filteredFriends.count == 1000)
+        #expect(await gate.reads == 1)
+
+        // 旧读取晚到时不能覆盖新增好友或当前搜索。
         await gate.arm()
-        let refresh = Task {
-            if searching { await store.refreshFriendSearch() }
-            else { await store.refresh() }
-        }
+        let old = Task { await store.refresh() }
         await gate.waitForRead()
-        showContact(latestFriend, viewport: store.friendsViewport, ids: friendIDs)
-        showContact(latestRequest, viewport: store.requestsViewport, ids: requestIDs)
+        _ = try await seedContactGroup(local, current: current, group: 0, range: 1001...1001, after: sequence)
+        store.searchQuery = "member0x1001"
+        await store.refresh()
         await gate.release()
-        await refresh.value
-        #expect(store.friendsViewport.restoration?.itemID == latestFriend)
-        #expect(store.filteredFriends.contains { $0.id == latestFriend })
-        if !searching {
-            #expect(store.requestsViewport.restoration?.itemID == latestRequest)
-            #expect(store.incomingRequestCount == 500)
-        }
-        #expect(store.filteredFriends.count == 300)
-        #expect(store.incomingRequests.count == 150 && store.outgoingRequests.count == 150)
-        #expect(await gate.reads >= 2)
+        await old.value
+        #expect(store.friends.count == 1001)
+        #expect(store.filteredFriends.map(\.displayName) == ["Member 0 1001"])
         await reads.close()
         try await local.close()
     }
 
-    @Test("all contact lanes preserve the viewport and cursor during paging", arguments: [0, 1, 2, 3])
-    func scrollingDuringContactPagination(lane: Int) async throws {
-        let current = UserID(uuid: UUID())
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-contact-page-scroll-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
-        var sequence: UInt64 = 0
-        for group in 0...2 { sequence = try await seedContactGroup(local, current: current, group: group, range: 1...500, after: sequence) }
-        let gate = ListWindowReadGate()
-        let reads = try ContactReadFixture(local: local, current: current)
-        let source = GatedContactWindows(source: reads.source, gate: gate)
-        let store = makeStore(dataSource: source, currentUserID: current)
-        await store.refresh()
-        if lane == 1 { store.searchQuery = "Member 0"; await store.refreshFriendSearch() }
-        let viewport = lane < 2 ? store.friendsViewport : store.requestsViewport
-        func values() -> [ContactListItem] {
-            switch lane { case 0, 1: store.filteredFriends; case 2: store.incomingRequests; default: store.outgoingRequests }
-        }
-        func cursor() -> ClientRelationshipCursor? {
-            switch lane { case 0: store.friendsNextCursor; case 1: store.friendSearchNextCursor; case 2: store.incomingRequestsNextCursor; default: store.outgoingRequestsNextCursor }
-        }
-        func show(_ id: String) {
-            let ids = lane < 2 ? values().map(\.id) : (store.incomingRequests + store.outgoingRequests).map(\.id)
-            showContact(id, viewport: viewport, ids: ids)
-        }
-        func loadMore() async {
-            switch lane { case 0, 1: await store.loadMoreFriends(); case 2: await store.loadMoreIncomingRequests(); default: await store.loadMoreOutgoingRequests() }
-        }
-        func loadEarlier() async {
-            switch lane { case 0, 1: await store.loadEarlierFriends(); case 2: await store.loadEarlierIncomingRequests(); default: await store.loadEarlierOutgoingRequests() }
-        }
-        for _ in 0..<(lane < 2 ? 7 : 4) { show(try #require(values().last?.id)); await loadMore() }
-        let before = values().map(\.id), beforeCursor = cursor()
-        show(try #require(before.last))
-        await gate.arm()
-        let next = Task { await loadMore() }
-        await gate.waitForRead()
-        show(before[0])
-        await gate.release()
-        await next.value
-        #expect(values().map(\.id) == before && cursor() == beforeCursor)
-        #expect(viewport.anchorID == before[0] && viewport.restoration == nil)
-        show(try #require(before.last))
-        await loadMore()
-        #expect(values().map(\.id) != before)
-        let advanced = values().map(\.id), advancedCursor = cursor()
-        show(advanced[0])
-        await gate.arm()
-        let earlier = Task { await loadEarlier() }
-        await gate.waitForRead()
-        let latest = try #require(advanced.last)
-        show(latest)
-        await gate.release()
-        await earlier.value
-        #expect(values().map(\.id) == advanced && cursor() == advancedCursor)
-        #expect(viewport.anchorID == latest && viewport.restoration == nil)
-        show(advanced[0])
-        await loadEarlier()
-        #expect(values().map(\.id) != advanced)
-        #expect(values().count == (lane < 2 ? 300 : 150))
-        #expect(store.incomingRequestCount == 500)
-        await reads.close()
-        try await local.close()
-    }
-
-    @Test("earlier contact windows hydrate only missing authorized profile views")
-    func earlierWindowHydratesMissingProfile() async throws {
+    @Test("完整目录只补齐缺失资料")
+    func directoryHydratesMissingProfile() async throws {
         let current = UserID(uuid: UUID())
         let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-earlier-profile-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
         _ = try await seedContactGroup(local, current: current, group: 0, range: 1...600, after: 0)
         let target = try UserID("00000000-0000-0000-0000-000000000600")
         let profile = try #require(try await local.profileView(userID: target))
-        let reader = EarlierWindowProfileReader(profile: profile)
+        let reader = MissingContactProfileReader(profile: profile)
         let reads = try ContactReadFixture(local: local, current: current, reader: reader)
         let store = makeStore(dataSource: reads.source, currentUserID: current)
         await store.refresh()
-        for _ in 0..<10 {
-            showContact(try #require(store.friends.last?.id), viewport: store.friendsViewport, ids: store.friends.map(\.id))
-            await store.loadMoreFriends()
-        }
-        #expect(!store.friends.contains { $0.userID == target })
         #expect(await reader.requests.isEmpty)
         try await local.markProfileUnavailable(userID: target)
-        await store.loadEarlierFriends()
+        await store.refresh()
         #expect(store.friends.first?.userID == target)
         #expect(store.friends.first?.publicIdentity != nil)
-        #expect(store.friends.count == 300)
+        #expect(store.friends.count == 600)
         #expect(await reader.requests == [[ProfileViewLookupKey(userID: target, context: .relationship)]])
         #expect(try await local.profileView(userID: target) == profile)
         await reads.close()
@@ -468,7 +330,6 @@ struct ContactsStoreTests {
             #expect(await presentations.cachedSnapshot(for: .init(userID: users[0], context: .relationship), activation: page) == nil)
             await presentations.deactivate(page)
             store.searchQuery = "Member 0 1"
-            await store.refreshFriendSearch()
             #expect(store.filteredFriends.map(\.userID) == [users[0]])
             store.searchQuery = ""
             await remote.revoke()
@@ -509,76 +370,6 @@ struct ContactsStoreTests {
         try await local.close()
     }
 
-    @Test func productionContactWindowsKeepIndependentAnchorsAndExactBadge() async throws {
-        let current = UserID(uuid: UUID())
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-contact-window-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
-        var sequence: UInt64 = 0
-        for (group, count) in [600, 400, 400].enumerated() {
-            sequence = try await seedContactGroup(local, current: current, group: group, range: 1...count, after: sequence)
-        }
-        let reads = try ContactReadFixture(local: local, current: current)
-        let store = makeStore(dataSource: reads.source, currentUserID: current)
-        await store.refresh()
-        for _ in 0..<10 {
-            showContact(try #require(store.friends.last?.id), viewport: store.friendsViewport, ids: store.friends.map(\.id))
-            await store.loadMoreFriends()
-        }
-        for _ in 0..<6 {
-            showContact(try #require(store.incomingRequests.last?.id), viewport: store.requestsViewport, ids: (store.incomingRequests + store.outgoingRequests).map(\.id))
-            await store.loadMoreIncomingRequests()
-            showContact(try #require(store.outgoingRequests.last?.id), viewport: store.requestsViewport, ids: (store.incomingRequests + store.outgoingRequests).map(\.id))
-            await store.loadMoreOutgoingRequests()
-        }
-        #expect(store.friends.count == 300 && store.incomingRequests.count == 150 && store.outgoingRequests.count == 150)
-        #expect(store.hasEarlierFriends && store.hasEarlierIncomingRequests && store.hasEarlierOutgoingRequests)
-        let friendAnchor = store.friends[70].id, requestAnchor = store.outgoingRequests[70].id
-        let inactiveIncomingAnchor = try #require(store.incomingRequests.first?.id)
-        showContact(friendAnchor, viewport: store.friendsViewport, ids: store.friends.map(\.id))
-        showContact(requestAnchor, viewport: store.requestsViewport, ids: (store.incomingRequests + store.outgoingRequests).map(\.id))
-        sequence = try await seedContactGroup(local, current: current, group: 0, range: 701...900, after: sequence)
-        await store.refresh()
-        #expect(store.friendsViewport.restoration?.itemID == friendAnchor)
-        #expect(store.requestsViewport.restoration?.itemID == requestAnchor)
-        #expect(store.incomingRequests.contains { $0.id == inactiveIncomingAnchor })
-        #expect(store.incomingRequestCount == 400)
-        let beforeEarlier = try #require(store.incomingRequests.first?.updatedAt)
-        await store.loadEarlierIncomingRequests()
-        #expect(try #require(store.incomingRequests.first?.updatedAt) > beforeEarlier)
-        #expect(store.incomingRequests.count == 150 && store.outgoingRequests.count == 150)
-
-        store.searchQuery = "Member 0"
-        await store.refreshFriendSearch()
-        for _ in 0..<7 {
-            showContact(try #require(store.filteredFriends.last?.id), viewport: store.friendsViewport, ids: store.filteredFriends.map(\.id))
-            await store.loadMoreFriends()
-        }
-        #expect(store.filteredFriends.count == 300 && store.hasEarlierFriends)
-        let searchAnchor = store.filteredFriends[70].id
-        showContact(searchAnchor, viewport: store.friendsViewport, ids: store.filteredFriends.map(\.id))
-        await store.refreshFriendSearch()
-        #expect(store.friendsViewport.restoration?.itemID == searchAnchor)
-        store.searchQuery = "Member 0 9"
-        await store.refreshFriendSearch()
-        #expect(store.filteredFriends.count <= 50 && !store.hasEarlierFriends)
-        store.searchQuery = ""
-        await store.refreshFriendSearch()
-        await store.returnToFirstFriends()
-        #expect(store.friends.count == 50 && !store.hasEarlierFriends)
-
-        let removed = try #require(store.outgoingRequests.first)
-        showContact(removed.id, viewport: store.requestsViewport, ids: (store.incomingRequests + store.outgoingRequests).map(\.id))
-        let record = try ClientSyncRecord(sequence: sequence + 1, sourceEventID: .init(UUID().uuidString), projectionKind: "relationship", payload: JSONSerialization.data(withJSONObject: [
-            "target_user_id": removed.id, "state": "none", "updated_at_ms": 1_750_020_000_000
-        ]))
-        _ = try await local.apply(.init(generation: 1, records: [record], nextSyncToken: .init("removed"), receipt: .init("removed-receipt"), hasMore: false, capabilityProfile: "base"))
-        await store.refresh()
-        #expect(!store.outgoingRequests.contains { $0.id == removed.id })
-        #expect(store.requestsViewport.restoration?.itemID != removed.id)
-        #expect(store.incomingRequestCount == 400)
-        await reads.close()
-        try await local.close()
-    }
-
     @Test func actualFriendAndRequestListsRestoreVisibleRows() async throws {
         await UITestWindowOwnership.acquire()
         defer { UITestWindowOwnership.release() }
@@ -601,7 +392,12 @@ struct ContactsStoreTests {
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
         host.view.layoutIfNeeded()
         try await waitForContactLayout { store.friendsViewport.anchorID.map(store.friendsViewport.containsVisibleRow) == true }
-        for _ in 0..<7 {
+        func hasRefreshControl(_ view: UIView) -> Bool {
+            if let scroll = view as? UIScrollView, scroll.refreshControl != nil { return true }
+            return view.subviews.contains { hasRefreshControl($0) }
+        }
+        #expect(!hasRefreshControl(host.view))
+        do {
             let last = try #require(store.friends.last?.id)
             store.friendsViewport.restore(to: last)
             do {
@@ -610,8 +406,6 @@ struct ContactsStoreTests {
                 Issue.record("friend restore target=\(last), pending=\(String(describing: store.friendsViewport.restoration)), current=\(String(describing: store.friendsViewport.anchorID)), layout=\(store.friendsViewport.layoutDescription(for: last))")
                 throw error
             }
-            await store.loadMoreFriends()
-            try await waitForContactLayout { store.friendsViewport.restoration == nil }
         }
         _ = try await seedContactGroup(local, current: current, group: 0, range: 501...650, after: sequence)
         let friendAnchor = try #require(store.friendsViewport.anchorID)
@@ -623,23 +417,19 @@ struct ContactsStoreTests {
             Issue.record("contact refresh state=\(store.state), feedback=\(String(describing: store.feedback)), count=\(store.filteredFriends.count), target=\(friendAnchor), requested=\(String(describing: requestedAnchor)), current=\(String(describing: store.friendsViewport.anchorID)), layout=\(store.friendsViewport.layoutDescription(for: friendAnchor))")
             throw error
         }
-        #expect(store.friends.count == 300 && store.hasEarlierFriends)
+        #expect(store.friends.count == 600)
 
         host.rootView = AnyView(NavigationStack { FriendRequestsView(store: store) })
         try await waitForContactLayout { store.requestsViewport.anchorID.map(store.requestsViewport.containsVisibleRow) == true }
         for incoming in [true, false] {
-            for _ in 0..<4 {
-                let last = try #require((incoming ? store.incomingRequests : store.outgoingRequests).last?.id)
-                store.requestsViewport.restore(to: last)
-                try await waitForContactLayout { store.requestsViewport.restoration == nil && store.requestsViewport.containsVisibleRow(last) }
-                if incoming { await store.loadMoreIncomingRequests() } else { await store.loadMoreOutgoingRequests() }
-                try await waitForContactLayout { store.requestsViewport.restoration == nil }
-            }
+            let last = try #require((incoming ? store.incomingRequests : store.outgoingRequests).last?.id)
+            store.requestsViewport.restore(to: last)
+            try await waitForContactLayout { store.requestsViewport.restoration == nil && store.requestsViewport.containsVisibleRow(last) }
         }
         let requestAnchor = try #require(store.requestsViewport.anchorID)
         await store.refresh()
         try await waitForContactLayout { store.requestsViewport.restoration == nil && store.requestsViewport.containsVisibleRow(requestAnchor) }
-        #expect(store.incomingRequests.count == 150 && store.outgoingRequests.count == 150)
+        #expect(store.incomingRequests.count == 250 && store.outgoingRequests.count == 250)
         #expect(store.incomingRequestCount == 250)
         window.isHidden = true
         window.rootViewController = nil
@@ -655,11 +445,6 @@ struct ContactsStoreTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         throw ContactLayoutError.timedOut(line: line)
-    }
-
-    private func showContact(_ id: String, viewport: ListViewport, ids: [String]) {
-        viewport.reset(); viewport.reconcile(ids: ids); viewport.resize(height: 600)
-        viewport.record(id: id, position: .init(minY: 0, maxY: 60))
     }
 
     private func seedContactGroup(_ local: GRDBLocalSyncStore, current: UserID, group: Int, range: ClosedRange<Int>, after sequence: UInt64) async throws -> UInt64 {
@@ -755,59 +540,11 @@ private actor ContactsDataSourceFake: ContactsReading {
         self.hydratedProfiles = hydratedProfiles
     }
 
-    func contactProjectionPage(
-        scope: ContactListScope,
-        matching query: String?,
-        before cursor: ClientRelationshipCursor?,
-        limit: Int,
-        includeTotalCount: Bool
-    ) async throws -> ContactProjectionPage {
+    func directory() async throws -> [ContactProjection] {
         if let readFailure { throw readFailure }
-        let normalizedQuery = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let candidates = projections
-            .filter { projection in
-                switch scope {
-                case .friends:
-                    projection.state == .accepted
-                case .incomingRequests:
-                    projection.state == .pending && projection.requestedByUserID == projection.userID
-                case .outgoingRequests:
-                    projection.state == .pending && projection.requestedByUserID != projection.userID
-                }
-            }
-            .filter { projection in
-                guard !normalizedQuery.isEmpty else { return true }
-                return projection.publicIdentity?.displayName.localizedCaseInsensitiveContains(normalizedQuery) == true
-                    || projection.publicIdentity?.handle.description.localizedCaseInsensitiveContains(normalizedQuery) == true
-            }
-            .filter { projection in
-                guard let cursor else { return true }
-                return projection.updatedAt < cursor.updatedAt
-                    || (projection.updatedAt == cursor.updatedAt && projection.userID > cursor.targetUserID)
-            }
-            .sorted { lhs, rhs in
-                lhs.updatedAt == rhs.updatedAt ? lhs.userID < rhs.userID : lhs.updatedAt > rhs.updatedAt
-            }
-        let page = Array(candidates.prefix(limit))
-        let nextCursor = candidates.count > limit ? page.last.map {
-            ClientRelationshipCursor(updatedAt: $0.updatedAt, targetUserID: $0.userID)
-        } : nil
-        let totalCount: Int? = if includeTotalCount {
-            projections.filter { projection in
-                projection.state == .pending && projection.requestedByUserID == projection.userID
-            }.count
-        } else {
-            nil
+        return projections.sorted { lhs, rhs in
+            lhs.updatedAt == rhs.updatedAt ? lhs.userID < rhs.userID : lhs.updatedAt > rhs.updatedAt
         }
-        return .init(projections: page, nextCursor: nextCursor, totalCount: totalCount)
-    }
-
-    func contactProjectionWindow(
-        scope: ContactListScope, matching query: String?, around anchor: ClientRelationshipCursor,
-        limit: Int, precedingCount: Int, includeTotalCount: Bool
-    ) async throws -> ContactProjectionWindow {
-        Issue.record("Anchored reads must be tested through the shared contact service")
-        throw DirectoryServiceError.invalidInput
     }
 
     func hydrateRelationshipProfiles(for userIDs: [UserID]) async throws {
@@ -973,7 +710,7 @@ private actor DirectConversationOpenerFake: DirectConversationOpening {
     func openedUserIDs() -> [UserID] { users }
 }
 
-private actor EarlierWindowProfileReader: ProfileViewReading {
+private actor MissingContactProfileReader: ProfileViewReading {
     let profile: ProfileView
     private(set) var requests: [[ProfileViewLookupKey]] = []
     init(profile: ProfileView) { self.profile = profile }
@@ -981,7 +718,7 @@ private actor EarlierWindowProfileReader: ProfileViewReading {
         requests.append(keys)
         return keys.map { key in
             if key.userID == profile.userID { return .profile(key: key, view: profile) }
-            Issue.record("unexpected profile hydration outside the earlier window fixture")
+            Issue.record("unexpected profile hydration outside the directory fixture")
             return .unavailable(key: key)
         }
     }

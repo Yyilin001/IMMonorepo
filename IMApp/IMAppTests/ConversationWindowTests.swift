@@ -11,7 +11,7 @@ import Testing
 @MainActor
 @Suite("Conversation window production integration", .serialized, .timeLimit(.minutes(1)))
 struct ConversationWindowTests {
-    @Test("full loading, head insertions and deletion preserve the visible conversation")
+    @Test("完整会话目录始终采用最新排序并移除已隐藏会话")
     func productionWindowLifecycle() async throws {
         let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-app-window-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
         try await seed(local, range: 1...2_000)
@@ -20,49 +20,19 @@ struct ConversationWindowTests {
         await store.refresh()
         #expect(store.items.count == 2_000)
         let anchor = store.items[100]
-        show(anchor.id, in: store)
         try await seed(local, range: 2_001...4_000)
         await store.refresh()
         #expect(store.items.count == 4_000)
-        #expect(store.viewport.restoration?.itemID == anchor.id)
         #expect(store.items.contains { $0.id == anchor.id })
-        consumeRestoration(in: store)
         let removal = try ClientSyncRecord(sequence: 4_001, sourceEventID: .init(UUID().uuidString), projectionKind: "conversation_state", payload: JSONSerialization.data(withJSONObject: [
             "room_id": anchor.id, "is_pinned": false, "is_archived": true, "mute_until_ms": 0, "updated_at_ms": 1_750_010_000_000, "revision": 1
         ]))
         _ = try await local.apply(.init(generation: 1, records: [removal], nextSyncToken: .init("removed"), receipt: .init("removed-receipt"), hasMore: false, capabilityProfile: "base"))
         await store.refresh()
         #expect(!store.items.contains { $0.id == anchor.id })
-        let fallback = try #require(store.viewport.restoration?.itemID)
-        #expect(store.items.contains { $0.id == fallback })
-        consumeRestoration(in: store)
         await store.refresh(resetWindow: true)
         #expect(store.items.count == 3_999)
         #expect(store.items.first?.id == Self.identifier(4_000))
-        #expect(store.viewport.anchorID == nil && store.viewport.restoration == nil)
-        try await local.close()
-    }
-
-    @Test("scrolling during SQLite refresh uses the latest visible row", arguments: [0, 250])
-    func scrollingDuringRead(newIndex: Int) async throws {
-        let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-scroll-read-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
-        try await seed(local, range: 1...1_000)
-        let gate = ListWindowReadGate()
-        let source = GatedConversationWindows(source: .init(localStore: local, requestLatestVisible: { _ in }), gate: gate)
-        let store = ConversationListStore(environment: .init(userID: "user", projections: .init(dataSource: source)))
-        await store.refresh()
-        let latest = store.items[newIndex].id
-        show(store.items[200].id, in: store)
-        await gate.arm()
-        let refresh = Task { await store.refresh() }
-        await gate.waitForRead()
-        show(latest, in: store)
-        await gate.release()
-        await refresh.value
-        #expect(store.viewport.restoration?.itemID == latest)
-        #expect(store.items.contains { $0.id == latest })
-        #expect(store.items.count == 1_000)
-        #expect(await gate.reads == 1)
         try await local.close()
     }
 
@@ -114,7 +84,7 @@ struct ConversationWindowTests {
         #expect(!viewport.containsVisibleRow("row"))
     }
 
-    @Test("the production snapshot list reports visible rows and restores the anchor after refresh")
+    @Test("滚动期间收到大量新会话保持位置，回到顶部后采用最新顺序")
     func actualListGeometryAndScrollRestoration() async throws {
         await UITestWindowOwnership.acquire()
         defer { UITestWindowOwnership.release() }
@@ -122,41 +92,49 @@ struct ConversationWindowTests {
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
         let local = try GRDBLocalSyncStore(databaseURL: FileManager.default.temporaryDirectory.appending(path: "im-app-list-layout-\(UUID().uuidString).sqlite"), installationBinding: .init(value: UUID()))
         try await seed(local, range: 1...1_000)
-        let source = GRDBConversationDataSource(localStore: local, requestLatestVisible: { _ in })
+        let gate = ListWindowReadGate()
+        let source = GatedConversationWindows(source: .init(localStore: local, requestLatestVisible: { _ in }), gate: gate)
         let store = ConversationListStore(environment: .init(userID: "user", projections: .init(dataSource: source)))
         await store.refresh()
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
-        let host = UIHostingController(rootView: ConversationListView(store: store))
+        let presentation = ConversationSnapshotPresentation()
+        let host = UIHostingController(rootView: ConversationSnapshotList(store: store, query: "", navigation: .init(), presentation: presentation))
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previousWindow?.makeKey() }
         host.view.layoutIfNeeded()
-        try await waitUntil { store.viewport.anchorID.map(store.viewport.containsVisibleRow) == true }
-        let last = try #require(store.items.last?.id)
-        store.viewport.restore(to: last)
-        do { try await waitUntil { store.viewport.restoration == nil && store.viewport.containsVisibleRow(last) } }
-        catch {
-            Issue.record("scroll target=\(last), anchor=\(String(describing: store.viewport.anchorID)), layout=\(store.viewport.layoutDescription(for: last))")
-            throw error
+        func list(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > 2000 { return scroll }
+            for child in view.subviews {
+                if let scroll = list(in: child) { return scroll }
+            }
+            return nil
         }
-        #expect(store.items.count == 1_000)
+        try await waitUntil { presentation.snapshot.rows.count == 1000 && list(in: host.view) != nil }
+        let scroll = try #require(list(in: host.view))
+        #expect(scroll.refreshControl == nil)
+        let first = try #require(presentation.snapshot.rows.first?.id)
         try await seed(local, range: 1_001...2_000)
-        let anchor = try #require(store.viewport.anchorID)
-        #expect(store.viewport.containsVisibleRow(anchor))
-        func refreshControl(in view: UIView) -> UIRefreshControl? {
-            if let control = (view as? UIScrollView)?.refreshControl { return control }
-            return view.subviews.lazy.compactMap { refreshControl(in: $0) }.first
-        }
-        let control = try #require(refreshControl(in: host.view))
-        control.sendActions(for: .valueChanged)
-        do { try await waitUntil { store.items.count == 2_000 && store.viewport.restoration == nil && store.viewport.containsVisibleRow(anchor) } }
-        catch {
-            Issue.record("refresh target=\(anchor), anchor=\(String(describing: store.viewport.anchorID)), pending=\(String(describing: store.viewport.restoration)), layout=\(store.viewport.layoutDescription(for: anchor))")
-            throw error
-        }
-        #expect(store.items.contains { $0.id == anchor })
-        #expect(store.items.count == 2_000)
+        await gate.arm()
+        let refresh = Task { await store.refresh() }
+        await gate.waitForRead()
+        scroll.setContentOffset(.init(x: 0, y: 640 - scroll.adjustedContentInset.top), animated: false)
+        do { try await waitUntil { presentation.isOrderFrozen } }
+        catch { await gate.release(); throw error }
+        let offset = scroll.contentOffset.y
+        let oldHeight = scroll.contentSize.height
+        await gate.release()
+        await refresh.value
+        try await waitUntil { presentation.snapshot.rows.count == 2000 && scroll.contentSize.height > oldHeight * 1.5 }
+        #expect(presentation.isOrderFrozen)
+        #expect(store.items.first?.id == Self.identifier(2000))
+        #expect(presentation.snapshot.rows.first?.id == first)
+        #expect(abs(scroll.contentOffset.y - offset) < 1)
+        #expect(await gate.reads == 1)
+        scroll.setContentOffset(.init(x: 0, y: -scroll.adjustedContentInset.top), animated: false)
+        try await waitUntil { !presentation.isOrderFrozen && presentation.snapshot.rows.first?.id == Self.identifier(2000) }
+        #expect(abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 1)
         window.isHidden = true
         window.rootViewController = nil
         await Task.yield()
@@ -231,17 +209,6 @@ struct ConversationWindowTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         throw LayoutWaitError.timedOut(line: line)
-    }
-
-    private func show(_ id: String, in store: ConversationListStore) {
-        store.viewport.reset()
-        store.viewport.reconcile(ids: store.items.map(\.id))
-        store.viewport.resize(height: 600)
-        store.viewport.record(id: id, position: .init(minY: 0, maxY: 60))
-    }
-
-    private func consumeRestoration(in store: ConversationListStore) {
-        if let request = store.viewport.restoration { store.viewport.didRequestRestoration(request) }
     }
 
     private func seed(_ store: GRDBLocalSyncStore, range: ClosedRange<Int>) async throws {

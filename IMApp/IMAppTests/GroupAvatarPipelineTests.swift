@@ -11,6 +11,43 @@ import SwiftUI
 
 @MainActor
 struct GroupAvatarPipelineTests {
+    @Test("群头像续期跨过原期限时持续可见")
+    func visibleGroupRenewal() async throws {
+        let f = try await GroupPipelineFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        await f.reader.withholdFirstPlan()
+        await f.reader.shortenFirstLease(to: 1.6, beforeRefresh: {})
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
+        let directory = GroupAvatarDirectory(), room = f.presentation.state.roomID
+        let row = Task { await directory.observe(room, pipeline: pipeline) }
+        defer { row.cancel() }
+        let limit = ContinuousClock.now + .seconds(3)
+        while directory.snapshot(room, pipeline: pipeline)?.image == nil && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let old = try #require(directory.snapshot(room, pipeline: pipeline)?.deadline)
+        try #require(old < ContinuousClock.now + .seconds(3))
+        var gap = false
+        while ContinuousClock.now < old + .milliseconds(150) {
+            if directory.image(room, pipeline: pipeline) == nil { gap = true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!gap)
+        let renewed = try #require(directory.snapshot(room, pipeline: pipeline))
+        #expect(renewed.deadline > old)
+        #expect(await f.reader.calls == 2)
+        await f.reader.deny()
+        await pipeline.groups.invalidate(roomID: room)
+        let deniedBy = ContinuousClock.now + .seconds(3)
+        while directory.image(room, pipeline: pipeline) != nil && ContinuousClock.now < deniedBy {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(directory.image(room, pipeline: pipeline) == nil)
+        row.cancel(); await row.value
+        directory.clear()
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
     @Test("the management sheet shares one group authorization with its header")
     func sheetReusesHeaderPixels() async throws {
         let f = try await GroupPipelineFixture()
@@ -45,6 +82,7 @@ struct GroupAvatarPipelineTests {
         let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
         let state = ColdAvatarLaunchState()
         let displayed = OSAllocatedUnfairLock(initialState: false)
+        let disappeared = OSAllocatedUnfairLock(initialState: false)
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)
         let listStore = ConversationListStore(environment: .init(userID: f.presentation.actorUserID.rawValue,
@@ -53,7 +91,13 @@ struct GroupAvatarPipelineTests {
         await listStore.refresh()
         let host = UIHostingController(rootView: ColdAvatarLaunchView(state: state, room: f.presentation.state.roomID,
             listStore: inCollection ? listStore : nil)
-            .environment(\.groupAvatarDisplayObservation, { _, image in displayed.withLock { $0 = image } }))
+            .environment(\.groupAvatarDisplayObservation, { _, image in
+                let previous = displayed.withLock { old in
+                    defer { old = image }
+                    return old
+                }
+                if previous && !image { disappeared.withLock { $0 = true } }
+            }))
         let window = UIWindow(windowScene: scene)
         window.rootViewController = host; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
@@ -70,14 +114,12 @@ struct GroupAvatarPipelineTests {
         // 让每次场景切换跨过渲染帧，避免在同一轮 onChange 回调内反向切换。
         try await Task.sleep(for: .milliseconds(50))
         state.phase = .background
-        let hiddenBy = ContinuousClock.now + .seconds(3)
-        while displayed.withLock({ $0 }) && ContinuousClock.now < hiddenBy { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(!displayed.withLock { $0 })
         try await Task.sleep(for: .milliseconds(50))
         state.phase = .active
         let restoredBy = ContinuousClock.now + .seconds(3)
         while !displayed.withLock({ $0 }) && ContinuousClock.now < restoredBy { try await Task.sleep(for: .milliseconds(10)) }
         #expect(displayed.withLock { $0 })
+        #expect(!disappeared.withLock { $0 })
         #expect(await f.reader.calls == reads)
         await pipeline.close(); await thumbnails.close(); try await f.files.close()
     }

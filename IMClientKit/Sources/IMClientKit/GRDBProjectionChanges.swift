@@ -165,7 +165,8 @@ final class ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: .resources, requiresImmediateRefresh: false)
         case "resource_references", "resource_access_generation", "resource_room_denials":
             return .init(scopes: .resources, requiresImmediateRefresh: true)
-        case "local_profile_display", "resource_file_operations", "resource_query_checkpoints": return .none
+        case "local_profile_display", "local_avatar_thumbnails", "local_group_avatar_display",
+             "resource_file_operations", "resource_query_checkpoints": return .none
         case "resource_transfer_staging": return .init(scopes: .resources, requiresImmediateRefresh: false)
         // Account heads schedule recovery. Only the resulting room state,
         // messages and permission changes affect visible projections.

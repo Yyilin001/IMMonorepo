@@ -15,6 +15,7 @@ final class AvatarPipeline {
         let deadline: ContinuousClock.Instant
         var avatarRetryAt: ContinuousClock.Instant?
     }
+    let localImages: LocalAvatarImages
     let profiles: ProfilePresentationRepository
     let groups: GroupAvatarPresentationRepository
     let authors: AuthorPresentationPageCoordinator?
@@ -23,8 +24,9 @@ final class AvatarPipeline {
     private let readNow: @Sendable () -> ContinuousClock.Instant
     init(profiles: ProfilePresentationRepository, groups: GroupAvatarPresentationRepository,
          files: ForegroundConversationMediaDownloader, thumbnails: LocalMediaThumbnailCache,
-         authors: AuthorPresentationPageCoordinator? = nil,
+         authors: AuthorPresentationPageCoordinator? = nil, localStore: GRDBLocalSyncStore? = nil,
          now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.localImages = LocalAvatarImages(store: localStore)
         self.profiles = profiles; self.groups = groups; self.files = files; self.thumbnails = thumbnails
         self.authors = authors
         self.readNow = now
@@ -48,9 +50,10 @@ final class AvatarPipeline {
         }
     }
     func reloadLocalDisplay() async throws {
-        let value = try await profiles.restoreLocalDisplay()
         guard !isClosed else { return }
-        localDisplay = value
+        guard localDisplayTask != nil else { return try await prepareLocalDisplay() }
+        // 按仓库发布顺序消费，避免较早的恢复结果覆盖随后收到的撤权。
+        _ = try await profiles.restoreLocalDisplay()
     }
 
     func snapshot(key: ProfileViewLookupKey, activation: ProfilePageActivation, pixels: Int?) async throws -> Snapshot? {
@@ -80,6 +83,10 @@ final class AvatarPipeline {
         // grant used by the download/decode, including an explicit URL refresh.
         if let value = decoded, value.deadline <= readNow() || current.avatar?.hasSameContent(as: value.avatar) != true {
             decoded = nil; retryAt = avatarRetryDeadline()
+        }
+        if let decoded {
+            localImages.remember(decoded.image, id: decoded.avatar.mediaID)
+            users.imageAvailable(for: key)
         }
         return .init(key: key, name: current.presentation.contactAlias?.remarkName ?? current.presentation.groupMember?.groupNickname ?? current.presentation.view.publicIdentity?.displayName ?? "用户",
                      identity: current.presentation.view.publicIdentity, image: decoded?.image,
@@ -116,6 +123,7 @@ final class AvatarPipeline {
         if let value = decoded, value.deadline <= readNow() || current.avatar?.hasSameContent(as: value.avatar) != true {
             decoded = nil; retryAt = avatarRetryDeadline()
         }
+        if let decoded { localImages.remember(decoded.image, id: decoded.avatar.mediaID) }
         return .init(image: decoded?.image, deadline: min(decoded?.deadline ?? deadline, deadline), avatarRetryAt: retryAt)
     }
 
@@ -178,6 +186,7 @@ final class AvatarPipeline {
         users.close()
         localDisplayTask?.cancel()
         await localDisplayTask?.value; localDisplayTask = nil; localDisplay = nil
+        await localImages.close()
         await authors?.close()
         await profiles.close()
         await groups.close()
@@ -235,14 +244,14 @@ struct AuthorizedPublicHandleView: View {
     }
 }
 
-/// 保持属性读取延迟到实际使用处。后台只允许显示本地公开资料。
+/// 后台仅显示账号本地资料和已保存的缩略图。
 @MainActor
 struct UserPresentation {
     let node: UserNode?
     let background: Bool
     var name: String? { background ? node?.local?.name : node?.nickname }
     var identity: PublicIdentity? { background ? node?.local?.identity : node?.identity }
-    var image: SendableImage? { background ? nil : node?.image }
+    var image: SendableImage? { background ? node?.localImage : node?.image }
 }
 
 struct ProfileAvatar: View {

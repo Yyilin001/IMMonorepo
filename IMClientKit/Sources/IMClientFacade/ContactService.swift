@@ -32,6 +32,10 @@ public final class ContactService: Sendable, PublicIdentityResolving, PublicIden
         case .outgoingRequests: .outgoingRequests(currentUserID: accountID)
         }
     }
+    public func directorySnapshot() async throws -> [(relationship: ClientRelationshipProjection, identity: PublicIdentity?)] {
+        try await lifetime.run { [store] in try await store.contactDirectory() }
+    }
+
     public func page(scope: ContactListScope, matching query: String? = nil,
                      before cursor: ClientRelationshipCursor? = nil, limit: Int = 50,
                      includeTotalCount: Bool = false) async throws -> ClientRelationshipPage {

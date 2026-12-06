@@ -9,6 +9,60 @@ import Testing
 
 @Suite("Account-local profile display", .timeLimit(.minutes(1)))
 struct LocalProfileDisplayTests {
+    @Test("群头像仅在本地仍有群权限、版本有效时可复用")
+    func groupThumbnailVisibility() async throws {
+        let f = try await Fixture(); defer { try? FileManager.default.removeItem(at: f.directory) }
+        let room = RoomID(uuid: UUID()), media = MediaID(uuid: UUID())
+        let state = try GroupAvatarState(roomID: room, mediaID: media, revision: 1)
+        try f.journal.saveGroupAvatar(room, state: state)
+        #expect(try await f.store.localGroupAvatarID(room) == nil)
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: """
+                INSERT INTO room_profile_projections(room_id,source_event_id,title,owner_user_id,capacity_class,created_at,is_group_event_authorized)
+                VALUES (?, ?, 'Group', ?, 'standard', 1, 1)
+                """, arguments: [room.rawValue, UUID().uuidString, f.actor.rawValue])
+        }
+        #expect(try await f.store.localGroupAvatarID(room) == media)
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO group_avatar_invalidations VALUES (?, 2, 2, 0, 'event', zeroblob(32))",
+                           arguments: [room.rawValue])
+        }
+        #expect(try await f.store.localGroupAvatarID(room) == nil)
+        try f.journal.saveGroupAvatar(room, state: GroupAvatarState(roomID: room, mediaID: media, revision: 2))
+        #expect(try await f.store.localGroupAvatarID(room) == media)
+        try f.journal.saveGroupAvatar(room, state: nil)
+        #expect(try await f.store.localGroupAvatarID(room) == nil)
+        try await f.store.close()
+    }
+
+    @Test("同版本旧范围缺少头像时，恢复目录仍保留私聊已确认的头像")
+    func legacyScopeCannotOverwriteAvatar() async throws {
+        let f = try await Fixture(); defer { try? FileManager.default.removeItem(at: f.directory) }
+        let repository = f.repository(Reader(actor: f.actor, device: f.device))
+        let page = await repository.activate()
+        let contact = ProfileViewLookupKey(userID: f.key.userID, context: .relationship)
+        _ = try await repository.presentation(for: contact, activation: page)
+        _ = try await repository.presentation(for: f.key, activation: page)
+        let media = MediaID(uuid: UUID())
+        // 模拟升级后仅私聊和用户资料已更新，联系人仍是缺少头像字段的旧记录。
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: """
+                UPDATE local_profile_display
+                SET value_json = CAST(json_set(CAST(value_json AS TEXT), '$.avatarMediaID',
+                    json_object('rawValue', ?)) AS BLOB)
+                WHERE lookup_key LIKE 'basic:%' OR lookup_key LIKE '%directConversation%'
+                """, arguments: [media.rawValue])
+        }
+        let snapshot = try await repository.restoreLocalDisplay()
+        #expect(snapshot.avatarMediaID(for: f.key) == media)
+        #expect(snapshot.avatarMediaID(for: contact) == nil)
+        // 即使只剩旧范围记录，也不能用它覆盖已确认的用户资料。
+        let partial = LocalProfileDisplaySnapshot(records: snapshot.records.filter { $0.key == contact }, basics: snapshot.basics)
+        #expect(partial.basics[f.key.userID]?.avatarMediaID == media)
+        await repository.close()
+        try await f.store.close()
+    }
+
     @Test func expiredLeaseAndPageReentryKeepNamesButNeverKeepByteAuthority() async throws {
         let f = try await Fixture(); defer { try? FileManager.default.removeItem(at: f.directory) }
         let reader = Reader(actor: f.actor, device: f.device, lifetime: 0.1)

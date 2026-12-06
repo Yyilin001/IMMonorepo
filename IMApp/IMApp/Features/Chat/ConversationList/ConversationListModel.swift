@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class ConversationListStore {
-    let viewport = ListViewport()
     enum State: Equatable {
         case loading
         case loaded
@@ -263,7 +262,7 @@ final class ConversationListStore {
         let generation = refreshGeneration
         let archived = isShowingArchived
         conversationRefreshFeedback = nil
-        if resetWindow { items = []; viewport.reset() }
+        if resetWindow { items = [] }
         if state != .loaded || resetWindow { state = .loading }
         do {
             await recoverDiscoveredDirectConversations()
@@ -271,16 +270,8 @@ final class ConversationListStore {
             let refreshed = try await dataSource.allConversationSummaries(for: userID, isArchived: archived)
             try Task.checkCancellation()
             guard generation == refreshGeneration, archived == isShowingArchived else { return }
-            // Resolve against the latest viewport after the asynchronous read.
-            let anchor = viewport.anchorID
-            let ids = Set(refreshed.map(\.id))
-            let oldIndex = anchor.flatMap { id in items.firstIndex { $0.id == id } }
-            let restoration = anchor.flatMap { ids.contains($0) ? $0 : nil }
-                ?? oldIndex.flatMap { index in refreshed.isEmpty ? nil : refreshed[min(index, refreshed.count - 1)].id }
             items = refreshed
             ProjectionVisibilityScope.conversationCommit?.didPublishSnapshot()
-            viewport.reconcile(ids: items.map(\.id))
-            viewport.restore(to: restoration)
             state = .loaded
             await restoreDurableGroupCreationStatusIfNeeded()
         } catch is CancellationError { return }

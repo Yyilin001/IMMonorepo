@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class ContactsStore {
-    private static let pageSize = 50
     let friendsViewport = ListViewport()
     let requestsViewport = ListViewport()
 
@@ -33,23 +32,11 @@ final class ContactsStore {
     private let directConversationOpener: any DirectConversationOpening
     private let currentUserID: UserID
     private let projectionChangeNotifier: ProjectionChangeNotifier?
-    private var allItems: [ContactListItem] = []
-    private var friendSearchResults: [ContactListItem] = []
+    private var allItems: [String: ContactListItem] = [:]
     private var addFriendDemand = UUID()
     private var addFriendFlight: (id: UUID, task: Task<PublicIdentityLookupSnapshot, Error>)?
     private var refreshingGeneration = 0
-    private var searchGeneration = 0
     private var updatingUserIDs = Set<UserID>()
-    private enum PageLane: Hashable { case friends, search, incoming, outgoing }
-    private var pageOperations: [PageLane: UUID] = [:]
-    private var refreshOperation: UUID?
-    private var searchRefreshOperation: UUID?
-    private var loadedSearchQuery: String?
-    private var earlierLanes = Set<PageLane>()
-    var hasEarlierFriends: Bool { earlierLanes.contains(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .friends : .search) }
-    var hasEarlierIncomingRequests: Bool { earlierLanes.contains(.incoming) }
-    var hasEarlierOutgoingRequests: Bool { earlierLanes.contains(.outgoing) }
-
     private(set) var state: State = .loading
     private(set) var isStale = false
     private(set) var readFeedback: String?
@@ -57,15 +44,16 @@ final class ContactsStore {
     private(set) var friends: [ContactListItem] = []
     private(set) var incomingRequests: [ContactListItem] = []
     private(set) var outgoingRequests: [ContactListItem] = []
-    private(set) var incomingRequestCount = 0
-    private(set) var friendsNextCursor: ClientRelationshipCursor?
-    private(set) var incomingRequestsNextCursor: ClientRelationshipCursor?
-    private(set) var outgoingRequestsNextCursor: ClientRelationshipCursor?
-    private(set) var friendSearchNextCursor: ClientRelationshipCursor?
-    var isLoadingMoreContacts: Bool { !pageOperations.isEmpty }
+    var incomingRequestCount: Int { incomingRequests.count }
     private(set) var feedback: String?
     private(set) var addFriendState: AddFriendState = .entering
-    var searchQuery = ""
+    var searchQuery = "" {
+        didSet {
+            guard searchQuery != oldValue else { return }
+            friendsViewport.reset()
+            friendsViewport.reconcile(ids: filteredFriends.map(\.id))
+        }
+    }
     var addFriendHandle = "" {
         didSet {
             guard oldValue != addFriendHandle else { return }
@@ -106,15 +94,17 @@ final class ContactsStore {
         return .init(target: .contact(item.userID), service: nameOperations)
     }
 
-    var filteredFriends: [ContactListItem] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? friends : friendSearchResults
-    }
+    var filteredFriends: [ContactListItem] { friends(matching: searchQuery) }
 
-    var canLoadMoreFriends: Bool {
-        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? friendsNextCursor != nil
-            : friendSearchNextCursor != nil
+    func friends(matching query: String) -> [ContactListItem] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .precomposedStringWithCompatibilityMapping.lowercased()
+        guard !needle.isEmpty else { return friends }
+        return friends.filter { item in
+            guard let identity = item.publicIdentity else { return false }
+            return identity.displayName.precomposedStringWithCompatibilityMapping.lowercased().contains(needle)
+                || identity.handle.description.precomposedStringWithCompatibilityMapping.lowercased().contains(needle)
+        }
     }
 
     func profileActions(for target: UserID) -> UserProfileActionStore? {
@@ -123,92 +113,80 @@ final class ContactsStore {
     }
 
     func item(userID: String) -> ContactListItem? {
-        allItems.first { $0.id == userID }
+        allItems[userID]
     }
 
     func isUpdating(_ item: ContactListItem) -> Bool {
         updatingUserIDs.contains(item.userID)
     }
 
-    /// Seed the normal tabs before publication; this path never hydrates remotely.
     func loadInitialLocalContent() async {
-        do {
-            let friendPage = try await dataSource.contactProjectionPage(scope: .friends, matching: nil, before: nil, limit: Self.pageSize, includeTotalCount: false)
-            let incomingPage = try await dataSource.contactProjectionPage(scope: .incomingRequests, matching: nil, before: nil, limit: Self.pageSize, includeTotalCount: true)
-            let outgoingPage = try await dataSource.contactProjectionPage(scope: .outgoingRequests, matching: nil, before: nil, limit: Self.pageSize, includeTotalCount: false)
-            try Task.checkCancellation()
-            apply(friendPage.projections, scope: .friends, appending: false)
-            apply(incomingPage.projections, scope: .incomingRequests, appending: false)
-            apply(outgoingPage.projections, scope: .outgoingRequests, appending: false)
-            friendsNextCursor = friendPage.nextCursor
-            incomingRequestsNextCursor = incomingPage.nextCursor
-            outgoingRequestsNextCursor = outgoingPage.nextCursor
-            incomingRequestCount = incomingPage.totalCount ?? incomingPage.projections.count
-            state = .loaded
-        } catch is CancellationError { }
-        catch { handleReadFailure(error) }
+        await loadDirectory(hydrate: false, revalidateProfiles: false)
     }
 
     func refresh(revalidateProfiles: Bool = false) async {
+        await loadDirectory(hydrate: true, revalidateProfiles: revalidateProfiles)
+    }
+
+    private func loadDirectory(hydrate: Bool, revalidateProfiles: Bool) async {
         refreshingGeneration &+= 1
         let generation = refreshingGeneration
-        let operation = UUID()
-        refreshOperation = operation
-        pageOperations.removeAll()
-        defer { if refreshOperation == operation { refreshOperation = nil } }
-        let friendCount = max(Self.pageSize, friends.count)
-        let incomingCount = max(Self.pageSize, incomingRequests.count)
-        let outgoingCount = max(Self.pageSize, outgoingRequests.count)
-        if allItems.isEmpty { state = .loading }
+        if state == .failed { state = .loading }
         do {
-            while true {
-                let capturedFriendAnchor = friendsViewport.anchorID
-                let requestAnchor = requestsViewport.anchorID
-                let requestAnchorIsIncoming = incomingRequests.contains { $0.id == requestAnchor }
-                let friendWindow = try await loadRetainedWindow(lane: .friends, viewportAnchorID: capturedFriendAnchor, count: friendCount, revalidateProfiles: revalidateProfiles)
-                let incomingWindow = try await loadRetainedWindow(lane: .incoming, viewportAnchorID: requestAnchor, count: incomingCount, revalidateProfiles: revalidateProfiles, includeTotalCount: true)
-                let outgoingWindow = try await loadRetainedWindow(lane: .outgoing, viewportAnchorID: requestAnchor, count: outgoingCount, revalidateProfiles: revalidateProfiles)
-                let friendPage = friendWindow.page, incomingPage = incomingWindow.page, outgoingPage = outgoingWindow.page
-                try Task.checkCancellation()
-                guard generation == refreshingGeneration else { return }
-                let friendRestoration: String?
-                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if case let .ready(target) = friendsViewport.resolveRead(capturedAnchorID: capturedFriendAnchor,
-                        returnedIDs: friendPage.projections.map { $0.userID.rawValue }, fallback: friendWindow.anchorID) { friendRestoration = target }
-                    else { continue }
-                } else { friendRestoration = nil }
-                let requestRestoration: String?
-                if case let .ready(target) = requestsViewport.resolveRead(capturedAnchorID: requestAnchor,
-                    returnedIDs: (incomingPage.projections + outgoingPage.projections).map { $0.userID.rawValue },
-                    fallback: requestAnchor == nil ? nil : (requestAnchorIsIncoming ? incomingWindow.anchorID : outgoingWindow.anchorID)) { requestRestoration = target }
-                else { continue }
-                apply(friendPage.projections, scope: .friends, appending: false)
-                apply(incomingPage.projections, scope: .incomingRequests, appending: false)
-                apply(outgoingPage.projections, scope: .outgoingRequests, appending: false)
-                friendsNextCursor = friendPage.nextCursor
-                incomingRequestsNextCursor = incomingPage.nextCursor
-                outgoingRequestsNextCursor = outgoingPage.nextCursor
-                incomingRequestCount = incomingPage.totalCount ?? incomingPage.projections.count
-                setEarlier(friendWindow.hasEarlier, lane: .friends)
-                setEarlier(incomingWindow.hasEarlier, lane: .incoming)
-                setEarlier(outgoingWindow.hasEarlier, lane: .outgoing)
-                reconcileViewports()
-                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { friendsViewport.restore(to: friendRestoration) }
-                requestsViewport.restore(to: requestRestoration)
-                isStale = false
-                readFeedback = nil
-                state = .loaded
-                if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    await refreshFriendSearch()
-                }
-                return
+            let directory = try await dataSource.directory()
+            guard !Task.isCancelled, generation == refreshingGeneration else { return }
+            publish(directory)
+            guard hydrate else { return }
+            let targets = directory.compactMap { revalidateProfiles || $0.publicIdentity == nil ? $0.userID : nil }
+            guard !targets.isEmpty else { return }
+            do {
+                try await dataSource.hydrateRelationshipProfiles(for: targets)
+            } catch {
+                guard !Task.isCancelled, generation == refreshingGeneration else { return }
+                if isAuthoritativeReadDenial(error) { throw error }
+                feedback = "部分联系人资料暂不可更新。"
             }
+            guard !Task.isCancelled, generation == refreshingGeneration else { return }
+            let updated = try await dataSource.directory()
+            guard !Task.isCancelled, generation == refreshingGeneration else { return }
+            publish(updated)
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, generation == refreshingGeneration else { return }
             handleReadFailure(error)
         }
+    }
+
+    private func publish(_ directory: [ContactProjection]) {
+        let items = makeItems(directory)
+        let indexed = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        if indexed != allItems {
+            allItems = indexed
+            let updatedFriends = items.filter { $0.relationship == .friend }
+            if friends != updatedFriends {
+                let previousIDs = filteredFriends.map(\.id)
+                friends = updatedFriends
+                reconcile(friendsViewport, previous: previousIDs, current: filteredFriends.map(\.id))
+            }
+            let incoming = items.filter { $0.relationship == .incomingRequest }
+            let outgoing = items.filter { $0.relationship == .outgoingRequest }
+            if incoming != incomingRequests || outgoing != outgoingRequests {
+                let previousIDs = (incomingRequests + outgoingRequests).map(\.id)
+                incomingRequests = incoming
+                outgoingRequests = outgoing
+                reconcile(requestsViewport, previous: previousIDs, current: (incoming + outgoing).map(\.id))
+            }
+        }
+        isStale = false
+        readFeedback = nil
+        state = .loaded
+    }
+
+    private func reconcile(_ viewport: ListViewport, previous: [String], current: [String]) {
+        guard previous != current else { return }
+        viewport.reconcile(ids: current)
+        viewport.restore(to: viewport.anchorID)
     }
 
     private func isAuthoritativeReadDenial(_ error: Error) -> Bool {
@@ -223,107 +201,17 @@ final class ContactsStore {
         socialConfirmation = nil
         let denied = isAuthoritativeReadDenial(error)
         if denied {
-            allItems = []; friends = []; incomingRequests = []; outgoingRequests = []; friendSearchResults = []
-            incomingRequestCount = 0
-            friendsNextCursor = nil; incomingRequestsNextCursor = nil; outgoingRequestsNextCursor = nil; friendSearchNextCursor = nil
+            publish([])
+            friendsViewport.reset()
+            requestsViewport.reset()
             refreshingGeneration &+= 1
-            searchGeneration &+= 1
-            pageOperations.removeAll(); earlierLanes.removeAll()
             isStale = false
-            readFeedback = "联系人访问权限已失效，请重新登录或刷新。"
+            readFeedback = "联系人访问权限已失效，请重新登录或重试。"
             state = .failed
         } else {
             isStale = true
             readFeedback = "刷新失败，显示上次联系人内容；刷新成功后可继续操作。"
             state = allItems.isEmpty ? .failed : .loaded
-        }
-    }
-
-    func refreshFriendSearch() async {
-        guard state == .loaded else { return }
-        searchGeneration &+= 1
-        let generation = searchGeneration
-        let operation = UUID()
-        searchRefreshOperation = operation
-        defer { if searchRefreshOperation == operation { searchRefreshOperation = nil } }
-        pageOperations[.search] = nil
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (loadedSearchQuery ?? "") != query {
-            friendsViewport.reset()
-            earlierLanes.remove(.search)
-        }
-        guard !query.isEmpty else {
-            friendSearchResults = []
-            friendSearchNextCursor = nil
-            loadedSearchQuery = nil
-            rebuildAllItems()
-            reconcileViewports()
-            return
-        }
-        do {
-            let retainedCount = loadedSearchQuery == query ? max(Self.pageSize, friendSearchResults.count) : Self.pageSize
-            while true {
-                let capturedAnchor = friendsViewport.anchorID
-                let window = try await loadRetainedWindow(lane: .search, viewportAnchorID: capturedAnchor, query: query, count: retainedCount, revalidateProfiles: false)
-                let page = window.page
-                try Task.checkCancellation()
-                guard generation == searchGeneration,
-                      query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                else { return }
-                let restorationID: String?
-                if case let .ready(target) = friendsViewport.resolveRead(capturedAnchorID: capturedAnchor,
-                    returnedIDs: page.projections.map { $0.userID.rawValue }, fallback: window.anchorID) { restorationID = target }
-                else { continue }
-                friendSearchResults = makeItems(page.projections)
-                friendSearchNextCursor = page.nextCursor
-                loadedSearchQuery = query
-                setEarlier(window.hasEarlier, lane: .search)
-                rebuildAllItems()
-                reconcileViewports()
-                friendsViewport.restore(to: restorationID)
-                return
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, generation == searchGeneration else { return }
-            handleReadFailure(error)
-            feedback = "无法搜索联系人。"
-        }
-    }
-
-    func loadMoreFriends() async {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty {
-            await loadMore(scope: .friends, matching: nil, cursor: friendsNextCursor)
-        } else {
-            await loadMore(scope: .friends, matching: query, cursor: friendSearchNextCursor)
-        }
-    }
-
-    func loadMoreIncomingRequests() async {
-        await loadMore(scope: .incomingRequests, matching: nil, cursor: incomingRequestsNextCursor)
-    }
-
-    func loadMoreOutgoingRequests() async {
-        await loadMore(scope: .outgoingRequests, matching: nil, cursor: outgoingRequestsNextCursor)
-    }
-
-    func loadEarlierFriends() async {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        await loadEarlier(query.isEmpty ? .friends : .search, query: query.isEmpty ? nil : query)
-    }
-    func loadEarlierIncomingRequests() async { await loadEarlier(.incoming) }
-    func loadEarlierOutgoingRequests() async { await loadEarlier(.outgoing) }
-
-    func returnToFirstFriends() async {
-        friendsViewport.reset()
-        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            friends = []; friendsNextCursor = nil; earlierLanes.remove(.friends)
-            await refresh()
-        } else {
-            friendSearchResults = []; friendSearchNextCursor = nil; earlierLanes.remove(.search)
-            await refreshFriendSearch()
         }
     }
 
@@ -541,290 +429,6 @@ final class ContactsStore {
         }
     }
 
-    private func laneItems(_ lane: PageLane) -> [ContactListItem] {
-        switch lane { case .friends: friends; case .search: friendSearchResults; case .incoming: incomingRequests; case .outgoing: outgoingRequests }
-    }
-
-    private func laneScope(_ lane: PageLane) -> ContactListScope {
-        switch lane { case .friends, .search: .friends; case .incoming: .incomingRequests; case .outgoing: .outgoingRequests }
-    }
-
-    private func windowLimit(_ lane: PageLane) -> Int { lane == .friends || lane == .search ? 300 : 150 }
-
-    private func setEarlier(_ value: Bool, lane: PageLane) {
-        if value { earlierLanes.insert(lane) } else { earlierLanes.remove(lane) }
-    }
-
-    private func reconcileViewports() {
-        friendsViewport.reconcile(ids: filteredFriends.map(\.id))
-        requestsViewport.reconcile(ids: (incomingRequests + outgoingRequests).map(\.id))
-    }
-
-    private func loadRetainedWindow(lane: PageLane, viewportAnchorID: String?, query: String? = nil, count: Int, revalidateProfiles: Bool, includeTotalCount: Bool = false) async throws -> ContactProjectionWindow {
-        let values = laneItems(lane)
-        let activeID = lane == .friends && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : viewportAnchorID
-        let anchorID = values.contains(where: { $0.id == activeID }) ? activeID : (earlierLanes.contains(lane) ? values.first?.id : nil)
-        let limit = min(count, windowLimit(lane))
-        guard let index = values.firstIndex(where: { $0.id == anchorID }) else {
-            let page = try await loadProjectionWindow(scope: laneScope(lane), matching: query, count: limit, revalidateProfiles: revalidateProfiles, includeTotalCount: includeTotalCount)
-            return .init(page: page, anchorID: nil, hasEarlier: false)
-        }
-        let anchor = ClientRelationshipCursor(updatedAt: values[index].updatedAt, targetUserID: values[index].userID)
-        return try await loadAnchoredWindow(lane: lane, query: query, anchor: anchor,
-            limit: limit, precedingCount: min(50, index, limit - 1), revalidateProfiles: revalidateProfiles, includeTotalCount: includeTotalCount)
-    }
-
-    private func loadAnchoredWindow(lane: PageLane, query: String?,
-        anchor: ClientRelationshipCursor, limit: Int, precedingCount: Int,
-        revalidateProfiles: Bool, includeTotalCount: Bool) async throws -> ContactProjectionWindow {
-        let generation = refreshingGeneration, queryGeneration = searchGeneration
-        var window = try await dataSource.contactProjectionWindow(scope: laneScope(lane), matching: query, around: anchor,
-            limit: limit, precedingCount: precedingCount, includeTotalCount: includeTotalCount)
-        try Task.checkCancellation()
-        guard generation == refreshingGeneration,
-              lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-        else { throw CancellationError() }
-        let targets = revalidateProfiles ? window.page.projections.map(\.userID) : window.page.projections.compactMap { $0.publicIdentity == nil ? $0.userID : nil }
-        if !targets.isEmpty {
-            do {
-                try await dataSource.hydrateRelationshipProfiles(for: targets)
-                try Task.checkCancellation()
-                guard generation == refreshingGeneration,
-                      lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-                else { throw CancellationError() }
-                let refreshed = try await dataSource.contactProjectionWindow(scope: laneScope(lane), matching: query, around: anchor,
-                    limit: limit, precedingCount: precedingCount, includeTotalCount: false)
-                try Task.checkCancellation()
-                guard generation == refreshingGeneration,
-                      lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-                else { throw CancellationError() }
-                window = .init(page: .init(projections: refreshed.page.projections, nextCursor: refreshed.page.nextCursor, totalCount: window.page.totalCount), anchorID: refreshed.anchorID, hasEarlier: refreshed.hasEarlier)
-            } catch is CancellationError { throw CancellationError() }
-            catch {
-                try Task.checkCancellation()
-                guard generation == refreshingGeneration,
-                      lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-                else { throw CancellationError() }
-                if isAuthoritativeReadDenial(error) { throw error }
-                feedback = "部分联系人资料暂不可更新。"
-            }
-        }
-        return window
-    }
-
-    private func loadProjectionWindow(
-        scope: ContactListScope,
-        matching query: String? = nil,
-        count: Int,
-        revalidateProfiles: Bool,
-        includeTotalCount: Bool = false
-    ) async throws -> ContactProjectionPage {
-        let generation = refreshingGeneration, queryGeneration = searchGeneration
-        var projections: [ContactProjection] = []
-        var seen = Set<UserID>()
-        var cursor: ClientRelationshipCursor?
-        var totalCount: Int?
-        for offset in stride(from: 0, to: count, by: Self.pageSize) {
-            let page = try await loadProjectionPage(scope: scope, matching: query, before: cursor,
-                revalidateProfiles: revalidateProfiles, includeTotalCount: includeTotalCount && offset == 0)
-            try Task.checkCancellation()
-            guard generation == refreshingGeneration,
-                  query == nil || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-            else { throw CancellationError() }
-            guard page.nextCursor == nil || page.nextCursor != cursor else { throw ClientProjectionError.invalidMessagePayload }
-            projections.append(contentsOf: page.projections.filter { seen.insert($0.userID).inserted })
-            cursor = page.nextCursor
-            if offset == 0 { totalCount = page.totalCount }
-            if cursor == nil { break }
-        }
-        return .init(projections: projections, nextCursor: cursor, totalCount: totalCount)
-    }
-
-    private func loadProjectionPage(
-        scope: ContactListScope,
-        matching query: String? = nil,
-        before cursor: ClientRelationshipCursor?,
-        revalidateProfiles: Bool,
-        includeTotalCount: Bool = false
-    ) async throws -> ContactProjectionPage {
-        var page = try await dataSource.contactProjectionPage(
-            scope: scope,
-            matching: query,
-            before: cursor,
-            limit: Self.pageSize,
-            includeTotalCount: includeTotalCount
-        )
-        try Task.checkCancellation()
-        let totalCount = page.totalCount
-        let profileTargets = revalidateProfiles
-            ? page.projections.map(\.userID)
-            : page.projections.compactMap { $0.publicIdentity == nil ? $0.userID : nil }
-        guard !profileTargets.isEmpty else { return page }
-        do {
-            try await dataSource.hydrateRelationshipProfiles(for: profileTargets)
-            try Task.checkCancellation()
-            page = try await dataSource.contactProjectionPage(
-                scope: scope,
-                matching: query,
-                before: cursor,
-                limit: Self.pageSize,
-                includeTotalCount: false
-            )
-            try Task.checkCancellation()
-            page = .init(
-                projections: page.projections,
-                nextCursor: page.nextCursor,
-                totalCount: totalCount
-            )
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            try Task.checkCancellation()
-            if isAuthoritativeReadDenial(error) { throw error }
-            // A cached page remains useful offline. Missing profiles are
-            // explicit and hydration work never expands beyond this page.
-            feedback = "部分联系人资料暂不可更新。"
-        }
-        return page
-    }
-
-    private func loadMore(
-        scope: ContactListScope,
-        matching query: String?,
-        cursor: ClientRelationshipCursor?
-    ) async {
-        let lane: PageLane = switch scope {
-        case .friends: query == nil ? .friends : .search
-        case .incomingRequests: .incoming
-        case .outgoingRequests: .outgoing
-        }
-        guard let cursor, state == .loaded, refreshOperation == nil, pageOperations[lane] == nil else { return }
-        if lane == .search {
-            guard searchRefreshOperation == nil, query == loadedSearchQuery else { return }
-        }
-        let refreshGeneration = refreshingGeneration
-        let currentSearchGeneration = searchGeneration
-        let operation = UUID()
-        pageOperations[lane] = operation
-        defer { if pageOperations[lane] == operation { pageOperations[lane] = nil } }
-        do {
-            let page = try await loadProjectionPage(scope: scope, matching: query, before: cursor, revalidateProfiles: false)
-            try Task.checkCancellation()
-            guard refreshGeneration == refreshingGeneration else { return }
-            if let query {
-                guard currentSearchGeneration == searchGeneration,
-                      query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                else { return }
-            }
-            let viewport = lane == .friends || lane == .search ? friendsViewport : requestsViewport
-            let anchorID = viewport.anchorID ?? laneItems(lane).last?.id
-            let values = laneItems(lane)
-            let existingIDs = Set(values.map(\.id))
-            let additions = Set(page.projections.map { $0.userID.rawValue }).subtracting(existingIDs).count
-            let removedCount = max(0, values.count + additions - windowLimit(lane))
-            if let activeID = viewport.anchorID, values.prefix(removedCount).contains(where: { $0.id == activeID }) { return }
-            switch scope {
-            case .friends where query != nil:
-                appendUnique(makeItems(page.projections), to: &friendSearchResults)
-                friendSearchNextCursor = page.nextCursor
-            case .friends:
-                apply(page.projections, scope: .friends, appending: true)
-                friendsNextCursor = page.nextCursor
-            case .incomingRequests:
-                apply(page.projections, scope: .incomingRequests, appending: true)
-                incomingRequestsNextCursor = page.nextCursor
-            case .outgoingRequests:
-                apply(page.projections, scope: .outgoingRequests, appending: true)
-                outgoingRequestsNextCursor = page.nextCursor
-            }
-            let removed = trimWindow(lane)
-            rebuildAllItems()
-            reconcileViewports()
-            if removed { viewport.restore(to: anchorID ?? laneItems(lane).first?.id) }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard refreshGeneration == refreshingGeneration,
-                  query == nil || (currentSearchGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))
-            else { return }
-            handleReadFailure(error)
-            feedback = "无法加载更多联系人。"
-        }
-    }
-
-    private func trimWindow(_ lane: PageLane) -> Bool {
-        let excess = max(0, laneItems(lane).count - windowLimit(lane))
-        guard excess > 0 else { return false }
-        switch lane {
-        case .friends: friends.removeFirst(excess)
-        case .search: friendSearchResults.removeFirst(excess)
-        case .incoming: incomingRequests.removeFirst(excess)
-        case .outgoing: outgoingRequests.removeFirst(excess)
-        }
-        earlierLanes.insert(lane)
-        return true
-    }
-
-    private func loadEarlier(_ lane: PageLane, query: String? = nil) async {
-        guard earlierLanes.contains(lane), refreshOperation == nil, pageOperations[lane] == nil,
-              let first = laneItems(lane).first else { return }
-        if lane == .search { guard searchRefreshOperation == nil, loadedSearchQuery == query else { return } }
-        let operation = UUID(), generation = refreshingGeneration, queryGeneration = searchGeneration
-        let viewport = lane == .friends || lane == .search ? friendsViewport : requestsViewport
-        let capturedAnchorID = viewport.anchorID
-        pageOperations[lane] = operation
-        defer { if pageOperations[lane] == operation { pageOperations[lane] = nil } }
-        do {
-            let window = try await loadAnchoredWindow(lane: lane, query: query,
-                anchor: .init(updatedAt: first.updatedAt, targetUserID: first.userID), limit: windowLimit(lane),
-                precedingCount: windowLimit(lane) - 50, revalidateProfiles: false, includeTotalCount: false)
-            try Task.checkCancellation()
-            guard generation == refreshingGeneration,
-                  lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-            let otherRequestIDs: [String] = switch lane {
-            case .incoming: outgoingRequests.map(\.id)
-            case .outgoing: incomingRequests.map(\.id)
-            case .friends, .search: []
-            }
-            guard case let .ready(restorationID) = viewport.resolveRead(capturedAnchorID: capturedAnchorID,
-                returnedIDs: window.page.projections.map { $0.userID.rawValue } + otherRequestIDs,
-                fallback: window.page.projections.first?.userID.rawValue) else { return }
-            switch lane {
-            case .friends: friends = makeItems(window.page.projections); friendsNextCursor = window.page.nextCursor
-            case .search: friendSearchResults = makeItems(window.page.projections); friendSearchNextCursor = window.page.nextCursor
-            case .incoming: incomingRequests = makeItems(window.page.projections); incomingRequestsNextCursor = window.page.nextCursor
-            case .outgoing: outgoingRequests = makeItems(window.page.projections); outgoingRequestsNextCursor = window.page.nextCursor
-            }
-            setEarlier(window.hasEarlier, lane: lane)
-            rebuildAllItems()
-            reconcileViewports()
-            viewport.restore(to: restorationID)
-        } catch is CancellationError { return }
-        catch {
-            guard generation == refreshingGeneration,
-                  lane != .search || (queryGeneration == searchGeneration && query == searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-            handleReadFailure(error)
-            feedback = "无法加载前面的联系人。"
-        }
-    }
-
-    private func apply(
-        _ projections: [ContactProjection],
-        scope: ContactListScope,
-        appending: Bool
-    ) {
-        let items = makeItems(projections)
-        switch scope {
-        case .friends:
-            if appending { appendUnique(items, to: &friends) } else { friends = items }
-        case .incomingRequests:
-            if appending { appendUnique(items, to: &incomingRequests) } else { incomingRequests = items }
-        case .outgoingRequests:
-            if appending { appendUnique(items, to: &outgoingRequests) } else { outgoingRequests = items }
-        }
-        rebuildAllItems()
-    }
-
     private func makeItems(_ projections: [ContactProjection]) -> [ContactListItem] {
         projections.compactMap { projection -> ContactListItem? in
             let relationship: ContactListItem.Relationship
@@ -843,17 +447,5 @@ final class ContactsStore {
                 updatedAt: projection.updatedAt
             )
         }
-    }
-
-    private func appendUnique(_ incoming: [ContactListItem], to existing: inout [ContactListItem]) {
-        let existingIDs = Set(existing.map(\.id))
-        existing.append(contentsOf: incoming.filter { !existingIDs.contains($0.id) })
-    }
-
-    private func rebuildAllItems() {
-        allItems = Array(Dictionary(
-            (friends + incomingRequests + outgoingRequests + friendSearchResults).map { ($0.id, $0) },
-            uniquingKeysWith: { _, incoming in incoming }
-        ).values)
     }
 }

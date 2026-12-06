@@ -50,20 +50,15 @@ struct GatedConversationWindows: ConversationDataSource {
 
 }
 
-struct GatedContactWindows: ContactsReading {
+struct GatedContactDirectory: ContactsReading {
     let source: ContactsDataSource
     let gate: ListWindowReadGate
-    func contactProjectionPage(scope: ContactListScope, matching query: String?, before cursor: ClientRelationshipCursor?, limit: Int, includeTotalCount: Bool) async throws -> ContactProjectionPage {
-        let result = try await source.contactProjectionPage(scope: scope, matching: query, before: cursor, limit: limit, includeTotalCount: includeTotalCount)
+    func directory() async throws -> [ContactProjection] {
+        let result = try await source.directory()
         await gate.holdResult()
         return result
     }
     func hydrateRelationshipProfiles(for userIDs: [UserID]) async throws {
         try await source.hydrateRelationshipProfiles(for: userIDs)
-    }
-    func contactProjectionWindow(scope: ContactListScope, matching query: String?, around anchor: ClientRelationshipCursor, limit: Int, precedingCount: Int, includeTotalCount: Bool) async throws -> ContactProjectionWindow {
-        let result = try await source.contactProjectionWindow(scope: scope, matching: query, around: anchor, limit: limit, precedingCount: precedingCount, includeTotalCount: includeTotalCount)
-        await gate.holdResult()
-        return result
     }
 }

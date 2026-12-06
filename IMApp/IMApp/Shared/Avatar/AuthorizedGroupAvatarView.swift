@@ -3,7 +3,7 @@ import IMCore
 import SwiftUI
 
 /// Rows may reuse a live page-owned grant across tab and sheet transitions.
-/// Disk content alone never authorizes display after page exit or revocation.
+/// The local directory supplies previously displayed thumbnails while offline.
 struct AuthorizedGroupAvatarView: View {
     let roomID: RoomID
     var size: CGFloat = 36
@@ -17,14 +17,14 @@ struct AuthorizedGroupAvatarView: View {
     @State private var standalone = GroupAvatarDirectory()
 
     private var directory: GroupAvatarDirectory { pageScope?.groupDirectory ?? standalone }
-    private var displayed: AvatarPipeline.GroupSnapshot? {
-        guard let pipeline, !pipeline.isClosed, phase != .background else { return nil }
-        return directory.snapshot(roomID, pipeline: pipeline)
+    private var displayed: SendableImage? {
+        guard let pipeline, !pipeline.isClosed else { return nil }
+        return directory.image(roomID, pipeline: pipeline)
     }
 
     var body: some View {
         ZStack {
-            if let image = displayed?.image {
+            if let image = displayed {
                 Image(uiImage: image.image).resizable().scaledToFill()
             } else {
                 AvatarPlaceholder(symbol: "person.2.fill", title: fallbackTitle, size: size)
@@ -32,7 +32,7 @@ struct AuthorizedGroupAvatarView: View {
         }
         .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.32))
         #if DEBUG
-        .onChange(of: displayed?.image != nil, initial: true) { _, hasImage in
+        .onChange(of: displayed != nil, initial: true) { _, hasImage in
             displayObservation?(size, hasImage)
         }
         #endif
@@ -43,9 +43,6 @@ struct AuthorizedGroupAvatarView: View {
             guard phase == .active, let pipeline, !pipeline.isClosed,
                   pageScope == nil || pageScope?.activation != nil else { return }
             await directory.observe(roomID, pipeline: pipeline)
-        }
-        .onChange(of: phase) { _, phase in
-            if phase == .background { standalone.clear() }
         }
     }
 

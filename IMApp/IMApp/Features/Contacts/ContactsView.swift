@@ -50,14 +50,16 @@ struct ContactsRootView: View {
         }
         .task { await store.observeSocialProposals() }
         .task { await store.observeSocialOperations() }
-        .task { await store.observeProjectionChanges() }
-        .refreshable { await store.refresh(revalidateProfiles: true) }
     }
 
     private var contactList: some View {
-        List {
+        let friends = store.filteredFriends
+        return List {
             if let message = store.readFeedback {
-                Text(message).foregroundStyle(.secondary).accessibilityIdentifier("im.contacts.readFeedback")
+                VStack(alignment: .leading) {
+                    Text(message).foregroundStyle(.secondary).accessibilityIdentifier("im.contacts.readFeedback")
+                    Button("重试") { Task { await store.refresh() } }
+                }
             }
             if !searching {
                 shortcuts
@@ -71,13 +73,7 @@ struct ContactsRootView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 2, trailing: 20))
                 .listRowSeparator(.hidden)
 
-            if store.hasEarlierFriends {
-                Button("查看前面的好友") { Task { await store.loadEarlierFriends() } }
-                    .accessibilityIdentifier("im.contacts.friends.load-earlier")
-                Button("回到好友列表开头") { Task { await store.returnToFirstFriends() } }
-                    .accessibilityIdentifier("im.contacts.friends.return-to-first")
-            }
-            if store.filteredFriends.isEmpty {
+            if friends.isEmpty {
                 ContentUnavailableView {
                     Label(searching ? "未找到联系人" : "还没有好友",
                           systemImage: searching ? "magnifyingglass" : "person.2")
@@ -94,18 +90,14 @@ struct ContactsRootView: View {
                 }
                 .listRowSeparator(.hidden)
             } else {
-                ForEach(store.filteredFriends) { item in
+                ForEach(friends) { item in
                     NavigationLink(value: ContactsRoute.contact(item.userID)) {
                         ContactRow(item: item)
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .listRowSeparatorTint(VisualStyle.separator)
                     .accessibilityIdentifier("im.contacts.friend.\(item.id)")
-                    .id(item.id)
                     .modifier(ListViewportRow(viewport: store.friendsViewport, itemID: item.id, coordinateSpace: "im.contacts.friends.viewport"))
-                }
-                if store.canLoadMoreFriends {
-                    contactLoadMoreButton("加载更多好友") { await store.loadMoreFriends() }
                 }
             }
         }
@@ -115,15 +107,6 @@ struct ContactsRootView: View {
         .accessibilityIdentifier("im.contacts.list")
         .safeAreaInset(edge: .top) {
             SearchField(title: "搜索好友", text: $store.searchQuery, identifier: "im.contacts.search")
-        }
-        .task(id: store.searchQuery) {
-            guard !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                await store.refreshFriendSearch()
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            await store.refreshFriendSearch()
         }
         .authorPresentationPage(context: .list(profilePageID))
     }
@@ -172,26 +155,5 @@ struct ContactsRootView: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(count > 0 ? "\(count) 个待处理申请" : "")
-    }
-
-    private func contactLoadMoreButton(
-        _ title: String,
-        action: @escaping @MainActor @Sendable () async -> Void
-    ) -> some View {
-        HStack {
-            Spacer()
-            if store.isLoadingMoreContacts {
-                ProgressView().accessibilityLabel("正在加载更多联系人")
-            } else {
-                Button(title) { Task { await action() } }
-                    .onAppear {
-                        // A programmatic scroll to an anchor can materialize this
-                        // footer before the List has settled on its restored window.
-                        guard store.friendsViewport.restoration == nil else { return }
-                        Task { await action() }
-                    }
-            }
-            Spacer()
-        }
     }
 }

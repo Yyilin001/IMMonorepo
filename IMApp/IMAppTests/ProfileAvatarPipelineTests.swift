@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
-import IMClientKit
+@testable import IMClientKit
+@testable import IMClientRuntime
 import IMCore
 import Testing
 import UIKit
@@ -12,6 +13,90 @@ import os
 @MainActor
 @Suite("Profile avatar pixels and display authority", .timeLimit(.minutes(1)))
 struct ProfileAvatarPipelineTests {
+    @Test("重新打开数据库后离线显示头像，明确拒绝后移除，退出清理缩略图")
+    func offlineAvatarAfterRestart() async throws {
+        let f = try await ProfilePipelineFixture(directPeer: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let binding = LocalInstallationBinding(value: UUID()), url = f.root.appending(path: "display.sqlite")
+        func open(_ store: GRDBLocalSyncStore, _ thumbnails: LocalMediaThumbnailCache) async throws -> AvatarPipeline {
+            let journal = try await store.localProfileDisplayJournal(accountID: f.actor)
+            let pipeline = AvatarPipeline(
+                profiles: .init(actorUserID: f.actor, deviceID: f.device, reader: f.reader, localDisplayJournal: journal),
+                groups: .init(actorUserID: f.actor, deviceID: f.device, reader: NoProfileByteIO(), minimumRevision: { _ in 0 }),
+                files: f.files.downloader, thumbnails: thumbnails, localStore: store)
+            try await pipeline.prepareLocalDisplay()
+            return pipeline
+        }
+        let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: f.actor)
+        let firstCache = LocalMediaThumbnailCache(directories: [f.root])
+        let first = try await open(store, firstCache)
+        let page = await first.profiles.activate()
+        let initial = try await first.snapshot(key: f.key, activation: page, pixels: 192)
+        #expect(initial?.image != nil)
+        await first.close(); await firstCache.close(); try await store.close()
+
+        await f.reader.setOffline()
+        let reopened = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: f.actor)
+        let cache = LocalMediaThumbnailCache(directories: [f.root])
+        let pipeline = try await open(reopened, cache)
+        let id = try #require(pipeline.localDisplay?.avatarMediaID(for: f.key))
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        try await waitForProfilePage { scope.activation != nil }
+        let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
+        let visible = Task { await node.observe(pixels: 96) }
+        defer { visible.cancel() }
+        try await waitForProfilePage { node.image != nil }
+        #expect(node.localImage != nil)
+        await f.reader.rejectOnline()
+        await pipeline.projectionsChanged(.subjects(users: [f.key.userID.rawValue], rooms: []))
+        try await waitForProfilePage { node.image == nil && node.nickname == nil }
+        visible.cancel(); await visible.value
+        running.cancel(); await running.value
+        await pipeline.close(); await cache.close()
+        #expect(try await reopened.cachedLocalProfileDisplay(accountID: f.actor).avatarMediaID(for: f.key) == nil)
+        try await reopened.clearLocalProfileDisplays()
+        #expect(try await reopened.localAvatarThumbnail(id) == nil)
+        try await reopened.close(); try await f.files.close()
+    }
+
+    @Test("授权到期和断网均保留已保存的本地头像", arguments: [false, true])
+    func visibleAvatarRenewal(offline: Bool) async throws {
+        let f = try await ProfilePipelineFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        await f.reader.removeDownloadPlan()
+        await f.reader.shortenFirstLease(to: 1.6)
+        let thumbnails = LocalMediaThumbnailCache(directories: [f.root]), pipeline = f.pipeline(thumbnails)
+        try await pipeline.prepareLocalDisplay()
+        let scope = AuthorPresentationPageScope(context: .list(UUID()))
+        let running = Task { await scope.run(pipeline: pipeline) }
+        defer { running.cancel() }
+        try await waitForProfilePage { scope.activation != nil }
+        let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
+        let row = Task { await node.observe(pixels: 96) }
+        defer { row.cancel() }
+        try await waitForProfilePage { node.image != nil }
+        let old = try #require(scope.cachedSnapshot(key: f.key, pixels: 96, pipeline: pipeline)?.deadline)
+        if offline { await f.reader.setOffline() }
+        try #require(old < ContinuousClock.now + .seconds(3))
+        var gap = false
+        while ContinuousClock.now < old + .milliseconds(150) {
+            if node.image == nil { gap = true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!gap)
+        #expect(node.image != nil)
+        if !offline {
+            let renewed = try #require(scope.cachedSnapshot(key: f.key, pixels: 96, pipeline: pipeline))
+            #expect(renewed.deadline > old)
+            #expect(await f.reader.calls == 2)
+        }
+        row.cancel(); await row.value
+        running.cancel(); await running.value
+        await pipeline.close(); await thumbnails.close(); try await f.files.close()
+    }
+
     @Test("同一页的消息共享作者、图片和可见登记，最后一行离开前仍响应改名和撤权")
     func sharedAuthor() async throws {
         let f = try await ProfilePipelineFixture(directPeer: true)
@@ -117,6 +202,7 @@ struct ProfileAvatarPipelineTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         let thumbnails = LocalMediaThumbnailCache(directories: [f.root])
         let pipeline = f.pipeline(thumbnails)
+        try await pipeline.prepareLocalDisplay()
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -128,9 +214,10 @@ struct ProfileAvatarPipelineTests {
         window.isHidden = false
         try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == true } }
         try await Task.sleep(for: .milliseconds(50))
+        probe.frames.withLock { $0[0] = [] }
         probe.phase = .background
-        try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == false } }
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForProfilePage { probe.frames.withLock { $0[0]?.isEmpty == false } }
+        #expect(probe.frames.withLock { $0[0]?.contains(false) == false })
         probe.frames.withLock { $0[0] = [] }
         probe.phase = .active
         try await waitForProfilePage { probe.frames.withLock { $0[0]?.last == true } }
@@ -958,6 +1045,7 @@ private actor ProfilePipelineReader: ProfilePresentationReading {
     }
     func allowRefresh() { failRefresh = false; omitAllPlans = false }
     func setOffline() { offline = true }
+    func rejectOnline() { offline = false; denied = true }
     private var firstLifetime: TimeInterval?
     private var beforeRefresh: @Sendable () -> Void = {}
     func shortenFirstLease(to seconds: TimeInterval, beforeRefresh: @escaping @Sendable () -> Void = {}) {

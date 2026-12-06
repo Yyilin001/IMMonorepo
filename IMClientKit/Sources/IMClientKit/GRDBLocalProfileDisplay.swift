@@ -30,7 +30,7 @@ extension GRDBLocalSyncStore {
         try localProfileDisplayJournal(accountID: accountID).load()
     }
     public func clearLocalProfileDisplays() throws {
-        try databasePool.write { try $0.execute(sql: "DELETE FROM local_profile_display") }
+        try displayJournal.clear()
     }
 }
 
@@ -119,5 +119,11 @@ public struct LocalProfileDisplayJournal: Sendable {
     private func prune(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM local_profile_display WHERE lookup_key IN (SELECT lookup_key FROM local_profile_display WHERE value_json IS NOT NULL ORDER BY updated_at DESC LIMIT -1 OFFSET 4000)")
     }
-    func clear() throws { try pool.write { try $0.execute(sql: "DELETE FROM local_profile_display") } }
+    func clear() throws {
+        try pool.write { db in
+            try db.execute(sql: "DELETE FROM local_profile_display")
+            try db.execute(sql: "DELETE FROM local_group_avatar_display")
+            try db.execute(sql: "DELETE FROM local_avatar_thumbnails")
+        }
+    }
 }

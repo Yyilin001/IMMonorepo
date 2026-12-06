@@ -284,6 +284,7 @@ struct SignedInRootView: View {
                 }
             }
         }
+        .task(id: ObjectIdentifier(contactsStore)) { await contactsStore.observeProjectionChanges() }
         .task { await conversationStore.observeGroupCreation() }
         .authorPresentationPage(context: .list(signedInProfilePageID))
         .environment(\.resourceNavigation, rootNavigation)

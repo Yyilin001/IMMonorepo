@@ -2,7 +2,7 @@ import Foundation
 import IMClientKit
 import IMCore
 
-struct ContactListItem: Identifiable, Sendable {
+struct ContactListItem: Identifiable, Equatable, Sendable {
     enum Relationship: Equatable, Sendable {
         case friend
         case incomingRequest
@@ -27,30 +27,8 @@ struct ContactProjection: Sendable {
     let publicIdentity: PublicIdentity?
 }
 
-struct ContactProjectionPage: Sendable {
-    let projections: [ContactProjection]
-    let nextCursor: ClientRelationshipCursor?
-    let totalCount: Int?
-}
-
-struct ContactProjectionWindow: Sendable {
-    let page: ContactProjectionPage
-    let anchorID: String?
-    let hasEarlier: Bool
-}
-
 protocol ContactsReading: Sendable {
-    func contactProjectionPage(
-        scope: ContactListScope,
-        matching query: String?,
-        before cursor: ClientRelationshipCursor?,
-        limit: Int,
-        includeTotalCount: Bool
-    ) async throws -> ContactProjectionPage
-    func contactProjectionWindow(
-        scope: ContactListScope, matching query: String?, around anchor: ClientRelationshipCursor,
-        limit: Int, precedingCount: Int, includeTotalCount: Bool
-    ) async throws -> ContactProjectionWindow
+    func directory() async throws -> [ContactProjection]
     func hydrateRelationshipProfiles(for userIDs: [UserID]) async throws
 }
 
@@ -66,47 +44,13 @@ struct ContactsDataSource: ContactsReading {
         self.profiles = profiles
     }
 
-    func contactProjectionPage(
-        scope: ContactListScope,
-        matching query: String?,
-        before cursor: ClientRelationshipCursor?,
-        limit: Int,
-        includeTotalCount: Bool
-    ) async throws -> ContactProjectionPage {
-        let page = try await contacts.page(scope: scope, matching: query, before: cursor,
-            limit: limit, includeTotalCount: includeTotalCount)
-        return try await projectionPage(page)
-    }
-
-    func contactProjectionWindow(
-        scope: ContactListScope, matching query: String?, around anchor: ClientRelationshipCursor,
-        limit: Int, precedingCount: Int, includeTotalCount: Bool
-    ) async throws -> ContactProjectionWindow {
-        let window = try await contacts.window(scope: scope, matching: query, around: anchor,
-            limit: limit, precedingCount: precedingCount)
-        let page = try await projectionPage(window.page)
-        let total = includeTotalCount
-            ? try await contacts.page(scope: scope, matching: query, limit: 1, includeTotalCount: true).totalCount
-            : nil
-        return .init(
-            page: .init(projections: page.projections, nextCursor: page.nextCursor, totalCount: total),
-            anchorID: window.anchor?.targetUserID.rawValue,
-            hasEarlier: window.hasEarlier
-        )
-    }
-
-    private func projectionPage(_ page: ClientRelationshipPage) async throws -> ContactProjectionPage {
-        let profileViews = try await profiles.profileViews(userIDs: page.relationships.map(\.targetUserID))
-        let projections: [ContactProjection] = page.relationships.map {
-            ContactProjection(
-                userID: $0.targetUserID,
-                state: $0.state,
-                requestedByUserID: $0.requestedByUserID,
-                updatedAt: $0.updatedAt,
-                publicIdentity: profileViews[$0.targetUserID]?.publicIdentity
-            )
+    func directory() async throws -> [ContactProjection] {
+        try await contacts.directorySnapshot().map { row in
+            let relationship = row.relationship
+            return ContactProjection(userID: relationship.targetUserID, state: relationship.state,
+                requestedByUserID: relationship.requestedByUserID, updatedAt: relationship.updatedAt,
+                publicIdentity: row.identity)
         }
-        return .init(projections: projections, nextCursor: page.nextCursor, totalCount: page.totalCount)
     }
 
     func hydrateRelationshipProfiles(for userIDs: [UserID]) async throws {

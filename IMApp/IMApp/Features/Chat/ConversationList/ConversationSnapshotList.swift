@@ -7,16 +7,17 @@ struct ConversationSnapshotList: View {
     let store: ConversationListStore
     let query: String
     let navigation: RootNavigationStore
-    @State private var presentation = ConversationSnapshotPresentation()
+    @State var presentation = ConversationSnapshotPresentation()
+    @State private var position = ScrollPosition(edge: .top)
     @State private var openSwipe: ConversationSwipeSelection?
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
         let key = ConversationListSnapshot.Key(revision: store.listRevision, archived: store.isShowingArchived, query: query)
         let snapshot = presentation.snapshot
-        let visibleRows = snapshot.key?.archived == key.archived ? snapshot.rows : []
+        let visibleRows = key.sameList(as: snapshot.key) ? snapshot.rows : []
         Group {
-            if snapshot.key?.archived == key.archived, !snapshot.hasUnfilteredRows {
+            if key.sameList(as: snapshot.key), !snapshot.hasUnfilteredRows {
                 ConversationEmptyState(
                     title: key.archived ? "没有隐藏的聊天" : "暂无会话",
                     symbol: key.archived ? "archivebox" : "bubble.left.and.bubble.right",
@@ -34,15 +35,36 @@ struct ConversationSnapshotList: View {
                         }
                     }
                 }
-                .refreshable { await store.refresh() }
                 .modifier(ConversationSwipeContainer())
                 .scrollBounceBehavior(.always, axes: .vertical)
                 .accessibilityIdentifier("im.conversation.list")
-                .modifier(ListViewportContainer(viewport: store.viewport, coordinateSpace: "im.conversations.viewport",
-                                                  canRestore: snapshot.key == key))
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top > 20
+                } action: { _, awayFromTop in
+                    presentation.setOrderFrozen(awayFromTop)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if presentation.isOrderFrozen {
+                        Button {
+                            position.scrollTo(edge: .top)
+                        } label: {
+                            Label("回到顶部恢复排序", systemImage: "arrow.up")
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .accessibilityIdentifier("im.conversation.resume-order")
+                    }
+                }
             }
         }
-        .onChange(of: key, initial: true) { _, key in
+        .onChange(of: key, initial: true) { old, key in
+            if !key.sameList(as: old) {
+                openSwipe = nil
+                position.scrollTo(edge: .top)
+            }
             presentation.submit(.init(key: key, conversations: store.items, pending: store.directConversationRequests))
         }
         .task { await presentation.run() }
@@ -77,7 +99,6 @@ private struct ConversationSnapshotRow: View {
             .modifier(ConversationRowSwipe(item: item, selection: $openSwipe) { action in
                 await store.applySwipe(action, to: item.id)
             })
-            .modifier(ListViewportRow(viewport: store.viewport, itemID: item.id, coordinateSpace: "im.conversations.viewport"))
         case let .pending(request, status):
             Button {
                 navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))

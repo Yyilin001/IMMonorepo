@@ -11,13 +11,13 @@ struct FriendPickerView: View {
     @State private var query = ""
     @State private var selected: Set<String> = []
     @State private var selectedHandles: [String: String] = [:]
-    @State private var originalQuery = ""
     @State private var pageID = UUID()
     var body: some View {
         NavigationStack(path: $friendPickerPath) {
+            let candidates = store.friends(matching: query).filter { !excludedUserIDs.contains($0.id) }
             List {
-                if store.filteredFriends.isEmpty { Text("没有可选择的好友").foregroundStyle(.secondary) }
-                ForEach(store.filteredFriends.filter { !excludedUserIDs.contains($0.id) }) { friend in
+                if candidates.isEmpty { Text("没有可选择的好友").foregroundStyle(.secondary) }
+                ForEach(candidates) { friend in
                     Button {
                         guard let handle = friend.handle else { return }
                         if selected.contains(friend.id) { selected.remove(friend.id); selectedHandles[friend.id] = nil }
@@ -30,9 +30,6 @@ struct FriendPickerView: View {
                         }
                     }.buttonStyle(.plain).disabled(friend.handle == nil)
                         .accessibilityIdentifier("im.friend-picker.\(friend.id)")
-                }
-                if store.canLoadMoreFriends {
-                    ProgressView().onAppear { Task { await store.loadMoreFriends() } }
                 }
             }
             .groupedPageSurface()
@@ -48,14 +45,6 @@ struct FriendPickerView: View {
                         .disabled(selected.isEmpty)
                 }
             }
-            .task { originalQuery = store.searchQuery; store.searchQuery = ""; await store.refresh() }
-            .task(id: query) {
-                do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation() }
-                catch { return }
-                store.searchQuery = query
-                await store.refreshFriendSearch()
-            }
-            .onDisappear { store.searchQuery = originalQuery }
         }.authorPresentationPage(context: .list(pageID))
     }
 }

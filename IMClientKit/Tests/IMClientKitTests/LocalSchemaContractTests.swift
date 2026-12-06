@@ -19,10 +19,10 @@ struct LocalSchemaContractTests {
         let primary = try DatabasePool(path: url.path)
         let search = try DatabasePool(path: url.deletingPathExtension().appendingPathExtension("search.sqlite").path)
 
-        #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema"])
+        #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema", "localAvatarThumbnails"])
         #expect(try migrationIdentifiers(in: search) == ["createCurrentMessageSearchSchema"])
         let primaryObjectCount = try schemaObjectCount(in: primary)
-        #expect(primaryObjectCount == 283)
+        #expect(primaryObjectCount == 285)
         #expect(try schemaObjectExists(named: "local_profile_display_meta", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_directory", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_rotation", in: primary) == false)
@@ -30,7 +30,7 @@ struct LocalSchemaContractTests {
         #expect(try schemaObjectExists(named: "pending_forward_messages", in: primary) == false)
         // The current schema adds the common work/dependency journal and the
         // durable domain intents, message payloads and native background mappings.
-        for table in ["favorite_snapshots", "favorite_pending","account_room_heads", "local_profile_display", "operation_work", "member_administration_intents", "member_administration_ready", "member_administration_order", "operation_dependencies", "profile_intents", "own_profile_snapshot", "personal_preference_intents", "personal_preference_confirmed", "name_operations", "name_confirmed", "contact_alias_invalidations", "message_send_operations", "message_mutation_operations", "forward_plan_operations", "resource_import_active_admission", "resource_transfer_active_admission", "background_transfer_session", "background_transfer_tasks"] {
+        for table in ["local_avatar_thumbnails", "local_group_avatar_display", "favorite_snapshots", "favorite_pending","account_room_heads", "local_profile_display", "operation_work", "member_administration_intents", "member_administration_ready", "member_administration_order", "operation_dependencies", "profile_intents", "own_profile_snapshot", "personal_preference_intents", "personal_preference_confirmed", "name_operations", "name_confirmed", "contact_alias_invalidations", "message_send_operations", "message_mutation_operations", "forward_plan_operations", "resource_import_active_admission", "resource_transfer_active_admission", "background_transfer_session", "background_transfer_tasks"] {
             #expect(try schemaObjectExists(named: table, in: primary))
         }
         #expect(try schemaObjectExists(named: "pending_conversation_states", in: primary) == false)
@@ -40,7 +40,7 @@ struct LocalSchemaContractTests {
         }
         let primaryFingerprint = try schemaFingerprint(in: primary)
         // One canonical baseline includes durable account-local display facts.
-        #expect(primaryFingerprint == 0xe0def0a82d7a3b42)
+        #expect(primaryFingerprint == 0x35c880d81c655a30)
         #expect(try schemaObjectCount(in: search) == 6)
         #expect(try schemaFingerprint(in: search) == 0x6723192dc6632b1e)
 

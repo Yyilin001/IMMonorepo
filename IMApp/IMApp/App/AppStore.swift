@@ -1209,7 +1209,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
             let groupPresentations = realtime.resources.groupAvatars.presentations
             let pipeline = AvatarPipeline(profiles: presentations, groups: groupPresentations,
                 files: realtime.mediaCacheMaintenance, thumbnails: thumbnails,
-                authors: realtime.makeAuthorPresentationCoordinator(presentations))
+                authors: realtime.makeAuthorPresentationCoordinator(presentations), localStore: localStore)
             activation.onDiscard { await pipeline.close() }
             try await pipeline.prepareLocalDisplay()
             guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }

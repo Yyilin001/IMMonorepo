@@ -60,11 +60,31 @@ public actor GroupAvatarPresentationRepository {
     private var order: UInt64 = 0
     private var bytes = 0
     private var closed = false
+    private let localDisplay: LocalProfileDisplayJournal?
+    private var recentAvatars: [RoomID: GroupAvatarState] = [:]
+
+    public func localAvatarID(for room: RoomID) async -> MediaID? {
+        guard !closed else { return nil }
+        if let localDisplay { return try? localDisplay.groupAvatarID(room) }
+        guard let floor = try? await minimumRevision(room), let state = recentAvatars[room], state.revision >= floor else { return nil }
+        return state.mediaID
+    }
+
+    private func remember(_ state: GroupAvatarState?, room: RoomID) {
+        if let localDisplay {
+            try? localDisplay.saveGroupAvatar(room, state: state)
+        } else {
+            recentAvatars[room] = state
+            if recentAvatars.count > 256, let old = recentAvatars.keys.first { recentAvatars[old] = nil }
+        }
+    }
     private let maximumBytes = 2 * 1_024 * 1_024
 
     public init(actorUserID: UserID, deviceID: DeviceID, reader: any GroupAvatarPresentationReading,
                 minimumRevision: @escaping @Sendable (RoomID) async throws -> UInt64,
+                localDisplay: LocalProfileDisplayJournal? = nil,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+        self.localDisplay = localDisplay
         self.actorUserID = actorUserID; self.deviceID = deviceID; self.reader = reader
         self.minimumRevision = minimumRevision; self.now = now
     }
@@ -301,6 +321,7 @@ public actor GroupAvatarPresentationRepository {
                 guard let oldest = access.min(by: { $0.value.deadline < $1.value.deadline }) else { break }
                 removeAccess(oldest.key)
             }
+            remember(value.state, room: room)
             access[room] = .init(value: value, deadline: instant.advanced(by: .seconds(remaining)), byteDeadline: byteDeadline,
                                  cost: cost, avatarRefreshNotBefore: avatarRefreshNotBefore)
             bytes += cost; cooldowns.removeValue(forKey: room)
@@ -311,6 +332,7 @@ public actor GroupAvatarPresentationRepository {
         } catch {
             if error as? GroupAvatarPresentationError == .staleRevision || error as? GroupAvatarReadError == .forbidden
                 || error as? ClientMediaTransferError == .authorizationUnavailable {
+                remember(nil, room: room)
                 removeAccess(room); revokeVisibleAccess(room)
             }
             // Only a definite denial or explicit server backoff suppresses new

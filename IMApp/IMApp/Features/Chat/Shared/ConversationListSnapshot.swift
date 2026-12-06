@@ -21,6 +21,10 @@ struct ConversationListSnapshot: Equatable, Sendable {
         let revision: UInt64
         let archived: Bool
         let query: String
+
+        func sameList(as other: Key?) -> Bool {
+            archived == other?.archived && query == other?.query
+        }
     }
 
     struct Input: Sendable {
@@ -36,7 +40,8 @@ struct ConversationListSnapshot: Equatable, Sendable {
 }
 
 actor ConversationListSnapshotBuilder {
-    func build(_ input: ConversationListSnapshot.Input) throws -> ConversationListSnapshot {
+    func build(_ input: ConversationListSnapshot.Input,
+               preserving previous: ConversationListSnapshot? = nil) throws -> ConversationListSnapshot {
         let query = input.key.query.trimmingCharacters(in: .whitespacesAndNewlines)
         var rows: [ConversationListSnapshot.Row] = []
         if !input.key.archived && !input.pending.isEmpty {
@@ -55,6 +60,20 @@ actor ConversationListSnapshotBuilder {
                 rows.append(.conversation(item))
             }
         }
+        // 只继承行顺序。摘要、未读数、权限和筛选结果始终取本次读取。
+        if let previous, input.key.sameList(as: previous.key) {
+            var remaining = Dictionary<String, Int>(minimumCapacity: rows.count)
+            for index in rows.indices { remaining[rows[index].id] = index }
+            var stable: [ConversationListSnapshot.Row] = []
+            stable.reserveCapacity(rows.count)
+            for old in previous.rows {
+                if let index = remaining.removeValue(forKey: old.id) { stable.append(rows[index]) }
+            }
+            if !remaining.isEmpty {
+                for row in rows where remaining[row.id] != nil { stable.append(row) }
+            }
+            rows = stable
+        }
         try Task.checkCancellation()
         return .init(key: input.key, hasUnfilteredRows: hasRows, rows: rows)
     }
@@ -64,6 +83,8 @@ actor ConversationListSnapshotBuilder {
 @Observable
 final class ConversationSnapshotPresentation {
     private(set) var snapshot = ConversationListSnapshot.empty
+    private(set) var isOrderFrozen = false
+    @ObservationIgnored private var orderGeneration: UInt64 = 0
     @ObservationIgnored private let builder = ConversationListSnapshotBuilder()
     @ObservationIgnored private let frames: ConversationFrameDriver
     @ObservationIgnored private var latestInput: ConversationListSnapshot.Input?
@@ -75,8 +96,25 @@ final class ConversationSnapshotPresentation {
     init(frames: ConversationFrameDriver = .init()) { self.frames = frames }
 
     func submit(_ next: ConversationListSnapshot.Input) {
+        if !next.key.sameList(as: latestInput?.key) {
+            isOrderFrozen = false
+            invalidateOrder()
+        }
         latestInput = next
         input?.yield(next)
+    }
+
+    /// 手指松开后继续保持顺序，只有回到顶部才重新采用最新排序。
+    func setOrderFrozen(_ frozen: Bool) {
+        guard frozen != isOrderFrozen else { return }
+        isOrderFrozen = frozen
+        invalidateOrder()
+        if let latestInput { input?.yield(latestInput) }
+    }
+
+    private func invalidateOrder() {
+        orderGeneration &+= 1
+        pending = nil
     }
 
     /// 页面拥有一个长生命周期消费者。高频输入只替换待处理项，不反复取消构建或饿死显示帧。
@@ -98,9 +136,14 @@ final class ConversationSnapshotPresentation {
         }
         for await next in channel.stream {
             do {
-                let ready = try await builder.build(next)
+                guard next.key.sameList(as: latestInput?.key) else { continue }
+                let generation = orderGeneration
+                // 同帧内连续新增的会话也要保持先后顺序。切换模式时从屏幕当前顺序开始。
+                let previous = isOrderFrozen ? (pending ?? snapshot) : nil
+                let ready = try await builder.build(next, preserving: previous)
                 try Task.checkCancellation()
                 guard session == token else { return }
+                guard generation == orderGeneration else { continue }
                 pending = ready
                 stagedCount &+= 1
                 frames.requestFrame { [weak self] in self?.commitFrame() }
@@ -113,6 +156,8 @@ final class ConversationSnapshotPresentation {
         guard let pending else { return }
         self.pending = nil
         snapshot = pending
+        // 空列表可能直接移除滚动视图，此时不会再收到回到顶部的几何变化。
+        if pending.rows.isEmpty && isOrderFrozen { setOrderFrozen(false) }
     }
 }
 

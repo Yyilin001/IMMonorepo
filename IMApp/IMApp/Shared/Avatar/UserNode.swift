@@ -10,6 +10,9 @@ final class UserNode {
     private var displayedName: String?
     private var displayedIdentity: PublicIdentity?
     private var displayedImage: SendableImage?
+    private(set) var localImage: SendableImage?
+    @ObservationIgnored private var mediaID: MediaID?
+    @ObservationIgnored private var localRead: Task<Void, Never>?
 
     // iOS 恢复进程时，首次绘制可能早于到期任务。
     private var expired: Bool { live.map { $0.deadline <= .now } ?? false }
@@ -23,7 +26,7 @@ final class UserNode {
     }
     var image: SendableImage? {
         let value = displayedImage
-        return expired ? nil : value
+        return localImage ?? (expired ? nil : value)
     }
     private(set) var local: LocalProfileDisplaySnapshot.Value?
 
@@ -45,13 +48,17 @@ final class UserNode {
         local = value
         displayedName = directory == nil ? snapshot?.name : value?.name
         displayedIdentity = directory == nil ? snapshot?.identity : value?.identity
-        displayedImage = directory == nil || value != nil ? snapshot?.image : nil
+        displayedImage = directory == nil ? snapshot?.image : nil
+        let id = directory?.avatarMediaID(for: key)
+        mediaID = id
+        localImage = id.flatMap { pipeline.localImages.cached($0) }
         live = snapshot
         scheduleExpiry(snapshot?.deadline)
     }
 
     deinit {
         worker?.cancel()
+        localRead?.cancel()
         expiry?.cancel()
     }
 
@@ -63,11 +70,32 @@ final class UserNode {
         let current = allowed && live.map({ $0.deadline > .now }) == true ? live : nil
         let name = directory == nil ? current?.name : value?.name
         let profile = directory == nil ? current?.identity : value?.identity
-        let pixels = directory == nil || value != nil ? current?.image : nil
+        let pixels = directory == nil ? current?.image : nil
+        updateLocalImage(directory?.avatarMediaID(for: key))
         if local != value { local = value }
         if displayedName != name { displayedName = name }
         if displayedIdentity != profile { displayedIdentity = profile }
         if displayedImage?.image !== pixels?.image { displayedImage = pixels }
+    }
+
+    private func updateLocalImage(_ id: MediaID?) {
+        if mediaID != id {
+            localRead?.cancel()
+            localRead = nil
+            mediaID = id
+            localImage = id.flatMap { pipeline?.localImages.cached($0) }
+        }
+        guard let id, let pipeline, !pipeline.isClosed else { return }
+        if let image = pipeline.localImages.cached(id) {
+            if localImage?.image !== image.image { localImage = image }
+        } else if localImage == nil, localRead == nil, (requestedSize ?? 0) > 0 {
+            localRead = Task { [weak self] in
+                let image = await pipeline.localImages.load(id)
+                guard !Task.isCancelled, let self, self.mediaID == id, !pipeline.isClosed else { return }
+                if self.localImage == nil { self.localImage = image }
+                self.localRead = nil
+            }
+        }
     }
 
     private func publish(_ value: AvatarPipeline.Snapshot?) {
@@ -97,6 +125,7 @@ final class UserNode {
         let size = pixels.map { max(192, $0) } ?? 0
         let old = requestedSize
         viewers[size, default: 0] += 1
+        if old != requestedSize { updateLocalImage(mediaID) }
         if old != requestedSize { restart() }
         defer {
             let old = requestedSize
@@ -191,6 +220,10 @@ final class UserDirectory {
 
     func updateDisplay() {
         for entry in entries.values { entry.node?.updateDisplay() }
+    }
+
+    func imageAvailable(for profile: ProfileViewLookupKey) {
+        for (key, entry) in entries where key.profile == profile { entry.node?.updateDisplay() }
     }
 
     func refreshIdle(_ key: ProfileViewLookupKey, scope: AuthorPresentationPageScope) {
