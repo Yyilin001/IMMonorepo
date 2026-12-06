@@ -28,6 +28,12 @@ struct ProfileAvatarPipelineTests {
             return pipeline
         }
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: f.actor)
+        let relationship = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString),
+            projectionKind: "relationship", payload: JSONSerialization.data(withJSONObject: [
+                "target_user_id": f.key.userID.rawValue, "state": "accepted", "updated_at_ms": 1_750_000_000_000
+            ]))
+        _ = try await store.apply(.init(generation: 1, records: [relationship], nextSyncToken: .init("friend"),
+            receipt: .init("friend-receipt"), hasMore: false, capabilityProfile: "base"))
         let firstCache = LocalMediaThumbnailCache(directories: [f.root])
         let first = try await open(store, firstCache)
         let page = await first.profiles.activate()
@@ -45,6 +51,14 @@ struct ProfileAvatarPipelineTests {
         defer { running.cancel() }
         try await waitForProfilePage { scope.activation != nil }
         let node = pipeline.users.node(for: f.key, scope: scope, pipeline: pipeline, pixels: 96)
+        // 不启动行任务、不等待下一帧，首次读取就必须有本地头像和名字。
+        #expect(node.image != nil)
+        #expect(node.nickname != nil)
+        let anotherPage = AuthorPresentationPageScope(context: .list(UUID()))
+        let contact = ProfileViewLookupKey(userID: f.key.userID, context: .relationship)
+        let other = pipeline.users.node(for: contact, scope: anotherPage, pipeline: pipeline, pixels: 48)
+        #expect(other.nickname == node.nickname)
+        #expect(other.image?.image === node.image?.image)
         let visible = Task { await node.observe(pixels: 96) }
         defer { visible.cancel() }
         try await waitForProfilePage { node.image != nil }

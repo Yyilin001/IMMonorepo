@@ -50,15 +50,27 @@ struct LocalProfileDisplayBasics: Codable, Sendable {
     }
 }
 
+/// 仅为本机已有关系或可读私聊提供首帧资料，不授予任何网络读取权限。
+struct LocalDirectoryProfile: Sendable {
+    let identity: PublicIdentity?
+    let revision: UInt64
+    let avatar: MediaID?
+    let isContact: Bool
+    let hasDirectRoom: Bool
+}
+
 public struct LocalProfileDisplaySnapshot: Sendable {
     public let records: [ProfileViewLookupKey: LocalProfileDisplay]
     public let deniedKeys: Set<ProfileViewLookupKey>
     public let deniedUsers: Set<UserID>
     let basics: [UserID: LocalProfileDisplayBasics]
+    let directory: [UserID: LocalDirectoryProfile]
 
     init(records: [ProfileViewLookupKey: LocalProfileDisplay] = [:],
          deniedKeys: Set<ProfileViewLookupKey> = [], deniedUsers: Set<UserID> = [],
-         basics: [UserID: LocalProfileDisplayBasics] = [:]) {
+         basics: [UserID: LocalProfileDisplayBasics] = [:],
+         directory: [UserID: LocalDirectoryProfile] = [:]) {
+        self.directory = directory
         self.records = records; self.deniedKeys = deniedKeys; self.deniedUsers = deniedUsers
         var merged = basics
         // 已保存的用户资料包含最近一次确认的头像。旧范围可能版本相同却缺少头像，
@@ -74,25 +86,44 @@ public struct LocalProfileDisplaySnapshot: Sendable {
         public let name: String
         public let identity: PublicIdentity
     }
-    /// 只展示该范围曾获得的头像。其他范围观察到删除或换图后，不再复用旧图。
+    private func entry(for key: ProfileViewLookupKey) -> LocalDirectoryProfile? {
+        guard let entry = directory[key.userID] else { return nil }
+        switch key.context {
+        case .relationship: return entry.isContact ? entry : nil
+        case .directConversation: return entry.hasDirectRoom ? entry : nil
+        case .room, .groupJoinReview: return nil
+        }
+    }
+
     public func avatarMediaID(for key: ProfileViewLookupKey) -> MediaID? {
-        guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID),
-              let id = records[key]?.avatarMediaID, basics[key.userID]?.avatarMediaID == id else { return nil }
+        guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID) else { return nil }
+        let basic = basics[key.userID]
+        if let entry = entry(for: key) {
+            // 联系人和私聊共享本地头像。更新版本已移除头像时不能退回旧图。
+            if let basic, basic.profileRevision.rawValue >= entry.revision { return basic.avatarMediaID }
+            return entry.avatar
+        }
+        guard let id = records[key]?.avatarMediaID, basic?.avatarMediaID == id else { return nil }
         return id
     }
+
     public func value(for key: ProfileViewLookupKey) -> Value? {
-        guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID),
-              let publicProfile = basics[key.userID] else { return nil }
-        // Public names and the current account's own contact remarks are shared
-        // by contact/direct screens. A room uses remarks only where its exact
-        // presentation allowed them; group nicknames never cross rooms.
+        guard !deniedKeys.contains(key), !deniedUsers.contains(key.userID) else { return nil }
+        let basic = basics[key.userID]
+        let projected = entry(for: key)
+        let identity: PublicIdentity
+        if let basic, basic.profileRevision.rawValue >= (projected?.revision ?? 0) {
+            identity = basic.identity
+        } else if let local = projected?.identity {
+            identity = local
+        } else { return nil }
         let scoped = records[key]
         let permitsRemark: Bool = switch key.context {
         case .directConversation, .relationship: true
         case .room, .groupJoinReview: scoped?.alias != nil
         }
-        let name = (permitsRemark ? publicProfile.alias?.remarkName : nil)
-            ?? scoped?.member?.groupNickname ?? publicProfile.identity.displayName
-        return .init(name: name, identity: publicProfile.identity)
+        let name = (permitsRemark ? basic?.alias?.remarkName : nil)
+            ?? scoped?.member?.groupNickname ?? identity.displayName
+        return .init(name: name, identity: identity)
     }
 }

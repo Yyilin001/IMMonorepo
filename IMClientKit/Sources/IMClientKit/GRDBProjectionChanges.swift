@@ -26,6 +26,7 @@ final class ProjectionTransactionObserver: TransactionObserver {
     private static let presentationColumns = [
         "profile_views": "user_id", "profile_invalidations": "user_id",
         "relationship_projections": "target_user_id",
+        "direct_room_profile_projections": "target_user_id", "direct_room_identities": "target_user_id",
         "group_avatar_invalidations": "room_id", "group_member_roles": "room_id"
     ]
     private var presentationRows: [String: Set<Int64>]? = [:]
@@ -184,7 +185,9 @@ final class ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: .conversations, requiresImmediateRefresh: false)
         case "message_projections":
             return .init(scopes: [.conversations, .conversationTimeline], requiresImmediateRefresh: kind != .insert)
-        case "room_profile_projections", "direct_room_profile_projections", "direct_room_identities":
+        case "direct_room_profile_projections", "direct_room_identities":
+            return .init(scopes: [.conversations, .conversationDetails, .presentations], requiresImmediateRefresh: kind != .insert)
+        case "room_profile_projections":
             return .init(scopes: [.conversations, .conversationDetails], requiresImmediateRefresh: kind != .insert)
         // 资料由共享节点发布，改名和头像变化无需重读消息时间线。
         case "profile_views", "profile_invalidations":

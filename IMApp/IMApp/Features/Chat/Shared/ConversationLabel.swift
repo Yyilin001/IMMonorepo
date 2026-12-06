@@ -2,8 +2,7 @@ import IMClientKit
 import IMCore
 import SwiftUI
 
-/// Private conversation labels carry only a lookup key. Profile strings stay
-/// in the memory-only, expiring presentation pipeline.
+/// 私聊只携带资料键，名称和头像统一由当前账号的本地目录提供。
 enum ConversationLabel: Hashable, Sendable {
     case group(String)
     case profile(ProfileViewLookupKey)

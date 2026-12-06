@@ -5,6 +5,32 @@ import IMCore
 extension GRDBLocalSyncStore {
     package nonisolated var displayJournal: LocalProfileDisplayJournal { .init(pool: databasePool) }
 
+    /// 缩略图表按账号限制为 32 MiB。启动时一次读取压缩数据，列表首帧无需逐行查库。
+    public func localAvatarData() throws -> [(MediaID, Data)] {
+        try databasePool.read { db in
+            try Row.fetchAll(db, sql: "SELECT media_id,image FROM local_avatar_thumbnails ORDER BY saved_at,rowid").map {
+                (try MediaID($0["media_id"] as String), $0["image"] as Data)
+            }
+        }
+    }
+
+    public func localGroupAvatarIDs() throws -> [RoomID: MediaID] {
+        try databasePool.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT a.room_id,a.media_id FROM local_group_avatar_display a
+                JOIN room_profile_projections r USING(room_id)
+                LEFT JOIN group_avatar_invalidations i USING(room_id)
+                LEFT JOIN room_membership_states m USING(room_id)
+                LEFT JOIN room_event_authorizations e USING(room_id)
+                WHERE r.is_group_event_authorized=1 AND coalesce(m.is_member,1)=1
+                  AND coalesce(e.is_authorized,1)=1 AND a.revision>=coalesce(i.revision,0)
+                """)
+            return try Dictionary(uniqueKeysWithValues: rows.map {
+                (try RoomID($0["room_id"] as String), try MediaID($0["media_id"] as String))
+            })
+        }
+    }
+
     public func localAvatarThumbnail(_ mediaID: MediaID) throws -> Data? {
         try databasePool.read { db in
             try Data.fetchOne(db, sql: "SELECT image FROM local_avatar_thumbnails WHERE media_id=?", arguments: [mediaID.rawValue])

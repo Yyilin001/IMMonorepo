@@ -16,6 +16,7 @@ final class OfflineProjectionPresentation {
     private(set) var isLoading = false
     private var conversationCursor: ClientConversationListCursor?
     private var timelineCursor: ClientTimelineCursor?
+    private var groupMedia: [RoomID: MediaID] = [:]
     private let images: LocalAvatarImages
     private let store: GRDBLocalSyncStore
     private let validate: @Sendable () async throws -> Void
@@ -47,11 +48,14 @@ final class OfflineProjectionPresentation {
         var allowed: [ClientConversationListEntry] = []
         for row in page.entries where try await store.roomAllowsLocalRead(roomID: row.roomID) { allowed.append(row) }
         let profile = try await store.ownProfileSnapshot(accountID: userID)
+        if localProfiles == nil { try await images.prepare() }
+        let groups = try await store.localGroupAvatarIDs()
         let localProfiles = try await store.cachedLocalProfileDisplay(accountID: userID)
         try await requireTrust()
         try Task.checkCancellation()
         guard !closed, generation == started else { throw CancellationError() }
         // Reuse local display facts without introducing network/media ports.
+        groupMedia = groups
         self.localProfiles = localProfiles
         conversations = allowed; conversationCursor = page.nextCursor; ownProfile = profile
     }
@@ -75,19 +79,19 @@ final class OfflineProjectionPresentation {
             messages = []; timelineCursor = nil; feedback = "无法读取此会话的本地内容。"
         }
     }
-    fileprivate func avatar(_ source: OfflineAvatar.Source) async -> SendableImage? {
+    fileprivate func avatar(_ source: OfflineAvatar.Source) -> SendableImage? {
         let id: MediaID?
         switch source {
         case .user(let key): id = localProfiles?.avatarMediaID(for: key)
-        case .group(let room): id = try? await store.localGroupAvatarID(room)
+        case .group(let room): id = groupMedia[room]
         }
         guard !closed, let id else { return nil }
-        let image = await images.load(id)
-        return closed ? nil : image
+        return images.cached(id)
     }
 
     func invalidate() {
         closed = true; generation &+= 1
+        groupMedia.removeAll()
         conversations = []; messages = []; ownProfile = nil; localProfiles = nil; feedback = nil; isLoading = false
     }
 }
@@ -99,12 +103,11 @@ private struct OfflineAvatar: View {
     }
     let presentation: OfflineProjectionPresentation
     let source: Source
-    @State private var loaded: (Source, SendableImage)?
 
     var body: some View {
         Group {
-            if let loaded, loaded.0 == source {
-                Image(uiImage: loaded.1.image).resizable().scaledToFill()
+            if let image = presentation.avatar(source) {
+                Image(uiImage: image.image).resizable().scaledToFill()
             } else {
                 AvatarPlaceholder(size: 36)
             }
@@ -112,10 +115,7 @@ private struct OfflineAvatar: View {
         .frame(width: 36, height: 36)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityHidden(true)
-        .task(id: source) {
-            let value = await presentation.avatar(source)
-            if !Task.isCancelled { loaded = value.map { (source, $0) } }
-        }
+
     }
 }
 

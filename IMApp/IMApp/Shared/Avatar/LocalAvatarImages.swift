@@ -14,9 +14,10 @@ actor LocalAvatarStorage {
         return .init(image: image.preparingForDisplay() ?? image)
     }
 
-    func save(_ image: SendableImage, id: MediaID) async {
-        guard !Task.isCancelled, let data = image.image.pngData(), !Task.isCancelled else { return }
+    func save(_ image: SendableImage, id: MediaID) async -> Data? {
+        guard !Task.isCancelled, let data = image.image.pngData(), !Task.isCancelled, data.count <= 256 * 1024 else { return nil }
         try? await store.saveLocalAvatarThumbnail(data, mediaID: id)
+        return data
     }
 }
 
@@ -26,6 +27,30 @@ final class LocalAvatarImages {
     private let images = NSCache<NSString, UIImage>()
     private var writes: [MediaID: Task<Void, Never>] = [:]
     private var closed = false
+    private var compressed: [MediaID: Data] = [:]
+    private var order: [MediaID] = []
+    private var bytes = 0
+
+    func prepare() async throws {
+        guard let storage else { return }
+        let entries = try await storage.store.localAvatarData()
+        guard !closed else { return }
+        for (id, data) in entries { keep(data, id: id) }
+    }
+
+    private func keep(_ data: Data, id: MediaID) {
+        guard !closed, compressed[id] == nil else { return }
+        compressed[id] = data
+        order.append(id)
+        bytes += data.count
+        while bytes > 32 * 1024 * 1024 {
+            bytes -= compressed.removeValue(forKey: order.removeFirst())?.count ?? 0
+        }
+    }
+
+    func groupIDs() async throws -> [RoomID: MediaID]? {
+        try await storage?.store.localGroupAvatarIDs()
+    }
 
     init(store: GRDBLocalSyncStore?) {
         storage = store.map(LocalAvatarStorage.init)
@@ -34,7 +59,13 @@ final class LocalAvatarImages {
     }
 
     func cached(_ id: MediaID) -> SendableImage? {
-        images.object(forKey: id.rawValue as NSString).map { .init(image: $0) }
+        guard !closed else { return nil }
+        if let image = images.object(forKey: id.rawValue as NSString) { return .init(image: image) }
+        // UIImage 保留压缩源，像素按需解码。内存缓存被淘汰时也无需先显示占位。
+        guard let data = compressed[id], let image = UIImage(data: data) else { return nil }
+        let value = SendableImage(image: image)
+        insert(value, id: id)
+        return value
     }
 
     private func insert(_ image: SendableImage, id: MediaID) {
@@ -56,13 +87,14 @@ final class LocalAvatarImages {
         insert(image, id: id)
         guard let storage, writes[id] == nil else { return }
         writes[id] = Task { [weak self] in
-            await storage.save(image, id: id)
+            if let data = await storage.save(image, id: id) { self?.keep(data, id: id) }
             self?.writes[id] = nil
         }
     }
 
     func close() async {
         closed = true
+        compressed.removeAll(); order.removeAll(); bytes = 0
         images.removeAllObjects()
         for task in writes.values { await task.value }
     }

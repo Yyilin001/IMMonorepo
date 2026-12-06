@@ -36,7 +36,34 @@ final class AvatarPipeline {
         didSet { users.updateDisplay() }
     }
     @ObservationIgnored private var localDisplayTask: Task<Void, Never>?
+    private var groupMedia: [RoomID: MediaID] = [:]
+    private var groupRevision: UInt64 = 0
+
+    func cachedGroupImage(_ room: RoomID) -> SendableImage? {
+        guard !isClosed, let id = groupMedia[room] else { return nil }
+        return localImages.cached(id)
+    }
+
+    func updateGroupImage(_ room: RoomID, id: MediaID?) {
+        guard !isClosed else { return }
+        groupRevision &+= 1
+        // 相同媒体也可能刚完成首次解码，所有页面都要看到这次发布。
+        groupMedia[room] = id
+    }
+
+    private func reloadGroupImages() async throws {
+        while !Task.isCancelled {
+            let revision = groupRevision
+            guard let ids = try await localImages.groupIDs(), !isClosed else { return }
+            guard revision == groupRevision else { continue }
+            if groupMedia != ids { groupMedia = ids }
+            return
+        }
+    }
+
     func prepareLocalDisplay() async throws {
+        try await localImages.prepare()
+        try await reloadGroupImages()
         localDisplay = try await profiles.restoreLocalDisplay()
         let updates = try await profiles.localDisplayUpdates()
         localDisplayTask?.cancel()
@@ -179,6 +206,8 @@ final class AvatarPipeline {
         if renew { await authors?.renewAuthorization() }
         do { try await reloadLocalDisplay() }
         catch { localDisplay = nil }
+        do { try await reloadGroupImages() }
+        catch { groupMedia.removeAll() }
     }
 
     func close() async {
@@ -186,6 +215,7 @@ final class AvatarPipeline {
         users.close()
         localDisplayTask?.cancel()
         await localDisplayTask?.value; localDisplayTask = nil; localDisplay = nil
+        groupMedia.removeAll()
         await localImages.close()
         await authors?.close()
         await profiles.close()
@@ -203,8 +233,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Chat rows borrow their page activation; other rows own one. Leaving or
-/// backgrounding hides protected pixels before asynchronous cleanup completes.
+/// 页面管理在线读取，首帧和后台均可直接使用账号本地资料。
 struct AuthorizedAvatarView: View {
     let key: ProfileViewLookupKey
     var showsName = false

@@ -23,15 +23,51 @@ struct LocalProfileDisplayTests {
                 """, arguments: [room.rawValue, UUID().uuidString, f.actor.rawValue])
         }
         #expect(try await f.store.localGroupAvatarID(room) == media)
+        #expect(try await f.store.localGroupAvatarIDs()[room] == media)
         try await f.store.databasePool.write { db in
             try db.execute(sql: "INSERT INTO group_avatar_invalidations VALUES (?, 2, 2, 0, 'event', zeroblob(32))",
                            arguments: [room.rawValue])
         }
         #expect(try await f.store.localGroupAvatarID(room) == nil)
+        #expect(try await f.store.localGroupAvatarIDs()[room] == nil)
         try f.journal.saveGroupAvatar(room, state: GroupAvatarState(roomID: room, mediaID: media, revision: 2))
         #expect(try await f.store.localGroupAvatarID(room) == media)
         try f.journal.saveGroupAvatar(room, state: nil)
         #expect(try await f.store.localGroupAvatarID(room) == nil)
+        try await f.store.close()
+    }
+
+    @Test("本地联系人和私聊首次读取共享身份，拒绝展示后不从本地关系恢复")
+    func directoryBeforeOnlinePresentation() async throws {
+        let f = try await Fixture(); defer { try? FileManager.default.removeItem(at: f.directory) }
+        let user = f.key.userID, room = RoomID(uuid: UUID()), media = MediaID(uuid: UUID())
+        let contact = ProfileViewLookupKey(userID: user, context: .relationship)
+        let identity = try PublicIdentity(userID: user, handle: .init("local_user"), displayName: "本地联系人", accountKind: .regular)
+        try await f.store.cacheDirectRoomIdentity(roomID: room, publicIdentity: identity, roomCreatedAt: .now)
+        try await f.store.databasePool.write { db in
+            try db.execute(sql: "INSERT INTO relationship_projections VALUES (?, 'accepted', NULL, 1)", arguments: [user.rawValue])
+        }
+        let initial = try f.journal.load()
+        #expect(initial.value(for: f.key)?.identity == identity)
+        #expect(initial.value(for: contact)?.identity == identity)
+        let rev = try #require(ProfileRevision(rawValue: 2))
+        try await f.store.saveProfileView(.init(userID: user, publicIdentity: identity, avatar: .init(mediaID: media),
+            state: .active, revision: rev, visibilityRevision: rev))
+        let repository = f.repository(Reader(actor: f.actor, device: f.device))
+        let local = try await repository.restoreLocalDisplay()
+        #expect(local.avatarMediaID(for: contact) == media)
+        #expect(local.avatarMediaID(for: f.key) == media)
+        let unrelated = ProfileViewLookupKey(userID: user, context: .room(.init(uuid: UUID())))
+        #expect(local.value(for: unrelated) == nil)
+        #expect(local.avatarMediaID(for: unrelated) == nil)
+        try f.journal.deny(contact)
+        let denied = try await repository.restoreLocalDisplay()
+        #expect(denied.value(for: contact) == nil)
+        #expect(denied.avatarMediaID(for: contact) == nil)
+        #expect(denied.value(for: f.key)?.identity == identity)
+        try f.journal.deny(f.key, globally: true)
+        #expect(try f.journal.load().value(for: f.key) == nil)
+        await repository.close()
         try await f.store.close()
     }
 

@@ -79,9 +79,63 @@ public struct LocalProfileDisplayJournal: Sendable {
                     records[key] = record
                 } else { deniedKeys.insert(key) }
             }
-            return .init(records: records, deniedKeys: deniedKeys, deniedUsers: deniedUsers, basics: basics)
+            return .init(records: records, deniedKeys: deniedKeys, deniedUsers: deniedUsers,
+                         basics: basics, directory: try Self.directory(db))
         }
     }
+    /// 同一读事务合并联系人与私聊已有的身份。没有对应关系的全局资料不能单独用于展示。
+    private static func directory(_ db: Database) throws -> [UserID: LocalDirectoryProfile] {
+        let rows = try Row.fetchCursor(db, sql: """
+            WITH direct AS (
+                SELECT room_id, target_user_id, public_handle, display_name, account_kind, revision
+                FROM direct_room_profile_projections
+                UNION ALL
+                SELECT room_id, target_user_id, public_handle, display_name, account_kind, 0
+                FROM direct_room_identities
+            ), readable AS (
+                SELECT d.* FROM direct d
+                LEFT JOIN room_membership_states m USING(room_id)
+                LEFT JOIN room_event_authorizations a USING(room_id)
+                LEFT JOIN profile_invalidations i ON i.user_id=d.target_user_id
+                WHERE coalesce(m.is_member,1)=1 AND coalesce(a.is_authorized,1)=1
+                  AND (i.minimum_revision IS NULL OR d.revision>i.minimum_revision)
+            ), contacts AS (
+                SELECT target_user_id FROM relationship_projections WHERE state IN (?,?)
+            ), users AS (
+                SELECT target_user_id FROM readable UNION SELECT target_user_id FROM contacts
+            )
+            SELECT u.target_user_id, d.room_id, r.target_user_id AS contact,
+                   d.public_handle, d.display_name, d.account_kind, d.revision,
+                   p.public_handle AS handle, p.display_name AS name, p.account_kind AS kind,
+                   p.revision AS profile_revision, p.avatar_media_id
+            FROM users u
+            LEFT JOIN readable d USING(target_user_id)
+            LEFT JOIN contacts r USING(target_user_id)
+            LEFT JOIN profile_invalidations i ON i.user_id=u.target_user_id
+            LEFT JOIN profile_views p ON p.user_id=u.target_user_id AND p.state='active'
+                AND p.revision>coalesce(i.minimum_revision,0)
+            """, arguments: [RelationshipState.accepted.rawValue, RelationshipState.pending.rawValue])
+        var result: [UserID: LocalDirectoryProfile] = [:]
+        while let row = try rows.next() {
+            let user = try UserID(row["target_user_id"] as String)
+            let directRevision: UInt64 = row["revision"] ?? 0
+            let profileRevision: UInt64 = row["profile_revision"] ?? 0
+            let revision = max(directRevision, profileRevision)
+            if let old = result[user], old.revision >= revision { continue }
+            let useProfile = profileRevision > 0 && profileRevision >= directRevision
+            let identity: PublicIdentity?
+            if let handle: String = row[useProfile ? "handle" : "public_handle"],
+               let name: String = row[useProfile ? "name" : "display_name"],
+               let raw: String = row[useProfile ? "kind" : "account_kind"], let kind = AccountKind(rawValue: raw) {
+                identity = try PublicIdentity(userID: user, handle: .init(handle), displayName: name, accountKind: kind)
+            } else { identity = nil }
+            let avatar = try (row["avatar_media_id"] as String?).map(MediaID.init)
+            result[user] = .init(identity: identity, revision: revision, avatar: useProfile ? avatar : nil,
+                isContact: (row["contact"] as String?) != nil, hasDirectRoom: (row["room_id"] as String?) != nil)
+        }
+        return result
+    }
+
     @discardableResult
     func save(_ value: LocalProfileDisplay) throws -> LocalProfileDisplayBasics {
         let key = try encodedKey(value.key), data = try JSONEncoder().encode(value)

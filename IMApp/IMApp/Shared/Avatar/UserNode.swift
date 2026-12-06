@@ -223,7 +223,7 @@ final class UserDirectory {
     }
 
     func imageAvailable(for profile: ProfileViewLookupKey) {
-        for (key, entry) in entries where key.profile == profile { entry.node?.updateDisplay() }
+        for (key, entry) in entries where key.profile.userID == profile.userID { entry.node?.updateDisplay() }
     }
 
     func refreshIdle(_ key: ProfileViewLookupKey, scope: AuthorPresentationPageScope) {

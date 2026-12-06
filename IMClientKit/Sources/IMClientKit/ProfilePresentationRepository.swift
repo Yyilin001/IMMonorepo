@@ -133,6 +133,7 @@ public actor ProfilePresentationRepository {
     }
     private var localDisplayJournal: LocalProfileDisplayJournal?
     private var localDisplays: [ProfileViewLookupKey: LocalProfileDisplay] = [:]
+    private var localDirectory: [UserID: LocalDirectoryProfile] = [:]
     private var localBasics: [UserID: LocalProfileDisplayBasics] = [:]
     private var locallyDeniedKeys: Set<ProfileViewLookupKey> = []
     private var locallyDeniedUsers: Set<UserID> = []
@@ -203,6 +204,7 @@ public actor ProfilePresentationRepository {
         guard !closed else { throw ProfilePresentationError.inactive }
         if let localDisplayJournal {
             let value = try localDisplayJournal.load()
+            localDirectory = value.directory
             localDisplays = value.records; localBasics = value.basics; locallyDeniedKeys = value.deniedKeys; locallyDeniedUsers = value.deniedUsers
         }
         let snapshot = localDisplaySnapshot()
@@ -219,7 +221,7 @@ public actor ProfilePresentationRepository {
     }
     private func removeDisplayObserver(_ id: UUID) { displayObservers[id] = nil }
     private func localDisplaySnapshot() -> LocalProfileDisplaySnapshot {
-        .init(records: localDisplays, deniedKeys: locallyDeniedKeys, deniedUsers: locallyDeniedUsers, basics: localBasics)
+        .init(records: localDisplays, deniedKeys: locallyDeniedKeys, deniedUsers: locallyDeniedUsers, basics: localBasics, directory: localDirectory)
     }
     private func publishLocalDisplay() {
         let value = localDisplaySnapshot()
@@ -422,6 +424,7 @@ public actor ProfilePresentationRepository {
     }
     public func close() async {
         closed = true; endAllActivations()
+        localDirectory.removeAll()
         localDisplays.removeAll(); localBasics.removeAll(); locallyDeniedKeys.removeAll(); locallyDeniedUsers.removeAll()
         for observer in displayObservers.values { observer.finish() }; displayObservers.removeAll()
         let running = Array(tasks.values)

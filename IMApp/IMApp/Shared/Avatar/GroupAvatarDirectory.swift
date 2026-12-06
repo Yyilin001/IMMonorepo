@@ -17,20 +17,15 @@ final class GroupAvatarDirectory {
     @ObservationIgnored private var entries: [RoomID: Entry] = [:]
     private var values: [RoomID: AvatarPipeline.GroupSnapshot] = [:]
 
-    private var local: [RoomID: SendableImage] = [:]
-
     func image(_ room: RoomID, pipeline: AvatarPipeline) -> SendableImage? {
-        // 首帧尚未登记观察者，仍需订阅图片变化。
-        let image = local[room] ?? snapshot(room, pipeline: pipeline)?.image
-        return entries[room]?.pipeline === pipeline && !pipeline.isClosed ? image : nil
+        pipeline.cachedGroupImage(room)
     }
 
     private func restore(_ room: RoomID, entry: Entry, pipeline: AvatarPipeline) async {
         let id = await pipeline.groups.localAvatarID(for: room)
-        let image: SendableImage?
-        if let id { image = await pipeline.localImages.load(id) } else { image = nil }
+        if let id { _ = await pipeline.localImages.load(id) }
         guard !Task.isCancelled, entries[room] === entry else { return }
-        if local[room]?.image !== image?.image { local[room] = image }
+        pipeline.updateGroupImage(room, id: id)
     }
 
     func snapshot(_ room: RoomID, pipeline: AvatarPipeline) -> AvatarPipeline.GroupSnapshot? {
@@ -43,7 +38,6 @@ final class GroupAvatarDirectory {
         for entry in entries.values { entry.task?.cancel() }
         entries.removeAll()
         values.removeAll()
-        local.removeAll()
     }
 
     func observe(_ room: RoomID, pipeline: AvatarPipeline) async {
@@ -138,6 +132,5 @@ final class GroupAvatarDirectory {
     private func remove(_ room: RoomID) {
         entries.removeValue(forKey: room)?.task?.cancel()
         values[room] = nil
-        local[room] = nil
     }
 }
