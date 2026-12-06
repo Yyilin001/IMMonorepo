@@ -90,20 +90,7 @@ struct ConversationMessageBubble: View {
             }
             .modifier(MessageBubbleSurface(isOutgoing: message.isOutgoing, isWithdrawn: message.isWithdrawn, hasPaddedText: textOnly))
             .contextMenu { messageActions }
-            // The message body (or attachment summary) announces this time.
-            // Keep one readable message target instead of a second tiny node.
-            Text(message.createdAt, format: .dateTime.hour().minute())
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .accessibilityHidden(true)
-            if message.isOutgoing && message.isReadByPeer {
-                Text("已读")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("对方已读")
-                    .accessibilityIdentifier("im.message.read.\(message.id)")
-            }
+            MessageTimestamp(message: message)
             if message.isForwarded {
                 Label("转发的消息", systemImage: "arrowshape.turn.up.right")
                     .font(.caption2)
@@ -188,5 +175,29 @@ struct ConversationMessageBubble: View {
         case (true, _): return "提及所有人及 \(userCount) 位成员"
         case (false, _): return "提及 \(userCount) 位成员"
         }
+    }
+}
+
+struct MessageTimestamp: View {
+    let message: ConversationMessageItem
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if message.isOutgoing {
+                // 回执只改变可见性，保持时间位置和消息行尺寸不变。
+                Text("已读")
+                    .opacity(message.isReadByPeer ? 1 : 0)
+                    .accessibilityHidden(!message.isReadByPeer)
+                    .accessibilityLabel("对方已读")
+                    .accessibilityIdentifier("im.message.read.\(message.id)")
+            }
+            // 消息正文或附件摘要已经向 VoiceOver 提供时间。
+            Text(message.createdAt, format: .dateTime.hour().minute())
+                .accessibilityHidden(true)
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 4)
     }
 }

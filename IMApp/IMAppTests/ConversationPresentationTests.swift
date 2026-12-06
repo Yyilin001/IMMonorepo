@@ -9,6 +9,25 @@ import SwiftUI
 @MainActor
 @Suite("Conversation selector presentation boundaries")
 struct ConversationPresentationTests {
+    @Test("收到已读回执后时间栏宽高保持不变")
+    func readReceiptKeepsLayoutStable() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            func measure(read: Bool) -> CGSize {
+                let message = ConversationMessageItem(id: "receipt", revision: 1, text: "你好",
+                    createdAt: date, isOutgoing: true, isWithdrawn: false, isReadByPeer: read)
+                let view = MessageTimestamp(message: message)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .dynamicTypeSize(size)
+                    .fixedSize()
+                return UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 320, height: 200))
+            }
+            let unread = measure(read: false)
+            #expect(unread.height > 0)
+            #expect(measure(read: true) == unread)
+        }
+    }
+
     @Test("terminal opening receipts are history; unresolved work is one row per peer")
     func privateChatRequestRows() throws {
         let peer = UserID(uuid: UUID())
