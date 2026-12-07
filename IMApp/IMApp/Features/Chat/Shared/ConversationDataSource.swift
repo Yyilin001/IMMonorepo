@@ -13,13 +13,17 @@ protocol DiscoveredConversationRefreshing: Sendable {
     func refreshDiscoveredConversations(roomIDs: [RoomID]) async throws
 }
 
+protocol IncrementalConversationReading: Sendable {
+    func conversationSummaries(for userID: String, roomIDs: Set<String>, isArchived: Bool) async throws -> [ConversationListItem]
+}
+
 protocol ConversationSendTimelineReading: Sendable {
     func sendTimeline(in roomID: RoomID, for userID: UserID, before cursor: ConversationTimelineCursor?,
                       limit: Int, pendingPage: Int) async throws -> (ConversationTimelinePage, PendingResourceSendSnapshot)
     func sendTimelineChanges(in roomID: RoomID, page: Int) async -> AsyncThrowingStream<Void, any Error>
 }
 
-actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirectoryReading, DiscoveredConversationRefreshing, ConversationTitleReading, ConversationDataSource, ConversationSendingCapabilityReading, ConversationFavoritesReading, ConversationMessageSearching, ConversationMessageSearchProgressReading, GroupAnnouncementReading, GroupRolePolicyAccessing {
+actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirectoryReading, DiscoveredConversationRefreshing, IncrementalConversationReading, ConversationTitleReading, ConversationDataSource, ConversationSendingCapabilityReading, ConversationFavoritesReading, ConversationMessageSearching, ConversationMessageSearchProgressReading, GroupAnnouncementReading, GroupRolePolicyAccessing {
     private let groups: GroupService?
     private let searchBusiness: SearchService
     private var business: ConversationService?
@@ -99,6 +103,13 @@ actor GRDBConversationDataSource: ConversationSendTimelineReading, GroupDirector
 
     func allConversationSummaries(for userID: String, isArchived: Bool) async throws -> [ConversationListItem] {
         let pages = try await service(for: userID).allConversations(isArchived: isArchived)
+        return pages.flatMap { Self.listPage($0.page, userID: userID, unread: $0.unread).items }
+    }
+
+    func conversationSummaries(for userID: String, roomIDs: Set<String>, isArchived: Bool) async throws -> [ConversationListItem] {
+        let parsed = roomIDs.compactMap { try? RoomID($0) }
+        guard !parsed.isEmpty else { return [] }
+        let pages = try await service(for: userID).conversations(roomIDs: parsed, isArchived: isArchived)
         return pages.flatMap { Self.listPage($0.page, userID: userID, unread: $0.unread).items }
     }
 

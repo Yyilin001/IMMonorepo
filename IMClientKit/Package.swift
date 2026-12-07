@@ -13,6 +13,7 @@ let package = Package(
         .package(path: "../IMCore"),
         .package(path: "../MessageSubstringSearch"),
         .package(path: "../IMCompression"),
+        .package(path: "../RankedSortedMap"),
         .package(url: "https://github.com/groue/GRDB.swift.git", .upToNextMajor(from: "7.10.0")),
         .package(url: "https://github.com/apple/swift-protobuf.git", .upToNextMajor(from: "1.29.0")),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.9.0"),
@@ -21,7 +22,7 @@ let package = Package(
         .target(name: "IMClientPlatform", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
         .target(name: "IMClientNetwork", dependencies: ["IMCore", "IMClientPlatform"]),
         .target(name: "IMClientApple", dependencies: ["IMClientRuntime", "IMClientNetwork", "IMClientPlatform", "IMCore"]),
-        .target(name: "IMClientKit", dependencies: ["IMClientRuntime", "IMClientApple", "IMCore"], path: "Sources/IMClientFacade"),
+        .target(name: "IMClientKit", dependencies: ["IMClientRuntime", "IMClientApple", "IMCore", "RankedSortedMap"], path: "Sources/IMClientFacade"),
         .target(
             name: "IMClientRuntime",
             dependencies: [

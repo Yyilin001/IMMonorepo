@@ -13,6 +13,11 @@ struct SignedInRootView: View {
 
     @State private var accountSecurityPath = NavigationPath()
 
+    #if DEBUG
+    @State private var conversationSimulator = ConversationListSimulator()
+    @State private var isShowingSimulatorSheet = false
+    #endif
+
     @Environment(\.scenePhase) private var scenePhase
     private struct InvitationPresentationKey: Equatable {
         let url: URL?
@@ -164,6 +169,15 @@ struct SignedInRootView: View {
             .navigationTitle(rootNavigation.selectedTab == .conversations ? (conversationStore.isShowingArchived ? "隐藏的聊天" : "消息") : rootNavigation.selectedTab == .contacts ? "联系人" : "我的")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                #if DEBUG
+                if rootNavigation.selectedTab == .conversations {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ConversationSimulatorToolbarButton(simulator: conversationSimulator) {
+                            isShowingSimulatorSheet = true
+                        }
+                    }
+                }
+                #endif
                 if rootNavigation.selectedTab == .conversations {
                     ToolbarItem(placement: .principal) {
                         ConnectionStatusButton(
@@ -225,7 +239,17 @@ struct SignedInRootView: View {
                 pendingGroupInvitationURL = nil
             }
             .environment(\.resourceNavigation, rootNavigation)
-            .onDisappear { signOutTask?.cancel() }
+            .onDisappear {
+                signOutTask?.cancel()
+                #if DEBUG
+                conversationSimulator.stop()
+                #endif
+            }
+            #if DEBUG
+            .sheet(isPresented: $isShowingSimulatorSheet) {
+                ConversationSimulationSheet(simulator: conversationSimulator, store: conversationStore)
+            }
+            #endif
             .sheet(item: presentedSheetBinding) { sheet in
                 switch sheet {
                 case .joinGroup:

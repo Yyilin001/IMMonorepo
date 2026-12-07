@@ -2631,6 +2631,41 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         }
     }
 
+    /// 按房间集合在单次读事务中增量读取匹配归档状态的会话列表项。
+    ///
+    /// 若某个房间已被删除或切换到了另一归档视图，则不会出现在结果中，
+    /// 调用方据此可将其从当前内存视图中移除。
+    public func conversationListEntries(roomIDs: [RoomID], isArchived: Bool) throws -> [ClientConversationListEntry] {
+        guard !roomIDs.isEmpty else { return [] }
+        let uniqueRoomIDs = Array(Set(roomIDs.map(\.rawValue)))
+        return try databasePool.read { db in
+            var matchedRows: [Row] = []
+            for offset in stride(from: 0, to: uniqueRoomIDs.count, by: 100) {
+                let slice = Array(uniqueRoomIDs[offset..<min(offset + 100, uniqueRoomIDs.count)])
+                let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ", ")
+                var arguments: [any DatabaseValueConvertible] = [isArchived]
+                arguments.append(contentsOf: slice)
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT room_id, last_activity, is_pinned, is_archived, mute_until
+                    FROM conversation_list_entries
+                    WHERE is_archived = ? AND room_id IN (\(placeholders))
+                    ORDER BY is_pinned DESC, last_activity DESC, room_id ASC
+                    """,
+                    arguments: StatementArguments(arguments)
+                )
+                matchedRows.append(contentsOf: rows)
+            }
+            guard !matchedRows.isEmpty else { return [] }
+            var entries: [ClientConversationListEntry] = []
+            for offset in stride(from: 0, to: matchedRows.count, by: 100) {
+                entries += try Self.conversationListEntries(Array(matchedRows[offset..<min(offset + 100, matchedRows.count)]), db: db)
+            }
+            return entries
+        }
+    }
+
     public func conversationListPage(
         isArchived: Bool,
         before cursor: ClientConversationListCursor? = nil,

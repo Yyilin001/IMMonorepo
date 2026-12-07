@@ -66,6 +66,20 @@ public actor ConversationService {
         }
     }
 
+    /// 按受影响的房间集合增量读取会话快照，避免单条消息触发全量扫描与补全。
+    public func conversations(roomIDs: [RoomID], isArchived: Bool) async throws -> [ConversationListSnapshot] {
+        guard !roomIDs.isEmpty else { return [] }
+        return try await perform { [self] in
+            let entries = try await store.conversationListEntries(roomIDs: roomIDs, isArchived: isArchived)
+            var result: [ConversationListSnapshot] = []
+            for offset in stride(from: 0, to: entries.count, by: 100) {
+                try Task.checkCancellation()
+                result.append(try await decorate(.init(entries: Array(entries[offset..<min(offset + 100, entries.count)]), nextCursor: nil)))
+            }
+            return result
+        }
+    }
+
     private func decorate(_ page: ClientConversationListPage) async throws -> ConversationListSnapshot {
         var allowed: [ClientConversationListEntry] = []
         for entry in page.entries {

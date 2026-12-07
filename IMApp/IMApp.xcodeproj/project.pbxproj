@@ -13,6 +13,7 @@
 		1BADBC462F73859E00E89B24 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1BADBC492F73859E00E89B24 /* IMCore */; };
 		32AD72C203594C9E8B24DE78 /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A434F4A51AEA42BCB5BF79C3 /* IMRealtimeProtocol */; };
 		4B87F4C7F7354F99A2C22FA1 /* ConversationListKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */; };
+		5A91D2E3F405162738495B01 /* RankedSortedMap in Frameworks */ = {isa = PBXBuildFile; productRef = 5A91D2E3F405162738495B02 /* RankedSortedMap */; };
 		54A1D2DCC8344DD68462B6CC /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 166E90D0F4B9403BAA1BC53C /* IMRealtimeProtocol */; };
 		A1E2E3E4F567891011121321 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121323 /* IMClientKit */; };
 		A1E2E3E4F567891011121322 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121324 /* IMCore */; };
@@ -94,6 +95,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1BADBC402F73859E00E89B24 /* IMClientKit in Frameworks */,
+				5A91D2E3F405162738495B01 /* RankedSortedMap in Frameworks */,
 				1BADBC452F73859E00E89B24 /* IMCore in Frameworks */,
 				F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */,
 			);
@@ -185,6 +187,7 @@
 			name = IMApp;
 			packageProductDependencies = (
 				1BADBC422F73859E00E89B24 /* IMClientKit */,
+				5A91D2E3F405162738495B02 /* RankedSortedMap */,
 				1BADBC482F73859E00E89B24 /* IMCore */,
 				FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */,
 			);
@@ -337,6 +340,7 @@
 			packageReferences = (
 				A1E2E3E4F567891011121327 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
 				4B87F4C7F7354F99A2C22FA3 /* XCLocalSwiftPackageReference "../ConversationListKit" */,
+				5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */,
 				1BADBC412F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMClientKit" */,
 				1BADBC472F73859E00E89B24 /* XCLocalSwiftPackageReference "../IMCore" */,
 			);
@@ -608,7 +612,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/IMApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = T79S2V9A32;
+				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				IM_ACCOUNT_BASE_URL = "https://localhost:8443";
@@ -652,7 +656,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/IMApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = T79S2V9A32;
+				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				IM_ACCOUNT_BASE_URL = "https://im.example.com";
@@ -919,6 +923,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../ConversationListKit;
 		};
+		5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../RankedSortedMap;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -962,6 +970,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 4B87F4C7F7354F99A2C22FA3 /* XCLocalSwiftPackageReference "../ConversationListKit" */;
 			productName = ConversationListKit;
+		};
+		5A91D2E3F405162738495B02 /* RankedSortedMap */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */;
+			productName = RankedSortedMap;
 		};
 		A1E2E3E4F567891011121323 /* IMClientKit */ = {
 			isa = XCSwiftPackageProductDependency;

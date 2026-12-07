@@ -2,7 +2,9 @@ import IMClientKit
 import IMCore
 import SwiftUI
 
-/// 使用不可变快照渲染；排序和业务事实继续由数据库 actor 提供。
+/// 使用结构快照（`[RoomID]`）+ 按需挂载的单行 `@Observable` 节点渲染：
+/// - 滚动冻结或仅内容变化时，外层 `ScrollView` / `LazyVStack` / `ForEach` 零重算；
+/// - 仅当前可见且数据真正变化的行触发重绘，屏幕外消息产生零 UI 刷新。
 struct ConversationSnapshotList: View {
     let store: ConversationListStore
     let query: String
@@ -13,25 +15,36 @@ struct ConversationSnapshotList: View {
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
 
     var body: some View {
-        let key = ConversationListSnapshot.Key(revision: store.listRevision, archived: store.isShowingArchived, query: query)
-        let snapshot = presentation.snapshot
-        let visibleRows = key.sameList(as: snapshot.key) ? snapshot.rows : []
+        let structure = presentation.displayedStructure
         Group {
-            if key.sameList(as: snapshot.key), !snapshot.hasUnfilteredRows {
+            if structure.hasLoaded, !structure.hasUnfilteredRows {
                 ConversationEmptyState(
-                    title: key.archived ? "没有隐藏的聊天" : "暂无会话",
-                    symbol: key.archived ? "archivebox" : "bubble.left.and.bubble.right",
-                    description: key.archived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
+                    title: structure.isArchived ? "没有隐藏的聊天" : "暂无会话",
+                    symbol: structure.isArchived ? "archivebox" : "bubble.left.and.bubble.right",
+                    description: structure.isArchived ? "隐藏的聊天会显示在这里。" : "与朋友聊聊，或创建群聊开启新的讨论。"
                 )
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(visibleRows) { row in
-                            ConversationSnapshotRow(row: row, store: store, navigation: navigation, openSwipe: $openSwipe)
+                        ForEach(structure.pendingRows) { row in
+                            ConversationPendingRow(row: row, navigation: navigation)
                                 .overlay(alignment: .bottom) {
                                     Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
                                 }
                                 .id(row.id)
+                        }
+                        ForEach(structure.conversationIDs, id: \.self) { roomID in
+                            ConversationObservedRow(
+                                roomID: roomID,
+                                presentation: presentation,
+                                store: store,
+                                navigation: navigation,
+                                openSwipe: $openSwipe
+                            )
+                            .overlay(alignment: .bottom) {
+                                Divider().padding(.leading, 12 + avatarSize + 14).allowsHitTesting(false)
+                            }
+                            .id(roomID)
                         }
                     }
                 }
@@ -60,63 +73,94 @@ struct ConversationSnapshotList: View {
                 }
             }
         }
-        .onChange(of: key, initial: true) { old, key in
-            if !key.sameList(as: old) {
-                openSwipe = nil
-                position.scrollTo(edge: .top)
-            }
-            presentation.submit(.init(key: key, conversations: store.items, pending: store.directConversationRequests))
-        }
+        .background(
+            ConversationSnapshotFeeder(
+                store: store,
+                query: query,
+                presentation: presentation,
+                onListChanged: {
+                    openSwipe = nil
+                    position.scrollTo(edge: .top)
+                }
+            )
+        )
         .task { await presentation.run() }
     }
 }
 
-private struct ConversationSnapshotRow: View {
-    let row: ConversationListSnapshot.Row
+/// 隔离 `store.listRevision` 观察，避免滚动期间高频数据变更触发外层 `ScrollView` / `LazyVStack` 重算 `body`。
+private struct ConversationSnapshotFeeder: View {
+    let store: ConversationListStore
+    let query: String
+    let presentation: ConversationSnapshotPresentation
+    let onListChanged: () -> Void
+
+    var body: some View {
+        let key = ConversationListSnapshot.Key(
+            revision: store.listRevision,
+            archived: store.isShowingArchived,
+            query: query
+        )
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: key, initial: true) { old, key in
+                if !key.sameList(as: old) {
+                    onListChanged()
+                }
+                presentation.submit(.init(key: key, collection: store.collection, pending: store.directConversationRequests))
+            }
+    }
+}
+
+/// 仅挂载并观察单个 `ConversationRowNode` 的行容器。
+private struct ConversationObservedRow: View {
+    let roomID: String
+    let presentation: ConversationSnapshotPresentation
     let store: ConversationListStore
     let navigation: RootNavigationStore
+    @Binding var openSwipe: ConversationSwipeSelection?
 
+    var body: some View {
+        if let node = presentation.rowNodes.node(for: roomID, initial: { presentation.currentItem(for: roomID) }) {
+            ConversationObservedRowContent(
+                node: node,
+                store: store,
+                navigation: navigation,
+                openSwipe: $openSwipe
+            )
+            .onAppear { presentation.rowNodes.mount(roomID) }
+            .onDisappear { presentation.rowNodes.unmount(roomID) }
+        }
+    }
+}
+
+private struct ConversationObservedRowContent: View {
+    let node: ConversationRowNode
+    let store: ConversationListStore
+    let navigation: RootNavigationStore
     @Binding var openSwipe: ConversationSwipeSelection?
     @Environment(\.colorSchemeContrast) private var contrast
 
-    // Match the plain List's secondary text while preserving the increased-contrast system color.
     private var secondaryText: Color { contrast == .increased ? .secondary : .primary.opacity(0.5) }
 
-    @ViewBuilder var body: some View {
-        switch row {
-        case .conversation(let item):
-            Button {
-                if openSwipe != nil { openSwipe = nil }
-                else if let roomID = try? RoomID(item.id) { navigation.pushConversation(.init(roomID: roomID)) }
-            } label: {
-                ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
-                    .padding(.horizontal, 12)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(ConversationRowButtonStyle())
-            .accessibilityIdentifier("im.conversation.\(item.kind.accessibilityIdentifierComponent).\(item.id)")
-            .contextMenu { conversationMenu(item) }
-            .modifier(ConversationRowSwipe(item: item, selection: $openSwipe) { action in
-                await store.applySwipe(action, to: item.id)
-            })
-        case let .pending(request, status):
-            Button {
-                navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))
-            } label: {
-                HStack(spacing: 14) {
-                    AuthorizedAvatarView(key: .init(userID: request.command.targetUserID, context: .relationship), size: 52)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(request.publicIdentity?.displayName ?? "聊天").font(.body.weight(.semibold))
-                        Text(status).font(.subheadline).foregroundStyle(secondaryText).lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "clock").foregroundStyle(.orange)
-                }.padding(.vertical, 12).padding(.horizontal, 12).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("im.conversation.local.\(request.work.id.uuidString)")
-
+    var body: some View {
+        let item = node.item
+        Button {
+            if openSwipe != nil { openSwipe = nil }
+            else if let roomID = try? RoomID(item.id) { navigation.pushConversation(.init(roomID: roomID)) }
+        } label: {
+            ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
+                .padding(.horizontal, 12)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(ConversationRowButtonStyle())
+        .accessibilityIdentifier("im.conversation.\(item.kind.accessibilityIdentifierComponent).\(item.id)")
+        .contextMenu { conversationMenu(item) }
+        .modifier(ConversationRowSwipe(item: item, selection: $openSwipe) { action in
+            await store.applySwipe(action, to: item.id)
+        })
     }
 
     @ViewBuilder private func conversationMenu(_ item: ConversationListItem) -> some View {
@@ -145,6 +189,34 @@ private struct ConversationSnapshotRow: View {
     }
 }
 
+private struct ConversationPendingRow: View {
+    let row: ConversationListSnapshot.Row
+    let navigation: RootNavigationStore
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var secondaryText: Color { contrast == .increased ? .secondary : .primary.opacity(0.5) }
+
+    var body: some View {
+        if case let .pending(request, status) = row {
+            Button {
+                navigation.pushConversation(.localDirect(.init(operationID: DirectRoomOperationID(uuid: request.work.id))))
+            } label: {
+                HStack(spacing: 14) {
+                    AuthorizedAvatarView(key: .init(userID: request.command.targetUserID, context: .relationship), size: 52)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(request.publicIdentity?.displayName ?? "聊天").font(.body.weight(.semibold))
+                        Text(status).font(.subheadline).foregroundStyle(secondaryText).lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "clock").foregroundStyle(.orange)
+                }.padding(.vertical, 12).padding(.horizontal, 12).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("im.conversation.local.\(request.work.id.uuidString)")
+        }
+    }
+}
+
 @MainActor
 enum ConversationSwipeAction {
     case pin(Bool), archive(Bool), mute(Bool)
@@ -152,7 +224,7 @@ enum ConversationSwipeAction {
 
 private extension ConversationListStore {
     func applySwipe(_ action: ConversationSwipeAction, to roomID: String) async {
-        guard let item = items.first(where: { $0.id == roomID && $0.isArchived == isShowingArchived }) else { return }
+        guard let item = item(for: roomID), item.isArchived == isShowingArchived else { return }
         switch action {
         case .pin(let value): await updateConversationState(item, isPinned: value)
         case .archive(let value): await updateConversationState(item, isArchived: value)

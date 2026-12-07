@@ -25,7 +25,30 @@ final class ConversationListStore {
     private let groupConversationCreator: (any GroupConversationCreating)?
     private let projectionChangeNotifier: ProjectionChangeNotifier?
     private(set) var listRevision: UInt64 = 0
-    private(set) var items: [ConversationListItem] = [] { didSet { listRevision &+= 1 } }
+    private(set) var collection: ConversationListCollection = .empty { didSet { listRevision &+= 1 } }
+    var items: [ConversationListItem] { Array(collection) }
+    @ObservationIgnored private let indexActor = ConversationListIndexActor()
+
+    /// 按房间 ID 以 `O(1)` 读取会话实体。
+    func item(for roomID: String) -> ConversationListItem? {
+        collection.item(for: roomID)
+    }
+
+    /// 按房间 ID 查询当前排序中的 0-based 排名。
+    func rank(of roomID: String) -> Int? {
+        collection.orderedIDs.firstIndex(of: roomID)
+    }
+
+    /// 在后台索引 Actor 上以 `O(log n)` 查询精确排名。
+    func exactRank(of roomID: String) async -> Int? {
+        await indexActor.rank(of: roomID)
+    }
+
+    /// 按 0-based 排名以 `O(1)` 读取会话实体。
+    func item(at index: Int) -> ConversationListItem? {
+        guard index >= 0, index < collection.count else { return nil }
+        return collection[index]
+    }
     private(set) var favoriteMessages: [LocalFavorite] = []
     private var favoriteReadRequest: UUID?
     private(set) var isLoadingFavorites = false
@@ -46,10 +69,10 @@ final class ConversationListStore {
 
     var pendingDirectConversationRequests: [DirectRoomPending] {
         guard !isShowingArchived else { return [] }
-        return Self.pendingDirectRequests(directConversationRequests, conversations: items)
+        return Self.pendingDirectRequests(directConversationRequests, conversations: collection)
     }
 
-    nonisolated static func pendingDirectRequests(_ requests: [DirectRoomPending], conversations: [ConversationListItem]) -> [DirectRoomPending] {
+    nonisolated static func pendingDirectRequests<C: Sequence>(_ requests: [DirectRoomPending], conversations: C) -> [DirectRoomPending] where C.Element == ConversationListItem {
         let existingPeers = Set(conversations.compactMap { $0.kind.directAccountKind != nil ? $0.presentationKey?.userID : nil })
         var seen = existingPeers
         return requests.sorted { $0.work.localSequence > $1.work.localSequence }.filter {
@@ -262,7 +285,10 @@ final class ConversationListStore {
         let generation = refreshGeneration
         let archived = isShowingArchived
         conversationRefreshFeedback = nil
-        if resetWindow { items = [] }
+        if resetWindow {
+            collection = .empty
+            await indexActor.removeAll(keepingCapacity: true)
+        }
         if state != .loaded || resetWindow { state = .loading }
         do {
             await recoverDiscoveredDirectConversations()
@@ -270,15 +296,64 @@ final class ConversationListStore {
             let refreshed = try await dataSource.allConversationSummaries(for: userID, isArchived: archived)
             try Task.checkCancellation()
             guard generation == refreshGeneration, archived == isShowingArchived else { return }
-            items = refreshed
+            let updated = await indexActor.replaceAll(refreshed, expectedArchived: archived)
+            try Task.checkCancellation()
+            guard generation == refreshGeneration, archived == isShowingArchived else { return }
+            collection = updated
             ProjectionVisibilityScope.conversationCommit?.didPublishSnapshot()
             state = .loaded
             await restoreDurableGroupCreationStatusIfNeeded()
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, generation == refreshGeneration else { return }
-            state = items.isEmpty ? .failed : .loaded
-            if !items.isEmpty { conversationRefreshFeedback = "无法刷新会话列表，保留上次读取的内容。" }
+            state = collection.isEmpty ? .failed : .loaded
+            if !collection.isEmpty { conversationRefreshFeedback = "无法刷新会话列表，保留上次读取的内容。" }
+        }
+    }
+
+    /// 根据投影变更通知执行增量或全量刷新。
+    ///
+    /// 当列表已加载、通知携带精确的受影响 `roomIDs` 且数据源支持增量读取时，
+    /// 仅从 SQLite 重查这些房间，并在后台 `ConversationListIndexActor` 完成索引更新。
+    func refresh(request: ProjectionChangeNotifier.Request) async {
+        guard state == .loaded,
+              let roomIDs = request.roomIDs,
+              !roomIDs.isEmpty,
+              let incremental = dataSource as? any IncrementalConversationReading
+        else {
+            await refresh()
+            return
+        }
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        let archived = isShowingArchived
+        conversationRefreshFeedback = nil
+        do {
+            await recoverDiscoveredDirectConversations()
+            try Task.checkCancellation()
+            let fetched = try await incremental.conversationSummaries(
+                for: userID,
+                roomIDs: roomIDs,
+                isArchived: archived
+            )
+            try Task.checkCancellation()
+            guard generation == refreshGeneration, archived == isShowingArchived else { return }
+            let (_, updated) = await indexActor.applyDelta(
+                requestedRoomIDs: roomIDs,
+                fetched: fetched,
+                expectedArchived: archived
+            )
+            try Task.checkCancellation()
+            guard generation == refreshGeneration, archived == isShowingArchived else { return }
+            if let updated {
+                collection = updated
+            }
+            ProjectionVisibilityScope.conversationCommit?.didPublishSnapshot()
+            await restoreDurableGroupCreationStatusIfNeeded()
+        } catch is CancellationError { return }
+        catch {
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
+            conversationRefreshFeedback = "无法刷新会话列表，保留上次读取的内容。"
         }
     }
 
@@ -462,7 +537,7 @@ final class ConversationListStore {
         initialDraft: String? = nil,
         initialMentionHandles: String? = nil
     ) -> ConversationDetailStore {
-        let item = items.first(where: { $0.id == roomID })
+        let item = collection.item(for: roomID)
         let title = explicitRoomTitles[roomID] ?? item?.title ?? "会话"
         let kind = explicitRoomKinds[roomID] ?? item?.kind ?? .unknown
         let forwardTargets = items
@@ -492,8 +567,8 @@ final class ConversationListStore {
             await refresh()
             return
         }
-        await ProjectionRefreshObserver.run(await projectionChangeNotifier.updates(scopes: .conversations)) { [self] in
-            await refresh()
+        await ProjectionRefreshObserver.run(await projectionChangeNotifier.updates(scopes: .conversations)) { [self] request in
+            await refresh(request: request)
         }
     }
 
@@ -515,12 +590,11 @@ final class ConversationListStore {
 
     private func recoverDiscoveredDirectConversations() async {
         guard let source = dataSource as? any DiscoveredConversationRefreshing else { return }
-        let known = Set(items.compactMap { try? RoomID($0.id) })
         let opened = Set(directConversationRequests.compactMap { request -> RoomID? in
             guard case .opened(let room, _)? = request.receipt?.outcome else { return nil }
             return room
         })
-        let missing = opened.subtracting(known).subtracting(discoveredDirectRoomIDs)
+        let missing = opened.filter { collection.item(for: $0.rawValue) == nil }.subtracting(discoveredDirectRoomIDs)
         guard !missing.isEmpty else { return }
         discoveredDirectRoomIDs.formUnion(missing)
         do {
@@ -712,3 +786,48 @@ final class ConversationListStore {
         }
     }
 }
+
+#if DEBUG
+extension ConversationListStore {
+    /// 供本地压测模拟器在后台 Actor 注入内存会话，不写入 SQLite，主线程仅做 `O(1)` 替换。
+    func applySimulatedSeed(_ items: [ConversationListItem]) async -> Double {
+        let archived = isShowingArchived
+        let clock = ContinuousClock()
+        let start = clock.now
+        let updated = await indexActor.replaceAll(items, expectedArchived: archived)
+        let duration = clock.now - start
+        collection = updated
+        state = .loaded
+        return Double(duration.components.seconds) * 1_000_000
+            + Double(duration.components.attoseconds) / 1e12
+    }
+
+    /// 供本地压测模拟器在后台 Actor 应用增量变更，返回 Delta 与后台索引耗时（微秒）。
+    @discardableResult
+    func applySimulatedDelta(
+        requestedRoomIDs: Set<String>,
+        fetched: [ConversationListItem]
+    ) async -> (delta: ConversationListIndex.Delta, microseconds: Double) {
+        let archived = isShowingArchived
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (delta, updated) = await indexActor.applyDelta(
+            requestedRoomIDs: requestedRoomIDs,
+            fetched: fetched,
+            expectedArchived: archived
+        )
+        let duration = clock.now - start
+        if let updated {
+            collection = updated
+        }
+        let us = Double(duration.components.seconds) * 1_000_000
+            + Double(duration.components.attoseconds) / 1e12
+        return (delta, us)
+    }
+
+    /// 清除内存模拟数据并从 SQLite 重新加载真实会话列表。
+    func restoreRealConversationsAfterSimulation() async {
+        await refresh(resetWindow: true)
+    }
+}
+#endif

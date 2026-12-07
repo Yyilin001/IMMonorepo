@@ -109,7 +109,7 @@ struct ConversationListView: View {
                 switch sheet {
                 case .preferences:
                     if let activity = store.preferenceActivity {
-                        PreferenceActivityView(store: activity, roomTitles: Dictionary(store.items.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })) { roomID in
+                        PreferenceActivityView(store: activity, roomTitles: store.collection.rooms.mapValues(\.title)) { roomID in
                             if let id = try? RoomID(roomID) { conversationAfterSheetDismissal = .init(roomID: id) }
                             presentedSheet = nil
                         }

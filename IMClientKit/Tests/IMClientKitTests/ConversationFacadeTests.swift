@@ -101,6 +101,28 @@ import IMCore
         try await f.close()
     }
 
+    @Test func incrementalRoomLookupReturnsOnlyMatchingArchiveState() async throws {
+        let f = try Fixture()
+        let secondRoom = RoomID(uuid: UUID())
+        let archivedRoom = RoomID(uuid: UUID())
+        let missingRoom = RoomID(uuid: UUID())
+        try await f.seed(count: 1)
+        try await f.store.databasePool.write { db in
+            try db.execute(
+                sql: "INSERT INTO conversation_list_entries(room_id, last_activity, is_pinned, is_archived) VALUES (?, ?, 1, 0), (?, ?, 0, 1)",
+                arguments: [secondRoom.rawValue, 10, archivedRoom.rawValue, 20]
+            )
+        }
+
+        let inbox = try await f.service.conversations(roomIDs: [f.room, secondRoom, archivedRoom, missingRoom], isArchived: false)
+        #expect(inbox.flatMap(\.page.entries).map(\.roomID) == [secondRoom, f.room])
+
+        let archived = try await f.service.conversations(roomIDs: [f.room, archivedRoom], isArchived: true)
+        #expect(archived.flatMap(\.page.entries).map(\.roomID) == [archivedRoom])
+
+        try await f.close()
+    }
+
     private func serviceIsOpen(_ service: ConversationService) async -> Bool {
         do { let temporary = try await service.openList(); await temporary.close(); return true } catch { return false }
     }
