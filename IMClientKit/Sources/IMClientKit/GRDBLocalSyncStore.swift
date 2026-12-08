@@ -571,10 +571,9 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         else { throw ClientSyncError.invalidRecordOrdering }
         var insertedEvents = 0
         for event in page.events {
-            if event.roomSequence <= cursor {
-                guard let existing = try Row.fetchOne(try db.cachedStatement(sql: "SELECT source_event_id, projection_kind, payload FROM group_events WHERE room_id = ? AND room_sequence = ?"),
-                    arguments: [page.roomID.rawValue, try Self.storageInteger(event.roomSequence)]
-                ) else { throw ClientSyncError.invalidRecordOrdering }
+            if let existing = try Row.fetchOne(try db.cachedStatement(sql: "SELECT source_event_id, projection_kind, payload FROM group_events WHERE room_id = ? AND room_sequence = ?"),
+                arguments: [page.roomID.rawValue, try Self.storageInteger(event.roomSequence)]
+            ) {
                 let sourceEventID: String = existing["source_event_id"]
                 let projectionKind: String = existing["projection_kind"]
                 let payload: Data = existing["payload"]
@@ -583,12 +582,23 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 }
                 continue
             }
+            if event.roomSequence <= cursor {
+                throw ClientSyncError.invalidRecordOrdering
+            }
             let record = try ClientSyncRecord(sequence: event.roomSequence, sourceEventID: event.sourceEventID, projectionKind: event.projectionKind, payload: event.payload)
             try Self.applyRoomEventProjection(record, roomID: page.roomID, db: db)
             try db.cachedStatement(sql: "INSERT INTO group_events (room_id, room_sequence, source_event_id, projection_kind, payload) VALUES (?, ?, ?, ?, ?)").execute(
                 arguments: [page.roomID.rawValue, try Self.storageInteger(event.roomSequence), event.sourceEventID.rawValue, event.projectionKind, event.payload]
             )
             insertedEvents += 1
+        }
+        if page.nextRoomSequence > 0 {
+            try Self.subtractCoveredRangeFromGaps(
+                roomID: page.roomID,
+                coveredStart: 1,
+                coveredEnd: page.nextRoomSequence,
+                db: db
+            )
         }
         // 缺口判定使用本事务开头验证过的游标：本页之前本地只应用到 cursor，
         // 服务端已裁剪至 trimmed；若它超过旧游标，两者之间就是永久缺口。
@@ -3447,7 +3457,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         return try Bool.fetchOne(db, sql: "SELECT is_member = 0 FROM room_membership_states WHERE room_id = ?", arguments: [room.rawValue]) == true
     }
 
-    private static func applyRoomEventProjection(_ record: ClientSyncRecord, roomID: RoomID, db: Database) throws {
+    static func applyRoomEventProjection(_ record: ClientSyncRecord, roomID: RoomID, db: Database) throws {
         struct RoomHeader: Decodable { let room_id: String }
         guard ["message", "message_reaction", "moderation", "room", "membership", "group_capability"].contains(record.projectionKind),
               let header = try? JSONDecoder().decode(RoomHeader.self, from: record.payload),
@@ -5065,6 +5075,23 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 );
                 CREATE TABLE local_group_avatar_display (
                     room_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, media_id TEXT NOT NULL
+                );
+                """)
+        }
+        migrator.registerMigration("roomEventGaps") { db in
+            try db.execute(sql: """
+                CREATE TABLE room_event_gaps (
+                    room_id TEXT NOT NULL,
+                    start_seq INTEGER NOT NULL CHECK (start_seq > 0),
+                    end_seq INTEGER NOT NULL CHECK (end_seq >= start_seq),
+                    PRIMARY KEY (room_id, start_seq)
+                );
+                CREATE INDEX room_event_gaps_room_end_idx
+                    ON room_event_gaps (room_id, end_seq DESC);
+                CREATE TABLE room_event_tail_cursors (
+                    room_id TEXT PRIMARY KEY,
+                    tail_applied_room_sequence INTEGER NOT NULL CHECK (tail_applied_room_sequence >= 0),
+                    updated_at REAL NOT NULL
                 );
                 """)
         }

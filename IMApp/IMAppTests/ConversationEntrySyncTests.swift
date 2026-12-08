@@ -1,0 +1,539 @@
+import Foundation
+import IMClientKit
+import IMCore
+import Testing
+@testable import IMApp
+
+@MainActor
+struct ConversationEntrySyncTests {
+
+    private actor MutableEntryDataSource: ConversationDataSource {
+        private var messages: [ConversationMessageItem]
+        private var checkpoint: ConversationRoomReadCheckpoint
+        private(set) var timelineReadCount = 0
+
+        init(messages: [ConversationMessageItem], checkpoint: ConversationRoomReadCheckpoint) {
+            self.messages = messages
+            self.checkpoint = checkpoint
+        }
+
+        func setMessages(_ updated: [ConversationMessageItem], applied: UInt64?) {
+            messages = updated
+            checkpoint = .init(knownHead: checkpoint.knownHead, appliedRoomSequence: applied)
+        }
+
+        func allConversationSummaries(for _: String, isArchived _: Bool) async throws -> [ConversationListItem] { [] }
+        func conversationSummaryPage(
+            for _: String,
+            isArchived _: Bool,
+            before _: ClientConversationListCursor?,
+            limit _: Int
+        ) async throws -> ConversationListPage {
+            ConversationListPage(items: [], nextCursor: nil)
+        }
+        func timelineWindow(in _: String, for _: String, around _: String, before _: Int, after _: Int) async throws -> ConversationTimelineLocation { .unavailable }
+        func roomLogHistoryIsIncomplete(roomID _: String) async throws -> Bool { false }
+        func roomReadCheckpoint(roomID _: String) async throws -> ConversationRoomReadCheckpoint { checkpoint }
+
+        func timelinePage(in _: String, for _: String, before _: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
+            timelineReadCount += 1
+            let items = Array(messages.suffix(limit)).map { ConversationTimelineItem.message($0, timelineSequence: $0.roomSequence) }
+            return ConversationTimelinePage(items: items, olderCursor: nil)
+        }
+    }
+
+    private actor GatedCatchUpSynchronizer: ActiveHybridGroupSynchronizing {
+        nonisolated let usesRuntimeRecoveryClock = false
+        private var pages: [ActiveHybridGroupSyncOutcome]
+        private let onPageApplied: @Sendable (Int) async -> Void
+        private var gate: CheckedContinuation<Void, Never>?
+        private var isBlocked: Bool
+        private(set) var pageCalls = 0
+        private var wakeWaiter: CheckedContinuation<ActiveHybridGroupWake, Error>?
+
+        init(
+            pages: [ActiveHybridGroupSyncOutcome],
+            initiallyBlocked: Bool = false,
+            onPageApplied: @escaping @Sendable (Int) async -> Void = { _ in }
+        ) {
+            self.pages = pages
+            self.isBlocked = initiallyBlocked
+            self.onPageApplied = onPageApplied
+        }
+
+        func unblock() {
+            isBlocked = false
+            gate?.resume()
+            gate = nil
+        }
+
+        func subscribe(roomID _: String) async throws -> ActiveHybridGroupSubscriptionOutcome {
+            .subscribed(highWatermark: 0)
+        }
+
+        func synchronizeOnePage(roomID _: String) async throws -> ActiveHybridGroupSyncOutcome {
+            if isBlocked {
+                await withCheckedContinuation { continuation in
+                    gate = continuation
+                }
+            }
+            try Task.checkCancellation()
+            pageCalls += 1
+            let outcome = pages.isEmpty ? .synchronized(appliedEventCount: 0, hasMore: false) : pages.removeFirst()
+            await onPageApplied(pageCalls)
+            return outcome
+        }
+
+        func applyLiveEvent(_: ActiveHybridGroupWake) async throws -> Bool { false }
+
+        func nextWake() async throws -> ActiveHybridGroupWake {
+            try await withTaskCancellationHandler(operation: {
+                try await withCheckedThrowingContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    wakeWaiter = continuation
+                }
+            }, onCancel: {
+                Task { await self.cancelWake() }
+            })
+        }
+
+        func unsubscribe(roomID _: String) async {
+            cancelWake()
+        }
+
+        private func cancelWake() {
+            wakeWaiter?.resume(throwing: CancellationError())
+            wakeWaiter = nil
+        }
+    }
+
+    private static func makeStore(
+        dataSource: any ConversationDataSource,
+        roomID: String,
+        notifier: ProjectionChangeNotifier,
+        synchronizer: any ActiveHybridGroupSynchronizing
+    ) -> ConversationDetailStore {
+        ConversationDetailStore(
+            environment: .init(
+                userID: "current-user",
+                projections: .init(dataSource: dataSource),
+                runtime: .init(
+                    projectionChangeNotifier: notifier,
+                    activeHybridGroupSynchronizer: synchronizer
+                )
+            ),
+            context: .init(
+                roomID: roomID,
+                title: "测试群",
+                kind: .group
+            )
+        )
+    }
+
+    private static func makeMessage(seq: UInt64, text: String) -> ConversationMessageItem {
+        ConversationMessageItem(
+            id: "msg-\(seq)",
+            roomSequence: seq,
+            revision: 1,
+            text: text,
+            createdAt: Date(timeIntervalSince1970: Double(seq)),
+            isOutgoing: false,
+            isWithdrawn: false
+        )
+    }
+
+    @Test("多页追平仅在整轮结束后触发一次定向刷新，不逐页刷屏")
+    func multiPageCatchUpCoalescesNotifications() async throws {
+        let oldMsg = Self.makeMessage(seq: 1, text: "旧消息")
+        let newMsg = Self.makeMessage(seq: 300, text: "最新消息")
+        let source = MutableEntryDataSource(
+            messages: [oldMsg],
+            checkpoint: .init(knownHead: 300, appliedRoomSequence: 1)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let updates = await notifier.updates(scopes: [.conversationTimeline], roomID: "room-batch")
+        var publishedRequests: [ConversationChangeNotifier.Request] = []
+        let counterTask = Task {
+            for await request in updates {
+                publishedRequests.append(request)
+            }
+        }
+        await Task.yield()
+
+        let sync = GatedCatchUpSynchronizer(
+            pages: [
+                .synchronized(appliedEventCount: 100, hasMore: true),
+                .synchronized(appliedEventCount: 100, hasMore: true),
+                .synchronized(appliedEventCount: 99, hasMore: false)
+            ],
+            onPageApplied: { page in
+                if page == 3 {
+                    await source.setMessages([oldMsg, newMsg], applied: 300)
+                }
+            }
+        )
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-batch",
+            notifier: notifier,
+            synchronizer: sync
+        )
+
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+        for _ in 0..<200 {
+            if await sync.pageCalls == 3 && publishedRequests.contains(where: { $0.roomIDs == ["room-batch"] }) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        pollTask.cancel()
+        await pollTask.value
+        counterTask.cancel()
+        await counterTask.value
+
+        let roomScoped = publishedRequests.filter { $0.roomIDs == ["room-batch"] }
+        #expect(await sync.pageCalls == 3)
+        #expect(roomScoped.count == 1)
+    }
+
+    @Test("存在未拉取缺口且在宽限期内追平时，直接展示最新消息不暴露旧消息")
+    func entryGateWaitsWithinGraceAndRendersLatestDirectly() async throws {
+        let oldMsg = Self.makeMessage(seq: 1, text: "旧消息")
+        let latestMsg = Self.makeMessage(seq: 20, text: "最新消息")
+        let source = MutableEntryDataSource(
+            messages: [oldMsg],
+            checkpoint: .init(knownHead: 20, appliedRoomSequence: 1)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let sync = GatedCatchUpSynchronizer(
+            pages: [.synchronized(appliedEventCount: 19, hasMore: false)],
+            initiallyBlocked: true,
+            onPageApplied: { _ in
+                await source.setMessages([oldMsg, latestMsg], applied: 20)
+            }
+        )
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-gate",
+            notifier: notifier,
+            synchronizer: sync
+        )
+        store.initialCatchUpGrace = .milliseconds(500)
+
+        let observeTask = Task { await store.observeProjectionChanges() }
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+
+        // 等待进入门控态，此时界面应仍处于 loading，尚未读取/展示旧消息
+        for _ in 0..<100 {
+            if store.initialCatchUpState == .waitingForCatchUp { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.initialCatchUpState == .waitingForCatchUp)
+        #expect(store.state == .loading)
+        #expect(store.messages.isEmpty)
+
+        // 放行同步：应在宽限期内追平并一次性渲染最新消息
+        await sync.unblock()
+        for _ in 0..<200 {
+            if store.state == .loaded && store.messages.last?.id == latestMsg.id { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(store.state == .loaded)
+        #expect(store.initialCatchUpState == .ready)
+        #expect(store.messages == [oldMsg, latestMsg])
+        #expect(store.pendingNewMessagesBannerCount == 0)
+        #expect(!store.isSuppressingInitialTailFollow)
+
+        observeTask.cancel()
+        pollTask.cancel()
+        await observeTask.value
+        await pollTask.value
+    }
+
+    @Test("大缺口超过宽限期时先锁住旧消息锚点，追平后展示新消息胶囊，点击后再切到最新")
+    func largeGapTimeoutLocksOldTimelineAndShowsNewMessagesBanner() async throws {
+        let oldMsg = Self.makeMessage(seq: 1, text: "旧消息")
+        let newMsg1 = Self.makeMessage(seq: 201, text: "新消息1")
+        let newMsg2 = Self.makeMessage(seq: 202, text: "新消息2")
+        let source = MutableEntryDataSource(
+            messages: [oldMsg],
+            checkpoint: .init(knownHead: 202, appliedRoomSequence: 1)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let sync = GatedCatchUpSynchronizer(
+            pages: [.synchronized(appliedEventCount: 201, hasMore: false)],
+            initiallyBlocked: true,
+            onPageApplied: { _ in
+                await source.setMessages([newMsg1, newMsg2], applied: 202)
+            }
+        )
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-timeout",
+            notifier: notifier,
+            synchronizer: sync
+        )
+        store.initialCatchUpGrace = .milliseconds(30)
+
+        let observeTask = Task { await store.observeProjectionChanges() }
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+
+        // 等待宽限期超时，先展示旧消息并锁定锚点
+        for _ in 0..<200 {
+            if store.state == .loaded && store.initialCatchUpState == .catchingUpInBackground { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.state == .loaded)
+        #expect(store.initialCatchUpState == .catchingUpInBackground)
+        #expect(store.messages == [oldMsg])
+        #expect(store.isSuppressingInitialTailFollow)
+
+        // 放行后台追平：旧时间线必须保持不动，改为弹出新消息胶囊
+        await sync.unblock()
+        for _ in 0..<200 {
+            if store.initialCatchUpState == .ready && store.pendingNewMessagesBannerCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.messages == [oldMsg])
+        #expect(store.pendingNewMessagesBannerCount == 201)
+
+        // 用户点击胶囊：一次性切到最新消息
+        await store.acknowledgePendingNewMessages()
+        #expect(store.messages == [newMsg1, newMsg2])
+        #expect(store.pendingNewMessagesBannerCount == 0)
+        #expect(!store.isSuppressingInitialTailFollow)
+
+        observeTask.cancel()
+        pollTask.cancel()
+        await observeTask.value
+        await pollTask.value
+    }
+
+    @Test("本地无缓存且超时追平时保持 loading，不闪现暂无消息空态")
+    func emptyLocalCacheKeepsLoadingUntilCatchUpCompletes() async throws {
+        let latestMsg = Self.makeMessage(seq: 50, text: "首屏消息")
+        let source = MutableEntryDataSource(
+            messages: [],
+            checkpoint: .init(knownHead: 50, appliedRoomSequence: 0)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let sync = GatedCatchUpSynchronizer(
+            pages: [.synchronized(appliedEventCount: 50, hasMore: false)],
+            initiallyBlocked: true,
+            onPageApplied: { _ in
+                await source.setMessages([latestMsg], applied: 50)
+            }
+        )
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-empty-catchup",
+            notifier: notifier,
+            synchronizer: sync
+        )
+        store.initialCatchUpGrace = .milliseconds(30)
+
+        let observeTask = Task { await store.observeProjectionChanges() }
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+
+        for _ in 0..<200 {
+            if store.initialCatchUpState == .catchingUpInBackground { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(store.state == .loading)
+
+        await sync.unblock()
+        for _ in 0..<200 {
+            if store.state == .loaded && store.messages == [latestMsg] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.state == .loaded)
+        #expect(store.messages == [latestMsg])
+
+        observeTask.cancel()
+        pollTask.cancel()
+        await observeTask.value
+        await pollTask.value
+    }
+
+    @Test("点击会话瞬间触发进房抢跑预拉取并发布单房间增量刷新")
+    func tapPrefetchSynchronizesOnePageAndPublishesRoomScopedUpdate() async throws {
+        let source = MutableEntryDataSource(messages: [], checkpoint: .unknown)
+        let notifier = ProjectionChangeNotifier()
+        let updates = await notifier.updates(scopes: [.conversationTimeline], roomID: "room-prefetch")
+        var requests: [ConversationChangeNotifier.Request] = []
+        let observer = Task {
+            for await req in updates {
+                requests.append(req)
+            }
+        }
+        await Task.yield()
+
+        let sync = GatedCatchUpSynchronizer(
+            pages: [.synchronized(appliedEventCount: 12, hasMore: false)]
+        )
+        let listStore = ConversationListStore(
+            environment: .init(
+                userID: "current-user",
+                projections: .init(dataSource: source),
+                runtime: .init(
+                    projectionChangeNotifier: notifier,
+                    activeHybridGroupSynchronizer: sync
+                )
+            )
+        )
+
+        listStore.prefetchRoomOnEntry(roomID: "room-prefetch")
+        for _ in 0..<200 {
+            if await sync.pageCalls == 1 && requests.contains(where: { $0.roomIDs == ["room-prefetch"] }) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        observer.cancel()
+        await observer.value
+
+        #expect(await sync.pageCalls == 1)
+        #expect(requests.contains(where: { $0.roomIDs == ["room-prefetch"] }))
+    }
+
+    private actor TailFirstFakeSynchronizer: ActiveHybridGroupTailSynchronizing {
+        nonisolated let usesRuntimeRecoveryClock = false
+        private let failTailWithUnsupported: Bool
+        private var gaps: [RoomEventGap]
+        private let onTailPull: @Sendable (UInt64) async -> Int
+        private(set) var tailPullCalls: [UInt64] = []
+        private(set) var forwardPullCalls = 0
+        private var wakeWaiter: CheckedContinuation<ActiveHybridGroupWake, Error>?
+
+        init(
+            failTailWithUnsupported: Bool = false,
+            gaps: [RoomEventGap] = [],
+            onTailPull: @escaping @Sendable (UInt64) async -> Int = { _ in 0 }
+        ) {
+            self.failTailWithUnsupported = failTailWithUnsupported
+            self.gaps = gaps
+            self.onTailPull = onTailPull
+        }
+
+        func subscribe(roomID _: String) async throws -> ActiveHybridGroupSubscriptionOutcome {
+            .subscribed(highWatermark: 0)
+        }
+
+        func synchronizeOnePage(roomID _: String) async throws -> ActiveHybridGroupSyncOutcome {
+            forwardPullCalls += 1
+            return .synchronized(appliedEventCount: 1, hasMore: false)
+        }
+
+        func synchronizeTailPage(
+            roomID _: String,
+            beforeRoomSequence: UInt64,
+            pageSize _: Int
+        ) async throws -> GroupEventTailApplyResult? {
+            tailPullCalls.append(beforeRoomSequence)
+            if failTailWithUnsupported {
+                throw RealtimeTransportError.server(code: "INVALID_ARGUMENT", retryable: false, retryAfterSeconds: 0, currentRevision: nil)
+            }
+            let applied = await onTailPull(beforeRoomSequence)
+            if beforeRoomSequence > 0 {
+                gaps.removeAll()
+            }
+            return GroupEventTailApplyResult(
+                appliedEventCount: applied,
+                remainingGaps: gaps,
+                appliedContinuousCursor: 10,
+                tailAppliedCursor: 5000,
+                historyIncomplete: false
+            )
+        }
+
+        func roomEventGaps(roomID _: String) async throws -> [RoomEventGap] { gaps }
+        func applyLiveEvent(_: ActiveHybridGroupWake) async throws -> Bool { false }
+
+        func nextWake() async throws -> ActiveHybridGroupWake {
+            try await withTaskCancellationHandler(operation: {
+                try await withCheckedThrowingContinuation { continuation in
+                    if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                    wakeWaiter = continuation
+                }
+            }, onCancel: { Task { await self.cancelWake() } })
+        }
+
+        func unsubscribe(roomID _: String) async { cancelWake() }
+        private func cancelWake() {
+            wakeWaiter?.resume(throwing: CancellationError())
+            wakeWaiter = nil
+        }
+    }
+
+    @Test("超大缺口优先走 1-RTT Tail-First 倒序首屏，无需正向逐页拉取")
+    func hugeLagUsesSingleRTTTailFirstPull() async throws {
+        let latest = Self.makeMessage(seq: 5000, text: "最新尾部消息")
+        let source = MutableEntryDataSource(
+            messages: [Self.makeMessage(seq: 10, text: "旧消息")],
+            checkpoint: .init(knownHead: 5000, appliedRoomSequence: 10)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let sync = TailFirstFakeSynchronizer(
+            gaps: [RoomEventGap(startSequence: 11, endSequence: 4920)],
+            onTailPull: { before in
+                if before == 0 {
+                    await source.setMessages([latest], applied: 5000)
+                    return 80
+                }
+                return 0
+            }
+        )
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-tail-first",
+            notifier: notifier,
+            synchronizer: sync
+        )
+
+        let observeTask = Task { await store.observeProjectionChanges() }
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+
+        for _ in 0..<200 {
+            if store.state == .loaded && store.messages == [latest] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(await sync.tailPullCalls == [0])
+        #expect(await sync.forwardPullCalls == 0)
+        #expect(store.messages == [latest])
+        #expect(store.canLoadOlderTimeline == true)
+
+        observeTask.cancel()
+        pollTask.cancel()
+        await observeTask.value
+        await pollTask.value
+    }
+
+    @Test("旧版服务端不支持 Tail-First 时自动静默回退到正向游标拉取")
+    func unsupportedTailFirstFallsBackToForwardPull() async throws {
+        let source = MutableEntryDataSource(
+            messages: [],
+            checkpoint: .init(knownHead: 5000, appliedRoomSequence: 10)
+        )
+        let notifier = ProjectionChangeNotifier()
+        let sync = TailFirstFakeSynchronizer(failTailWithUnsupported: true)
+        let store = Self.makeStore(
+            dataSource: source,
+            roomID: "room-tail-fallback",
+            notifier: notifier,
+            synchronizer: sync
+        )
+
+        let pollTask = Task { await store.pollVisibleHybridGroupEvents() }
+        for _ in 0..<200 {
+            if await sync.forwardPullCalls >= 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        pollTask.cancel()
+        await pollTask.value
+
+        #expect(await sync.tailPullCalls == [0])
+        #expect(await sync.forwardPullCalls >= 1)
+    }
+}

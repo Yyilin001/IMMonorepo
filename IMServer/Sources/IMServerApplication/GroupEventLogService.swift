@@ -52,6 +52,39 @@ public struct GroupEventLogService: Sendable {
         return page
     }
 
+    /// 倒序尾部拉取一页房间事件（支持进房 1 RTT 首屏直达与按需向前补洞）。
+    public func pullTail(
+        roomID: RoomID,
+        actorUserID: UserID,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailLogPage {
+        guard (try? RoomCursor(beforeRoomSequence)) != nil,
+              pageSize > 0,
+              pageSize <= Self.maximumPageSize
+        else { throw GroupEventLogError.invalidRequest }
+        let page = try await store.pullTail(
+            roomID: roomID,
+            actorUserID: actorUserID,
+            beforeRoomSequence: beforeRoomSequence,
+            pageSize: pageSize
+        )
+        guard page.roomID == roomID,
+              page.events.count <= pageSize,
+              page.headRoomSequence <= UInt64(Int64.max),
+              page.oldestReturnedSequence <= UInt64(Int64.max),
+              page.newestReturnedSequence <= UInt64(Int64.max)
+        else { throw GroupEventLogError.corruptPersistenceState }
+        var previous: UInt64 = 0
+        for event in page.events {
+            guard event.roomSequence > previous,
+                  beforeRoomSequence == 0 || event.roomSequence < beforeRoomSequence
+            else { throw GroupEventLogError.corruptPersistenceState }
+            previous = event.roomSequence
+        }
+        return page
+    }
+
     /// 校验前台连接是否可以订阅。
     ///
     /// 该检查在网关保留任何进程内观察者状态之前完成。调用方在拿到结果后仍需按游标拉取，

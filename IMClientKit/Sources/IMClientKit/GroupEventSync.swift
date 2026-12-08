@@ -350,6 +350,59 @@ public actor GroupEventSyncEngine {
         }, onCancel: { current.task.cancel() })
     }
 
+    /// 倒序拉取一页尾部事件并原子写入本地（与正向 `synchronizeOnePage` 共享按房间串行化 `pageFlights`）。
+    ///
+    /// - Parameters:
+    ///   - roomID: 目标房间。
+    ///   - beforeRoomSequence: `0` 表示拉取房间最新尾部；非 `0` 表示拉取严格早于该序号的一页以补齐空洞。
+    ///   - pageSize: 请求页大小（1...500）。
+    /// - Returns: 若当前传输与存储均支持倒序尾部拉取则返回应用结果；否则返回 `nil`。
+    public func synchronizeTailPage(
+        roomID: RoomID,
+        beforeRoomSequence: UInt64 = 0,
+        pageSize: Int = 80
+    ) async throws -> GroupEventTailApplyResult? {
+        guard let tailTransport = transport as? any ClientGroupEventTailTransport,
+              let tailStore = store as? any LocalGroupEventTailStore
+        else { return nil }
+        guard pageSize > 0, pageSize <= GroupEventLogLimits.maximumPageSize else {
+            throw RealtimeTransportError.unexpectedResponse
+        }
+        while let previous = pageFlights[roomID] {
+            _ = await previous.task.result
+            try Task.checkCancellation()
+            if pageFlights[roomID]?.id == previous.id { pageFlights[roomID] = nil }
+        }
+        try Task.checkCancellation()
+        let resultBox = Task { () throws -> GroupEventTailApplyResult in
+            let page = try await tailTransport.pullGroupEventTail(
+                roomID: roomID,
+                beforeRoomSequence: beforeRoomSequence,
+                pageSize: pageSize
+            )
+            try Task.checkCancellation()
+            return try await tailStore.applyGroupEventTailPage(page)
+        }
+        let flight = PageFlight(id: UUID(), task: Task {
+            let applied = try await resultBox.value
+            return GroupEventSyncProgress(
+                appliedEventCount: applied.appliedEventCount,
+                hasMore: !applied.remainingGaps.isEmpty
+            )
+        })
+        pageFlights[roomID] = flight
+        defer { if pageFlights[roomID]?.id == flight.id { pageFlights[roomID] = nil } }
+        return try await withTaskCancellationHandler(operation: {
+            let result = await resultBox.result
+            _ = await flight.task.result
+            try Task.checkCancellation()
+            return try result.get()
+        }, onCancel: {
+            resultBox.cancel()
+            flight.task.cancel()
+        })
+    }
+
     /// Reserve every room before awaiting cursors or the network. Foreground
     /// single-page reads and online delivery use the same flights, so batching
     /// cannot race their cursor reads or reorder page commits.

@@ -33,5 +33,17 @@ public protocol GatewayConversationCapabilitiesHandling: Sendable {
 
 package protocol GatewayGroupEventLogHandling: Sendable {
     func pull(roomID: RoomID, actorUserID: UserID, afterRoomSequence: UInt64, pageSize: Int) async throws -> GroupEventLogPage
+    func pullTail(roomID: RoomID, actorUserID: UserID, beforeRoomSequence: UInt64, pageSize: Int) async throws -> GroupEventTailLogPage
     func subscribe(roomID: RoomID, actorUserID: UserID) async throws -> GroupEventSubscription
+}
+
+package extension GatewayGroupEventLogHandling {
+    func pullTail(
+        roomID _: RoomID,
+        actorUserID _: UserID,
+        beforeRoomSequence _: UInt64,
+        pageSize _: Int
+    ) async throws -> GroupEventTailLogPage {
+        throw GroupEventLogError.invalidRequest
+    }
 }

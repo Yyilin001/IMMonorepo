@@ -126,7 +126,10 @@ private struct ConversationObservedRowContent: View {
         let item = node.item
         Button {
             if openSwipe != nil { openSwipe = nil }
-            else if let roomID = try? RoomID(item.id) { navigation.pushConversation(.init(roomID: roomID)) }
+            else if let roomID = try? RoomID(item.id) {
+                store.prefetchRoomOnEntry(roomID: item.id)
+                navigation.pushConversation(.init(roomID: roomID))
+            }
         } label: {
             ConversationSummaryRow(item: item, secondaryText: secondaryText).equatable()
                 .padding(.horizontal, 12)

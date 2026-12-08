@@ -1112,7 +1112,10 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
                     liveActivity: realtime.conversationLiveActivity,
                     projectionChangeNotifier: conversationBusiness.changes,
                     activeHybridGroupSynchronizer: realtime.activeHybridGroupSynchronizer,
-                    roomSubscriptions: realtime.roomSubscriptions
+                    roomSubscriptions: realtime.roomSubscriptions,
+                    prioritizeVisibleRooms: { roomIDs in
+                        try? await roomRecovery.prioritizeRooms(roomIDs)
+                    }
                 )
             )
             let conversations = ConversationListStore(environment: conversationEnvironment)

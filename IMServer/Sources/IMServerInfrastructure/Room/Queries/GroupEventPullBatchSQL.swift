@@ -215,6 +215,189 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
         """
 }
 
+/// 倒序尾部拉取查询：从房间尾部或 `beforeSequence` 往前扫描 `pageLimit` 条候选事件，
+/// 复用与正向拉取完全一致的成员修订可见性与消息内容补全逻辑，并按 `room_sequence` 升序返回。
+func groupEventTailPullQuery(
+    room: SQLQueryString,
+    viewer: SQLQueryString,
+    beforeSequence: SQLQueryString,
+    pageLimit: SQLQueryString,
+    candidateLimit: SQLQueryString
+) -> SQLQueryString {
+    let acceptance = messageAcceptanceFactQuery(
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        roomID: "event.room_id"
+    )
+    let activeMember = groupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
+        revision: "rooms.membership_revision")
+    let eventMember = groupEventMembershipCheck(room: "event.room_id", viewer: viewer,
+        revision: "event.committed_membership_revision")
+    let originalMember = groupEventMembershipCheck(room: "event.room_id", viewer: viewer,
+        revision: "accepted.accepted_membership_revision")
+    return """
+            WITH viewer_span AS MATERIALIZED (
+                SELECT count(*) AS interval_count, min(joined_revision) AS joined_revision,
+                       min(left_revision) AS left_revision
+                FROM (
+                    SELECT membership.joined_revision, membership.left_revision
+                    FROM im.room_memberships AS membership
+                    WHERE membership.room_id = \(room) AND membership.user_id = \(viewer)
+                    LIMIT 2
+                ) intervals
+            ), room AS MATERIALIZED (
+                SELECT rooms.room_sequence, rooms.room_kind,
+                       rooms.log_trimmed_through_room_sequence,
+                       \(activeMember) AS actor_is_active_member
+                FROM im.rooms AS rooms CROSS JOIN viewer_span
+                WHERE rooms.room_id = \(room)
+            ), event_candidates AS MATERIALIZED (
+                SELECT event.event_id, event.room_id, event.room_sequence, event.event_type,
+                       event.payload, event.committed_membership_revision,
+                       NULL::uuid AS message_id, FALSE AS is_message_row
+                FROM im.room_events AS event
+                WHERE event.room_id = \(room)
+                  AND (\(beforeSequence) = 0 OR event.room_sequence < \(beforeSequence))
+                ORDER BY event.room_sequence DESC
+                LIMIT \(candidateLimit)
+            ), message_candidates AS MATERIALIZED (
+                SELECT message.accepted_event_id AS event_id, message.room_id, message.room_sequence,
+                       'message.accepted' AS event_type, NULL::jsonb AS payload,
+                       message.accepted_membership_revision AS committed_membership_revision,
+                       message.message_id, TRUE AS is_message_row
+                FROM im.messages AS message
+                WHERE message.room_id = \(room)
+                  AND message.accepted_event_id IS NOT NULL
+                  AND (\(beforeSequence) = 0 OR message.room_sequence < \(beforeSequence))
+                ORDER BY message.room_sequence DESC
+                LIMIT \(candidateLimit)
+            ), candidates AS MATERIALIZED (
+                SELECT * FROM event_candidates
+                UNION ALL
+                SELECT * FROM message_candidates
+                ORDER BY room_sequence DESC
+                LIMIT \(candidateLimit)
+            ), scan_window AS MATERIALIZED (
+                SELECT * FROM candidates ORDER BY room_sequence DESC LIMIT \(pageLimit)
+            ), scan_progress AS MATERIALIZED (
+                SELECT (SELECT count(*) FROM candidates) > \(pageLimit) AS has_older,
+                       COALESCE((SELECT min(room_sequence) FROM scan_window), 0) AS oldest_scanned,
+                       COALESCE((SELECT max(room_sequence) FROM scan_window), 0) AS newest_scanned
+            ), visible_events AS MATERIALIZED (
+                SELECT event.event_id, event.room_sequence, event.event_type,
+                       event.payload, event.message_id, event.is_message_row,
+                       (event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                        OR accepted.message_id IS NOT NULL) AS authority_complete
+                FROM room
+                JOIN scan_window AS event ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT original.*
+                    FROM LATERAL (\(acceptance)) AS original
+                    WHERE event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                    LIMIT 1
+                ) AS accepted ON TRUE
+                CROSS JOIN viewer_span
+                WHERE room.room_kind IN ('group', 'direct')
+                  AND room.actor_is_active_member
+                  AND \(eventMember)
+                  AND (
+                      event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                      OR accepted.message_id IS NULL
+                      OR \(originalMember)
+                  )
+                ORDER BY event.room_sequence ASC
+            )
+            SELECT room.room_kind, room.actor_is_active_member,
+                   room.room_sequence AS head_room_sequence,
+                   scan_progress.oldest_scanned AS oldest_scanned_room_sequence,
+                   scan_progress.newest_scanned AS newest_scanned_room_sequence,
+                   scan_progress.has_older AS has_older_candidates,
+                   room.log_trimmed_through_room_sequence AS trimmed_through_room_sequence,
+                   event.event_id, event.room_sequence, event.event_type,
+                   CASE
+                       WHEN event.is_message_row
+                       THEN jsonb_build_object(
+                           'event_type', 'message.accepted',
+                           'message_id', message.message_id::text,
+                           'room_id', message.room_id::text,
+                           'room_sequence', event.room_sequence,
+                           'timeline_sequence', message.timeline_sequence,
+                           'sender_user_id', message.sender_user_id::text,
+                           'text', COALESCE(snapshot.text_body, message.text_body),
+                           'media_ids', '[]'::jsonb,
+                           'media_presentations', '[]'::jsonb,
+                           'mention_user_ids', '[]'::jsonb,
+                           'mentions_everyone', FALSE,
+                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
+                           'reply_to_message_id', message.reply_to_message_id::text,
+                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
+                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
+                           'message_revision', 1,
+                           'server_created_at_ms',
+                               floor(extract(epoch FROM message.created_at) * 1000)::bigint
+                       )
+                       WHEN event.event_type = 'message.accepted'
+                        AND event.payload->>'payload_storage' = 'message_reference_v1'
+                       THEN jsonb_build_object(
+                           'event_type', 'message.accepted',
+                           'message_id', message.message_id::text,
+                           'room_id', message.room_id::text,
+                           'room_sequence', event.room_sequence,
+                           'timeline_sequence', message.timeline_sequence,
+                           'sender_user_id', message.sender_user_id::text,
+                           'text', COALESCE(snapshot.text_body, message.text_body),
+                           'media_ids', '[]'::jsonb,
+                           'media_presentations', '[]'::jsonb,
+                           'mention_user_ids', '[]'::jsonb,
+                           'mentions_everyone', FALSE,
+                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
+                           'reply_to_message_id', message.reply_to_message_id::text,
+                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
+                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
+                           'message_revision', (event.payload->>'message_revision')::bigint,
+                           'server_created_at_ms',
+                               (event.payload->>'server_created_at_ms')::bigint
+                       )
+                       ELSE event.payload
+                   END::text AS payload_json,
+                   (CASE
+                       WHEN event.is_message_row
+                       THEN message.message_id IS NOT NULL
+                            AND (snapshot.message_id IS NOT NULL
+                                 OR message.content_revision = 1)
+                       WHEN event.event_type = 'message.accepted'
+                        AND event.payload->>'payload_storage' = 'message_reference_v1'
+                       THEN message.message_id IS NOT NULL
+                            AND (
+                                snapshot.message_id IS NOT NULL
+                                OR message.content_revision = (event.payload->>'message_revision')::bigint
+                            )
+                       ELSE TRUE
+                   END) AND COALESCE(event.authority_complete, TRUE) AS payload_is_complete
+            FROM room
+            CROSS JOIN scan_progress
+            LEFT JOIN visible_events AS event ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT message_id, room_id, timeline_sequence, sender_user_id, text_body,
+                       rich_entities, reply_to_message_id, forwarded_from_message_id,
+                       forwarded_from_user_id, created_at, content_revision
+                FROM im.messages
+                WHERE (event.is_message_row OR (event.event_type = 'message.accepted'
+                       AND event.payload->>'payload_storage' = 'message_reference_v1'))
+                  AND message_id = COALESCE(event.message_id, (event.payload->>'message_id')::uuid)
+                  AND room_id = \(room)
+                  AND room_sequence = event.room_sequence
+                LIMIT 1
+            ) AS message ON TRUE
+            LEFT JOIN im.message_content_versions AS snapshot
+              ON snapshot.message_id = message.message_id
+             AND snapshot.message_revision = CASE
+                 WHEN event.is_message_row THEN 1
+                 ELSE (event.payload->>'message_revision')::bigint
+             END
+            ORDER BY event.room_sequence ASC NULLS LAST
+        """
+}
+
 struct GroupEventPullBatchInput: Encodable, Sendable {
     let ordinal: Int
     let roomID: UUID, viewerID: UUID

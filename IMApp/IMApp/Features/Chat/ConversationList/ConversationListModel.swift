@@ -36,12 +36,70 @@ final class ConversationListStore {
         didSet {
             listRevision &+= 1
             publishSnapshotFeed()
+            prioritizeTopVisibleRoomsIfNeeded()
         }
     }
     /// 仅供测试与兼容调用方使用的数组快照；生产热路径应直接读取 `collection`。
     var items: [ConversationListItem] { Array(collection) }
     @ObservationIgnored private let indexActor = ConversationListIndexActor()
     @ObservationIgnored private var feedSubscribers: [UUID: AsyncStream<SnapshotFeedEvent>.Continuation] = [:]
+    @ObservationIgnored private var entryPrefetchTask: (roomID: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var lastPrioritizedRoomIDs: [RoomID] = []
+    @ObservationIgnored private var prioritizeRoomsTask: Task<Void, Never>?
+
+    /// 用户点击进入会话瞬间（Push 动画开始前）抢跑拉取第一页未读事件。
+    ///
+    /// 底层 `GroupEventSyncEngine` 按房间串行化 `pageFlights[roomID]`，因此即使详情页
+    /// 随后立即启动同步也不会产生重复网络请求。
+    func prefetchRoomOnEntry(roomID: String) {
+        guard let synchronizer = environment.runtime.activeHybridGroupSynchronizer else { return }
+        if entryPrefetchTask?.roomID == roomID { return }
+        entryPrefetchTask?.task.cancel()
+        let notifier = projectionChangeNotifier
+        let task = Task { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    if self?.entryPrefetchTask?.roomID == roomID {
+                        self?.entryPrefetchTask = nil
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                if case .synchronized(let applied, _) = try await synchronizer.synchronizeOnePage(roomID: roomID),
+                   applied > 0 {
+                    await notifier?.publish(
+                        .init(
+                            scopes: [.conversationTimeline, .conversations],
+                            requiresImmediateRefresh: true,
+                            roomIDs: [roomID]
+                        )
+                    )
+                }
+            } catch {
+                // 预拉取失败静默忽略，详情页打开后会按正常路径恢复。
+            }
+        }
+        entryPrefetchTask = (roomID, task)
+    }
+
+    private func prioritizeTopVisibleRoomsIfNeeded() {
+        guard let prioritize = environment.runtime.prioritizeVisibleRooms, !isShowingArchived else { return }
+        var targets: [RoomID] = []
+        targets.reserveCapacity(20)
+        for item in collection.prefix(20) {
+            if let roomID = try? RoomID(item.id) {
+                targets.append(roomID)
+            }
+        }
+        guard !targets.isEmpty, targets != lastPrioritizedRoomIDs else { return }
+        lastPrioritizedRoomIDs = targets
+        prioritizeRoomsTask?.cancel()
+        prioritizeRoomsTask = Task {
+            guard !Task.isCancelled else { return }
+            await prioritize(targets)
+        }
+    }
 
     /// 订阅会话列表变更流（`bufferingNewest(1)`），订阅后立即产出当前状态，供视图层直连消费。
     func snapshotFeed() -> AsyncStream<SnapshotFeedEvent> {

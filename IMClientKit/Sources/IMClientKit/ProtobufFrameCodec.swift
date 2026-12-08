@@ -285,6 +285,8 @@ public enum ProtobufFrameCodec {
 
         case .groupEventPullBatch?: return .groupEventPullBatch
         case .groupEventPageBatch?: return .groupEventPageBatch
+        case .groupEventTailPull?: return .groupEventTailPull
+        case .groupEventTailPage?: return .groupEventTailPage
         case .groupEventPull?: return .groupEventPull
         case .groupEventPage?: return .groupEventPage
         case .groupEventSubscribe?: return .groupEventSubscribe

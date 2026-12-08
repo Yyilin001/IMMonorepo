@@ -45,6 +45,31 @@ public struct PostgresGroupEventLogStore: GroupEventLogStore {
         return try decodeGroupEventPull(rows, roomID: roomID, afterRoomSequence: afterRoomSequence)
     }
 
+    public func pullTail(
+        roomID: RoomID,
+        actorUserID: UserID,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailLogPage {
+        guard let before = try? RoomCursor(beforeRoomSequence),
+              (1 ... GroupEventLogService.maximumPageSize).contains(pageSize)
+        else { throw GroupEventLogError.invalidRequest }
+        guard let sql = database as? any SQLDatabase,
+              let roomUUID = UUID(uuidString: roomID.rawValue),
+              let actorUUID = UUID(uuidString: actorUserID.rawValue)
+        else { throw GroupEventLogError.corruptPersistenceState }
+
+        let rows = try await sql.raw(groupEventTailPullQuery(
+            room: "\(bind: roomUUID)",
+            viewer: "\(bind: actorUUID)",
+            beforeSequence: "\(bind: before.signedValue)",
+            pageLimit: "\(bind: pageSize)",
+            candidateLimit: "\(bind: pageSize + 1)"
+        )).all(decoding: GroupEventTailLogRow.self)
+
+        return try decodeGroupEventTailPull(rows, roomID: roomID)
+    }
+
     /// 校验订阅资格并返回当前水位与成员修订。
     ///
     /// 与拉取路径共用同一套房间与成员校验，因此订阅成功即代表该连接在当前修订下具备资格。
@@ -197,4 +222,72 @@ func decodeGroupEventPull(_ rows: [GroupEventLogRow], roomID: RoomID,
             hasMore: hasMore,
             logTrimmedThroughRoomSequence: trimmedThrough
         )
+}
+
+struct GroupEventTailLogRow: Decodable {
+    let headRoomSequence: Int64
+    let oldestScannedRoomSequence: Int64
+    let newestScannedRoomSequence: Int64
+    let hasOlderCandidates: Bool
+    let trimmedThroughRoomSequence: Int64
+    let roomKind: String
+    let actorIsActiveMember: Bool
+    let eventID: UUID?
+    let roomSequence: Int64?
+    let eventType: String?
+    var payloadJSON: String?
+    let payloadIsComplete: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case headRoomSequence = "head_room_sequence"
+        case oldestScannedRoomSequence = "oldest_scanned_room_sequence"
+        case newestScannedRoomSequence = "newest_scanned_room_sequence"
+        case hasOlderCandidates = "has_older_candidates"
+        case trimmedThroughRoomSequence = "trimmed_through_room_sequence"
+        case roomKind = "room_kind"
+        case actorIsActiveMember = "actor_is_active_member"
+        case eventID = "event_id"
+        case roomSequence = "room_sequence"
+        case eventType = "event_type"
+        case payloadJSON = "payload_json"
+        case payloadIsComplete = "payload_is_complete"
+    }
+}
+
+func decodeGroupEventTailPull(_ rows: [GroupEventTailLogRow], roomID: RoomID) throws -> GroupEventTailLogPage {
+    guard let room = rows.first else { throw GroupEventLogError.roomNotFound }
+    guard room.roomKind == "group" || room.roomKind == "direct" else {
+        throw GroupEventLogError.roomNotFound
+    }
+    guard room.actorIsActiveMember else { throw GroupEventLogError.actorNotMember }
+
+    let eventRows = rows.compactMap { $0.eventID == nil ? nil : $0 }
+    let entries: [GroupEventLogEntry] = try eventRows.map { row in
+        guard let eventID = row.eventID,
+              let roomSequence = row.roomSequence,
+              let eventType = row.eventType,
+              let payloadJSON = row.payloadJSON,
+              row.payloadIsComplete,
+              let payload = payloadJSON.data(using: .utf8)
+        else { throw GroupEventLogError.corruptPersistenceState }
+        return try GroupEventLogEntry(
+            sourceEventID: try EventID(eventID.uuidString),
+            roomSequence: try persistenceUnsigned(roomSequence, invalid: GroupEventLogError.corruptPersistenceState),
+            projectionKind: groupEventProjectionKind(for: eventType),
+            payload: payload
+        )
+    }
+    let head = try persistenceUnsigned(room.headRoomSequence, invalid: GroupEventLogError.corruptPersistenceState)
+    let oldest = try persistenceUnsigned(room.oldestScannedRoomSequence, invalid: GroupEventLogError.corruptPersistenceState)
+    let newest = try persistenceUnsigned(room.newestScannedRoomSequence, invalid: GroupEventLogError.corruptPersistenceState)
+    let trimmed = try persistenceUnsigned(room.trimmedThroughRoomSequence, invalid: GroupEventLogError.corruptPersistenceState)
+    return try GroupEventTailLogPage(
+        roomID: roomID,
+        events: entries,
+        oldestReturnedSequence: oldest,
+        newestReturnedSequence: newest,
+        headRoomSequence: head,
+        hasOlder: room.hasOlderCandidates,
+        logTrimmedThroughRoomSequence: trimmed
+    )
 }

@@ -136,4 +136,57 @@ public protocol GroupEventLogStore: Sendable {
     /// - Returns: 订阅结果。
     /// - Throws: 无资格、房间不存在或持久化失败时抛出。
     func subscribe(roomID: RoomID, actorUserID: UserID) async throws -> GroupEventSubscription
+
+    /// 倒序尾部拉取一页房间事件（`beforeRoomSequence == 0` 表示从当前房间头往前取最新一页）。
+    func pullTail(
+        roomID: RoomID,
+        actorUserID: UserID,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailLogPage
+}
+
+public extension GroupEventLogStore {
+    func pullTail(
+        roomID _: RoomID,
+        actorUserID _: UserID,
+        beforeRoomSequence _: UInt64,
+        pageSize _: Int
+    ) async throws -> GroupEventTailLogPage {
+        throw GroupEventLogError.invalidRequest
+    }
+}
+
+/// 倒序尾部拉取返回的一页房间事件（`events` 按 `roomSequence` 升序排列）。
+public struct GroupEventTailLogPage: Equatable, Sendable {
+    public let roomID: RoomID
+    public let events: [GroupEventLogEntry]
+    public let oldestReturnedSequence: UInt64
+    public let newestReturnedSequence: UInt64
+    public let headRoomSequence: UInt64
+    public let hasOlder: Bool
+    public let logTrimmedThroughRoomSequence: UInt64
+
+    public init(
+        roomID: RoomID,
+        events: [GroupEventLogEntry],
+        oldestReturnedSequence: UInt64,
+        newestReturnedSequence: UInt64,
+        headRoomSequence: UInt64,
+        hasOlder: Bool,
+        logTrimmedThroughRoomSequence: UInt64 = 0
+    ) throws {
+        guard (try? RoomCursor(headRoomSequence)) != nil,
+              (try? RoomCursor(oldestReturnedSequence)) != nil,
+              (try? RoomCursor(newestReturnedSequence)) != nil,
+              (try? RoomCursor(logTrimmedThroughRoomSequence)) != nil
+        else { throw GroupEventLogError.corruptPersistenceState }
+        self.roomID = roomID
+        self.events = events
+        self.oldestReturnedSequence = oldestReturnedSequence
+        self.newestReturnedSequence = newestReturnedSequence
+        self.headRoomSequence = headRoomSequence
+        self.hasOlder = hasOlder
+        self.logTrimmedThroughRoomSequence = logTrimmedThroughRoomSequence
+    }
 }

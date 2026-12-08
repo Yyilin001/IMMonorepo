@@ -149,17 +149,20 @@ struct ConversationRuntimeDependencies {
     let liveActivity: (any ConversationLiveActivityManaging)?
     let projectionChangeNotifier: ProjectionChangeNotifier?
     let activeHybridGroupSynchronizer: (any ActiveHybridGroupSynchronizing)?
+    let prioritizeVisibleRooms: (@Sendable ([RoomID]) async -> Void)?
 
     init(
         liveActivity: (any ConversationLiveActivityManaging)? = nil,
         projectionChangeNotifier: ProjectionChangeNotifier? = nil,
         activeHybridGroupSynchronizer: (any ActiveHybridGroupSynchronizing)? = nil,
-        roomSubscriptions: RoomSubscriptionCoordinator? = nil
+        roomSubscriptions: RoomSubscriptionCoordinator? = nil,
+        prioritizeVisibleRooms: (@Sendable ([RoomID]) async -> Void)? = nil
     ) {
         self.liveActivity = liveActivity
         self.roomSubscriptions = roomSubscriptions
         self.projectionChangeNotifier = projectionChangeNotifier
         self.activeHybridGroupSynchronizer = activeHybridGroupSynchronizer
+        self.prioritizeVisibleRooms = prioritizeVisibleRooms
     }
 }
 

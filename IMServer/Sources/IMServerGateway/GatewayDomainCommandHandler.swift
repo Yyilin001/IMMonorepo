@@ -245,6 +245,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
              .roomSyncStateBatch,
              .roomLatestVisibleBatch,
              .groupEventPullBatch,
+             .groupEventTailPull,
              .groupEventPull,
              .groupEventSubscribe,
              .listReadReceiptReaders,
@@ -272,7 +273,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
                  .messageSendOperation, .messageSendOperationRecover,
                  .getGroupRolePolicyBaseline, .listRoomMembers,
                  .roomSyncStateBatch, .roomLatestVisibleBatch,
-                 .groupEventPullBatch, .groupEventPull, .groupEventSubscribe, .listReadReceiptReaders:
+                 .groupEventPullBatch, .groupEventTailPull, .groupEventPull, .groupEventSubscribe, .listReadReceiptReaders:
                 return .roomHost
             default: break
             }
@@ -320,6 +321,8 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             case .roomSyncStateBatch(let request): return try await roomRecovery.batch(request, actorUserID: identity.userID)
             case .groupEventPullBatch(let request):
                 return try await handleGroupEventBatch(request, identity: identity)
+            case .groupEventTailPull(let request):
+                return try await groupEventCommands.handleGroupEventTailPull(request, identity: identity)
             case .groupEventPull(let request): return try await groupEventCommands.handleGroupEventPull(request, identity: identity)
             case .groupEventSubscribe:
                 // Subscription authority belongs to the connection registry and signed Room Owner.

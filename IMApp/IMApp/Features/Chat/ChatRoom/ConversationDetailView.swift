@@ -126,7 +126,7 @@ struct ConversationDetailView: View {
         Group {
             switch store.state {
             case .loading:
-                ProgressView("正在加载消息…")
+                ProgressView(store.initialCatchUpState == .ready ? "正在加载消息…" : "正在同步最新消息…")
             case .failed:
                 VStack(spacing: 12) {
                     ContentUnavailableView("无法读取本地消息", systemImage: "exclamationmark.triangle")
@@ -378,7 +378,7 @@ struct ConversationDetailView: View {
             await store.composer.stageAttachment(photo: photo)
         }
         .task { _ = await store.composer.restoreDraft() }
-        .task { await store.observeProjectionChanges() }
+        .task { await store.observeProjectionChanges(skipInitialCatchUpGate: focusedMessageID != nil) }
         .task { await store.pollVisibleHybridGroupEvents() }
         .authorPresentationPage(context: store.authorPresentationContext)
         .task(id: store.composer.trackedSendIntentID) { await store.composer.observeSendConfirmation() }
@@ -540,6 +540,37 @@ struct ConversationDetailView: View {
 
     private var floatingComposer: some View {
         VStack(spacing: 0) {
+            if store.initialCatchUpState == .catchingUpInBackground {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在同步最新消息…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 8)
+                .accessibilityIdentifier("im.message.syncing-latest")
+            } else if store.pendingNewMessagesBannerCount > 0 {
+                Button {
+                    Task {
+                        await store.acknowledgePendingNewMessages()
+                        focusedMessageID = nil
+                        latestScrollRequest &+= 1
+                    }
+                } label: {
+                    Label("\(store.pendingNewMessagesBannerCount) 条新消息", systemImage: "arrow.down")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .padding(.bottom, 8)
+                .accessibilityIdentifier("im.message.jump-new-messages")
+            }
+
             if store.isBrowsingHistoricalTimeline && (!store.timeline.isEmpty || !store.composer.pendingResourceSends.isEmpty) {
                 Button {
                     Task {

@@ -5,7 +5,7 @@ import IMCore
 /// 单个详情页任务持有该适配器及其租约。
 ///
 /// 取消宽限等待只会取消对应的等待者，快照泵仍会维持租约存活。
-actor ScopedActiveRoomSynchronizer: ActiveHybridGroupSynchronizing {
+actor ScopedActiveRoomSynchronizer: ActiveHybridGroupTailSynchronizing {
     /// 是否使用运行时恢复时钟（该适配器恒为真）。
     nonisolated let usesRuntimeRecoveryClock = true
     private let roomID: RoomID
@@ -65,6 +65,28 @@ actor ScopedActiveRoomSynchronizer: ActiveHybridGroupSynchronizing {
         // again after authoritative membership recovery.
         if case .notHybridRoom = result { return .synchronized(appliedEventCount: 0, hasMore: false) }
         return result
+    }
+
+    func synchronizeTailPage(
+        roomID: String,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailApplyResult? {
+        guard !closed, !revoked, roomID == self.roomID.rawValue,
+              let tailBase = base as? any ActiveHybridGroupTailSynchronizing
+        else { return nil }
+        return try await tailBase.synchronizeTailPage(
+            roomID: roomID,
+            beforeRoomSequence: beforeRoomSequence,
+            pageSize: pageSize
+        )
+    }
+
+    func roomEventGaps(roomID: String) async throws -> [RoomEventGap] {
+        guard !closed, roomID == self.roomID.rawValue,
+              let tailBase = base as? any ActiveHybridGroupTailSynchronizing
+        else { return [] }
+        return try await tailBase.roomEventGaps(roomID: roomID)
     }
 
     func applyLiveEvent(_ wake: ActiveHybridGroupWake) async throws -> Bool {

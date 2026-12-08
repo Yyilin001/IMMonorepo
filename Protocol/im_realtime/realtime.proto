@@ -63,6 +63,8 @@ message Envelope {
     RoomMembersPage room_members_page = 60;
     GroupEventPullBatch group_event_pull_batch = 139;
     GroupEventPageBatch group_event_page_batch = 140;
+    GroupEventTailPull group_event_tail_pull = 141;
+    GroupEventTailPage group_event_tail_page = 142;
     GroupEventPull group_event_pull = 61;
     GroupEventPage group_event_page = 62;
     GroupEventSubscribe group_event_subscribe = 63;
@@ -798,6 +800,27 @@ message GroupEventPage {
   // 客户端游标低于它时必须把该房间标记为"历史不完整"，并从这个下界继续拉取；
   // 0 表示该房间从未裁剪。静默少几条是明确禁止的行为。
   uint64 log_trimmed_through_room_sequence = 5;
+}
+
+// Tail-first reverse pull for 1-RTT initial render on large backlogs and
+// on-demand gap filling when scrolling upward.
+// before_room_sequence == 0 fetches the latest page ending at head;
+// non-zero fetches events with room_sequence < before_room_sequence.
+message GroupEventTailPull {
+  string room_id = 1;
+  uint64 before_room_sequence = 2;
+  uint32 page_size = 3;
+}
+
+message GroupEventTailPage {
+  string room_id = 1;
+  // Returned in ascending room_sequence order so projection logic stays uniform.
+  repeated GroupEvent events = 2;
+  uint64 oldest_returned_sequence = 3;
+  uint64 newest_returned_sequence = 4;
+  uint64 head_room_sequence = 5;
+  bool has_older = 6;
+  uint64 log_trimmed_through_room_sequence = 7;
 }
 
 // A foreground client subscribes only while a group detail view is visible.

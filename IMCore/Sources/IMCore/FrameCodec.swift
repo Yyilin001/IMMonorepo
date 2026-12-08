@@ -82,6 +82,8 @@ public struct FrameCommand: RawRepresentable, Equatable, Hashable, Sendable {
     /// 房间事件增量拉取。
     public static let groupEventPullBatch = Self(rawValue: 139)
     public static let groupEventPageBatch = Self(rawValue: 140)
+    public static let groupEventTailPull = Self(rawValue: 141)
+    public static let groupEventTailPage = Self(rawValue: 142)
     public static let groupEventPull = Self(rawValue: 61)
     /// 房间事件分页响应。
     public static let groupEventPage = Self(rawValue: 62)

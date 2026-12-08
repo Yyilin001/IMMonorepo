@@ -194,6 +194,23 @@ extension GRDBLocalSyncStore {
         }
     }
 
+    /// 提升指定房间已有恢复任务的调度优先级（用于会话列表首屏可见或高未读房间预热）。
+    ///
+    /// 仅提升 `room_recovery_work` 中已排队的任务，不新造摘要请求、也不绕过既有重试退避。
+    public func prioritizeRoomRecovery(roomIDs: [RoomID], scope: RoomRecoveryScope) async throws {
+        guard !roomIDs.isEmpty else { return }
+        let unique = Array(Set(roomIDs)).prefix(100)
+        try await databasePool.write { db in
+            _ = try Self.requireRoomRecoveryScope(scope, db: db)
+            let stmt = try db.cachedStatement(
+                sql: "UPDATE room_recovery_work SET priority = MAX(priority, 2) WHERE room_id = ?"
+            )
+            for roomID in unique {
+                try stmt.execute(arguments: [roomID.rawValue])
+            }
+        }
+    }
+
     /// A new personal membership grant is itself durable discovery, including
     /// grants behind a completed directory cursor. Do not wait for another hint.
     static func enqueueGrantedRoomRecovery(roomID: RoomID, db: Database) throws {

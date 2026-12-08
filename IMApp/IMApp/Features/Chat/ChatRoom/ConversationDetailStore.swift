@@ -9,6 +9,8 @@ import UIKit
 final class ConversationDetailStore {
     private static let initialTimelinePageSize = 80
     private static let timelinePageSize = 80
+    /// 触发 1-RTT Tail-First 倒序首屏的最小未拉取缺口阈值。
+    private static let tailFirstLagThreshold: UInt64 = 200
     /// 混合大群恢复宽限期。
     ///
     /// 仅含元数据的修复唤醒与完整前台载荷可能来自不同的网关发布者。
@@ -26,6 +28,12 @@ final class ConversationDetailStore {
         case loading
         case loaded
         case failed
+    }
+
+    enum InitialCatchUpState: Equatable {
+        case ready
+        case waitingForCatchUp
+        case catchingUpInBackground
     }
 
     private let dataSource: any ConversationDataSource
@@ -97,6 +105,14 @@ final class ConversationDetailStore {
     private(set) var isBrowsingHistoricalTimeline = false
     private(set) var isReturningToLatestTimeline = false
     private(set) var state: State = .loading
+    private(set) var initialCatchUpState: InitialCatchUpState = .ready
+    private(set) var isSuppressingInitialTailFollow = false
+    private(set) var pendingNewMessagesBannerCount = 0
+    var initialCatchUpGrace: Duration = .milliseconds(280)
+    private var initialCatchUpCompleted = false
+    private var initialCatchUpWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var preCatchUpLastSequence: UInt64?
+    private var hasDeferredCatchUpTimeline = false
     private(set) var messageActionFeedback: String?
     private(set) var mediaDownloadStates: [MediaID: ConversationMediaDownloadState] = [:]
     private(set) var initialImagePreviews: [MediaID: SendableImage] = [:]
@@ -344,14 +360,39 @@ final class ConversationDetailStore {
             }
             let timelineChanged = refreshTimeline && refreshedTimeline != timeline
             if refreshTimeline {
-                if timelineChanged {
-                    messages = refreshedMessages
-                    timeline = refreshedTimeline
-                    timelineRevision &+= 1
+                if isSuppressingInitialTailFollow,
+                   !timeline.isEmpty,
+                   timelineChanged,
+                   let baseline = preCatchUpLastSequence {
+                    // 超时放行后用户正在看旧消息：保持当前窗口不动，改为通过悬浮胶囊提示新消息。
+                    let latestSeq = refreshedMessages.last?.roomSequence ?? 0
+                    if latestSeq > baseline {
+                        let visibleDelta = refreshedMessages.filter { $0.roomSequence > baseline }.count
+                        let sequenceDelta = Int(min(UInt64(Int.max), latestSeq - baseline))
+                        pendingNewMessagesBannerCount = max(pendingNewMessagesBannerCount, max(visibleDelta, sequenceDelta))
+                        hasDeferredCatchUpTimeline = true
+                    }
+                } else {
+                    if timelineChanged {
+                        messages = refreshedMessages
+                        timeline = refreshedTimeline
+                        timelineRevision &+= 1
+                    }
+                    canLoadOlderTimeline = page?.olderCursor != nil
+                    if !canLoadOlderTimeline,
+                       let firstSeq = refreshedTimeline.first?.cursor.timelineSequence,
+                       await hasOlderEventGap(before: firstSeq) {
+                        canLoadOlderTimeline = true
+                    }
+                    if initialCatchUpState == .catchingUpInBackground,
+                       !refreshedTimeline.isEmpty,
+                       preCatchUpLastSequence == nil {
+                        preCatchUpLastSequence = refreshedMessages.last?.roomSequence ?? 0
+                        isSuppressingInitialTailFollow = true
+                    }
                 }
-                canLoadOlderTimeline = page?.olderCursor != nil
             }
-            if refreshTimeline {
+            if refreshTimeline, !hasDeferredCatchUpTimeline {
                 let visibleMediaIDs = Set(refreshedMessages.lazy
                     .filter { !$0.isWithdrawn }
                     .flatMap(\.media)
@@ -360,7 +401,10 @@ final class ConversationDetailStore {
                 imagePreviewStates = imagePreviewStates.filter { visibleMediaIDs.contains($0.key) }
                 initialImagePreviews = initialImagePreviews.filter { visibleMediaIDs.contains($0.key) }
             }
-            if refreshTimeline { state = .loaded }
+            let keepLoadingForEmptyCatchUp = initialCatchUpState == .catchingUpInBackground
+                && timeline.isEmpty
+                && composer.pendingResourceSends.isEmpty
+            if refreshTimeline, !keepLoadingForEmptyCatchUp { state = .loaded }
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
             let refreshedHistoryIncomplete = refreshTimeline ? ((try? await dataSource.roomLogHistoryIsIncomplete(roomID: roomID)) ?? isHistoryIncomplete) : isHistoryIncomplete
@@ -383,10 +427,12 @@ final class ConversationDetailStore {
             // 标记只增不减：一旦确认缺过历史，就不因一次读失败或旧快照而"变完整"。
             isHistoryIncomplete = isHistoryIncomplete || refreshedHistoryIncomplete
             isBrowsingHistoricalTimeline = newerTimelineBoundary != nil
-            state = .loaded
+            if !keepLoadingForEmptyCatchUp { state = .loaded }
             // The applied room cursor can advance for invisible or metadata-only
             // events even when the rendered timeline is unchanged.
-            await advanceReadLineWhenAtLatestEnd()
+            if !isSuppressingInitialTailFollow {
+                await advanceReadLineWhenAtLatestEnd()
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -410,12 +456,30 @@ final class ConversationDetailStore {
         isLoadingOlderTimeline = true
         defer { isLoadingOlderTimeline = false }
         do {
-            let page = try await dataSource.timelinePage(
+            var page = try await dataSource.timelinePage(
                 in: roomID,
                 for: userID,
                 before: first.cursor,
                 limit: Self.timelinePageSize
             )
+            // 若本地已触及 Tail-First 留下的空洞边界，按需向服务端倒序拉一页补洞后重读。
+            if page.items.isEmpty,
+               let tailSync = activeHybridGroupSynchronizer as? any ActiveHybridGroupTailSynchronizing,
+               let gaps = try? await tailSync.roomEventGaps(roomID: roomID),
+               let nextGap = gaps.last(where: { $0.endSequence < first.cursor.timelineSequence }) {
+                _ = try? await tailSync.synchronizeTailPage(
+                    roomID: roomID,
+                    beforeRoomSequence: nextGap.endSequence + 1,
+                    pageSize: Self.timelinePageSize
+                )
+                try Task.checkCancellation()
+                page = try await dataSource.timelinePage(
+                    in: roomID,
+                    for: userID,
+                    before: first.cursor,
+                    limit: Self.timelinePageSize
+                )
+            }
             try Task.checkCancellation()
             guard generation == refreshGeneration else { return }
             let existingIDs = Set(timeline.map(\.id))
@@ -431,7 +495,13 @@ final class ConversationDetailStore {
             }
             messages = Self.messages(in: timeline)
             timelineRevision &+= 1
-            canLoadOlderTimeline = page.olderCursor != nil
+            if page.olderCursor != nil {
+                canLoadOlderTimeline = true
+            } else if let earliestSeq = timeline.first?.cursor.timelineSequence {
+                canLoadOlderTimeline = await hasOlderEventGap(before: earliestSeq)
+            } else {
+                canLoadOlderTimeline = false
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -550,7 +620,10 @@ final class ConversationDetailStore {
         }
     }
 
-    func observeProjectionChanges() async {
+    func observeProjectionChanges(skipInitialCatchUpGate: Bool = false) async {
+        if !skipInitialCatchUpGate {
+            await prepareInitialCatchUpGateIfNeeded()
+        }
         guard let projectionChangeNotifier else {
             await refresh()
             return
@@ -559,6 +632,85 @@ final class ConversationDetailStore {
             scopes: [.conversationDetails, .conversationTimeline, .conversationMetadata], roomID: roomID
         )) { [self] request in
             await refresh(scopes: request.scopes)
+        }
+    }
+
+    /// 用户点击“新消息”胶囊或主动回到最新尾部时，解除首屏锚点锁定并一次性切到最新窗口。
+    func acknowledgePendingNewMessages() async {
+        let shouldRefresh = hasDeferredCatchUpTimeline || isSuppressingInitialTailFollow || pendingNewMessagesBannerCount > 0
+        isSuppressingInitialTailFollow = false
+        pendingNewMessagesBannerCount = 0
+        preCatchUpLastSequence = nil
+        hasDeferredCatchUpTimeline = false
+        if shouldRefresh {
+            await refresh(scopes: .conversationTimeline)
+        }
+    }
+
+    private func prepareInitialCatchUpGateIfNeeded() async {
+        guard activeHybridGroupSynchronizer != nil,
+              !initialCatchUpCompleted,
+              timeline.isEmpty,
+              state == .loading,
+              timelineLocationID == nil
+        else { return }
+        guard let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID),
+              let knownHead = checkpoint.knownHead,
+              (checkpoint.appliedRoomSequence ?? 0) < knownHead
+        else { return }
+
+        initialCatchUpState = .waitingForCatchUp
+        await waitForInitialCatchUp(timeout: initialCatchUpGrace)
+        guard !Task.isCancelled else { return }
+        if initialCatchUpCompleted {
+            initialCatchUpState = .ready
+        } else {
+            initialCatchUpState = .catchingUpInBackground
+        }
+    }
+
+    private func waitForInitialCatchUp(timeout: Duration) async {
+        guard !initialCatchUpCompleted else { return }
+        guard timeout > .zero else { return }
+        let id = UUID()
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.cancelInitialCatchUpWaiter(id)
+        }
+        defer { timeoutTask.cancel() }
+        await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { continuation in
+                if initialCatchUpCompleted || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                initialCatchUpWaiters[id] = continuation
+            }
+        }, onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelInitialCatchUpWaiter(id)
+            }
+        })
+    }
+
+    private func cancelInitialCatchUpWaiter(_ id: UUID) {
+        if let continuation = initialCatchUpWaiters.removeValue(forKey: id) {
+            continuation.resume()
+        }
+    }
+
+    private func finishInitialCatchUp(didApplyEvents: Bool) async {
+        let wasWaitingOrBackground = initialCatchUpState != .ready
+        initialCatchUpCompleted = true
+        initialCatchUpState = .ready
+        let waiters = Array(initialCatchUpWaiters.values)
+        initialCatchUpWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        // 本地为空且此前在后台追平中保持 loading：即使本轮无新事件（如全为不可见事件或失败），也要解除 loading。
+        if wasWaitingOrBackground, !didApplyEvents, state == .loading {
+            await refresh(scopes: .conversationTimeline)
         }
     }
 
@@ -595,6 +747,9 @@ final class ConversationDetailStore {
         }
         switch subscription {
         case .notHybridRoom:
+            if !initialCatchUpCompleted {
+                await finishInitialCatchUp(didApplyEvents: false)
+            }
             return
         case .subscribed:
             await runSubscribedHybridGroup(activeHybridGroupSynchronizer)
@@ -604,9 +759,17 @@ final class ConversationDetailStore {
 
     private func runSubscribedHybridGroup(_ synchronizer: any ActiveHybridGroupSynchronizing) async {
         var requiresDurablePull = true
+        var attemptedTailFirst = false
         while !Task.isCancelled {
             do {
                 if requiresDurablePull {
+                    if !attemptedTailFirst {
+                        attemptedTailFirst = true
+                        if await attemptTailFirstEntryIfNeeded(synchronizer) {
+                            requiresDurablePull = false
+                            continue
+                        }
+                    }
                     let shouldContinue = try await synchronizeHybridGroupUntilIdle(synchronizer)
                     guard shouldContinue else { return }
                 }
@@ -699,22 +862,96 @@ final class ConversationDetailStore {
     }
 
     private func synchronizeHybridGroupUntilIdle(_ synchronizer: any ActiveHybridGroupSynchronizing) async throws -> Bool {
-        while !Task.isCancelled {
-            switch try await synchronizer.synchronizeOnePage(roomID: roomID) {
-            case .notHybridRoom:
-                return false
-            case .synchronized(let appliedEventCount, let hasMore):
-                if appliedEventCount > 0 {
-                    await projectionChangeNotifier?.publish()
-                }
-                if hasMore {
-                    await Task.yield()
-                } else {
-                    return true
+        var totalApplied = 0
+        do {
+            while !Task.isCancelled {
+                switch try await synchronizer.synchronizeOnePage(roomID: roomID) {
+                case .notHybridRoom:
+                    if totalApplied > 0 {
+                        await publishRoomTimelineChange()
+                    }
+                    if !initialCatchUpCompleted {
+                        await finishInitialCatchUp(didApplyEvents: totalApplied > 0)
+                    }
+                    return false
+                case .synchronized(let appliedEventCount, let hasMore):
+                    totalApplied += appliedEventCount
+                    if hasMore {
+                        await Task.yield()
+                    } else {
+                        if totalApplied > 0 {
+                            await publishRoomTimelineChange()
+                        }
+                        if !initialCatchUpCompleted {
+                            await finishInitialCatchUp(didApplyEvents: totalApplied > 0)
+                        }
+                        return true
+                    }
                 }
             }
+            if totalApplied > 0 {
+                await publishRoomTimelineChange()
+            }
+            if !initialCatchUpCompleted {
+                await finishInitialCatchUp(didApplyEvents: totalApplied > 0)
+            }
+            return false
+        } catch {
+            if totalApplied > 0 {
+                await publishRoomTimelineChange()
+            }
+            if !initialCatchUpCompleted {
+                await finishInitialCatchUp(didApplyEvents: totalApplied > 0)
+            }
+            throw error
         }
-        return false
+    }
+
+    private func publishRoomTimelineChange() async {
+        await projectionChangeNotifier?.publish(
+            .init(
+                scopes: [.conversationTimeline, .conversations],
+                requiresImmediateRefresh: true,
+                roomIDs: [roomID]
+            )
+        )
+    }
+
+    /// 进房缺口超过阈值时，优先尝试 1-RTT 倒序尾部拉取直达最新一屏。
+    /// 若服务端尚未支持 `GroupEventTailPull`，静默回退到常规正向拉取。
+    private func attemptTailFirstEntryIfNeeded(_ synchronizer: any ActiveHybridGroupSynchronizing) async -> Bool {
+        guard let tailSync = synchronizer as? any ActiveHybridGroupTailSynchronizing,
+              let checkpoint = try? await dataSource.roomReadCheckpoint(roomID: roomID),
+              let knownHead = checkpoint.knownHead
+        else { return false }
+        let applied = checkpoint.appliedRoomSequence ?? 0
+        guard knownHead > applied, knownHead - applied > Self.tailFirstLagThreshold else { return false }
+        do {
+            guard let result = try await tailSync.synchronizeTailPage(
+                roomID: roomID,
+                beforeRoomSequence: 0,
+                pageSize: Self.initialTimelinePageSize
+            ) else { return false }
+            if result.appliedEventCount > 0 {
+                await publishRoomTimelineChange()
+            }
+            if !initialCatchUpCompleted {
+                await finishInitialCatchUp(didApplyEvents: result.appliedEventCount > 0)
+            }
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            // 兼容旧版服务端或瞬态失败：回退到正向顺序拉取。
+            return false
+        }
+    }
+
+    private func hasOlderEventGap(before sequence: UInt64) async -> Bool {
+        guard let tailSync = activeHybridGroupSynchronizer as? any ActiveHybridGroupTailSynchronizing,
+              let gaps = try? await tailSync.roomEventGaps(roomID: roomID)
+        else { return false }
+        return gaps.contains(where: { $0.endSequence < sequence })
     }
 
     /// 等待下一次混合大群唤醒或兜底超时。
@@ -833,6 +1070,10 @@ final class ConversationDetailStore {
 
     func sendDraft() async {
         guard case .refreshTimeline = await composer.sendDraft() else { return }
+        if isSuppressingInitialTailFollow {
+            await acknowledgePendingNewMessages()
+            return
+        }
         if isBrowsingHistoricalTimeline {
             await returnToLatestTimeline()
         } else {

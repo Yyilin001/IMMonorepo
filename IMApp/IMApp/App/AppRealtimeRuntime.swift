@@ -748,7 +748,7 @@ struct SocialOperationAdapter: SocialOperationManaging {
 /// 它使 SwiftUI 存储无需直接访问 SQLite 或实现实时协议。
 /// 混合大群持久化房间日志游标；标准群只使用独立的内存前台预览游标，
 /// 其持久化投递权威仍是常规扇出。
-actor RealtimeActiveHybridGroupSynchronizer: ActiveHybridGroupSynchronizing {
+actor RealtimeActiveHybridGroupSynchronizer: ActiveHybridGroupTailSynchronizing {
     private let groupEventSync: GroupEventSyncEngine
     private let localStore: GRDBLocalSyncStore
     private let subscriptionTransport: any ClientGroupEventSubscriptionTransport
@@ -782,6 +782,27 @@ actor RealtimeActiveHybridGroupSynchronizer: ActiveHybridGroupSynchronizing {
             return .notHybridRoom
         }
         return .synchronized(appliedEventCount: progress.appliedEventCount, hasMore: progress.hasMore)
+    }
+
+    func synchronizeTailPage(
+        roomID: String,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailApplyResult? {
+        let parsedRoomID = try RoomID(roomID)
+        guard let access = try await localStore.groupEventAccess(roomID: parsedRoomID),
+              access.isAuthorized
+        else { return nil }
+        return try await groupEventSync.synchronizeTailPage(
+            roomID: parsedRoomID,
+            beforeRoomSequence: beforeRoomSequence,
+            pageSize: pageSize
+        )
+    }
+
+    func roomEventGaps(roomID: String) async throws -> [RoomEventGap] {
+        let parsedRoomID = try RoomID(roomID)
+        return try await localStore.roomEventGaps(roomID: parsedRoomID)
     }
 
     func subscribe(roomID: String) async throws -> ActiveHybridGroupSubscriptionOutcome {

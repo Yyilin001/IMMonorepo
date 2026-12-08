@@ -40,6 +40,12 @@ public actor RoomRecoveryRunner {
         wake?.yield(())
     }
 
+    /// 提升可见/高活跃房间的后台恢复优先级并唤醒调度循环。
+    public func prioritizeRooms(_ roomIDs: [RoomID]) async throws {
+        try await engine.prioritizeRooms(roomIDs)
+        wake?.yield(())
+    }
+
     /// A background connection consumes notifications while spending a finite
     /// directory/content budget. It never performs an unbounded final personal
     /// catch-up or claims full coverage completion; the next run resumes work.

@@ -402,6 +402,16 @@ protocol ActiveHybridGroupSynchronizing: Sendable {
     func unsubscribe(roomID: String) async
 }
 
+/// 可选扩展：支持 1-RTT 倒序尾部拉取与本地空洞区间按需补齐（Phase 4 Tail-First）。
+protocol ActiveHybridGroupTailSynchronizing: ActiveHybridGroupSynchronizing {
+    func synchronizeTailPage(
+        roomID: String,
+        beforeRoomSequence: UInt64,
+        pageSize: Int
+    ) async throws -> GroupEventTailApplyResult?
+    func roomEventGaps(roomID: String) async throws -> [RoomEventGap]
+}
+
 extension ActiveHybridGroupSynchronizing {
     var usesRuntimeRecoveryClock: Bool { false }
 }

@@ -91,6 +91,14 @@ public actor RoomRecoveryEngine {
         if !roomIDs.isEmpty { phase = .catchingUp }
     }
 
+    /// 提升会话列表首屏可见或高未读房间的恢复优先级，减少点击进房时的冷启动落后概率。
+    public func prioritizeRooms(_ roomIDs: [RoomID]) async throws {
+        guard roomIDs.count <= 100 else { throw RoomRecoveryEngineError.invalidBudget }
+        guard coverageValid, !stopping else { throw RoomRecoveryEngineError.coverageLost }
+        guard let scope else { return }
+        try await store.prioritizeRoomRecovery(roomIDs: roomIDs, scope: scope)
+    }
+
     public func progress() async throws -> RoomRecoveryProgress {
         guard coverageValid else { throw RoomRecoveryEngineError.coverageLost }
         guard let scope else { throw RoomRecoveryEngineError.notStarted }

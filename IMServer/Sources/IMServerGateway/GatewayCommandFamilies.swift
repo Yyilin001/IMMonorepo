@@ -323,6 +323,48 @@ struct GatewayGroupEventCommands: Sendable {
         return groupEventPageEnvelope(page)
     }
 
+    func handleGroupEventTailPull(_ request: IMGroupEventTailPull, identity: AuthenticatedConnection) async throws -> IMEnvelope {
+        let page = try await groupEventLog.pullTail(
+            roomID: try .init(request.roomID),
+            actorUserID: identity.userID,
+            beforeRoomSequence: request.beforeRoomSequence,
+            pageSize: Int(request.pageSize)
+        )
+        var response = IMEnvelope()
+        response.requestID = .max
+        response.protocolVersion = IMProtocolVersion.current
+        response.groupEventTailPage = .init()
+        response.groupEventTailPage.roomID = page.roomID.rawValue
+        response.groupEventTailPage.headRoomSequence = page.headRoomSequence
+        response.groupEventTailPage.logTrimmedThroughRoomSequence = page.logTrimmedThroughRoomSequence
+
+        // 若单页载荷超过单帧字节预算，从较旧端裁剪并保留最新尾部，确保首屏始终展示最新消息。
+        var selected: [IMGroupEvent] = []
+        selected.reserveCapacity(page.events.count)
+        var eventFieldBytes = 0
+        var truncatedOlder = false
+        for entry in page.events.reversed() {
+            let candidateBytes = eventFieldBytes + groupEventRepeatedFieldBytes(entry)
+            if !selected.isEmpty && candidateBytes > maximumGroupEventPagePayloadBytes - 256 {
+                truncatedOlder = true
+                break
+            }
+            var event = IMGroupEvent()
+            event.sourceEventID = entry.sourceEventID.rawValue
+            event.roomSequence = entry.roomSequence
+            event.projectionKind = entry.projectionKind
+            event.payload = entry.payload
+            selected.append(event)
+            eventFieldBytes = candidateBytes
+        }
+        selected.reverse()
+        response.groupEventTailPage.events = selected
+        response.groupEventTailPage.oldestReturnedSequence = selected.first?.roomSequence ?? page.oldestReturnedSequence
+        response.groupEventTailPage.newestReturnedSequence = selected.last?.roomSequence ?? page.newestReturnedSequence
+        response.groupEventTailPage.hasOlder_p = page.hasOlder || truncatedOlder
+        return response
+    }
+
     func groupEventPageEnvelope(_ page: GroupEventLogPage) -> IMEnvelope {
         var response = IMEnvelope()
         // 使用可能的最大请求 ID，让此处估算成为上界。
