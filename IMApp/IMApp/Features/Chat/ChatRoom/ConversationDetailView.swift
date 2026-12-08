@@ -471,8 +471,10 @@ struct ConversationDetailView: View {
             snapshot: .init(timeline: store.timeline, pending: store.composer.pendingResourceSends),
             historical: store.isBrowsingHistoricalTimeline, focusedMessageID: $focusedMessageID,
             followsOwnSend: $followsOwnSend, latestRequest: latestScrollRequest,
-            canLoadOlder: store.canLoadOlderTimeline && !store.isLoadingOlderTimeline && !store.isReturningToLatestTimeline,
-            loadOlder: { await store.loadOlderTimeline() }
+            canLoadOlder: store.canLoadOlderTimeline && !store.isLoadingOlderTimeline && !store.isLoadingNewerTimeline && !store.isReturningToLatestTimeline,
+            loadOlder: { await store.loadOlderTimeline() },
+            canLoadNewer: store.canLoadNewerTimeline && !store.isLoadingNewerTimeline && !store.isLoadingOlderTimeline && !store.isReturningToLatestTimeline,
+            loadNewer: { await store.loadNewerTimeline() }
         ) {
             VStack(spacing: 8) {
                 if store.composer.pendingResourceSendPage > 0 {
@@ -490,19 +492,22 @@ struct ConversationDetailView: View {
                         .accessibilityLabel("更早的消息已不可用")
                         .accessibilityIdentifier("im.message.history-incomplete")
                 }
-                if store.canLoadOlderTimeline {
-                    Button {
+                if store.isLoadingOlderTimeline {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .accessibilityLabel("正在加载更早消息")
+                        .accessibilityIdentifier("im.message.loading-older")
+                } else if store.olderTimelineLoadFailed, store.canLoadOlderTimeline {
+                    Button("加载更早消息失败，轻点重试") {
                         Task { await store.loadOlderTimeline() }
-                    } label: {
-                        Label("加载更早消息", systemImage: "clock.arrow.circlepath")
-                            .opacity(store.isLoadingOlderTimeline ? 0 : 1)
-                            .overlay {
-                                if store.isLoadingOlderTimeline { ProgressView().controlSize(.small) }
-                            }
                     }
-                    .accessibilityLabel(store.isLoadingOlderTimeline ? "正在加载更早消息" : "加载更早消息")
-                    .disabled(store.isLoadingOlderTimeline || store.isReturningToLatestTimeline)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .disabled(store.isReturningToLatestTimeline)
                     .frame(maxWidth: .infinity)
+                    .frame(height: 28)
                     .accessibilityIdentifier("im.message.load-older")
                 }
             }.padding(.horizontal, 16)

@@ -40,6 +40,10 @@ struct ChatHistoryBuffer {
         return (rows, count > 0)
     }
 
+    mutating func deferWindow(_ rows: [MessageTimelineRow]) {
+        held = rows
+    }
+
     mutating func take() -> [MessageTimelineRow]? {
         defer { held = nil }
         return held
@@ -96,9 +100,16 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     let latestRequest: Int
     let canLoadOlder: Bool
     let loadOlder: @MainActor () async -> Void
+    let canLoadNewer: Bool
+    let loadNewer: @MainActor () async -> Void
     private let header: Header
     private let row: (MessageTimelineRow) -> Row
     private let composer: Composer
+
+    private struct ScrollPrefetchEdges: Equatable {
+        let nearTop: Bool
+        let nearBottom: Bool
+    }
 
     @State private var hasInitialWindow = false
     @State private var model = MessageTimelinePresentation()
@@ -116,6 +127,7 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     @State private var focusRequest: FocusRequest?
     @State private var offsetRequest: OffsetRequest?
     @State private var historyRequest = 0
+    @State private var newerHistoryRequest = 0
     @Namespace private var contentSpace
     @Namespace private var space
 
@@ -127,6 +139,8 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         latestRequest: Int,
         canLoadOlder: Bool,
         loadOlder: @escaping @MainActor () async -> Void,
+        canLoadNewer: Bool = false,
+        loadNewer: @escaping @MainActor () async -> Void = {},
         @ViewBuilder header: () -> Header,
         @ViewBuilder row: @escaping (MessageTimelineRow) -> Row,
         @ViewBuilder composer: () -> Composer
@@ -138,6 +152,8 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         self.latestRequest = latestRequest
         self.canLoadOlder = canLoadOlder
         self.loadOlder = loadOlder
+        self.canLoadNewer = canLoadNewer
+        self.loadNewer = loadNewer
         self.header = header()
         self.row = row
         self.composer = composer()
@@ -207,6 +223,28 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.height } action: { _, height in
             viewport.height = height
         }
+        // 滚动中提前触发数据预取（距顶/距底 ≤ 1.5 屏）：
+        // 仅启动后台 SQLite / 网络补洞，不触碰视图树；前插提交仍严格留在 phase == .idle。
+        .onScrollGeometryChange(for: ScrollPrefetchEdges.self) { geometry in
+            let height = geometry.visibleRect.height
+            guard height > 0, geometry.contentSize.height > height else {
+                return ScrollPrefetchEdges(nearTop: false, nearBottom: false)
+            }
+            let threshold = max(600, height * 1.5)
+            let distanceFromTop = geometry.contentOffset.y + geometry.contentInsets.top
+            let distanceFromBottom = geometry.chatPointsFromBottom
+            return ScrollPrefetchEdges(
+                nearTop: distanceFromTop <= threshold,
+                nearBottom: distanceFromBottom <= threshold
+            )
+        } action: { old, edges in
+            if edges.nearTop && !old.nearTop && canLoadOlder {
+                historyRequest &+= 1
+            }
+            if edges.nearBottom && !old.nearBottom && canLoadNewer {
+                newerHistoryRequest &+= 1
+            }
+        }
         .onScrollPhaseChange { old, new, context in
             viewport.phase = new
             if new == .interacting {
@@ -226,8 +264,12 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
             }
             if let held = viewport.history.take() {
                 display(held)
-            } else if userScrolled, canLoadOlder, geometry.contentOffset.y + geometry.contentInsets.top <= 120 {
+            } else if userScrolled, canLoadOlder,
+                      geometry.contentOffset.y + geometry.contentInsets.top <= max(600, geometry.visibleRect.height * 1.5) {
                 historyRequest &+= 1
+            } else if userScrolled, canLoadNewer,
+                      geometry.chatPointsFromBottom <= max(600, geometry.visibleRect.height * 1.5) {
+                newerHistoryRequest &+= 1
             }
         }
         .task(id: focusRequest) {
@@ -242,8 +284,12 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         .task(id: historyRequest) {
             if historyRequest > 0 { await loadOlder() }
         }
+        .task(id: newerHistoryRequest) {
+            if newerHistoryRequest > 0 { await loadNewer() }
+        }
         .onDisappear {
             historyRequest = 0
+            newerHistoryRequest = 0
             focusRequest = nil
             offsetRequest = nil
             viewport.correction = nil
@@ -253,8 +299,17 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
 
     private func display(_ next: [MessageTimelineRow]) {
         let wasEmpty = model.rows.isEmpty
+        let deferLeadingMutation = viewport.phase != .idle && focusedMessageID == nil && !followsOwnSend
+        // 向下自动加载触发 800 条上限裁剪头部时，滚动中同样暂存到 .idle 提交，避免打断惯性。
+        if deferLeadingMutation,
+           let previousFirst = model.rows.first?.id,
+           !next.isEmpty,
+           !next.contains(where: { $0.id == previousFirst }) {
+            viewport.history.deferWindow(next)
+            return
+        }
         let (rows, prepending) = viewport.history.stage(next, previousFirst: model.rows.first?.id,
-            deferPrefix: viewport.phase != .idle && focusedMessageID == nil && !followsOwnSend)
+            deferPrefix: deferLeadingMutation)
         let tailChanged = model.rows.last?.id != rows.last?.id
         let leadingChanged = model.rows.first?.id != rows.first?.id
         let preserve = prepending || (leadingChanged && !followsTail && viewport.phase == .idle)

@@ -102,8 +102,11 @@ final class ConversationDetailStore {
     /// 缺口永久存在，界面据此在时间线顶部明确告知"更早的消息已不可用"。
     private(set) var isHistoryIncomplete = false
     private(set) var isLoadingOlderTimeline = false
+    private(set) var isLoadingNewerTimeline = false
+    private(set) var olderTimelineLoadFailed = false
     private(set) var isBrowsingHistoricalTimeline = false
     private(set) var isReturningToLatestTimeline = false
+    var canLoadNewerTimeline: Bool { isBrowsingHistoricalTimeline && newerTimelineBoundary != nil }
     private(set) var state: State = .loading
     private(set) var initialCatchUpState: InitialCatchUpState = .ready
     private(set) var isSuppressingInitialTailFollow = false
@@ -447,13 +450,14 @@ final class ConversationDetailStore {
     }
 
     func loadOlderTimeline() async {
-        guard timelineLocationID == nil, !isLoadingOlderTimeline, !isReturningToLatestTimeline,
+        guard timelineLocationID == nil, !isLoadingOlderTimeline, !isLoadingNewerTimeline, !isReturningToLatestTimeline,
               canLoadOlderTimeline,
               let first = timeline.first
         else { return }
         refreshGeneration &+= 1
         let generation = refreshGeneration
         isLoadingOlderTimeline = true
+        olderTimelineLoadFailed = false
         defer { isLoadingOlderTimeline = false }
         do {
             var page = try await dataSource.timelinePage(
@@ -484,6 +488,11 @@ final class ConversationDetailStore {
             guard generation == refreshGeneration else { return }
             let existingIDs = Set(timeline.map(\.id))
             let older = page.items.filter { !existingIDs.contains($0.id) }
+            if !older.isEmpty {
+                await seedDecodedImagePreviews(from: Self.messages(in: older), generation: generation)
+                try Task.checkCancellation()
+                guard generation == refreshGeneration else { return }
+            }
             let combined = older + timeline
             if combined.count > Self.maximumRetainedTimelineItems {
                 let boundaryItem = combined[Self.maximumRetainedTimelineItems]
@@ -506,7 +515,65 @@ final class ConversationDetailStore {
             return
         } catch {
             guard !Task.isCancelled, generation == refreshGeneration else { return }
+            olderTimelineLoadFailed = true
             messageActionFeedback = "无法加载更早的消息。"
+        }
+    }
+
+    /// 处于历史滑动窗口中向下滚动时，自动向后加载较新的一页历史，直至无感衔接回最新尾部。
+    func loadNewerTimeline() async {
+        guard timelineLocationID == nil, !isLoadingNewerTimeline, !isLoadingOlderTimeline, !isReturningToLatestTimeline,
+              isBrowsingHistoricalTimeline, newerTimelineBoundary != nil
+        else { return }
+        guard let anchor = messages.last(where: { !$0.isWithdrawn }) else {
+            await returnToLatestTimeline()
+            return
+        }
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        isLoadingNewerTimeline = true
+        defer { isLoadingNewerTimeline = false }
+        do {
+            let location = try await dataSource.timelineWindow(
+                in: roomID,
+                for: userID,
+                around: anchor.id,
+                before: 0,
+                after: Self.timelinePageSize
+            )
+            try Task.checkCancellation()
+            guard generation == refreshGeneration else { return }
+            switch location {
+            case .found(let page, let nextBoundary):
+                let existingIDs = Set(timeline.map(\.id))
+                let newer = page.items.filter { !existingIDs.contains($0.id) }
+                if !newer.isEmpty {
+                    await seedDecodedImagePreviews(from: Self.messages(in: newer), generation: generation)
+                    try Task.checkCancellation()
+                    guard generation == refreshGeneration else { return }
+                }
+                let combined = timeline + newer
+                if combined.count > Self.maximumRetainedTimelineItems {
+                    timeline = Array(combined.suffix(Self.maximumRetainedTimelineItems))
+                    canLoadOlderTimeline = true
+                } else {
+                    timeline = combined
+                }
+                messages = Self.messages(in: timeline)
+                newerTimelineBoundary = nextBoundary
+                isBrowsingHistoricalTimeline = nextBoundary != nil
+                timelineRevision &+= 1
+                if nextBoundary == nil {
+                    await advanceReadLineWhenAtLatestEnd()
+                }
+            case .unavailable, .withdrawn:
+                await returnToLatestTimeline()
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
+            messageActionFeedback = "无法加载较新的消息。"
         }
     }
 

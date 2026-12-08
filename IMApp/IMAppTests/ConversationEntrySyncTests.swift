@@ -536,4 +536,91 @@ struct ConversationEntrySyncTests {
         #expect(await sync.tailPullCalls == [0])
         #expect(await sync.forwardPullCalls >= 1)
     }
+
+    private actor PaginatedHistoryDataSource: ConversationDataSource {
+        private let items: [ConversationTimelineItem]
+
+        init(count: Int) {
+            self.items = (1...count).map { seq in
+                let msg = ConversationMessageItem(
+                    id: "hist-\(seq)",
+                    roomSequence: UInt64(seq),
+                    revision: 1,
+                    text: "消息 \(seq)",
+                    createdAt: Date(timeIntervalSince1970: Double(seq)),
+                    isOutgoing: false,
+                    isWithdrawn: false
+                )
+                return ConversationTimelineItem.message(msg, timelineSequence: UInt64(seq))
+            }
+        }
+
+        func allConversationSummaries(for _: String, isArchived _: Bool) async throws -> [ConversationListItem] { [] }
+        func conversationSummaryPage(for _: String, isArchived _: Bool, before _: ClientConversationListCursor?, limit _: Int) async throws -> ConversationListPage {
+            .init(items: [], nextCursor: nil)
+        }
+        func roomLogHistoryIsIncomplete(roomID _: String) async throws -> Bool { false }
+        func roomReadCheckpoint(roomID _: String) async throws -> ConversationRoomReadCheckpoint { .unknown }
+
+        func timelinePage(in _: String, for _: String, before cursor: ConversationTimelineCursor?, limit: Int) async throws -> ConversationTimelinePage {
+            let filtered: [ConversationTimelineItem]
+            if let cursor {
+                filtered = items.filter { $0.cursor.timelineSequence < cursor.timelineSequence }
+            } else {
+                filtered = items
+            }
+            let slice = Array(filtered.suffix(limit))
+            let olderCursor = filtered.count > slice.count ? slice.first?.cursor : nil
+            return ConversationTimelinePage(items: slice, olderCursor: olderCursor)
+        }
+
+        func timelineWindow(in _: String, for _: String, around messageID: String, before: Int, after: Int) async throws -> ConversationTimelineLocation {
+            guard let index = items.firstIndex(where: {
+                if case .message(let msg, _) = $0 { return msg.id == messageID }
+                return false
+            }) else { return .unavailable }
+            let start = max(0, index - before)
+            let end = min(items.count - 1, index + after)
+            let slice = Array(items[start...end])
+            let olderCursor = start > 0 ? slice.first?.cursor : nil
+            let newerBoundary = end < items.count - 1 ? items[end + 1].cursor : nil
+            return .found(page: ConversationTimelinePage(items: slice, olderCursor: olderCursor), newerBoundary: newerBoundary)
+        }
+    }
+
+    @Test("双向滑动窗口：向上翻越 800 条进入历史态后，向下 loadNewerTimeline 自动衔接回最新尾部")
+    func bidirectionalTimelineWindowAutoLoadsNewerBackToLatest() async throws {
+        let source = PaginatedHistoryDataSource(count: 920)
+        let store = ConversationDetailStore(
+            environment: .init(userID: "current-user", projections: .init(dataSource: source)),
+            context: .init(roomID: "room-bidir", title: "长历史", kind: .group)
+        )
+
+        await store.refresh()
+        #expect(store.timeline.count == 80)
+        #expect(!store.isBrowsingHistoricalTimeline)
+        #expect(!store.canLoadNewerTimeline)
+
+        // 连续向上加载 10 页（超过 800 条窗口上限），触发尾部裁剪进入历史模式
+        for _ in 0..<10 {
+            await store.loadOlderTimeline()
+        }
+        #expect(store.timeline.count == 800)
+        #expect(store.isBrowsingHistoricalTimeline)
+        #expect(store.canLoadNewerTimeline)
+        let tailSeqBeforeNewer = store.messages.last?.roomSequence ?? 0
+        #expect(tailSeqBeforeNewer < 920)
+
+        // 向下自动加载较新历史，直至重新衔接回最新第 920 条
+        var steps = 0
+        while store.canLoadNewerTimeline && steps < 5 {
+            await store.loadNewerTimeline()
+            steps += 1
+        }
+        #expect(!store.isBrowsingHistoricalTimeline)
+        #expect(!store.canLoadNewerTimeline)
+        #expect(store.messages.last?.roomSequence == 920)
+        #expect(store.timeline.count == 800)
+        #expect(store.canLoadOlderTimeline)
+    }
 }
