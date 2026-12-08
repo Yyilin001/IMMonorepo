@@ -23,53 +23,60 @@ final class ConversationRowNode {
     }
 }
 
-/// 按需托管当前已挂载/可见行的 `@Observable` 节点池。
+/// 基于弱引用表的按需单行 `@Observable` 节点池。
 ///
-/// - 不会为 50,000 条会话预分配 50,000 个对象，常驻数量与屏幕可见行数同量级（约 15～30 个）；
-/// - 收到新快照时仅遍历已挂载节点做 `O(1)` 字典查找与精确更新，屏幕外消息产生零 UI 刷新。
+/// - 行视图持有自身 `ConversationRowNode` 的强引用，节点池只保存弱引用；
+/// - SwiftUI 回收离屏行视图时，节点由 ARC 自动释放，并在同步时自动清理死条目，
+///   彻底杜绝大列表长距离滚动下的节点泄漏，也无需依赖脆弱的 `onAppear` / `onDisappear` 手动引用计数。
 @MainActor
 final class ConversationRowNodeStore {
-    private var nodes: [String: ConversationRowNode] = [:]
-    private var mountCounts: [String: Int] = [:]
+    private struct WeakBox {
+        weak var value: ConversationRowNode?
+    }
 
-    var mountedCount: Int { nodes.count }
+    private var boxes: [String: WeakBox] = [:]
+
+    /// 当前仍被视图强引用存活的节点数量。
+    var liveCount: Int {
+        boxes.values.reduce(into: 0) { count, box in
+            if box.value != nil { count += 1 }
+        }
+    }
 
     /// 获取或按需创建指定房间的可观察节点。
     func node(for roomID: String, initial: () -> ConversationListItem?) -> ConversationRowNode? {
-        if let existing = nodes[roomID] {
+        if let existing = boxes[roomID]?.value {
             return existing
         }
         guard let item = initial() else { return nil }
         let created = ConversationRowNode(item: item)
-        nodes[roomID] = created
+        boxes[roomID] = WeakBox(value: created)
         return created
     }
 
-    func mount(_ roomID: String) {
-        mountCounts[roomID, default: 0] += 1
-    }
-
-    func unmount(_ roomID: String) {
-        let remaining = (mountCounts[roomID] ?? 1) - 1
-        if remaining <= 0 {
-            mountCounts.removeValue(forKey: roomID)
-            nodes.removeValue(forKey: roomID)
-        } else {
-            mountCounts[roomID] = remaining
-        }
-    }
-
-    /// 仅对当前已挂载的行节点同步最新实体，`O(v)`（`v` 为可见行数）。
+    /// 仅向当前存活的 `@Observable` 行节点推送最新实体（`O(v)`），顺带清理已释放的弱引用槽位。
     func syncMountedNodes(from lookup: (String) -> ConversationListItem?) {
-        for (roomID, node) in nodes {
+        var deadIDs: [String] = []
+        for (roomID, box) in boxes {
+            guard let node = box.value else {
+                deadIDs.append(roomID)
+                continue
+            }
             if let latest = lookup(roomID) {
                 node.update(ifChanged: latest)
             }
         }
+        for id in deadIDs {
+            boxes.removeValue(forKey: id)
+        }
+    }
+
+    /// 主动清理已释放的弱引用条目。
+    func prune() {
+        boxes = boxes.filter { $0.value.value != nil }
     }
 
     func removeAll() {
-        nodes.removeAll(keepingCapacity: false)
-        mountCounts.removeAll(keepingCapacity: false)
+        boxes.removeAll(keepingCapacity: false)
     }
 }

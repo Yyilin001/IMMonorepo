@@ -14,6 +14,7 @@
 		32AD72C203594C9E8B24DE78 /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A434F4A51AEA42BCB5BF79C3 /* IMRealtimeProtocol */; };
 		4B87F4C7F7354F99A2C22FA1 /* ConversationListKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4B87F4C7F7354F99A2C22FA2 /* ConversationListKit */; };
 		5A91D2E3F405162738495B01 /* RankedSortedMap in Frameworks */ = {isa = PBXBuildFile; productRef = 5A91D2E3F405162738495B02 /* RankedSortedMap */; };
+		5A91D2E3F405162738495B04 /* RankedSortedMapSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = 5A91D2E3F405162738495B05 /* RankedSortedMapSwiftUI */; };
 		54A1D2DCC8344DD68462B6CC /* IMRealtimeProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 166E90D0F4B9403BAA1BC53C /* IMRealtimeProtocol */; };
 		A1E2E3E4F567891011121321 /* IMClientKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121323 /* IMClientKit */; };
 		A1E2E3E4F567891011121322 /* IMCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1E2E3E4F567891011121324 /* IMCore */; };
@@ -96,6 +97,7 @@
 			files = (
 				1BADBC402F73859E00E89B24 /* IMClientKit in Frameworks */,
 				5A91D2E3F405162738495B01 /* RankedSortedMap in Frameworks */,
+				5A91D2E3F405162738495B04 /* RankedSortedMapSwiftUI in Frameworks */,
 				1BADBC452F73859E00E89B24 /* IMCore in Frameworks */,
 				F706822DF4E14F07B18C950B /* IMRealtimeProtocol in Frameworks */,
 			);
@@ -188,6 +190,7 @@
 			packageProductDependencies = (
 				1BADBC422F73859E00E89B24 /* IMClientKit */,
 				5A91D2E3F405162738495B02 /* RankedSortedMap */,
+				5A91D2E3F405162738495B05 /* RankedSortedMapSwiftUI */,
 				1BADBC482F73859E00E89B24 /* IMCore */,
 				FB759C969FFF4627BDEF4207 /* IMRealtimeProtocol */,
 			);
@@ -975,6 +978,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */;
 			productName = RankedSortedMap;
+		};
+		5A91D2E3F405162738495B05 /* RankedSortedMapSwiftUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A91D2E3F405162738495B03 /* XCLocalSwiftPackageReference "../RankedSortedMap" */;
+			productName = RankedSortedMapSwiftUI;
 		};
 		A1E2E3E4F567891011121323 /* IMClientKit */ = {
 			isa = XCSwiftPackageProductDependency;

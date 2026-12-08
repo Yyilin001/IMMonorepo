@@ -73,44 +73,23 @@ struct ConversationSnapshotList: View {
                 }
             }
         }
-        .background(
-            ConversationSnapshotFeeder(
-                store: store,
-                query: query,
-                presentation: presentation,
-                onListChanged: {
+        .task(id: query) {
+            var lastKey: ConversationListSnapshot.Key?
+            for await event in store.snapshotFeed() {
+                let key = ConversationListSnapshot.Key(
+                    revision: event.revision,
+                    archived: event.archived,
+                    query: query
+                )
+                if let lastKey, !key.sameList(as: lastKey) {
                     openSwipe = nil
                     position.scrollTo(edge: .top)
                 }
-            )
-        )
-        .task { await presentation.run() }
-    }
-}
-
-/// 隔离 `store.listRevision` 观察，避免滚动期间高频数据变更触发外层 `ScrollView` / `LazyVStack` 重算 `body`。
-private struct ConversationSnapshotFeeder: View {
-    let store: ConversationListStore
-    let query: String
-    let presentation: ConversationSnapshotPresentation
-    let onListChanged: () -> Void
-
-    var body: some View {
-        let key = ConversationListSnapshot.Key(
-            revision: store.listRevision,
-            archived: store.isShowingArchived,
-            query: query
-        )
-        Color.clear
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onChange(of: key, initial: true) { old, key in
-                if !key.sameList(as: old) {
-                    onListChanged()
-                }
-                presentation.submit(.init(key: key, collection: store.collection, pending: store.directConversationRequests))
+                lastKey = key
+                presentation.submit(.init(key: key, collection: event.collection, pending: event.pending))
             }
+        }
+        .task { await presentation.run() }
     }
 }
 
@@ -130,8 +109,6 @@ private struct ConversationObservedRow: View {
                 navigation: navigation,
                 openSwipe: $openSwipe
             )
-            .onAppear { presentation.rowNodes.mount(roomID) }
-            .onDisappear { presentation.rowNodes.unmount(roomID) }
         }
     }
 }

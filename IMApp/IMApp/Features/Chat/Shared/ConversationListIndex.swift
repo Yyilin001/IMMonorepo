@@ -41,37 +41,25 @@ struct ConversationListCollection: RandomAccessCollection, Equatable, Sendable {
     let backing: RankedCollection<String, ConversationListItem>
     /// 若已知集合内所有会话都属于同一归档状态，则标记该过滤值，供快照热路径跳过全量校验。
     let archivedFilter: Bool?
-    /// 单调递增的内容版本号；非 0 时供 `Equatable` 做 `O(1)` 快速判定，避免主线程比较 50,000 条字典。
-    let contentRevision: UInt64
     /// 仅在排序顺序或成员集合发生变化时递增；纯内容变更（未读数、预览等）保持不变。
     let orderRevision: UInt64
 
-    static let empty = Self(backing: .empty, archivedFilter: nil, contentRevision: 0, orderRevision: 0)
+    static let empty = Self(backing: .empty, archivedFilter: nil, orderRevision: 0)
 
     init(
         backing: RankedCollection<String, ConversationListItem>,
         archivedFilter: Bool? = nil,
-        contentRevision: UInt64 = 0,
         orderRevision: UInt64 = 0
     ) {
         self.backing = backing
         self.archivedFilter = archivedFilter
-        self.contentRevision = contentRevision
         self.orderRevision = orderRevision
     }
 
     init(_ items: [ConversationListItem], archivedFilter: Bool? = nil, membershipVersion: UInt64 = 0) {
         self.backing = RankedCollection(items, id: \.id, membershipVersion: membershipVersion)
         self.archivedFilter = archivedFilter
-        self.contentRevision = 0
         self.orderRevision = 0
-    }
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        if lhs.contentRevision != 0 && rhs.contentRevision != 0 {
-            return lhs.contentRevision == rhs.contentRevision && lhs.archivedFilter == rhs.archivedFilter
-        }
-        return lhs.archivedFilter == rhs.archivedFilter && lhs.backing == rhs.backing
     }
 
     var orderedIDs: [String] { backing.orderedIDs }
@@ -118,7 +106,6 @@ struct ConversationListIndex: Sendable {
     }
 
     private var index = RankedIndex<String, ConversationSortKey, ConversationListItem>()
-    private var contentRevision: UInt64 = 0
     private var orderRevision: UInt64 = 0
 
     var rooms: [String: ConversationListItem] { index.elements }
@@ -158,19 +145,16 @@ struct ConversationListIndex: Sendable {
         ConversationListCollection(
             backing: index.collection(limit: limit),
             archivedFilter: archivedFilter,
-            contentRevision: limit == nil ? contentRevision : 0,
             orderRevision: limit == nil ? orderRevision : 0
         )
     }
 
     mutating func removeAll(keepingCapacity: Bool = false) {
-        contentRevision &+= 1
         orderRevision &+= 1
         index.removeAll(keepingCapacity: keepingCapacity)
     }
 
     mutating func replaceAll(_ items: [ConversationListItem]) {
-        contentRevision &+= 1
         orderRevision &+= 1
         index.replaceAll(items, id: \.id, sortKey: ConversationSortKey.init)
     }
@@ -186,9 +170,6 @@ struct ConversationListIndex: Sendable {
             id: \.id,
             sortKey: ConversationSortKey.init
         ))
-        if delta.didChange {
-            contentRevision &+= 1
-        }
         if delta.didChangeOrder {
             orderRevision &+= 1
         }

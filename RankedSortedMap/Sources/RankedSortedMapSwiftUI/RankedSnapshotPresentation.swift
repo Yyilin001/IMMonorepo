@@ -51,6 +51,7 @@ public final class RankedFrameDriver: NSObject {
         #if os(iOS) || os(tvOS) || os(visionOS)
         if link == nil {
             let next = CADisplayLink(target: self, selector: #selector(handleDisplayLink))
+            next.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             next.add(to: .main, forMode: .common)
             link = next
         }

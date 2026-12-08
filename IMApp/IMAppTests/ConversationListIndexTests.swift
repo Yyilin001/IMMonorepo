@@ -87,7 +87,7 @@ struct ConversationListIndexTests {
         #expect(await source.fullReadCount == 1)
         #expect(await source.incrementalReads.isEmpty)
         #expect(store.items.map(\.id) == ["r1", "r2"])
-        #expect(store.rank(of: "r1") == 0)
+        #expect(await store.rank(of: "r1") == 0)
         #expect(store.item(for: "r2")?.preview == "world")
 
         // r2 收到新消息，触发带 roomIDs 的增量刷新
@@ -100,7 +100,7 @@ struct ConversationListIndexTests {
         #expect(await source.incrementalReads == [["r2"]])
         #expect(store.listRevision == revisionBefore + 1)
         #expect(store.items.map(\.id) == ["r2", "r1"])
-        #expect(store.rank(of: "r2") == 0)
+        #expect(await store.rank(of: "r2") == 0)
         #expect(store.item(at: 0)?.unreadCount == 3)
 
         // 无实质变化的增量通知不应递增 listRevision
@@ -191,8 +191,9 @@ struct ConversationListIndexTests {
             collection: initialCollection,
             pending: []
         ))
-        guard case .direct = direct.rows.storage else {
-            Issue.record("Expected zero-copy .direct storage on unarchived hot path")
+        guard case let .ranked(_, rankedDirect, _) = direct.rows.storage,
+              case .direct = rankedDirect.storage else {
+            Issue.record("Expected zero-copy .ranked(.direct) storage on unarchived hot path")
             return
         }
         #expect(direct.rows.map(\.id) == ["r1", "r2", "r3"])
@@ -210,8 +211,9 @@ struct ConversationListIndexTests {
             collection: promotedCollection,
             pending: []
         ), preserving: direct)
-        guard case let .frozen(_, frozenIDs, _, version, _) = frozenReorder.rows.storage else {
-            Issue.record("Expected .frozen storage when preserving order")
+        guard case let .ranked(_, rankedFrozen, _) = frozenReorder.rows.storage,
+              case let .frozen(frozenIDs, _, version) = rankedFrozen.storage else {
+            Issue.record("Expected .ranked(.frozen) storage when preserving order")
             return
         }
         #expect(version == initialVersion)
@@ -235,8 +237,9 @@ struct ConversationListIndexTests {
             collection: mutatedCollection,
             pending: []
         ), preserving: frozenReorder)
-        guard case .frozen = frozenMutated.rows.storage else {
-            Issue.record("Expected .frozen storage after add/remove reconciliation")
+        guard case let .ranked(_, rankedMutated, _) = frozenMutated.rows.storage,
+              case .frozen = rankedMutated.storage else {
+            Issue.record("Expected .ranked(.frozen) storage after add/remove reconciliation")
             return
         }
         #expect(frozenMutated.rows.map(\.id) == ["r1", "r3", "r4"])
@@ -290,9 +293,9 @@ struct ConversationListIndexTests {
         let revAfterInitial = presentation.displayedStructure.structureRevision
 
         // 仅挂载 r2（模拟 r2 在屏内、r1 在屏外）
-        let nodeR2 = try #require(presentation.rowNodes.node(for: "r2") { presentation.currentItem(for: "r2") })
-        presentation.rowNodes.mount("r2")
-        #expect(presentation.rowNodes.mountedCount == 1)
+        var nodeR2 = presentation.rowNodes.node(for: "r2") { presentation.currentItem(for: "r2") }
+        #expect(nodeR2 != nil)
+        #expect(presentation.rowNodes.liveCount == 1)
 
         // 2. 非冻结态下的仅内容更新（未读数/预览变，orderRevision 不变）→ displayedStructure 零刷新，仅 nodeR2 更新
         let contentUpdatedR2 = makeItem(id: "r2", preview: "content only", lastActivity: t1, unreadCount: 4)
@@ -305,7 +308,7 @@ struct ConversationListIndexTests {
         try await waitForFrame()
         frames.commitFrame()
         #expect(presentation.displayedStructure.structureRevision == revAfterInitial)
-        #expect(nodeR2.item.preview == "content only" && nodeR2.item.unreadCount == 4)
+        #expect(nodeR2?.item.preview == "content only" && nodeR2?.item.unreadCount == 4)
 
         // 3. 进入滚动冻结态
         presentation.setOrderFrozen(true)
@@ -325,11 +328,12 @@ struct ConversationListIndexTests {
         frames.commitFrame()
         #expect(presentation.displayedStructure.structureRevision == revAfterFreeze)
         #expect(presentation.displayedStructure.conversationIDs == ["r1", "r2"])
-        #expect(nodeR2.item.preview == "promoted while frozen" && nodeR2.item.unreadCount == 9)
+        #expect(nodeR2?.item.preview == "promoted while frozen" && nodeR2?.item.unreadCount == 9)
 
-        // 4. 离屏卸载后节点自动回收
-        presentation.rowNodes.unmount("r2")
-        #expect(presentation.rowNodes.mountedCount == 0)
+        // 4. 离屏视图释放后，弱引用节点自动回收
+        nodeR2 = nil
+        presentation.rowNodes.prune()
+        #expect(presentation.rowNodes.liveCount == 0)
     }
 
     private func makeItem(

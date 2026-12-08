@@ -24,23 +24,63 @@ final class ConversationListStore {
     private let publicIdentityResolver: (any ConversationPublicIdentityResolving)?
     private let groupConversationCreator: (any GroupConversationCreating)?
     private let projectionChangeNotifier: ProjectionChangeNotifier?
+    struct SnapshotFeedEvent: Sendable {
+        let revision: UInt64
+        let archived: Bool
+        let collection: ConversationListCollection
+        let pending: [DirectRoomPending]
+    }
+
     private(set) var listRevision: UInt64 = 0
-    private(set) var collection: ConversationListCollection = .empty { didSet { listRevision &+= 1 } }
+    private(set) var collection: ConversationListCollection = .empty {
+        didSet {
+            listRevision &+= 1
+            publishSnapshotFeed()
+        }
+    }
+    /// 仅供测试与兼容调用方使用的数组快照；生产热路径应直接读取 `collection`。
     var items: [ConversationListItem] { Array(collection) }
     @ObservationIgnored private let indexActor = ConversationListIndexActor()
+    @ObservationIgnored private var feedSubscribers: [UUID: AsyncStream<SnapshotFeedEvent>.Continuation] = [:]
+
+    /// 订阅会话列表变更流（`bufferingNewest(1)`），订阅后立即产出当前状态，供视图层直连消费。
+    func snapshotFeed() -> AsyncStream<SnapshotFeedEvent> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<SnapshotFeedEvent>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        feedSubscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.feedSubscribers.removeValue(forKey: id)
+            }
+        }
+        continuation.yield(currentFeedEvent())
+        return stream
+    }
+
+    private func currentFeedEvent() -> SnapshotFeedEvent {
+        SnapshotFeedEvent(
+            revision: listRevision,
+            archived: isShowingArchived,
+            collection: collection,
+            pending: directConversationRequests
+        )
+    }
+
+    private func publishSnapshotFeed() {
+        guard !feedSubscribers.isEmpty else { return }
+        let event = currentFeedEvent()
+        for continuation in feedSubscribers.values {
+            continuation.yield(event)
+        }
+    }
 
     /// 按房间 ID 以 `O(1)` 读取会话实体。
     func item(for roomID: String) -> ConversationListItem? {
         collection.item(for: roomID)
     }
 
-    /// 按房间 ID 查询当前排序中的 0-based 排名。
-    func rank(of roomID: String) -> Int? {
-        collection.orderedIDs.firstIndex(of: roomID)
-    }
-
     /// 在后台索引 Actor 上以 `O(log n)` 查询精确排名。
-    func exactRank(of roomID: String) async -> Int? {
+    func rank(of roomID: String) async -> Int? {
         await indexActor.rank(of: roomID)
     }
 
@@ -58,13 +98,20 @@ final class ConversationListStore {
     ///
     /// 收件箱与归档是同一份持久化投影上的两个不同视图；
     /// 归档不能仅仅把条目降级到收件箱底部。
-    private(set) var isShowingArchived = false
+    private(set) var isShowingArchived = false {
+        didSet { publishSnapshotFeed() }
+    }
     var visibleItems: [ConversationListItem] {
-        items.filter { $0.isArchived == isShowingArchived }
+        collection.filter { $0.isArchived == isShowingArchived }
     }
     private(set) var state: State = .loading
     private(set) var directConversationFeedback: String?
-    private(set) var directConversationRequests: [DirectRoomPending] = [] { didSet { listRevision &+= 1 } }
+    private(set) var directConversationRequests: [DirectRoomPending] = [] {
+        didSet {
+            listRevision &+= 1
+            publishSnapshotFeed()
+        }
+    }
     private var discoveredDirectRoomIDs = Set<RoomID>()
 
     var pendingDirectConversationRequests: [DirectRoomPending] {
@@ -540,7 +587,7 @@ final class ConversationListStore {
         let item = collection.item(for: roomID)
         let title = explicitRoomTitles[roomID] ?? item?.title ?? "会话"
         let kind = explicitRoomKinds[roomID] ?? item?.kind ?? .unknown
-        let forwardTargets = items
+        let forwardTargets = collection
             .filter { $0.id != roomID }
             .map { ConversationForwardTarget(roomID: $0.id, label: .init(item: $0)) }
         return .init(
@@ -696,7 +743,7 @@ final class ConversationListStore {
     /// Server room discovery and message delivery continue in the account runtime.
     func openLocalFirstDirectConversation(with identity: PublicIdentity) async -> ConversationDestination? {
         guard !isOpeningDirectConversation, identity.userID.rawValue != userID else { return nil }
-        if items.contains(where: { $0.kind.directAccountKind != nil && $0.presentationKey?.userID == identity.userID }) {
+        if collection.rooms.values.contains(where: { $0.kind.directAccountKind != nil && $0.presentationKey?.userID == identity.userID }) {
             if let roomID = await openDirectConversation(with: identity) { return roomDestination(roomID) }
             return nil
         }
@@ -749,7 +796,7 @@ final class ConversationListStore {
         }
         do {
             let roomID: String
-            if let existing = items.first(where: {
+            if let existing = collection.rooms.values.first(where: {
                 $0.kind.directAccountKind != nil && $0.presentationKey?.userID == identity.userID
             }) {
                 roomID = existing.id

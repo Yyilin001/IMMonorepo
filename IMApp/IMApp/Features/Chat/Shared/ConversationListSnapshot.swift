@@ -1,9 +1,12 @@
 import Foundation
 import IMClientKit
 import Observation
-import QuartzCore
+import RankedSortedMap
+@_exported import RankedSortedMapSwiftUI
 
-/// 从 Test1105Project 的值快照与按帧提交方案适配；不复制模拟数据源。
+typealias ConversationFrameDriver = RankedFrameDriver
+
+/// 从 Test1105Project 的值快照与按帧提交方案适配；底层排序行与冻结收敛复用 `RankedSortedMap`。
 struct ConversationListSnapshot: Equatable, Sendable {
     enum Row: Equatable, Identifiable, Sendable {
         case conversation(ConversationListItem)
@@ -51,18 +54,17 @@ struct ConversationListSnapshot: Equatable, Sendable {
         }
     }
 
-    /// 满足 `RandomAccessCollection` 的 `O(1)` 契约的快照行集合。
-    ///
-    /// - `.direct`：非搜索、未冻结且归档已对齐的热路径，零遍历、零 `[Row]` 拷贝；
-    /// - `.frozen`：滚动冻结态，成员集合未增删时 `O(1)` 复用 `frozenIDs` 并替换为最新 `rooms`；
-    /// - `.materialized`：搜索过滤或混合输入时的物化数组。
+    /// 满足 `RandomAccessCollection` 的 `O(1)` 契约的快照行集合，直接复用 `RankedSnapshotRows`。
     struct Rows: RandomAccessCollection, ExpressibleByArrayLiteral, Equatable, Sendable {
         typealias Element = Row
         typealias Index = Int
 
         enum Storage: Sendable {
-            case direct(pending: [Row], collection: ConversationListCollection)
-            case frozen(pending: [Row], frozenIDs: [String], rooms: [String: ConversationListItem], membershipVersion: UInt64, contentRevision: UInt64)
+            case ranked(
+                pending: [Row],
+                rows: RankedSnapshotRows<String, ConversationListItem>,
+                orderRevision: UInt64
+            )
             case materialized([Row])
         }
 
@@ -86,20 +88,16 @@ struct ConversationListSnapshot: Equatable, Sendable {
 
         var endIndex: Int {
             switch storage {
-            case let .direct(pending, collection): pending.count + collection.count
-            case let .frozen(pending, frozenIDs, _, _, _): pending.count + frozenIDs.count
+            case let .ranked(pending, rows, _): pending.count + rows.count
             case let .materialized(rows): rows.count
             }
         }
 
         subscript(position: Int) -> Row {
             switch storage {
-            case let .direct(pending, collection):
+            case let .ranked(pending, rows, _):
                 if position < pending.count { return pending[position] }
-                return .conversation(collection[position - pending.count])
-            case let .frozen(pending, frozenIDs, rooms, _, _):
-                if position < pending.count { return pending[position] }
-                return .conversation(rooms[frozenIDs[position - pending.count]]!)
+                return .conversation(rows[position - pending.count])
             case let .materialized(rows):
                 return rows[position]
             }
@@ -107,18 +105,12 @@ struct ConversationListSnapshot: Equatable, Sendable {
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             switch (lhs.storage, rhs.storage) {
-            case let (.direct(lp, lc), .direct(rp, rc)):
-                return lp == rp && lc == rc
-            case let (.frozen(lp, lf, lr, lm, lrev), .frozen(rp, rf, rr, rm, rrev)):
-                if lrev != 0 && rrev != 0 {
-                    return lp == rp && lm == rm && lrev == rrev && lf.count == rf.count
-                }
-                if lp == rp && lf == rf && lr == rr { return true }
-                return elementsEqual(lhs, rhs)
+            case let (.ranked(lp, lr, _), .ranked(rp, rr, _)):
+                return lp == rp && lr == rr
             case let (.materialized(l), .materialized(r)):
                 return l == r
             default:
-                return elementsEqual(lhs, rhs)
+                return lhs.count == rhs.count && zip(lhs, rhs).allSatisfy(==)
             }
         }
 
@@ -128,10 +120,6 @@ struct ConversationListSnapshot: Equatable, Sendable {
 
         static func == (lhs: [Row], rhs: Self) -> Bool {
             rhs == lhs
-        }
-
-        private static func elementsEqual(_ lhs: Self, _ rhs: Self) -> Bool {
-            lhs.count == rhs.count && zip(lhs, rhs).allSatisfy(==)
         }
     }
 
@@ -152,81 +140,26 @@ actor ConversationListSnapshotBuilder {
             }
         }
 
-        // 快路径：非搜索且集合已保证匹配当前归档视图，跳过全量遍历与 [Row] 拷贝。
+        // 快路径：非搜索且集合已保证匹配当前归档视图，直接委托给 RankedSnapshotRows。
         if query.isEmpty, input.conversations.archivedFilter == input.key.archived {
             let hasRows = !pendingRows.isEmpty || !input.conversations.isEmpty
-
-            // 1. 正常未冻结：O(1) 零拷贝直通
-            guard let previous, input.key.sameList(as: previous.key) else {
-                try Task.checkCancellation()
-                return .init(
-                    key: input.key,
-                    hasUnfilteredRows: hasRows,
-                    rows: .init(storage: .direct(pending: pendingRows, collection: input.conversations))
-                )
+            let rankedRows: RankedSnapshotRows<String, ConversationListItem>
+            if let previous, input.key.sameList(as: previous.key),
+               case let .ranked(_, previousRanked, _) = previous.rows.storage {
+                rankedRows = .freezing(previous: previousRanked, next: input.conversations.backing)
+            } else {
+                rankedRows = .direct(input.conversations.backing)
             }
-
-            // 2. 滚动冻结态：若成员集合版本未变，O(1) 直接复用冻结顺序并替换为最新 rooms
-            switch previous.rows.storage {
-            case let .direct(_, prevCollection):
-                if prevCollection.membershipVersion == input.conversations.membershipVersion,
-                   prevCollection.count == input.conversations.count {
-                    try Task.checkCancellation()
-                    return .init(
-                        key: input.key,
-                        hasUnfilteredRows: hasRows,
-                        rows: .init(storage: .frozen(
-                            pending: pendingRows,
-                            frozenIDs: prevCollection.orderedIDs,
-                            rooms: input.conversations.rooms,
-                            membershipVersion: input.conversations.membershipVersion,
-                            contentRevision: input.conversations.contentRevision
-                        ))
-                    )
-                }
-                let frozenIDs = try reconcileFrozenIDs(previousIDs: prevCollection.orderedIDs, next: input.conversations)
-                return .init(
-                    key: input.key,
-                    hasUnfilteredRows: hasRows,
-                    rows: .init(storage: .frozen(
-                        pending: pendingRows,
-                        frozenIDs: frozenIDs,
-                        rooms: input.conversations.rooms,
-                        membershipVersion: input.conversations.membershipVersion,
-                        contentRevision: input.conversations.contentRevision
-                    ))
-                )
-            case let .frozen(_, prevFrozenIDs, _, prevVersion, _):
-                if prevVersion == input.conversations.membershipVersion,
-                   prevFrozenIDs.count == input.conversations.count {
-                    try Task.checkCancellation()
-                    return .init(
-                        key: input.key,
-                        hasUnfilteredRows: hasRows,
-                        rows: .init(storage: .frozen(
-                            pending: pendingRows,
-                            frozenIDs: prevFrozenIDs,
-                            rooms: input.conversations.rooms,
-                            membershipVersion: input.conversations.membershipVersion,
-                            contentRevision: input.conversations.contentRevision
-                        ))
-                    )
-                }
-                let frozenIDs = try reconcileFrozenIDs(previousIDs: prevFrozenIDs, next: input.conversations)
-                return .init(
-                    key: input.key,
-                    hasUnfilteredRows: hasRows,
-                    rows: .init(storage: .frozen(
-                        pending: pendingRows,
-                        frozenIDs: frozenIDs,
-                        rooms: input.conversations.rooms,
-                        membershipVersion: input.conversations.membershipVersion,
-                        contentRevision: input.conversations.contentRevision
-                    ))
-                )
-            case .materialized:
-                break
-            }
+            try Task.checkCancellation()
+            return .init(
+                key: input.key,
+                hasUnfilteredRows: hasRows,
+                rows: .init(storage: .ranked(
+                    pending: pendingRows,
+                    rows: rankedRows,
+                    orderRevision: input.conversations.orderRevision
+                ))
+            )
         }
 
         var rows = pendingRows
@@ -257,31 +190,6 @@ actor ConversationListSnapshotBuilder {
         }
         try Task.checkCancellation()
         return .init(key: input.key, hasUnfilteredRows: hasRows, rows: .init(rows))
-    }
-
-    private func reconcileFrozenIDs(
-        previousIDs: [String],
-        next: ConversationListCollection
-    ) throws -> [String] {
-        var kept: [String] = []
-        kept.reserveCapacity(next.count)
-        var seen = Set<String>(minimumCapacity: next.count)
-        for (index, id) in previousIDs.enumerated() {
-            if index.isMultiple(of: 200) { try Task.checkCancellation() }
-            if next.rooms[id] != nil, seen.insert(id).inserted {
-                kept.append(id)
-            }
-        }
-        if kept.count < next.count {
-            for (index, id) in next.orderedIDs.enumerated() {
-                if index.isMultiple(of: 200) { try Task.checkCancellation() }
-                if seen.insert(id).inserted {
-                    kept.append(id)
-                }
-            }
-        }
-        try Task.checkCancellation()
-        return kept
     }
 }
 
@@ -394,7 +302,7 @@ final class ConversationSnapshotPresentation {
                 let ready = try await builder.build(next, preserving: previous)
                 try Task.checkCancellation()
                 guard session == token else { return }
-                guard generation == orderGeneration else { continue }
+                guard generation == orderGeneration, next.key == latestInput?.key else { continue }
                 pending = ready
                 stagedCount &+= 1
                 frames.requestFrame { [weak self] in self?.commitFrame() }
@@ -415,38 +323,58 @@ final class ConversationSnapshotPresentation {
         let signature: StructureSignature
 
         switch pending.rows.storage {
-        case let .direct(p, collection):
-            latestRoomsByID = collection.rooms
+        case let .ranked(p, rankedRows, orderRevision):
             pendingRows = p
-            conversationIDs = collection.orderedIDs
-            if collection.orderRevision != 0 {
-                signature = .direct(
+            switch rankedRows.storage {
+            case let .direct(collection):
+                latestRoomsByID = collection.elements
+                conversationIDs = collection.orderedIDs
+                if orderRevision != 0 {
+                    signature = .direct(
+                        archived: archived,
+                        hasUnfiltered: hasUnfiltered,
+                        pending: p,
+                        orderRevision: orderRevision,
+                        count: collection.count
+                    )
+                } else {
+                    signature = .materialized(
+                        archived: archived,
+                        hasUnfiltered: hasUnfiltered,
+                        pending: p,
+                        ids: collection.orderedIDs
+                    )
+                }
+
+            case let .frozen(frozenIDs, elements, membershipVersion):
+                latestRoomsByID = elements
+                conversationIDs = frozenIDs
+                signature = .frozen(
                     archived: archived,
                     hasUnfiltered: hasUnfiltered,
                     pending: p,
-                    orderRevision: collection.orderRevision,
-                    count: collection.count
+                    membershipVersion: membershipVersion,
+                    count: frozenIDs.count
                 )
-            } else {
+
+            case let .materialized(items):
+                var ids: [String] = []
+                var rooms: [String: ConversationListItem] = [:]
+                ids.reserveCapacity(items.count)
+                rooms.reserveCapacity(items.count)
+                for item in items {
+                    ids.append(item.id)
+                    rooms[item.id] = item
+                }
+                latestRoomsByID = rooms
+                conversationIDs = ids
                 signature = .materialized(
                     archived: archived,
                     hasUnfiltered: hasUnfiltered,
                     pending: p,
-                    ids: collection.orderedIDs
+                    ids: ids
                 )
             }
-
-        case let .frozen(p, frozenIDs, rooms, membershipVersion, _):
-            latestRoomsByID = rooms
-            pendingRows = p
-            conversationIDs = frozenIDs
-            signature = .frozen(
-                archived: archived,
-                hasUnfiltered: hasUnfiltered,
-                pending: p,
-                membershipVersion: membershipVersion,
-                count: frozenIDs.count
-            )
 
         case let .materialized(rows):
             var p: [ConversationListSnapshot.Row] = []
@@ -474,7 +402,7 @@ final class ConversationSnapshotPresentation {
             )
         }
 
-        // 1. 仅向当前屏幕已挂载的 @Observable 行节点推送最新内容（O(v)，屏幕外零刷新）
+        // 1. 仅向当前存活的 @Observable 行节点推送最新内容（O(v)，并自动清理已释放的弱引用）
         rowNodes.syncMountedNodes { [latestRoomsByID] roomID in
             latestRoomsByID[roomID]
         }
@@ -496,37 +424,4 @@ final class ConversationSnapshotPresentation {
         // 空列表可能直接移除滚动视图，此时不会再收到回到顶部的几何变化。
         if pending.rows.isEmpty && isOrderFrozen { setOrderFrozen(false) }
     }
-}
-
-/// 只提交已完成快照，回调不计算快照。同一页面生命周期内复用链接，空闲时暂停。
-@MainActor
-final class ConversationFrameDriver: NSObject {
-    private var link: CADisplayLink?
-    private var onFrame: (@MainActor () -> Void)?
-    private let automatic: Bool
-
-    init(automatic: Bool = true) { self.automatic = automatic }
-    var hasPendingFrame: Bool { onFrame != nil }
-
-    func requestFrame(_ action: @escaping @MainActor () -> Void) {
-        onFrame = action
-        if automatic, link == nil {
-            let next = CADisplayLink(target: self, selector: #selector(frame))
-            next.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-            next.add(to: .main, forMode: .common)
-            link = next
-        }
-        link?.isPaused = false
-    }
-
-    @objc private func frame(_ link: CADisplayLink) { commitFrame() }
-
-    func commitFrame() {
-        let action = onFrame
-        onFrame = nil
-        link?.isPaused = true
-        action?()
-    }
-
-    func stop() { link?.invalidate(); link = nil; onFrame = nil }
 }
