@@ -27,6 +27,7 @@ struct ConversationMediaAttachmentRow: View {
     @State private var model = ConversationMediaAttachmentRowModel()
 
     var body: some View {
+        let mediaNode = store.mediaStateNode(for: media.mediaID)
         VStack(alignment: .leading, spacing: 6) {
         if presentation.kind == .file, let descriptor = presentation.resourceDescriptor {
             Label(descriptor.displayName.value, systemImage: "doc")
@@ -35,9 +36,9 @@ struct ConversationMediaAttachmentRow: View {
             Text(byteCountLabel).font(.caption).foregroundStyle(secondaryContentColor)
         }
         if presentation.kind == .image || presentation.kind == .animatedImage {
-            imageAttachment
+            imageAttachment(mediaNode: mediaNode)
         } else {
-        switch store.mediaDownloadState(for: media) {
+        switch mediaNode.downloadState {
         case .notDownloaded:
             downloadButton(title: downloadTitle, systemImage: "arrow.down.circle")
         case .downloading:
@@ -139,16 +140,16 @@ struct ConversationMediaAttachmentRow: View {
         return try? .init(width: width, height: height)
     }
 
-    private var imageAttachment: some View {
+    private func imageAttachment(mediaNode: MediaStateNode) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ConversationImageLayout(dimensions: imageDimensions) {
-                if case .downloaded(let file) = store.imagePreviewStates[media.mediaID] {
+                if case .downloaded(let file) = mediaNode.previewState {
                     LocalMediaImagePreview(downloaded: file, accessibilityLabel: kindLabel,
                         accessibilityValue: byteCountLabel, accessibilityIdentifier: identifier + ".preview",
-                        initialImage: store.initialImagePreviews[media.mediaID]?.image,
+                        initialImage: mediaNode.initialPreview?.image,
                         maximumPixelSize: 1280, loadOriginal: { await store.originalImage(media, from: message) },
                         onUnavailable: { store.imagePreviewUnavailable(file) })
-                } else if store.imagePreviewStates[media.mediaID] == .failed {
+                } else if mediaNode.previewState == .failed {
                     ConversationImageAvailabilityPlaceholder(availability: .retry,
                         download: { Task { await store.loadImagePreview(media, from: message) } })
                         .accessibilityIdentifier(identifier)

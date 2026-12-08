@@ -27,9 +27,16 @@ final class MessageTimelinePresentation {
         let pending: [DurableConversationSendService.Pending]
     }
 
-    private(set) var rows: [MessageTimelineRow] = []
+    private(set) var rowIDs: [String] = []
+    @ObservationIgnored private(set) var rows: [MessageTimelineRow] = []
+    @ObservationIgnored private var rowsByID: [String: MessageTimelineRow] = [:]
+    @ObservationIgnored let rowNodes = MessageRowNodeStore()
     private(set) var hasInvalidSnapshot = false
     @ObservationIgnored private(set) var revision = 0
+
+    func rowNode(for id: String) -> MessageRowNode? {
+        rowNodes.node(for: id) { rowsByID[id] }
+    }
 
     func prepare(_ items: [ConversationTimelineItem], pending: [DurableConversationSendService.Pending]) -> [MessageTimelineRow]? {
         let next = Self.merge(items, pending: pending)
@@ -40,6 +47,19 @@ final class MessageTimelinePresentation {
     func publish(_ next: [MessageTimelineRow]) {
         guard next != rows else { return }
         rows = next
+        var map: [String: MessageTimelineRow] = [:]
+        map.reserveCapacity(next.count)
+        var nextIDs: [String] = []
+        nextIDs.reserveCapacity(next.count)
+        for item in next {
+            map[item.id] = item
+            nextIDs.append(item.id)
+        }
+        rowsByID = map
+        rowNodes.sync(with: next)
+        if nextIDs != rowIDs {
+            rowIDs = nextIDs
+        }
         revision &+= 1
     }
 

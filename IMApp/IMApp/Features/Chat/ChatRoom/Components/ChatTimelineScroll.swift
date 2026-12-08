@@ -184,7 +184,7 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
     private var timeline: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                if model.rows.isEmpty {
+                if model.rowIDs.isEmpty {
                     ConversationEmptyState(title: "暂无消息", symbol: "bubble", description: "发送第一条消息，开始会话。")
                         .label
                         .frame(maxWidth: .infinity)
@@ -192,16 +192,14 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
                 } else {
                     header
                 }
-                ForEach(model.rows) { item in
-                    row(item)
-                        .background {
-                            GeometryReader { proxy in
-                                Color.clear.preference(key: ChatFrames.self,
-                                    value: [item.id: .init(rect: proxy.frame(in: .named(space)),
-                                                           contentY: proxy.frame(in: .named(contentSpace)).minY,
-                                                           revision: model.revision)])
-                            }
-                        }
+                ForEach(model.rowIDs, id: \.self) { rowID in
+                    ChatObservedTimelineRow(
+                        rowID: rowID,
+                        model: model,
+                        space: space,
+                        contentSpace: contentSpace,
+                        row: row
+                    )
                 }
             }
             .scrollTargetLayout()
@@ -210,7 +208,7 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         .floatingComposerScrollEdge()
         .coordinateSpace(name: space)
         .defaultScrollAnchor(focusedMessageID == nil && !historical ? .bottom : .top, for: .initialOffset)
-        .defaultScrollAnchor(model.rows.isEmpty ? .center : (focusedMessageID == nil && !historical ? .bottom : .top), for: .alignment)
+        .defaultScrollAnchor(model.rowIDs.isEmpty ? .center : (focusedMessageID == nil && !historical ? .bottom : .top), for: .alignment)
         .defaultScrollAnchor(followsTail && focusedMessageID == nil && !historical ? .bottom : nil,
                              for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
@@ -367,5 +365,51 @@ struct ChatTimelineScroll<Header: View, Row: View, Composer: View>: View {
         viewport.correction = nil
         followsTail = true
         if let tail = model.rows.last { position.scrollTo(id: tail.id, anchor: .bottom) }
+    }
+}
+
+/// 仅观察单个 `MessageRowNode` 的行包装器，确保单条消息内容更新不触发整个 `ForEach` 重算。
+private struct ChatObservedTimelineRow<Row: View>: View {
+    let rowID: String
+    let model: MessageTimelinePresentation
+    let space: Namespace.ID
+    let contentSpace: Namespace.ID
+    let row: (MessageTimelineRow) -> Row
+
+    var body: some View {
+        if let node = model.rowNode(for: rowID) {
+            ChatObservedTimelineRowContent(
+                node: node,
+                revision: model.revision,
+                space: space,
+                contentSpace: contentSpace,
+                row: row
+            )
+        }
+    }
+}
+
+private struct ChatObservedTimelineRowContent<Row: View>: View {
+    let node: MessageRowNode
+    let revision: Int
+    let space: Namespace.ID
+    let contentSpace: Namespace.ID
+    let row: (MessageTimelineRow) -> Row
+
+    var body: some View {
+        let item = node.row
+        row(item)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ChatFrames.self,
+                        value: [item.id: .init(
+                            rect: proxy.frame(in: .named(space)),
+                            contentY: proxy.frame(in: .named(contentSpace)).minY,
+                            revision: revision
+                        )]
+                    )
+                }
+            }
     }
 }

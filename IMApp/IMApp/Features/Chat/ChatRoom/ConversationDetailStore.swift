@@ -117,19 +117,22 @@ final class ConversationDetailStore {
     private var preCatchUpLastSequence: UInt64?
     private var hasDeferredCatchUpTimeline = false
     private(set) var messageActionFeedback: String?
-    private(set) var mediaDownloadStates: [MediaID: ConversationMediaDownloadState] = [:]
-    private(set) var initialImagePreviews: [MediaID: SendableImage] = [:]
+    @ObservationIgnored private(set) var mediaDownloadStates: [MediaID: ConversationMediaDownloadState] = [:]
+    @ObservationIgnored private(set) var initialImagePreviews: [MediaID: SendableImage] = [:]
+    @ObservationIgnored private let mediaNodes = MediaStateNodeStore()
+    @ObservationIgnored private let forwardSelectionNodes = ForwardSelectionNodeStore()
     private var refreshGeneration = 0
     private var newerTimelineBoundary: ConversationTimelineCursor?
     private var timelineLocationID: UUID?
     private var refreshAfterTimelineLocation = false
     private let messageActions: ConversationMessageActionActivity
     private(set) var isSelectingMessagesForForward = false
+    private(set) var selectedForwardCount = 0
     private struct SelectedForwardSource {
         let reference: ForwardMessageReference
         let roomSequence: UInt64
     }
-    private var selectedForwardSources: [String: SelectedForwardSource] = [:]
+    @ObservationIgnored private var selectedForwardSources: [String: SelectedForwardSource] = [:]
     var selectedForwardMessageIDs: Set<String> { Set(selectedForwardSources.keys) }
     private(set) var isForwardingMessages = false
 
@@ -403,6 +406,7 @@ final class ConversationDetailStore {
                 mediaDownloadStates = mediaDownloadStates.filter { visibleMediaIDs.contains($0.key) }
                 imagePreviewStates = imagePreviewStates.filter { visibleMediaIDs.contains($0.key) }
                 initialImagePreviews = initialImagePreviews.filter { visibleMediaIDs.contains($0.key) }
+                mediaNodes.resetUnavailable(retaining: visibleMediaIDs)
             }
             let keepLoadingForEmptyCatchUp = initialCatchUpState == .catchingUpInBackground
                 && timeline.isEmpty
@@ -1175,7 +1179,40 @@ final class ConversationDetailStore {
         mediaDownloadStates[media.mediaID] ?? .notDownloaded
     }
 
-    private(set) var imagePreviewStates: [MediaID: ConversationMediaDownloadState] = [:]
+    /// 返回指定媒体资源的独立 `@Observable` 节点，确保单个媒体下载/预览变化只重绘该槽位。
+    func mediaStateNode(for mediaID: MediaID) -> MediaStateNode {
+        mediaNodes.node(
+            for: mediaID,
+            downloadState: mediaDownloadStates[mediaID] ?? .notDownloaded,
+            previewState: imagePreviewStates[mediaID],
+            initialPreview: initialImagePreviews[mediaID]
+        )
+    }
+
+    /// 返回指定消息多选转发勾选状态的独立 `@Observable` 节点。
+    func forwardSelectionNode(for messageID: String) -> ForwardSelectionNode {
+        forwardSelectionNodes.node(
+            for: messageID,
+            isSelected: selectedForwardSources[messageID] != nil
+        )
+    }
+
+    private func setMediaDownloadState(_ state: ConversationMediaDownloadState, for mediaID: MediaID) {
+        mediaDownloadStates[mediaID] = state
+        mediaNodes.setDownloadState(state, for: mediaID)
+    }
+
+    private func setImagePreviewState(_ state: ConversationMediaDownloadState?, for mediaID: MediaID) {
+        imagePreviewStates[mediaID] = state
+        mediaNodes.setPreviewState(state, for: mediaID)
+    }
+
+    private func setInitialImagePreview(_ image: SendableImage?, for mediaID: MediaID) {
+        initialImagePreviews[mediaID] = image
+        mediaNodes.setInitialPreview(image, for: mediaID)
+    }
+
+    @ObservationIgnored private(set) var imagePreviewStates: [MediaID: ConversationMediaDownloadState] = [:]
     @ObservationIgnored private var imagePreviewRequestIDs: [MediaID: UUID] = [:]
 
     /// Strict cache-only first snapshot: no authorization request, file read,
@@ -1200,7 +1237,7 @@ final class ConversationDetailStore {
                     let cost = image.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
                     guard retainedImagePreviewBytes + cost <= 16 * 1_024 * 1_024 else { return }
                     retainImagePreview(image, for: media.mediaID)
-                    imagePreviewStates[media.mediaID] = .downloaded(file)
+                    setImagePreviewState(.downloaded(file), for: media.mediaID)
                 } catch is CancellationError { return }
                 catch { continue }
             }
@@ -1231,12 +1268,12 @@ final class ConversationDetailStore {
     private func retainImagePreview(_ image: SendableImage, for mediaID: MediaID) {
         let seedBudget = 16 * 1_024 * 1_024
         let cost = image.image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        initialImagePreviews[mediaID] = nil
+        setInitialImagePreview(nil, for: mediaID)
         while retainedImagePreviewBytes + cost > seedBudget || initialImagePreviews.count >= 32 {
             guard let oldest = initialImagePreviews.keys.first else { break }
-            initialImagePreviews[oldest] = nil
+            setInitialImagePreview(nil, for: oldest)
         }
-        if cost <= seedBudget { initialImagePreviews[mediaID] = image }
+        if cost <= seedBudget { setInitialImagePreview(image, for: mediaID) }
     }
 
     func loadImagePreview(_ media: MediaReference, from message: ConversationMessageItem) async {
@@ -1246,7 +1283,7 @@ final class ConversationDetailStore {
         let requestID = UUID()
         imagePreviewRequestIDs[media.mediaID] = requestID
         defer { if imagePreviewRequestIDs[media.mediaID] == requestID { imagePreviewRequestIDs[media.mediaID] = nil } }
-        imagePreviewStates[media.mediaID] = .downloading
+        setImagePreviewState(.downloading, for: media.mediaID)
         do {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
             let file = try await mediaDownloader.imagePreview(media, message: location)
@@ -1260,19 +1297,19 @@ final class ConversationDetailStore {
             // Keep only a small seed window; row-owned pixels and the account
             // thumbnail cache handle older rows without retaining the whole history.
             retainImagePreview(image, for: media.mediaID)
-            imagePreviewStates[media.mediaID] = .downloaded(file)
+            setImagePreviewState(.downloaded(file), for: media.mediaID)
             outgoingPreviews.removeObject(forKey: media.mediaID.rawValue as NSString)
         } catch is CancellationError {
-            if imagePreviewRequestIDs[media.mediaID] == requestID { imagePreviewStates[media.mediaID] = nil }
+            if imagePreviewRequestIDs[media.mediaID] == requestID { setImagePreviewState(nil, for: media.mediaID) }
         } catch {
-            if imagePreviewRequestIDs[media.mediaID] == requestID { imagePreviewStates[media.mediaID] = .failed }
+            if imagePreviewRequestIDs[media.mediaID] == requestID { setImagePreviewState(.failed, for: media.mediaID) }
         }
     }
 
     func imagePreviewUnavailable(_ file: DownloadedConversationMedia) {
         guard imagePreviewStates[file.mediaID] == .downloaded(file) else { return }
-        imagePreviewStates[file.mediaID] = .failed
-        initialImagePreviews[file.mediaID] = nil
+        setImagePreviewState(.failed, for: file.mediaID)
+        setInitialImagePreview(nil, for: file.mediaID)
     }
 
     func originalImage(_ media: MediaReference, from message: ConversationMessageItem) async -> UIImage? {
@@ -1296,7 +1333,7 @@ final class ConversationDetailStore {
             try Task.checkCancellation()
             guard mediaDownloadState(for: media) == .notDownloaded,
                   messages.contains(where: { $0.id == message.id && $0.revision == message.revision && !$0.isWithdrawn && $0.media.contains(media) }) else { return }
-            mediaDownloadStates[media.mediaID] = .downloaded(file)
+            setMediaDownloadState(.downloaded(file), for: media.mediaID)
         } catch {
             // A passive cache lookup never overrides an explicit download or
             // turns an offline/unauthorized cache miss into a failed transfer.
@@ -1305,8 +1342,8 @@ final class ConversationDetailStore {
 
     func mediaFileUnavailable(_ downloaded: DownloadedConversationMedia) {
         guard mediaDownloadStates[downloaded.mediaID] == .downloaded(downloaded) else { return }
-        mediaDownloadStates[downloaded.mediaID] = .notDownloaded
-        initialImagePreviews[downloaded.mediaID] = nil
+        setMediaDownloadState(.notDownloaded, for: downloaded.mediaID)
+        setInitialImagePreview(nil, for: downloaded.mediaID)
         messageActionFeedback = "本地附件已不可用，请重新下载。"
     }
 
@@ -1317,21 +1354,21 @@ final class ConversationDetailStore {
             return
         }
         guard mediaDownloadState(for: media) != .downloading else { return }
-        mediaDownloadStates[media.mediaID] = .downloading
+        setMediaDownloadState(.downloading, for: media.mediaID)
         do {
             let location = try MediaMessageLocation(roomID: RoomID(roomID), messageID: MessageID(message.id))
             let downloaded = try await mediaDownloader.download(media, message: location)
             try Task.checkCancellation()
             guard messages.contains(where: { !$0.isWithdrawn && $0.media.contains(media) }) else {
-                mediaDownloadStates[media.mediaID] = .notDownloaded
+                setMediaDownloadState(.notDownloaded, for: media.mediaID)
                 return
             }
-            mediaDownloadStates[media.mediaID] = .downloaded(downloaded)
+            setMediaDownloadState(.downloaded(downloaded), for: media.mediaID)
             messageActionFeedback = nil
         } catch is CancellationError {
-            mediaDownloadStates[media.mediaID] = .notDownloaded
+            setMediaDownloadState(.notDownloaded, for: media.mediaID)
         } catch {
-            mediaDownloadStates[media.mediaID] = .failed
+            setMediaDownloadState(.failed, for: media.mediaID)
             messageActionFeedback = "附件下载失败，请稍后重试。"
         }
     }
@@ -1444,16 +1481,22 @@ final class ConversationDetailStore {
     func endForwardSelection() {
         isSelectingMessagesForForward = false
         selectedForwardSources.removeAll()
+        selectedForwardCount = 0
+        forwardSelectionNodes.clearAll()
     }
 
     func toggleForwardSelection(for message: ConversationMessageItem) {
         guard !message.isWithdrawn else { return }
-        if selectedForwardMessageIDs.contains(message.id) {
+        if selectedForwardSources[message.id] != nil {
             selectedForwardSources.removeValue(forKey: message.id)
-        } else if selectedForwardMessageIDs.count < ForwardMessagesCommand.maximumSourceMessages {
+            selectedForwardCount = selectedForwardSources.count
+            forwardSelectionNodes.setSelected(false, for: message.id)
+        } else if selectedForwardSources.count < ForwardMessagesCommand.maximumSourceMessages {
             do {
                 let reference = ForwardMessageReference(roomID: try .init(roomID), messageID: try .init(message.id), revision: try .init(message.revision))
                 selectedForwardSources[message.id] = .init(reference: reference, roomSequence: message.roomSequence)
+                selectedForwardCount = selectedForwardSources.count
+                forwardSelectionNodes.setSelected(true, for: message.id)
             } catch {
                 messageActionFeedback = "此消息暂不能转发，请刷新后重新选择。"
             }
@@ -1463,7 +1506,7 @@ final class ConversationDetailStore {
     }
 
     func selectedForForward(_ message: ConversationMessageItem) -> Bool {
-        selectedForwardMessageIDs.contains(message.id)
+        selectedForwardSources[message.id] != nil
     }
 
     /// 转发选中的消息，并返回目标选择页是否可以安全关闭。

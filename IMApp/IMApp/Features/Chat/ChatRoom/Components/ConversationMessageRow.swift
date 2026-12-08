@@ -51,8 +51,9 @@ struct ConversationMessageRow: View {
         .contentShape(Rectangle())
         .overlay(alignment: message.isOutgoing ? .topLeading : .topTrailing) {
             if store.isSelectingMessagesForForward && !message.isWithdrawn {
-                Image(systemName: store.selectedForForward(message) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(store.selectedForForward(message) ? Color.accentColor : Color.secondary)
+                let isSelected = store.forwardSelectionNode(for: message.id).isSelected
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                     .font(.title3)
                     .padding(4)
                     .accessibilityHidden(true)
@@ -79,7 +80,7 @@ struct ConversationMessageRow: View {
             edit: beginEditing,
             withdraw: { Task { await store.withdrawMessage(message) } }
         ))
-        .accessibilityAction(named: Text(store.selectedForForward(message) ? "取消选择转发消息" : "选择转发消息")) {
+        .accessibilityAction(named: Text(store.isSelectingMessagesForForward && store.forwardSelectionNode(for: message.id).isSelected ? "取消选择转发消息" : "选择转发消息")) {
             if store.isSelectingMessagesForForward { store.toggleForwardSelection(for: message) }
         }
     }

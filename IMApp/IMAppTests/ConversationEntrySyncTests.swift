@@ -623,4 +623,102 @@ struct ConversationEntrySyncTests {
         #expect(store.timeline.count == 800)
         #expect(store.canLoadOlderTimeline)
     }
+
+    private final class ObservationFlag: @unchecked Sendable {
+        var fired = false
+    }
+
+    @Test("单条消息内容变更不触发 rowIDs 观察失效，仅更新对应 MessageRowNode 且支持弱引用自动回收")
+    func singleMessageContentEditIsolatesObservationToOneNode() {
+        let presentation = MessageTimelinePresentation()
+        let msg1 = Self.makeMessage(seq: 1, text: "第一条")
+        let msg2 = Self.makeMessage(seq: 2, text: "第二条")
+        let initial: [MessageTimelineRow] = [
+            .committed(.message(msg1, timelineSequence: 1)),
+            .committed(.message(msg2, timelineSequence: 2))
+        ]
+        presentation.publish(initial)
+
+        var node1: MessageRowNode? = presentation.rowNode(for: initial[0].id)
+        let node2 = presentation.rowNode(for: initial[1].id)
+        #expect(node1 != nil && node2 != nil)
+        #expect(presentation.rowNodes.liveNodeCount == 2)
+
+        let rowIDsInvalidated = ObservationFlag()
+        let node1Invalidated = ObservationFlag()
+        let node2Invalidated = ObservationFlag()
+        withObservationTracking { _ = presentation.rowIDs } onChange: { rowIDsInvalidated.fired = true }
+        withObservationTracking { _ = node1?.row } onChange: { node1Invalidated.fired = true }
+        withObservationTracking { _ = node2?.row } onChange: { node2Invalidated.fired = true }
+
+        // 仅修改 msg-1 正文（模拟编辑/撤回/reaction），ID 顺序不变
+        let editedMsg1 = ConversationMessageItem(
+            id: msg1.id, roomSequence: 1, revision: 2, text: "第一条（已编辑）",
+            createdAt: msg1.createdAt, isOutgoing: false, isWithdrawn: false
+        )
+        presentation.publish([
+            .committed(.message(editedMsg1, timelineSequence: 1)),
+            .committed(.message(msg2, timelineSequence: 2))
+        ])
+
+        #expect(!rowIDsInvalidated.fired)
+        #expect(node1Invalidated.fired)
+        #expect(!node2Invalidated.fired)
+
+        // 释放 node1 后弱引用池自动回收
+        node1 = nil
+        #expect(presentation.rowNodes.liveNodeCount == 1)
+    }
+
+    @Test("单条媒体状态与多选转发勾选状态按节点隔离，不影响其他消息行")
+    func mediaAndForwardSelectionNodesIsolateObservation() throws {
+        let roomUUID = UUID().uuidString.lowercased()
+        let msg1 = ConversationMessageItem(
+            id: UUID().uuidString.lowercased(), roomSequence: 1, revision: 1, text: "消息A",
+            createdAt: Date(timeIntervalSince1970: 1), isOutgoing: false, isWithdrawn: false
+        )
+        let msg2 = ConversationMessageItem(
+            id: UUID().uuidString.lowercased(), roomSequence: 2, revision: 1, text: "消息B",
+            createdAt: Date(timeIntervalSince1970: 2), isOutgoing: false, isWithdrawn: false
+        )
+        let source = MutableEntryDataSource(messages: [msg1, msg2], checkpoint: .unknown)
+        let store = ConversationDetailStore(
+            environment: .init(userID: "current-user", projections: .init(dataSource: source)),
+            context: .init(roomID: roomUUID, title: "测试", kind: .group)
+        )
+
+        let selNode1 = store.forwardSelectionNode(for: msg1.id)
+        let selNode2 = store.forwardSelectionNode(for: msg2.id)
+        let sel1Changed = ObservationFlag()
+        let sel2Changed = ObservationFlag()
+        let countChanged = ObservationFlag()
+        withObservationTracking { _ = selNode1.isSelected } onChange: { sel1Changed.fired = true }
+        withObservationTracking { _ = selNode2.isSelected } onChange: { sel2Changed.fired = true }
+        withObservationTracking { _ = store.selectedForwardCount } onChange: { countChanged.fired = true }
+
+        store.beginForwardSelection(with: msg1)
+        #expect(sel1Changed.fired)
+        #expect(!sel2Changed.fired)
+        #expect(countChanged.fired)
+        #expect(selNode1.isSelected)
+        #expect(!selNode2.isSelected)
+        #expect(store.selectedForwardCount == 1)
+
+        store.endForwardSelection()
+        #expect(!selNode1.isSelected)
+        #expect(store.selectedForwardCount == 0)
+
+        let mediaA = try MediaID("00000000-0000-0000-0000-000000000701")
+        let mediaB = try MediaID("00000000-0000-0000-0000-000000000702")
+        let nodeA = store.mediaStateNode(for: mediaA)
+        let nodeB = store.mediaStateNode(for: mediaB)
+        let mediaAChanged = ObservationFlag()
+        let mediaBChanged = ObservationFlag()
+        withObservationTracking { _ = nodeA.downloadState } onChange: { mediaAChanged.fired = true }
+        withObservationTracking { _ = nodeB.downloadState } onChange: { mediaBChanged.fired = true }
+
+        nodeA.downloadState = .downloading
+        #expect(mediaAChanged.fired)
+        #expect(!mediaBChanged.fired)
+    }
 }

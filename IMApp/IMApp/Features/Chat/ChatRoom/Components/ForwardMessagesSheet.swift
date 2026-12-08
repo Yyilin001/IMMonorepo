@@ -20,7 +20,7 @@ struct ForwardMessagesSheet: View {
         NavigationStack(path: $forwardPath) {
             List {
                 Section("已选消息") {
-                    Text("\(store.selectedForwardMessageIDs.count) 条消息")
+                    Text("\(store.selectedForwardCount) 条消息")
                         .accessibilityIdentifier("im.message.forward.source-count")
                 }
                 Section("目标会话") {

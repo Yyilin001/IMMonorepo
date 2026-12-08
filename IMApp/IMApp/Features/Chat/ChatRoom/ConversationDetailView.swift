@@ -759,8 +759,8 @@ struct ConversationDetailView: View {
                     .accessibilityIdentifier("im.message.forward.cancel")
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("转发 \(store.selectedForwardMessageIDs.count)") { presentedDetailSheet = .forward }
-                    .disabled(store.selectedForwardMessageIDs.isEmpty)
+                Button("转发 \(store.selectedForwardCount)") { presentedDetailSheet = .forward }
+                    .disabled(store.selectedForwardCount == 0)
                     .accessibilityIdentifier("im.message.forward.selected")
             }
         } else {
