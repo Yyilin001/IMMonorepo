@@ -737,7 +737,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     SELECT jsonb_build_object(
                         'audit', CASE WHEN \(bind: includeAudit) THEN (SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM im.moderation_audit_entries r) ELSE NULL END,
                         'operations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM im.moderation_operations r),
-                        'proofs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_user_id, operation_id) FROM im.message_moderation_receipts r),
+                        'proofs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_user_id, operation_id) FROM im.room_operation_receipts r WHERE r.domain = 'messageModeration'),
                         'messages', (SELECT jsonb_agg(to_jsonb(r) ORDER BY message_id) FROM im.messages r),
                         'events', (SELECT jsonb_agg(to_jsonb(r) ORDER BY event_id) FROM im.room_events r),
                         'room', (SELECT to_jsonb(r) FROM im.rooms r WHERE room_id = \(bind: roomUUID)),
@@ -805,7 +805,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await snapshot(includeAudit: false) == business)
             #expect(try await count("im.messages WHERE withdrawn_at IS NOT NULL", on: sql) == 4)
             #expect(try await count("im.moderation_operations", on: sql) == 0)
-            #expect(try await count("im.message_moderation_receipts", on: sql) == 4)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'messageModeration'", on: sql) == 4)
         }
     }
 

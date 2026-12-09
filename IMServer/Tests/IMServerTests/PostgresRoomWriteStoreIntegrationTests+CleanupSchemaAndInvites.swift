@@ -803,12 +803,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(controlReport.purgedExpiredCredentialReplayRows == 1)
             #expect(controlReport.purgedExpiredRefreshHistoryRows == 1)
             // Minimal terminal proof remains permanent across both cleanup owners.
-            #expect(try await count("im.direct_room_owner_receipts", on: sql) == 1)
+            #expect(try await count("im.account_operation_receipts WHERE domain = 'directRoomOwner'", on: sql) == 1)
             let roomReport = try await purgeRoomBookkeeping(
                 database: resources.database(.psql), roomID: roomUUID, now: now)
             #expect(roomReport.deletedOperationRows == 0 && roomReport.deletedReviewJobs == 0)
             #expect(try await count("im.room_events", on: sql) == 1)
-            #expect(try await count("im.direct_room_owner_receipts", on: sql) == 1)
+            #expect(try await count("im.account_operation_receipts WHERE domain = 'directRoomOwner'", on: sql) == 1)
             #expect(try await directStore.recoverDirectRoomOperation(directRecovery, now: now) == .receipt(originalDirectProof))
             #expect(try await count("im.user_live_presence_leases", on: sql) == 0)
             #expect(try await count("im.device_credential_operations", on: sql) == 0)
@@ -1034,15 +1034,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
             if state == "mismatched" {
                 try await sql.raw("UPDATE im.group_join_requests SET applicant_user_id = \(bind: memberTwoUUID) WHERE request_id = \(bind: request.uuidValue!)").run()
             }
-            let expectedReceipt = try #require(try await sql.raw("SELECT receipt::text AS value FROM im.group_invitation_receipts WHERE actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)).value
+            let expectedReceipt = try #require(try await sql.raw("SELECT receipt::text AS value FROM im.room_operation_receipts WHERE domain = 'groupInvitation' AND actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)).value
             let originalApprovalLedger = try #require(try await sql.raw("SELECT row_to_json(m)::text AS value FROM im.room_membership_operations m WHERE actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)).value
             let later = now.addingTimeInterval(IdempotencyPolicy.minimumServerRetention + 1)
             let worker = ControlPlaneHousekeepingWorker(store: PostgresControlPlaneHousekeepingStore(database: resources.database(.psql)), now: { later })
             _ = try await worker.runOnce(limit: 65_536)
             _ = try await purgeRoomBookkeeping(database: resources.database(.psql), roomID: operations.roomID.uuidValue!, now: later)
-            #expect(try await count("im.group_invitation_receipts", on: sql) == 3)
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 2)
-            let retainedReceipt = try await sql.raw("SELECT receipt::text AS value FROM im.group_invitation_receipts WHERE actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)?.value
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupInvitation'", on: sql) == 3)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 2)
+            let retainedReceipt = try await sql.raw("SELECT receipt::text AS value FROM im.room_operation_receipts WHERE domain = 'groupInvitation' AND actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)?.value
             #expect(retainedReceipt == expectedReceipt)
             #expect(try await sql.raw("SELECT row_to_json(m)::text AS value FROM im.room_membership_operations m WHERE actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: decisionOperation.uuidValue!)").first(decoding: StringValueRow.self)?.value == originalApprovalLedger)
             // Original immutable proof wins even after the applicant leaves or the mutable request is corrupted.
@@ -1082,7 +1082,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'request', (SELECT to_jsonb(r) FROM im.group_join_requests r WHERE request_id = \(bind: requestID.uuidValue!)),
                         'events', (SELECT count(*) FROM im.room_events),
                         'outbox', (SELECT count(*) FROM im.user_state_event_outbox),
-                        'operations', (SELECT count(*) FROM im.group_invitation_receipts),
+                        'operations', (SELECT count(*) FROM im.room_operation_receipts WHERE domain = 'groupInvitation'),
                         'memberOperations', (SELECT count(*) FROM im.room_membership_operations),
                         'quota', (SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY applicant_user_id, operation_id), '[]'::jsonb) FROM im.group_join_quota_intents q)
                     )::text AS value
@@ -1103,7 +1103,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(approved.resolvedAtMilliseconds == UInt64(now.timeIntervalSince1970 * 1_000))
             #expect(try await sql.raw("SELECT membership_revision = 8 AND room_sequence = 12 AS exists FROM im.rooms WHERE room_id = \(bind: roomUUID)").first(decoding: ExistsRow.self)?.exists == true)
             #expect(try await sql.raw("SELECT approval_membership_revision = 7 AS exists FROM im.group_join_requests WHERE request_id = \(bind: requestID.uuidValue!)").first(decoding: ExistsRow.self)?.exists == true)
-            #expect(try await count("im.group_invitation_receipts", on: sql) == 3)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupInvitation'", on: sql) == 3)
             #expect(try await count("im.room_events", on: sql) == 1)
             #expect(try await sql.raw("SELECT approved_use_count::bigint AS value FROM im.group_invite_links").first(decoding: CountRow.self)?.value == 1)
             #expect(try await count("im.user_state_event_outbox", on: sql) == 1)
@@ -1206,7 +1206,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let remove = try await operations.membership(actor: senderID, target: .init(uuid: memberTwoUUID), action: .remove, revision: 1)
             guard case .receipt(let removed) = try await operations.executeMembership(remove), case .changed = removed.outcome else { throw MembershipOperationValidationError.invalidReceipt }
             #expect(try await count("im.room_events", on: sql) == 2)
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 2)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 2)
             #expect(try await sql.raw("SELECT approved_use_count::bigint AS value FROM im.group_invite_links").first(decoding: CountRow.self)?.value == 1)
             try await sql.raw("UPDATE im.group_invite_links SET maximum_approved_uses = 2 WHERE invite_id = \(bind: invite.inviteID.uuidValue!)").run()
             let independent = try await operations.membership(actor: senderID, target: .init(uuid: applicants[1]), action: .add, revision: 2)

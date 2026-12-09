@@ -181,14 +181,6 @@ BEGIN
        OR EXISTS (SELECT FROM im.room_log_message_page(room,320,3)) THEN
         RAISE EXCEPTION 'incorrect body log page across sequence bands';
     END IF;
-    -- The timeline includes withdrawn rows and both storage kinds. The cursor is exclusive.
-    SELECT array_agg(timeline_sequence ORDER BY timeline_sequence) INTO page
-        FROM im.room_timeline_page(room,192,3);
-    IF page IS DISTINCT FROM ARRAY[255,256,319]::bigint[] OR
-        EXISTS (SELECT FROM im.room_timeline_page(room,321,3)) OR
-        EXISTS (SELECT FROM im.room_timeline_page(room,0,0)) THEN
-        RAISE EXCEPTION 'timeline pagination changed across a band wrap or withdrawal';
-    END IF;
     -- Different room-log positions do not relax timeline uniqueness.
     PERFORM pg_temp.expect_error(format($cmd$
         INSERT INTO im.messages(message_id,room_id,room_sequence,timeline_sequence,sender_user_id,

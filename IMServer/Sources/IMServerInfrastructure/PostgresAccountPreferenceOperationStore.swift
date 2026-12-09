@@ -216,14 +216,14 @@ package struct PostgresAccountPreferencePersistence:Sendable {
     }
     private func advance(_ owner:UUID,kind:OperationKind,sql:any SQLDatabase) async throws { try await sql.raw("INSERT INTO im.account_preference_revisions(user_id,kind,revision) VALUES(\(bind:owner),\(bind:kind.rawValue),1) ON CONFLICT(user_id,kind) DO UPDATE SET revision=im.account_preference_revisions.revision+1").run() }
     private func original(_ identity:OperationIdentity,fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> AccountPreferenceRecoveryResult? {
-        guard let row=try await sql.raw("SELECT receipt::text AS payload FROM im.account_preference_receipts WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:UUID(uuidString:identity.operation.rawOperationID)!) AND kind=\(bind:identity.kind.rawValue)").first(decoding:PreferenceReceiptRow.self) else { return nil }
-        let receipt=try decodePersistenceJSON(AccountPreferenceReceipt.self, from: row.payload)
+        guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .accountPreference, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, sql: sql) else { return nil }
+        let receipt=try decodePersistenceJSON(AccountPreferenceReceipt.self, from: payload)
         guard receipt.identity==identity,receipt.fingerprint==fingerprint else { return .fingerprintConflict };return .receipt(receipt)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:AccountPreferenceTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> AccountPreferenceReceipt {
         let receipt=try AccountPreferenceReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
         let json=try encodePersistenceJSON(receipt)
-        try await sql.raw("INSERT INTO im.account_preference_receipts(actor_user_id,operation_id,kind,receipt) VALUES(\(bind:identity.accountID.uuidValue!),\(bind:UUID(uuidString:identity.operation.rawOperationID)!),\(bind:identity.kind.rawValue),\(bind:json)::jsonb)").run();return receipt
+        try await PostgresOperationLedger.insertAccountReceipt(domain: .accountPreference, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, payloadJSON: json, sql: sql);return receipt
     }
 }
 private struct PreferenceDateRow:Decodable { let value:Date }

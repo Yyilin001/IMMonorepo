@@ -15,7 +15,7 @@ func applyAdmittedMemberFixture(database:any Database,command:ModerationCommand,
     if let ownerRoute { try await requireRoomOwner(roomID:room,route:ownerRoute,sql:sql) }
     let route=try #require(try await sql.raw("SELECT room_shard_id,owner_epoch AS route_epoch FROM im.rooms WHERE room_id=\(bind:room)").first(decoding:MemberFixtureRoute.self))
     @Sendable func perform(_ token:RoomActivationToken) async throws -> ModerationOutcome {
-        let prior=try await sql.raw("SELECT admission::text AS payload FROM im.member_administration_admissions WHERE actor_user_id=\(bind:actor) AND operation_id=\(bind:operation)").first(decoding:MemberFixturePayload.self)
+        let prior=try await sql.raw("SELECT admission::text AS payload FROM im.room_operation_admissions WHERE domain='memberAdministration' AND actor_user_id=\(bind:actor) AND operation_id=\(bind:operation)").first(decoding:MemberFixturePayload.self)
         let context=try prior.map { try JSONDecoder().decode(MemberAdministrationAdmission.self,from:Data($0.payload.utf8)) }
         let revision=try #require(try await sql.raw("SELECT membership_revision AS value FROM im.rooms WHERE room_id=\(bind:room)").first(decoding:MemberFixtureRevision.self)).value
         let stamp=now.timeIntervalSince1970*1000
@@ -40,7 +40,7 @@ func applyAdmittedMemberFixture(database:any Database,command:ModerationCommand,
         case .currentUnavailable:throw ModerationStoreError.corruptPersistenceState
         }
         let frozen=try MemberAdministrationCommand(intent:intent,admission:issued)
-        let original=try await sql.raw("SELECT count(*) AS value FROM im.member_administration_receipts WHERE actor_user_id=\(bind:actor) AND operation_id=\(bind:operation)").first(decoding:MemberFixtureRevision.self)?.value == 1
+        let original=try await sql.raw("SELECT count(*) AS value FROM im.room_operation_receipts WHERE domain='memberAdministration' AND actor_user_id=\(bind:actor) AND operation_id=\(bind:operation)").first(decoding:MemberFixtureRevision.self)?.value == 1
         switch try await store.submit(frozen,token:token,capacityProfile:profile,eventID:eventID) {
         case .receipt(let receipt):
             let result:ModerationResult
@@ -103,7 +103,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let audit=try #require(try await sql.raw("SELECT occurred_at AS value FROM im.moderation_audit_entries WHERE actor_user_id=\(bind:senderUUID) AND operation_id=\(bind:intent.operationID.uuidValue!)").first(decoding:RevocationClockDateRow.self)).value
                 #expect(event==audit)
                 #expect(try await store.submit(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID())) == .receipt(receipt))
-                await #expect(throws:(any Error).self) { try await sql.raw("UPDATE im.member_administration_receipts SET receipt=jsonb_set(receipt,'{resolvedAtMilliseconds}','0') WHERE actor_user_id=\(bind:senderUUID) AND operation_id=\(bind:intent.operationID.uuidValue!)").run() }
+                await #expect(throws:(any Error).self) { try await sql.raw("UPDATE im.room_operation_receipts SET receipt=jsonb_set(receipt,'{resolvedAtMilliseconds}','0') WHERE domain='memberAdministration' AND actor_user_id=\(bind:senderUUID) AND operation_id=\(bind:intent.operationID.uuidValue!)").run() }
                 #expect(try await store.recover(.init(identity:command.identity,fingerprint:command.fingerprint,action:.query),token:token) == .receipt(receipt))
             }
             if kind == "remove" {

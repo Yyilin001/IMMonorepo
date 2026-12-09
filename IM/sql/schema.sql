@@ -2873,18 +2873,6 @@ ALTER TABLE ONLY im.message_content_versions
 CREATE UNIQUE INDEX messages_room_timeline_sequence_key
     ON im.messages ((((timeline_sequence / 64) % 4)::smallint), room_id, timeline_sequence);
 
-CREATE FUNCTION im.room_timeline_page(target_room uuid, after_sequence bigint, page_limit bigint)
-RETURNS SETOF im.messages LANGUAGE sql STABLE AS $$
-    SELECT page.* FROM generate_series(0, 3) AS bands(band)
-    CROSS JOIN LATERAL (
-        SELECT m.* FROM im.messages m
-        WHERE m.room_id = target_room AND m.timeline_sequence > after_sequence
-          AND ((m.timeline_sequence / 64) % 4)::smallint = bands.band::smallint
-        ORDER BY m.timeline_sequence LIMIT page_limit
-    ) page
-    ORDER BY page.timeline_sequence LIMIT page_limit
-$$;
-
 ALTER TABLE ONLY im.moderation_audit_entries
     ADD CONSTRAINT moderation_audit_entries_pkey PRIMARY KEY (actor_user_id, operation_id);
 
@@ -4019,46 +4007,46 @@ CREATE TABLE im.forward_preparation_rejections (
  PRIMARY KEY(actor_user_id,operation_id,source_message_id,target_room_id)
 );
 CREATE TRIGGER forward_preparation_rejections_immutable BEFORE UPDATE OR DELETE ON im.forward_preparation_rejections FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
--- Permanent minimal admission and original proof. No cascading user/room foreign keys.
-CREATE TABLE im.member_administration_admissions (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- admission jsonb NOT NULL CHECK(jsonb_typeof(admission)='object' AND octet_length(admission::text)<=4096),
- PRIMARY KEY(actor_user_id,operation_id)
+-- Permanent minimal admission and original proof for control-plane room & account operations.
+CREATE TABLE im.room_operation_admissions (
+ domain text NOT NULL CHECK (domain IN ('memberAdministration','membership','groupCapability','groupInvitation','messageModeration')),
+ actor_user_id uuid NOT NULL, operation_id uuid NOT NULL, room_id uuid NOT NULL,
+ kind text NOT NULL DEFAULT '',
+ admission jsonb NOT NULL CHECK (jsonb_typeof(admission)='object' AND octet_length(admission::text)<=65536),
+ PRIMARY KEY (domain, actor_user_id, operation_id),
+ CHECK (
+  (domain IN ('memberAdministration','membership','messageModeration') AND kind='' AND octet_length(admission::text)<=4096)
+  OR (domain='groupCapability' AND kind IN ('pinnedMessage','groupAnnouncement','groupPermission','groupRole','groupOwnership','groupDissolution'))
+  OR (domain='groupInvitation' AND kind IN ('groupInvite','groupJoinRequest','groupJoinDecision') AND octet_length(admission::text)<=8192)
+ )
 );
-CREATE TABLE im.member_administration_receipts (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
- PRIMARY KEY(actor_user_id,operation_id)
+CREATE TABLE im.room_operation_receipts (
+ domain text NOT NULL CHECK (domain IN ('memberAdministration','membership','groupCapability','groupInvitation','messageModeration')),
+ actor_user_id uuid NOT NULL, operation_id uuid NOT NULL, room_id uuid NOT NULL,
+ kind text NOT NULL DEFAULT '',
+ receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=65536),
+ PRIMARY KEY (domain, actor_user_id, operation_id),
+ CHECK (
+  (domain IN ('memberAdministration','membership','messageModeration') AND kind='' AND octet_length(receipt::text)<=4096)
+  OR (domain='groupCapability' AND kind IN ('pinnedMessage','groupAnnouncement','groupPermission','groupRole','groupOwnership','groupDissolution'))
+  OR (domain='groupInvitation' AND kind IN ('groupInvite','groupJoinRequest','groupJoinDecision'))
+ )
 );
-CREATE TRIGGER member_administration_admissions_immutable BEFORE UPDATE OR DELETE ON im.member_administration_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TRIGGER member_administration_receipts_immutable BEFORE UPDATE OR DELETE ON im.member_administration_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
--- Permanent minimal admission and original proof. No cascading user/room foreign keys.
-CREATE TABLE im.membership_operation_admissions (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- admission jsonb NOT NULL CHECK(jsonb_typeof(admission)='object' AND octet_length(admission::text)<=4096),
- PRIMARY KEY(actor_user_id,operation_id)
+CREATE TRIGGER room_operation_admissions_immutable BEFORE UPDATE OR DELETE ON im.room_operation_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER room_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.room_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TABLE im.account_operation_receipts (
+ domain text NOT NULL CHECK (domain IN ('accountPreference','social','directRoomOwner')),
+ actor_user_id uuid NOT NULL, operation_id uuid NOT NULL,
+ kind text NOT NULL DEFAULT '',
+ receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
+ PRIMARY KEY (domain, actor_user_id, operation_id, kind),
+ CHECK (
+  (domain='accountPreference' AND kind IN ('strangerMessagePreference','userAddPreference','readReceiptPreference','liveActivityPreference'))
+  OR (domain='social' AND kind IN ('relationship','userBlock'))
+  OR (domain='directRoomOwner' AND kind='')
+ )
 );
-CREATE TABLE im.membership_operation_receipts (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
- PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER membership_operation_admissions_immutable BEFORE UPDATE OR DELETE ON im.membership_operation_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TRIGGER membership_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.membership_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TABLE im.group_capability_admissions (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- kind text NOT NULL CHECK(kind IN ('pinnedMessage','groupAnnouncement','groupPermission','groupRole','groupOwnership','groupDissolution')),
- admission jsonb NOT NULL CHECK(jsonb_typeof(admission)='object' AND octet_length(admission::text)<=65536),
- PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER group_capability_admissions_immutable BEFORE UPDATE OR DELETE ON im.group_capability_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TABLE im.group_capability_receipts (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,room_id uuid NOT NULL,
- kind text NOT NULL CHECK(kind IN ('pinnedMessage','groupAnnouncement','groupPermission','groupRole','groupOwnership','groupDissolution')),
- receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=65536),
- PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER group_capability_receipts_immutable BEFORE UPDATE OR DELETE ON im.group_capability_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER account_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.account_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
 CREATE TABLE im.social_relationship_revisions (
  lower_user_id uuid NOT NULL,higher_user_id uuid NOT NULL,revision bigint NOT NULL CHECK(revision>0),
  PRIMARY KEY(lower_user_id,higher_user_id),CHECK(lower_user_id<>higher_user_id)
@@ -4067,21 +4055,10 @@ CREATE TABLE im.social_block_revisions (
  actor_user_id uuid NOT NULL,target_user_id uuid NOT NULL,revision bigint NOT NULL CHECK(revision>0),
  PRIMARY KEY(actor_user_id,target_user_id),CHECK(actor_user_id<>target_user_id)
 );
-CREATE TABLE im.social_operation_receipts (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,kind text NOT NULL CHECK(kind IN ('relationship','userBlock')),
- receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
- PRIMARY KEY(actor_user_id,operation_id,kind)
-);
-CREATE TRIGGER social_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.social_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
 CREATE TABLE im.account_preference_revisions (
  user_id uuid NOT NULL,kind text NOT NULL CHECK(kind IN ('strangerMessagePreference','userAddPreference','liveActivityPreference')),
  revision bigint NOT NULL CHECK(revision>0),PRIMARY KEY(user_id,kind)
 );
-CREATE TABLE im.account_preference_receipts (
- actor_user_id uuid NOT NULL,operation_id uuid NOT NULL,kind text NOT NULL CHECK(kind IN ('strangerMessagePreference','userAddPreference','readReceiptPreference','liveActivityPreference')),
- receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),PRIMARY KEY(actor_user_id,operation_id,kind)
-);
-CREATE TRIGGER account_preference_receipts_immutable BEFORE UPDATE OR DELETE ON im.account_preference_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
 
 CREATE TABLE im.group_creation_operations (
  actor_user_id UUID NOT NULL,
@@ -4149,14 +4126,6 @@ CREATE TABLE im.direct_room_operation_handoffs (
     CHECK ((phase = 'processing' AND command IS NOT NULL AND room_id IS NOT NULL AND room_shard_id IS NOT NULL AND receipt IS NULL)
         OR (phase = 'resolved' AND receipt IS NOT NULL))
 );
-CREATE TABLE im.direct_room_owner_receipts (
-    actor_user_id UUID NOT NULL,
-    operation_id UUID NOT NULL,
-    receipt JSONB NOT NULL CHECK (jsonb_typeof(receipt) = 'object' AND octet_length(receipt::text) <= 4096),
-    PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER direct_room_owner_receipts_immutable BEFORE UPDATE OR DELETE ON im.direct_room_owner_receipts
-FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
 CREATE FUNCTION im.protect_direct_room_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'direct-room operation proof is permanent'; END IF;
@@ -4176,37 +4145,6 @@ $$;
 CREATE TRIGGER direct_room_handoff_protected BEFORE UPDATE OR DELETE ON im.direct_room_operation_handoffs
 FOR EACH ROW EXECUTE FUNCTION im.protect_direct_room_handoff();
 
-CREATE TABLE im.message_moderation_admissions (
-    actor_user_id UUID NOT NULL,
-    operation_id UUID NOT NULL,
-    room_id UUID NOT NULL,
-    admission JSONB NOT NULL CHECK (jsonb_typeof(admission)='object' AND octet_length(admission::text)<=4096),
-    PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TABLE im.message_moderation_receipts (
-    actor_user_id UUID NOT NULL,
-    operation_id UUID NOT NULL,
-    room_id UUID NOT NULL,
-    receipt JSONB NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
-    PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER message_moderation_admissions_immutable BEFORE UPDATE OR DELETE ON im.message_moderation_admissions
-FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TRIGGER message_moderation_receipts_immutable BEFORE UPDATE OR DELETE ON im.message_moderation_receipts
-FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-
-CREATE TABLE im.group_invitation_admissions (
- actor_user_id UUID NOT NULL, operation_id UUID NOT NULL, room_id UUID NOT NULL,
- kind TEXT NOT NULL CHECK (kind IN ('groupInvite','groupJoinRequest','groupJoinDecision')),
- admission JSONB NOT NULL CHECK (jsonb_typeof(admission) = 'object' AND octet_length(admission::text) <= 8192),
- PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TABLE im.group_invitation_receipts (
- actor_user_id UUID NOT NULL, operation_id UUID NOT NULL, room_id UUID NOT NULL,
- kind TEXT NOT NULL CHECK (kind IN ('groupInvite','groupJoinRequest','groupJoinDecision')),
- receipt JSONB NOT NULL CHECK (jsonb_typeof(receipt) = 'object' AND octet_length(receipt::text) <= 65536),
- PRIMARY KEY(actor_user_id,operation_id)
-);
 CREATE TABLE im.group_invitation_control_commands (
  actor_user_id UUID NOT NULL, operation_id UUID NOT NULL,
  command JSONB NOT NULL CHECK (jsonb_typeof(command) = 'object' AND octet_length(command::text) <= 8192),
@@ -4215,8 +4153,6 @@ CREATE TABLE im.group_invitation_control_commands (
 CREATE FUNCTION im.reject_group_invitation_operation_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'immutable invitation operation metadata'; END;
 $$;
-CREATE TRIGGER group_invitation_admission_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_group_invitation_operation_mutation();
-CREATE TRIGGER group_invitation_receipt_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_group_invitation_operation_mutation();
 CREATE TRIGGER group_invitation_command_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_control_commands FOR EACH ROW EXECUTE FUNCTION im.reject_group_invitation_operation_mutation();
 
 CREATE TABLE im.remote_device_revocation_baselines (

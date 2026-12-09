@@ -104,7 +104,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await store.submit(command,token:token,capacityProfile:forwardImportTestProfile(),eventID:.init(uuid:UUID())) == .receipt(receipt))
                 let fingerprint=try OperationFingerprint(version:1,digest:Data(repeating:9,count:32))
                 #expect(try await store.recover(.init(identity:command.identity,fingerprint:fingerprint,action:.query),token:token) == .fingerprintConflict)
-                await #expect(throws:(any Error).self) { try await sql.raw("DELETE FROM im.member_administration_receipts").run() }
+                await #expect(throws:(any Error).self) { try await sql.raw("DELETE FROM im.room_operation_receipts WHERE domain='memberAdministration'").run() }
             }
         }
     }
@@ -122,12 +122,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let command=try MemberAdministrationCommand(intent:intent,admission:admission)
                 let before=try await sql.raw("SELECT to_jsonb(r)::text AS value FROM im.rooms r WHERE room_id=\(bind:roomUUID)").first(decoding:StringValueRow.self)?.value
                 try await sql.raw("CREATE FUNCTION im.fail_member_receipt() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''forced original receipt failure''; END'").run()
-                try await sql.raw("CREATE TRIGGER fail_member_receipt BEFORE INSERT ON im.member_administration_receipts FOR EACH ROW EXECUTE FUNCTION im.fail_member_receipt()").run()
+                try await sql.raw("CREATE TRIGGER fail_member_receipt BEFORE INSERT ON im.room_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.fail_member_receipt()").run()
                 await #expect(throws:(any Error).self) { _=try await store.submit(command,token:token,capacityProfile:forwardImportTestProfile(),eventID:.init(uuid:UUID())) }
                 #expect(try await sql.raw("SELECT to_jsonb(r)::text AS value FROM im.rooms r WHERE room_id=\(bind:roomUUID)").first(decoding:StringValueRow.self)?.value == before)
-                for table in ["room_events","moderation_audit_entries","room_member_mutes","member_administration_receipts"] { #expect(try await count("im."+table,on:sql) == 0) }
+                for table in ["room_events","moderation_audit_entries","room_member_mutes","room_operation_receipts"] { #expect(try await count("im."+table,on:sql) == 0) }
                 #expect(try await sql.raw("SELECT count(*) AS value FROM im.room_memberships WHERE room_id=\(bind:roomUUID) AND left_revision IS NOT NULL").first(decoding:CountRow.self)?.value == 0)
-                try await sql.raw("DROP TRIGGER fail_member_receipt ON im.member_administration_receipts").run()
+                try await sql.raw("DROP TRIGGER fail_member_receipt ON im.room_operation_receipts").run()
                 guard case .receipt(let receipt)=try await store.submit(command,token:token,capacityProfile:forwardImportTestProfile(),eventID:.init(uuid:UUID())) else { throw CancellationError() }
                 #expect(receipt.validates(command:command))
                 #expect(try await count("im.room_events",on:sql) == 1)

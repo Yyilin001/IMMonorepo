@@ -71,7 +71,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.room_memberships WHERE left_revision IS NULL").first(decoding: CountRow.self)?.value == 0)
                 #expect(try await sql.raw("SELECT eligible_member_count AS value FROM im.room_admission").first(decoding: CountRow.self)?.value == 0)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_state_event_outbox WHERE projection_kind='membership'").first(decoding: CountRow.self)?.value == 6)
-                #expect(try await count("im.group_capability_receipts", on: sql) == 2)
+                #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability'", on: sql) == 2)
                 #expect(try await count("im.room_events", on: sql) == 2)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.group_invite_links WHERE state='revoked'").first(decoding: CountRow.self)?.value == 1)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.group_join_requests WHERE state='rejected'").first(decoding: CountRow.self)?.value == 1)

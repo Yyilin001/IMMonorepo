@@ -835,7 +835,7 @@ struct PostgresRoomWriteStoreIntegrationTests {
                 await #expect(throws: (any Error).self) {
                     _ = try await coordinator.admitOperation(.init(intent: invalidClockIntent), deadline: invitationTestDeadline())
                 }
-                #expect(try await count("im.group_invitation_admissions", on: ownerSQL) == 0)
+                #expect(try await count("im.room_operation_admissions WHERE domain = 'groupInvitation'", on: ownerSQL) == 0)
                 #expect(try await count("im.group_invite_links", on: ownerSQL) == 0)
                 return
             }
@@ -938,7 +938,7 @@ struct PostgresRoomWriteStoreIntegrationTests {
                 await #expect(throws: (any Error).self) {
                     _ = try await coordinator.admitOperation(.init(intent: invalidClockIntent), deadline: invitationTestDeadline())
                 }
-                #expect(try await count("im.group_invitation_admissions", on: ownerSQL) == 0)
+                #expect(try await count("im.room_operation_admissions WHERE domain = 'groupInvitation'", on: ownerSQL) == 0)
                 #expect(try await count("im.group_invite_links", on: ownerSQL) == 0)
                 return
             }

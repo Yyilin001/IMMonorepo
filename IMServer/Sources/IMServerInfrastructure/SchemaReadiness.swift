@@ -11,10 +11,10 @@ public enum SchemaReadiness {
     public static let currentSchemaID = "im-current-96"
     private static let requiredTables = [
         "schema_contract", "room_core_writer", "room_dispatch_progress", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "account_notification_outbox", "author_presentation_change_head", "author_presentation_control_changes", "control_housekeeping_cursor", "realtime_device_control_versions", "auth_devices", "device_access_tokens", "device_refresh_sessions", "device_refresh_token_history", "device_credential_operations", "device_revocation_events", "gateway_worker_cursors", "device_session_operations", "remote_device_revocation_baselines", "remote_device_revocation_receipts", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits", "account_password_credentials", "account_password_login_rate_limits", "account_password_authentication_audit", "account_edge_client_rate_limits", "account_disables", "public_user_profiles", "public_identity_lookup_rate_limits",
-        "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "public_profile_update_operations", "user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts", "group_rooms", "group_invitation_admissions", "group_invitation_receipts", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
+        "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "public_profile_update_operations", "user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts", "group_rooms", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
         "group_join_quota_aliases", "group_join_submission_receipts", "user_relationships", "user_blocks", "user_stranger_message_preferences", "user_add_preferences", "stranger_message_windows", "user_direct_send_policy_versions", "room_memberships", "room_member_mutes", "room_membership_operations", "message_reactions", "message_reaction_key_revisions", "message_reaction_receipts", "room_read_receipts", "read_receipt_operations", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "user_live_activity_preferences", "user_live_presence_leases", "room_admission",
         "shard_admission_pools", "messages", "message_send_completions", "message_mutation_receipts", "message_content_versions", "message_edit_visibility", "message_projection_states", "message_projection_state_values", "room_events", "realtime_partition_leases", "user_sync_wake_outbox", "durable_work_replay_audit", "forward_work_replay_audit",
-        "personal_preference_operation_receipts", "account_favorite_snapshots", "account_favorite_assets", "user_room_preferences", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "message_moderation_admissions", "message_moderation_receipts", "member_administration_admissions", "member_administration_receipts", "membership_operation_admissions", "membership_operation_receipts", "group_capability_admissions", "group_capability_receipts", "account_preference_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "direct_room_owner_receipts", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
+        "personal_preference_operation_receipts", "account_favorite_snapshots", "account_favorite_assets", "user_room_preferences", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "room_operation_admissions", "room_operation_receipts", "account_operation_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
         "user_state_event_outbox", "user_state_event_receipts", "user_sync_sequences", "user_sync_log", "user_projection_effects", "device_sync_cursors", "revoked_device_projection_tombstones",
         "user_projection_versions", "user_projection_checkpoints", "user_projection_ready", "user_sync_retention", "sync_snapshot_artifacts",
         "sync_snapshot_pages", "device_snapshot_resets", "sync_tokens", "sync_receipts", "push_campaigns",
@@ -167,9 +167,9 @@ public enum SchemaReadiness {
             """).first(decoding: RetiredTableRow.self) {
             throw SchemaReadinessError.unavailableTable(schema + "." + retired.name + ".retired")
         }
-        for (table,payload) in [("message_moderation_admissions","admission"),("message_moderation_receipts","receipt"),("member_administration_admissions","admission"),("member_administration_receipts","receipt"),("membership_operation_admissions","admission"),("membership_operation_receipts","receipt"),("group_capability_admissions","admission"),("group_capability_receipts","receipt")] {
+        for (table,payload) in [("room_operation_admissions","admission"),("room_operation_receipts","receipt")] {
             guard let contract=try await sql.raw("""
-                SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),('room_id','uuid'),(\(bind:payload),'jsonb')) expected(name,type)
+                SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('domain','text'),('actor_user_id','uuid'),('operation_id','uuid'),('room_id','uuid'),('kind','text'),(\(bind:payload),'jsonb')) expected(name,type)
                     LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema) AND actual.table_name=\(bind:table)
                     AND actual.column_name=expected.name AND actual.udt_name=expected.type WHERE actual.column_name IS NULL)
                     AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
@@ -181,16 +181,16 @@ public enum SchemaReadiness {
                 throw SchemaReadinessError.unavailableTable("\(schema).\(table).contract")
             }
         }
-        guard let social=try await sql.raw("""
-            SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),('kind','text'),('receipt','jsonb')) expected(name,type)
-            LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema) AND actual.table_name='social_operation_receipts'
+        guard let accountLedger=try await sql.raw("""
+            SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('domain','text'),('actor_user_id','uuid'),('operation_id','uuid'),('kind','text'),('receipt','jsonb')) expected(name,type)
+            LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema) AND actual.table_name='account_operation_receipts'
             AND actual.column_name=expected.name AND actual.udt_name=expected.type WHERE actual.column_name IS NULL)
-            AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass(\(bind:schema+".social_operation_receipts"))
-            AND t.tgname='social_operation_receipts_immutable' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
+            AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass(\(bind:schema+".account_operation_receipts"))
+            AND t.tgname='account_operation_receipts_immutable' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
             AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='reject_message_mutation_receipt_mutation'
             AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3a110559fbb4f875263df3b192f1eebe272b3d51a0a6f7354ca389e00a8583b2') AS valid
-            """).first(decoding:ProfileOperationContractRow.self),social.valid else { throw SchemaReadinessError.unavailableTable(schema+".social_operation_receipts.contract") }
-        for table in ["account_preference_receipts","group_creation_owner_receipts","direct_room_owner_receipts"] {
+            """).first(decoding:ProfileOperationContractRow.self),accountLedger.valid else { throw SchemaReadinessError.unavailableTable(schema+".account_operation_receipts.contract") }
+        for table in ["group_creation_owner_receipts"] {
             guard let proof=try await sql.raw("""
                 SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),('receipt','jsonb')) expected(name,type)
                   LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema) AND actual.table_name=\(bind:table)
@@ -221,7 +221,7 @@ public enum SchemaReadiness {
             AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='protect_direct_room_handoff'
             AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='50f166da94a12a8fbc19826e0180d1e483786cfae2f5ed96bafc42cd0883b9b1') AS valid
             """).first(decoding:ProfileOperationContractRow.self),phase.valid else { throw SchemaReadinessError.unavailableTable(schema+".direct_room_operation_handoffs.phase_contract") }
-        for (table,payload,trigger) in [("group_invitation_admissions","admission","group_invitation_admission_immutable"),("group_invitation_receipts","receipt","group_invitation_receipt_immutable"),("group_invitation_control_commands","command","group_invitation_command_immutable")] {
+        for (table,payload,trigger) in [("group_invitation_control_commands","command","group_invitation_command_immutable")] {
             guard let invitation=try await sql.raw("""
                 SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),(\(bind:payload),'jsonb')) expected(name,type)
                 LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema) AND actual.table_name=\(bind:table)
@@ -289,7 +289,7 @@ public enum SchemaReadiness {
               AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + ".rooms"))
                 AND tgname='rooms_dissolution_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=19)
               AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid IN
-                (to_regclass(\(bind:schema + ".group_capability_admissions")),to_regclass(\(bind:schema + ".group_capability_receipts")))
+                (to_regclass(\(bind:schema + ".room_operation_admissions")),to_regclass(\(bind:schema + ".room_operation_receipts")))
                 AND contype='c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%groupOwnership%groupDissolution%') AS valid
             """).first(decoding: ProfileOperationContractRow.self), lifecycle.valid else {
             throw SchemaReadinessError.unavailableTable("\(schema).rooms.lifecycle")
@@ -1702,7 +1702,6 @@ public enum SchemaReadiness {
                       AND index_record.indnkeyatts=3 AND index_record.indnatts=3 AND index_record.indrelid=to_regclass(\(bind:schema + ".messages"))
                       AND pg_get_indexdef(index_record.indexrelid,1,true)='((timeline_sequence / 64 % 4::bigint)::smallint)'
                       AND pg_get_indexdef(index_record.indexrelid,2,true)='room_id' AND pg_get_indexdef(index_record.indexrelid,3,true)='timeline_sequence'
-                      AND to_regprocedure(\(bind:schema + ".room_timeline_page(uuid,bigint,bigint)")) IS NOT NULL
                 ) AS exists
             FROM information_schema.columns
             WHERE table_schema = \(bind: schema)

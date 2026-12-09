@@ -68,7 +68,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 guard case .receipt(let proof) = try await client.submitGroupCapability(command), proof.validates(command: command) else { throw GroupCapabilityValidationError.invalidReceipt }
                 return "receipt"
             }
-            let table = "group_capability_receipts"
+            let table = "room_operation_receipts"
             let before = try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im.rooms x WHERE room_id=\(bind: room.uuidValue!)").first(decoding: StringValueRow.self)?.value
             let sequenceBefore = try await ownerSQL.raw("SELECT room_sequence AS value FROM im.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value
             await #expect(throws: (any Error).self) { _ = try await run(router, on: owner, operationID: operation) }
@@ -273,7 +273,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let routed = client(router, database: owner)
             let intent = try MembershipIntent(roomID: room, actorUserID: .init(uuid: senderUUID), operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID), action: .remove, expectedMembershipRevision: 0, confirmedUntilMilliseconds: 1_750_000_120_000)
             await #expect(throws: (any Error).self) { _ = try await routed.admitMembershipOperation(intent) }
-            #expect(try await count("im.membership_operation_receipts", on: ownerSQL) == 0)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: ownerSQL) == 0)
             #expect(try await count("im.room_memberships WHERE left_revision IS NULL", on: ownerSQL) == 3)
             #expect(try await count("im.room_events", on: ownerSQL) == 0)
             try await sql.raw("UPDATE im.rooms SET owner_epoch=0 WHERE room_id=\(bind: room.uuidValue!)").run()
@@ -288,7 +288,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await ownerSQL.raw("UPDATE im.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
             try await sql.raw("UPDATE im.rooms SET owner_epoch=1 WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: (any Error).self) { _ = try await cached.submitMembershipOperation(command) }
-            #expect(try await count("im.membership_operation_receipts", on: ownerSQL) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: ownerSQL) == 1)
             try await sql.raw("UPDATE im.public_user_profiles SET state='suspended' WHERE user_id=\(bind: senderUUID)").run()
             #expect(try await routed.submitMembershipOperation(command) == .receipt(first))
             let add = try MembershipIntent(roomID: room, actorUserID: .init(uuid: senderUUID), operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID), action: .add, expectedMembershipRevision: 1, confirmedUntilMilliseconds: 1_750_000_120_000)
@@ -302,9 +302,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: (any Error).self) { _ = try await wrong.submitMembershipOperation(command) }
             try await sql.raw("UPDATE im.rooms SET room_shard_id='unregistered' WHERE room_id=\(bind: room.uuidValue!)").run()
             await #expect(throws: RoomShardStorageRegistryError.unknownShardID) { _ = try await routed.submitMembershipOperation(command) }
-            #expect(try await count("im.membership_operation_receipts", on: ownerSQL) == 2)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: ownerSQL) == 2)
             #expect(try await count("im.public_user_profiles", on: ownerSQL) == 0)
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 0)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 0)
         }
     }
 

@@ -199,7 +199,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(exact?.value == 1)
                     let replay = PostgresGroupCapabilityOperationStore(database: database, clock: { Date(timeIntervalSince1970: .nan) })
                     #expect(try await replay.submit(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID())) == first)
-                    #expect(try await count("im.group_capability_receipts", on: sql) == Int64(index + 1))
+                    #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability'", on: sql) == Int64(index + 1))
                     #expect(try await count("im.room_events", on: sql) == Int64(index + 2))
                 }
                 let page = try await PostgresGroupEventLogStore(database: database).pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 1, pageSize: 20)
@@ -258,7 +258,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let winning = try #require(winner)
                 #expect(conflicts == 1)
                 #expect(try await count("im.user_relationships WHERE state = 'pending'", on: sql) == 1)
-                #expect(try await count("im.social_operation_receipts", on: sql) == 2)
+                #expect(try await count("im.account_operation_receipts WHERE domain = 'social'", on: sql) == 2)
                 let acceptance = try await social.executeSocialFixture(actorUserID: winning.targetUserID,
                     targetUserID: winning.actorUserID, operation: .relationship(.init(uuid: UUID())),
                     action: .relationship(.accept), now: Date())
@@ -269,7 +269,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(try await social.submitSocialOperation(command) == result)
                 }
                 #expect(try await count("im.user_relationships WHERE state = 'accepted'", on: sql) == 1)
-                #expect(try await count("im.social_operation_receipts", on: sql) == 3)
+                #expect(try await count("im.account_operation_receipts WHERE domain = 'social'", on: sql) == 3)
             }
         }
     }
@@ -307,18 +307,18 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: expiry)").run()
                 directCommand = try .init(actorUserID: senderID, operationID: .init(uuid: operation), targetUserID: target,
                     firstSubmissionDeadlineMilliseconds: DirectRoomOperationTestFixture.deadline(now))
-                preferenceCommand = nil; socialCommand = nil; table = "direct_room_owner_receipts"
+                preferenceCommand = nil; socialCommand = nil; table = "account_operation_receipts"
             } else if ["stranger", "userAdd"].contains(kind) {
                 preferenceCommand = try await preferences.freezePreferenceFixture(owner: senderID,
                     operation: kind == "stranger" ? .strangerMessagePreference(.init(uuid: operation)) : .userAddPreference(.init(uuid: operation)),
                     value: kind == "stranger" ? .strangerMessage(.deny) : .userAdd(.deny), now: now)
-                directCommand = nil; socialCommand = nil; table = "account_preference_receipts"
+                directCommand = nil; socialCommand = nil; table = "account_operation_receipts"
             } else {
                 let block = ["block", "unblock", "block-remove", "block-pending"].contains(kind)
                 socialCommand = try await social.freezeSocialFixture(actorUserID: senderID, targetUserID: target,
                     operation: block ? .userBlock(.init(uuid: operation)) : .relationship(.init(uuid: operation)),
                     action: block ? .userBlock(blockAction) : .relationship(relationshipAction), now: now)
-                directCommand = nil; preferenceCommand = nil; table = "social_operation_receipts"
+                directCommand = nil; preferenceCommand = nil; table = "account_operation_receipts"
             }
             enum Proof: Equatable {
                 case direct(DirectRoomOperationReceipt), preference(AccountPreferenceReceipt), social(SocialOperationReceipt)
@@ -357,8 +357,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             func snapshot() async throws -> [String] {
                 var result: [String] = []
                 for name in ["rooms", "room_memberships", "room_admission", "shard_admission_pools", "direct_room_pairs",
-                    "direct_room_owner_receipts", "user_stranger_message_preferences", "user_add_preferences", "account_preference_receipts",
-                    "user_relationships", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions",
+                    "account_operation_receipts", "user_stranger_message_preferences", "user_add_preferences",
+                    "user_relationships", "social_relationship_revisions", "social_block_revisions",
                     "user_blocks", "user_direct_send_policy_versions", "user_sync_sequences", "user_sync_log", "user_state_event_outbox"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                     result.append(try #require(row).value)
@@ -398,7 +398,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(room == newRoom && createdAt == first.milliseconds)
                 #expect(try await direct.submitDirectRoomOperation(reopen, roomID: .init(uuid: UUID()), roomShardID: "room-a", capacityProfile: profile, now: .init(timeIntervalSince1970: .nan)) == result)
                 #expect(try await count("im.direct_room_pairs", on: sql) == 1)
-                #expect(try await count("im.direct_room_owner_receipts", on: sql) == 2)
+                #expect(try await count("im.account_operation_receipts WHERE domain = 'directRoomOwner'", on: sql) == 2)
             }
             }
         }
@@ -415,7 +415,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let value: AccountPreferenceValue = kind == "receipts" ? .readReceipt(allowsDirectReadReceipts: false, allowsGroupReadReceipts: true) : .liveActivity(allowsOnlinePresence: false, allowsTypingIndicators: true)
             func snapshot() async throws -> [String] {
                 var result: [String] = []
-                for name in ["account_preference_receipts", "account_preference_revisions", stateTable,
+                for name in ["account_operation_receipts", "account_preference_revisions", stateTable,
                     "read_receipt_preference_propagation_outbox", "user_sync_sequences", "user_sync_log"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                     result.append(try #require(row).value)
@@ -1024,7 +1024,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let identity = try await PostgresMembershipIdentitySnapshotValidator(database: database).snapshot(actorUserID: senderID, targetUserID: target)
             func snapshot() async throws -> [String] {
                 var values: [String] = []
-                for table in ["group_rooms", "rooms", "room_memberships", "membership_operation_receipts", "membership_operation_admissions",
+                for table in ["group_rooms", "rooms", "room_memberships", "room_operation_receipts", "room_operation_admissions",
                     "room_events", "user_state_event_outbox", "room_admission", "shard_admission_pools", "user_sync_log", "user_sync_sequences"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                     values.append(try #require(row).value)
@@ -1071,7 +1071,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(try await snapshot() == before)
                 }
             }
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 6)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 6)
             #expect(try await count("im.room_memberships WHERE left_revision IS NULL", on: sql) == 3)
         }
     }
@@ -1630,7 +1630,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(eventTime == base && auditTime == eventTime)
                     func snapshot() async throws -> [String] {
                         var rows: [String] = []
-                        for table in ["message_moderation_receipts", "message_moderation_admissions", "messages", "moderation_audit_entries", "room_events", "room_admission", "shard_admission_pools"] {
+                        for table in ["room_operation_receipts", "room_operation_admissions", "messages", "moderation_audit_entries", "room_events", "room_admission", "shard_admission_pools"] {
                             let value = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text AS value FROM im.\(unsafeRaw:table) r").first(decoding: StringValueRow.self)
                             rows.append(try #require(value).value)
                         }
@@ -1655,7 +1655,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     // Permanent proofs reject corruption rather than exposing a
                     // mutable historical timestamp through the retired ledger.
                     await #expect(throws: (any Error).self) {
-                        try await sql.raw("UPDATE im.message_moderation_receipts SET receipt=jsonb_set(receipt,'{resolvedAtMilliseconds}','0') WHERE actor_user_id=\(bind:senderUUID) AND operation_id=\(bind:original.operationID.uuidValue!)").run()
+                        try await sql.raw("UPDATE im.room_operation_receipts SET receipt=jsonb_set(receipt,'{resolvedAtMilliseconds}','0') WHERE domain='messageModeration' AND actor_user_id=\(bind:senderUUID) AND operation_id=\(bind:original.operationID.uuidValue!)").run()
                     }
                     #expect(try await store.recover(.init(intent: original, action: .query), token: token) == .receipt(receipt))
                     #expect(try await snapshot() == saved)

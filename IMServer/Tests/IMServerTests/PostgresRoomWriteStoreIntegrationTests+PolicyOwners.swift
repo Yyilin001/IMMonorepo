@@ -554,7 +554,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 expectedRevision: command.expectedRevision,
                 firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds)
             #expect(try await store.submit(changed, now: Date()) == .fingerprintConflict)
-            #expect(try await count("im.account_preference_receipts", on: sql) == 1)
+            #expect(try await count("im.account_operation_receipts WHERE domain = 'accountPreference'", on: sql) == 1)
             await owners.shutdown()
         }
     }
@@ -623,7 +623,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 targetUserID: .init(uuid: memberTwoUUID),
                 operation: block ? .userBlock(.init(uuid: UUID())) : .relationship(.init(uuid: UUID())),
                 action: block ? .userBlock(.block) : .relationship(.request), now: Date())
-            for table in ["user_relationships", "user_blocks", "social_operation_receipts"] {
+            for table in ["user_relationships", "user_blocks", "account_operation_receipts"] {
                 #expect(try await count("im." + table, on: sql) == 0)
             }
             let beforeCommit = Date()
@@ -639,12 +639,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let afterMilliseconds = UInt64(try gatewayMilliseconds(afterCommit))
             #expect(receipt.resolvedAtMilliseconds >= beforeMilliseconds &&
                     receipt.resolvedAtMilliseconds <= afterMilliseconds)
-            let persisted = try #require(try await sql.raw("SELECT (receipt->>'resolvedAtMilliseconds')::bigint AS value FROM im.social_operation_receipts WHERE actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: UUID(uuidString: command.identity.operation.rawOperationID)!)").first(decoding: CountRow.self))
+            let persisted = try #require(try await sql.raw("SELECT (receipt->>'resolvedAtMilliseconds')::bigint AS value FROM im.account_operation_receipts WHERE domain = 'social' AND actor_user_id = \(bind: senderUUID) AND operation_id = \(bind: UUID(uuidString: command.identity.operation.rawOperationID)!)").first(decoding: CountRow.self))
             #expect(persisted.value == Int64(receipt.resolvedAtMilliseconds))
             for _ in 0..<4 {
                 #expect(try await store.submitSocialOperation(command) == result)
             }
-            #expect(try await count("im.social_operation_receipts", on: sql) == 1)
+            #expect(try await count("im.account_operation_receipts WHERE domain = 'social'", on: sql) == 1)
             #expect(try await count("im." + (block ? "user_blocks" : "user_relationships"), on: sql) == 1)
             try await assertRetiredDirectAuthorizationSchemaAbsent(on: sql)
             await owners.shutdown()
@@ -662,7 +662,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await store.submit(command, now: Date())
             }
             #expect(try await count("im.user_stranger_message_preferences", on: sql) == 0)
-            #expect(try await count("im.account_preference_receipts", on: sql) == 0)
+            #expect(try await count("im.account_operation_receipts WHERE domain = 'accountPreference'", on: sql) == 0)
         }
     }
 

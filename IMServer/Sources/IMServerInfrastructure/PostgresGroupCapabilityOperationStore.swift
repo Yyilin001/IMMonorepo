@@ -32,7 +32,7 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
             guard after<intent.confirmedUntilMilliseconds else { return .currentUnavailable(.confirmationExpired) }
             let value=try GroupCapabilityAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,
                 issuedAtMilliseconds:after,expiresAtMilliseconds:intent.confirmedUntilMilliseconds,targetJoinedRevision:try await targetIncarnation(intent,sql:sql))
-            try await sql.raw("INSERT INTO im.group_capability_admissions(actor_user_id,operation_id,room_id,kind,admission) VALUES(\(bind:intent.identity.accountID.uuidValue!),\(bind:operation(intent.identity)),\(bind:intent.roomID.uuidValue!),\(bind:intent.identity.kind.rawValue),\(bind:json(value))::jsonb)").run()
+            try await PostgresOperationLedger.insertRoomAdmission(domain: .groupCapability, actorUserID: intent.identity.accountID.uuidValue!, operationID: operation(intent.identity), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: json(value), sql: sql)
             return .admitted(value)
         }
     }
@@ -173,16 +173,16 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
         try await requireRoomActivation(token:token,sql:sql);return sql
     }
     private func original(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> GroupCapabilityRecoveryResult? {
-        guard let row=try await sql.raw("SELECT receipt::text AS payload FROM im.group_capability_receipts WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:operation(identity))").first(decoding:PayloadRow.self) else { return nil }
-        let receipt=try decodePersistenceJSON(GroupCapabilityReceipt.self, from: row.payload);return receipt.identity==identity && receipt.fingerprint==fingerprint ? .receipt(receipt):.fingerprintConflict
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), sql: sql) else { return nil }
+        let receipt=try decodePersistenceJSON(GroupCapabilityReceipt.self, from: payload);return receipt.identity==identity && receipt.fingerprint==fingerprint ? .receipt(receipt):.fingerprintConflict
     }
     private func admission(identity:OperationIdentity,sql:any SQLDatabase) async throws -> GroupCapabilityAdmission? {
-        guard let row=try await sql.raw("SELECT admission::text AS payload FROM im.group_capability_admissions WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:operation(identity))").first(decoding:PayloadRow.self) else { return nil }
-        return try decodePersistenceJSON(GroupCapabilityAdmission.self, from: row.payload)
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), sql: sql) else { return nil }
+        return try decodePersistenceJSON(GroupCapabilityAdmission.self, from: payload)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:GroupCapabilityTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> GroupCapabilityReceipt {
         let receipt=try GroupCapabilityReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
-        try await sql.raw("INSERT INTO im.group_capability_receipts(actor_user_id,operation_id,room_id,kind,receipt) VALUES(\(bind:identity.accountID.uuidValue!),\(bind:operation(identity)),\(bind:room(identity).uuidValue!),\(bind:identity.kind.rawValue),\(bind:json(receipt))::jsonb)").run();return receipt
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), roomID: room(identity).uuidValue!, kind: identity.kind.rawValue, payloadJSON: json(receipt), sql: sql);return receipt
     }
     private func room(_ identity:OperationIdentity) throws -> RoomID {
         switch identity.scope { case .room(let value),.message(let value,_):return value;default:throw GroupCapabilityValidationError.invalidIntent }

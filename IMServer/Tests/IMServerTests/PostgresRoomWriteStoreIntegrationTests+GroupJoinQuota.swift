@@ -312,7 +312,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: PSQLError.self) { _ = try await typed.operations.submit(execution, invitationTestDeadline()) }
             #expect(try await count("im.group_join_requests", on: ownerSQL) == 0)
             #expect(try await count("im.group_join_submission_receipts", on: ownerSQL) == 0)
-            #expect(try await count("im.group_invitation_receipts WHERE actor_user_id = '\(applicant.uuidValue!)'", on: ownerSQL) == 0)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupInvitation' AND actor_user_id = '\(applicant.uuidValue!)'", on: ownerSQL) == 0)
             try await ownerSQL.raw("DROP TRIGGER fail_quota_receipt ON im.group_join_submission_receipts").run()
             async let a = typed.operations.submit(execution, invitationTestDeadline())
             async let b = typed.operations.submit(execution, invitationTestDeadline())

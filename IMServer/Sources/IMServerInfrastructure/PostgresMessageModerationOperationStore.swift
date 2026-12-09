@@ -35,7 +35,7 @@ public struct PostgresMessageModerationOperationStore:Sendable {
                 guard intent.confirmedUntilMilliseconds-issued<=120_000 else {return .currentUnavailable(.invalidConfirmationDeadline)}
                 let context=try MessageModerationAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,
                     actorJoinedRevision:state.actorJoined,issuedAtMilliseconds:issued,expiresAtMilliseconds:intent.confirmedUntilMilliseconds)
-                try await sql.raw("INSERT INTO im.message_moderation_admissions(actor_user_id,operation_id,room_id,admission) VALUES (\(bind:intent.actorUserID.uuidValue!),\(bind:intent.operationID.uuidValue!),\(bind:intent.roomID.uuidValue!),\(bind:try json(context))::jsonb)").run()
+                try await PostgresOperationLedger.insertRoomAdmission(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, roomID: intent.roomID.uuidValue!, payloadJSON: try json(context), sql: sql)
                 return .admitted(context)
             }
         }
@@ -102,17 +102,17 @@ public struct PostgresMessageModerationOperationStore:Sendable {
         try await requireRoomActivation(token:token,sql:sql);return sql
     }
     private func original(_ intent:MessageModerationIntent,sql:any SQLDatabase) async throws -> MessageModerationRecoveryResult? {
-        guard let row=try await sql.raw("SELECT receipt::text AS payload FROM im.message_moderation_receipts WHERE actor_user_id=\(bind:intent.actorUserID.uuidValue!) AND operation_id=\(bind:intent.operationID.uuidValue!)").first(decoding:Payload.self) else {return nil}
-        let value=try decodePersistenceJSON(MessageModerationReceipt.self, from: row.payload)
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, sql: sql) else {return nil}
+        let value=try decodePersistenceJSON(MessageModerationReceipt.self, from: payload)
         guard value.validates(intent:intent) else {return .fingerprintConflict};return .receipt(value)
     }
     private func admission(_ intent:MessageModerationIntent,sql:any SQLDatabase) async throws -> MessageModerationAdmission? {
-        guard let row=try await sql.raw("SELECT admission::text AS payload FROM im.message_moderation_admissions WHERE actor_user_id=\(bind:intent.actorUserID.uuidValue!) AND operation_id=\(bind:intent.operationID.uuidValue!)").first(decoding:Payload.self) else {return nil}
-        return try decodePersistenceJSON(MessageModerationAdmission.self, from: row.payload)
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, sql: sql) else {return nil}
+        return try decodePersistenceJSON(MessageModerationAdmission.self, from: payload)
     }
     private func persist(_ intent:MessageModerationIntent,_ outcome:MessageModerationTerminalOutcome,ms:UInt64,sql:any SQLDatabase) async throws -> MessageModerationReceipt {
         let receipt=try MessageModerationReceipt(identity:intent.identity,fingerprint:intent.fingerprint,outcome:outcome,resolvedAtMilliseconds:ms)
-        try await sql.raw("INSERT INTO im.message_moderation_receipts(actor_user_id,operation_id,room_id,receipt) VALUES (\(bind:intent.actorUserID.uuidValue!),\(bind:intent.operationID.uuidValue!),\(bind:intent.roomID.uuidValue!),\(bind:try json(receipt))::jsonb)").run();return receipt
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, roomID: intent.roomID.uuidValue!, payloadJSON: try json(receipt), sql: sql);return receipt
     }
     private struct Payload:Decodable {let payload:String}
 }

@@ -128,7 +128,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: senderUUID), \(bind: Int64.max - needed + 1)) ON CONFLICT (user_id) DO UPDATE SET next_sequence = EXCLUDED.next_sequence").run()
             func snapshot() async throws -> [String] {
                 var result = [try await crossStoreClockState(on: sql)]
-                for table in ["user_room_preferences", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "direct_room_owner_receipts", "account_preference_receipts", "account_preference_revisions", "social_operation_receipts", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
+                for table in ["user_room_preferences", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "account_operation_receipts", "account_preference_revisions", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
                     guard let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self) else { throw CancellationError() }
                     result.append(row.value)
                 }
@@ -697,7 +697,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: DirectMessagingStoreError.corruptPersistenceState) {
                 try await store.submitDirectRoomOperation(open, roomID: newRoom, roomShardID: "room-a", capacityProfile: profile, now: Date(timeIntervalSince1970: -1))
             }
-            let tables = ["direct_room_pairs", "direct_room_owner_receipts", "user_stranger_message_preferences", "user_add_preferences"]
+            let tables = ["direct_room_pairs", "account_operation_receipts", "user_stranger_message_preferences", "user_add_preferences"]
             for table in tables { #expect(try await count("im." + table, on: sql) == 0) }
             #expect(try await count("im.rooms", on: sql) == 1)
             #expect(try await count("im.user_sync_log", on: sql) == 0)
@@ -1060,7 +1060,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             try await invalidStore.submit(command, token: token, capacityProfile: profile,
                                 eventID: .init(uuid: UUID()), identitySnapshot: identity)
                         }
-                        for table in ["membership_operation_receipts", "room_events", "user_state_event_outbox"] {
+                        for table in ["room_operation_receipts", "room_events", "user_state_event_outbox"] {
                             #expect(try await count("im." + table, on: sql) == Int64(index))
                         }
                         #expect(try await count("im.room_memberships WHERE left_revision IS NULL", on: sql) == Int64(3 - index))
@@ -1073,7 +1073,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(try await invalidStore.submit(command, token: token, capacityProfile: profile,
                         eventID: .init(uuid: UUID()), identitySnapshot: identity) == result)
                 }
-                for table in ["membership_operation_receipts", "room_events", "user_state_event_outbox"] {
+                for table in ["room_operation_receipts", "room_events", "user_state_event_outbox"] {
                     #expect(try await count("im." + table, on: sql) == 2)
                 }
                 #expect(try await count("im.room_membership_operations", on: sql) == 0)
@@ -1108,7 +1108,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) { try await store.preferences(userID: senderID, now: invalid) }
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) { try await store.presence(roomID: roomID, viewerUserID: viewer, now: invalid) }
             }
-            for table in ["user_live_activity_preferences", "account_preference_receipts", "user_live_presence_leases", "user_sync_log", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
+            for table in ["user_live_activity_preferences", "account_operation_receipts", "user_live_presence_leases", "user_sync_log", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
             let defaults = try await store.preferences(userID: senderID, now: now)
             #expect(defaults.allowsOnlinePresence && defaults.allowsTypingIndicators && defaults.updatedAt == now)
             let offline = try await store.presence(roomID: roomID, viewerUserID: viewer, now: now)
@@ -1122,7 +1122,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let updated = try await store.preferences(userID: senderID, now: now.addingTimeInterval(1))
             #expect(!updated.allowsOnlinePresence && !updated.allowsTypingIndicators)
             #expect(try await store.presence(roomID: roomID, viewerUserID: viewer, now: now) == offline)
-            for table in ["user_live_activity_preferences", "account_preference_receipts"] { #expect(try await count("im." + table, on: sql) == 1) }
+            for table in ["user_live_activity_preferences", "account_operation_receipts"] { #expect(try await count("im." + table, on: sql) == 1) }
             #expect(try await count("im.user_sync_log", on: sql) == 1)
             for table in ["user_live_presence_leases", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
         }
@@ -1159,7 +1159,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         await #expect(throws: GroupCapabilityExecutionError.self) {
                             try await invalidStore.submit(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID()))
                         }
-                        #expect(try await count("im.group_capability_receipts", on: sql) == Int64(index))
+                        #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability'", on: sql) == Int64(index))
                         #expect(try await count("im.room_events", on: sql) == Int64(index + 1))
                     }
                     let result = try await store.submit(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID()))
@@ -1168,7 +1168,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let invalidStore = PostgresGroupCapabilityOperationStore(database: database, clock: { Date(timeIntervalSince1970: .nan) })
                     #expect(try await invalidStore.submit(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID())) == result)
                 }
-                #expect(try await count("im.group_capability_receipts", on: sql) == 4)
+                #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability'", on: sql) == 4)
                 #expect(try await count("im.room_events", on: sql) == 5)
             }
 
@@ -1212,7 +1212,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     await #expect(throws: ReadReceiptStoreError.corruptPersistenceState) { try await store.recordActivationValidated(command: command, token: token, now: invalid) }
                     await #expect(throws: AccountPreferenceValidationError.invalidReceipt) { try await preferenceStore.submit(preferences, now: invalid) }
                 }
-                for table in ["read_receipt_operations", "room_read_receipts", "account_preference_receipts", "user_read_receipt_preferences", "user_sync_log", "read_receipt_preference_propagation_outbox"] {
+                for table in ["read_receipt_operations", "room_read_receipts", "account_operation_receipts", "user_read_receipt_preferences", "user_sync_log", "read_receipt_preference_propagation_outbox"] {
                     #expect(try await count("im." + table, on: sql) == 0)
                 }
                 let commands = try [senderUUID, memberTwoUUID, memberThreeUUID, senderUUID].enumerated().map { index, user in
@@ -1268,7 +1268,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 guard case .receipt(let proof) = updated, case .applied = proof.outcome else { throw CancellationError() }
                 #expect(proof.validates(command: preferences))
                 #expect(try await preferenceStore.submit(preferences, now: now) == updated)
-                #expect(try await count("im.account_preference_receipts", on: sql) == 1)
+                #expect(try await count("im.account_operation_receipts WHERE domain = 'accountPreference'", on: sql) == 1)
                 #expect(try await count("im.read_receipt_preference_propagation_outbox", on: sql) == 1)
                 #expect(try await count("im.user_sync_log", on: sql) == 1)
             }
@@ -1310,7 +1310,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let redactionStore = PostgresMessageModerationOperationStore(database: resources.database(.psql), clock: { now })
                 guard case .admitted(let gate) = try await redactionStore.admit(redactionIntent, token: token) else { throw CancellationError() }
                 let redactionOperation = try MessageModerationCommand(intent: redactionIntent, admission: gate)
-                let tables = ["message_mutation_receipts", "message_reaction_receipts", "member_administration_receipts", "moderation_audit_entries", "room_member_mutes", "room_events", "user_sync_log"]
+                let tables = ["message_mutation_receipts", "message_reaction_receipts", "room_operation_receipts", "moderation_audit_entries", "room_member_mutes", "room_events", "user_sync_log"]
                 var before: [Int64] = []
                 for table in tables { before.append(try await count("im." + table, on: sql)) }
                 for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e17, -1.0] {
@@ -1330,7 +1330,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         try await PostgresMessageModerationOperationStore(database: resources.database(.psql), clock: { invalid })
                             .submit(redactionOperation, token: token, capacityProfile: profile, eventID: eventID)
                     }
-                    #expect(try await count("im.message_moderation_receipts", on: sql) == 0)
+                    #expect(try await count("im.room_operation_receipts WHERE domain = 'messageModeration'", on: sql) == 0)
                 }
                 // The current timestamp fits PostgreSQL, but its 180-day audit
                 // deadline does not. Checking only `now` misses this boundary.

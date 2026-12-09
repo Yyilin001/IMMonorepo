@@ -253,14 +253,14 @@ private func directProofLock(_ identity: OperationIdentity, sql: any SQLDatabase
     try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: key),0))").run()
 }
 private func directProof(_ identity: OperationIdentity, sql: any SQLDatabase) async throws -> DirectRoomOperationReceipt? {
-    guard let row = try await sql.raw("SELECT receipt::text AS payload FROM im.direct_room_owner_receipts WHERE actor_user_id=\(bind: identity.accountID.uuidValue!) AND operation_id=\(bind: UUID(uuidString: identity.operation.rawOperationID)!)").first(decoding: DirectProofJSON.self) else { return nil }
-    let receipt = try JSONDecoder().decode(DirectRoomOperationReceipt.self, from: Data(row.payload.utf8))
+    guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .directRoomOwner, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString: identity.operation.rawOperationID)!, sql: sql) else { return nil }
+    let receipt = try JSONDecoder().decode(DirectRoomOperationReceipt.self, from: Data(payload.utf8))
     guard receipt.identity.accountID == identity.accountID,receipt.identity.operation.rawOperationID == identity.operation.rawOperationID else { throw DirectMessagingStoreError.corruptPersistenceState }
     return receipt
 }
 private func insertDirectProof(_ receipt: DirectRoomOperationReceipt, sql: any SQLDatabase) async throws {
     let json = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
-    try await sql.raw("INSERT INTO im.direct_room_owner_receipts(actor_user_id,operation_id,receipt) VALUES (\(bind: receipt.identity.accountID.uuidValue!),\(bind: UUID(uuidString: receipt.identity.operation.rawOperationID)!),\(bind: json)::jsonb)").run()
+    try await PostgresOperationLedger.insertAccountReceipt(domain: .directRoomOwner, actorUserID: receipt.identity.accountID.uuidValue!, operationID: UUID(uuidString: receipt.identity.operation.rawOperationID)!, payloadJSON: json, sql: sql)
 }
 
 private struct DirectCreatedMilliseconds: Decodable { let value: Int64 }

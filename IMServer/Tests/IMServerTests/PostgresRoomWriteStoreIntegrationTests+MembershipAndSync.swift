@@ -128,7 +128,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(state == .pending)
                 let relation = try #require(try await sql.raw("SELECT state, requested_by_user_id FROM im.user_relationships WHERE lower_user_id = \(bind: senderUUID) AND higher_user_id = \(bind: memberTwoUUID)").first(decoding: RelationshipAssertionRow.self))
                 #expect(relation.state == "pending" && relation.requestedByUserID == senderUUID)
-                #expect(try await count("im.social_operation_receipts", on: sql) == 6)
+                #expect(try await count("im.account_operation_receipts WHERE domain = 'social'", on: sql) == 6)
                 #expect(try await count("im.user_blocks", on: sql) == 0)
                 #expect(try await count("im.user_sync_log", on: sql) == 10)
                 let targetHasNoBlockProjection = try #require(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE user_id = \(bind: senderUUID) AND projection_kind = 'user_block'").first(decoding: CountRow.self)).value
@@ -223,7 +223,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(targetMembership.joinedRevision == 1)
             #expect(targetCount == 1) // Only the affected user receives a personal event.
             #expect(delivery == 1)
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 1)
             #expect(try await count("im.room_events", on: sql) == 1)
             #expect(try await count("im.user_sync_log", on: sql) == 1)
             #expect(addedMemberProfiles.count == 1)
@@ -268,7 +268,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     try await store.admit(intent, identitySnapshot: snapshot, token: token)
                 }
                 #expect(denied == .currentUnavailable(.permissionDenied))
-                #expect(try await count("im.membership_operation_receipts", on: sql) == 0)
+                #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 0)
                 #expect(try await count("im.room_events", on: sql) == 0)
                 try await sql.raw("DROP SCHEMA im CASCADE").run()
                 try await resources.shutdown()
@@ -301,7 +301,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             #expect(recovered == .receipt(receipt))
             #expect(try await count("im.room_events", on: sql) == 1)
-            #expect(try await count("im.membership_operation_receipts", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'membership'", on: sql) == 1)
             #expect(replay == .receipt(receipt))
             #expect(change.membershipRevision == 1)
             #expect(membership.leftRevision == 1)
@@ -478,8 +478,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try (JSONSerialization.jsonObject(with: entry.payload) as? NSDictionary) == (JSONSerialization.jsonObject(with: Data(source.payloadJSON.utf8)) as? NSDictionary))
             }
             #expect(try await count("im.user_sync_log", on: sql) == 0)
-            #expect(try await count("im.group_capability_receipts WHERE kind = 'pinnedMessage'", on: sql) == 2)
-            #expect(try await count("im.group_capability_receipts WHERE kind = 'groupAnnouncement'", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability' AND kind = 'pinnedMessage'", on: sql) == 2)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability' AND kind = 'groupAnnouncement'", on: sql) == 1)
             let clearAnnouncement = try GroupAnnouncementCommand(operationID: .init(uuid: UUID()), roomID: roomID, body: "", expectedRevision: 1)
             guard case .applied(let removed) = try await service.setAnnouncement(actorUserID: senderID, command: clearAnnouncement) else {
                 throw GroupCapabilitiesStoreError.corruptPersistenceState
@@ -490,8 +490,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.group_announcements WHERE body = '' AND revision = 2", on: sql) == 1)
             let lateAnnouncement = try GroupAnnouncementCommand(operationID: .init(uuid: UUID()), roomID: roomID, body: "late old value", expectedRevision: 1)
             #expect(try await service.setAnnouncement(actorUserID: senderID, command: lateAnnouncement) == .revisionConflict)
-            #expect(try await count("im.group_capability_receipts WHERE kind = 'groupPermission'", on: sql) == 2)
-            #expect(try await count("im.group_capability_receipts WHERE kind = 'groupRole'", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability' AND kind = 'groupPermission'", on: sql) == 2)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability' AND kind = 'groupRole'", on: sql) == 1)
         }
     }
 
@@ -1473,7 +1473,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(state.revision == 2)
             #expect(mediaReference.exists)
             #expect(try await count("im.user_sync_log", on: sql) == 0)
-            #expect(try await count("im.message_moderation_receipts", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'messageModeration'", on: sql) == 1)
             try await sql.raw("UPDATE im.moderation_audit_entries SET retain_until = \(bind: now.addingTimeInterval(-1))").run()
             let retention = ModerationAuditRetentionWorker(
                 store: PostgresModerationAuditRetentionStore(database: resources.database(.psql)),
@@ -1482,7 +1482,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await retention.runOnce(limit: 1) == 1)
             #expect(try await retention.runOnce(limit: 1) == 0)
             #expect(try await count("im.moderation_audit_entries", on: sql) == 0)
-            #expect(try await count("im.message_moderation_receipts", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'messageModeration'", on: sql) == 1)
         }
     }
 
@@ -1585,7 +1585,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(event.eventType == "member.muted")
             #expect(event.targetUserID == memberTwoUUID.uuidString)
             #expect(try await count("im.user_sync_log", on: sql) == 0)
-            #expect(try await count("im.member_administration_receipts", on: sql) == 1)
+            #expect(try await count("im.room_operation_receipts WHERE domain = 'memberAdministration'", on: sql) == 1)
             #expect(try await count("im.messages", on: sql) == 0)
         }
     }

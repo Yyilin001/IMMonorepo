@@ -33,10 +33,14 @@ public struct PostgresMembershipOperationStore:Sendable {
                 let context=try MembershipAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,action:intent.action,
                     membershipRevision:state.revision,targetJoinedRevision:state.targetJoinedRevision,issuedAtMilliseconds:issued,
                     expiresAtMilliseconds:min(intent.confirmedUntilMilliseconds,issued+120_000))
-                try await sql.raw("""
-                    INSERT INTO im.membership_operation_admissions(actor_user_id,operation_id,room_id,admission)
-                    VALUES(\(bind:intent.actorUserID.uuidValue!),\(bind:intent.operationID.uuidValue!),\(bind:intent.roomID.uuidValue!),\(bind:json(context))::jsonb)
-                    """).run()
+                try await PostgresOperationLedger.insertRoomAdmission(
+                    domain: .membership,
+                    actorUserID: intent.actorUserID.uuidValue!,
+                    operationID: intent.operationID.uuidValue!,
+                    roomID: intent.roomID.uuidValue!,
+                    payloadJSON: json(context),
+                    sql: sql
+                )
                 return .admitted(context)
             }
         }
@@ -144,18 +148,17 @@ public struct PostgresMembershipOperationStore:Sendable {
         return sql
     }
     private func admission(identity:OperationIdentity,sql:any SQLDatabase) async throws -> MembershipAdmission? {
-        guard let row=try await sql.raw("SELECT admission::text AS payload FROM im.membership_operation_admissions WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:UUID(uuidString:identity.operation.rawOperationID)!)").first(decoding:PayloadRow.self) else { return nil }
-        let value=try decodePersistenceJSON(MembershipAdmission.self, from: row.payload)
-        return value
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, sql: sql) else { return nil }
+        return try decodePersistenceJSON(MembershipAdmission.self, from: payload)
     }
     private func original(identity:OperationIdentity,fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> MembershipRecoveryResult? {
-        guard let row=try await sql.raw("SELECT receipt::text AS payload FROM im.membership_operation_receipts WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:UUID(uuidString:identity.operation.rawOperationID)!)").first(decoding:PayloadRow.self) else { return nil }
-        let value=try decodePersistenceJSON(MembershipReceipt.self, from: row.payload)
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, sql: sql) else { return nil }
+        let value=try decodePersistenceJSON(MembershipReceipt.self, from: payload)
         guard value.identity==identity,value.fingerprint==fingerprint else { return .fingerprintConflict };return .receipt(value)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:MembershipTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> MembershipReceipt {
         let receipt=try MembershipReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
-        try await sql.raw("INSERT INTO im.membership_operation_receipts(actor_user_id,operation_id,room_id,receipt) VALUES(\(bind:identity.accountID.uuidValue!),\(bind:UUID(uuidString:identity.operation.rawOperationID)!),\(bind:room(identity).uuidValue!),\(bind:json(receipt))::jsonb)").run()
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, roomID: room(identity).uuidValue!, payloadJSON: json(receipt), sql: sql)
         return receipt
     }
     private func room(_ identity:OperationIdentity) throws -> RoomID { guard case .room(let room)=identity.scope else { throw MembershipOperationValidationError.invalidIntent };return room }

@@ -51,7 +51,7 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
                 if let expected = intent.action.observedMembershipRevision, expected != revision { return .currentUnavailable(.membershipChanged(currentRevision:revision)) }
                 if let rejection = try await validateTarget(intent,now:now,sql:sql) { return .currentUnavailable(rejection) }
                 let value = try GroupInvitationAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,membershipRevision:revision,issuedAtMilliseconds:ms,expiresAtMilliseconds:min(intent.confirmedUntilMilliseconds,ms + 120_000))
-                try await sql.raw("INSERT INTO im.group_invitation_admissions(actor_user_id,operation_id,room_id,kind,admission) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationID(intent)),\(bind: intent.roomID.uuidValue!),\(bind: intent.identity.kind.rawValue),\(bind: try json(value))::jsonb)").run()
+                try await PostgresOperationLedger.insertRoomAdmission(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
                 return .admitted(value)
             } catch let error as GroupInvitationServiceError {
                 guard let reason = rejection(error) else { throw error }; return .currentUnavailable(reason)
@@ -173,16 +173,16 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
     private func milliseconds(_ date:Date) throws -> UInt64 { guard postgresTimestampCanEncode(date) else { throw GroupInvitationServiceError.corruptPersistenceState }; guard let value=UInt64(exactly:try gatewayMilliseconds(date)) else { throw GroupInvitationServiceError.corruptPersistenceState }; return value }
     private func json<T:Encodable>(_ value:T) throws -> String { try encodePersistenceJSON(value) }
     private func admission(_ intent:GroupInvitationOperationIntent,sql:any SQLDatabase) async throws -> GroupInvitationAdmission? {
-        guard let row = try await sql.raw("SELECT admission::text AS value FROM im.group_invitation_admissions WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationID(intent))").first(decoding:TextRow.self) else { return nil }
-        return try decodePersistenceJSON(GroupInvitationAdmission.self, from: row.value)
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), sql: sql) else { return nil }
+        return try decodePersistenceJSON(GroupInvitationAdmission.self, from: payload)
     }
     private func receipt(_ intent:GroupInvitationOperationIntent,sql:any SQLDatabase) async throws -> GroupInvitationOperationReceipt? {
-        guard let row = try await sql.raw("SELECT receipt::text AS value FROM im.group_invitation_receipts WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationID(intent))").first(decoding:TextRow.self) else { return nil }
-        return try decodePersistenceJSON(GroupInvitationOperationReceipt.self, from: row.value)
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), sql: sql) else { return nil }
+        return try decodePersistenceJSON(GroupInvitationOperationReceipt.self, from: payload)
     }
     private func save(_ intent:GroupInvitationOperationIntent,_ outcome:GroupInvitationOperationTerminalOutcome,now:Date,sql:any SQLDatabase) async throws -> GroupInvitationOperationRecoveryResult {
         let value = try GroupInvitationOperationReceipt(intent:intent,outcome:outcome,resolvedAtMilliseconds:milliseconds(now))
-        try await sql.raw("INSERT INTO im.group_invitation_receipts(actor_user_id,operation_id,room_id,kind,receipt) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationID(intent)),\(bind: intent.roomID.uuidValue!),\(bind: intent.identity.kind.rawValue),\(bind: try json(value))::jsonb)").run()
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
         return .receipt(value)
     }
     private func rejection(_ error:GroupInvitationServiceError)->GroupInvitationOperationRejection? {

@@ -950,13 +950,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 return "changed"
             }
             let allowed = ["member", "rejoined", "accepted-storage-drift", "replay-after-leave", "visible-edit"].contains(scenario)
-            let before = try await sql.raw("SELECT jsonb_build_array((SELECT count(*) FROM im.messages),(SELECT count(*) FROM im.room_events),(SELECT count(*) FROM im.group_capability_receipts),(SELECT jsonb_agg(to_jsonb(r)) FROM im.rooms r),(SELECT jsonb_agg(to_jsonb(a)) FROM im.room_admission a))::text AS value").first(decoding: StringValueRow.self)?.value
+            let before = try await sql.raw("SELECT jsonb_build_array((SELECT count(*) FROM im.messages),(SELECT count(*) FROM im.room_events),(SELECT count(*) FROM im.room_operation_receipts WHERE domain = 'groupCapability'),(SELECT jsonb_agg(to_jsonb(r)) FROM im.rooms r),(SELECT jsonb_agg(to_jsonb(a)) FROM im.room_admission a))::text AS value").first(decoding: StringValueRow.self)?.value
             do { #expect(try await run() == "changed"); #expect(allowed) }
             catch RoomWriteStoreError.replyTargetNotFound { #expect(!allowed && path.hasPrefix("reply")) }
             catch GroupCapabilitiesStoreError.messageNotFound { #expect(!allowed && path.hasPrefix("pin")) }
             catch GroupCapabilitiesStoreError.messageWithdrawn { #expect(scenario == "withdrawn" && path.hasPrefix("pin")) }
             if !allowed {
-                let after = try await sql.raw("SELECT jsonb_build_array((SELECT count(*) FROM im.messages),(SELECT count(*) FROM im.room_events),(SELECT count(*) FROM im.group_capability_receipts),(SELECT jsonb_agg(to_jsonb(r)) FROM im.rooms r),(SELECT jsonb_agg(to_jsonb(a)) FROM im.room_admission a))::text AS value").first(decoding: StringValueRow.self)?.value
+                let after = try await sql.raw("SELECT jsonb_build_array((SELECT count(*) FROM im.messages),(SELECT count(*) FROM im.room_events),(SELECT count(*) FROM im.room_operation_receipts WHERE domain = 'groupCapability'),(SELECT jsonb_agg(to_jsonb(r)) FROM im.rooms r),(SELECT jsonb_agg(to_jsonb(a)) FROM im.room_admission a))::text AS value").first(decoding: StringValueRow.self)?.value
                 #expect(after == before)
             }
             // This predicate also serves forward export/final acceptance and
@@ -1765,7 +1765,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 switch result { case .applied: return "changed"; case .idempotent: return "replay"; default: return "other" }
             }
-            let table = kind == "redact" ? "message_moderation_receipts" : kind == "mute" || kind == "remove" ? "member_administration_receipts":"moderation_operations"
+            let table = kind == "redact" || kind == "mute" || kind == "remove" ? "room_operation_receipts" : "moderation_operations"
             let before = try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im.rooms x WHERE room_id=\(bind: room.uuidValue!)").first(decoding: StringValueRow.self)?.value
             let sequenceBefore = try await ownerSQL.raw("SELECT room_sequence AS value FROM im.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value
             await #expect(throws: RoomOwnerFenceError.ownerChanged) { _ = try await run(router, on: owner, operationID: operation) }
