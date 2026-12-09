@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import FluentKit
 import Foundation
@@ -34,7 +35,7 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
             WHERE p.media_id=\(bind: id) AND p.state='active' AND m.state='available'
             """).first(decoding: BoundPlacementRow.self)
         else { throw ResourceProviderError.notFound }
-        let reference = try JSONDecoder().decode(StoredObjectReference.self, from: Data(row.reference.utf8))
+        let reference = try ServerJSON.decode(StoredObjectReference.self, from: Data(row.reference.utf8))
         _ = try registry.storage(for: reference.binding)
         let facts = try StoredObjectFacts(reference: reference, byteCount: row.byteCount, sha256: row.sha256)
         let deadline = min(expiresAt, now().addingTimeInterval(120))
@@ -54,7 +55,7 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
               AND v.size=\(bind: size.rawValue) AND v.state='ready' AND m.state='available'
               AND v.byte_count > 0 AND v.byte_count <= 2097152
             """).first(decoding: BoundPreviewRow.self) else { throw ResourceProviderError.notFound }
-        let reference = try JSONDecoder().decode(StoredObjectReference.self, from: Data(row.reference.utf8))
+        let reference = try ServerJSON.decode(StoredObjectReference.self, from: Data(row.reference.utf8))
         _ = try registry.storage(for: reference.binding)
         let facts = try StoredObjectFacts(reference: reference, byteCount: row.byteCount, sha256: row.sha256)
         let deadline = min(expiresAt, now().addingTimeInterval(120))
@@ -73,7 +74,7 @@ public struct BoundMediaProvider: MediaObjectProvider, MediaPurgeProvider, Media
         guard let transport = transports[binding] else { throw ResourceProviderError.configurationInvalid }
         if let multipart = transport as? any MultipartUploadTransport, let id = mediaID.uuidValue,
            let row = try await sqlDatabase().raw("SELECT request_json::text AS request FROM im.resource_upload_sessions WHERE media_id=\(bind: id)").first(decoding: MultipartPurgeRequest.self) {
-            let request = try JSONDecoder().decode(ResourceUploadRequest.self, from: Data(row.request.utf8))
+            let request = try ServerJSON.decode(ResourceUploadRequest.self, from: Data(row.request.utf8))
             if request.clientModes.contains(.httpPartPut) {
                 try await multipart.abortParts(mediaID: mediaID, byteCount: request.byteCount, checksum: request.checksum)
             }

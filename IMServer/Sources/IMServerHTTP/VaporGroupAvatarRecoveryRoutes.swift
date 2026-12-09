@@ -18,13 +18,13 @@ public struct VaporGroupAvatarRecoveryRoutes: Sendable {
                   let bytes = try await request.body.collect() else { throw Abort(.badRequest) }
             guard bytes.count <= 8 * 1_024 else { throw Abort(.contentTooLarge) }
             let value: GroupAvatarRecoveryRequest
-            do { value = try await request.content.decode(GroupAvatarRecoveryRequest.self, using: JSONDecoder()) }
+            do { value = try await request.content.decode(GroupAvatarRecoveryRequest.self, using: ServerJSON.makeDecoder()) }
             catch { throw Abort(.badRequest) }
             guard value.command.roomID.uuidValue == room else { throw Abort(.badRequest) }
             var headers: HTTPFields = [.contentType: "application/json", .cacheControl: "no-store"]
             do {
                 let response = try await service.recover(value, actorUserID: identity.userID, deviceID: identity.deviceID)
-                return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(response)))
+                return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(response)))
             } catch MediaStoreError.uploadNotAuthorized { throw Abort(.forbidden, headers: headers)
             } catch ResourceProviderError.throttled(let retryAfter) {
                 headers[.retryAfter] = String(Int(min(60, max(1, retryAfter.isFinite ? retryAfter : 1)).rounded(.up)))

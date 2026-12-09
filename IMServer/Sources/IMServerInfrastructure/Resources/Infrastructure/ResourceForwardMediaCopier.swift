@@ -87,7 +87,7 @@ public struct ResourceForwardMediaCopier: ForwardMediaObjectCopying {
               AND p.state='active' AND m.state='available' AND m.upload_session_id=\(bind:lease.source.uploadSessionID)
               AND m.content_type=\(bind:lease.source.contentType) AND m.byte_count=\(bind:lease.source.byteCount)
             """).first(decoding:ForwardSourcePlacement.self) else { throw ForwardMediaCopyError.sourceUnavailable }
-        return try .init(reference:JSONDecoder().decode(StoredObjectReference.self,from:Data(row.reference.utf8)),byteCount:row.byteCount,sha256:row.sha256)
+        return try .init(reference:ServerJSON.decode(StoredObjectReference.self,from:Data(row.reference.utf8)),byteCount:row.byteCount,sha256:row.sha256)
     }
 }
 

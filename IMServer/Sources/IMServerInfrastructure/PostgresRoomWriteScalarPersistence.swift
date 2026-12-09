@@ -25,10 +25,10 @@ enum RoomWriteScalarPersistencePath {
         let roomSequence = try persistenceSigned(message.roomSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
         let timelineSequence = try persistenceSigned(message.timelineSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
 
-        guard let mediaJSON = String(data: try JSONEncoder().encode(message.media.map { $0.mediaID.rawValue }), encoding: .utf8) else {
+        guard let mediaJSON = String(data: try ServerJSON.encode(message.media.map { $0.mediaID.rawValue }), encoding: .utf8) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
-        guard let entitiesJSON = String(data: try JSONEncoder().encode(message.entities), encoding: .utf8) else {
+        guard let entitiesJSON = String(data: try ServerJSON.encode(message.entities), encoding: .utf8) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
         let replyToMessageID = message.replyTo?.messageID.rawValue ?? ""
@@ -42,7 +42,7 @@ enum RoomWriteScalarPersistencePath {
                 "kind": presentation.kind.rawValue,
                 "content_type": presentation.contentType,
                 "byte_count": presentation.byteCount,
-                "resource_descriptor": try JSONSerialization.jsonObject(with: JSONEncoder().encode(descriptor)),
+                "resource_descriptor": try JSONSerialization.jsonObject(with: ServerJSON.encode(descriptor)),
             ]
         }
         guard let mediaPresentationsJSON = String(data: try JSONSerialization.data(withJSONObject: mediaPresentationWire), encoding: .utf8) else {
@@ -52,7 +52,7 @@ enum RoomWriteScalarPersistencePath {
             guard case .user(let userID) = target else { return nil }
             return userID.rawValue
         }
-        guard let mentionedUsersJSON = String(data: try JSONEncoder().encode(mentionedUserIDs), encoding: .utf8) else {
+        guard let mentionedUsersJSON = String(data: try ServerJSON.encode(mentionedUserIDs), encoding: .utf8) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
         let references = try message.media.enumerated().map { ordinal, reference in

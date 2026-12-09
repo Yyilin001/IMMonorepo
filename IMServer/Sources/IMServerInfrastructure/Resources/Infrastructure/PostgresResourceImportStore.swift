@@ -32,7 +32,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             guard let sql = transaction as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: "resource-import:\(actor.rawValue):\(request.operationID.rawValue)"),0))").run()
             if let prior = try await load(locator, actor: actor, device: device, sql: sql) {
-                guard try JSONDecoder().decode(ResourceImportRequest.self, from: Data(prior.requestText.utf8)) == request
+                guard try ServerJSON.decode(ResourceImportRequest.self, from: Data(prior.requestText.utf8)) == request
                 else { throw MediaStoreError.idempotencyConflict }
             } else {
                 try await sql.raw("""
@@ -55,7 +55,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
         guard let state = ResourceImportState(rawValue: row.state) else { throw RoomWriteStoreError.corruptPersistenceState }
         let session: ResourceUploadSession?
         if !includeTerminalSession && (state == .cancelled || state == .failed) { session = nil }
-        else { session = try row.sessionText.map { try JSONDecoder().decode(ResourceUploadSession.self, from: Data($0.utf8)) } }
+        else { session = try row.sessionText.map { try ServerJSON.decode(ResourceUploadSession.self, from: Data($0.utf8)) } }
         return .init(request: request, session: session, state: state)
     }
 
@@ -119,7 +119,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             ORDER BY updated_at,operation_id LIMIT \(bind: limit)
             """).all(decoding: ImportRecoveryRow.self)
         return try rows.map { row in
-            let request = try JSONDecoder().decode(ResourceImportRequest.self, from: Data(row.requestText.utf8))
+            let request = try ServerJSON.decode(ResourceImportRequest.self, from: Data(row.requestText.utf8))
             let actor = UserID(uuid: row.actorUserID), device = DeviceID(uuid: row.deviceID)
             return .init(ownerID: ownerID, request: request, locator: .init(home: request.targetUsage.home(actorUserID: actor), operationID: request.operationID), actor: actor, device: device)
         }
@@ -179,7 +179,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             else { throw MediaStoreError.uploadNotAuthorized }
             return row
         }
-        let request = try JSONDecoder().decode(ResourceImportRequest.self, from: Data(row.requestText.utf8))
+        let request = try ServerJSON.decode(ResourceImportRequest.self, from: Data(row.requestText.utf8))
         guard request.targetUsage.home(actorUserID: actor) == locator.home else { throw MediaStoreError.uploadNotAuthorized }
         return (try await resolveConcrete(locator.home, request.targetUsage, actor, device), row, request)
     }
@@ -253,14 +253,14 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             WHERE hold.actor_user_id=\(bind: try actor.requireUUID()) AND hold.operation_id=\(bind: try request.operationID.requireUUID())
             """).first(decoding: ImportHoldRow.self) else { return nil }
         guard hold.releasedAt == nil,
-              try JSONDecoder().decode(ResourceImportRequest.self, from: Data(hold.requestText.utf8)) == request
+              try ServerJSON.decode(ResourceImportRequest.self, from: Data(hold.requestText.utf8)) == request
         else { throw MediaStoreError.idempotencyConflict }
         return try .init(contentType: hold.contentType, displayName: .init(hold.displayName), facts: .init(
-            reference: JSONDecoder().decode(StoredObjectReference.self, from: Data(hold.reference.utf8)),
+            reference: ServerJSON.decode(StoredObjectReference.self, from: Data(hold.reference.utf8)),
             byteCount: hold.byteCount, sha256: hold.sha256))
     }
 
-    private func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+    private func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try ServerJSON.encode(value), as: UTF8.self) }
 }
 
 private struct ResourceImportRow: Decodable {

@@ -54,10 +54,10 @@ public struct LocalResourceStorage: ObjectStorage {
         guard byteCount > 0, sha256.count == 32 else { throw ResourceProviderError.integrityMismatch }
         let file = try url(reference)
         let temporary = file.appendingPathExtension(UUID().uuidString + ".partial")
-        let writer = try await Task.detached(priority: .utility) {
+        let writer = try await runCancellableBlockingIO {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return try LocalResourceWriter(file: temporary)
-        }.value
+        }
         do {
             var count: Int64 = 0
             var hash = SHA256()
@@ -68,7 +68,7 @@ public struct LocalResourceStorage: ObjectStorage {
             }
             guard count == byteCount, Data(hash.finalize()) == sha256 else { throw ResourceProviderError.integrityMismatch }
             try await writer.finish()
-            try await Task.detached(priority: .utility) {
+            try await runCancellableBlockingIO {
                 try Self.withLock(file) {
                     guard !FileManager.default.fileExists(atPath: file.appendingPathExtension("deleted").path) else { throw ResourceProviderError.preconditionFailed }
                     if FileManager.default.fileExists(atPath: file.path) {
@@ -82,7 +82,7 @@ public struct LocalResourceStorage: ObjectStorage {
                         try ForwardMediaFileIO.syncDirectory(file.deletingLastPathComponent())
                     }
                 }
-            }.value
+            }
             await writer.discard()
             return try .init(reference: reference, byteCount: byteCount, sha256: sha256)
         } catch {
@@ -92,7 +92,7 @@ public struct LocalResourceStorage: ObjectStorage {
     }
     public func delete(_ reference: StoredObjectReference) async throws {
         let file = try url(reference)
-        try await Task.detached(priority: .utility) {
+        try await runCancellableBlockingIO {
             try Self.withLock(file) {
                 let tombstone = file.appendingPathExtension("deleted")
                 if !FileManager.default.fileExists(atPath: tombstone.path) {
@@ -102,7 +102,7 @@ public struct LocalResourceStorage: ObjectStorage {
                 if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
                 try ForwardMediaFileIO.syncDirectory(file.deletingLastPathComponent())
             }
-        }.value
+        }
     }
     private static func openResource(_ file: URL) throws -> PinnedLocalMediaFile {
         do { return try PinnedLocalMediaFile(file: file) }
@@ -153,14 +153,14 @@ private actor LocalResourceWriter {
     }
     func append(_ data: Data) async throws {
         let handle = self.handle
-        try await Task.detached(priority: .utility) { try handle.write(contentsOf: data) }.value
+        try await runCancellableBlockingIO { try handle.write(contentsOf: data) }
     }
     func finish() async throws {
         let handle = self.handle
-        try await Task.detached(priority: .utility) { try handle.synchronize(); try handle.close() }.value
+        try await runCancellableBlockingIO { try handle.synchronize(); try handle.close() }
     }
     func discard() async {
         let handle = self.handle; let file = self.file
-        await Task.detached(priority: .utility) { try? handle.close(); try? FileManager.default.removeItem(at: file) }.value
+        await runCancellableBlockingIO { try? handle.close(); try? FileManager.default.removeItem(at: file) }
     }
 }

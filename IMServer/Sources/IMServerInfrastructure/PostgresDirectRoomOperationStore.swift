@@ -121,7 +121,7 @@ private struct HandoffRow:Decodable {
 }
 private func sqlDatabase(_ tx:any Database) throws -> any SQLDatabase {guard let sql=tx as? any SQLDatabase else {throw DirectMessagingStoreError.corruptPersistenceState};return sql}
 private func json<T:Encodable>(_ value:T) throws -> String {try encodePersistenceJSON(value)}
-private func decode<T:Decodable>(_ value:String) throws -> T {try JSONDecoder().decode(T.self,from:Data(value.utf8))}
+private func decode<T:Decodable>(_ value:String) throws -> T {try ServerJSON.decode(T.self,from:Data(value.utf8))}
 private func op(_ identity:OperationIdentity) throws -> UUID {try identity.operation.rawOperationID.requireUUID()}
 private func lock(_ identity:OperationIdentity,sql:any SQLDatabase) async throws {
     let key="direct-room-handoff:"+identity.accountID.rawValue+":"+identity.operation.rawOperationID

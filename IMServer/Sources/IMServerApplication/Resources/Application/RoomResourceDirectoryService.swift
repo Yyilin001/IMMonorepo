@@ -1,3 +1,4 @@
+import IMServerContracts
 import Crypto
 import Foundation
 import IMActorContracts
@@ -38,7 +39,7 @@ public struct RoomResourceDirectoryService: Sendable {
     }
 
     private func encode(_ value: Cursor) throws -> String {
-        let payload = try JSONEncoder().encode(value)
+        let payload = try ServerJSON.encode(value)
         let signature = Data(HMAC<SHA256>.authenticationCode(for: payload, using: key))
         let cursor = payload.base64EncodedString() + "." + signature.base64EncodedString()
         guard cursor.utf8.count <= 4096 else { throw ResourceDirectoryError.invalidCursor }
@@ -50,7 +51,7 @@ public struct RoomResourceDirectoryService: Sendable {
         guard cursor.utf8.count <= 4096, parts.count == 2,
               let payload = Data(base64Encoded: String(parts[0])), let signature = Data(base64Encoded: String(parts[1])),
               HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: payload, using: key),
-              let value = try? JSONDecoder().decode(Cursor.self, from: payload), value.version == 1,
+              let value = try? ServerJSON.decode(Cursor.self, from: payload), value.version == 1,
               value.actor == actor, value.room == room, value.category == query.category,
               value.beforeDate == query.before, value.afterDate == query.after,
               value.upperBound <= UInt64(Int64.max), value.before.roomSequence <= value.upperBound,

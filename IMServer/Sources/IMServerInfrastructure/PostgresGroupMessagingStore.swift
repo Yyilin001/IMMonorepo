@@ -74,7 +74,7 @@ public struct PostgresGroupMessagingStore: Sendable {
                   persisted.matches(intent)
             else { throw GroupRoomCreationIntentStoreError.routeConflict }
             if let row = try await sql.raw("SELECT receipt::text AS receipt FROM im.group_creation_owner_receipts WHERE actor_user_id = \(bind: values.actorUserID) AND operation_id = \(bind: values.operationID)").first(decoding: ProvenGroupReceiptRow.self) {
-                let receipt = try JSONDecoder().decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
+                let receipt = try ServerJSON.decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
                 guard receipt.identity.accountID == intent.actorUserID,
                       receipt.identity.operation.rawOperationID == intent.operationID.rawValue,
                       receipt.fingerprint.digest == intent.requestFingerprint,
@@ -135,7 +135,7 @@ public struct PostgresGroupMessagingStore: Sendable {
         case .created, .idempotent:
             guard let sql = database as? any SQLDatabase,
                   let row = try await sql.raw("SELECT receipt::text AS receipt FROM im.group_creation_owner_receipts WHERE actor_user_id = \(bind: try persistenceUUID(placement.actorUserID, invalid: GroupMessagingStoreError.corruptPersistenceState)) AND operation_id = \(bind: try persistenceUUID(placement.operationID, invalid: GroupMessagingStoreError.corruptPersistenceState))").first(decoding: ProvenGroupReceiptRow.self) else { throw GroupMessagingStoreError.corruptPersistenceState }
-            let receipt = try JSONDecoder().decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
+            let receipt = try ServerJSON.decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
             guard receipt.validates(intent: intent) else { throw GroupMessagingStoreError.corruptPersistenceState }
             return .receipt(receipt)
         case .idempotencyConflict: return .fingerprintConflict
@@ -162,7 +162,7 @@ public struct PostgresGroupMessagingStore: Sendable {
 
             do {
                 if let row = try await sql.raw("SELECT receipt::text AS receipt FROM im.group_creation_owner_receipts WHERE actor_user_id = \(bind: input.actorID) AND operation_id = \(bind: input.operationID)").first(decoding: ProvenGroupReceiptRow.self) {
-                    let receipt = try JSONDecoder().decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
+                    let receipt = try ServerJSON.decode(GroupCreationReceipt.self, from: Data(row.receipt.utf8))
                     guard receipt.validates(intent: creationIntent), case .created(let originalRoom,_,_,_) = receipt.outcome, originalRoom == roomID else { return .idempotencyConflict }
                     return .idempotent(try input.group(roomID: originalRoom, createdAt: Date(timeIntervalSince1970: Double(receipt.resolvedAtMilliseconds)/1_000)))
                 }
@@ -327,7 +327,7 @@ public struct PostgresGroupMessagingStore: Sendable {
                 let receipt = try GroupCreationReceipt(intent: creationIntent,
                     outcome: .created(roomID: roomID, title: input.title, capacityClass: input.capacityClass, memberCount: input.memberCount),
                     resolvedAtMilliseconds: resolvedMilliseconds)
-                guard let encoded = String(data: try JSONEncoder().encode(receipt), encoding: .utf8) else { throw GroupMessagingStoreError.corruptPersistenceState }
+                guard let encoded = String(data: try ServerJSON.encode(receipt), encoding: .utf8) else { throw GroupMessagingStoreError.corruptPersistenceState }
                 try await sql.raw("INSERT INTO im.group_creation_owner_receipts(actor_user_id,operation_id,room_id,receipt) VALUES (\(bind: input.actorID),\(bind: input.operationID),\(bind: createdRoomID),\(bind: encoded)::jsonb)").run()
             do {
                 try await sql.raw("""
@@ -482,7 +482,7 @@ private struct GroupOwnerManifestSummaryRow: Decodable {
 
 private func groupUUIDJSON(_ values: [UUID]) throws -> String {
     guard let encoded = String(
-        data: try JSONEncoder().encode(values.map(\.uuidString)),
+        data: try ServerJSON.encode(values.map(\.uuidString)),
         encoding: .utf8
     ) else { throw GroupMessagingStoreError.corruptPersistenceState }
     return encoded

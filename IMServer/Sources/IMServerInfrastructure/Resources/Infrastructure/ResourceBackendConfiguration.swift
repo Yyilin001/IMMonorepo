@@ -26,7 +26,7 @@ public struct ResourceBackendConfiguration:Sendable {
     public init(environment:any RuntimeEnvironment,defaultDirectory:URL) throws {
         if let encoded=environment.value(for:"IM_RESOURCE_STORAGE_BINDINGS_JSON") {
             guard encoded.utf8.count<=16_384,let data=encoded.data(using:.utf8) else {throw ResourceProviderError.configurationInvalid}
-            entries=try JSONDecoder().decode([Entry].self,from:data)
+            entries=try ServerJSON.decode([Entry].self,from:data)
         } else {entries=[.init(id:"local-filesystem",revision:1,directory:defaultDirectory.path)]}
         guard !entries.isEmpty,entries.count<=8,entries.allSatisfy({entry in
             !entry.id.isEmpty && entry.id.utf8.count<=64 && entry.id.utf8.allSatisfy({(48...57).contains($0)||(65...90).contains($0)||(97...122).contains($0)||$0==45||$0==95}) && entry.revision>0

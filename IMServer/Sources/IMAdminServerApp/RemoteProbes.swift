@@ -25,7 +25,7 @@ struct AdminRemoteProbes {
                 }
                 struct Denial: Decodable { let error: Bool; let reason: String }
                 let body = try await response.body.collect(upTo: 1024)
-                let denial = try JSONDecoder().decode(Denial.self, from: Data(body.readableBytesView))
+                let denial = try ServerJSON.decode(Denial.self, from: Data(body.readableBytesView))
                 let ok = denial.error && denial.reason == "Unauthorized"
                 return .init(healthy: ok, detail: ok ? "HTTPS 身份接口正确拒绝了未登录请求" : "账户身份接口响应不符合协议")
             },

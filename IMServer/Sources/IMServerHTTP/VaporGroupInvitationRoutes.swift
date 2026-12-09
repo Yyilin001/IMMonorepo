@@ -113,7 +113,7 @@ private struct RequestPageResponse: Content { let items: [RequestResponse]; let 
 
 /// 统一 JSON 编码 helper，统一加 no-store 响应头。
 private func response<T: Encodable>(_ value: T) throws -> Response {
-    let data = try JSONEncoder().encode(value)
+    let data = try ServerJSON.encode(value)
     var headers = HTTPFields(); headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"; headers[.pragma] = "no-cache"
     return .init(status: .ok, headers: headers, body: .init(data: data))
 }

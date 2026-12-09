@@ -228,7 +228,7 @@ package struct AuthorPresentationHints: Sendable {
 
     private init?(validatedEvents events: [DirectRoomLiveEvent]) {
         guard let first = events.first else { return nil }
-        let decoder = JSONDecoder()
+        let decoder = ServerJSON.makeDecoder()
         var authors = Set<UserID>(), examinedBytes = 0
         for event in events.prefix(128) {
             guard event.roomID == first.roomID, event.groupMembershipRevision == first.groupMembershipRevision else { return nil }
@@ -246,7 +246,7 @@ package struct AuthorPresentationHints: Sendable {
     /// Only invoked after the authorized page has crossed its response writer.
     /// Keep a small first-page sample; the server does not know visible rows.
     package init?(page: AuthorPresentationPageSample) {
-        let decoder = JSONDecoder()
+        let decoder = ServerJSON.makeDecoder()
         var authors = Set<UserID>(), ordered: [UserID] = []
         for entry in page.events {
             guard let user = Self.author(in: entry.payload, roomID: page.roomID,

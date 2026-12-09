@@ -20,7 +20,7 @@ public struct VaporGroupAvatarCommandRoutes: Sendable {
             guard let bytes = try await request.body.collect() else { throw Abort(.badRequest) }
             guard bytes.count <= 8 * 1_024 else { throw Abort(.contentTooLarge) }
             let command: GroupAvatarCommand
-            do { command = try await request.content.decode(GroupAvatarCommand.self, using: JSONDecoder()) }
+            do { command = try await request.content.decode(GroupAvatarCommand.self, using: ServerJSON.makeDecoder()) }
             catch let error as any AbortError where error.status == .contentTooLarge { throw error }
             catch { throw Abort(.badRequest) }
             guard command.roomID.uuidValue == room else { throw Abort(.badRequest) }
@@ -35,7 +35,7 @@ public struct VaporGroupAvatarCommandRoutes: Sendable {
                 case .resourceUnavailable: status = .unprocessableContent
                 case .forbidden: status = .forbidden
                 }
-                return .init(status: status, headers: headers, body: .init(data: try JSONEncoder().encode(value)))
+                return .init(status: status, headers: headers, body: .init(data: try ServerJSON.encode(value)))
             } catch GroupCapabilitiesStoreError.operationClosed { throw Abort(.gone, headers: headers)
             } catch MediaStoreError.uploadNotAuthorized { throw Abort(.forbidden, headers: headers)
             } catch ResourceProviderError.throttled(let retryAfter) {

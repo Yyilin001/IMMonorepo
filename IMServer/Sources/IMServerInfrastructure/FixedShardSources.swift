@@ -39,7 +39,7 @@ public struct FixedShardSources: Sendable {
     }
 
     private static func entry<T: Decodable>(_ json: String, key: String) throws -> T {
-        guard let entries = try? JSONDecoder().decode([T].self, from: Data(json.utf8)),
+        guard let entries = try? ServerJSON.decode([T].self, from: Data(json.utf8)),
               entries.count == 1, let entry = entries.first else { throw GatewayRuntimeConfigurationError.invalid(key) }
         return entry
     }

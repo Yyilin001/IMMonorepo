@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import FluentKit
 import Foundation
@@ -20,7 +21,7 @@ public struct ResourceAvatarDelivery:Sendable {
         let ids = try requests.keys.map { key -> UUID in
             guard let id = key.uuidValue else { throw ResourceProviderError.preconditionFailed }; return id
         }
-        let json = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        let json = String(decoding: try ServerJSON.encode(ids), as: UTF8.self)
         let rows = try await sql.raw("""
             SELECT v.media_id,v.variant_id,v.reference_json::text AS reference,v.byte_count,v.sha256,v.recipe_version
             FROM jsonb_array_elements_text(\(bind: json)::jsonb) requested(media_id)
@@ -34,7 +35,7 @@ public struct ResourceAvatarDelivery:Sendable {
         for row in rows {
             let mediaID=MediaID(uuid:row.mediaID)
             guard let expiresAt=requests[mediaID] else { continue }
-            let reference=try JSONDecoder().decode(StoredObjectReference.self,from:Data(row.reference.utf8))
+            let reference=try ServerJSON.decode(StoredObjectReference.self,from:Data(row.reference.utf8))
             let facts=try StoredObjectFacts(reference:reference,byteCount:row.byteCount,sha256:row.sha256)
             let plan: ResourceTransferPlan?
             do {

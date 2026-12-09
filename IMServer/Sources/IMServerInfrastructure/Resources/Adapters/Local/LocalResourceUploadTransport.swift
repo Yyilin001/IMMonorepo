@@ -28,19 +28,19 @@ public struct LocalResourceUploadTransport: UploadTransport {
         let target = try await provider.issueUploadTarget(mediaID: mediaID,contentType: contentType,byteCount: byteCount,expiresAt: Date().addingTimeInterval(300))
         let upload = try await provider.beginUploadedObject(mediaID: mediaID,targetURL: target.url,contentType: contentType,declaredByteCount: byteCount)
         do {
-            let output = try await Task.detached(priority: .utility) {
+            let output = try await runCancellableBlockingIO {
                 try Data().write(to: upload.fileURL, options: .withoutOverwriting)
                 return try FileHandle(forWritingTo: upload.fileURL)
-            }.value
+            }
             defer { try? output.close() }
             var count:Int64=0
             while let chunk = try await bytes.next() {
                 guard Int64(chunk.count)<=byteCount-count else { throw ResourceProviderError.integrityMismatch }
                 count += Int64(chunk.count)
-                try await Task.detached(priority:.utility) { try output.write(contentsOf:chunk) }.value
+                try await runCancellableBlockingIO { try output.write(contentsOf:chunk) }
             }
             guard count==byteCount else { throw ResourceProviderError.integrityMismatch }
-            try await Task.detached(priority:.utility) { try output.synchronize() }.value
+            try await runCancellableBlockingIO { try output.synchronize() }
             try await provider.commitUploadedObject(upload,actualByteCount:count)
         } catch { await provider.discardUploadedObject(upload);throw error }
     }

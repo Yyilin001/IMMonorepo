@@ -16,7 +16,7 @@ public struct VaporResourceRoutes: Sendable {
             _ = try await request.authenticatedAccountIdentity(using: authenticator)
             var headers = HTTPFields()
             headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"
-            return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(service.capabilities())))
+            return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(service.capabilities())))
         }
         routes.post("api", "resource-uploads") { request async throws -> Response in
             try await respond(request, ResourceUploadRequest.self) { input, identity in
@@ -48,13 +48,13 @@ public struct VaporResourceRoutes: Sendable {
         body: @Sendable (Input, AuthenticatedConnection) async throws -> Output) async throws -> Response {
         let identity = try await request.authenticatedAccountIdentity(using: authenticator)
         do {
-            let input = try await request.content.decode(Input.self, using: JSONDecoder())
+            let input = try await request.content.decode(Input.self, using: ServerJSON.makeDecoder())
             let result = try await body(input, identity)
             var headers = HTTPFields()
             headers[.contentType] = "application/json"
             headers[.cacheControl] = "no-store"
             headers[.pragma] = "no-cache"
-            return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(result)))
+            return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(result)))
         } catch is DecodingError { throw Abort(.badRequest)
         } catch is ResourceValidationError { throw Abort(.badRequest)
         } catch MediaStoreError.idempotencyConflict { throw Abort(.conflict)

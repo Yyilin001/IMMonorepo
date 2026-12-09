@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import IMActorContracts
 import IMServerApplication
@@ -63,7 +64,7 @@ package actor PostgresPolicyOwnerDirectory {
                         do { try await self.snapshotPublisher?.publish(snapshot) }
                         catch { throw RoomCallFailure.outcomeUnknown }
                     }
-                    return (try JSONDecoder().decode(PolicyMutationResult.self, from: execution.receipt), execution.replayed)
+                    return (try ServerJSON.decode(PolicyMutationResult.self, from: execution.receipt), execution.replayed)
                 }
                 if result.1 {
                     // Recovery republishes authoritative facts, not a result
@@ -179,7 +180,7 @@ package actor PostgresPolicyOwnerDirectory {
     }
 
     private func recoverChange(_ pending: PolicyAuthorizationChange) async throws {
-        let mutation = try JSONDecoder().decode(DurablePolicyMutation.self, from: Data(pending.commandJSON.utf8))
+        let mutation = try ServerJSON.decode(DurablePolicyMutation.self, from: Data(pending.commandJSON.utf8))
         try mutation.validate()
         let scope = try mutation.scope
         guard scope.key == pending.scopeKey, mutation.operationKey == pending.operationKey,

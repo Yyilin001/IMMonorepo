@@ -25,7 +25,7 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
             WHERE account_id=\(bind: owner) AND favorite_id=\(bind: id)
             """).first(decoding: Payload.self) else { return nil }
         guard let data = row.value else { throw FavoriteStoreError.deleted }
-        return try JSONDecoder().decode(FavoriteSnapshot.self, from: Data(data.utf8))
+        return try ServerJSON.decode(FavoriteSnapshot.self, from: Data(data.utf8))
     }
     public func read(account: UserID, id: UUID) async throws -> FavoriteSnapshot {
         guard let owner = account.uuidValue else { throw FavoriteStoreError.invalid }
@@ -80,7 +80,7 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
                   AND room.dissolved_at IS NULL AND message.withdrawn_at IS NULL AND (\(forwardSourceVisibility(actorID: owner)))
                 """).first(decoding: Body.self) else { throw FavoriteStoreError.unavailable }
             guard body.revision == Int64(source.revision) else { throw FavoriteStoreError.changed }
-            let entities = try JSONDecoder().decode([MessageEntity].self, from: Data(body.entities.utf8))
+            let entities = try ServerJSON.decode([MessageEntity].self, from: Data(body.entities.utf8))
             try RichMessageContent.validate(text: body.text, entities: entities)
             let mentions = try await sql.raw("""
                 SELECT mentioned_user_id AS target FROM im.message_mentions
@@ -100,7 +100,7 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
             let snapshot = FavoriteSnapshot(id: id, source: source, senderName: body.sender, sourceName: body.title, text: body.text,
                 entities: entities, attachments: attachments, messageTimeMS: Int64((body.sent.timeIntervalSince1970*1000).rounded()),
                 savedAtMS: savedMS.value, mentions: mentions, replyPreview: replyPreview)
-            let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+            let json = String(decoding: try ServerJSON.encode(snapshot), as: UTF8.self)
             try await sql.raw("""
                 INSERT INTO im.account_favorite_snapshots(account_id,favorite_id,saved_at_ms,payload)
                 VALUES(\(bind: owner),\(bind: id),\(bind: snapshot.savedAtMS),\(bind: json)::jsonb)
@@ -158,14 +158,14 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
                   WHERE account_id=\(bind: owner) AND payload IS NOT NULL \(predicate)
                   ORDER BY saved_at_ms DESC,favorite_id DESC LIMIT \(bind: limit + 1)) q
             """).first(decoding: PageRow.self) else { throw FavoriteStoreError.corrupt }
-        let rows = try JSONDecoder().decode([FavoriteSnapshot].self, from: Data(result.items.utf8))
+        let rows = try ServerJSON.decode([FavoriteSnapshot].self, from: Data(result.items.utf8))
         let items = Array(rows.prefix(limit))
         let cursor = rows.count > limit ? items.last.map { FavoriteCursor(savedAtMS: $0.savedAtMS, id: $0.id) } : nil
         return .init(items: items, next: cursor, watermark: result.watermark)
     }
 
     private func append(_ owner: UUID, _ change: FavoriteSnapshotChange, _ sql: any SQLDatabase) async throws {
-        let json = String(decoding: try JSONEncoder().encode(change), as: UTF8.self)
+        let json = String(decoding: try ServerJSON.encode(change), as: UTF8.self)
         let row = try await sql.raw("""
             WITH reserved AS (
                 INSERT INTO im.user_sync_sequences(user_id,next_sequence) VALUES(\(bind: owner),1)

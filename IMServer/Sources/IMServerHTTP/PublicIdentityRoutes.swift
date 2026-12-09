@@ -69,7 +69,7 @@ public struct VaporPublicIdentityRoutes: Sendable {
 
     /// no-store JSON 响应输出。
     private func noStoreJSONResponse(_ result: some Encodable) throws -> Response {
-        let data = try JSONEncoder().encode(result)
+        let data = try ServerJSON.encode(result)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

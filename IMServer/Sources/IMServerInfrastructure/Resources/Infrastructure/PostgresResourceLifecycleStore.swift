@@ -56,7 +56,7 @@ public struct PostgresResourceLifecycleStore: Sendable {
             // keep its persisted binding even if the new default has different limits.
             // This closure is pure configuration/identity work, never provider I/O.
             let placement = try allocate()
-            let referenceJSON = String(decoding: try JSONEncoder().encode(placement), as: UTF8.self)
+            let referenceJSON = String(decoding: try ServerJSON.encode(placement), as: UTF8.self)
             // A bounded staging reservation serialized by home + actor. Terminal rows release it.
             guard let quota = try await sql.raw("""
                 SELECT COUNT(*)::bigint AS count, COALESCE(SUM(m.byte_count),0)::bigint AS bytes
@@ -124,7 +124,7 @@ public struct PostgresResourceLifecycleStore: Sendable {
                   row.expiresAt.microseconds > currentTime.microseconds,
                   row.leaseExpiresAt.map({ $0.microseconds > currentTime.microseconds }) == true, facts.reference == placement,
                   let sql = transaction as? any SQLDatabase else { throw ResourceProviderError.preconditionFailed }
-            let reference = String(decoding: try JSONEncoder().encode(facts.reference), as: UTF8.self)
+            let reference = String(decoding: try ServerJSON.encode(facts.reference), as: UTF8.self)
             try await sql.raw("""
                 INSERT INTO im.resource_blob_placements(placement_id,media_id,generation,reference_json,byte_count,sha256,state,verified_at)
                 VALUES(\(bind: facts.reference.placementID),\(bind: mediaID),\(bind: generation),\(bind: reference)::jsonb,\(bind: facts.byteCount),\(bind: facts.sha256),'active',\(bind: now))
@@ -181,6 +181,6 @@ private struct ResourceUploadRow: Decodable {
         case sessionID="session_id",mediaID="media_id",deviceID="device_id",generation,state,mediaState="media_state",requestText="request_text",placementText="placement_text",expiresAt="expires_at",claimToken="claim_token",leaseExpiresAt="lease_expires_at"
     }
     func value(state override: String? = nil, claimToken token: UUID? = nil) throws -> PersistedResourceUpload {
-        try .init(sessionID: sessionID,mediaID: mediaID,generation: generation,state: override ?? state,mediaState: mediaState,requestJSON: requestText,placement: JSONDecoder().decode(StoredObjectReference.self,from: Data(placementText.utf8)),expiresAt: expiresAt.date,claimToken: token ?? claimToken)
+        try .init(sessionID: sessionID,mediaID: mediaID,generation: generation,state: override ?? state,mediaState: mediaState,requestJSON: requestText,placement: ServerJSON.decode(StoredObjectReference.self,from: Data(placementText.utf8)),expiresAt: expiresAt.date,claimToken: token ?? claimToken)
     }
 }

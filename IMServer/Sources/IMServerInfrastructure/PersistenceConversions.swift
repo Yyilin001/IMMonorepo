@@ -22,11 +22,11 @@ func persistenceUnsigned(_ value: Int64, invalid: any Error) throws -> UInt64 {
 }
 
 func encodePersistenceJSON<Value: Encodable>(_ value: Value) throws -> String {
-    String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    try ServerJSON.encodeString(value)
 }
 
 func decodePersistenceJSON<Value: Decodable>(_ type: Value.Type, from value: String) throws -> Value {
-    try JSONDecoder().decode(type, from: Data(value.utf8))
+    try ServerJSON.decode(type, from: value)
 }
 
 func persistenceUUID<Tag>(_ identifier: Identifier<Tag>, invalid: any Error) throws -> UUID where Tag: IdentifierTag {

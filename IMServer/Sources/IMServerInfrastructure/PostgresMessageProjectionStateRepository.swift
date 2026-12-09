@@ -349,7 +349,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         else { throw MessageProjectionStatePersistenceError.corruptPersistence }
         let entities: [MessageEntity]
         do {
-            entities = try JSONDecoder().decode([MessageEntity].self, from: entityData)
+            entities = try ServerJSON.decode([MessageEntity].self, from: entityData)
         } catch {
             throw MessageProjectionStatePersistenceError.corruptPersistence
         }

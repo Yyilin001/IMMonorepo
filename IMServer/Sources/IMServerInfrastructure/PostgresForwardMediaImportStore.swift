@@ -171,7 +171,7 @@ public struct PostgresForwardMediaImportStore: Sendable {
             guard job.digest == nil || job.digest == source.sha256 else { throw ForwardMediaCopyError.contentConflict }
             let reference = try allocate()
             guard reference.placementID != source.reference.placementID else { throw ForwardMediaCopyError.contentConflict }
-            let encoded = String(decoding: try JSONEncoder().encode(reference), as: UTF8.self)
+            let encoded = String(decoding: try ServerJSON.encode(reference), as: UTF8.self)
             // Media locking shares the binding/GC fence. An uncompleted forward job also retains it.
             guard try await sql.raw("""
                 SELECT 1 FROM im.media_objects WHERE media_id=\(bind:job.targetID)
@@ -197,7 +197,7 @@ public struct PostgresForwardMediaImportStore: Sendable {
             WHERE export_id=\(bind:lease.export.intent.exportID) AND ordinal=\(bind:lease.ordinal)
               AND target_media_id=\(bind:try lease.targetMediaID.requireUUID())
             """).first(decoding:ForwardResourceOutputRow.self) else { return nil }
-        return try .init(reference:JSONDecoder().decode(StoredObjectReference.self,from:Data(row.reference.utf8)),byteCount:row.byteCount,sha256:row.sha256)
+        return try .init(reference:ServerJSON.decode(StoredObjectReference.self,from:Data(row.reference.utf8)),byteCount:row.byteCount,sha256:row.sha256)
     }
 
     /// 记录已完成的字节复制，并按租约栅栏判断是否仍然有效。
@@ -214,7 +214,7 @@ public struct PostgresForwardMediaImportStore: Sendable {
             guard job.digest == nil || job.digest == receipt.digest else { throw ForwardMediaCopyError.contentConflict }
             if let output = try await readResourceOutput(lease, sql: sql) {
                 guard output.byteCount == receipt.byteCount, output.sha256 == receipt.digest else { throw ForwardMediaCopyError.contentConflict }
-                let encoded=String(decoding:try JSONEncoder().encode(output.reference),as:UTF8.self)
+                let encoded=String(decoding:try ServerJSON.encode(output.reference),as:UTF8.self)
                 try await sql.raw("""
                     INSERT INTO im.resource_blob_placements(placement_id,media_id,generation,reference_json,byte_count,sha256,state,verified_at)
                     VALUES(\(bind:output.reference.placementID),\(bind:job.targetID),1,\(bind:encoded)::jsonb,

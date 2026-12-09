@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import Synchronization
 
@@ -85,14 +86,14 @@ enum GatewayCoverageDiagnostics {
         }
     }
     static func renderRooms(_ values: [RoomExample]? = nil) -> String {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         return (values ?? roomExamples.snapshot()).compactMap { example in
             guard let data = try? encoder.encode(example), let json = String(data: data, encoding: .utf8) else { return nil }
             return "# im_room_coverage_wait_example \(json)\n"
         }.joined()
     }
     static func render(_ values: [Example]? = nil) -> String {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         return (values ?? examples.snapshot()).compactMap { example in
             guard let data = try? encoder.encode(example), let json = String(data: data, encoding: .utf8) else { return nil }
             return "# im_account_coverage_wait_example \(json)\n"

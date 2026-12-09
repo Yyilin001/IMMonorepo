@@ -28,9 +28,9 @@ public struct LocalResourceTransformer: ResourceTransformer {
         guard input.byteCount <= Self.maximumInputBytes else { throw ResourceTransformError.contentRejected }
         let directory=temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         let inputURL=directory.appendingPathComponent("input")
-        try await Task.detached(priority:.utility) {
+        try await runCancellableBlockingIO {
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        }.value
+        }
         do {
             let source=try registry.storage(for:input.reference.binding)
             let stream=try await source.read(input.reference)
@@ -44,28 +44,28 @@ public struct LocalResourceTransformer: ResourceTransformer {
                 digest.update(data: chunk)
                 total += Int64(chunk.count)
                 guard total <= input.byteCount else { throw ResourceProviderError.integrityMismatch }
-                try await Task.detached(priority:.utility) { try handle.write(contentsOf:chunk) }.value
+                try await runCancellableBlockingIO { try handle.write(contentsOf:chunk) }
             }
             try handle.close()
             guard total==input.byteCount, Data(digest.finalize()) == input.sha256 else { throw ResourceProviderError.integrityMismatch }
             let process=ResourceImageProcess(executable:executable,arguments:[inputURL.path,directory.path,recipe.rawValue])
             try await process.run()
-            let dimensions = try await Task.detached(priority: .utility) {
+            let dimensions = try await runCancellableBlockingIO {
                 let file = directory.appendingPathComponent("source-dimensions.json")
                 let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
                 guard let count = attributes[.size] as? NSNumber, (1...128).contains(count.intValue),
                       attributes[.type] as? FileAttributeType == .typeRegular else { throw ResourceProviderError.integrityMismatch }
-                return try JSONDecoder().decode(ResourceImageDimensions.self, from: Data(contentsOf: file))
-            }.value
+                return try ServerJSON.decode(ResourceImageDimensions.self, from: Data(contentsOf: file))
+            }
             var receipts:[ResourceTransformOutput]=[]
             for size in sizes {
                 let file=directory.appendingPathComponent("\(size).png")
-                let measurement=try await Task.detached(priority:.utility) {
+                let measurement=try await runCancellableBlockingIO {
                     let attributes=try FileManager.default.attributesOfItem(atPath:file.path)
                     guard let count=attributes[.size] as? NSNumber, count.int64Value > 0,
                           count.int64Value <= (recipe == .avatar ? 512 * 1_024 : 8 * 1_024 * 1_024) else { throw ResourceProviderError.integrityMismatch }
                     return (count.int64Value,try ForwardMediaFileIO.digest(file,byteCount:count.int64Value))
-                }.value
+                }
                 let reference=outputs[size]!
                 let outputStorage=try registry.storage(for:reference.binding)
                 let facts=try await outputStorage.write(reference,byteCount:measurement.0,sha256:measurement.1,bytes:LocalResourceStorage.stream(file:file))
@@ -80,7 +80,7 @@ public struct LocalResourceTransformer: ResourceTransformer {
         return url
     }
     private func remove(_ url:URL) async {
-        await Task.detached(priority:.utility) { try? FileManager.default.removeItem(at:url) }.value
+        await runCancellableBlockingIO { try? FileManager.default.removeItem(at:url) }
     }
 }
 // Process configuration precedes publication. Mutex serializes launch/stop;
@@ -124,9 +124,9 @@ private final class ResourceImageProcess: @unchecked Sendable {
             }
             // Caller cancellation kills the owned child but must not cancel
             // this wait before physical termination has been acknowledged.
-            await Task.detached { [termination] in
+            await runCancellableBlockingIO { [termination] in
                 for await _ in termination { break }
-            }.value
+            }
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

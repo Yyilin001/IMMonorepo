@@ -250,7 +250,7 @@ private struct SyncHousekeepingDeviceRow: Decodable {
 private struct SyncHousekeepingDeletedRow: Decodable { let value: Int }
 
 private func json<T: Encodable>(_ values: T) throws -> String {
-    let data = try JSONEncoder().encode(values)
+    let data = try ServerJSON.encode(values)
     guard let value = String(data: data, encoding: .utf8) else {
         throw SyncHousekeepingError.corruptPersistenceState
     }

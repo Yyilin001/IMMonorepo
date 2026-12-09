@@ -24,11 +24,11 @@ public struct VaporDirectRoomOperationRoutes:Sendable {
         }
     }
     private func decode<T:Decodable>(_ request:Request) async throws -> T {
-        do { return try await request.content.decode(T.self,using:JSONDecoder()) }
+        do { return try await request.content.decode(T.self,using:ServerJSON.makeDecoder()) }
         catch { throw Abort(.badRequest,headers:[.cacheControl:"no-store"]) }
     }
     private func encoded<T:Encodable>(_ value:T,status:HTTPResponse.Status = .ok,headers:HTTPFields=[.cacheControl:"no-store",.contentType:"application/json"]) throws -> Response {
-        .init(status:status,headers:headers,body:.init(data:try JSONEncoder().encode(value)))
+        .init(status:status,headers:headers,body:.init(data:try ServerJSON.encode(value)))
     }
     private func respond(_ operation:@Sendable () async throws -> DirectRoomOperationResult) async throws -> Response {
         do {

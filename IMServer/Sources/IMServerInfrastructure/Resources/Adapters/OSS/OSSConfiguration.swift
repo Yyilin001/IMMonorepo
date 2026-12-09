@@ -67,7 +67,7 @@ public struct OSSCredentialProvider: Sendable {
             defer { try? file.close() }
             let data = try file.read(upToCount: 16_385) ?? Data()
             guard data.count <= 16_384 else { throw ResourceProviderError.configurationInvalid }
-            let value = try JSONDecoder().decode(Document.self, from: data)
+            let value = try ServerJSON.decode(Document.self, from: data)
             guard !value.AccessKeyId.isEmpty, !value.AccessKeySecret.isEmpty, !value.SecurityToken.isEmpty,
                   ISO8601DateFormatter().date(from: value.Expiration).map({ $0 > Date().addingTimeInterval(30) }) == true
             else { throw ResourceProviderError.configurationInvalid }

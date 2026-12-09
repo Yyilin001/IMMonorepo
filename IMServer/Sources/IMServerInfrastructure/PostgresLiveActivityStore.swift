@@ -117,7 +117,7 @@ public struct PostgresLiveActivityStore: LiveActivityStore {
             Input(ordinal: index, room: try persistenceUUID(request.roomID, invalid: LiveActivityStoreError.corruptPersistenceState),
                   viewer: try persistenceUUID(request.viewerUserID, invalid: LiveActivityStoreError.corruptPersistenceState), target: try persistenceUUID(request.targetUserID, invalid: LiveActivityStoreError.corruptPersistenceState))
         }
-        let json = String(decoding: try JSONEncoder().encode(inputs), as: UTF8.self)
+        let json = String(decoding: try ServerJSON.encode(inputs), as: UTF8.self)
         guard let sql = database as? any SQLDatabase else { throw LiveActivityStoreError.corruptPersistenceState }
         let rows = try await sql.raw("""
             WITH requested AS MATERIALIZED (

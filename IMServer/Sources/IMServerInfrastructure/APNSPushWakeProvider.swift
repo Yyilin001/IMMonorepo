@@ -284,7 +284,7 @@ public struct APNSPushWakeProvider: PushWakeProvider {
     /// - Returns: 属于终态失效时为 `true`。
     private func isTerminalEndpointRejection(statusCode: Int, body: Data) -> Bool {
         guard statusCode == 400 || statusCode == 410,
-              let response = try? JSONDecoder().decode(APNSErrorBody.self, from: body)
+              let response = try? ServerJSON.decode(APNSErrorBody.self, from: body)
         else { return false }
         return ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"].contains(response.reason)
     }

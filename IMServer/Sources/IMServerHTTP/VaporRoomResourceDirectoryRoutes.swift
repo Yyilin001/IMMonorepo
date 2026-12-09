@@ -16,11 +16,11 @@ public struct VaporRoomResourceDirectoryRoutes: Sendable {
             let actor = try await request.authenticatedAccountIdentity(using: authenticator)
             guard let raw = request.parameters.get("roomID"), let roomID = try? RoomID(raw), roomID.uuidValue != nil else { throw Abort(.badRequest) }
             do {
-                let query = try await request.content.decode(RoomResourceQuery.self, using: JSONDecoder())
+                let query = try await request.content.decode(RoomResourceQuery.self, using: ServerJSON.makeDecoder())
                 let page = try await service.list(roomID: roomID, actorUserID: actor.userID, query: query)
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"; headers[.pragma] = "no-cache"
-                return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(page)))
+                return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(page)))
             } catch is DecodingError { throw Abort(.badRequest)
             } catch is ResourceValidationError { throw Abort(.badRequest)
             } catch ResourceDirectoryError.invalidCursor { throw Abort(.badRequest)

@@ -604,7 +604,7 @@ final class ConfiguredRoomFenceContext: @unchecked Sendable {
             // 其他策略会在首次加锁前设置限制，然后执行完整的原始围栏检查。
             try await setRoomActivationSQLTimeouts(timeouts, sql: sql)
         }
-        let roomIDsJSON = String(decoding: try JSONEncoder().encode(
+        let roomIDsJSON = String(decoding: try ServerJSON.encode(
             orderedRooms.map(\.uuidString)), as: UTF8.self)
         let rows = try await roomSQLObservedAll(sql.raw("""
             SELECT room_id, room_shard_id, owner_epoch, room_kind FROM im.rooms

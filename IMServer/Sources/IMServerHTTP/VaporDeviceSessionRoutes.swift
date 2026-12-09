@@ -128,13 +128,13 @@ public struct VaporDeviceSessionRoutes: Sendable {
     }
 
     private func decodeRemote<T:Decodable>(_ request:Request) async throws -> T {
-        do {return try await request.content.decode(T.self,using:JSONDecoder())} catch {throw Abort(.badRequest,headers:noStoreHeaders())}
+        do {return try await request.content.decode(T.self,using:ServerJSON.makeDecoder())} catch {throw Abort(.badRequest,headers:noStoreHeaders())}
     }
     private func authorizeRemote(_ command:RemoteDeviceRevocationCommand,identity:AuthenticatedConnection) throws {
         guard command.baseline.actorUserID==identity.userID,command.baseline.currentDeviceID==identity.deviceID else {throw Abort(.forbidden,headers:noStoreHeaders())}
     }
     private func remoteJSON<T:Encodable>(_ value:T) throws -> Response {
-        Response(status:.ok,headers:[.cacheControl:"no-store",.contentType:"application/json"],body:.init(data:try JSONEncoder().encode(value)))
+        Response(status:.ok,headers:[.cacheControl:"no-store",.contentType:"application/json"],body:.init(data:try ServerJSON.encode(value)))
     }
 
     /// 鉴权解析。
@@ -151,7 +151,7 @@ public struct VaporDeviceSessionRoutes: Sendable {
 
     /// JSON no-store 响应。
     private func noStoreJSON(_ body: DeviceSessionPageHTTPResponse) throws -> Response {
-        let data = try JSONEncoder().encode(body)
+        let data = try ServerJSON.encode(body)
         var headers = noStoreHeaders()
         headers[.contentType] = "application/json"
         return .init(status: .ok, headers: headers, body: .init(data: data))

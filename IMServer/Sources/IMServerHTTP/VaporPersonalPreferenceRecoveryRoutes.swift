@@ -21,14 +21,14 @@ public struct VaporPersonalPreferenceRecoveryRoutes: Sendable {
             else { throw Abort(.badRequest, headers: headers) }
             let value: PersonalPreferenceRecoveryRequest
             do {
-                value = try await request.content.decode(PersonalPreferenceRecoveryRequest.self, using: JSONDecoder())
+                value = try await request.content.decode(PersonalPreferenceRecoveryRequest.self, using: ServerJSON.makeDecoder())
             } catch { throw Abort(.badRequest, headers: headers) }
             guard value.roomID.uuidValue == room else { throw Abort(.badRequest, headers: headers) }
             guard value.identity.accountID == identity.userID else { throw Abort(.forbidden, headers: headers) }
             do {
                 let result = try await administration.recoverPersonalPreference(
                     actorUserID: identity.userID, request: value)
-                return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(result)))
+                return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(result)))
             } catch { throw Abort(.serviceUnavailable, headers: headers) }
         }
     }

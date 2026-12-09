@@ -110,7 +110,7 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
             SELECT jsonb_build_object('sourceID',source_id,'databaseIncarnation',database_incarnation)::text AS payload
             FROM \(unsafeRaw: schema).realtime_journal_source_identity WHERE singleton
             """).first(decoding: Payload.self) else { throw RealtimeJournalError.corruptPersistenceState }
-        return try JSONDecoder().decode(RealtimeJournalSourceIdentity.self, from: Data(row.payload.utf8))
+        return try ServerJSON.decode(RealtimeJournalSourceIdentity.self, from: Data(row.payload.utf8))
     }
 
     public func projectionSnapshot(roomIDs: [UUID], viewerKeys: [RealtimeJournalViewerKey], partitionIDs: [Int],
@@ -119,9 +119,9 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
               partitionIDs.allSatisfy({ (0..<256).contains($0) }),
               minimumPublishedThrough.allSatisfy({ partitionIDs.contains($0.key) && $0.value >= 0 }),
               viewerKeys.allSatisfy({ roomIDs.contains($0.roomID) }) else { throw RealtimeJournalError.invalidInput }
-        let roomJSON = String(decoding: try JSONEncoder().encode(Array(Set(roomIDs))), as: UTF8.self)
-        let viewerJSON = String(decoding: try JSONEncoder().encode(Array(Set(viewerKeys))), as: UTF8.self)
-        let partitionJSON = String(decoding: try JSONEncoder().encode(Array(Set(partitionIDs))), as: UTF8.self)
+        let roomJSON = String(decoding: try ServerJSON.encode(Array(Set(roomIDs))), as: UTF8.self)
+        let viewerJSON = String(decoding: try ServerJSON.encode(Array(Set(viewerKeys))), as: UTF8.self)
+        let partitionJSON = String(decoding: try ServerJSON.encode(Array(Set(partitionIDs))), as: UTF8.self)
         // This is a read-only transaction. Set its isolation before any SELECT;
         // the generic write retry helper may itself SELECT clock/timeout state.
         return try await database.transaction { db in
@@ -164,7 +164,7 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
                 )::text AS payload
                 FROM \(unsafeRaw: schema).realtime_journal_source_identity i WHERE singleton
                 """).first(decoding: Payload.self) else { throw RealtimeJournalError.corruptPersistenceState }
-            let result = try JSONDecoder().decode(RealtimeJournalProjectionSnapshot.self, from: Data(row.payload.utf8))
+            let result = try ServerJSON.decode(RealtimeJournalProjectionSnapshot.self, from: Data(row.payload.utf8))
             guard result.cuts.count == Set(partitionIDs).count,
                   minimumPublishedThrough.allSatisfy({ minimum in
                       result.cuts.contains { $0.partitionID == minimum.key && $0.publishedThrough >= minimum.value }
@@ -183,9 +183,9 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
         }
         let users = Array(Set(userIDs)).sorted { $0.uuidString < $1.uuidString }
         let devices = Array(Set(deviceIDs))
-        let userJSON = String(decoding: try JSONEncoder().encode(users), as: UTF8.self)
-        let deviceJSON = String(decoding: try JSONEncoder().encode(devices), as: UTF8.self)
-        let partitionJSON = String(decoding: try JSONEncoder().encode(Array(Set(partitionIDs))), as: UTF8.self)
+        let userJSON = String(decoding: try ServerJSON.encode(users), as: UTF8.self)
+        let deviceJSON = String(decoding: try ServerJSON.encode(devices), as: UTF8.self)
+        let partitionJSON = String(decoding: try ServerJSON.encode(Array(Set(partitionIDs))), as: UTF8.self)
         return try await database.transaction { db in
             let sql = try sqlDatabase(db)
             try await sql.raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").run()
@@ -219,7 +219,7 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
                 )::text AS payload FROM \(unsafeRaw: schema).realtime_journal_source_identity i CROSS JOIN observed
                 WHERE i.singleton
                 """).first(decoding: Payload.self) else { throw RealtimeJournalError.corruptPersistenceState }
-            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
+            let decoder = ServerJSON.makeDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
             let snapshot = try decoder.decode(RealtimeJournalUserSnapshot.self, from: Data(row.payload.utf8))
             guard Set(snapshot.requestedUserIDs) == Set(users), snapshot.users.count == users.count,
                   Set(snapshot.users.map(\.userID)) == Set(users), snapshot.devices.count == devices.count,
@@ -253,7 +253,7 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
         guard partitionIDs.count <= 256, partitionIDs.allSatisfy({ (0..<256).contains($0) }),
               (1...256).contains(limit) else { throw RealtimeJournalError.invalidInput }
         guard !partitionIDs.isEmpty else { return [] }
-        let ids = String(decoding: try JSONEncoder().encode(Array(Set(partitionIDs)).sorted()), as: UTF8.self)
+        let ids = String(decoding: try ServerJSON.encode(Array(Set(partitionIDs)).sorted()), as: UTF8.self)
         struct Pending: Decodable { let partition_id: Int }
         return try await sqlDatabase(database).raw("""
             SELECT DISTINCT partition_id FROM \(unsafeRaw: schema).realtime_change_outbox
@@ -421,7 +421,7 @@ public struct PostgresRealtimeChangeJournalStore: RealtimeJournalProjectionStore
                 ) e),'[]'::jsonb))::text AS payload
             FROM \(unsafeRaw: schema).realtime_journal_partitions p WHERE partition_id=\(bind: partitionID)
             """).first(decoding: Payload.self) else { throw RealtimeJournalError.corruptPersistenceState }
-        return try JSONDecoder().decode(RealtimeJournalBatch.self, from: Data(row.payload.utf8))
+        return try ServerJSON.decode(RealtimeJournalBatch.self, from: Data(row.payload.utf8))
     }
 
     private struct Payload: Decodable { let payload: String }

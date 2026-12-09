@@ -165,7 +165,7 @@ public struct PostgresResourceMigrationStore: Sendable {
                 """
         }
         guard let value = try await sql.raw(query).first(decoding: MigrationFactsRow.self) else { throw ResourceProviderError.notFound }
-        return try .init(reference: JSONDecoder().decode(StoredObjectReference.self, from: Data(value.reference.utf8)),
+        return try .init(reference: ServerJSON.decode(StoredObjectReference.self, from: Data(value.reference.utf8)),
                          byteCount: value.byteCount, sha256: value.sha256)
     }
     private func row(_ operationID: UUID, sql: any SQLDatabase) async throws -> MigrationRow? {
@@ -178,7 +178,7 @@ public struct PostgresResourceMigrationStore: Sendable {
         guard let sql = database as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
         return sql
     }
-    private func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+    private func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try ServerJSON.encode(value), as: UTF8.self) }
 }
 private struct MigrationIDRow: Decodable {
     let operationID: UUID
@@ -193,7 +193,7 @@ private struct MigrationRow: Decodable {
     let byteCount: Int64; let sha256: Data; let state: ResourceMigrationStatus.State
     enum CodingKeys: String, CodingKey { case request,source,destination,byteCount="byte_count",sha256,state }
     func status() throws -> ResourceMigrationStatus {
-        let decoder = JSONDecoder()
+        let decoder = ServerJSON.makeDecoder()
         let request = try decoder.decode(ResourceMigrationRequest.self, from: Data(request.utf8))
         let source = try StoredObjectFacts(reference: decoder.decode(StoredObjectReference.self, from: Data(source.utf8)), byteCount: byteCount, sha256: sha256)
         let destination = try StoredObjectFacts(reference: decoder.decode(StoredObjectReference.self, from: Data(destination.utf8)), byteCount: byteCount, sha256: sha256)

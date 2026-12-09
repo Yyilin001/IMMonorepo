@@ -169,7 +169,7 @@ private struct DirectoryCursor: Codable {
 ///   ``RoomMembershipDirectoryError/invalidCursor``。
 private func directoryCursor(_ value: String) throws -> DirectoryCursor {
     guard let data = Data(base64Encoded: value),
-          let cursor = try? JSONDecoder().decode(DirectoryCursor.self, from: data),
+          let cursor = try? ServerJSON.decode(DirectoryCursor.self, from: data),
           cursor.version == 1,
           cursor.membershipRevision >= 0
     else { throw RoomMembershipDirectoryError.invalidCursor }
@@ -186,5 +186,5 @@ private func directoryCursor(_ value: String) throws -> DirectoryCursor {
 /// - Throws: 编码失败时抛出。
 private func directoryCursorString(roomID: UUID, membershipRevision: Int64, afterUserID: UUID) throws -> String {
     let cursor = DirectoryCursor(version: 1, roomID: roomID, membershipRevision: membershipRevision, afterUserID: afterUserID)
-    return try JSONEncoder().encode(cursor).base64EncodedString()
+    return try ServerJSON.encode(cursor).base64EncodedString()
 }

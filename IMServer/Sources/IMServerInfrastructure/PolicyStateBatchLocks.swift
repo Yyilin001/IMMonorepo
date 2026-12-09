@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import IMServerApplication
 import SQLKit
@@ -9,7 +10,7 @@ func acquireOrderedPolicyStateLocks(_ names: [String], shared: Bool,
     sql: any SQLDatabase
 ) async throws {
     guard !names.isEmpty, names.count <= 640 else { throw PolicyAuthorizationLifecycleError.invalidRequest }
-    let input = String(decoding: try JSONEncoder().encode(names), as: UTF8.self)
+    let input = String(decoding: try ServerJSON.encode(names), as: UTF8.self)
     let function = shared ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock"
     guard let row = try await sql.raw("""
         WITH RECURSIVE input AS MATERIALIZED (

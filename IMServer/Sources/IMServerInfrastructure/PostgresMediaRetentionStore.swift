@@ -113,7 +113,7 @@ public struct PostgresMediaRetentionStore: MediaRetentionStore {
                 LIMIT \(bind: limit)
                 """).all(decoding: MediaPurgedRow.self)
             guard !locked.isEmpty else { return 0 }
-            let mediaJSON = String(decoding: try JSONEncoder().encode(locked.map(\.mediaID)), as: UTF8.self)
+            let mediaJSON = String(decoding: try ServerJSON.encode(locked.map(\.mediaID)), as: UTF8.self)
             let rows = try await sql.raw("""
                 WITH candidates AS (
                     SELECT media.media_id,

@@ -98,7 +98,7 @@ public struct VaporAccountDisableOperatorRoutes: Sendable {
 
     /// 返回禁用结果 JSON（no-store）。
     private func noStoreJSON(_ response: AccountDisableHTTPResponse) throws -> Response {
-        let data = try JSONEncoder().encode(response)
+        let data = try ServerJSON.encode(response)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

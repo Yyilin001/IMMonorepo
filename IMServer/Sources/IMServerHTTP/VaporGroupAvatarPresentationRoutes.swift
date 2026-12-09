@@ -19,7 +19,7 @@ public struct VaporGroupAvatarPresentationRoutes: Sendable {
                 let value = try await service.read(roomID: .init(uuid: uuid), actorUserID: identity.userID, deviceID: identity.deviceID)
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"
-                return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(value)))
+                return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(value)))
             } catch MediaStoreError.downloadNotAuthorized { throw Abort(.forbidden)
             } catch ResourceProviderError.throttled {
                 var headers = HTTPFields(); headers[.retryAfter] = "1"; headers[.cacheControl] = "no-store"

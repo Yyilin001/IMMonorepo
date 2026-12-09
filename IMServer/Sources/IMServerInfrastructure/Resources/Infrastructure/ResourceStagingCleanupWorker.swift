@@ -1,3 +1,4 @@
+import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
@@ -24,7 +25,7 @@ package struct PostgresResourceStagingCleanupPersistence: ResourceStagingCleanup
             """).all(decoding: CleanupRow.self)
         return rows.map { row in
             .init(sessionID: row.sessionID, token: token, source: Result {
-                (try JSONDecoder().decode(ResourceUploadRequest.self, from: Data(row.request.utf8)),
+                (try ServerJSON.decode(ResourceUploadRequest.self, from: Data(row.request.utf8)),
                  try StorageBinding(id: row.bindingID, configurationRevision: row.revision))
             })
         }

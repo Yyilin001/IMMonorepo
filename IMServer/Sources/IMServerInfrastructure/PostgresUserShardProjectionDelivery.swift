@@ -297,7 +297,7 @@ private struct ProjectionBatchSourceRow: Decodable {
 }
 
 private func deliveryJSON<T: Encodable>(_ value: T) throws -> String {
-    let data = try JSONEncoder().encode(value)
+    let data = try ServerJSON.encode(value)
     guard let json = String(data: data, encoding: .utf8) else {
         throw RoomWriteStoreError.corruptPersistenceState
     }

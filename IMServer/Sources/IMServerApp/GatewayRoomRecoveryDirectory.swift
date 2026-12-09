@@ -14,7 +14,7 @@ enum GatewayRoomRecoveryDirectory {
     ) throws -> UserRoomDirectoryService {
         let room = configuration.fixedStorage.room
         let database = initialization ? topology.initializationControlDatabase : topology.syncControlDatabase
-        let identity = try JSONEncoder().encode([room.databaseURL + "\u{0}" + room.schema, room.shardID]).base64EncodedString()
+        let identity = try ServerJSON.encode([room.databaseURL + "\u{0}" + room.schema, room.shardID]).base64EncodedString()
         let recoveryTopology = try PostgresRoomRecoveryTopology(database: database, schema: room.schema,
             shardID: room.shardID, storeIdentity: identity)
         return UserRoomDirectoryService(

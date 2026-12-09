@@ -44,7 +44,7 @@ public struct VaporProfileUpdateRoutes: Sendable {
     private func response<T: Encodable>(_ value: T) throws -> Response {
         var headers = HTTPFields()
         headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"; headers[.pragma] = "no-cache"
-        return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(value)))
+        return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(value)))
     }
 }
 public struct ProfileUpdateHTTPRequest: Content, Sendable {

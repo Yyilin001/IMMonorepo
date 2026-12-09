@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import FluentKit
 import Foundation
@@ -38,7 +39,7 @@ public struct ResourceVariantProcessor: Sendable {
             else { throw ResourceProviderError.preconditionFailed }
             for size in sizes {
                 let reference=try allocate(input.reference.binding)
-                let json=String(decoding:try JSONEncoder().encode(reference),as:UTF8.self)
+                let json=String(decoding:try ServerJSON.encode(reference),as:UTF8.self)
                 try await sql.raw("""
                     INSERT INTO im.resource_variants(variant_id,media_id,generation,recipe,size,reference_json,created_at)
                     VALUES(\(bind: UUID()),\(bind: mediaID),\(bind: session.generation),\(bind: recipe.rawValue),\(bind: size),\(bind: json)::jsonb,clock_timestamp())
@@ -49,12 +50,12 @@ public struct ResourceVariantProcessor: Sendable {
         }
         guard rows.count==sizes.count else { throw ResourceProviderError.configurationInvalid }
         if rows.allSatisfy({$0.state=="ready"}) { return }
-        let outputs=try Dictionary(uniqueKeysWithValues:rows.map { ($0.size,try JSONDecoder().decode(StoredObjectReference.self,from:Data($0.reference.utf8))) })
+        let outputs=try Dictionary(uniqueKeysWithValues:rows.map { ($0.size,try ServerJSON.decode(StoredObjectReference.self,from:Data($0.reference.utf8))) })
         let receipts=try await transformer.transform(input:input,recipe:recipe,outputs:outputs,registry:registry)
         guard Set(receipts.map(\.size))==Set(sizes), receipts.count==sizes.count,
               let dimensions = receipts.first?.sourceDimensions,
               receipts.allSatisfy({ $0.sourceDimensions == dimensions }) else { throw ResourceProviderError.integrityMismatch }
-        let declaration = try session.uploadRequest.map { try JSONDecoder().decode(ResourceUploadRequest.self, from: Data($0.utf8)) }
+        let declaration = try session.uploadRequest.map { try ServerJSON.decode(ResourceUploadRequest.self, from: Data($0.utf8)) }
         try dimensions.validate(clientDimensions: declaration?.clientImageDimensions)
         try await database.transaction { transaction in
             guard let sql=transaction as? any SQLDatabase,

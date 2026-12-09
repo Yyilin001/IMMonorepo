@@ -183,8 +183,8 @@ public struct ActorForwardPairDomainExecutor: Sendable {
                      message.content_revision, message.rich_entities
             """).first(decoding: ForwardPairSourceRow.self) else { return nil }
             return try .init(sender: row.sender, text: row.text, revision: row.revision,
-                entities: JSONDecoder().decode([MessageEntity].self, from: Data(row.entitiesJSON.utf8)),
-                media: JSONDecoder().decode([UUID].self, from: Data(row.mediaJSON.utf8)))
+                entities: ServerJSON.decode([MessageEntity].self, from: Data(row.entitiesJSON.utf8)),
+                media: ServerJSON.decode([UUID].self, from: Data(row.mediaJSON.utf8)))
         }
     }
 }

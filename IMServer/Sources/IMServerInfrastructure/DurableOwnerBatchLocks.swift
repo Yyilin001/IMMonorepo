@@ -21,7 +21,7 @@ func roomSnapshotReadActivationFences(
         expected[room] = token
     }
     let ordered = expected.keys.sorted { $0.uuidString < $1.uuidString }
-    let input = String(decoding: try JSONEncoder().encode(ordered.map(\.uuidString)), as: UTF8.self)
+    let input = String(decoding: try ServerJSON.encode(ordered.map(\.uuidString)), as: UTF8.self)
     try await setRoomActivationSQLTimeouts(timeouts, sql: sql)
     let rooms = try await roomSQLObservedAll(sql.raw("""
         SELECT room_id,room_shard_id,owner_epoch FROM \(unsafeRaw: schema).rooms

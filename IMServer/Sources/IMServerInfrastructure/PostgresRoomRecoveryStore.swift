@@ -75,7 +75,7 @@ public struct PostgresRoomRecoveryStore: RoomStateReading {
             }
             return .init(roomID: room, viewerID: viewer)
         }
-        let encoded = String(decoding: try JSONEncoder().encode(inputs), as: UTF8.self)
+        let encoded = String(decoding: try ServerJSON.encode(inputs), as: UTF8.self)
         let rows = try await sql.raw("""
             WITH requested AS MATERIALIZED (
                 SELECT ordinality::bigint AS ordinal, (value->>'room_id')::uuid AS room_id,

@@ -39,10 +39,10 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
         let directory = temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let file = directory.appendingPathComponent("input")
         do {
-            try await Task.detached(priority: .utility) {
+            try await runCancellableBlockingIO {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try Data().write(to: file, options: .withoutOverwriting)
-            }.value
+            }
             try Task.checkCancellation()
             let handle = try FileHandle(forWritingTo: file)
             defer { try? handle.close() }
@@ -54,7 +54,7 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
                 guard ContinuousClock.now < copyDeadline else { throw ResourceProviderError.temporarilyUnavailable }
                 guard Int64(chunk.count) <= input.byteCount - count else { throw ResourceProviderError.integrityMismatch }
                 count += Int64(chunk.count); digest.update(data: chunk)
-                try await Task.detached(priority: .utility) { try handle.write(contentsOf: chunk) }.value
+                try await runCancellableBlockingIO { try handle.write(contentsOf: chunk) }
             }
             try handle.close()
             guard count == input.byteCount, Data(digest.finalize()) == input.sha256 else { throw ResourceProviderError.integrityMismatch }
@@ -72,7 +72,7 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
         } catch { await remove(directory); throw error }
     }
     private func remove(_ directory: URL) async {
-        await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: directory) }.value
+        await runCancellableBlockingIO { try? FileManager.default.removeItem(at: directory) }
     }
     static func format(_ contentType: String) throws -> (ResourceTimedMediaKind, String) {
         switch contentType {
@@ -104,7 +104,7 @@ public struct LocalResourceMediaProbe: ResourceMediaProbing {
             struct Format: Decodable { let duration: String? }
         }
         do {
-            let result = try JSONDecoder().decode(Probe.self, from: data)
+            let result = try ServerJSON.decode(Probe.self, from: data)
             guard (1...32).contains(result.streams.count), let raw = result.format.duration,
                   let seconds = Double(raw), seconds.isFinite, seconds > 0,
                   seconds * 1000 <= Double(ResourceTimedMediaMetadata.maximumDurationMilliseconds) else { throw ResourceTransformError.contentRejected }
@@ -170,7 +170,7 @@ private final class BoundedMediaProbeProcess: @unchecked Sendable {
             let deadline = Task { [self] in
                 do { try await Task.sleep(for: .seconds(timeout)); stop(timedOut: true) } catch { }
             }
-            let result = await Task.detached(priority: .utility) { [self] in
+            let result = await runCancellableBlockingIO { [self] in
                 var bytes = Data(), failed = false
                 do {
                     while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
@@ -179,12 +179,12 @@ private final class BoundedMediaProbeProcess: @unchecked Sendable {
                     }
                 } catch { failed = true; stop() }
                 return (bytes, failed)
-            }.value
+            }
             // A detached waiter does not inherit caller cancellation: cancellation
             // requests SIGKILL, but must still await the actual process exit.
-            await Task.detached { [termination] in
+            await runCancellableBlockingIO { [termination] in
                 for await _ in termination { break }
-            }.value
+            }
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

@@ -78,7 +78,7 @@ func reserveDurableOwnerBatchAdmission(_ reservations: [ShardAdmissionReservatio
             return
         }
     }
-    let input = String(decoding: try JSONEncoder().encode(ordered), as: UTF8.self)
+    let input = String(decoding: try ServerJSON.encode(ordered), as: UTF8.self)
     // Complete the ordered lock SELECT before constructing the UPDATE's
     // READ COMMITTED snapshot. Both statements belong to the same actual
     // owner transaction; no quota is reserved before the final gate below.

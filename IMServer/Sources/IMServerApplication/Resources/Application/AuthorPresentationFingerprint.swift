@@ -1,3 +1,4 @@
+import IMServerContracts
 import Crypto
 import Foundation
 import IMCore
@@ -18,7 +19,7 @@ struct AuthorPresentationFingerprint: Equatable {
         profileRevision = content.view.revision.rawValue
         nicknameRevision = content.groupMember?.revision.rawValue ?? 0
         aliasRevision = content.contactAlias?.revision.rawValue ?? 0
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         digest = Data(SHA256.hash(data: try encoder.encode(content)))
     }
 

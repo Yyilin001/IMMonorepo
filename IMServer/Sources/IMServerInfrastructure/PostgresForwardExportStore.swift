@@ -197,7 +197,7 @@ public struct PostgresForwardExportStore: Sendable {
                 """).first(decoding: ExportContentRow.self)
             else { throw ForwardExportError.sourceUnavailable }
             guard content.revision == source.revision.signedValue else { throw ForwardExportError.sourceChanged }
-            let entities = try JSONDecoder().decode([MessageEntity].self, from: Data(content.entitiesJSON.utf8))
+            let entities = try ServerJSON.decode([MessageEntity].self, from: Data(content.entitiesJSON.utf8))
             try RichMessageContent.validate(text: content.text, entities: entities)
             // 锁定所有引用，包括已撤销的引用。
             // 若在 SQL 中过滤已撤销记录，带附件的消息会悄然变成纯文本。
@@ -255,7 +255,7 @@ public struct PostgresForwardExportStore: Sendable {
                 targetShardID: targetRoute.shardID, targetEpoch: targetRoute.epoch,
                 text: content.text, entities: entities, media: media
             ))
-            let mediaJSON = String(decoding: try JSONEncoder().encode(media.map(\.mediaID)), as: UTF8.self)
+            let mediaJSON = String(decoding: try ServerJSON.encode(media.map(\.mediaID)), as: UTF8.self)
             try await sql.raw("""
                 INSERT INTO im.message_forward_exports
                     (export_id, actor_user_id, operation_id, source_room_id, source_message_id,

@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import FluentKit
 import Foundation
@@ -36,7 +37,7 @@ package struct PostgresResourceRecoveryPersistence: ResourceRecoveryPersistence 
             .init(sessionID: row.sessionID, generation: row.generation,
                   actorUserID: row.actorUserID, deviceID: row.deviceID,
                   request: Result {
-                      try JSONDecoder().decode(ResourceUploadRequest.self, from: Data(row.requestText.utf8))
+                      try ServerJSON.decode(ResourceUploadRequest.self, from: Data(row.requestText.utf8))
                   })
         }
     }

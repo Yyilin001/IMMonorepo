@@ -246,7 +246,7 @@ package struct PostgresSocialRelationshipPersistence: Sendable {
         let inputs = counts.map {
             SocialSequenceReservationInput(userID: $0.key, sequenceCount: $0.value)
         }.sorted { $0.userID.uuidString < $1.userID.uuidString }
-        let data = try JSONEncoder().encode(inputs)
+        let data = try ServerJSON.encode(inputs)
         guard let json = String(data: data, encoding: .utf8) else {
             throw SocialRelationshipStoreError.corruptPersistenceState
         }

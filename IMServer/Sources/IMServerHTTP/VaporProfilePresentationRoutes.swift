@@ -116,7 +116,7 @@ public struct VaporProfilePresentationRoutes: Sendable {
     }
     private func input<Value:Decodable>(_ request:Request) async throws -> Value {
         guard let bytes=try await request.body.collect(),bytes.count<=4096 else { throw noStoreAbort(.contentTooLarge) }
-        do { return try await request.content.decode(Value.self,using:JSONDecoder()) } catch { throw noStoreAbort(.badRequest) }
+        do { return try await request.content.decode(Value.self,using:ServerJSON.makeDecoder()) } catch { throw noStoreAbort(.badRequest) }
     }
     private func noStoreAbort(_ status:HTTPResponse.Status) -> Abort { Abort(status,headers:[.cacheControl:"no-store"]) }
 
@@ -159,7 +159,7 @@ public struct VaporProfilePresentationRoutes: Sendable {
 
     /// 统一编码 JSON 响应体。
     private func response<T: Encodable>(_ value: T) throws -> Response {
-        let data = try JSONEncoder().encode(value)
+        let data = try ServerJSON.encode(value)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

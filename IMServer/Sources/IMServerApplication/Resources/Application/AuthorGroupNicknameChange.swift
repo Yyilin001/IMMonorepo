@@ -16,7 +16,7 @@ public struct AuthorGroupNicknameChange: Sendable, Equatable {
 
     package init?(event: DirectRoomLiveEvent) {
         guard event.groupMembershipRevision != nil, event.projectionKind == "group_capability",
-              event.payload.count <= 65_536, let payload = try? JSONDecoder().decode(Payload.self, from: event.payload),
+              event.payload.count <= 65_536, let payload = try? ServerJSON.decode(Payload.self, from: event.payload),
               payload.event_type == "group.nickname_changed", payload.room_sequence == event.roomSequence,
               let room = UUID(uuidString: payload.room_id), RoomID(uuid: room) == event.roomID,
               let user = UUID(uuidString: payload.target_user_id),
@@ -35,7 +35,7 @@ package struct AuthorRoomPermissionChange: Sendable {
     package let roomID: RoomID
     package init?(event: DirectRoomLiveEvent) {
         guard event.groupMembershipRevision != nil, event.payload.count <= 65_536,
-              let payload = try? JSONDecoder().decode(Payload.self, from: event.payload),
+              let payload = try? ServerJSON.decode(Payload.self, from: event.payload),
               payload.room_sequence == event.roomSequence,
               let room = UUID(uuidString: payload.room_id), RoomID(uuid: room) == event.roomID else { return nil }
         switch (event.projectionKind, payload.event_type) {

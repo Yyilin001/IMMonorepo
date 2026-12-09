@@ -36,11 +36,11 @@ package struct GroupJoinPageCursor: Codable {
     package func encoded() throws -> String {
         guard postgresTimestampMicrosecondsCanEncode(createdAtMicroseconds)
         else { throw GroupInvitationServiceError.corruptPersistenceState }
-        return try JSONEncoder().encode(self).base64EncodedString()
+        return try ServerJSON.encode(self).base64EncodedString()
     }
     package static func decode(_ value: String, roomID: UUID) throws -> Self {
         guard value.utf8.count <= 1_024, let data = Data(base64Encoded: value),
-              let cursor = try? JSONDecoder().decode(Self.self, from: data), cursor.roomID == roomID
+              let cursor = try? ServerJSON.decode(Self.self, from: data), cursor.roomID == roomID
         else { throw GroupInvitationServiceError.invalidRequest }
         return cursor
     }

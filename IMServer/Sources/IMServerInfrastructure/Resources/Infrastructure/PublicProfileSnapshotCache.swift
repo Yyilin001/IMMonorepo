@@ -66,7 +66,7 @@ actor PublicProfileSnapshotCache {
         for key in flight.keys where loading[key] == id { loading.removeValue(forKey: key) }
         guard !closed else { return }
         for (key, value) in loaded {
-            guard let cost = try? JSONEncoder().encode(value).count, cost <= 16 * 1_024 else { continue }
+            guard let cost = try? ServerJSON.encode(value).count, cost <= 16 * 1_024 else { continue }
             if let old = values.removeValue(forKey: key) { bytes -= old.bytes }
             while values.count >= 2_048 || bytes + cost > 4 * 1_024 * 1_024 {
                 guard let oldest = values.min(by: { $0.value.touched < $1.value.touched }) else { break }

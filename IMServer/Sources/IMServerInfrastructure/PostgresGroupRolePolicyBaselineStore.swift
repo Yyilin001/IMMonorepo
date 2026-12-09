@@ -53,8 +53,8 @@ public struct PostgresGroupRolePolicyBaselineStore: GroupRolePolicyBaselineReadi
             guard row.permissionRevision > 0, row.membershipRevision >= 0, row.roomSequence >= 0 else {
                 throw GroupRolePolicyBaselineError.corruptPersistenceState
             }
-            let rawRoles = try JSONDecoder().decode([String].self, from: Data((row.explicitRoles ?? "[]").utf8))
-            let permissions = try JSONDecoder().decode([PolicyPermission].self, from: Data((row.permissions ?? "[]").utf8))
+            let rawRoles = try ServerJSON.decode([String].self, from: Data((row.explicitRoles ?? "[]").utf8))
+            let permissions = try ServerJSON.decode([PolicyPermission].self, from: Data((row.permissions ?? "[]").utf8))
             let allowedRoles: Set<String> = [RoomMembershipRole.admin.rawValue, RoomMembershipRole.member.rawValue]
             guard Set(rawRoles).count == rawRoles.count, Set(rawRoles).isSubset(of: allowedRoles),
                   permissions.allSatisfy({ allowedRoles.contains($0.role) && GroupPermission(rawValue: $0.permission) != nil })

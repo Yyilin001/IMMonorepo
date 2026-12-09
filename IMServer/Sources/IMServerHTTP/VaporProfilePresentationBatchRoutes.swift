@@ -15,11 +15,11 @@ public struct VaporProfilePresentationBatchRoutes: Sendable {
         routes.post("api", "profile-presentations", "batch") { request async throws -> Response in
             let identity = try await request.authenticatedAccountIdentity(using: authenticator)
             do {
-                let input = try await request.content.decode(ProfilePresentationBatchRequest.self, using: JSONDecoder())
+                let input = try await request.content.decode(ProfilePresentationBatchRequest.self, using: ServerJSON.makeDecoder())
                 let value = try await service.read(input, actorUserID: identity.userID, deviceID: identity.deviceID)
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"; headers[.cacheControl] = "no-store"
-                return .init(status: .ok, headers: headers, body: .init(data: try JSONEncoder().encode(value)))
+                return .init(status: .ok, headers: headers, body: .init(data: try ServerJSON.encode(value)))
             } catch is DecodingError { throw Abort(.badRequest)
             } catch is ResourceValidationError { throw Abort(.badRequest)
             } catch ProfileViewReadError.invalidRequest { throw Abort(.badRequest)

@@ -156,7 +156,7 @@ package struct MessageProjectionState: Codable, Equatable, Sendable {
     }
 
     package func encodedPayloadJSON() throws -> String {
-        let encoder = JSONEncoder()
+        let encoder = ServerJSON.makeEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let value = String(data: try encoder.encode(self), encoding: .utf8) else {
             throw MessageProjectionStateError.invalidPayload
@@ -169,7 +169,7 @@ package struct MessageProjectionState: Codable, Equatable, Sendable {
             throw MessageProjectionStateError.invalidPayload
         }
         do {
-            self = try JSONDecoder().decode(Self.self, from: data)
+            self = try ServerJSON.decode(Self.self, from: data)
         } catch {
             throw MessageProjectionStateError.invalidPayload
         }

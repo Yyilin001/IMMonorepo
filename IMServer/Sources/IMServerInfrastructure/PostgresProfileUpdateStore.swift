@@ -197,7 +197,7 @@ public struct PostgresProfileUpdateStore: ProfileUpdateStore, OwnProfileReading 
     }
     private func operation(actorID: UUID, operationID: UUID, sql: any SQLDatabase) async throws -> ProfileOperationReceipt? {
         guard let row = try await sql.raw("SELECT receipt::text AS receipt, fingerprint_version, request_fingerprint, outcome_kind, result_revision FROM im.public_profile_update_operations WHERE actor_user_id=\(bind:actorID) AND operation_id=\(bind:operationID)").first(decoding: ProfileOperationRow.self) else { return nil }
-        let receipt = try JSONDecoder().decode(ProfileOperationReceipt.self, from: Data(row.receipt.utf8))
+        let receipt = try ServerJSON.decode(ProfileOperationReceipt.self, from: Data(row.receipt.utf8))
         guard receipt.actorUserID.uuidValue == actorID, receipt.operationID.uuidValue == operationID,
               row.fingerprintVersion > 0, Int16(receipt.fingerprint.version) == row.fingerprintVersion, receipt.fingerprint.digest == row.requestFingerprint else {
             throw ProfileUpdateError.corruptPersistenceState
@@ -215,7 +215,7 @@ public struct PostgresProfileUpdateStore: ProfileUpdateStore, OwnProfileReading 
         let milliseconds = resolvedAt.timeIntervalSince1970 * 1000
         guard milliseconds < Double(Int64.max) else { throw ProfileUpdateError.corruptPersistenceState }
         let receipt = try ProfileOperationReceipt(actorUserID: .init(uuid:actorID), operationID: .init(uuid:operationID), fingerprint: fingerprint, outcome: outcome, resolvedAtMilliseconds: UInt64(milliseconds))
-        let encoded = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+        let encoded = String(decoding: try ServerJSON.encode(receipt), as: UTF8.self)
         let kind: String
         let revision: Int64?
         switch outcome {

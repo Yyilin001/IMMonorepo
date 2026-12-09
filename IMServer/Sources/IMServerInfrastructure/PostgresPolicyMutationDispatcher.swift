@@ -56,7 +56,7 @@ package enum DurablePolicyMutation: Codable, Sendable {
     package var json: String { get throws { String(decoding: try Self.encoder().encode(self), as: UTF8.self) } }
 
     private static func encoder() -> JSONEncoder {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; return encoder
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]; return encoder
     }
 }
 
@@ -131,7 +131,7 @@ package struct PostgresPolicyMutationDispatcher: Sendable {
     }
 
     package func apply(context: PolicyMutationContext, change: PolicyAuthorizationChange) async throws -> Data {
-        let mutation = try JSONDecoder().decode(DurablePolicyMutation.self, from: Data(change.commandJSON.utf8))
+        let mutation = try ServerJSON.decode(DurablePolicyMutation.self, from: Data(change.commandJSON.utf8))
         try mutation.validate()
         try context.require(scope: mutation.scope, operationKey: mutation.operationKey, fingerprint: mutation.fingerprint)
         guard let sql = context.transaction as? any SQLDatabase,
@@ -150,7 +150,7 @@ package struct PostgresPolicyMutationDispatcher: Sendable {
             let store = try PostgresAccountDisableMutation(operatorPrincipal: frozen.operatorPrincipal)
             result = .disable(.init(try await store.applyPolicyOperation(frozen.validatedCommand(), occurredAt: clock.value, context: context)))
         }
-        return try JSONEncoder().encode(result)
+        return try ServerJSON.encode(result)
     }
 
     private struct Clock: Decodable { let value: Date }

@@ -19,7 +19,7 @@ package enum DirectRoomLogPayloadCodec {
         if message.entities.isEmpty {
             return encodePlainText(message, milliseconds: milliseconds)
         }
-        let encoder = JSONEncoder()
+        let encoder = ServerJSON.makeEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try? encoder.encode(Payload(message: message, milliseconds: milliseconds))
     }

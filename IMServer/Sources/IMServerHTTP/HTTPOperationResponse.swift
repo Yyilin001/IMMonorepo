@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import HTTPTypes
 import IMCore
@@ -5,7 +6,7 @@ import Vapor
 
 /// 操作接口共用的编解码与错误映射；身份、作用域和业务授权由各路由执行。
 func decodeOperationInput<T: Decodable>(_ request: Request) async throws -> T {
-    do { return try await request.content.decode(T.self, using: JSONDecoder()) }
+    do { return try await request.content.decode(T.self, using: ServerJSON.makeDecoder()) }
     catch is CancellationError { throw CancellationError() }
     catch { throw Abort(.badRequest, headers: [.cacheControl: "no-store"]) }
 }
@@ -14,7 +15,7 @@ func encodedOperationResponse<T: Encodable>(
     _ value: T, status: HTTPResponse.Status = .ok,
     headers: HTTPFields = [.cacheControl: "no-store", .contentType: "application/json"]
 ) throws -> Response {
-    .init(status: status, headers: headers, body: .init(data: try JSONEncoder().encode(value)))
+    .init(status: status, headers: headers, body: .init(data: try ServerJSON.encode(value)))
 }
 
 protocol HTTPOperationResult: Encodable, Sendable {

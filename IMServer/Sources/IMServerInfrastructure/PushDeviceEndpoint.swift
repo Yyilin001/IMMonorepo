@@ -322,7 +322,7 @@ extension PostgresPushDeviceEndpointStore: PushEndpointIntentStoring {
         case .enabled(let endpoint): value = .init(device: device, enabled: true, provider: endpoint.provider.rawValue, environment: endpoint.environment.rawValue, token: endpoint.token)
         case .disabled: value = .init(device: device, enabled: false, provider: nil, environment: nil, token: nil)
         }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         let digest = envelopeKey.intentDigest(try encoder.encode(value))
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw PushDeviceEndpointError.unavailable }

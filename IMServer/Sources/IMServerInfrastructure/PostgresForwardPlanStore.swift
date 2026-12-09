@@ -36,7 +36,7 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
         let rows = try await withBoundedPostgresStatement(database: database, deadline: .now + .seconds(10)) { sql in
             try await sql.raw("SELECT command_json::text AS command_json FROM im.forward_plan_operations WHERE resolved_json IS NULL AND next_action_at<=\(bind:clock()) ORDER BY next_action_at,actor_user_id,operation_id LIMIT \(bind:limit)").all(decoding: CommandRow.self)
         }
-        return try rows.map { try JSONDecoder().decode(ForwardPlanOperationCommand.self,from:Data($0.command_json.utf8)) }
+        return try rows.map { try ServerJSON.decode(ForwardPlanOperationCommand.self,from:Data($0.command_json.utf8)) }
     }
     public func deferNextAction(_ command:ForwardPlanOperationCommand) async throws {
         try await withBoundedPostgresStatement(database: database, deadline: .now + .seconds(10)) { sql in
@@ -142,13 +142,13 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
         let command_json: String; let progress_json: String; let resolved_json: String?
     }
     private func result(_ row: Row, command: ForwardPlanOperationCommand) throws -> ForwardPlanRecoveryResult {
-        let saved = try JSONDecoder().decode(ForwardPlanOperationCommand.self, from: Data(row.command_json.utf8))
+        let saved = try ServerJSON.decode(ForwardPlanOperationCommand.self, from: Data(row.command_json.utf8))
         guard try saved.fingerprint == command.fingerprint, try saved.identity == command.identity else { return .fingerprintConflict }
         if let json = row.resolved_json {
-            let resolved = try JSONDecoder().decode(ForwardPlanResolvedResult.self, from: Data(json.utf8))
+            let resolved = try ServerJSON.decode(ForwardPlanResolvedResult.self, from: Data(json.utf8))
             guard resolved.validates(command: command) else { throw ForwardPlanValidationError.invalidReceipt }; return .receipt(resolved)
         }
-        let progress = try JSONDecoder().decode(ForwardPlanProgress.self, from: Data(row.progress_json.utf8))
+        let progress = try ServerJSON.decode(ForwardPlanProgress.self, from: Data(row.progress_json.utf8))
         guard progress.validates(command: command) else { throw ForwardPlanValidationError.invalidProgress }; return .processing(progress)
     }
     private func initial(_ command: ForwardPlanOperationCommand, cancelled: Bool, now: UInt64) throws -> ForwardPlanProgress {
@@ -177,7 +177,7 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
     private func update(_ command: ForwardPlanOperationCommand, progress: ForwardPlanProgress, resolved: ForwardPlanResolvedResult?, sql: any SQLDatabase) async throws {
         try await sql.raw("UPDATE im.forward_plan_operations SET progress_json=\(bind: json(progress))::jsonb,resolved_json=\(bind: resolved.map { try json($0) })::jsonb WHERE actor_user_id=\(bind: try command.actorUserID.requireUUID()) AND operation_id=\(bind: try command.operationID.requireUUID()) AND resolved_json IS NULL").run()
     }
-    private func json<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
+    private func json<T: Encodable>(_ value: T) throws -> String { String(decoding: try ServerJSON.encode(value), as: UTF8.self) }
     private func milliseconds(_ value: Date) throws -> UInt64 {
         let ms = value.timeIntervalSince1970 * 1000
         guard ms.isFinite, ms > 0, ms < Double(Int64.max) else { throw ForwardPlanValidationError.invalidReceipt }

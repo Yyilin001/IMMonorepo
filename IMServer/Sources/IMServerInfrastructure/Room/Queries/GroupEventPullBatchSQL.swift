@@ -476,7 +476,7 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
             host_id: token.host.hostID.rawValue, incarnation: token.host.incarnationID,
             header_bytes: header + 64)
     }
-    let payload = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+    let payload = String(decoding: try ServerJSON.encode(values), as: UTF8.self)
     let distinctWindows = Set(inputs.map { Window(roomID: $0.roomID, cursor: $0.cursor, pageSize: $0.pageSize) })
     // Grouping pays for itself when it can remove a substantial share of scans.
     let sharesWindow = distinctWindows.count <= inputs.count / 2

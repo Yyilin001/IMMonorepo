@@ -40,7 +40,7 @@ enum AdminLocalDemo {
                 try await SchemaReadiness.verify(database: database)
                 let store = PostgresAdminStore(database: database)
                 try await store.verifySchema()
-                let accounts = try JSONDecoder().decode([AdminAccount].self, from: Data(contentsOf: URL(fileURLWithPath: accountsPath)))
+                let accounts = try ServerJSON.decode([AdminAccount].self, from: Data(contentsOf: URL(fileURLWithPath: accountsPath)))
                 let directory = PostgresPolicyOwnerDirectory(journal: .init(database: database),
                     dispatcher: .init(database: database, projectionDelivery: LocalDemoProjectionDelivery()))
                 owners = directory

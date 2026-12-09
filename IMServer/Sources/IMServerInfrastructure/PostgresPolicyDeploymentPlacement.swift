@@ -1,3 +1,4 @@
+import IMServerContracts
 import Crypto
 import Foundation
 import FluentKit
@@ -12,7 +13,7 @@ package struct PolicyOwnerPlacement: Sendable {
     private let assignments: [PolicyOwnerPlacementConfiguration.Owner]
     package init(_ configuration: PolicyOwnerPlacementConfiguration) throws {
         self.configuration = configuration
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         digest = Data(SHA256.hash(data: Data("im-policy-placement-sha256-v1\u{0}".utf8) + (try encoder.encode(configuration))))
         var slots = Array<PolicyOwnerPlacementConfiguration.Owner?>(repeating: nil, count: configuration.partitionCount)
         for owner in configuration.owners { for partition in owner.partitions { slots[partition] = owner } }

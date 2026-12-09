@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import Crypto
 import Foundation
@@ -44,7 +45,7 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         let claims=DeliveryClaims(reference:request.facts.reference,byteCount:request.facts.byteCount,
             sha256:request.facts.sha256,expiresAt:request.expiresAt.timeIntervalSince1970,audience:"resource-bytes-v1",method:"GET",
             backgroundDownloadAuthorization: grant)
-        let encrypted=try AES.GCM.seal(JSONEncoder().encode(claims),using:SymmetricKey(data:keys[keyID]!))
+        let encrypted=try AES.GCM.seal(ServerJSON.encode(claims),using:SymmetricKey(data:keys[keyID]!))
         guard let combined=encrypted.combined else { throw ResourceProviderError.configurationInvalid }
         let token=keyID+"."+combined.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
         var url=URLComponents(url:baseURL.appendingPathComponent("api/resource-bytes").appendingPathComponent(request.facts.reference.placementID.uuidString.lowercased()),resolvingAgainstBaseURL:false)!
@@ -126,7 +127,7 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         guard let encrypted=Data(base64Encoded:encoded),
               let box=try? AES.GCM.SealedBox(combined:encrypted),
               let plaintext=try? AES.GCM.open(box,using:SymmetricKey(data:key)),
-              let claims=try? JSONDecoder().decode(DeliveryClaims.self,from:plaintext),
+              let claims=try? ServerJSON.decode(DeliveryClaims.self,from:plaintext),
               claims.reference.placementID==placementID,claims.audience=="resource-bytes-v1",claims.method=="GET",
               claims.expiresAt>now().timeIntervalSince1970,claims.sha256.count==32,claims.byteCount>0,claims.byteCount<=maximumObjectBytes
         else { throw ResourceProviderError.notFound }

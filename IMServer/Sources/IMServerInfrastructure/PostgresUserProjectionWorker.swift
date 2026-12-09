@@ -304,10 +304,10 @@ public struct PostgresUserProjectionWorker: Sendable {
                 }
             }
         case "room_head":
-            let incoming = try JSONDecoder().decode(AccountRoomHead.self, from: record.payload)
+            let incoming = try ServerJSON.decode(AccountRoomHead.self, from: record.payload)
             key = try projectionKey(record.projectionKind, incoming.roomID.rawValue)
             if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try JSONDecoder().decode(AccountRoomHead.self, from: jsonData(prior.object))
+                let current = try ServerJSON.decode(AccountRoomHead.self, from: jsonData(prior.object))
                 if incoming.roomSequence < current.roomSequence { return }
                 if incoming.roomSequence == current.roomSequence {
                     guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
@@ -375,7 +375,7 @@ public struct PostgresUserProjectionWorker: Sendable {
                 }
             }
         case "favorite_snapshot":
-            let change = try JSONDecoder().decode(FavoriteSnapshotChange.self, from: record.payload)
+            let change = try ServerJSON.decode(FavoriteSnapshotChange.self, from: record.payload)
             key = try projectionKey(record.projectionKind, change.id.uuidString)
             if let item = change.snapshot {
                 guard item.id == change.id else { throw UserProjectionWorkerError.invalidPayload }
@@ -408,7 +408,7 @@ public struct PostgresUserProjectionWorker: Sendable {
 
     private struct PersonalPreferenceRevisionPayload:Decodable { let revision:UInt64 }
     private func personalPreferenceRevision(_ data:Data) throws -> UInt64 {
-        guard let value=try? JSONDecoder().decode(PersonalPreferenceRevisionPayload.self,from:data),
+        guard let value=try? ServerJSON.decode(PersonalPreferenceRevisionPayload.self,from:data),
               value.revision>0,value.revision<=UInt64(Int64.max) else { throw UserProjectionWorkerError.invalidPayload }
         return value.revision
     }
@@ -425,7 +425,7 @@ public struct PostgresUserProjectionWorker: Sendable {
     }
 
     private func receiptPreferences(_ data: Data) throws -> ReceiptPreferencesPayload {
-        guard let value = try? JSONDecoder().decode(ReceiptPreferencesPayload.self, from: data),
+        guard let value = try? ServerJSON.decode(ReceiptPreferencesPayload.self, from: data),
               value.revision > 0, value.revision <= UInt64(Int64.max), value.updatedAt >= 0 else {
             throw UserProjectionWorkerError.invalidPayload
         }
@@ -450,7 +450,7 @@ public struct PostgresUserProjectionWorker: Sendable {
     }
 
     private func directReceipt(_ data: Data) throws -> DirectReceiptPayload {
-        guard let value = try? JSONDecoder().decode(DirectReceiptPayload.self, from: data),
+        guard let value = try? ServerJSON.decode(DirectReceiptPayload.self, from: data),
               value.readThroughRoomSequence <= UInt64(Int64.max),
               value.readerPreferenceRevision <= UInt64(Int64.max),
               value.viewerPreferenceRevision <= UInt64(Int64.max),
@@ -489,7 +489,7 @@ public struct PostgresUserProjectionWorker: Sendable {
     }
 
     private func directProfile(_ data: Data) throws -> DirectProfilePayload {
-        guard let value = try? JSONDecoder().decode(DirectProfilePayload.self, from: data),
+        guard let value = try? ServerJSON.decode(DirectProfilePayload.self, from: data),
               value.revision > 0, value.revision <= UInt64(Int64.max),
               value.updatedAtMilliseconds >= 0, value.roomCreatedAtMilliseconds >= 0
         else { throw UserProjectionWorkerError.invalidPayload }
@@ -508,7 +508,7 @@ public struct PostgresUserProjectionWorker: Sendable {
     }
 
     private func sendingCapability(_ data: Data) throws -> SendingCapabilityPayload {
-        guard let value = try? JSONDecoder().decode(SendingCapabilityPayload.self, from: data),
+        guard let value = try? ServerJSON.decode(SendingCapabilityPayload.self, from: data),
               value.stateVersion > 0, value.stateVersion <= UInt64(Int64.max),
               value.updatedAtMilliseconds >= 0
         else { throw UserProjectionWorkerError.invalidPayload }
@@ -516,7 +516,7 @@ public struct PostgresUserProjectionWorker: Sendable {
     }
 
     private func ownReadWatermark(_ data: Data) throws -> OwnReadWatermarkPayload {
-        guard let value = try? JSONDecoder().decode(OwnReadWatermarkPayload.self, from: data),
+        guard let value = try? ServerJSON.decode(OwnReadWatermarkPayload.self, from: data),
               value.readThroughRoomSequence > 0,
               value.readThroughRoomSequence <= UInt64(Int64.max) else { throw UserProjectionWorkerError.invalidPayload }
         return value
@@ -547,7 +547,7 @@ public struct PostgresUserProjectionWorker: Sendable {
             enum CodingKeys: String, CodingKey { case value = "membership_revision" }
         }
         let revision: Int64
-        do { revision = try JSONDecoder().decode(Revision.self, from: record.payload).value }
+        do { revision = try ServerJSON.decode(Revision.self, from: record.payload).value }
         catch { throw UserProjectionWorkerError.invalidPayload }
         guard revision > 0 else { throw UserProjectionWorkerError.invalidPayload }
         let key = try projectionKey("room", roomValue)
@@ -788,7 +788,7 @@ extension PostgresUserProjectionWorker {
         for row in rows {
             do {
                 guard let json = row.payloadJSON else { throw UserProjectionWorkerError.invalidPayload }
-                let value = try JSONDecoder().decode(AccountRoomHead.self, from: Data(json.utf8))
+                let value = try ServerJSON.decode(AccountRoomHead.self, from: Data(json.utf8))
                 let key = try SnapshotProjectionKey(projectionKind: "room_head", entityKey: value.roomID.rawValue)
                 heads.append(.init(row: row, value: value, key: key.entityKey))
             } catch {
@@ -816,7 +816,7 @@ extension PostgresUserProjectionWorker {
         let revoked = Set(states.filter(\.revoked).map(\.entity_key))
         for state in states {
             if let json = state.payload_json {
-                current[state.entity_key] = try JSONDecoder().decode(AccountRoomHead.self, from: Data(json.utf8))
+                current[state.entity_key] = try ServerJSON.decode(AccountRoomHead.self, from: Data(json.utf8))
             }
         }
         struct Version {

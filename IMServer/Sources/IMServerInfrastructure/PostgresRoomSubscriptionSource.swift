@@ -114,7 +114,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
             }
             let policy: RoomSubscriptionSourceRecord.RecipientPolicy
             if let eligibleJSON = row.eligible_json {
-                let eligible = Set(try JSONDecoder().decode([UUID].self, from: Data(eligibleJSON.utf8)).map { UserID(uuid: $0) })
+                let eligible = Set(try ServerJSON.decode([UUID].self, from: Data(eligibleJSON.utf8)).map { UserID(uuid: $0) })
                 guard eligible.isSubset(of: trackedUserIDs) else { throw RoomSubscriptionSourceError.corruptPersistence }
                 policy = .explicit(eligible)
             } else { policy = .currentAuthorized }
@@ -237,7 +237,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
         """
     }
     private func decodeMembers(_ json: String, requested: Set<UserID>) throws -> [RoomSubscriptionSourceMember] {
-        let rows = try JSONDecoder().decode([MemberRow].self, from: Data(json.utf8))
+        let rows = try ServerJSON.decode([MemberRow].self, from: Data(json.utf8))
         let members = rows.map { RoomSubscriptionSourceMember(userID: UserID(uuid: $0.userID),
             memberRevision: $0.memberRevision, authorized: $0.authorized) }
         guard Set(members.map(\.userID)) == requested, members.count == requested.count,

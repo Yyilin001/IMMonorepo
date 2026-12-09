@@ -95,7 +95,7 @@ public struct HMACAccountAssertionIssuer: DeviceBoundAccountAssertionVerifier, S
             expiresAtMilliseconds: expiresAtMilliseconds,
             credentialRevision: credentialRevision
         )
-        let payload = try JSONEncoder().encode(claims)
+        let payload = try ServerJSON.encode(claims)
         let encodedPayload = base64URL(payload)
         let signature = HMAC<SHA256>.authenticationCode(for: Data(encodedPayload.utf8), using: SymmetricKey(data: rawKey))
         return "a1.\(encodedPayload).\(base64URL(Data(signature)))"
@@ -133,7 +133,7 @@ public struct HMACAccountAssertionIssuer: DeviceBoundAccountAssertionVerifier, S
               let payload = decodeBase64URL(String(parts[1])),
               let signature = decodeBase64URL(String(parts[2])),
               HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: Data(parts[1].utf8), using: SymmetricKey(data: rawKey)),
-              let claims = try? JSONDecoder().decode(Claims.self, from: payload),
+              let claims = try? ServerJSON.decode(Claims.self, from: payload),
               claims.credentialRevision > 0,
               let userID = try? UserID(claims.userID),
               let assertionDeviceID = try? DeviceID(claims.deviceID)

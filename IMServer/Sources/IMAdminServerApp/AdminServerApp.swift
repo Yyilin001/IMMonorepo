@@ -138,7 +138,7 @@ enum IMAdminServerApp {
             try await store.verifySchema()
             let accountData = try Data(contentsOf: URL(fileURLWithPath: configuration.accountsFile))
             guard accountData.count <= 65_536 else { throw AdminError.invalidInput }
-            let accounts = try JSONDecoder().decode([AdminAccount].self, from: accountData)
+            let accounts = try ServerJSON.decode([AdminAccount].self, from: accountData)
             let policyOwners = try await caller.policyMutationExecutor()
             let service = try AdminService(accounts: accounts, store: store, passwords: passwords) { principal, command in
                 try await PostgresAccountDisableService(operatorPrincipal: principal, policyOwners: policyOwners).disable(command)

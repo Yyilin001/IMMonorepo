@@ -1320,7 +1320,7 @@ func receiptTombstoneSourceEventID(operationID: UUID, roomID: UUID) -> UUID {
         bytes[12], bytes[13], bytes[14], bytes[15]
     ))
 }
-private func receiptCursor(_ value: String) throws -> ReceiptCursor { guard let data = Data(base64Encoded: value), let result = try? JSONDecoder().decode(ReceiptCursor.self, from: data) else { throw ReadReceiptStoreError.invalidRequest }; return result }
+private func receiptCursor(_ value: String) throws -> ReceiptCursor { guard let data = Data(base64Encoded: value), let result = try? ServerJSON.decode(ReceiptCursor.self, from: data) else { throw ReadReceiptStoreError.invalidRequest }; return result }
 private func receiptCursorString(
     roomID: UUID,
     messageID: UUID,
@@ -1329,7 +1329,7 @@ private func receiptCursorString(
     readThroughRoomSequence: Int64,
     userID: UUID
 ) throws -> String {
-    let encoded = try JSONEncoder().encode(ReceiptCursor(
+    let encoded = try ServerJSON.encode(ReceiptCursor(
         version: 3,
         roomID: roomID,
         messageID: messageID,
@@ -1344,7 +1344,7 @@ private func receiptCursorString(
 
 private func receiptUnsigned(_ value: Int64) throws -> UInt64 { guard value > 0 else { throw ReadReceiptStoreError.corruptPersistenceState }; return UInt64(value) }
 private func receiptUUIDJSON(_ values: [UUID]) throws -> String {
-    let data = try JSONEncoder().encode(values.map(\.uuidString))
+    let data = try ServerJSON.encode(values.map(\.uuidString))
     guard let result = String(data: data, encoding: .utf8) else {
         throw ReadReceiptStoreError.corruptPersistenceState
     }

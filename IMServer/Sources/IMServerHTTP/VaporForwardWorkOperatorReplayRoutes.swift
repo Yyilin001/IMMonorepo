@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import Foundation
 import Vapor
@@ -57,7 +58,7 @@ public struct VaporForwardWorkOperatorReplayRoutes: Sendable {
             } catch ForwardWorkReplayError.ownerChanged { throw Abort(.conflict)
             } catch ForwardWorkReplayError.idempotencyConflict { throw Abort(.conflict)
             } catch { throw Abort(.serviceUnavailable) }
-            let data = try JSONEncoder().encode(DurableWorkReplayHTTPResponse(result))
+            let data = try ServerJSON.encode(DurableWorkReplayHTTPResponse(result))
             var headers = HTTPFields()
             headers[.contentType] = "application/json"
             headers[.cacheControl] = "no-store"

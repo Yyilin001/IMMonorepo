@@ -141,13 +141,13 @@ public struct PasswordAccountRoutes: Sendable {
     }
 
     private func conflictResponse(code: String) throws -> Response {
-        let data = try JSONEncoder().encode(["code": code])
+        let data = try ServerJSON.encode(["code": code])
         return .init(status: .conflict, headers: [.contentType: "application/json", .cacheControl: "no-store", .pragma: "no-cache"], body: .init(data: data))
     }
 
     /// 返回 no-store JSON。
     private func noStoreJSONResponse(_ response: AccountAssertionHTTPResponse) throws -> Response {
-        let data = try JSONEncoder().encode(response)
+        let data = try ServerJSON.encode(response)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

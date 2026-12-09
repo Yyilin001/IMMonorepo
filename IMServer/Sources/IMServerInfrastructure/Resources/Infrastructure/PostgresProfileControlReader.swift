@@ -15,7 +15,7 @@ struct PostgresProfileControlReader: Sendable {
         self.database = database
         profiles = .init { keys, deadline in
             guard let sql = database as? any SQLDatabase, ContinuousClock.now < deadline else { throw ProfileControlBatchError.deadlineExceeded }
-            let payload = String(decoding: try JSONEncoder().encode(keys), as: UTF8.self)
+            let payload = String(decoding: try ServerJSON.encode(keys), as: UTF8.self)
             let rows = try await sql.raw("""
                 SELECT p.user_id,p.revision,p.public_handle,p.display_name,p.account_kind
                 FROM jsonb_to_recordset(\(bind: payload)::jsonb) x("userID" uuid,revision bigint)
@@ -41,7 +41,7 @@ struct PostgresProfileControlReader: Sendable {
     }
 
     static func payload(_ requests: [ProfileControlRequest]) throws -> Data {
-        try JSONEncoder().encode(requests.enumerated().flatMap { request, input in
+        try ServerJSON.encode(requests.enumerated().flatMap { request, input in
             input.keys.enumerated().map { key, value in
                 Input(request_ordinal: request, key_ordinal: key, actor_user_id: input.actor.rawValue,
                     device_id: input.device.rawValue, target_user_id: value.userID.rawValue)
@@ -119,7 +119,7 @@ struct PostgresProfileControlReader: Sendable {
             ORDER BY input.request_ordinal,input.key_ordinal
             """).all(decoding: Row.self)
         guard rows.count == requests.reduce(0, { $0 + $1.keys.count }),
-              try JSONEncoder().encode(rows).count <= 256 * 1024
+              try ServerJSON.encode(rows).count <= 256 * 1024
         else { throw ProfileViewReadError.corruptPersistenceState }
         let identities = try await profiles.read(Array(Set(rows.compactMap(\.profileKey))), deadline: deadline)
         var offset = 0

@@ -54,7 +54,7 @@ public struct RoomActorApplicationConfiguration: Sendable {
         guard let path = environment.value(for: "IM_ROOM_ACTOR_CONFIGURATION_FILE"),
               !path.isEmpty else { throw RoomActorApplicationConfigurationError.missingConfiguration }
         let bytes = try Self.readFile(path, maximumBytes: 1_048_576)
-        try self.init(document: JSONDecoder().decode(Document.self, from: bytes),
+        try self.init(document: ServerJSON.decode(Document.self, from: bytes),
                       hostsRooms: hostsRooms, configuredShardIDs: configuredShardIDs,
                       batchWaitMilliseconds: batchWaitMilliseconds)
         configurationPath = path
@@ -68,7 +68,7 @@ public struct RoomActorApplicationConfiguration: Sendable {
               let owner = fixedRealtimeOwnerNodeID else { return previous }
         let bytes = try Self.readFile(path, maximumBytes: 1_048_576)
         guard bytes != previous else { return previous }
-        let doc = try JSONDecoder().decode(Document.self, from: bytes)
+        let doc = try ServerJSON.decode(Document.self, from: bytes)
         guard doc.singleCore == true, doc.serviceID == signer.serviceID.rawValue,
               doc.peers.count == 1, doc.peers[0].hostID == core.hostID.uuidValue,
               doc.peers[0].serviceID == core.serviceID.rawValue,

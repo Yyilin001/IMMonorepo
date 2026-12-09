@@ -38,7 +38,7 @@ package struct MessageEditReplacement: Codable, Equatable, Sendable {
     /// - Returns: UTF-8 JSON 字符串。
     /// - Throws: 编码失败时抛出。
     package func encodedJSON() throws -> String {
-        let encoder = JSONEncoder()
+        let encoder = ServerJSON.makeEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try encoder.encode(self), as: UTF8.self)
     }
@@ -60,7 +60,7 @@ package struct MessageEditReplacement: Codable, Equatable, Sendable {
                 let message_id: String; let room_id: String; let message_revision: UInt64
                 let room_sequence: UInt64; let text: String; let entities: [MessageEntity]
             }
-            let decoder = JSONDecoder()
+            let decoder = ServerJSON.makeDecoder()
             let header = try decoder.decode(Header.self, from: JSONSerialization.data(withJSONObject: object))
             let value = try decoder.decode(Self.self, from: JSONSerialization.data(withJSONObject: raw, options: [.fragmentsAllowed]))
             guard value.schemaVersion == 1, value.acceptedMembershipRevision >= 0,

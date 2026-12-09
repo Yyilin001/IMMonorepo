@@ -9,7 +9,7 @@ func resolveDirectReadReceiptCandidate(
     _ event: UserStateEvent, sql: any SQLDatabase, schema: String
 ) async throws -> Data {
     guard schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
-          let candidate = try? JSONDecoder().decode(DirectReadCandidate.self, from: Data(event.payloadJSON.utf8)),
+          let candidate = try? ServerJSON.decode(DirectReadCandidate.self, from: Data(event.payloadJSON.utf8)),
           let viewer = event.userID.uuidValue,
           candidate.readerUserID != viewer,
           candidate.readThroughRoomSequence >= 0 else {

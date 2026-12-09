@@ -271,7 +271,7 @@ public struct VaporDeviceCredentialRoutes: Sendable {
 
     /// no-store JSON 响应，防止凭证信息被缓存。
     private func noStoreJSONResponse(_ response: DeviceCredentialIssueHTTPResponse) throws -> Response {
-        let data = try JSONEncoder().encode(response)
+        let data = try ServerJSON.encode(response)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

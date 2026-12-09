@@ -169,7 +169,7 @@ public struct PostgresMemberAdministrationStore:Sendable {
         return try .init(roomID:intent.roomID,actorUserID:intent.actorUserID,operationID:intent.operationID,action:action,targetUserID:intent.targetUserID,muteUntil:until,reasonCode:intent.reasonCode)
     }
     private func milliseconds(_ date:Date) throws -> UInt64 { let value=date.timeIntervalSince1970*1000;guard value.isFinite,value>0,value<Double(Int64.max) else { throw MemberAdministrationValidationError.invalidReceipt };return UInt64(value) }
-    private func json<T:Encodable>(_ value:T) throws -> String { String(decoding:try JSONEncoder().encode(value),as:UTF8.self) }
+    private func json<T:Encodable>(_ value:T) throws -> String { String(decoding:try ServerJSON.encode(value),as:UTF8.self) }
     private struct PayloadRow:Decodable { let payload:String }
     private struct RoomRow:Decodable { let kind:String;let membership_revision:Int64 }
     private struct MemberRow:Decodable { let role:String;let joined_revision:Int64 }

@@ -20,7 +20,7 @@ public struct ForwardExport: Equatable, Sendable {
     /// - Throws: 编码失败，或生成的载荷不满足导出约束时抛出
     ///   ``ForwardExportError/corruptPersistenceState``。
     package init(intent: ForwardExportIntent) throws {
-        let encoder = JSONEncoder()
+        let encoder = ServerJSON.makeEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = try encoder.encode(intent)
         try self.init(payload: payload, digest: Data(SHA256.hash(data: payload)))
@@ -40,7 +40,7 @@ public struct ForwardExport: Equatable, Sendable {
         guard !payload.isEmpty, payload.count <= 1_048_576,
               digest.count == 32, Data(SHA256.hash(data: payload)) == digest
         else { throw ForwardExportError.corruptPersistenceState }
-        let intent = try JSONDecoder().decode(ForwardExportIntent.self, from: payload)
+        let intent = try ServerJSON.decode(ForwardExportIntent.self, from: payload)
         guard intent.version == 1, intent.sourceRevision > 0,
               intent.sourceEpoch >= 0, intent.targetEpoch >= 0,
               !intent.sourceShardID.isEmpty, !intent.targetShardID.isEmpty,

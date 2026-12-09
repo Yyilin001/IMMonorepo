@@ -286,7 +286,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
       }
       try await presentationLock(scope: presentationOperationLockKey(command.identity), sql: sql)
       if let row = try await readReceipt(.alias, identity: command.identity, sql: sql) {
-        let receipt = try JSONDecoder().decode(
+        let receipt = try ServerJSON.decode(
           ContactAliasUpdateReceipt.self, from: Data(row.payload.utf8))
         try validatePresentationReceipt(
           identity: receipt.identity, fingerprint: receipt.fingerprint, row: row)
@@ -349,7 +349,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
       }
       try await presentationLock(scope: presentationOperationLockKey(request.identity), sql: sql)
       if let row = try await readReceipt(.alias, identity: request.identity, sql: sql) {
-        let receipt = try JSONDecoder().decode(
+        let receipt = try ServerJSON.decode(
           ContactAliasUpdateReceipt.self, from: Data(row.payload.utf8))
         try validatePresentationReceipt(
           identity: receipt.identity, fingerprint: receipt.fingerprint, row: row)
@@ -384,7 +384,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
       }
       try await prepareNickname(identity: command.identity, roomID: command.roomID, sql: sql)
       if let row = try await readReceipt(.nickname, identity: command.identity, sql: sql) {
-        let receipt = try JSONDecoder().decode(
+        let receipt = try ServerJSON.decode(
           GroupNicknameUpdateReceipt.self, from: Data(row.payload.utf8))
         try validatePresentationReceipt(
           identity: receipt.identity, fingerprint: receipt.fingerprint, row: row)
@@ -461,7 +461,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
       }
       try await prepareNickname(identity: request.identity, roomID: roomID, sql: sql)
       if let row = try await readReceipt(.nickname, identity: request.identity, sql: sql) {
-        let receipt = try JSONDecoder().decode(
+        let receipt = try ServerJSON.decode(
           GroupNicknameUpdateReceipt.self, from: Data(row.payload.utf8))
         try validatePresentationReceipt(
           identity: receipt.identity, fingerprint: receipt.fingerprint, row: row)
@@ -515,7 +515,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
     guard let operation = UUID(uuidString: identity.operation.rawOperationID) else {
       throw ProfilePresentationError.corruptPersistenceState
     }
-    let payload = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+    let payload = String(decoding: try ServerJSON.encode(receipt), as: UTF8.self)
     try await sql.raw(
       "INSERT INTO im.\(unsafeRaw:table.rawValue)(identity_key,actor_user_id,operation_id,fingerprint_version,request_fingerprint,receipt,created_at,\(unsafeRaw:table.entityColumn)) VALUES(\(bind:identity.storageKey),\(bind:uuid(identity.accountID)),\(bind:operation),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:payload)::jsonb,\(bind:time),\(bind:presentationEntityUUID(identity)))"
     ).run()

@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import Logging
 import IMActorContracts
@@ -15,7 +16,7 @@ public enum SendPathTraceLogging {
             let slow = snapshot.durationMilliseconds >= 100
             let sampled = snapshot.operations.contains { UUID(uuidString: $0)?.uuid.0 ?? 1 < 4 }
             let maintenance = snapshot.segment == "host_maintenance" && snapshot.durationMilliseconds >= 10
-            guard slow || sampled || maintenance, let data = try? JSONEncoder().encode(snapshot),
+            guard slow || sampled || maintenance, let data = try? ServerJSON.encode(snapshot),
                   let spans = String(data: data, encoding: .utf8) else { return }
             logger.log(level: slow ? .warning : .notice, "Send path trace",
                        metadata: ["send_path": .string(spans)])

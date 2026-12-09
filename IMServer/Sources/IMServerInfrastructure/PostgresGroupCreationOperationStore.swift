@@ -151,7 +151,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
     private func sqlDatabase(_ database: any Database) throws -> any SQLDatabase { guard let sql = database as? any SQLDatabase else { throw GroupMessagingStoreError.corruptPersistenceState }; return sql }
     private func operationUUID(_ intent: GroupCreationIntent) throws -> UUID { try intent.identity.operation.rawOperationID.requireUUID() }
     private func milliseconds(_ now: Date) throws -> UInt64 { guard postgresTimestampCanEncode(now) else { throw GroupMessagingStoreError.corruptPersistenceState }; guard let value=UInt64(exactly:try gatewayMilliseconds(now)) else { throw GroupMessagingStoreError.corruptPersistenceState }; return value }
-    private func json<T: Encodable>(_ value: T) throws -> String { guard let result = String(data: try JSONEncoder().encode(value), encoding: .utf8) else { throw GroupMessagingStoreError.corruptPersistenceState }; return result }
+    private func json<T: Encodable>(_ value: T) throws -> String { guard let result = String(data: try ServerJSON.encode(value), encoding: .utf8) else { throw GroupMessagingStoreError.corruptPersistenceState }; return result }
     private func lock(_ intent: GroupCreationIntent, sql: any SQLDatabase) async throws {
         // Actor lock bounds concurrent draft admission; operation lock is shared by every transition.
         try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: "group-creation/" + intent.identity.accountID.rawValue),0))").run()
@@ -168,7 +168,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
         let rows = try await sql.raw("SELECT page_offset AS offset,page_fingerprint::text AS fingerprint,members::text AS members FROM im.group_creation_pages WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent)) ORDER BY page_offset LIMIT 196").all(decoding: PageRow.self)
         var expected = 0
         return try rows.map { row in
-            let members = try JSONDecoder().decode([UserID].self, from: Data(row.members.utf8))
+            let members = try ServerJSON.decode([UserID].self, from: Data(row.members.utf8))
             guard row.offset == expected, !members.isEmpty, members.count <= 512, expected + members.count <= intent.initialMemberCount else { throw GroupMessagingStoreError.corruptPersistenceState }
             let fingerprint = try decodePersistenceJSON(OperationFingerprint.self, from: row.fingerprint)
             let page = try GroupCreationAppendRequest(intent: intent, offset: expected, memberUserIDs: members)
@@ -183,7 +183,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
     private func result(_ row: Row, intent: GroupCreationIntent, sql: any SQLDatabase) async throws -> GroupCreationOperationResult {
         guard try matches(row, intent: intent) else { return .fingerprintConflict }
         if let encoded = row.receipt {
-            let receipt = try JSONDecoder().decode(GroupCreationReceipt.self, from: Data(encoded.utf8)); guard receipt.validates(intent: intent) else { throw GroupMessagingStoreError.corruptPersistenceState }; return .receipt(receipt)
+            let receipt = try ServerJSON.decode(GroupCreationReceipt.self, from: Data(encoded.utf8)); guard receipt.validates(intent: intent) else { throw GroupMessagingStoreError.corruptPersistenceState }; return .receipt(receipt)
         }
         let members = try await pages(intent, sql: sql).flatMap(\.members)
         guard members.count == row.count, let phase = GroupCreationPhase(rawValue: row.phase) else { throw GroupMessagingStoreError.corruptPersistenceState }

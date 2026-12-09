@@ -174,7 +174,7 @@ struct PostgresRoomMediaAuthorizationAdapter: Sendable {
                     actor: request.actorUserID.rawValue, kind: request.roomKind.rawValue, target: target.rawValue)
             }
         }
-        let encoded = try JSONEncoder().encode(input)
+        let encoded = try ServerJSON.encode(input)
         guard encoded.count <= 64 * 1_024 else { throw RoomCallFailure.notAccepted(.invalidRequest) }
         let payload = String(decoding: encoded, as: UTF8.self)
         return try await ownedSnapshot { sql, validUntil in
@@ -239,7 +239,7 @@ struct PostgresRoomMediaAuthorizationAdapter: Sendable {
             guard rows.allSatisfy({ $0.shardID == token.owner.shardID && $0.ownerEpoch == token.owner.epoch }) else {
                 throw RoomActorStateError.ownerChanged
             }
-            guard rows.count == input.count, try JSONEncoder().encode(rows).count <= 256 * 1_024 else {
+            guard rows.count == input.count, try ServerJSON.encode(rows).count <= 256 * 1_024 else {
                 throw RoomWriteStoreError.corruptPersistenceState
             }
             for (expected, row) in zip(input, rows) {

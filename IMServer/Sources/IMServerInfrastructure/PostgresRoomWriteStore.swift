@@ -667,7 +667,7 @@ func roomLogReduction(
 
 func mentionTargetJSON(_ userIDs: [UUID]) throws -> String {
     let values = userIDs.map(\.uuidString)
-    let data = try JSONEncoder().encode(values)
+    let data = try ServerJSON.encode(values)
     guard let json = String(data: data, encoding: .utf8) else {
         throw RoomWriteStoreError.corruptPersistenceState
     }
@@ -675,7 +675,7 @@ func mentionTargetJSON(_ userIDs: [UUID]) throws -> String {
 }
 
 func roomWriteJSON<Value: Encodable>(_ value: Value) throws -> String {
-    let data = try JSONEncoder().encode(value)
+    let data = try ServerJSON.encode(value)
     guard let json = String(data: data, encoding: .utf8) else {
         throw RoomWriteStoreError.corruptPersistenceState
     }

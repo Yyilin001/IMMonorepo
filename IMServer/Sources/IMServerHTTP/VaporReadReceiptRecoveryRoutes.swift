@@ -14,12 +14,12 @@ public struct VaporReadReceiptRecoveryRoutes:Sendable {
             let noStore:HTTPFields = [.cacheControl:"no-store"]
             guard let raw = request.parameters.get("roomID"),let room = UUID(uuidString:raw) else { throw Abort(.badRequest,headers:noStore) }
             let input:ReadReceiptRecoveryRequest
-            do { input = try await request.content.decode(ReadReceiptRecoveryRequest.self,using:JSONDecoder()) }
+            do { input = try await request.content.decode(ReadReceiptRecoveryRequest.self,using:ServerJSON.makeDecoder()) }
             catch { throw Abort(.badRequest,headers:noStore) }
             guard input.command.actorUserID == identity.userID,input.command.roomID == RoomID(uuid:room) else { throw Abort(.forbidden,headers:noStore) }
             do {
                 let result = try await queries.recoverReadReceipt(input)
-                return .init(status:.ok,headers:[.cacheControl:"no-store",.contentType:"application/json"],body:.init(data:try JSONEncoder().encode(result)))
+                return .init(status:.ok,headers:[.cacheControl:"no-store",.contentType:"application/json"],body:.init(data:try ServerJSON.encode(result)))
             } catch { throw Abort(.serviceUnavailable,headers:noStore) }
         }
     }

@@ -214,7 +214,7 @@ public struct PostgresRealtimePartitionLeaseStore: RealtimePartitionLeaseStore {
         return sql
     }
     private func encode<T: Encodable>(_ value: T) throws -> String {
-        guard let string = String(data: try JSONEncoder().encode(value), encoding: .utf8) else {
+        guard let string = String(data: try ServerJSON.encode(value), encoding: .utf8) else {
             throw RealtimePartitionStoreError.corruptPersistenceState
         }
         return string

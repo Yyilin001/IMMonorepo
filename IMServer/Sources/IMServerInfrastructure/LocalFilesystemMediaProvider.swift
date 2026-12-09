@@ -452,7 +452,7 @@ public actor LocalFilesystemMediaProvider: LocalMediaByteServing, MediaObjectPro
             expiresAtMilliseconds: milliseconds, backgroundAuthorization: backgroundAuthorization,
             backgroundDownloadAuthorization: backgroundDownloadAuthorization
         )
-        let payload = try JSONEncoder().encode(claims)
+        let payload = try ServerJSON.encode(claims)
         let encodedPayload = Self.base64URL(payload)
         let signature = HMAC<SHA256>.authenticationCode(
             for: Data(encodedPayload.utf8),
@@ -488,7 +488,7 @@ public actor LocalFilesystemMediaProvider: LocalMediaByteServing, MediaObjectPro
                 authenticating: Data(parts[1].utf8),
                 using: SymmetricKey(data: signingKey)
               ),
-              let claims = try? JSONDecoder().decode(TargetClaims.self, from: payload),
+              let claims = try? ServerJSON.decode(TargetClaims.self, from: payload),
               claims.kind == kind.rawValue,
               claims.mediaID == mediaID.rawValue
         else { throw LocalFilesystemMediaProviderError.invalidTarget }
@@ -547,7 +547,7 @@ public actor LocalFilesystemMediaProvider: LocalMediaByteServing, MediaObjectPro
     private nonisolated static func performBlocking<Value: Sendable>(
         _ operation: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
-        try await Task.detached(priority: .utility, operation: operation).value
+        try await runCancellableBlockingIO(operation)
     }
 
     private nonisolated static func base64URL(_ data: Data) -> String {

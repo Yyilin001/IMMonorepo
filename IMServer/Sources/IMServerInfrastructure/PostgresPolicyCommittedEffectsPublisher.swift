@@ -14,13 +14,13 @@ package struct PostgresPolicyCommittedEffectsPublisher: Sendable {
     }
     package func publish(_ notification: PolicyCommitNotification) async throws {
         let change = try await journal.committedPublication(notification)
-        let mutation = try JSONDecoder().decode(DurablePolicyMutation.self, from: Data(change.commandJSON.utf8))
+        let mutation = try ServerJSON.decode(DurablePolicyMutation.self, from: Data(change.commandJSON.utf8))
         try mutation.validate()
         guard try mutation.scope.key == change.scopeKey, mutation.operationKey == change.operationKey,
               try mutation.fingerprint == change.fingerprint, let receipt = change.receipt else {
             throw PolicyAuthorizationLifecycleError.corruptPersistence
         }
-        let result = try JSONDecoder().decode(PolicyMutationResult.self, from: receipt)
+        let result = try ServerJSON.decode(PolicyMutationResult.self, from: receipt)
         var requests: [UserShardProjectionDeliveryRequest] = []
         switch (mutation, result) {
         case (.social(let command), .social(let result)):

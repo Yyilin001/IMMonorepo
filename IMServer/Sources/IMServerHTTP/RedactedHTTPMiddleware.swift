@@ -1,3 +1,4 @@
+import IMServerContracts
 import Foundation
 import Logging
 import Vapor
@@ -70,7 +71,7 @@ private struct RedactedErrorMiddleware: Middleware {
             headers[.pragma] = "no-cache"
             headers.contentType = .json
             let envelope = HTTPErrorEnvelope(error: true, reason: reason)
-            let body = try JSONEncoder().encode(envelope)
+            let body = try ServerJSON.encode(envelope)
             return Response(status: status, headers: headers, body: .init(data: body))
         }
     }

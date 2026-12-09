@@ -53,7 +53,7 @@ final class ClamAVProcess: @unchecked Sendable {
             let deadline = Task { [self] in
                 do { try await Task.sleep(for: .seconds(timeout)); stop() } catch { }
             }
-            let bytes = await Task.detached(priority: .utility) { [self] in
+            let bytes = await runCancellableBlockingIO { [self] in
                 var bytes = Data()
                 do {
                     while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
@@ -62,10 +62,10 @@ final class ClamAVProcess: @unchecked Sendable {
                     }
                 } catch { stop() }
                 return bytes
-            }.value
-            await Task.detached { [termination] in
+            }
+            await runCancellableBlockingIO { [termination] in
                 for await _ in termination { break }
-            }.value
+            }
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

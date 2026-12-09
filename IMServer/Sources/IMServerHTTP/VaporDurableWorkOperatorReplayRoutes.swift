@@ -1,3 +1,4 @@
+import IMServerContracts
 import IMServerApplication
 import Foundation
 import IMCore
@@ -177,7 +178,7 @@ public struct VaporDurableWorkOperatorReplayRoutes: Sendable {
     }
 
     private func noStoreJSON(_ response: DurableWorkReplayHTTPResponse) throws -> Response {
-        let data = try JSONEncoder().encode(response)
+        let data = try ServerJSON.encode(response)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

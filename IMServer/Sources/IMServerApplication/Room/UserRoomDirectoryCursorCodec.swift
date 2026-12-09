@@ -18,7 +18,7 @@ public struct UserRoomDirectoryCursorCodec: Sendable {
         guard userID.uuidValue != nil, !topologyGeneration.isEmpty, topologyGeneration.utf8.count <= 128,
               after == nil || after?.uuidValue != nil
         else { throw RoomRecoveryReadError.invalidCursor }
-        let payload = try JSONEncoder().encode(Payload(version: 1, userID: userID.rawValue,
+        let payload = try ServerJSON.encode(Payload(version: 1, userID: userID.rawValue,
             topology: topologyGeneration, storeIndex: 0, after: after?.rawValue))
         let signature = Data(HMAC<SHA256>.authenticationCode(for: payload, using: key))
         let result = payload.base64EncodedString() + "." + signature.base64EncodedString()
@@ -32,7 +32,7 @@ public struct UserRoomDirectoryCursorCodec: Sendable {
         guard components.count == 2, let payload = Data(base64Encoded: String(components[0])),
               let signature = Data(base64Encoded: String(components[1])),
               HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: payload, using: key),
-              let value = try? JSONDecoder().decode(Payload.self, from: payload), value.version == 1,
+              let value = try? ServerJSON.decode(Payload.self, from: payload), value.version == 1,
               let encodedUser = try? UserID(value.userID), encodedUser == userID
         else { throw RoomRecoveryReadError.invalidCursor }
         guard !value.topology.isEmpty, value.topology.utf8.count <= 128 else { throw RoomRecoveryReadError.invalidCursor }

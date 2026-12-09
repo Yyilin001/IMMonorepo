@@ -70,7 +70,7 @@ public struct VaporMediaEdgeRoutes: Sendable {
 
     /// no-store JSON 响应，返回 `MediaDownloadTargetEnvelope`。
     private func makeNoStoreJSONResponse(_ target: MediaDownloadTargetEnvelope) throws -> Response {
-        let data = try JSONEncoder().encode(target)
+        let data = try ServerJSON.encode(target)
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
         headers[.cacheControl] = "no-store"

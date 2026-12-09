@@ -89,7 +89,7 @@ public struct PlacementMediaPurger: MediaPurgeProvider {
             UNION SELECT reference_json::text AS reference FROM im.resource_forward_outputs WHERE target_media_id=\(bind:id)
             """).all(decoding: PlacementReferenceRow.self)
         for row in rows {
-            let reference = try JSONDecoder().decode(StoredObjectReference.self, from: Data(row.reference.utf8))
+            let reference = try ServerJSON.decode(StoredObjectReference.self, from: Data(row.reference.utf8))
             try await registry.storage(for: reference.binding).delete(reference)
         }
         try await uploads.purge(mediaID: mediaID)
@@ -102,6 +102,6 @@ private struct PlacementRow: Decodable {
     let reference: String; let byteCount: Int64; let sha256: Data; let generation: Int64; let contentType: String
     enum CodingKeys: String, CodingKey { case reference,byteCount="byte_count",sha256,generation,contentType="content_type" }
     func facts() throws -> StoredObjectFacts {
-        try .init(reference: JSONDecoder().decode(StoredObjectReference.self, from: Data(reference.utf8)), byteCount: byteCount, sha256: sha256)
+        try .init(reference: ServerJSON.decode(StoredObjectReference.self, from: Data(reference.utf8)), byteCount: byteCount, sha256: sha256)
     }
 }

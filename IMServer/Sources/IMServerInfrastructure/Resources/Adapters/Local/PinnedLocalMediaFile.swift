@@ -130,12 +130,9 @@ final class PinnedLocalMediaFile: @unchecked Sendable {
     /// Owns and drains blocking filesystem work, including cancellation.
     static func blocking<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
         try Task.checkCancellation()
-        let operation = Task.detached(priority: .utility, operation: body)
-        return try await withTaskCancellationHandler {
-            let value = try await operation.value
-            try Task.checkCancellation()
-            return value
-        } onCancel: { operation.cancel() }
+        let value = try await runCancellableBlockingIO(body)
+        try Task.checkCancellation()
+        return value
     }
 }
 

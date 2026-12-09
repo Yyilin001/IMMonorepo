@@ -134,7 +134,7 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
                 "SELECT receipt::text AS value,fingerprint_version,request_fingerprint,kind,actor_user_id,operation_id,room_id,outcome_kind FROM im.personal_preference_operation_receipts WHERE identity_key=\(bind:identity.storageKey)"
             ).first(decoding: PreferenceReceiptRow.self)
         else { return nil }
-        let receipt = try JSONDecoder().decode(PersonalPreferenceReceipt.self, from: Data(row.value.utf8))
+        let receipt = try ServerJSON.decode(PersonalPreferenceReceipt.self, from: Data(row.value.utf8))
         let expectedOutcome: String
         switch receipt.outcome {
         case .committed: expectedOutcome = "committed"
@@ -159,7 +159,7 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
         else { throw ConversationCapabilitiesStoreError.corruptPersistenceState }
         let receipt = try PersonalPreferenceReceipt(
             identity: identity, fingerprint: fingerprint, outcome: outcome, resolvedAtMilliseconds: millis)
-        let json = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+        let json = String(decoding: try ServerJSON.encode(receipt), as: UTF8.self)
         let outcomeKind: String
         switch outcome {
         case .committed: outcomeKind = "committed"

@@ -19,7 +19,7 @@ extension PostgresResourceLifecycleStore: ResourceLifecyclePort {
         case .userAvatar: usageKind = "user_avatar"
         case .groupAvatar: usageKind = "group_avatar"
         }
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = .sortedKeys
         let row = try await create(homeKind: homeKind, homeID: homeID, usageKind: usageKind,
             actor: try actor.resourceUUID, device: try device.resourceUUID,
             operation: try request.operationID.resourceUUID, mediaID: try request.mediaID.resourceUUID,
@@ -78,7 +78,7 @@ private extension PersistedResourceUpload {
         }
         return try .init(sessionID: sessionID, mediaID: mediaID, generation: generation,
             phase: phase, mediaPhase: mediaPhase,
-            request: JSONDecoder().decode(ResourceUploadRequest.self, from: Data(requestJSON.utf8)),
+            request: ServerJSON.decode(ResourceUploadRequest.self, from: Data(requestJSON.utf8)),
             placement: placement, expiresAt: expiresAt, claimToken: claimToken)
     }
 }

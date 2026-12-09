@@ -65,7 +65,7 @@ public struct VaporDeviceSnapshotResetOperatorRoutes: Sendable {
             catch DeviceSnapshotResetError.deviceUnavailable { throw Abort(.notFound) }
             catch DeviceSnapshotResetError.resetAlreadyPending { throw Abort(.conflict) }
             catch { throw Abort(.serviceUnavailable) }
-            let data = try JSONEncoder().encode(DeviceSnapshotResetHTTPResponse(operationID: command.operationID, generation: result.generation, state: result.state, wasIdempotent: result.wasIdempotent))
+            let data = try ServerJSON.encode(DeviceSnapshotResetHTTPResponse(operationID: command.operationID, generation: result.generation, state: result.state, wasIdempotent: result.wasIdempotent))
             var headers = HTTPFields()
             headers[.contentType] = "application/json"
             headers[.cacheControl] = "no-store"

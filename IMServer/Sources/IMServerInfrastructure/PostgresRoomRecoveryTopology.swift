@@ -14,7 +14,7 @@ public struct PostgresRoomRecoveryTopology: RoomRecoveryDirectoryReading {
         guard !shardID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !storeIdentity.isEmpty else { throw RoomRecoveryReadError.invalidRequest }
         self.store = try .init(database: database, schema: schema)
         self.shardID = shardID
-        let encoded = try JSONEncoder().encode([storeIdentity])
+        let encoded = try ServerJSON.encode([storeIdentity])
         configurationDigest = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
     }
 

@@ -308,7 +308,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
         roomCDCDatabaseURL = Self.optional("IM_ROOM_CDC_DATABASE_URL", environment: environment) ?? databaseURL
         if let raw = Self.optional("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON", environment: environment) {
             guard let data = raw.data(using: .utf8),
-                  let paths = try? JSONDecoder().decode([String: String].self, from: data),
+                  let paths = try? ServerJSON.decode([String: String].self, from: data),
                   !paths.isEmpty, paths.count <= 64,
                   paths.allSatisfy({ !$0.key.isEmpty && $0.value.hasPrefix("/")
                       && !$0.value.utf8.contains(0) && $0.value.utf8.count <= 103 }) else {

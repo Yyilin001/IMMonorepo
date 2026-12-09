@@ -177,7 +177,7 @@ extension ActorInvitePersistedTimesWire {
         // PersistenceTimestamp 自动生成的 Codable 携带精确整数；
         // 其 Date 初始化器必然舍入，不能用于重建不可变的数据库回执。
         func timestamp(_ value: Int64) throws -> PersistenceTimestamp {
-            try JSONDecoder().decode(PersistenceTimestamp.self,
+            try ServerJSON.decode(PersistenceTimestamp.self,
                                      from: Data("{\"microseconds\":\(value)}".utf8))
         }
         let pair = GroupInviteCreationTimestamps(createdAt: try timestamp(createdAtMicroseconds),

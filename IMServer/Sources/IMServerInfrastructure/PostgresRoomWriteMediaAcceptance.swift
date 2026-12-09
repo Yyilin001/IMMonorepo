@@ -36,7 +36,7 @@ enum RoomWriteMediaAcceptance {
                   source.contentRevision == forwarded.sourceRevision.signedValue,
                   source.senderUserID == sourceSenderID, source.withdrawnAt == nil,
                   source.text == command.text,
-                  try JSONDecoder().decode([MessageEntity].self, from: Data(source.entitiesJSON.utf8)) == command.entities
+                  try ServerJSON.decode([MessageEntity].self, from: Data(source.entitiesJSON.utf8)) == command.entities
             else { throw RoomWriteStoreError.actorNotEligible }
             // 转发只能复用精确源消息中的附件；
             // 来源归属信息不是通用媒体授权。

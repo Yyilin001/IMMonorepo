@@ -124,7 +124,7 @@ public struct AdminRoutes: Sendable {
         guard let value else { return nil }; guard let id = UUID(uuidString: value) else { throw AdminError.invalidInput }; return id
     }
     private func json<T: Encodable>(_ value: T, status: HTTPResponse.Status = .ok) throws -> Response {
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let encoder = ServerJSON.makeEncoder(); encoder.dateEncodingStrategy = .iso8601
         return Response(status: status, headers: [.contentType: "application/json; charset=utf-8"], body: .init(data: try encoder.encode(value)))
     }
 }
