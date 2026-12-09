@@ -113,7 +113,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             }
             try databasePool.write { db in
                 try Self.establishInstallationBinding(installationBinding, userID: userID, db: db)
-                try db.execute(sql: "DROP TABLE IF EXISTS conversation_participant_basic_info")
             }
             let searchPool = try Self.openSearchDatabase(url: messageSearchDatabaseURL, primary: databasePool, configuration: configuration)
             openedSearchPool = searchPool
@@ -4879,8 +4878,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             try db.execute(sql: localDirectMessagesSchemaSQL)
             try db.execute(sql: localProfileDisplaySchemaSQL)
             try db.execute(sql: favoriteSchemaSQL)
-        }
-        migrator.registerMigration("localAvatarThumbnails") { db in
             try db.execute(sql: """
                 CREATE TABLE local_avatar_thumbnails (
                     media_id TEXT PRIMARY KEY, image BLOB NOT NULL, saved_at REAL NOT NULL
@@ -4888,10 +4885,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 CREATE TABLE local_group_avatar_display (
                     room_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, media_id TEXT NOT NULL
                 );
-                """)
-        }
-        migrator.registerMigration("roomEventGaps") { db in
-            try db.execute(sql: """
                 CREATE TABLE room_event_gaps (
                     room_id TEXT NOT NULL,
                     start_seq INTEGER NOT NULL CHECK (start_seq > 0),

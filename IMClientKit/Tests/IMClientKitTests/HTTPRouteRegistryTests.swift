@@ -47,8 +47,8 @@ struct HTTPRouteRegistryTests {
         for kind in OperationKind.allCases { #expect(!NetworkEntryRegistry.boundaries(for: kind).isEmpty) }
         #expect(NetworkEntryRegistry.boundaries(for: .sendMessage) == [.tcp])
         #expect(NetworkEntryRegistry.sources["ProtobufSyncTransport+MessageSendOperations.swift"] == [.tcp])
-        let app = try String(contentsOf: try repositoryRoot().appending(path: "IMApp/IMApp/Features/AppStore.swift"), encoding: .utf8)
-        let runtime = try String(contentsOf: try repositoryRoot().appending(path: "IMApp/IMApp/Features/AppRealtimeRuntime.swift"), encoding: .utf8)
+        let app = try String(contentsOf: try repositoryRoot().appending(path: "IMApp/IMApp/App/AppStore.swift"), encoding: .utf8)
+        let runtime = try String(contentsOf: try repositoryRoot().appending(path: "IMApp/IMApp/App/AppRealtimeRuntime.swift"), encoding: .utf8)
         for source in [app, runtime] {
             #expect(source.contains("RegisteredAccountHTTPTransport(executor:"))
             #expect(source.contains("authorizationDomain: \"accountHTTP\""))
