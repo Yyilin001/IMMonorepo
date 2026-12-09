@@ -35,9 +35,9 @@ public struct PostgresMembershipOperationStore:Sendable {
                     expiresAtMilliseconds:min(intent.confirmedUntilMilliseconds,issued+120_000))
                 try await PostgresOperationLedger.insertRoomAdmission(
                     domain: .membership,
-                    actorUserID: intent.actorUserID.uuidValue!,
-                    operationID: intent.operationID.uuidValue!,
-                    roomID: intent.roomID.uuidValue!,
+                    actorUserID: try intent.actorUserID.requireUUID(),
+                    operationID: try intent.operationID.requireUUID(),
+                    roomID: try intent.roomID.requireUUID(),
                     payloadJSON: json(context),
                     sql: sql
                 )
@@ -118,12 +118,12 @@ public struct PostgresMembershipOperationStore:Sendable {
         guard identitySnapshot.actorUserID==intent.actorUserID,identitySnapshot.targetUserID==intent.targetUserID else { throw MembershipOperationValidationError.invalidIntent }
         guard identitySnapshot.actorIsActive else { return .failure(.permissionDenied) }
         if intent.action == .add,!identitySnapshot.targetIsActive { return .failure(.targetUnavailable) }
-        guard let row=try await sql.raw("SELECT r.room_kind AS kind,r.membership_revision,g.owner_user_id FROM im.rooms r LEFT JOIN im.group_rooms g ON g.room_id=r.room_id WHERE r.room_id=\(bind:intent.roomID.uuidValue!) FOR UPDATE OF r").first(decoding:RoomRow.self) else { return .failure(.roomNotFound) }
+        guard let row=try await sql.raw("SELECT r.room_kind AS kind,r.membership_revision,g.owner_user_id FROM im.rooms r LEFT JOIN im.group_rooms g ON g.room_id=r.room_id WHERE r.room_id=\(bind:try intent.roomID.requireUUID()) FOR UPDATE OF r").first(decoding:RoomRow.self) else { return .failure(.roomNotFound) }
         guard row.kind=="group",row.membership_revision>=0,let actor=try await activeMember(intent.actorUserID,intent:intent,revision:row.membership_revision,sql:sql),let role=RoomMembershipRole(rawValue:actor.role) else { return .failure(.permissionDenied) }
         let isSelfExit = intent.action == .remove && intent.actorUserID == intent.targetUserID
         if !isSelfExit {
             let required:GroupPermission=intent.action == .add ? .inviteMembers:.removeMembers
-            let configured=try await resolvedGroupPermissions(roomID:intent.roomID.uuidValue!,role:role,sql:sql)
+            let configured=try await resolvedGroupPermissions(roomID:try intent.roomID.requireUUID(),role:role,sql:sql)
             guard GroupPermissionDefaults.allows(role:role,permission:required,configured:configured) else { return .failure(.permissionDenied) }
         }
         guard UInt64(row.membership_revision)==intent.expectedMembershipRevision else { return .failure(.membershipChanged(currentRevision:UInt64(row.membership_revision))) }
@@ -132,13 +132,13 @@ public struct PostgresMembershipOperationStore:Sendable {
         case .add:guard target == nil else { return .failure(.targetAlreadyMember) }
         case .remove:
             guard let target else { return .failure(.targetNotMember) }
-            guard let owner = row.owner_user_id, owner != intent.targetUserID.uuidValue!, target.role != "owner" else { return .failure(.permissionDenied) }
+            guard let owner = row.owner_user_id, owner != (try intent.targetUserID.requireUUID()), target.role != "owner" else { return .failure(.permissionDenied) }
             guard target.joined_revision>=0 else { throw RoomMembershipStoreError.corruptPersistenceState }
         }
         return .success(.init(revision:UInt64(row.membership_revision),targetJoinedRevision:target.map{UInt64($0.joined_revision)}))
     }
     private func activeMember(_ user:UserID,intent:MembershipIntent,revision:Int64,sql:any SQLDatabase) async throws -> MemberRow? {
-        try await sql.raw("SELECT role,joined_revision FROM im.room_memberships WHERE room_id=\(bind:intent.roomID.uuidValue!) AND user_id=\(bind:user.uuidValue!) AND joined_revision<=\(bind:revision) AND (left_revision IS NULL OR left_revision>\(bind:revision)) ORDER BY joined_revision DESC LIMIT 1 FOR UPDATE").first(decoding:MemberRow.self)
+        try await sql.raw("SELECT role,joined_revision FROM im.room_memberships WHERE room_id=\(bind:try intent.roomID.requireUUID()) AND user_id=\(bind:try user.requireUUID()) AND joined_revision<=\(bind:revision) AND (left_revision IS NULL OR left_revision>\(bind:revision)) ORDER BY joined_revision DESC LIMIT 1 FOR UPDATE").first(decoding:MemberRow.self)
     }
     private func lock(identity:OperationIdentity,token:RoomActivationToken,database:any Database) async throws -> any SQLDatabase {
         guard case .room(let room)=identity.scope,room==token.roomID,let actor=identity.accountID.uuidValue,let operation=UUID(uuidString:identity.operation.rawOperationID),let sql=database as? any SQLDatabase else { throw MembershipOperationValidationError.invalidIntent }
@@ -148,17 +148,17 @@ public struct PostgresMembershipOperationStore:Sendable {
         return sql
     }
     private func admission(identity:OperationIdentity,sql:any SQLDatabase) async throws -> MembershipAdmission? {
-        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .membership, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), sql: sql) else { return nil }
         return try decodePersistenceJSON(MembershipAdmission.self, from: payload)
     }
     private func original(identity:OperationIdentity,fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> MembershipRecoveryResult? {
-        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .membership, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), sql: sql) else { return nil }
         let value=try decodePersistenceJSON(MembershipReceipt.self, from: payload)
         guard value.identity==identity,value.fingerprint==fingerprint else { return .fingerprintConflict };return .receipt(value)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:MembershipTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> MembershipReceipt {
         let receipt=try MembershipReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
-        try await PostgresOperationLedger.insertRoomReceipt(domain: .membership, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, roomID: room(identity).uuidValue!, payloadJSON: json(receipt), sql: sql)
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .membership, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), roomID: try room(identity).requireUUID(), payloadJSON: json(receipt), sql: sql)
         return receipt
     }
     private func room(_ identity:OperationIdentity) throws -> RoomID { guard case .room(let room)=identity.scope else { throw MembershipOperationValidationError.invalidIntent };return room }

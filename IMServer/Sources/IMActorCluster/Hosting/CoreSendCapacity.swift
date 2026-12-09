@@ -24,7 +24,7 @@ final class CoreSendCapacity: Sendable {
         bank.withLock { bank in
             if let old = bank.active[service] {
                 if old.session == session { return old }
-                bank.free = try! bank.free.adding(old.seal())
+                bank.free = bank.free.addingClamping(old.seal()).limited(to: maximum)
             } else { bank.order.append(service) }
             let account = CoreSendAccount(owner: self, service: service, session: session, maximumGap: maximumGap)
             bank.active[service] = account
@@ -37,11 +37,11 @@ final class CoreSendCapacity: Sendable {
             var unclaimed = RoomSendCost.zero, completed = RoomSendCost.zero, work = RoomSendCost.zero
             for account in bank.active.values {
                 let (credit, pending, held) = account.occupancy
-                unclaimed = try! unclaimed.adding(credit)
-                completed = try! completed.adding(pending)
-                work = try! work.adding(held)
+                unclaimed = unclaimed.addingClamping(credit)
+                completed = completed.addingClamping(pending)
+                work = work.addingClamping(held)
             }
-            let detached = try! maximum.subtracting(bank.free).subtracting(unclaimed).subtracting(completed).subtracting(work)
+            let detached = maximum.subtractingClamping(bank.free).subtractingClamping(unclaimed).subtractingClamping(completed).subtractingClamping(work)
             return ["maximum_requests": maximum.requests, "maximum_bytes": maximum.bytes,
                     "free_requests": bank.free.requests, "free_bytes": bank.free.bytes,
                     "unclaimed_requests": unclaimed.requests, "unclaimed_bytes": unclaimed.bytes,
@@ -57,12 +57,12 @@ final class CoreSendCapacity: Sendable {
             guard bank.active[account.service] === account else { return }
             bank.active.removeValue(forKey: account.service)
             bank.order.removeAll { $0 == account.service }
-            bank.free = try! bank.free.adding(account.seal())
+            bank.free = bank.free.addingClamping(account.seal()).limited(to: maximum)
         }
     }
 
     fileprivate func lateCompletion(_ cost: RoomSendCost) {
-        bank.withLock { $0.free = try! $0.free.adding(cost) }
+        bank.withLock { $0.free = $0.free.addingClamping(cost).limited(to: maximum) }
     }
 
     func update(_ account: CoreSendAccount, demand: RoomSendCost, returned: RoomSendCost) throws -> RoomSendCost {
@@ -77,7 +77,7 @@ final class CoreSendCapacity: Sendable {
             let start = bank.cursor % count
             bank.cursor = (start + 1) % count
             for i in 0..<count {
-                let peer = bank.active[bank.order[(start + i) % count]]!
+                guard let peer = bank.active[bank.order[(start + i) % count]] else { continue }
                 let assigned = try peer.assign(upTo: quantum.limited(to: bank.free))
                 bank.free = try bank.free.subtracting(assigned)
                 if bank.free == .zero { break }
@@ -93,6 +93,18 @@ extension RoomSendCost {
     }
     func deficit(having other: Self) -> Self {
         .init(requests: requests - min(requests, other.requests), bytes: bytes - min(bytes, other.bytes))
+    }
+    func addingClamping(_ other: Self) -> Self {
+        let (r, ro) = requests.addingReportingOverflow(other.requests)
+        let (b, bo) = bytes.addingReportingOverflow(other.bytes)
+        if ro || bo { assertionFailure("RoomSendCost overflow in CoreSendCapacity") }
+        return .init(requests: ro ? .max : r, bytes: bo ? .max : b)
+    }
+    func subtractingClamping(_ other: Self) -> Self {
+        let (r, ro) = requests.subtractingReportingOverflow(other.requests)
+        let (b, bo) = bytes.subtractingReportingOverflow(other.bytes)
+        if ro || bo { assertionFailure("RoomSendCost underflow in CoreSendCapacity") }
+        return .init(requests: ro ? 0 : r, bytes: bo ? 0 : b)
     }
 }
 
@@ -133,7 +145,7 @@ final class CoreSendAccount: Sendable {
         state.withLock { state in
             state.sealed = true
             defer { state.completed = .zero }
-            return try! state.ledger.fence().adding(state.completed)
+            return state.ledger.fence().addingClamping(state.completed)
         }
     }
 
@@ -176,16 +188,16 @@ final class CoreSendAccount: Sendable {
                 $0.paths = $0.paths.filter { !$0.value.closed }
                 $0.paths[ObjectIdentifier(replyPath)] = replyPath
             }
-            $0.work = try! $0.work.adding(claim.cost)
+            $0.work = $0.work.addingClamping(claim.cost)
         }
     }
 
     func finish(_ batch: UInt64, item: Int) {
         let late = state.withLock { state -> RoomSendCost in
             let cost = state.ledger.finish(batch: batch, item: item)
-            state.work = try! state.work.subtracting(cost)
+            state.work = state.work.subtractingClamping(cost)
             if state.sealed { return cost }
-            state.completed = try! state.completed.adding(cost)
+            state.completed = state.completed.addingClamping(cost)
             return .zero
         }
         if late != .zero { owner?.lateCompletion(late) }

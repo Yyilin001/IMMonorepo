@@ -417,11 +417,11 @@ extension PostgresDeviceSessionService: RemoteDeviceRevocationManaging {
         try await remoteRevocationTransaction(command) {sql,issued in
             let milliseconds=try gatewayMilliseconds(issued)
             guard milliseconds<command.firstSubmissionDeadlineMilliseconds else {return try await saveRemoteProof(command,outcome:.rejected(.deadlineExpired),now:issued,sql:sql)}
-            guard let row=try await sql.raw("SELECT baseline::text AS value FROM im.remote_device_revocation_baselines WHERE baseline_id = \(bind:command.baseline.id) AND actor_user_id = \(bind:command.baseline.actorUserID.uuidValue!) AND current_device_id = \(bind:command.baseline.currentDeviceID.uuidValue!) AND expires_at > \(bind:issued)").first(decoding:RemoteDeviceJSONRow.self),
+            guard let row=try await sql.raw("SELECT baseline::text AS value FROM im.remote_device_revocation_baselines WHERE baseline_id = \(bind:command.baseline.id) AND actor_user_id = \(bind:try command.baseline.actorUserID.requireUUID()) AND current_device_id = \(bind:try command.baseline.currentDeviceID.requireUUID()) AND expires_at > \(bind:issued)").first(decoding:RemoteDeviceJSONRow.self),
                   try JSONDecoder().decode(RemoteDeviceRevocationBaseline.self,from:Data(row.value.utf8))==command.baseline else {return try await saveRemoteProof(command,outcome:.rejected(.baselineUnavailable),now:issued,sql:sql)}
-            guard try await isCurrentDeviceActive(sql,userID:command.baseline.actorUserID.uuidValue!,deviceID:command.baseline.currentDeviceID.uuidValue!) else {return try await saveRemoteProof(command,outcome:.rejected(.authorizationDenied),now:issued,sql:sql)}
+            guard try await isCurrentDeviceActive(sql,userID:try command.baseline.actorUserID.requireUUID(),deviceID:try command.baseline.currentDeviceID.requireUUID()) else {return try await saveRemoteProof(command,outcome:.rejected(.authorizationDenied),now:issued,sql:sql)}
             // Immutable device IDs are never revived. Do not select a fresh 'others' set here.
-            for target in command.targetDeviceIDs {try await Self.revokeSession(sql,userID:command.baseline.actorUserID.uuidValue!,deviceID:target.uuidValue!,at:issued)}
+            for target in command.targetDeviceIDs {try await Self.revokeSession(sql,userID:try command.baseline.actorUserID.requireUUID(),deviceID:try target.requireUUID(),at:issued)}
             return try await saveRemoteProof(command,outcome:.revoked,now:issued,sql:sql)
         }
     }
@@ -433,8 +433,8 @@ extension PostgresDeviceSessionService: RemoteDeviceRevocationManaging {
     private func remoteRevocationTransaction(_ command:RemoteDeviceRevocationCommand,operation:@escaping @Sendable(any SQLDatabase,Date) async throws -> RemoteDeviceRevocationResult) async throws -> RemoteDeviceRevocationResult {
         try await database.transaction {tx in
             guard let sql=tx as? any SQLDatabase else {throw DeviceSessionServiceError.unavailable}
-            try await Self.lockAccountState(sql,userID:command.baseline.actorUserID.uuidValue!)
-            if let row=try await sql.raw("SELECT receipt::text AS value FROM im.remote_device_revocation_receipts WHERE actor_user_id = \(bind:command.baseline.actorUserID.uuidValue!) AND operation_id = \(bind:command.operationID)").first(decoding:RemoteDeviceJSONRow.self) {
+            try await Self.lockAccountState(sql,userID:try command.baseline.actorUserID.requireUUID())
+            if let row=try await sql.raw("SELECT receipt::text AS value FROM im.remote_device_revocation_receipts WHERE actor_user_id = \(bind:try command.baseline.actorUserID.requireUUID()) AND operation_id = \(bind:command.operationID)").first(decoding:RemoteDeviceJSONRow.self) {
                 let receipt=try JSONDecoder().decode(RemoteDeviceRevocationReceipt.self,from:Data(row.value.utf8))
                 return receipt.validates(command) ? .receipt(receipt):.fingerprintConflict
             }
@@ -447,7 +447,7 @@ extension PostgresDeviceSessionService: RemoteDeviceRevocationManaging {
         guard let milliseconds=UInt64(exactly:try gatewayMilliseconds(now)) else {throw DeviceSessionServiceError.invalidRequest}
         let receipt=try RemoteDeviceRevocationReceipt(command:command,outcome:outcome,resolvedAtMilliseconds:milliseconds)
         let text=String(decoding:try JSONEncoder().encode(receipt),as:UTF8.self)
-        try await sql.raw("INSERT INTO im.remote_device_revocation_receipts(actor_user_id,operation_id,current_device_id,receipt) VALUES (\(bind:command.baseline.actorUserID.uuidValue!),\(bind:command.operationID),\(bind:command.baseline.currentDeviceID.uuidValue!),\(bind:text)::jsonb)").run()
+        try await sql.raw("INSERT INTO im.remote_device_revocation_receipts(actor_user_id,operation_id,current_device_id,receipt) VALUES (\(bind:try command.baseline.actorUserID.requireUUID()),\(bind:command.operationID),\(bind:try command.baseline.currentDeviceID.requireUUID()),\(bind:text)::jsonb)").run()
         return .receipt(receipt)
     }
 }

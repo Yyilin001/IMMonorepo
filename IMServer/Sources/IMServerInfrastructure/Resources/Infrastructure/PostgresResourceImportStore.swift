@@ -37,7 +37,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             } else {
                 try await sql.raw("""
                     INSERT INTO im.resource_imports(actor_user_id,device_id,operation_id,home_json,request_json,target_media_id,created_at,updated_at)
-                    VALUES(\(bind: actor.uuidValue!),\(bind: device.uuidValue!),\(bind: request.operationID.uuidValue!),\(bind: homeJSON)::jsonb,\(bind: json)::jsonb,\(bind: request.targetMediaID.uuidValue!),clock_timestamp(),clock_timestamp())
+                    VALUES(\(bind: try actor.requireUUID()),\(bind: try device.requireUUID()),\(bind: try request.operationID.requireUUID()),\(bind: homeJSON)::jsonb,\(bind: json)::jsonb,\(bind: try request.targetMediaID.requireUUID()),clock_timestamp(),clock_timestamp())
                     """).run()
             }
         }
@@ -71,7 +71,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
         try await store.database.transaction { transaction in
             try await store.authorize(transaction)
             guard let sql = transaction as? any SQLDatabase,
-                  try await sql.raw("UPDATE im.resource_imports SET session_json=\(bind: sessionJSON)::jsonb,state='copying',updated_at=clock_timestamp() WHERE actor_user_id=\(bind: actor.uuidValue!) AND operation_id=\(bind: locator.operationID.uuidValue!) AND state NOT IN ('cancelled','failed') RETURNING operation_id").first() != nil
+                  try await sql.raw("UPDATE im.resource_imports SET session_json=\(bind: sessionJSON)::jsonb,state='copying',updated_at=clock_timestamp() WHERE actor_user_id=\(bind: try actor.requireUUID()) AND operation_id=\(bind: try locator.operationID.requireUUID()) AND state NOT IN ('cancelled','failed') RETURNING operation_id").first() != nil
             else { throw ResourceProviderError.preconditionFailed }
         }
     }
@@ -81,7 +81,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
         try await store.database.transaction { transaction in
             try await store.authorize(transaction)
             guard let sql = transaction as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
-            try await sql.raw("UPDATE im.resource_imports SET state=\(bind: state.rawValue),updated_at=clock_timestamp() WHERE actor_user_id=\(bind: actor.uuidValue!) AND operation_id=\(bind: locator.operationID.uuidValue!) AND state NOT IN ('cancelled','failed')").run()
+            try await sql.raw("UPDATE im.resource_imports SET state=\(bind: state.rawValue),updated_at=clock_timestamp() WHERE actor_user_id=\(bind: try actor.requireUUID()) AND operation_id=\(bind: try locator.operationID.requireUUID()) AND state NOT IN ('cancelled','failed')").run()
         }
     }
 
@@ -94,10 +94,10 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             // A late acquire must never create fresh retained bytes after cleanup was acknowledged.
             try await sql.raw("""
                 INSERT INTO im.resource_import_source_closures(actor_user_id,operation_id,closed_at)
-                VALUES(\(bind: actor.uuidValue!),\(bind: request.operationID.uuidValue!),clock_timestamp())
+                VALUES(\(bind: try actor.requireUUID()),\(bind: try request.operationID.requireUUID()),clock_timestamp())
                 ON CONFLICT DO NOTHING
                 """).run()
-            try await sql.raw("UPDATE im.resource_import_holds SET released_at=clock_timestamp() WHERE actor_user_id=\(bind: actor.uuidValue!) AND operation_id=\(bind: request.operationID.uuidValue!) AND released_at IS NULL").run()
+            try await sql.raw("UPDATE im.resource_import_holds SET released_at=clock_timestamp() WHERE actor_user_id=\(bind: try actor.requireUUID()) AND operation_id=\(bind: try request.operationID.requireUUID()) AND released_at IS NULL").run()
         }
         // Cross-home commits cannot be atomic. A missing acknowledgement keeps cleanup eligible;
         // replaying the source UPDATE after either commit boundary is harmless.
@@ -106,7 +106,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
         }
         guard try await target.raw("""
             UPDATE im.resource_imports SET source_released_at=COALESCE(source_released_at,clock_timestamp())
-            WHERE actor_user_id=\(bind: actor.uuidValue!) AND operation_id=\(bind: request.operationID.uuidValue!)
+            WHERE actor_user_id=\(bind: try actor.requireUUID()) AND operation_id=\(bind: try request.operationID.requireUUID())
               AND state IN ('processing','ready','cancelled','failed') RETURNING operation_id
             """).first() != nil else { throw ResourceProviderError.preconditionFailed }
     }
@@ -141,8 +141,8 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                   AND s.actor_user_id=i.actor_user_id AND s.device_id=i.device_id
                   AND s.operation_id=i.operation_id AND i.session_json IS NOT NULL
                 LEFT JOIN im.media_objects m ON m.media_id=s.media_id
-                WHERE i.actor_user_id=\(bind: item.actor.uuidValue!) AND i.device_id=\(bind: item.device.uuidValue!)
-                  AND i.operation_id=\(bind: item.locator.operationID.uuidValue!)
+                WHERE i.actor_user_id=\(bind: try item.actor.requireUUID()) AND i.device_id=\(bind: try item.device.requireUUID())
+                  AND i.operation_id=\(bind: try item.locator.operationID.requireUUID())
                   AND (i.state IN ('ready','cancelled','failed') OR s.state IN ('completed','cancelled','expired','failed'))
                 FOR UPDATE OF i
             )
@@ -154,7 +154,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
 
     public func recordRecoveryFailure(_ item: ResourceImportRecoveryItem) async throws -> Bool {
         guard let sql = recoveryDatabases[item.ownerID] as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
-        let actorID = item.actor.uuidValue!, operationID = item.locator.operationID.uuidValue!
+        let actorID = try item.actor.requireUUID(), operationID = try item.locator.operationID.requireUUID()
         let terminal = try await sql.raw("""
             UPDATE im.resource_imports i SET state='failed',updated_at=clock_timestamp()
             WHERE actor_user_id=\(bind: actorID) AND operation_id=\(bind: operationID)
@@ -195,16 +195,16 @@ public struct PostgresResourceImportStore: ResourceImportPort {
     }
 
     private func load(_ locator: ResourceImportLocator, actor: UserID, device: DeviceID, sql: any SQLDatabase) async throws -> ResourceImportRow? {
-        try await sql.raw("SELECT request_json::text AS request_text,session_json::text AS session_text,target_media_id,state FROM im.resource_imports WHERE actor_user_id=\(bind: actor.uuidValue!) AND device_id=\(bind: device.uuidValue!) AND operation_id=\(bind: locator.operationID.uuidValue!)").first(decoding: ResourceImportRow.self)
+        try await sql.raw("SELECT request_json::text AS request_text,session_json::text AS session_text,target_media_id,state FROM im.resource_imports WHERE actor_user_id=\(bind: try actor.requireUUID()) AND device_id=\(bind: try device.requireUUID()) AND operation_id=\(bind: try locator.operationID.requireUUID())").first(decoding: ResourceImportRow.self)
     }
 
     private func hold(_ request: ResourceImportRequest, actor: UserID, database: any Database) async throws -> ImportSourceFacts {
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
             try await lockSourceOperation(request, actor: actor, sql: sql)
-            guard try await sql.raw("SELECT 1 FROM im.resource_import_source_closures WHERE actor_user_id=\(bind: actor.uuidValue!) AND operation_id=\(bind: request.operationID.uuidValue!)").first() == nil
+            guard try await sql.raw("SELECT 1 FROM im.resource_import_source_closures WHERE actor_user_id=\(bind: try actor.requireUUID()) AND operation_id=\(bind: try request.operationID.requireUUID())").first() == nil
             else { throw ResourceProviderError.preconditionFailed }
-            guard let media = try await sql.raw("SELECT content_type FROM im.media_objects WHERE media_id=\(bind: request.source.mediaID.uuidValue!) AND state='available' FOR UPDATE").first(decoding: ImportContentType.self)
+            guard let media = try await sql.raw("SELECT content_type FROM im.media_objects WHERE media_id=\(bind: try request.source.mediaID.requireUUID()) AND state='available' FOR UPDATE").first(decoding: ImportContentType.self)
             else { throw ResourceProviderError.notFound }
             if let previous = try await heldSource(request, actor: actor, sql: sql) { return previous }
             let variant: ResourceVariantID?
@@ -216,7 +216,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                     SELECT v.reference_json::text AS reference,v.byte_count,v.sha256
                     FROM im.resource_variants v JOIN im.resource_catalog c
                       ON c.media_id=v.media_id AND c.generation=v.generation
-                    WHERE v.media_id=\(bind: request.source.mediaID.uuidValue!)
+                    WHERE v.media_id=\(bind: try request.source.mediaID.requireUUID())
                       AND v.variant_id=\(bind: variantID) AND v.state='ready'
                     """
             } else {
@@ -224,7 +224,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
                     SELECT p.reference_json::text AS reference,p.byte_count,p.sha256
                     FROM im.resource_blob_placements p JOIN im.resource_catalog c
                       ON c.media_id=p.media_id AND c.generation=p.generation
-                    WHERE p.media_id=\(bind: request.source.mediaID.uuidValue!) AND p.state='active'
+                    WHERE p.media_id=\(bind: try request.source.mediaID.requireUUID()) AND p.state='active'
                     """
             }
             guard let row = try await sql.raw(query).first(decoding: ImportSourceRow.self) else { throw ResourceProviderError.notFound }
@@ -232,7 +232,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             try await sql.raw("""
                 INSERT INTO im.resource_import_holds(actor_user_id,operation_id,media_id,reference_json,
                     request_json,byte_count,sha256,content_type,created_at)
-                VALUES(\(bind: actor.uuidValue!),\(bind: request.operationID.uuidValue!),\(bind: request.source.mediaID.uuidValue!),
+                VALUES(\(bind: try actor.requireUUID()),\(bind: try request.operationID.requireUUID()),\(bind: try request.source.mediaID.requireUUID()),
                     \(bind: row.reference)::jsonb,\(bind: json)::jsonb,\(bind: row.byteCount),\(bind: row.sha256),
                     \(bind: variant == nil ? media.contentType : "image/png"),clock_timestamp()) ON CONFLICT DO NOTHING
                 """).run()
@@ -250,7 +250,7 @@ public struct PostgresResourceImportStore: ResourceImportPort {
             SELECT hold.request_json::text AS request_text,hold.reference_json::text AS reference,
                 hold.byte_count,hold.sha256,hold.content_type,hold.released_at,catalog.display_name
             FROM im.resource_import_holds hold JOIN im.resource_catalog catalog ON catalog.media_id=hold.media_id
-            WHERE hold.actor_user_id=\(bind: actor.uuidValue!) AND hold.operation_id=\(bind: request.operationID.uuidValue!)
+            WHERE hold.actor_user_id=\(bind: try actor.requireUUID()) AND hold.operation_id=\(bind: try request.operationID.requireUUID())
             """).first(decoding: ImportHoldRow.self) else { return nil }
         guard hold.releasedAt == nil,
               try JSONDecoder().decode(ResourceImportRequest.self, from: Data(hold.requestText.utf8)) == request

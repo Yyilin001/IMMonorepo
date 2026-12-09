@@ -752,9 +752,12 @@ public actor RealtimeClusterSender {
         active += 1; peerActive[peer, default: 0] += 1
     }
     func releaseCallback(to peer: GatewayRealtimeIdentity) {
-        precondition(active > 0 && peerActive[peer, default: 0] > 0)
-        active -= 1; peerActive[peer, default: 0] -= 1
-        if peerActive[peer] == 0 { peerActive.removeValue(forKey: peer) }
+        guard active > 0, let count = peerActive[peer], count > 0 else {
+            assertionFailure("GatewayRealtimeEndpoint.releaseCallback underflow")
+            return
+        }
+        active -= 1
+        if count == 1 { peerActive.removeValue(forKey: peer) } else { peerActive[peer] = count - 1 }
     }
     func acquireRoomMessages(to peer: GatewayRealtimeIdentity) throws {
         guard !stopped, active < limits.maximumConcurrentCalls,
@@ -763,18 +766,24 @@ public actor RealtimeClusterSender {
         active += 1; messagePeers[peer, default: 0] += 1
     }
     func releaseRoomMessages(to peer: GatewayRealtimeIdentity) {
-        precondition(active > 0 && messagePeers[peer, default: 0] > 0)
-        active -= 1; messagePeers[peer, default: 0] -= 1
-        if messagePeers[peer] == 0 { messagePeers.removeValue(forKey: peer) }
+        guard active > 0, let count = messagePeers[peer], count > 0 else {
+            assertionFailure("GatewayRealtimeEndpoint.releaseRoomMessages underflow")
+            return
+        }
+        active -= 1
+        if count == 1 { messagePeers.removeValue(forKey: peer) } else { messagePeers[peer] = count - 1 }
     }
     private func acquireAuthorization(to peer: GatewayRealtimeIdentity) throws {
         guard !stopped, authorizationCalls < 8, authorizationPeers[peer, default: 0] < 2 else { throw ActorAuthenticationError.overloaded }
         authorizationCalls += 1; authorizationPeers[peer, default: 0] += 1
     }
     private func releaseAuthorization(to peer: GatewayRealtimeIdentity) {
-        precondition(authorizationCalls > 0 && authorizationPeers[peer, default: 0] > 0)
-        authorizationCalls -= 1; authorizationPeers[peer, default: 0] -= 1
-        if authorizationPeers[peer] == 0 { authorizationPeers.removeValue(forKey: peer) }
+        guard authorizationCalls > 0, let count = authorizationPeers[peer], count > 0 else {
+            assertionFailure("GatewayRealtimeEndpoint.releaseAuthorization underflow")
+            return
+        }
+        authorizationCalls -= 1
+        if count == 1 { authorizationPeers.removeValue(forKey: peer) } else { authorizationPeers[peer] = count - 1 }
     }
     private func session(for target: GatewayRealtimeDescriptor) async throws -> Session {
         if let cached = sessions[target], cached.expires > .now { return cached }

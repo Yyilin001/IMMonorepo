@@ -26,10 +26,12 @@ package enum DurablePolicyMutation: Codable, Sendable {
     }
 
     package var scope: PolicyAuthorizationScope {
-        switch self {
-        case .social(let command): .pair(command.actorUserID.uuidValue!, command.targetUserID.uuidValue!)
-        case .strangerPreference(let command): .stranger(command.identity.accountID.uuidValue!)
-        case .disable(let command): .account(command.userID)
+        get throws {
+            switch self {
+            case .social(let command): try .pair(command.actorUserID.requireUUID(), command.targetUserID.requireUUID())
+            case .strangerPreference(let command): try .stranger(command.identity.accountID.requireUUID())
+            case .disable(let command): .account(command.userID)
+            }
         }
     }
 
@@ -64,8 +66,8 @@ package struct DurableAccountDisableCommand: Codable, Sendable {
     package let reason: AccountDisableReason
     package let operatorPrincipal: String
 
-    package init(command: AccountDisableCommand, operatorPrincipal: String) {
-        userID = command.userID.uuidValue!; operationID = command.operationID
+    package init(command: AccountDisableCommand, operatorPrincipal: String) throws {
+        userID = try command.userID.requireUUID(); operationID = command.operationID
         reason = command.reason; self.operatorPrincipal = operatorPrincipal
     }
 
@@ -104,7 +106,7 @@ extension DurablePolicyMutation {
                 throw PolicyAuthorizationLifecycleError.invalidTarget
             }
             let command = try AccountDisableCommand(userID: .init(uuid: wire.userID), operationID: wire.operationID, reason: reason)
-            self = .disable(.init(command: command, operatorPrincipal: wire.operatorPrincipal))
+            self = .disable(try .init(command: command, operatorPrincipal: wire.operatorPrincipal))
         }
         try validate()
     }

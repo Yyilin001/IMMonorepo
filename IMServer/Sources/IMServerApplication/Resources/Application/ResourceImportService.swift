@@ -94,7 +94,7 @@ public struct ResourceImportService: Sendable {
         let session = try await resources.create(upload, actor: actor, device: device)
         try await persistence.attach(session, locator: locator, actor: actor, device: device)
         let store = try await resolve(locator.home, request.targetUsage, actor, device)
-        let target = try await store.upload(session: session.locator.sessionID.uuidValue!, actor: actor.uuidValue!, device: device.uuidValue!)
+        let target = try await store.upload(session: try session.locator.sessionID.requireUUID(), actor: try actor.requireUUID(), device: try device.requireUUID())
         guard let transport = transports[target.placement.binding] else { throw ResourceProviderError.configurationInvalid }
         let bytes = try await registry.storage(for: source.facts.reference.binding).read(source.facts.reference)
         try await transport.importBytes(mediaID: request.targetMediaID, contentType: source.contentType,

@@ -362,7 +362,7 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             try await sql.raw("UPDATE im.room_memberships SET left_revision=\(bind: next) WHERE room_id=\(bind: room) AND left_revision IS NULL").run()
             try await sql.raw("UPDATE im.rooms SET membership_revision=\(bind: next), dissolved_at=\(bind: now), frozen_at=\(bind: now), frozen_by_user_id=\(bind: actor) WHERE room_id=\(bind: room)").run()
             try await sql.raw("UPDATE im.room_admission SET eligible_member_count=0 WHERE room_id=\(bind: room)").run()
-            try await sql.raw("UPDATE im.group_invite_links SET state='revoked',revoked_by_user_id=\(bind: actor),revoked_at=\(bind: now),revocation_operation_id=\(bind: UUID(uuidString: intent.identity.operation.rawOperationID)!) WHERE room_id=\(bind: room) AND state='active'").run()
+            try await sql.raw("UPDATE im.group_invite_links SET state='revoked',revoked_by_user_id=\(bind: actor),revoked_at=\(bind: now),revocation_operation_id=\(bind: try (intent.identity.operation.rawOperationID).requireUUID()) WHERE room_id=\(bind: room) AND state='active'").run()
             // Resolve outstanding applications so their control-plane quota recovery can finish.
             try await sql.raw("UPDATE im.group_join_requests SET state='rejected',decision_operation_id=gen_random_uuid(),decided_by_user_id=\(bind: actor),decided_at=\(bind: now),updated_at=\(bind: now) WHERE room_id=\(bind: room) AND state='pending'").run()
             return .applied(.dissolved(membershipRevision: UInt64(next), roomSequence: UInt64(committed.sequence)))

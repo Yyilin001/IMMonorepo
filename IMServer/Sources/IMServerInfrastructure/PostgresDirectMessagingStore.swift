@@ -191,7 +191,7 @@ extension PostgresDirectMessagingStore {
             }
             // Obtain the domain pair lock before the deadline check. Waiting for
             // another pair operation does not extend the user's confirmation.
-            let pair = directPair(command.actorUserID.uuidValue!, command.targetUserID.uuidValue!)
+            let pair = try directPair(command.actorUserID.requireUUID(), try command.targetUserID.requireUUID())
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: pair.lockKey),0))").run()
             // Read the current authority only after both owner locks are held.
             // The reader runs one plain control query; it never holds a control
@@ -216,7 +216,7 @@ extension PostgresDirectMessagingStore {
                     roomShardID: roomShardID, roomID: roomID, identitySnapshot: snapshot, transaction: tx, now: normalized) {
                 case .opened(let room), .idempotent(let room):
                     // Both projection and proof use the authority's room timestamp.
-                    guard let authoritative = try await sql.raw("SELECT floor(extract(epoch FROM created_at)*1000)::bigint AS value FROM im.rooms WHERE room_id=\(bind: room.roomID.uuidValue!)").first(decoding:DirectCreatedMilliseconds.self),authoritative.value>0 else { throw DirectMessagingStoreError.corruptPersistenceState }
+                    guard let authoritative = try await sql.raw("SELECT floor(extract(epoch FROM created_at)*1000)::bigint AS value FROM im.rooms WHERE room_id=\(bind: try room.roomID.requireUUID())").first(decoding:DirectCreatedMilliseconds.self),authoritative.value>0 else { throw DirectMessagingStoreError.corruptPersistenceState }
                     outcome = .opened(roomID: room.roomID, createdAtMilliseconds: UInt64(authoritative.value))
                 case .unavailable:
                     // Capacity/admission outages are temporary, not a permanent
@@ -253,14 +253,14 @@ private func directProofLock(_ identity: OperationIdentity, sql: any SQLDatabase
     try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: key),0))").run()
 }
 private func directProof(_ identity: OperationIdentity, sql: any SQLDatabase) async throws -> DirectRoomOperationReceipt? {
-    guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .directRoomOwner, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString: identity.operation.rawOperationID)!, sql: sql) else { return nil }
-    let receipt = try JSONDecoder().decode(DirectRoomOperationReceipt.self, from: Data(payload.utf8))
+    guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .directRoomOwner, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), sql: sql) else { return nil }
+    let receipt = try decodePersistenceJSON(DirectRoomOperationReceipt.self, from: payload)
     guard receipt.identity.accountID == identity.accountID,receipt.identity.operation.rawOperationID == identity.operation.rawOperationID else { throw DirectMessagingStoreError.corruptPersistenceState }
     return receipt
 }
 private func insertDirectProof(_ receipt: DirectRoomOperationReceipt, sql: any SQLDatabase) async throws {
-    let json = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
-    try await PostgresOperationLedger.insertAccountReceipt(domain: .directRoomOwner, actorUserID: receipt.identity.accountID.uuidValue!, operationID: UUID(uuidString: receipt.identity.operation.rawOperationID)!, payloadJSON: json, sql: sql)
+    let json = try encodePersistenceJSON(receipt)
+    try await PostgresOperationLedger.insertAccountReceipt(domain: .directRoomOwner, actorUserID: try receipt.identity.accountID.requireUUID(), operationID: try (receipt.identity.operation.rawOperationID).requireUUID(), payloadJSON: json, sql: sql)
 }
 
 private struct DirectCreatedMilliseconds: Decodable { let value: Int64 }

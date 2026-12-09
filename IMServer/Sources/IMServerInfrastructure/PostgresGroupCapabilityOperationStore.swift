@@ -32,7 +32,7 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
             guard after<intent.confirmedUntilMilliseconds else { return .currentUnavailable(.confirmationExpired) }
             let value=try GroupCapabilityAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,
                 issuedAtMilliseconds:after,expiresAtMilliseconds:intent.confirmedUntilMilliseconds,targetJoinedRevision:try await targetIncarnation(intent,sql:sql))
-            try await PostgresOperationLedger.insertRoomAdmission(domain: .groupCapability, actorUserID: intent.identity.accountID.uuidValue!, operationID: operation(intent.identity), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: json(value), sql: sql)
+            try await PostgresOperationLedger.insertRoomAdmission(domain: .groupCapability, actorUserID: try intent.identity.accountID.requireUUID(), operationID: operation(intent.identity), roomID: try intent.roomID.requireUUID(), kind: intent.identity.kind.rawValue, payloadJSON: json(value), sql: sql)
             return .admitted(value)
         }
     }
@@ -105,7 +105,7 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
             try await requireRoomActivation(token:token,sql:sql)
             let state=try await roomState(query.roomID,sql:sql)
             guard state.kind=="group",let actor=try await member(query.actorUserID,room:query.roomID,revision:state.membership_revision,sql:sql),let role=RoomMembershipRole(rawValue:actor.role) else { throw GroupCapabilitiesStoreError.actorNotAuthorized }
-            let permissions=try await resolvedGroupPermissions(roomID:query.roomID.uuidValue!,role:role,sql:sql)
+            let permissions=try await resolvedGroupPermissions(roomID:try query.roomID.requireUUID(),role:role,sql:sql)
             guard GroupPermissionDefaults.allows(role:role,permission:.pinMessages,configured:permissions) else { throw GroupCapabilitiesStoreError.actorNotAuthorized }
             guard let message=try await visibleMessage(query.messageID,room:query.roomID,actor:query.actorUserID,sql:sql) else { throw GroupCapabilitiesStoreError.messageNotFound }
             guard message.withdrawn_at==nil else { throw GroupCapabilitiesStoreError.messageWithdrawn }
@@ -121,7 +121,7 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
         let required:GroupPermission
         switch intent.action { case .pin:required = .pinMessages;case .announcement:required = .manageAnnouncements;case .rolePermissions,.memberRole:required = .changeMemberRoles;case .transferOwnership,.dissolve:
             guard role == .owner else { return .permissionDenied };required = .changeMemberRoles }
-        let permissions=try await resolvedGroupPermissions(roomID:intent.roomID.uuidValue!,role:role,sql:sql)
+        let permissions=try await resolvedGroupPermissions(roomID:try intent.roomID.requireUUID(),role:role,sql:sql)
         guard GroupPermissionDefaults.allows(role:role,permission:required,configured:permissions) else { return .permissionDenied }
         let current:UInt64
         switch intent.action {
@@ -129,7 +129,7 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
             guard let value=try await visibleMessage(message,room:intent.roomID,actor:intent.identity.accountID,sql:sql) else { return .messageNotFound }
             guard value.withdrawn_at==nil else { return .messageWithdrawn };current=try unsigned(state.room_sequence)
         case .announcement:
-            current=try unsigned(await sql.raw("SELECT revision FROM im.group_announcements WHERE room_id=\(bind:intent.roomID.uuidValue!) FOR UPDATE").first(decoding:RevisionRow.self)?.revision ?? 0)
+            current=try unsigned(await sql.raw("SELECT revision FROM im.group_announcements WHERE room_id=\(bind:try intent.roomID.requireUUID()) FOR UPDATE").first(decoding:RevisionRow.self)?.revision ?? 0)
         case .rolePermissions:current=try unsigned(state.group_permission_revision)
         case .dissolve: current = try unsigned(state.membership_revision)
         case .memberRole(let target,_,_), .transferOwnership(let target,_):
@@ -173,16 +173,16 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
         try await requireRoomActivation(token:token,sql:sql);return sql
     }
     private func original(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> GroupCapabilityRecoveryResult? {
-        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupCapability, actorUserID: try identity.accountID.requireUUID(), operationID: operation(identity), sql: sql) else { return nil }
         let receipt=try decodePersistenceJSON(GroupCapabilityReceipt.self, from: payload);return receipt.identity==identity && receipt.fingerprint==fingerprint ? .receipt(receipt):.fingerprintConflict
     }
     private func admission(identity:OperationIdentity,sql:any SQLDatabase) async throws -> GroupCapabilityAdmission? {
-        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupCapability, actorUserID: try identity.accountID.requireUUID(), operationID: operation(identity), sql: sql) else { return nil }
         return try decodePersistenceJSON(GroupCapabilityAdmission.self, from: payload)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:GroupCapabilityTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> GroupCapabilityReceipt {
         let receipt=try GroupCapabilityReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
-        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability, actorUserID: identity.accountID.uuidValue!, operationID: operation(identity), roomID: room(identity).uuidValue!, kind: identity.kind.rawValue, payloadJSON: json(receipt), sql: sql);return receipt
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupCapability, actorUserID: try identity.accountID.requireUUID(), operationID: operation(identity), roomID: try room(identity).requireUUID(), kind: identity.kind.rawValue, payloadJSON: json(receipt), sql: sql);return receipt
     }
     private func room(_ identity:OperationIdentity) throws -> RoomID {
         switch identity.scope { case .room(let value),.message(let value,_):return value;default:throw GroupCapabilityValidationError.invalidIntent }
@@ -193,11 +193,11 @@ public struct PostgresGroupCapabilityOperationStore: Sendable {
         try persistenceMilliseconds(value, invalid: GroupCapabilityExecutionError.corruptPersistence)
     }
     private func unsigned(_ value:Int64) throws -> UInt64 { try persistenceUnsigned(value, invalid: GroupCapabilityExecutionError.corruptPersistence) }
-    private func fetchRoom(_ room:RoomID,sql:any SQLDatabase) async throws -> RoomRow? { try await sql.raw("SELECT room_kind AS kind,room_sequence,membership_revision,group_permission_revision,dissolved_at FROM im.rooms WHERE room_id=\(bind:room.uuidValue!) FOR UPDATE").first(decoding:RoomRow.self) }
+    private func fetchRoom(_ room:RoomID,sql:any SQLDatabase) async throws -> RoomRow? { try await sql.raw("SELECT room_kind AS kind,room_sequence,membership_revision,group_permission_revision,dissolved_at FROM im.rooms WHERE room_id=\(bind:try room.requireUUID()) FOR UPDATE").first(decoding:RoomRow.self) }
     private func roomState(_ room:RoomID,sql:any SQLDatabase) async throws -> RoomRow { guard let state=try await fetchRoom(room,sql:sql) else { throw GroupCapabilitiesStoreError.roomNotFound };return state }
-    private func member(_ user:UserID,room:RoomID,revision:Int64,sql:any SQLDatabase) async throws -> MemberRow? { try await sql.raw("SELECT role,joined_revision FROM im.room_memberships WHERE room_id=\(bind:room.uuidValue!) AND user_id=\(bind:user.uuidValue!) AND joined_revision<=\(bind:revision) AND (left_revision IS NULL OR left_revision>\(bind:revision)) ORDER BY joined_revision DESC LIMIT 1 FOR UPDATE").first(decoding:MemberRow.self) }
-    private func visibleMessage(_ message:MessageID,room:RoomID,actor:UserID,sql:any SQLDatabase) async throws -> MessageRow? { try await sql.raw("SELECT message.withdrawn_at FROM im.messages AS message JOIN im.rooms AS room ON room.room_id=message.room_id WHERE message.message_id=\(bind:message.uuidValue!) AND message.room_id=\(bind:room.uuidValue!) AND (\(forwardSourceVisibility(actorID:actor.uuidValue!))) FOR UPDATE OF message").first(decoding:MessageRow.self) }
-    private func pinnedState(_ message:MessageID,room:RoomID,sql:any SQLDatabase) async throws -> Bool { try await sql.raw("SELECT EXISTS(SELECT 1 FROM im.room_pinned_messages WHERE room_id=\(bind:room.uuidValue!) AND message_id=\(bind:message.uuidValue!)) AS value").first(decoding:BoolRow.self)?.value ?? false }
+    private func member(_ user:UserID,room:RoomID,revision:Int64,sql:any SQLDatabase) async throws -> MemberRow? { try await sql.raw("SELECT role,joined_revision FROM im.room_memberships WHERE room_id=\(bind:try room.requireUUID()) AND user_id=\(bind:try user.requireUUID()) AND joined_revision<=\(bind:revision) AND (left_revision IS NULL OR left_revision>\(bind:revision)) ORDER BY joined_revision DESC LIMIT 1 FOR UPDATE").first(decoding:MemberRow.self) }
+    private func visibleMessage(_ message:MessageID,room:RoomID,actor:UserID,sql:any SQLDatabase) async throws -> MessageRow? { try await sql.raw("SELECT message.withdrawn_at FROM im.messages AS message JOIN im.rooms AS room ON room.room_id=message.room_id WHERE message.message_id=\(bind:try message.requireUUID()) AND message.room_id=\(bind:try room.requireUUID()) AND (\(forwardSourceVisibility(actorID:try actor.requireUUID()))) FOR UPDATE OF message").first(decoding:MessageRow.self) }
+    private func pinnedState(_ message:MessageID,room:RoomID,sql:any SQLDatabase) async throws -> Bool { try await sql.raw("SELECT EXISTS(SELECT 1 FROM im.room_pinned_messages WHERE room_id=\(bind:try room.requireUUID()) AND message_id=\(bind:try message.requireUUID())) AS value").first(decoding:BoolRow.self)?.value ?? false }
     private struct PayloadRow:Decodable { let payload:String }
     private struct RoomRow:Decodable { let kind:String;let room_sequence:Int64;let membership_revision:Int64;let group_permission_revision:Int64;let dissolved_at:Date? }
     private struct MemberRow:Decodable { let role:String;let joined_revision:Int64 }

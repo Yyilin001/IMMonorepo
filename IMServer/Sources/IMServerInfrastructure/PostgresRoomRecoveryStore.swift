@@ -158,7 +158,7 @@ extension PostgresRoomRecoveryStore {
               after == nil || after?.uuidValue != nil,
               !shardID.isEmpty,
               let sql = database as? any SQLDatabase else { throw RoomRecoveryReadError.invalidRequest }
-        let predicate: SQLQueryString = if let after { "member.room_id > \(bind: after.uuidValue!)" } else { "TRUE" }
+        let predicate: SQLQueryString = if let after { "member.room_id > \(bind: try after.requireUUID())" } else { "TRUE" }
         let rows = try await sql.raw("""
             WITH topology AS MATERIALIZED (
                 SELECT generation FROM \(unsafeRaw: schema).room_recovery_topology WHERE singleton = true

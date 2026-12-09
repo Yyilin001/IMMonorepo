@@ -45,6 +45,13 @@ struct AuthenticatedAccountMiddlewareTests {
             routes.post("api","rooms",":roomID","personal-preferences","operations","recover") { _ in Response(status:.ok) }
             routes.post("api", "profile", "me", "operations", "recover") { _ in Response(status:.ok) }
             routes.get("api", "profile-presentations", "contact-aliases") { _ in Response(status: .ok) }
+            routes.post("api", "profile-presentations", "contact-aliases", ":target", "operations", "recover") { _ in Response(status: .ok) }
+            routes.post("api", "profile-presentations", "groups", ":room", "nickname", "operations", "recover") { _ in Response(status: .ok) }
+            routes.post("api", "resource-uploads") { _ in Response(status: .ok) }
+            routes.post("api", "resource-imports") { _ in Response(status: .ok) }
+            routes.get("api", "resource-bytes", ":placementID") { _ in Response(status: .ok) }
+            routes.post("api", "rooms", ":roomID", "resources", "query") { _ in Response(status: .ok) }
+            routes.post("api", "group-creation-operations", "begin") { _ in Response(status: .ok) }
             routes.get("api", "devices") { _ in Response(status: .ok) }
             routes.get("api", "public-identities", "me") { _ in Response(status: .ok) }
             routes.get("api", "public-identities", "resolve") { _ in Response(status: .ok) }
@@ -57,6 +64,13 @@ struct AuthenticatedAccountMiddlewareTests {
                 (.post, "api/profile/me/operations/recover"),
                 (.post,"api/rooms/00000000-0000-0000-0000-000000000001/personal-preferences/operations/recover"),
                 (.get, "api/profile-presentations/contact-aliases?limit=500"),
+                (.post, "api/profile-presentations/contact-aliases/00000000-0000-0000-0000-000000000002/operations/recover"),
+                (.post, "api/profile-presentations/groups/00000000-0000-0000-0000-000000000001/nickname/operations/recover"),
+                (.post, "api/resource-uploads"),
+                (.post, "api/resource-imports"),
+                (.get, "api/resource-bytes/00000000-0000-0000-0000-000000000003"),
+                (.post, "api/rooms/00000000-0000-0000-0000-000000000001/resources/query"),
+                (.post, "api/group-creation-operations/begin"),
                 (.get, "api/devices?page_size=100"),
                 (.get, "api/public-identities/me"),
                 (.get, "api/public-identities/resolve?handle=alice"),
@@ -71,9 +85,12 @@ struct AuthenticatedAccountMiddlewareTests {
             }
             let charges = await limiter.charges()
             #expect(charges.map(\.scope) == [
-                "profile", "profile-recovery", "personal-preference-recovery", "profile-presentations", "devices", "public-identities", "push", "push", "push",
+                "profile", "profile-recovery", "personal-preference-recovery",
+                "profile-presentations", "contact-alias-recovery", "group-nickname-recovery",
+                "resource", "resource", "resource", "resource", "group-creations",
+                "devices", "public-identities", "push", "push", "push",
             ])
-            #expect(charges.map(\.cost) == [3, 3, 3, 6, 2, 1, 1, 3, 3])
+            #expect(charges.map(\.cost) == [3, 3, 3, 6, 3, 3, 5, 5, 5, 3, 3, 2, 1, 1, 3, 3])
         }
     }
 

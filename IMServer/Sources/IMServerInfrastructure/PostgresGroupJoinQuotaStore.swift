@@ -35,7 +35,7 @@ package struct PostgresGroupJoinQuotaStore: Sendable {
         default:return
         }
         let sql = try quotaSQL(database)
-        try await sql.raw("UPDATE \(unsafeRaw: schema).group_join_quota_intents SET phase = 'terminal',outcome = \(bind: outcome),updated_at = \(bind: now),lease_token = NULL,lease_until = NULL WHERE room_id = \(bind: intent.roomID.uuidValue!) AND target_request_id = \(bind: target.uuidValue!) AND phase IN ('held','tracking')").run()
+        try await sql.raw("UPDATE \(unsafeRaw: schema).group_join_quota_intents SET phase = 'terminal',outcome = \(bind: outcome),updated_at = \(bind: now),lease_token = NULL,lease_until = NULL WHERE room_id = \(bind: try intent.roomID.requireUUID()) AND target_request_id = \(bind: try target.requireUUID()) AND phase IN ('held','tracking')").run()
     }
 
     package func reserve(_ request: GroupJoinSubmissionPersistenceRequest, roomID: RoomID, inviteID: GroupInviteID,

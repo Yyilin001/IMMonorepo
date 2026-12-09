@@ -33,7 +33,7 @@ extension ActorInvitationCoordinator {
         }
         let result = try await operations.admit(request.intent,deadline)
         if case .terminal(let proof) = result {
-            if let command = try await commands.load(actor:request.intent.identity.accountID.uuidValue!,operation:UUID(uuidString:request.intent.identity.operation.rawOperationID)!) {
+            if let command = try await commands.load(actor: try request.intent.identity.accountID.requireUUID(), operation: try request.intent.identity.operation.rawOperationID.requireUUID()) {
                 _ = try await finishControl(.receipt(proof),command:command,deadline:deadline)
             } else {
                 switch proof.outcome { case .applied(.inviteCreated),.alreadySatisfied(.inviteCreated):throw GroupInvitationServiceError.corruptPersistenceState;default:break }
@@ -48,7 +48,7 @@ extension ActorInvitationCoordinator {
     func executeOperation(_ command:GroupInvitationOperationCommand,deadline:ContinuousClock.Instant) async throws -> GroupInvitationOperationRecoveryResult {
         let original = try await operations.recover(.init(intent:command.intent,action:.query),deadline)
         if original != .unresolved {
-            let saved = try await commands.load(actor:command.identity.accountID.uuidValue!,operation:UUID(uuidString:command.identity.operation.rawOperationID)!)
+            let saved = try await commands.load(actor: try command.identity.accountID.requireUUID(), operation: try command.identity.operation.rawOperationID.requireUUID())
             return try await finishControl(original,command:saved ?? command,deadline:deadline)
         }
         switch command.intent.action {
@@ -82,7 +82,7 @@ extension ActorInvitationCoordinator {
     public func recoverOperation(_ input:GroupInvitationRecoveryRequest,deadline:ContinuousClock.Instant) async throws -> GroupInvitationOperationRecoveryResult {
         let result = try await operations.recover(input,deadline)
         if case .receipt(let proof) = result { try await quota.releaseVerifiedDecision(proof,intent:input.intent,now:now()) }
-        if let command = try await commands.load(actor:input.intent.identity.accountID.uuidValue!,operation:UUID(uuidString:input.intent.identity.operation.rawOperationID)!) {
+        if let command = try await commands.load(actor: try input.intent.identity.accountID.requireUUID(), operation: try input.intent.identity.operation.rawOperationID.requireUUID()) {
             return try await finishControl(result,command:command,deadline:deadline)
         }
         if case .receipt(let proof) = result {

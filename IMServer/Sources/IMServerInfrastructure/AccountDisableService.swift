@@ -66,7 +66,7 @@ package struct PostgresAccountDisableMutation: Sendable {
 
     package func applyPolicyOperation(_ command: AccountDisableCommand, occurredAt: Date,
                                       context: PolicyMutationContext) async throws -> AccountDisableOutcome {
-        let mutation = DurablePolicyMutation.disable(.init(command: command, operatorPrincipal: operatorPrincipal))
+        let mutation = DurablePolicyMutation.disable(try .init(command: command, operatorPrincipal: operatorPrincipal))
         try context.require(scope: mutation.scope, operationKey: mutation.operationKey, fingerprint: mutation.fingerprint)
         guard let user = command.userID.uuidValue else { throw AccountDisableError.invalidUserID }
         return try await applyDisable(command, userUUID: user, transaction: context.transaction,

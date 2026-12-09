@@ -28,7 +28,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             guard intent.firstSubmissionDeadlineMilliseconds - ms <= 600_000 else { throw GroupCreationValidationError.invalidIntent }
             guard intent.initialMemberCount + 1 <= capacityProfile.limits.maxEligibleMembers else { return try await insertTerminal(intent, outcome: .rejected(.creationDenied), now: now, sql: sql) }
             guard try await active(intent.identity.accountID, sql: sql) else { return try await insertTerminal(intent, outcome: .rejected(.creationDenied), now: now, sql: sql) }
-            let actor = intent.identity.accountID.uuidValue!
+            let actor = try intent.identity.accountID.requireUUID()
             try await expireStaging(actor, now: now, sql: sql)
             let count = try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_creation_operations WHERE actor_user_id = \(bind: actor) AND phase IN ('staging','finalizing')").first(decoding: Count.self)?.value ?? 3
             guard count < 3 else { return .deferred(try hint(intent, seconds: 30)) }
@@ -62,8 +62,8 @@ public struct PostgresGroupCreationOperationStore: Sendable {
                 LEFT JOIN im.account_disables d ON d.user_id = p.user_id WHERE d.user_id IS NULL
                 """).first(decoding: Count.self)?.value ?? -1
             guard count == Int64(request.memberUserIDs.count) else { return try await finish(row, intent: intent, outcome: .rejected(.invalidAudience), now: now, sql: sql) }
-            try await sql.raw("INSERT INTO im.group_creation_pages(actor_user_id,operation_id,page_offset,page_fingerprint,members) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationUUID(intent)),\(bind: request.offset),\(bind: try json(request.pageFingerprint))::jsonb,\(bind: encodedMembers)::jsonb)").run()
-            try await sql.raw("UPDATE im.group_creation_operations SET accepted_member_count = \(bind: all.count),updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+            try await sql.raw("INSERT INTO im.group_creation_pages(actor_user_id,operation_id,page_offset,page_fingerprint,members) VALUES (\(bind: try intent.identity.accountID.requireUUID()),\(bind: operationUUID(intent)),\(bind: request.offset),\(bind: try json(request.pageFingerprint))::jsonb,\(bind: encodedMembers)::jsonb)").run()
+            try await sql.raw("UPDATE im.group_creation_operations SET accepted_member_count = \(bind: all.count),updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
             guard let updated = try await read(intent, sql: sql) else { throw GroupMessagingStoreError.corruptPersistenceState }
             return try await result(updated, intent: intent, sql: sql)
         }
@@ -83,10 +83,10 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             if row.phase == "staging" {
                 guard try milliseconds(now) < intent.firstSubmissionDeadlineMilliseconds else { return .result(try await finish(row, intent: intent, outcome: .rejected(.submissionExpired), now: now, sql: sql)) }
                 guard try await active(intent.identity.accountID, sql: sql) else { return .result(try await finish(row, intent: intent, outcome: .rejected(.creationDenied), now: now, sql: sql)) }
-                let encoded = try json(audience.map { $0.uuidValue!.uuidString })
+                let encoded = try json(audience.map { (try $0.requireUUID()).uuidString })
                 let valid = try await sql.raw("SELECT COUNT(*)::bigint AS value FROM jsonb_array_elements_text(\(bind: encoded)::jsonb) AS value JOIN im.public_user_profiles p ON p.user_id = value::uuid AND p.state = 'active' LEFT JOIN im.account_disables d ON d.user_id = p.user_id WHERE d.user_id IS NULL").first(decoding: Count.self)?.value ?? -1
                 guard valid == Int64(audience.count) else { return .result(try await finish(row, intent: intent, outcome: .rejected(.invalidAudience), now: now, sql: sql)) }
-                try await sql.raw("UPDATE im.group_creation_operations SET phase = 'finalizing',updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+                try await sql.raw("UPDATE im.group_creation_operations SET phase = 'finalizing',updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
             }
             return .create(try placement(row, intent: intent), audience, row.copied)
         }
@@ -105,7 +105,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
                     guard let row = try await read(intent, sql: sql), try matches(row, intent: intent) else { throw GroupMessagingStoreError.corruptPersistenceState }
                     if row.phase == "committed" { return try await result(row, intent: intent, sql: sql) }
                     guard row.phase == "finalizing" else { throw GroupMessagingStoreError.corruptPersistenceState }
-                    try await sql.raw("UPDATE im.group_creation_operations SET copied_member_count = GREATEST(copied_member_count, \(bind: end)),updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+                    try await sql.raw("UPDATE im.group_creation_operations SET copied_member_count = GREATEST(copied_member_count, \(bind: end)),updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
                     guard let updated = try await read(intent, sql: sql) else { throw GroupMessagingStoreError.corruptPersistenceState }
                     return try await result(updated, intent: intent, sql: sql)
                 }
@@ -119,7 +119,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
                 guard let row = try await read(intent, sql: sql), try matches(row, intent: intent), row.phase == "finalizing" || row.phase == "committed" else { throw GroupMessagingStoreError.corruptPersistenceState }
                 guard let route = try await sql.raw("SELECT room_shard_id AS shard,owner_epoch AS epoch FROM im.rooms WHERE room_id = \(bind: row.roomID)").first(decoding: Route.self), route.shard == row.shard, route.epoch == 0 else { throw GroupRoomCreationIntentStoreError.routeConflict }
                 if row.phase == "committed" { return try await result(row, intent: intent, sql: sql) }
-                try await sql.raw("UPDATE im.group_creation_operations SET phase = 'committed',receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+                try await sql.raw("UPDATE im.group_creation_operations SET phase = 'committed',receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
                 try await deleteTerminalPages(intent, sql: sql)
                 return .receipt(receipt)
             }
@@ -149,7 +149,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
     private struct PageRow: Decodable { let offset: Int; let fingerprint: String; let members: String }
     private struct Page: Sendable { let offset: Int; let fingerprint: OperationFingerprint; let members: [UserID] }
     private func sqlDatabase(_ database: any Database) throws -> any SQLDatabase { guard let sql = database as? any SQLDatabase else { throw GroupMessagingStoreError.corruptPersistenceState }; return sql }
-    private func operationUUID(_ intent: GroupCreationIntent) -> UUID { UUID(uuidString: intent.identity.operation.rawOperationID)! }
+    private func operationUUID(_ intent: GroupCreationIntent) throws -> UUID { try intent.identity.operation.rawOperationID.requireUUID() }
     private func milliseconds(_ now: Date) throws -> UInt64 { guard postgresTimestampCanEncode(now) else { throw GroupMessagingStoreError.corruptPersistenceState }; guard let value=UInt64(exactly:try gatewayMilliseconds(now)) else { throw GroupMessagingStoreError.corruptPersistenceState }; return value }
     private func json<T: Encodable>(_ value: T) throws -> String { guard let result = String(data: try JSONEncoder().encode(value), encoding: .utf8) else { throw GroupMessagingStoreError.corruptPersistenceState }; return result }
     private func lock(_ intent: GroupCreationIntent, sql: any SQLDatabase) async throws {
@@ -158,14 +158,14 @@ public struct PostgresGroupCreationOperationStore: Sendable {
         try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: intent.identity.storageKey),0))").run()
     }
     private func active(_ user: UserID, sql: any SQLDatabase) async throws -> Bool {
-        try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.public_user_profiles p LEFT JOIN im.account_disables d ON d.user_id = p.user_id WHERE p.user_id = \(bind: user.uuidValue!) AND p.state = 'active' AND d.user_id IS NULL").first(decoding: Count.self)?.value == 1
+        try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.public_user_profiles p LEFT JOIN im.account_disables d ON d.user_id = p.user_id WHERE p.user_id = \(bind: try user.requireUUID()) AND p.state = 'active' AND d.user_id IS NULL").first(decoding: Count.self)?.value == 1
     }
     private func read(_ intent: GroupCreationIntent, sql: any SQLDatabase) async throws -> Row? {
-        try await sql.raw("SELECT intent::text AS intent,room_id,event_id,room_shard_id AS shard,phase,accepted_member_count AS count,copied_member_count AS copied,receipt::text AS receipt FROM im.group_creation_operations WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent)) FOR UPDATE").first(decoding: Row.self)
+        try await sql.raw("SELECT intent::text AS intent,room_id,event_id,room_shard_id AS shard,phase,accepted_member_count AS count,copied_member_count AS copied,receipt::text AS receipt FROM im.group_creation_operations WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent)) FOR UPDATE").first(decoding: Row.self)
     }
     private func matches(_ row: Row, intent: GroupCreationIntent) throws -> Bool { try decodePersistenceJSON(GroupCreationIntent.self, from: row.intent) == intent }
     private func pages(_ intent: GroupCreationIntent, sql: any SQLDatabase) async throws -> [Page] {
-        let rows = try await sql.raw("SELECT page_offset AS offset,page_fingerprint::text AS fingerprint,members::text AS members FROM im.group_creation_pages WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent)) ORDER BY page_offset LIMIT 196").all(decoding: PageRow.self)
+        let rows = try await sql.raw("SELECT page_offset AS offset,page_fingerprint::text AS fingerprint,members::text AS members FROM im.group_creation_pages WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent)) ORDER BY page_offset LIMIT 196").all(decoding: PageRow.self)
         var expected = 0
         return try rows.map { row in
             let members = try JSONDecoder().decode([UserID].self, from: Data(row.members.utf8))
@@ -191,7 +191,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
     }
     private func insert(_ intent: GroupCreationIntent, phase: String, receipt: GroupCreationReceipt?, now: Date, sql: any SQLDatabase) async throws {
         let encodedReceipt = try receipt.map { try json($0) }
-        try await sql.raw("INSERT INTO im.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: intent.identity.accountID.uuidValue!),\(bind: operationUUID(intent)),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: self.roomShardID),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
+        try await sql.raw("INSERT INTO im.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: try intent.identity.accountID.requireUUID()),\(bind: operationUUID(intent)),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: self.roomShardID),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
     }
     private func insertTerminal(_ intent: GroupCreationIntent, outcome: GroupCreationTerminalOutcome, now: Date, sql: any SQLDatabase) async throws -> GroupCreationOperationResult {
         let receipt = try GroupCreationReceipt(intent: intent, outcome: outcome, resolvedAtMilliseconds: milliseconds(now))
@@ -201,12 +201,12 @@ public struct PostgresGroupCreationOperationStore: Sendable {
     private func finish(_ row: Row, intent: GroupCreationIntent, outcome: GroupCreationTerminalOutcome, now: Date, sql: any SQLDatabase) async throws -> GroupCreationOperationResult {
         guard row.phase == "staging" else { throw GroupMessagingStoreError.corruptPersistenceState }
         let receipt = try GroupCreationReceipt(intent: intent, outcome: outcome, resolvedAtMilliseconds: milliseconds(now))
-        try await sql.raw("UPDATE im.group_creation_operations SET phase = \(bind: outcome == .closed ? "closed" : "rejected"),receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+        try await sql.raw("UPDATE im.group_creation_operations SET phase = \(bind: outcome == .closed ? "closed" : "rejected"),receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
         try await deleteTerminalPages(intent, sql: sql)
         return .receipt(receipt)
     }
     private func deleteTerminalPages(_ intent: GroupCreationIntent, sql: any SQLDatabase) async throws {
-        try await sql.raw("DELETE FROM im.group_creation_pages WHERE actor_user_id = \(bind: intent.identity.accountID.uuidValue!) AND operation_id = \(bind: operationUUID(intent))").run()
+        try await sql.raw("DELETE FROM im.group_creation_pages WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
     }
     private func expireStaging(_ actor: UUID, now: Date, sql: any SQLDatabase) async throws {
         let rows = try await sql.raw("SELECT intent::text AS intent,room_id,event_id,room_shard_id AS shard,phase,accepted_member_count AS count,copied_member_count AS copied,receipt::text AS receipt FROM im.group_creation_operations WHERE actor_user_id = \(bind: actor) AND phase = 'staging' ORDER BY created_at LIMIT 3 FOR UPDATE").all(decoding: Row.self)

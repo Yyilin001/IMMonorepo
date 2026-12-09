@@ -467,8 +467,11 @@ public actor RoomClusterInboundService: MessageBatchInboundServing {
     }
     private nonisolated func endRequest(control: Bool = false) {
         requestAdmission.withLock { value in
-            if control { value.windowControls -= 1; return }
-            precondition(value.active > 0)
+            if control { value.windowControls = max(0, value.windowControls - 1); return }
+            guard value.active > 0 else {
+                assertionFailure("RoomClusterEndpoint.endRequest underflow")
+                return
+            }
             value.active -= 1
         }
     }
@@ -687,9 +690,11 @@ struct RoomRecoveryAdmission {
     }
 
     mutating func release(_ peer: ActorServiceID) {
-        precondition(peers[peer, default: 0] > 0)
-        active -= 1
-        peers[peer]! -= 1
-        if peers[peer] == 0 { peers.removeValue(forKey: peer) }
+        guard let count = peers[peer], count > 0 else {
+            assertionFailure("RoomClusterEndpoint peer release underflow")
+            return
+        }
+        active = max(0, active - 1)
+        if count == 1 { peers.removeValue(forKey: peer) } else { peers[peer] = count - 1 }
     }
 }

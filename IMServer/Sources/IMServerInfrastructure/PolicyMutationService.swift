@@ -32,7 +32,7 @@ package struct PolicyMutationService: PolicyMutationServing {
         guard deadline > .now else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
         let mutation = try DurablePolicyMutation(wire: request.command)
         try mutation.validate()
-        guard mutation.scope.key == request.scope.key, mutation.operationKey == request.operationKey,
+        guard try mutation.scope.key == request.scope.key, mutation.operationKey == request.operationKey,
               try mutation.fingerprint == request.fingerprint else { throw PolicyAuthorizationLifecycleError.invalidTarget }
         let execution: (result: PolicyMutationResult, replayed: Bool)
         do { execution = try await owners.changeExecution(mutation) }

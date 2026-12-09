@@ -35,7 +35,7 @@ public struct PostgresMessageModerationOperationStore:Sendable {
                 guard intent.confirmedUntilMilliseconds-issued<=120_000 else {return .currentUnavailable(.invalidConfirmationDeadline)}
                 let context=try MessageModerationAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,
                     actorJoinedRevision:state.actorJoined,issuedAtMilliseconds:issued,expiresAtMilliseconds:intent.confirmedUntilMilliseconds)
-                try await PostgresOperationLedger.insertRoomAdmission(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, roomID: intent.roomID.uuidValue!, payloadJSON: try json(context), sql: sql)
+                try await PostgresOperationLedger.insertRoomAdmission(domain: .messageModeration, actorUserID: try intent.actorUserID.requireUUID(), operationID: try intent.operationID.requireUUID(), roomID: try intent.roomID.requireUUID(), payloadJSON: try json(context), sql: sql)
                 return .admitted(context)
             }
         }
@@ -88,31 +88,31 @@ public struct PostgresMessageModerationOperationStore:Sendable {
     private enum Inspection {case success(State),failure(MessageModerationRejection)}
     private struct State {let actorJoined:UInt64;let membership:UInt64;let redacted:Bool}
     private func inspect(_ intent:MessageModerationIntent,sql:any SQLDatabase) async throws -> Inspection {
-        guard let room=try await roomState(intent.roomID.uuidValue!,sql:sql) else {return .failure(.roomNotFound)}
-        guard let joined=try await authorized(intent.actorUserID.uuidValue!,room:intent.roomID.uuidValue!,revision:room.revision,sql:sql) else {return .failure(.permissionDenied)}
+        guard let room=try await roomState(intent.roomID.requireUUID(),sql:sql) else {return .failure(.roomNotFound)}
+        guard let joined=try await authorized(intent.actorUserID.requireUUID(),room:try intent.roomID.requireUUID(),revision:room.revision,sql:sql) else {return .failure(.permissionDenied)}
         guard UInt64(room.revision)==intent.expectedMembershipRevision else {return .failure(.membershipChanged(currentRevision:UInt64(room.revision)))}
-        guard let message=try await messageState(intent.messageID.uuidValue!,room:intent.roomID.uuidValue!,sql:sql) else {return .failure(.messageNotFound)}
+        guard let message=try await messageState(intent.messageID.requireUUID(),room:try intent.roomID.requireUUID(),sql:sql) else {return .failure(.messageNotFound)}
         guard UInt64(message.revision)==intent.expectedMessageRevision else {return .failure(.messageChanged(currentRevision:UInt64(message.revision)))}
         return .success(.init(actorJoined:joined,membership:UInt64(room.revision),redacted:message.withdrawn != nil))
     }
     private func lock(_ intent:MessageModerationIntent,token:RoomActivationToken,tx:any Database) async throws -> any SQLDatabase {
         guard token.roomID==intent.roomID,let sql=tx as? any SQLDatabase else {throw MessageModerationValidationError.invalidIntent}
-        let key=intent.actorUserID.uuidValue!.uuidString+":"+intent.operationID.uuidValue!.uuidString
+        let key=(try intent.actorUserID.requireUUID()).uuidString+":"+(try intent.operationID.requireUUID()).uuidString
         try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind:key),0))").run()
         try await requireRoomActivation(token:token,sql:sql);return sql
     }
     private func original(_ intent:MessageModerationIntent,sql:any SQLDatabase) async throws -> MessageModerationRecoveryResult? {
-        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, sql: sql) else {return nil}
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .messageModeration, actorUserID: try intent.actorUserID.requireUUID(), operationID: try intent.operationID.requireUUID(), sql: sql) else {return nil}
         let value=try decodePersistenceJSON(MessageModerationReceipt.self, from: payload)
         guard value.validates(intent:intent) else {return .fingerprintConflict};return .receipt(value)
     }
     private func admission(_ intent:MessageModerationIntent,sql:any SQLDatabase) async throws -> MessageModerationAdmission? {
-        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, sql: sql) else {return nil}
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .messageModeration, actorUserID: try intent.actorUserID.requireUUID(), operationID: try intent.operationID.requireUUID(), sql: sql) else {return nil}
         return try decodePersistenceJSON(MessageModerationAdmission.self, from: payload)
     }
     private func persist(_ intent:MessageModerationIntent,_ outcome:MessageModerationTerminalOutcome,ms:UInt64,sql:any SQLDatabase) async throws -> MessageModerationReceipt {
         let receipt=try MessageModerationReceipt(identity:intent.identity,fingerprint:intent.fingerprint,outcome:outcome,resolvedAtMilliseconds:ms)
-        try await PostgresOperationLedger.insertRoomReceipt(domain: .messageModeration, actorUserID: intent.actorUserID.uuidValue!, operationID: intent.operationID.uuidValue!, roomID: intent.roomID.uuidValue!, payloadJSON: try json(receipt), sql: sql);return receipt
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .messageModeration, actorUserID: try intent.actorUserID.requireUUID(), operationID: try intent.operationID.requireUUID(), roomID: try intent.roomID.requireUUID(), payloadJSON: try json(receipt), sql: sql);return receipt
     }
     private struct Payload:Decodable {let payload:String}
 }

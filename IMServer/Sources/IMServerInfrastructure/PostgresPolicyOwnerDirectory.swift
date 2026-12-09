@@ -52,11 +52,11 @@ package actor PostgresPolicyOwnerDirectory {
     package func changeExecution(_ mutation: DurablePolicyMutation) async throws
         -> (result: PolicyMutationResult, replayed: Bool) {
         try mutation.validate()
-        let key = mutation.operationKey, fingerprint = try mutation.fingerprint, json = try mutation.json
+        let scope = try mutation.scope, key = mutation.operationKey, fingerprint = try mutation.fingerprint, json = try mutation.json
         return try await run {
-            try await self.snapshotPublisher?.beginChange(mutation.scope)
+            try await self.snapshotPublisher?.beginChange(scope)
             do {
-                let result = try await self.useOwner(scope: mutation.scope) { owner in
+                let result = try await self.useOwner(scope: scope) { owner in
                     let execution = try await owner.changeExecution(operationKey: key, fingerprint: fingerprint, commandJSON: json)
                     if let snapshot = execution.state {
                         try await self.snapshots.install(snapshot)
@@ -68,16 +68,16 @@ package actor PostgresPolicyOwnerDirectory {
                 if result.1 {
                     // Recovery republishes authoritative facts, not a result
                     // retained only in the interrupted caller's memory.
-                    do { try await self.publishSnapshot(scope: mutation.scope) }
+                    do { try await self.publishSnapshot(scope: scope) }
                     catch { throw RoomCallFailure.outcomeUnknown }
                 }
-                do { try await self.committed?(mutation.scope) }
+                do { try await self.committed?(scope) }
                 catch { throw RoomCallFailure.outcomeUnknown }
-                await self.snapshotPublisher?.finishChange(mutation.scope, succeeded: true)
+                await self.snapshotPublisher?.finishChange(scope, succeeded: true)
                 return result
             } catch {
-                await self.snapshots.invalidate(mutation.scope)
-                await self.snapshotPublisher?.finishChange(mutation.scope, succeeded: false)
+                await self.snapshots.invalidate(scope)
+                await self.snapshotPublisher?.finishChange(scope, succeeded: false)
                 throw error
             }
         }
@@ -181,18 +181,19 @@ package actor PostgresPolicyOwnerDirectory {
     private func recoverChange(_ pending: PolicyAuthorizationChange) async throws {
         let mutation = try JSONDecoder().decode(DurablePolicyMutation.self, from: Data(pending.commandJSON.utf8))
         try mutation.validate()
-        guard mutation.scope.key == pending.scopeKey, mutation.operationKey == pending.operationKey,
+        let scope = try mutation.scope
+        guard scope.key == pending.scopeKey, mutation.operationKey == pending.operationKey,
               try mutation.fingerprint == pending.fingerprint else { throw PolicyAuthorizationLifecycleError.corruptPersistence }
-        try await snapshotPublisher?.beginChange(mutation.scope)
+        try await snapshotPublisher?.beginChange(scope)
         do {
-            try await useOwner(scope: mutation.scope) { owner in
+            try await useOwner(scope: scope) { owner in
                 try await owner.recover(limit: 1)
-                try await self.publishSnapshot(scope: mutation.scope)
+                try await self.publishSnapshot(scope: scope)
             }
-            await snapshotPublisher?.finishChange(mutation.scope, succeeded: true)
+            await snapshotPublisher?.finishChange(scope, succeeded: true)
         } catch {
-            await snapshots.invalidate(mutation.scope)
-            await snapshotPublisher?.finishChange(mutation.scope, succeeded: false)
+            await snapshots.invalidate(scope)
+            await snapshotPublisher?.finishChange(scope, succeeded: false)
             throw error
         }
     }

@@ -16,7 +16,7 @@ package struct PostgresPolicyCommittedEffectsPublisher: Sendable {
         let change = try await journal.committedPublication(notification)
         let mutation = try JSONDecoder().decode(DurablePolicyMutation.self, from: Data(change.commandJSON.utf8))
         try mutation.validate()
-        guard mutation.scope.key == change.scopeKey, mutation.operationKey == change.operationKey,
+        guard try mutation.scope.key == change.scopeKey, mutation.operationKey == change.operationKey,
               try mutation.fingerprint == change.fingerprint, let receipt = change.receipt else {
             throw PolicyAuthorizationLifecycleError.corruptPersistence
         }

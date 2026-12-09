@@ -117,14 +117,19 @@ public struct AuthenticatedAccountRateLimitMiddleware: Middleware, Sendable {
     private static func budget(for request: Request) -> (scope: String, cost: Int)? {
         let path = request.url.path
         if path.hasPrefix("/api/media/") || path == "/api/media/uploads" { return ("media", 5) }
+        if path.hasPrefix("/api/resource-uploads") || path.hasPrefix("/api/resource-imports") || path.hasPrefix("/api/resource-bytes/") {
+            return ("resource", 5)
+        }
+        if path.hasPrefix("/api/rooms/"), path.hasSuffix("/resources/query") { return ("resource", 3) }
+        if path.hasPrefix("/api/group-creation-operations/") { return ("group-creations", 3) }
+        // Recovery has its own persistent budget; random-ID close cannot evade mutation admission.
+        if path.hasPrefix("/api/profile-presentations/contact-aliases/"), path.hasSuffix("/operations/recover") { return ("contact-alias-recovery", 3) }
+        if path.hasPrefix("/api/profile-presentations/groups/"), path.hasSuffix("/nickname/operations/recover") { return ("group-nickname-recovery", 3) }
         if path.hasPrefix("/api/profile-presentations/") {
             guard request.method == .get else { return ("profile-presentations", 4) }
             let limit = min(500, max(1, request.query[Int.self, at: "limit"] ?? 200))
             return ("profile-presentations", 1 + ((limit + 99) / 100))
         }
-        // Recovery has its own persistent budget; random-ID close cannot evade mutation admission.
-        if path.hasPrefix("/api/profile-presentations/contact-aliases/"),path.hasSuffix("/operations/recover") { return ("contact-alias-recovery",3) }
-        if path.hasPrefix("/api/profile-presentations/groups/"),path.hasSuffix("/nickname/operations/recover") { return ("group-nickname-recovery",3) }
         if path.hasPrefix("/api/rooms/"),path.contains("/message-operations/") { return ("message-operations",3) }
         if path.hasPrefix("/api/rooms/"),path.contains("/message-mutations/") { return ("message-mutations",3) }
         if path.hasPrefix("/api/account-preferences/") { return ("account-preference-operations",3) }

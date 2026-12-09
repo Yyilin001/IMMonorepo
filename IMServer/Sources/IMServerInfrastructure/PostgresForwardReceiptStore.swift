@@ -208,7 +208,7 @@ private struct TerminalPairRow: Decodable {
 func forwardPreparationRejection(actor: UUID, operation: UUID, source: ForwardMessageReference, target: RoomID, sql: any SQLDatabase) async throws -> String? {
     guard let row = try await sql.raw("""
         SELECT source_room_id,source_content_revision,error_code FROM im.forward_preparation_rejections
-        WHERE actor_user_id=\(bind:actor) AND operation_id=\(bind:operation) AND source_message_id=\(bind:source.messageID.uuidValue!) AND target_room_id=\(bind:target.uuidValue!)
+        WHERE actor_user_id=\(bind:actor) AND operation_id=\(bind:operation) AND source_message_id=\(bind:try source.messageID.requireUUID()) AND target_room_id=\(bind:try target.requireUUID())
         """).first(decoding: ForwardPreparationRejectionRow.self) else { return nil }
     guard row.source_room_id == source.roomID.uuidValue, row.source_content_revision == source.revision.signedValue else { throw ForwardExportError.idempotencyConflict }
     return row.error_code

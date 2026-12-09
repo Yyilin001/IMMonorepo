@@ -80,7 +80,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             guard let sql=transaction as? any SQLDatabase else { throw AccountPreferenceValidationError.invalidCommand }
             try await operationLock(command.identity,sql:sql)
             if let prior=try await original(command.identity,fingerprint:command.fingerprint,sql:sql) { return prior }
-            let owner=command.identity.accountID.uuidValue!
+            let owner=try command.identity.accountID.requireUUID()
             try await stateLock(owner,kind:command.identity.kind,sql:sql)
             let duration=started.duration(to:.now).components
             let sampled=now.addingTimeInterval(Double(duration.seconds)+Double(duration.attoseconds)/1e18)
@@ -95,7 +95,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
                 let observed=try await revision(owner,kind:command.identity.kind,sql:sql)
                 if observed != command.expectedRevision { outcome = .rejected(.revisionConflict(currentRevision:observed)) }
                 else {
-                    let operation=UUID(uuidString:command.identity.operation.rawOperationID)!
+                    let operation=try (command.identity.operation.rawOperationID).requireUUID()
                     switch command.value {
                     case .strangerMessage(let permission):
                         guard let policyMutation else {
@@ -216,14 +216,14 @@ package struct PostgresAccountPreferencePersistence:Sendable {
     }
     private func advance(_ owner:UUID,kind:OperationKind,sql:any SQLDatabase) async throws { try await sql.raw("INSERT INTO im.account_preference_revisions(user_id,kind,revision) VALUES(\(bind:owner),\(bind:kind.rawValue),1) ON CONFLICT(user_id,kind) DO UPDATE SET revision=im.account_preference_revisions.revision+1").run() }
     private func original(_ identity:OperationIdentity,fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> AccountPreferenceRecoveryResult? {
-        guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .accountPreference, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .accountPreference, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), kind: identity.kind.rawValue, sql: sql) else { return nil }
         let receipt=try decodePersistenceJSON(AccountPreferenceReceipt.self, from: payload)
         guard receipt.identity==identity,receipt.fingerprint==fingerprint else { return .fingerprintConflict };return .receipt(receipt)
     }
     private func persist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:AccountPreferenceTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> AccountPreferenceReceipt {
         let receipt=try AccountPreferenceReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
         let json=try encodePersistenceJSON(receipt)
-        try await PostgresOperationLedger.insertAccountReceipt(domain: .accountPreference, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, payloadJSON: json, sql: sql);return receipt
+        try await PostgresOperationLedger.insertAccountReceipt(domain: .accountPreference, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), kind: identity.kind.rawValue, payloadJSON: json, sql: sql);return receipt
     }
 }
 private struct PreferenceDateRow:Decodable { let value:Date }

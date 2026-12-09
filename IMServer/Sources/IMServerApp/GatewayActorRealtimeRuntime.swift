@@ -372,9 +372,9 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                 }
             }
             let userTopics = valid.filter { $0.kind == .userSync }
-            let ids = userTopics.map { UserID(uuid: UUID(uuidString: $0.id)!) }
             var userReads: [RealtimeTopic] = []
             do {
+                let ids = try userTopics.map { UserID(uuid: try $0.id.requireUUID()) }
                 let routes = try await userRouter.routes(for: ids)
                 guard routes.count == userTopics.count else { throw RealtimeDirectoryError.corruptPersistenceState }
                 for (topic, route) in zip(userTopics, routes) {
@@ -390,9 +390,9 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             if !userReads.isEmpty {
                 let values = userReads
                 do {
-                    let heads = try await userStore.highWatermarks(userIDs: values.map { UserID(uuid: UUID(uuidString: $0.id)!) })
+                    let heads = try await userStore.highWatermarks(userIDs: try values.map { UserID(uuid: try $0.id.requireUUID()) })
                     for topic in values {
-                        if let head = heads[UserID(uuid: UUID(uuidString: topic.id)!)] { result[topic] = .available(head) }
+                        if let head = heads[UserID(uuid: try topic.id.requireUUID())] { result[topic] = .available(head) }
                         else { result[topic] = .unavailable(.dependency) }
                     }
                 } catch {

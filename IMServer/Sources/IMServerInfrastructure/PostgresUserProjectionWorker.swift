@@ -799,7 +799,7 @@ extension PostgresUserProjectionWorker {
         var requested: SQLQueryString = ""
         for (index, head) in heads.enumerated() {
             if index > 0 { requested += "," }
-            requested += "(\(bind: head.key)::text,\(bind: head.value.roomID.uuidValue!)::uuid)"
+            requested += "(\(bind: head.key)::text,\(bind: try head.value.roomID.requireUUID())::uuid)"
         }
         let states = try await sql.raw("""
             WITH requested(entity_key,room_id) AS (VALUES \(requested))
@@ -858,7 +858,7 @@ extension PostgresUserProjectionWorker {
             if index > 0 { inserted += "," }
             let head = version.head
             inserted += """
-                (\(bind: checkpoint.userID),'room_head',\(bind: head.key),\(bind: head.value.roomID.uuidValue!),
+                (\(bind: checkpoint.userID),'room_head',\(bind: head.key),\(bind: try head.value.roomID.requireUUID()),
                  \(bind: head.row.sequence),\(bind: version.through),\(bind: head.row.sourceEventID),
                  \(bind: head.row.payloadJSON!)::jsonb,\(bind: head.row.createdAt))
                 """

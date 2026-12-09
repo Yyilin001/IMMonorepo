@@ -153,7 +153,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     }
                     #expect(try await directory.cachedSnapshots(scopes: [.account(senderUUID)])?.count == 1)
                     #expect(try await directory.cachedSnapshots(scopes: [.account(memberTwoUUID)]) == nil)
-                    let disable = DurablePolicyMutation.disable(.init(command: try .init(userID: senderID,
+                    let disable = DurablePolicyMutation.disable(try .init(command: try .init(userID: senderID,
                         operationID: UUID(), reason: .policyEnforcement), operatorPrincipal: "current-group-test"))
                     _ = try await directory.changeExecution(disable)
                     try await sql.raw("ALTER TABLE im.public_user_profiles RENAME TO current_group_hidden_profiles").run()
@@ -890,7 +890,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             return .strangerPreference(try await store.freezePreferenceFixture(owner: recipient,
                 operation: .strangerMessagePreference(.init(uuid: UUID())), value: .strangerMessage(.deny), now: Date()))
         default:
-            return .disable(.init(command: try .init(userID: recipient, operationID: UUID(), reason: .policyEnforcement),
+            return .disable(try .init(command: try .init(userID: recipient, operationID: UUID(), reason: .policyEnforcement),
                 operatorPrincipal: "policy-domain-test"))
         }
     }

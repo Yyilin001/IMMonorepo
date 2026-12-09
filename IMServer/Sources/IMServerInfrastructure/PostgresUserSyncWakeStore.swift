@@ -27,7 +27,7 @@ public struct PostgresUserSyncWakeStore: UserSyncWakeStore {
         let unique = Array(Set(userIDs))
         guard unique.count <= 128, unique.allSatisfy({ $0.uuidValue != nil }) else { throw RealtimeDirectoryError.invalidInput }
         if unique.isEmpty { return [:] }
-        let json = String(decoding: try JSONEncoder().encode(unique.map { $0.uuidValue!.uuidString }), as: UTF8.self)
+        let json = String(decoding: try JSONEncoder().encode(unique.map { (try $0.requireUUID()).uuidString }), as: UTF8.self)
         let rows = try await sql(database).raw("""
             WITH requested AS MATERIALIZED (
                 SELECT value::uuid AS user_id FROM jsonb_array_elements_text(\(bind: json)::jsonb)

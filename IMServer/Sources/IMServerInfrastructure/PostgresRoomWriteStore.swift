@@ -107,7 +107,7 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
     /// and its lifetime capability establish physical execution authority.
     func usingPolicyExecution(_ execution: RoomPolicyExecution) throws -> Self {
         guard let activationScope,
-              try activationScope.token(for: execution.activation.roomID.uuidValue!) == execution.activation else {
+              try activationScope.token(for: try execution.activation.roomID.requireUUID()) == execution.activation else {
             throw RoomActorStateError.activationChanged
         }
         var copy = self

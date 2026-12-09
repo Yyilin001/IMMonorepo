@@ -396,18 +396,18 @@ extension PostgresSocialRelationshipPersistence {
     }
     private func lockSocialOperation(_ identity:OperationIdentity,sql:any SQLDatabase) async throws {
         guard case .userPair(let actor,let target)=identity.scope,actor==identity.accountID,actor != target,actor.uuidValue != nil,target.uuidValue != nil,let op=UUID(uuidString:identity.operation.rawOperationID) else { throw SocialOperationValidationError.invalidCommand }
-        let key="social-operation:"+identity.kind.rawValue+":"+actor.uuidValue!.uuidString.lowercased()+":"+op.uuidString.lowercased()
+        let key="social-operation:"+identity.kind.rawValue+":"+(try actor.requireUUID()).uuidString.lowercased()+":"+op.uuidString.lowercased()
         try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind:key),0))").run()
     }
     private func socialOriginal(_ identity:OperationIdentity,fingerprint:OperationFingerprint,sql:any SQLDatabase) async throws -> SocialOperationRecoveryResult? {
-        guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .social, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, sql: sql) else { return nil }
-        let receipt=try JSONDecoder().decode(SocialOperationReceipt.self,from:Data(payload.utf8))
+        guard let payload = try await PostgresOperationLedger.loadAccountReceiptJSON(domain: .social, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), kind: identity.kind.rawValue, sql: sql) else { return nil }
+        let receipt = try decodePersistenceJSON(SocialOperationReceipt.self, from: payload)
         guard receipt.identity==identity,receipt.fingerprint==fingerprint else { return .fingerprintConflict };return .receipt(receipt)
     }
     private func socialPersist(_ identity:OperationIdentity,_ fingerprint:OperationFingerprint,_ outcome:SocialOperationTerminalOutcome,at:UInt64,sql:any SQLDatabase) async throws -> SocialOperationReceipt {
         let receipt=try SocialOperationReceipt(identity:identity,fingerprint:fingerprint,outcome:outcome,resolvedAtMilliseconds:at)
-        let json=String(decoding:try JSONEncoder().encode(receipt),as:UTF8.self)
-        try await PostgresOperationLedger.insertAccountReceipt(domain: .social, actorUserID: identity.accountID.uuidValue!, operationID: UUID(uuidString:identity.operation.rawOperationID)!, kind: identity.kind.rawValue, payloadJSON: json, sql: sql);return receipt
+        let json = try encodePersistenceJSON(receipt)
+        try await PostgresOperationLedger.insertAccountReceipt(domain: .social, actorUserID: try identity.accountID.requireUUID(), operationID: try (identity.operation.rawOperationID).requireUUID(), kind: identity.kind.rawValue, payloadJSON: json, sql: sql);return receipt
     }
     private func revision(kind:OperationKind,actor:UUID,target:UUID,sql:any SQLDatabase) async throws -> UInt64 {
         let pair=socialPair(actor,target)

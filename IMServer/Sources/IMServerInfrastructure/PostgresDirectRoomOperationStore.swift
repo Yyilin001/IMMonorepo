@@ -45,7 +45,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
                     return .result(try await terminal(request,outcome:.rejected(.invalidDeadline),now:now,sql:sql))
                 }
                 let room=RoomID(uuid:UUID())
-                try await sql.raw("INSERT INTO im.direct_room_operation_handoffs(actor_user_id,operation_id,fingerprint,command,room_id,room_shard_id,phase) VALUES (\(bind: command.actorUserID.uuidValue!),\(bind: command.operationID.uuidValue!),\(bind: try json(request.fingerprint))::jsonb,\(bind: try json(command))::jsonb,\(bind: room.uuidValue!),\(bind: route.shardID),'processing')").run()
+                try await sql.raw("INSERT INTO im.direct_room_operation_handoffs(actor_user_id,operation_id,fingerprint,command,room_id,room_shard_id,phase) VALUES (\(bind: try command.actorUserID.requireUUID()),\(bind: try command.operationID.requireUUID()),\(bind: try json(request.fingerprint))::jsonb,\(bind: try json(command))::jsonb,\(bind: try room.requireUUID()),\(bind: route.shardID),'processing')").run()
                 return .owner(room,route.shardID,command)
             }
             let result: DirectRoomOperationResult
@@ -100,7 +100,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
             let sql=try sqlDatabase(tx);try await lock(request.identity,sql:sql)
             guard let row=try await read(request.identity,sql:sql),try row.fingerprint==request.fingerprint else { throw DirectMessagingStoreError.corruptPersistenceState }
             if let old=try row.receipt { guard old==receipt else { throw DirectMessagingStoreError.corruptPersistenceState };return .receipt(old) }
-            try await sql.raw("UPDATE im.direct_room_operation_handoffs SET phase='resolved',receipt=\(bind: try json(receipt))::jsonb WHERE actor_user_id=\(bind: request.identity.accountID.uuidValue!) AND operation_id=\(bind: op(request.identity))").run()
+            try await sql.raw("UPDATE im.direct_room_operation_handoffs SET phase='resolved',receipt=\(bind: try json(receipt))::jsonb WHERE actor_user_id=\(bind: try request.identity.accountID.requireUUID()) AND operation_id=\(bind: op(request.identity))").run()
             return .receipt(receipt)
         }
     }
@@ -122,13 +122,13 @@ private struct HandoffRow:Decodable {
 private func sqlDatabase(_ tx:any Database) throws -> any SQLDatabase {guard let sql=tx as? any SQLDatabase else {throw DirectMessagingStoreError.corruptPersistenceState};return sql}
 private func json<T:Encodable>(_ value:T) throws -> String {try encodePersistenceJSON(value)}
 private func decode<T:Decodable>(_ value:String) throws -> T {try JSONDecoder().decode(T.self,from:Data(value.utf8))}
-private func op(_ identity:OperationIdentity)->UUID {UUID(uuidString:identity.operation.rawOperationID)!}
+private func op(_ identity:OperationIdentity) throws -> UUID {try identity.operation.rawOperationID.requireUUID()}
 private func lock(_ identity:OperationIdentity,sql:any SQLDatabase) async throws {
     let key="direct-room-handoff:"+identity.accountID.rawValue+":"+identity.operation.rawOperationID
     try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind:key),0))").run()
 }
 private func read(_ identity:OperationIdentity,sql:any SQLDatabase) async throws -> HandoffRow? {
-    guard let row=try await sql.raw("SELECT fingerprint::text AS fingerprint_json,command::text AS command_json,receipt::text AS receipt_json,room_id,room_shard_id FROM im.direct_room_operation_handoffs WHERE actor_user_id=\(bind:identity.accountID.uuidValue!) AND operation_id=\(bind:op(identity))").first(decoding:HandoffRow.self) else { return nil }
+    guard let row=try await sql.raw("SELECT fingerprint::text AS fingerprint_json,command::text AS command_json,receipt::text AS receipt_json,room_id,room_shard_id FROM im.direct_room_operation_handoffs WHERE actor_user_id=\(bind:try identity.accountID.requireUUID()) AND operation_id=\(bind:op(identity))").first(decoding:HandoffRow.self) else { return nil }
     let storedFingerprint=try row.fingerprint
     if let command=try row.command { guard command.actorUserID==identity.accountID,command.operationID.rawValue==identity.operation.rawOperationID,try command.fingerprint==storedFingerprint else { throw DirectMessagingStoreError.corruptPersistenceState } }
     if let receipt=try row.receipt { guard receipt.identity.accountID==identity.accountID,receipt.identity.operation.rawOperationID==identity.operation.rawOperationID,receipt.fingerprint==storedFingerprint else { throw DirectMessagingStoreError.corruptPersistenceState } }
@@ -136,7 +136,7 @@ private func read(_ identity:OperationIdentity,sql:any SQLDatabase) async throws
 }
 private func terminal(_ request:DirectRoomOperationRecoveryRequest,outcome:DirectRoomOperationTerminalOutcome,now:Date,sql:any SQLDatabase) async throws -> DirectRoomOperationResult {
     let receipt=try DirectRoomOperationReceipt(identity:request.identity,fingerprint:request.fingerprint,outcome:outcome,resolvedAtMilliseconds:UInt64(try gatewayMilliseconds(now)))
-    try await sql.raw("INSERT INTO im.direct_room_operation_handoffs(actor_user_id,operation_id,fingerprint,phase,receipt) VALUES (\(bind:request.identity.accountID.uuidValue!),\(bind:op(request.identity)),\(bind:try json(request.fingerprint))::jsonb,'resolved',\(bind:try json(receipt))::jsonb)").run()
+    try await sql.raw("INSERT INTO im.direct_room_operation_handoffs(actor_user_id,operation_id,fingerprint,phase,receipt) VALUES (\(bind:try request.identity.accountID.requireUUID()),\(bind:op(request.identity)),\(bind:try json(request.fingerprint))::jsonb,'resolved',\(bind:try json(receipt))::jsonb)").run()
     return .receipt(receipt)
 }
 private func openedRoom(_ result:DirectRoomOperationResult,request:DirectRoomOperationRecoveryRequest) throws -> RoomID? {

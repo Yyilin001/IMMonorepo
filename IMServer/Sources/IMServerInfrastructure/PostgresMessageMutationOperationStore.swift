@@ -98,7 +98,7 @@ public struct PostgresMessageMutationOperationStore:Sendable {
     }
     private func existing(identity: OperationIdentity, fingerprint: OperationFingerprint, sql: any SQLDatabase) async throws -> MessageMutationRecoveryResult? {
         try await readMessageOperationReceipt(MessageMutationReceipt.self,
-            query: "SELECT receipt::text AS receipt FROM im.message_mutation_receipts WHERE actor_user_id=\(bind: identity.accountID.uuidValue!) AND operation_id=\(bind: UUID(uuidString: identity.operation.rawOperationID)!)",
+            query: "SELECT receipt::text AS receipt FROM im.message_mutation_receipts WHERE actor_user_id=\(bind: try identity.accountID.requireUUID()) AND operation_id=\(bind: try (identity.operation.rawOperationID).requireUUID())",
             sql: sql, validates: { $0.validates(identity: identity, fingerprint: fingerprint) },
             receipt: { .receipt($0) }, conflict: .fingerprintConflict)
     }
@@ -108,7 +108,7 @@ public struct PostgresMessageMutationOperationStore:Sendable {
         let payload=try encodePersistenceJSON(receipt)
         try await sql.raw("""
             INSERT INTO im.message_mutation_receipts(actor_user_id,operation_id,room_id,message_id,kind,fingerprint_version,request_fingerprint,receipt,resolved_at)
-            VALUES(\(bind:identity.accountID.uuidValue!),\(bind:UUID(uuidString:identity.operation.rawOperationID)!),\(bind:room.uuidValue!),\(bind:message.uuidValue!),\(bind:identity.kind.rawValue),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:payload)::jsonb,\(bind:now))
+            VALUES(\(bind:try identity.accountID.requireUUID()),\(bind:try (identity.operation.rawOperationID).requireUUID()),\(bind:try room.requireUUID()),\(bind:try message.requireUUID()),\(bind:identity.kind.rawValue),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:payload)::jsonb,\(bind:now))
             """).run()
         return receipt
     }

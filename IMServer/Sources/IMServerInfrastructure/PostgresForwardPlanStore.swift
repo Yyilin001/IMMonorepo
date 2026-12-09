@@ -40,7 +40,7 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
     }
     public func deferNextAction(_ command:ForwardPlanOperationCommand) async throws {
         try await withBoundedPostgresStatement(database: database, deadline: .now + .seconds(10)) { sql in
-            try await sql.raw("UPDATE im.forward_plan_operations SET next_action_at=\(bind:clock().addingTimeInterval(2)) WHERE actor_user_id=\(bind:command.actorUserID.uuidValue!) AND operation_id=\(bind:command.operationID.uuidValue!) AND resolved_json IS NULL").run()
+            try await sql.raw("UPDATE im.forward_plan_operations SET next_action_at=\(bind:clock().addingTimeInterval(2)) WHERE actor_user_id=\(bind:try command.actorUserID.requireUUID()) AND operation_id=\(bind:try command.operationID.requireUUID()) AND resolved_json IS NULL").run()
         }
     }
     private struct CommandRow:Decodable { let command_json:String }
@@ -134,7 +134,7 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
             guard let sql = transaction as? any SQLDatabase else { throw ForwardPlanValidationError.invalidProgress }
             let identity = try command.identity
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: "forward-plan:" + identity.storageKey),0))").run()
-            let row = try await sql.raw("SELECT command_json::text,progress_json::text,resolved_json::text FROM im.forward_plan_operations WHERE actor_user_id=\(bind: command.actorUserID.uuidValue!) AND operation_id=\(bind: command.operationID.uuidValue!) FOR UPDATE").first(decoding: Row.self)
+            let row = try await sql.raw("SELECT command_json::text,progress_json::text,resolved_json::text FROM im.forward_plan_operations WHERE actor_user_id=\(bind: try command.actorUserID.requireUUID()) AND operation_id=\(bind: try command.operationID.requireUUID()) FOR UPDATE").first(decoding: Row.self)
             return try await operation(sql, row)
         }
     }
@@ -167,15 +167,15 @@ public struct PostgresForwardPlanStore: ForwardPlanStoring, Sendable {
     private func insert(_ command: ForwardPlanOperationCommand, progress: ForwardPlanProgress, resolved: ForwardPlanResolvedResult?, sql: any SQLDatabase) async throws {
         if resolved == nil {
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: "forward-plan-admission:" + command.actorUserID.rawValue),0))").run()
-            guard let count = try await sql.raw("SELECT count(*)::bigint AS count FROM im.forward_plan_operations WHERE actor_user_id=\(bind: command.actorUserID.uuidValue!) AND resolved_json IS NULL").first(decoding: Count.self), count.count < 64 else {
+            guard let count = try await sql.raw("SELECT count(*)::bigint AS count FROM im.forward_plan_operations WHERE actor_user_id=\(bind: try command.actorUserID.requireUUID()) AND resolved_json IS NULL").first(decoding: Count.self), count.count < 64 else {
                 throw ForwardPlanStoreError.admissionUnavailable
             }
         }
-        try await sql.raw("INSERT INTO im.forward_plan_operations(next_action_at,actor_user_id,operation_id,command_json,progress_json,resolved_json) VALUES(\(bind: clock()),\(bind: command.actorUserID.uuidValue!),\(bind: command.operationID.uuidValue!),\(bind: json(command))::jsonb,\(bind: json(progress))::jsonb,\(bind: resolved.map { try json($0) })::jsonb)").run()
+        try await sql.raw("INSERT INTO im.forward_plan_operations(next_action_at,actor_user_id,operation_id,command_json,progress_json,resolved_json) VALUES(\(bind: clock()),\(bind: try command.actorUserID.requireUUID()),\(bind: try command.operationID.requireUUID()),\(bind: json(command))::jsonb,\(bind: json(progress))::jsonb,\(bind: resolved.map { try json($0) })::jsonb)").run()
     }
     private struct Count: Decodable { let count: Int64 }
     private func update(_ command: ForwardPlanOperationCommand, progress: ForwardPlanProgress, resolved: ForwardPlanResolvedResult?, sql: any SQLDatabase) async throws {
-        try await sql.raw("UPDATE im.forward_plan_operations SET progress_json=\(bind: json(progress))::jsonb,resolved_json=\(bind: resolved.map { try json($0) })::jsonb WHERE actor_user_id=\(bind: command.actorUserID.uuidValue!) AND operation_id=\(bind: command.operationID.uuidValue!) AND resolved_json IS NULL").run()
+        try await sql.raw("UPDATE im.forward_plan_operations SET progress_json=\(bind: json(progress))::jsonb,resolved_json=\(bind: resolved.map { try json($0) })::jsonb WHERE actor_user_id=\(bind: try command.actorUserID.requireUUID()) AND operation_id=\(bind: try command.operationID.requireUUID()) AND resolved_json IS NULL").run()
     }
     private func json<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
     private func milliseconds(_ value: Date) throws -> UInt64 {

@@ -1164,7 +1164,7 @@ public struct PostgresMessageSendOperationStore:Sendable {
               command.firstSubmissionDeadlineMilliseconds - milliseconds <= 86_400_000 else {
             return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .expiredUnsubmitted, now: resolvedAt, sql: sql), nil, nil)
         }
-        try await sql.raw("SAVEPOINT \(savepoint)").run()
+        try await sql.raw("SAVEPOINT \(unsafeRaw: savepoint)").run()
         let outcome: SendMessageOutcome
         var shardAdmissionReservation: ShardAdmissionReservation?
         do {
@@ -1190,7 +1190,7 @@ public struct PostgresMessageSendOperationStore:Sendable {
         } catch SendOperationResponseError.directPolicyDenied {
             // Keep the sender-only presentation hint and permanent rejection
             // in the same transaction. No message is accepted.
-            try await sql.raw("RELEASE SAVEPOINT \(savepoint)").run()
+            try await sql.raw("RELEASE SAVEPOINT \(unsafeRaw: savepoint)").run()
             return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .directPolicyDenied, now: resolvedAt, sql: sql), nil, nil)
         } catch RoomWriteStoreError.strangerMessageLimitReached {
             try await rollbackBody(sql, savepoint: savepoint)
@@ -1221,7 +1221,7 @@ public struct PostgresMessageSendOperationStore:Sendable {
         if case .denied = outcome {
             try await rollbackBody(sql, savepoint: savepoint)
         } else {
-            try await sql.raw("RELEASE SAVEPOINT \(savepoint)").run()
+            try await sql.raw("RELEASE SAVEPOINT \(unsafeRaw: savepoint)").run()
         }
         if let accepted = outcome.acceptanceReceipt {
             let newlyAccepted: SendMessageOutcome? = { if case .accepted = outcome { return outcome }; return nil }()
@@ -1311,16 +1311,16 @@ public struct PostgresMessageSendOperationStore:Sendable {
         let row=try await sql.raw("""
             SELECT quota_window.window_started_at AS started_at
             FROM im.direct_room_pairs pair JOIN im.stranger_message_windows quota_window
-              ON quota_window.sender_user_id=\(bind:actor.uuidValue!)
-              AND quota_window.recipient_user_id=CASE WHEN pair.lower_user_id=\(bind:actor.uuidValue!) THEN pair.higher_user_id ELSE pair.lower_user_id END
-            WHERE pair.room_id=\(bind:room.uuidValue!)
+              ON quota_window.sender_user_id=\(bind:try actor.requireUUID())
+              AND quota_window.recipient_user_id=CASE WHEN pair.lower_user_id=\(bind:try actor.requireUUID()) THEN pair.higher_user_id ELSE pair.lower_user_id END
+            WHERE pair.room_id=\(bind:try room.requireUUID())
             """).first(decoding:QuotaWindow.self)
         let remaining=row.map { $0.startedAt.addingTimeInterval(seconds).timeIntervalSince(now) } ?? seconds
         return UInt64(min(86_400_000,max(1000,ceil(remaining*1000))))
     }
     private func rollbackBody(_ sql:any SQLDatabase, savepoint:String) async throws {
-        try await sql.raw("ROLLBACK TO SAVEPOINT \(savepoint)").run()
-        try await sql.raw("RELEASE SAVEPOINT \(savepoint)").run()
+        try await sql.raw("ROLLBACK TO SAVEPOINT \(unsafeRaw: savepoint)").run()
+        try await sql.raw("RELEASE SAVEPOINT \(unsafeRaw: savepoint)").run()
     }
     private func timestamp(_ date: Date) throws -> UInt64 {
         try positiveMilliseconds(date, invalid: MessageOperationValidationError.invalidReceipt)

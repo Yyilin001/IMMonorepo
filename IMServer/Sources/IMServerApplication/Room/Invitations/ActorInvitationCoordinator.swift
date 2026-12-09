@@ -42,7 +42,7 @@ public struct ActorInvitationCoordinator: Sendable {
 
     public func resumeCreation(_ intent: GroupInviteCreationIntent, evaluatedAt: Date,
                                deadline: ContinuousClock.Instant) async throws {
-        guard let command = try await commands.load(actor:intent.request.actorUserID.uuidValue!,operation:intent.request.operationID.uuidValue!) else { throw GroupInvitationServiceError.corruptPersistenceState }
+        guard let command = try await commands.load(actor: try intent.request.actorUserID.requireUUID(), operation: try intent.request.operationID.requireUUID()) else { throw GroupInvitationServiceError.corruptPersistenceState }
         _ = try await executeOperation(command,deadline:deadline)
     }
 

@@ -36,7 +36,7 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
     public func admit(_ intent: GroupInvitationOperationIntent, now: Date = Date()) async throws -> GroupInvitationAdmissionResult {
         try await withPostgresTransactionRetry(database:database,maximumRetryCount:0,classifyCommitFailure:true,useRoomDeadline:true) { tx in
             let sql = try sqlDatabase(tx)
-            try await lock(intent,sql:sql); try await activation.require([intent.roomID.uuidValue!],sql:sql)
+            try await lock(intent,sql:sql); try await activation.require([try intent.roomID.requireUUID()],sql:sql)
             if let receipt = try await receipt(intent,sql:sql) { return receipt.validates(intent:intent) ? .terminal(receipt) : .fingerprintConflict }
             if let stored = try await admission(intent,sql:sql) {
                 guard stored.validates(intent:intent) else { return .fingerprintConflict }
@@ -51,7 +51,7 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
                 if let expected = intent.action.observedMembershipRevision, expected != revision { return .currentUnavailable(.membershipChanged(currentRevision:revision)) }
                 if let rejection = try await validateTarget(intent,now:now,sql:sql) { return .currentUnavailable(rejection) }
                 let value = try GroupInvitationAdmission(id:.init(uuid:UUID()),identity:intent.identity,intentFingerprint:intent.fingerprint,membershipRevision:revision,issuedAtMilliseconds:ms,expiresAtMilliseconds:min(intent.confirmedUntilMilliseconds,ms + 120_000))
-                try await PostgresOperationLedger.insertRoomAdmission(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
+                try await PostgresOperationLedger.insertRoomAdmission(domain: .groupInvitation, actorUserID: try intent.identity.accountID.requireUUID(), operationID: operationID(intent), roomID: try intent.roomID.requireUUID(), kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
                 return .admitted(value)
             } catch let error as GroupInvitationServiceError {
                 guard let reason = rejection(error) else { throw error }; return .currentUnavailable(reason)
@@ -61,7 +61,7 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
     public func submit(_ execution: GroupInvitationExecutionRequest, now: Date = Date()) async throws -> GroupInvitationOperationRecoveryResult {
         try await withRoomPermissionCommit(database: database, permissionCommit: permissionCommit) { tx in
             let sql = try sqlDatabase(tx); let command = execution.command; let intent = command.intent
-            try await lock(intent,sql:sql); try await activation.require([intent.roomID.uuidValue!],sql:sql)
+            try await lock(intent,sql:sql); try await activation.require([try intent.roomID.requireUUID()],sql:sql)
             if let prior = try await receipt(intent,sql:sql) { return prior.validates(intent:intent) ? .receipt(prior) : .fingerprintConflict }
             guard let context = try await admission(intent,sql:sql), context == command.admission else { return try await save(intent,.rejected(.invalidAdmission),now:now,sql:sql) }
             guard try milliseconds(now) < context.expiresAtMilliseconds else { return try await save(intent,.rejected(.admissionExpired),now:now,sql:sql) }
@@ -94,16 +94,16 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
                 case .submit(let invite,let digest,let note):
                     guard let wire = execution.quotaIntent else { throw GroupInvitationServiceError.conflict }
                     let quota = try wire.toDomain()
-                    guard quota.applicantUserID == intent.identity.accountID.uuidValue!, quota.roomID == intent.roomID.uuidValue!, quota.inviteID == invite.uuidValue!, quota.tokenDigest == digest else { throw GroupInvitationServiceError.conflict }
+                    guard quota.applicantUserID == (try intent.identity.accountID.requireUUID()), quota.roomID == (try intent.roomID.requireUUID()), quota.inviteID == (try invite.requireUUID()), quota.tokenDigest == digest else { throw GroupInvitationServiceError.conflict }
                     // An existing canonical reservation can represent an already-pending
                     // request; a fresh operation must not silently edit that request's note.
-                    if quota.operationID == operationID(intent) && quota.note != note { throw GroupInvitationServiceError.conflict }
+                    if quota.operationID == (try operationID(intent)) && quota.note != note { throw GroupInvitationServiceError.conflict }
                     let outcome = try await bound.applyReservedSubmission(quota,now:now)
                     switch outcome.outcome {
                     case .pending,.approved,.rejected,.cancelled:
                         guard let request = outcome.targetRequestID else { throw GroupInvitationServiceError.corruptPersistenceState }
                         if outcome.outcome == .rejected || outcome.outcome == .cancelled { return try await save(intent,.rejected(.requestAlreadyDecided),now:now,sql:sql) }
-                        satisfied = quota.operationID != operationID(intent) || outcome.outcome == .approved
+                        satisfied = quota.operationID != (try operationID(intent)) || outcome.outcome == .approved
                         value = .requestSubmitted(requestID:.init(uuid:request),inviteID:invite)
                     case .alreadyMember: return try await save(intent,.rejected(.alreadyMember),now:now,sql:sql)
                     case .unavailable: return try await save(intent,.rejected(.inviteUnavailable),now:now,sql:sql)
@@ -142,7 +142,7 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
     public func recover(_ request: GroupInvitationRecoveryRequest, now: Date = Date()) async throws -> GroupInvitationOperationRecoveryResult {
         try await withPostgresTransactionRetry(database:database,maximumRetryCount:0,classifyCommitFailure:true,useRoomDeadline:true) { tx in
             let sql = try sqlDatabase(tx); let intent = request.intent
-            try await lock(intent,sql:sql); try await activation.require([intent.roomID.uuidValue!],sql:sql)
+            try await lock(intent,sql:sql); try await activation.require([try intent.roomID.requireUUID()],sql:sql)
             if let value = try await receipt(intent,sql:sql) { return value.validates(intent:intent) ? .receipt(value) : .fingerprintConflict }
             if let context = try await admission(intent,sql:sql), !context.validates(intent:intent) { return .fingerprintConflict }
             return request.action == .closeIfAbsent ? try await save(intent,.closed,now:now,sql:sql) : .unresolved
@@ -154,35 +154,35 @@ public struct PostgresGroupInvitationOperationStore: Sendable {
     private func validateTarget(_ intent: GroupInvitationOperationIntent, now: Date, sql: any SQLDatabase) async throws -> GroupInvitationOperationRejection? {
         switch intent.action {
         case .submit(let invite,let digest,_):
-            guard let row = try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_invite_links WHERE invite_id = \(bind: invite.uuidValue!) AND room_id = \(bind: intent.roomID.uuidValue!) AND token_digest = \(bind: digest) AND state = 'active' AND expires_at > \(bind: now) AND approved_use_count < maximum_approved_uses").first(decoding: Count.self),row.value == 1 else { return .inviteUnavailable }
+            guard let row = try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_invite_links WHERE invite_id = \(bind: try invite.requireUUID()) AND room_id = \(bind: try intent.roomID.requireUUID()) AND token_digest = \(bind: digest) AND state = 'active' AND expires_at > \(bind: now) AND approved_use_count < maximum_approved_uses").first(decoding: Count.self),row.value == 1 else { return .inviteUnavailable }
         case .cancel(let request):
-            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_join_requests WHERE request_id = \(bind: request.uuidValue!) AND room_id = \(bind: intent.roomID.uuidValue!) AND applicant_user_id = \(bind: intent.identity.accountID.uuidValue!) AND state = 'pending'").first(decoding:Count.self)?.value == 1 else { return .requestNotFound }
+            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_join_requests WHERE request_id = \(bind: try request.requireUUID()) AND room_id = \(bind: try intent.roomID.requireUUID()) AND applicant_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND state = 'pending'").first(decoding:Count.self)?.value == 1 else { return .requestNotFound }
         case .decide(let request,_,_):
-            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_join_requests WHERE request_id = \(bind: request.uuidValue!) AND room_id = \(bind: intent.roomID.uuidValue!) AND state = 'pending'").first(decoding:Count.self)?.value == 1 else { return .requestAlreadyDecided }
+            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_join_requests WHERE request_id = \(bind: try request.requireUUID()) AND room_id = \(bind: try intent.roomID.requireUUID()) AND state = 'pending'").first(decoding:Count.self)?.value == 1 else { return .requestAlreadyDecided }
         case .revoke(let invite,_):
-            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_invite_links WHERE invite_id = \(bind: invite.uuidValue!) AND room_id = \(bind: intent.roomID.uuidValue!)").first(decoding:Count.self)?.value == 1 else { return .inviteUnavailable }
+            guard try await sql.raw("SELECT COUNT(*)::bigint AS value FROM im.group_invite_links WHERE invite_id = \(bind: try invite.requireUUID()) AND room_id = \(bind: try intent.roomID.requireUUID())").first(decoding:Count.self)?.value == 1 else { return .inviteUnavailable }
         case .create: break
         }
         return nil
     }
     private struct TextRow: Decodable { let value: String }
     private struct Count: Decodable { let value: Int64 }
-    private func operationID(_ intent: GroupInvitationOperationIntent) -> UUID { UUID(uuidString:intent.identity.operation.rawOperationID)! }
-    private func lock(_ intent: GroupInvitationOperationIntent,sql:any SQLDatabase) async throws { try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: intent.identity.accountID.uuidValue!.uuidString + ":" + operationID(intent).uuidString),0))").run() }
+    private func operationID(_ intent: GroupInvitationOperationIntent) throws -> UUID { try intent.identity.operation.rawOperationID.requireUUID() }
+    private func lock(_ intent: GroupInvitationOperationIntent,sql:any SQLDatabase) async throws { try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: (try intent.identity.accountID.requireUUID()).uuidString + ":" + (try operationID(intent)).uuidString),0))").run() }
     private func sqlDatabase(_ db:any Database) throws -> any SQLDatabase { guard let sql = db as? any SQLDatabase else { throw GroupInvitationServiceError.corruptPersistenceState }; return sql }
     private func milliseconds(_ date:Date) throws -> UInt64 { guard postgresTimestampCanEncode(date) else { throw GroupInvitationServiceError.corruptPersistenceState }; guard let value=UInt64(exactly:try gatewayMilliseconds(date)) else { throw GroupInvitationServiceError.corruptPersistenceState }; return value }
     private func json<T:Encodable>(_ value:T) throws -> String { try encodePersistenceJSON(value) }
     private func admission(_ intent:GroupInvitationOperationIntent,sql:any SQLDatabase) async throws -> GroupInvitationAdmission? {
-        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomAdmissionJSON(domain: .groupInvitation, actorUserID: try intent.identity.accountID.requireUUID(), operationID: operationID(intent), sql: sql) else { return nil }
         return try decodePersistenceJSON(GroupInvitationAdmission.self, from: payload)
     }
     private func receipt(_ intent:GroupInvitationOperationIntent,sql:any SQLDatabase) async throws -> GroupInvitationOperationReceipt? {
-        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), sql: sql) else { return nil }
+        guard let payload = try await PostgresOperationLedger.loadRoomReceiptJSON(domain: .groupInvitation, actorUserID: try intent.identity.accountID.requireUUID(), operationID: operationID(intent), sql: sql) else { return nil }
         return try decodePersistenceJSON(GroupInvitationOperationReceipt.self, from: payload)
     }
     private func save(_ intent:GroupInvitationOperationIntent,_ outcome:GroupInvitationOperationTerminalOutcome,now:Date,sql:any SQLDatabase) async throws -> GroupInvitationOperationRecoveryResult {
         let value = try GroupInvitationOperationReceipt(intent:intent,outcome:outcome,resolvedAtMilliseconds:milliseconds(now))
-        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupInvitation, actorUserID: intent.identity.accountID.uuidValue!, operationID: operationID(intent), roomID: intent.roomID.uuidValue!, kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
+        try await PostgresOperationLedger.insertRoomReceipt(domain: .groupInvitation, actorUserID: try intent.identity.accountID.requireUUID(), operationID: operationID(intent), roomID: try intent.roomID.requireUUID(), kind: intent.identity.kind.rawValue, payloadJSON: try json(value), sql: sql)
         return .receipt(value)
     }
     private func rejection(_ error:GroupInvitationServiceError)->GroupInvitationOperationRejection? {

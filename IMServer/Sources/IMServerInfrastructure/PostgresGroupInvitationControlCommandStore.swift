@@ -11,12 +11,12 @@ package struct PostgresGroupInvitationControlCommandStore: Sendable {
         guard let sql = database as? any SQLDatabase else { throw GroupInvitationServiceError.corruptPersistenceState }
         let text = String(decoding:try JSONEncoder().encode(command),as:UTF8.self)
         guard text.utf8.count <= 8_192 else { throw GroupInvitationServiceError.invalidRequest }
-        try await sql.raw("INSERT INTO im.group_invitation_control_commands(actor_user_id,operation_id,command) VALUES (\(bind: command.identity.accountID.uuidValue!),\(bind: UUID(uuidString:command.identity.operation.rawOperationID)!),\(bind: text)::jsonb) ON CONFLICT DO NOTHING").run()
-        guard let stored = try await load(actor:command.identity.accountID.uuidValue!,operation:UUID(uuidString:command.identity.operation.rawOperationID)!),stored == command else { throw GroupInvitationServiceError.conflict }
+        try await sql.raw("INSERT INTO im.group_invitation_control_commands(actor_user_id,operation_id,command) VALUES (\(bind: try command.identity.accountID.requireUUID()),\(bind: try (command.identity.operation.rawOperationID).requireUUID()),\(bind: text)::jsonb) ON CONFLICT DO NOTHING").run()
+        guard let stored = try await load(actor:try command.identity.accountID.requireUUID(),operation:try (command.identity.operation.rawOperationID).requireUUID()),stored == command else { throw GroupInvitationServiceError.conflict }
     }
     package func finishUncreatedDirectory(_ command: GroupInvitationOperationCommand, now: Date) async throws {
         guard case .create = command.intent.action, let sql = database as? any SQLDatabase else { throw GroupInvitationServiceError.corruptPersistenceState }
-        try await sql.raw("UPDATE im.group_invite_creation_recovery SET state = 'completed',claim_token = NULL,lease_expires_at = NULL,last_error_code = NULL,completed_at = \(bind: now),updated_at = \(bind: now) WHERE actor_user_id = \(bind: command.identity.accountID.uuidValue!) AND operation_id = \(bind: UUID(uuidString:command.identity.operation.rawOperationID)!) AND state <> 'completed'").run()
+        try await sql.raw("UPDATE im.group_invite_creation_recovery SET state = 'completed',claim_token = NULL,lease_expires_at = NULL,last_error_code = NULL,completed_at = \(bind: now),updated_at = \(bind: now) WHERE actor_user_id = \(bind: try command.identity.accountID.requireUUID()) AND operation_id = \(bind: try (command.identity.operation.rawOperationID).requireUUID()) AND state <> 'completed'").run()
     }
     package func load(actor:UUID,operation:UUID) async throws -> GroupInvitationOperationCommand? {
         guard let sql = database as? any SQLDatabase else { throw GroupInvitationServiceError.corruptPersistenceState }

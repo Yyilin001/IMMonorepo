@@ -502,7 +502,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
     }
     guard
       let row = try await sql.raw(
-        "SELECT receipt::text AS payload,fingerprint_version,request_fingerprint,actor_user_id,operation_id,\(unsafeRaw:table.entityColumn) AS entity_id FROM im.\(unsafeRaw:table.rawValue) WHERE actor_user_id=\(bind:uuid(identity.accountID)) AND operation_id=\(bind:UUID(uuidString:identity.operation.rawOperationID)!)"
+        "SELECT receipt::text AS payload,fingerprint_version,request_fingerprint,actor_user_id,operation_id,\(unsafeRaw:table.entityColumn) AS entity_id FROM im.\(unsafeRaw:table.rawValue) WHERE actor_user_id=\(bind:uuid(identity.accountID)) AND operation_id=\(bind:try (identity.operation.rawOperationID).requireUUID())"
       ).first(decoding: PresentationReceiptRow.self)
     else { return nil }
     _ = try row.fingerprint

@@ -195,7 +195,7 @@ public struct PostgresForwardMediaImportStore: Sendable {
         guard let row = try await sql.raw("""
             SELECT reference_json::text AS reference,byte_count,sha256 FROM im.resource_forward_outputs
             WHERE export_id=\(bind:lease.export.intent.exportID) AND ordinal=\(bind:lease.ordinal)
-              AND target_media_id=\(bind:lease.targetMediaID.uuidValue!)
+              AND target_media_id=\(bind:try lease.targetMediaID.requireUUID())
             """).first(decoding:ForwardResourceOutputRow.self) else { return nil }
         return try .init(reference:JSONDecoder().decode(StoredObjectReference.self,from:Data(row.reference.utf8)),byteCount:row.byteCount,sha256:row.sha256)
     }

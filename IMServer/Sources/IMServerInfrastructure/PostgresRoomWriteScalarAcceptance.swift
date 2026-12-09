@@ -563,11 +563,11 @@ struct RoomWriteSelectedOwnerGuard {
         }
         try await activationScope?.require(roomIDs, sql: sql)
         if let execution = controlResolution.policyExecution {
-            let target = execution.activation.roomID.uuidValue!
+            let target = try execution.activation.roomID.requireUUID()
             var permitted = Set([target])
             if let source = forwardOwnerSourceRoomID { permitted.insert(source) }
             guard rooms.isSubset(of: permitted), rooms.contains(target), let activationScope,
-                  try activationScope.token(for: execution.activation.roomID.uuidValue!) == execution.activation,
+                  try activationScope.token(for: try execution.activation.roomID.requireUUID()) == execution.activation,
                   rows.contains(where: { $0.roomID == target && $0.epoch == execution.activation.owner.epoch
                       && $0.shardID == execution.activation.owner.shardID }) else {
                 throw RoomOwnerFenceError.ownerChanged
