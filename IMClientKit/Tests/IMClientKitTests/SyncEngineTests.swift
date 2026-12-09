@@ -829,7 +829,7 @@ struct SyncEngineTests {
         case "receipt", "accept-stone": payload = messagePayload(roomSequence: 3, messageID: "00000000-0000-0000-0000-000000000001", text: "before")
         case "stone-repeat", "stone-baseline": payload = stone
         case "complete-stone": payload = try completeEditPayload(origin: origin.rawValue, revision: 2)
-        default: payload = editPayload(text: "after", revision: 2)
+        default: payload = editPayload(text: "after", revision: 2, roomSequence: 3, origin: origin.rawValue)
         }
         let incomingSequence: UInt64 = path == "complete-stone" ? 2 : 3
         let incoming = try page(incomingSequence, .init(uuid: UUID()), payload)
@@ -1685,7 +1685,7 @@ struct SyncEngineTests {
         let policyEvent = try ClientGroupEvent(sourceEventID: livePolicy.sourceEventID, roomSequence: 10, projectionKind: livePolicy.projectionKind, payload: livePolicy.payload)
         let roomPage = try ClientGroupEventPage(
             roomID: roomID,
-            events: [roomEvent, try .init(sourceEventID: .init("snapshot-room-edit"), roomSequence: 8, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: ["event_type": "message.edited", "room_id": roomID.rawValue, "message_id": "00000000-0000-0000-0000-0000000002b5", "message_revision": 2, "text": "room-log-edited"])), announcement, policyEvent],
+            events: [roomEvent, try .init(sourceEventID: .init("snapshot-room-edit"), roomSequence: 8, projectionKind: "message", payload: editPayload(text: "room-log-edited", revision: 2, roomID: roomID.rawValue, messageID: "00000000-0000-0000-0000-0000000002b5", acceptedRoomSequence: 7, roomSequence: 8, origin: "00000000-0000-0000-0000-0000000002b4")), announcement, policyEvent],
             nextRoomSequence: 10,
             hasMore: false
         )
@@ -2157,9 +2157,10 @@ struct SyncEngineTests {
     func messageEffectsSurviveRoomReplay(delivery: String) async throws {
         let url = temporaryDatabaseURL()
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
+        let acceptedOrigin = "00000000-0000-0000-0000-0000000002e1"
         let records = try [
-            ClientSyncRecord(sequence: 1, sourceEventID: .init("effect-accepted"), projectionKind: "message", payload: messagePayload(text: "before")),
-            ClientSyncRecord(sequence: 2, sourceEventID: .init("effect-edited"), projectionKind: "message", payload: editPayload(text: "after", revision: 2)),
+            ClientSyncRecord(sequence: 1, sourceEventID: .init(acceptedOrigin), projectionKind: "message", payload: messagePayload(text: "before")),
+            ClientSyncRecord(sequence: 2, sourceEventID: .init("effect-edited"), projectionKind: "message", payload: editPayload(text: "after", revision: 2, origin: acceptedOrigin)),
             ClientSyncRecord(sequence: 3, sourceEventID: .init("effect-withdrawn"), projectionKind: "message", payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": "00000000-0000-0000-0000-000000000001", "room_id": "00000000-0000-0000-0000-000000000220", "message_revision": 3]))
         ]
         let page = try ClientGroupEventPage(roomID: .init("00000000-0000-0000-0000-000000000220"), events: records.map { try .init(sourceEventID: $0.sourceEventID, roomSequence: $0.sequence, projectionKind: $0.projectionKind, payload: $0.payload) }, nextRoomSequence: 3, hasMore: false)
@@ -2185,7 +2186,7 @@ struct SyncEngineTests {
         let spelling = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: records[1].payload), options: [.prettyPrinted, .sortedKeys])
         let altered = try ClientGroupEventPage(roomID: page.roomID, events: [.init(sourceEventID: records[1].sourceEventID, roomSequence: 2, projectionKind: "message", payload: spelling)], nextRoomSequence: 3, hasMore: false)
         await #expect(throws: ClientSyncError.invalidRecordOrdering) { try await reopened.applyGroupEventPage(altered) }
-        let conflict = try ClientSyncRecord(sequence: 4, sourceEventID: records[1].sourceEventID, projectionKind: "message", payload: editPayload(text: "conflict", revision: 2))
+        let conflict = try ClientSyncRecord(sequence: 4, sourceEventID: records[1].sourceEventID, projectionKind: "message", payload: editPayload(text: "conflict", revision: 2, roomSequence: 4, origin: acceptedOrigin))
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
             try await reopened.applyGroupEventPage(roomMessagePage([conflict], through: 4))
         }
@@ -2205,7 +2206,7 @@ struct SyncEngineTests {
         }
         let stone = try JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": "00000000-0000-0000-0000-000000000001", "room_id": room.rawValue, "message_revision": 3])
         let records = try [ClientSyncRecord(sequence: 3, sourceEventID: .init("late-edit-stone"), projectionKind: "message", payload: stone),
-            ClientSyncRecord(sequence: 4, sourceEventID: .init("late-edit"), projectionKind: "message", payload: editPayload(text: "must never reappear", revision: 2))]
+            ClientSyncRecord(sequence: 4, sourceEventID: .init("late-edit"), projectionKind: "message", payload: editPayload(text: "must never reappear", revision: 2, roomSequence: 4))]
         let cursor = try await store.applyGroupEventPage(roomMessagePage(records, through: 4))
         #expect(cursor == 4)
         #expect(try await store.cursor() == nil)
@@ -2214,18 +2215,19 @@ struct SyncEngineTests {
         #expect(messages.count == (hasBaseline ? 1 : 0))
     }
 
-    @Test("an effect claim rolls back with a missing baseline and can retry after recovery")
+    @Test("an effect claim rolls back with a malformed edit and can retry after recovery")
     func messageEffectClaimIsAtomicWithProjection() async throws {
         let url = temporaryDatabaseURL()
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
-        let edit = try ClientSyncRecord(sequence: 2, sourceEventID: .init("failed-edit"), projectionKind: "message", payload: editPayload(text: "after", revision: 2))
+        let origin = "00000000-0000-0000-0000-0000000002e2"
+        let invalidEdit = try ClientSyncRecord(sequence: 2, sourceEventID: .init("failed-edit"), projectionKind: "message", payload: editPayload(text: "after", revision: 2, roomSequence: 99, origin: origin))
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
-            try await store.applyGroupEventPage(roomMessagePage([edit], through: 2))
+            try await store.applyGroupEventPage(roomMessagePage([invalidEdit], through: 2))
         }
         let pool = try DatabasePool(path: url.path)
         #expect(try await pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM message_effects") } == 0)
-        let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init("recovered-base"), projectionKind: "message", payload: messagePayload(text: "before"))
-        let recoveredEdit = try ClientSyncRecord(sequence: 2, sourceEventID: edit.sourceEventID, projectionKind: "message", payload: edit.payload)
+        let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init(origin), projectionKind: "message", payload: messagePayload(text: "before"))
+        let recoveredEdit = try ClientSyncRecord(sequence: 2, sourceEventID: invalidEdit.sourceEventID, projectionKind: "message", payload: editPayload(text: "after", revision: 2, roomSequence: 2, origin: origin))
         _ = try await store.applyGroupEventPage(roomMessagePage([accepted, recoveredEdit], through: 2))
         #expect(try await store.messages(in: .init("00000000-0000-0000-0000-000000000220")).first?.text == "after")
     }
@@ -2287,7 +2289,7 @@ struct SyncEngineTests {
     func editProjectionReplacesOnlyTheCurrentRevision() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000230"), projectionKind: "message", payload: messagePayload(text: "before"))
-        let edited = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000231"), projectionKind: "message", payload: editPayload(text: "after", revision: 2))
+        let edited = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000231"), projectionKind: "message", payload: editPayload(text: "after", revision: 2, origin: "00000000-0000-0000-0000-000000000230"))
         _ = try await store.applyGroupEventPage(roomMessagePage([accepted, edited], through: 2))
 
         let message = try #require(await store.messages(in: .init("00000000-0000-0000-0000-000000000220")).first)
@@ -3532,17 +3534,40 @@ private func redactionPayload() -> Data {
     try! JSONEncoder().encode(TestWithdrawalPayload(eventType: "message.redacted"))
 }
 
-private func editPayload(text: String, revision: UInt64) -> Data {
-    try! JSONEncoder().encode(TestEditPayload(text: text, messageRevision: revision))
-}
-
-private struct TestEditPayload: Encodable {
-    let eventType = "message.edited"
-    let roomID = "00000000-0000-0000-0000-000000000220"
-    let messageID = "00000000-0000-0000-0000-000000000001"
-    let text: String
-    let messageRevision: UInt64
-    enum CodingKeys: String, CodingKey { case eventType = "event_type"; case roomID = "room_id"; case messageID = "message_id"; case text; case messageRevision = "message_revision" }
+private func editPayload(
+    text: String,
+    revision: UInt64,
+    roomID: String = "00000000-0000-0000-0000-000000000220",
+    messageID: String = "00000000-0000-0000-0000-000000000001",
+    acceptedRoomSequence: UInt64 = 1,
+    roomSequence: UInt64? = nil,
+    origin: String = "00000000-0000-0000-0000-000000000230"
+) -> Data {
+    let mutationSequence = roomSequence ?? revision
+    var state = (try! JSONSerialization.jsonObject(with: messagePayload(roomID: roomID, roomSequence: acceptedRoomSequence, messageID: messageID, text: text)) as! [String: Any])
+    state["message_revision"] = revision
+    state["timeline_sequence"] = acceptedRoomSequence
+    state["media_ids"] = [String]()
+    state["media_presentations"] = [[String: Any]]()
+    state["entities"] = [[String: Any]]()
+    state["reply_to_message_id"] = NSNull()
+    state["forwarded_from_message_id"] = NSNull()
+    state["forwarded_from_user_id"] = NSNull()
+    return try! JSONSerialization.data(withJSONObject: [
+        "event_type": "message.edited",
+        "room_id": roomID,
+        "message_id": messageID,
+        "room_sequence": mutationSequence,
+        "message_revision": revision,
+        "text": text,
+        "entities": [[String: Any]](),
+        "replacement": [
+            "schema_version": 1,
+            "accepted_event_id": origin,
+            "accepted_membership_revision": 0,
+            "state": state
+        ]
+    ])
 }
 
 private struct TestWithdrawalPayload: Encodable {

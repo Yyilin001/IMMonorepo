@@ -511,5 +511,5 @@ class AuthorCapacityFixture:
                                         if p == '/api/profile-presentations/batch')
             result['successfulByteHTTP'] = sum(n for (m, p, s), n in self.counts.items()
                                                if m == 'GET' and 200 <= s < 300
-                                               and ('/resource-bytes/' in p or '/local-media/' in p))
+                                               and '/resource-bytes/' in p)
         return result

@@ -31,7 +31,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let binding = try StorageBinding(id: "forward-delivery", configurationRevision: 1)
             let storage = try LocalResourceStorage(root: root.appending(path: "objects"), binding: binding)
             let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: binding)
-            let byteDelivery = try LocalResourceDelivery(registry: registry,
+            let byteDelivery = try SignedResourceDelivery(registry: registry,
                 baseURL: URL(string: "https://resource.invalid")!, keyID: "fixture",
                 keys: ["fixture": Data(repeating: 2, count: 32)], now: { now })
             let sourceProvider = try BoundMediaProvider(database: sourceDB, registry: registry,
@@ -1665,14 +1665,14 @@ struct ConcurrentMediaResourceFixture: Sendable {
     let root: URL
     let storage: LocalResourceStorage
     let registry: ResourceStorageRegistry
-    let delivery: LocalResourceDelivery
+    let delivery: SignedResourceDelivery
     private let now: @Sendable () -> Date
     init(root: URL, now: @escaping @Sendable () -> Date) throws {
         self.root = root; self.now = now
         let binding = try StorageBinding(id: "concurrent-media", configurationRevision: 1)
         storage = try LocalResourceStorage(root: root.appending(path: "objects"), binding: binding)
         registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: binding)
-        delivery = try LocalResourceDelivery(registry: registry, baseURL: URL(string: "https://resource.invalid")!,
+        delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://resource.invalid")!,
             keyID: "fixture", keys: ["fixture": Data(repeating: 3, count: 32)], now: now)
     }
     func seedPlacement(mediaID: UUID, roomID: RoomID, bytes: Data, sql: any SQLDatabase, now: Date) async throws {

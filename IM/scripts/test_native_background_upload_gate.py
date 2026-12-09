@@ -10,7 +10,7 @@ class UploadObservationContractTests(unittest.TestCase):
     def target(self, grant):
         claims = {'backgroundAuthorization': grant} if grant else {}
         payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
-        return '/api/local-media/upload/owned?target=fixture.' + payload + '.fixture'
+        return '/api/resource-bytes/upload/owned?target=fixture.' + payload + '.fixture'
 
     def test_current_part_scope_is_counted_as_background(self):
         media = str(uuid.uuid4())

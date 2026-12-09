@@ -274,40 +274,21 @@ public enum ClientProjectionError: Error, Equatable, Sendable { case invalidMess
 
 /// 消息编辑投影。
 ///
-/// 文本增量必须依赖前一个修订。显式的完整值只在其被接受的标识校验通过后，
-/// 才可以跨越被授权的缺口。
+/// 每次编辑必须携带完整的替换状态（schema 1）并在接受标识校验通过后应用。
 struct ClientMessageEditProjection: Equatable, Sendable {
-    enum Content: Equatable, Sendable {
-        case textDelta(String)
-        case complete(ClientMessageReplacement)
-    }
     let roomID: RoomID
     let messageID: MessageID
     let messageRevision: UInt64
-    let content: Content
-    var text: String {
-        switch content { case .textDelta(let text): text; case .complete(let value): value.projection.text }
-    }
+    let replacement: ClientMessageReplacement
+    var text: String { replacement.projection.text }
 
     init(record: ClientSyncRecord) throws {
         struct Wire: Decodable {
             let eventType: String; let roomID: String; let messageID: String
             let text: String; let messageRevision: UInt64
-            let roomSequence: UInt64?; let entities: [MessageEntity]?
-            let replacement: ClientMessageReplacement?
+            let roomSequence: UInt64; let entities: [MessageEntity]?
+            let replacement: ClientMessageReplacement
             enum CodingKeys: String, CodingKey { case eventType = "event_type", roomID = "room_id", messageID = "message_id", text, messageRevision = "message_revision", roomSequence = "room_sequence", entities, replacement }
-            init(from decoder: any Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                eventType = try c.decode(String.self, forKey: .eventType)
-                roomID = try c.decode(String.self, forKey: .roomID)
-                messageID = try c.decode(String.self, forKey: .messageID)
-                text = try c.decode(String.self, forKey: .text)
-                messageRevision = try c.decode(UInt64.self, forKey: .messageRevision)
-                roomSequence = try c.decodeIfPresent(UInt64.self, forKey: .roomSequence)
-                entities = try c.decodeIfPresent([MessageEntity].self, forKey: .entities)
-                // A present but null/invalid replacement never falls back to delta.
-                replacement = c.contains(.replacement) ? try c.decode(ClientMessageReplacement.self, forKey: .replacement) : nil
-            }
         }
         do {
             let payload = try JSONDecoder().decode(Wire.self, from: record.payload)
@@ -315,15 +296,13 @@ struct ClientMessageEditProjection: Equatable, Sendable {
                   payload.messageRevision > 1, !payload.text.isEmpty else { throw ClientProjectionError.invalidMessagePayload }
             roomID = try .init(payload.roomID); messageID = try .init(payload.messageID)
             messageRevision = payload.messageRevision
-            if let replacement = payload.replacement {
-                let state = replacement.projection
-                guard state.roomID == roomID, state.messageID == messageID,
-                      state.messageRevision == messageRevision, state.text == payload.text,
-                      state.entities == payload.entities,
-                      let sequence = payload.roomSequence, sequence > state.roomSequence
-                else { throw ClientProjectionError.invalidMessagePayload }
-                content = .complete(replacement.withMutationSequence(sequence))
-            } else { content = .textDelta(payload.text) }
+            let state = payload.replacement.projection
+            guard state.roomID == roomID, state.messageID == messageID,
+                  state.messageRevision == messageRevision, state.text == payload.text,
+                  state.entities == payload.entities,
+                  payload.roomSequence > state.roomSequence
+            else { throw ClientProjectionError.invalidMessagePayload }
+            replacement = payload.replacement.withMutationSequence(payload.roomSequence)
         } catch { throw ClientProjectionError.invalidMessagePayload }
     }
 }

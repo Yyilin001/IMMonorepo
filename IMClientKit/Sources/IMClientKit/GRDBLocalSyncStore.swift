@@ -3370,8 +3370,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         if case .accepted(let message) = effect, message.roomSequence != expectedRoomSequence {
             throw ClientProjectionError.invalidMessagePayload
         }
-        if case .edited(let edit) = effect,
-           case .complete(let replacement) = edit.content, replacement.mutationRoomSequence != expectedRoomSequence {
+        if case .edited(let edit) = effect, edit.replacement.mutationRoomSequence != expectedRoomSequence {
             throw ClientProjectionError.invalidMessagePayload
         }
         guard try claimMessageEffect(effect, sourceEventID: record.sourceEventID, db: db) else { return }
@@ -4614,6 +4613,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             try persist(value, db: db)
             return
         }
+        _ = try storageInteger(row, column: "message_revision")
         let current = try decodeMessageProjection(row)
         guard current.hasSameAcceptance(as: value) else { throw ClientProjectionError.invalidMessagePayload }
         if current.messageRevision > value.messageRevision { return }
@@ -4629,40 +4629,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     }
 
     private static func persist(_ edit: ClientMessageEditProjection, db: Database) throws {
-        if case .complete(let replacement) = edit.content {
-            try persistReplacement(replacement, db: db)
-            return
-        }
-        let incoming = try storageInteger(edit.messageRevision)
-        if let tombstone = try Row.fetchOne(db, sql: "SELECT room_id, message_revision FROM message_tombstones WHERE message_id = ?", arguments: [edit.messageID.rawValue]) {
-            guard (tombstone["room_id"] as String) == edit.roomID.rawValue,
-                  incoming < (try storageInteger(tombstone, column: "message_revision"))
-            else { throw ClientProjectionError.invalidMessagePayload }
-            return
-        }
-        guard let row = try Row.fetchOne(db, sql: "SELECT room_id, message_revision, is_withdrawn, text_body, entities FROM message_projections WHERE message_id = ?", arguments: [edit.messageID.rawValue]) else {
-            throw ClientProjectionError.invalidMessagePayload
-        }
-        let roomID: String = row["room_id"]
-        let revision = try storageInteger(row, column: "message_revision")
-        let isWithdrawn: Bool = row["is_withdrawn"]
-        guard roomID == edit.roomID.rawValue else { throw ClientProjectionError.invalidMessagePayload }
-        // A newer applied revision or an authoritative snapshot already
-        // contains this historical effect. Never restore older text.
-        if incoming < revision { return }
-        guard !isWithdrawn else { throw ClientProjectionError.invalidMessagePayload }
-        if incoming == revision {
-            guard (row["text_body"] as String) == edit.text,
-                  (row["entities"] as String) == "[]"
-            else { throw ClientProjectionError.invalidMessagePayload }
-            return
-        }
-        guard revision < Int64.max, incoming == revision + 1 else { throw ClientProjectionError.invalidMessagePayload }
-        try db.execute(sql: "UPDATE message_projections SET text_body = ?, entities = '[]', message_revision = ? WHERE message_id = ?", arguments: [edit.text, incoming, edit.messageID.rawValue])
-        if let updated = try Row.fetchOne(db, sql: "SELECT * FROM message_projections WHERE message_id=?", arguments: [edit.messageID.rawValue]) {
-            try indexMessageResources(decodeMessageProjection(updated), db: db)
-        }
-        try enqueueMessageSearchIndexJob(messageID: edit.messageID, db: db)
+        try persistReplacement(edit.replacement, db: db)
     }
 
     static func decodeMessageProjection(_ row: Row) throws -> ClientMessageProjection {

@@ -58,7 +58,7 @@ struct ResourceLogicalIdentityPostgresTests {
           .enabled(if: ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"] != nil))
     func catalogIsRequired() async throws {
         try await withFixture { f in
-            let delivery = try LocalResourceDelivery(registry: f.registry,
+            let delivery = try SignedResourceDelivery(registry: f.registry,
                 baseURL: #require(URL(string: "https://identity.test")), keyID: "test", keys: ["test": Data(repeating: 9, count: 32)])
             let downloads = try BoundMediaProvider(database: f.database, registry: f.registry, delivery: delivery, transports: [])
             let scanner = PlacementMediaScanner(database: f.database, registry: f.registry, scanner: LocalResourceScanner())

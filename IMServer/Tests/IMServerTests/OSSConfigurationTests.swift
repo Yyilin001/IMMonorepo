@@ -56,11 +56,6 @@ struct OSSConfigurationTests {
         #expect(throws: ResourceProviderError.configurationInvalid) {
             _ = try ResourceRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(fixture))
         }
-        var ambiguous = values
-        ambiguous["IM_LOCAL_MEDIA_MODE"] = "filesystem"
-        #expect(throws: ResourceProviderError.configurationInvalid) {
-            _ = try ResourceRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(ambiguous))
-        }
     }
 
     @Test func expiresCredentialsBeforeMakingRequests() async throws {

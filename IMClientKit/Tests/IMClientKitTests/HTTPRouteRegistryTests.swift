@@ -64,7 +64,7 @@ struct HTTPRouteRegistryTests {
             try RegisteredAccountHTTPTransport(executor: executor, allowedBases: [base], scope: .init(accountID: "", authorizationDomain: "accountHTTP", activationID: UUID()))
         }
         let leaf = try RegisteredAccountHTTPTransport(executor: executor, allowedBases: [base], scope: scope)
-        for (method, path) in [("POST", "/api/device-credentials/refresh"), ("PUT", "/api/local-media/upload/object"), ("POST", "/internal/api/accounts/disable")] {
+        for (method, path) in [("POST", "/api/device-credentials/refresh"), ("PUT", "/api/resource-bytes/upload/object"), ("POST", "/internal/api/accounts/disable")] {
             var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
             request.httpMethod = method
             await #expect(throws: HTTPFailure(kind: .invalidEndpoint, service: "accountPolicy", certainty: .notStarted)) { _ = try await leaf.data(for: request) }

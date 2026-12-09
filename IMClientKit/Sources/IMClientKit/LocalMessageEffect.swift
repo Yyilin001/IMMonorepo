@@ -114,12 +114,10 @@ enum LocalMessageEffect: Encodable {
         case .edited(let value):
             try container.encode("edited", forKey: .eventType)
             try container.encode(value.text, forKey: .text)
-            if case .complete(let replacement) = value.content {
-                try container.encode(replacement.projection.sourceEventID.rawValue, forKey: .acceptedEventID)
-                try container.encode(replacement.acceptedMembershipRevision, forKey: .acceptedMembershipRevision)
-                try container.encode(replacement.mutationRoomSequence, forKey: .roomSequence)
-                try container.encode(LocalMessageEffect.accepted(replacement.projection).digest(), forKey: .replacementStateDigest)
-            }
+            try container.encode(value.replacement.projection.sourceEventID.rawValue, forKey: .acceptedEventID)
+            try container.encode(value.replacement.acceptedMembershipRevision, forKey: .acceptedMembershipRevision)
+            try container.encode(value.replacement.mutationRoomSequence, forKey: .roomSequence)
+            try container.encode(LocalMessageEffect.accepted(value.replacement.projection).digest(), forKey: .replacementStateDigest)
         case .withdrawn:
             try container.encode("withdrawn", forKey: .eventType)
         case .redacted:

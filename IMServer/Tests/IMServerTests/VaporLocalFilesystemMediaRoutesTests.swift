@@ -237,7 +237,7 @@ struct VaporLocalFilesystemMediaRoutesTests {
             ).register(on: app)
 
             try await app.testing { client in
-                let response = try await client.send(.put, headers: [.contentType: "text/plain"], to: URI(string: "api/local-media/upload/\(UUID().uuidString)?target=invalid"), beforeSend: { $0.body = .init(data: Data(buffer: byteBuffer(Data("x".utf8)))) })
+                let response = try await client.send(.put, headers: [.contentType: "text/plain"], to: URI(string: "api/resource-bytes/upload/\(UUID().uuidString)?target=invalid"), beforeSend: { $0.body = .init(data: Data(buffer: byteBuffer(Data("x".utf8)))) })
                 #expect(response.status == .forbidden)
             }
         }

@@ -69,7 +69,7 @@ struct ResourceHTTPPostgresTests {
             let service=try ResourceService(resolve:{_,_,_,_ in PostgresResourceLifecycleStore(database:database,authorize:{_ in})},registry:registry,
                 transports:[transport],maximumBytes:1_000_000,allocate:{_ in try allocate()})
             VaporResourceRoutes(authenticator:ResourceHTTPAuthentication(user:user),service:service).register(on:app)
-            let byteDelivery=try LocalResourceDelivery(registry:registry,baseURL:URL(string:"https://resource.test")!,keyID:"test",keys:["test":Data(repeating:4,count:32)])
+            let byteDelivery=try SignedResourceDelivery(registry:registry,baseURL:URL(string:"https://resource.test")!,keyID:"test",keys:["test":Data(repeating:4,count:32)])
             VaporResourceByteRoutes(delivery:byteDelivery).register(on:app)
             let bytes=Data("verified resource HTTP pipeline".utf8)
             let request=try ResourceUploadRequest(operationID:.init(uuid:UUID()),mediaID:.init(uuid:UUID()),usage:.messageAttachment(room),contentType:"text/plain",byteCount:Int64(bytes.count),checksum:.init(value:SHA256.hash(data:bytes).map {String(format:"%02x",$0)}.joined()),clientModes:[mode],displayName:.init("验证附件.txt"))
@@ -126,7 +126,7 @@ struct ResourceHTTPPostgresTests {
             #expect(ready.resourceState == .ready)
             #expect(ready.bindableUntil != nil)
             #expect(try await switched.finalize(.init(locator:session.locator,generation:1),actor:user,device:device).resourceState == .ready)
-            let delivery=try LocalResourceDelivery(registry:switchedRegistry,baseURL:URL(string:"https://resource.test")!,keyID:"test",keys:["test":Data(repeating:4,count:32)])
+            let delivery=try SignedResourceDelivery(registry:switchedRegistry,baseURL:URL(string:"https://resource.test")!,keyID:"test",keys:["test":Data(repeating:4,count:32)])
             let downloads=try BoundMediaProvider(database:database,registry:switchedRegistry,delivery:delivery,transports:transports)
             let target=try await downloads.issueDownloadTarget(mediaID:request.mediaID,expiresAt:Date().addingTimeInterval(60))
             // Ready-resource downloads use the verified placement even when staging is gone.

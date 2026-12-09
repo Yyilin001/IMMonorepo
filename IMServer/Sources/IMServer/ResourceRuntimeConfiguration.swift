@@ -5,7 +5,6 @@ import IMServerContracts
 /// Shared resource edge settings; storage provider configuration is parsed separately.
 public struct ResourceRuntimeConfiguration: Sendable {
     public enum Scanner: Sendable, Equatable {
-        case unsafeLocalFixture
         case integrityOnly
         case clamAV(executable: URL, databaseDirectory: URL)
     }
@@ -16,14 +15,8 @@ public struct ResourceRuntimeConfiguration: Sendable {
     public let scanner: Scanner
 
     public init?(environment: any RuntimeEnvironment) throws {
-        guard let mode = environment.value(for: "IM_RESOURCE_MODE") else {
-            guard let local = try LocalFilesystemMediaRuntimeConfiguration(environment: environment) else { return nil }
-            rootDirectory = local.rootDirectory; publicBaseURL = local.publicBaseURL
-            signingKey = local.signingKey; maximumBytes = local.maximumBytes
-            scanner = .unsafeLocalFixture
-            return
-        }
-        guard mode == "enabled", environment.value(for: "IM_LOCAL_MEDIA_MODE") == nil,
+        guard let mode = environment.value(for: "IM_RESOURCE_MODE") else { return nil }
+        guard mode == "enabled",
               environment.value(for: "IM_RESOURCE_STORAGE_BINDINGS_JSON") != nil,
               let directory = environment.value(for: "IM_RESOURCE_WORK_DIRECTORY"), directory.hasPrefix("/"),
               let rawURL = environment.value(for: "IM_RESOURCE_PUBLIC_BASE_URL"), let url = URL(string: rawURL),

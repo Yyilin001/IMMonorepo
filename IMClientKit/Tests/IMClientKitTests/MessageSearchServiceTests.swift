@@ -17,8 +17,9 @@ extension MessageSearchTests {
         let other = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "other.sqlite"), installationBinding: binding)
         let room = RoomID(uuid: UUID()), sender = UserID(uuid: UUID())
         let ids = (0..<7).map { _ in MessageID(uuid: UUID()) }
+        let eventIDs = (0..<5).map { _ in UUID().uuidString }
         for i in 0..<5 {
-            let row = try acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: room, senderID: sender,
+            let row = try acceptedRoomEvent(sourceEvent: eventIDs[i], roomID: room, senderID: sender,
                 messageID: ids[i], roomSequence: UInt64(i + 1), text: "查找", createdAtMilliseconds: Int64(i + 1) * 1000)
             try await applyRoomEvents(store, records: [row])
         }
@@ -33,7 +34,7 @@ extension MessageSearchTests {
         try await applyRoomEvents(store, records: [
             acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: room, senderID: sender,
                 messageID: ids[5], roomSequence: 6, text: "查找", createdAtMilliseconds: 1500),
-            editedRecord(sequence: 7, sourceEvent: UUID().uuidString, roomID: room, messageID: ids[3], revision: 2, text: "仍可查找"),
+            editedRecord(sequence: 7, sourceEvent: UUID().uuidString, acceptedEvent: eventIDs[3], roomID: room, senderID: sender, messageID: ids[3], revision: 2, text: "仍可查找", acceptedRoomSequence: 4, createdAtMilliseconds: 4000),
             tombstoneRecord(sequence: 8, sourceEvent: UUID().uuidString, roomID: room, messageID: ids[2], revision: 2)])
         let before = try await store.messageSearch.searchMessages(.init(query: "查", cursor: cursor))
         #expect(before.hits.map(\.messageID) == [ids[1], ids[0]])
@@ -130,8 +131,8 @@ extension MessageSearchTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "IM.sqlite"), binding = LocalInstallationBinding(value: UUID())
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
-        let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID()), id = MessageID(uuid: UUID())
-        try await applyRoomEvents(store, records: [acceptedRoomEvent(sourceEvent: UUID().uuidString, roomID: room,
+        let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID()), id = MessageID(uuid: UUID()), origin = UUID().uuidString
+        try await applyRoomEvents(store, records: [acceptedRoomEvent(sourceEvent: origin, roomID: room,
             senderID: user, messageID: id, roomSequence: 1, text: "原文", createdAtMilliseconds: 1000)])
         let primary = await store.databasePool
         try await primary.write { try $0.execute(sql: """
@@ -160,7 +161,7 @@ extension MessageSearchTests {
         var notices = started.makeAsyncIterator()
         _ = await notices.next()
         try await applyRoomEvents(resumed, records: [editedRecord(sequence: 2, sourceEvent: UUID().uuidString,
-            roomID: room, messageID: id, revision: 2, text: "更新正文")])
+            acceptedEvent: origin, roomID: room, senderID: user, messageID: id, revision: 2, text: "更新正文", acceptedRoomSequence: 1, createdAtMilliseconds: 1000)])
         release.signal()
         try await rebuilding.value
         #expect(try await resumed.messageSearch.searchMessages(.init(query: "原文")).hits.isEmpty)

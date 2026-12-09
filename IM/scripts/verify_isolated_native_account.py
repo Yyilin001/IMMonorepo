@@ -119,7 +119,8 @@ def main():
                 IM_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id':'rooms-primary','database_url':database,'schema':'im'}]),
                 IM_USER_SHARD_STORES_JSON=json.dumps([{'bucket':'users-primary','database_url':database,'schema':'im'}]),
                 IM_ROOM_ACTOR_CONFIGURATION_FILE=str(root/'actors'/service/'configuration.json'),
-                IM_LOCAL_MEDIA_ROOT_DIRECTORY=str(root/'media'),IM_LOCAL_MEDIA_PUBLIC_BASE_URL=f'https://localhost:{ports["edge"]}',
+                IM_RESOURCE_STORAGE_BINDINGS_JSON=json.dumps([{'id':'local-filesystem','revision':1,'directory':str(root/'media')}]),
+                IM_RESOURCE_WORK_DIRECTORY=str(root/'media'),IM_RESOURCE_PUBLIC_BASE_URL=f'https://localhost:{ports["edge"]}',
                 IM_ACCOUNT_LISTEN_PORT=str(ports['account']),IM_TLS_HOST='127.0.0.1',IM_TLS_PORT=str(ports['gateway']),
                 IM_TLS_CERTIFICATE_CHAIN_PATH=str(cert),IM_TLS_PRIVATE_KEY_PATH=str(key),IM_METRICS_PORT=str(ports['metrics']))
             if service == 'gateway' and args.cross_room_limit is not None:
@@ -152,7 +153,7 @@ def main():
             def dispatch(self):
                 length=int(self.headers.get('Content-Length','0'))
                 path=urllib.parse.urlsplit(self.path).path
-                body_limit=8*1024*1024 if args.resource_part_uploads and self.command == 'PUT' and path.startswith('/api/local-media/upload/') else 1024*1024
+                body_limit=8*1024*1024 if args.resource_part_uploads and self.command == 'PUT' and path.startswith('/api/resource-bytes/upload/') else 1024*1024
                 if not 0 <= length <= body_limit: self.send_error(413);return
                 if download_gate is not None and path.startswith('/__fixture__/background-download/'):
                     if self.headers.get('X-Background-Fixture') != background_fixture_token or length > 1024:
@@ -212,7 +213,7 @@ def main():
                     diagnostic=json.dumps(push_gate.snapshot()).encode()
                     self.send_response(200);self.send_header('Content-Type','application/json')
                     self.send_header('Content-Length',str(len(diagnostic)));self.end_headers();self.wfile.write(diagnostic);return
-                gated=background_gate is not None and self.command == 'PUT' and path.startswith('/api/local-media/upload/') and background_gate.claim(self.path,length)
+                gated=background_gate is not None and self.command == 'PUT' and path.startswith('/api/resource-bytes/upload/') and background_gate.claim(self.path,length)
                 body=background_gate.read(self,length) if gated else self.rfile.read(length)
                 with http_lock:
                     request_is_cold=refresh_diagnostics['coldRestore']

@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Complete edit replacement contract")
 struct MessageEditReplacementTests {
-    @Test("complete state and acceptance identity round trip while malformed envelopes fail", arguments: ["valid", "schema", "origin", "membership", "fractional", "sequence", "text", "media", "nullable", "withdrawn", "null", "room"])
+    @Test("complete state and acceptance identity round trip while malformed envelopes fail", arguments: ["valid", "missing", "schema", "origin", "membership", "fractional", "sequence", "text", "media", "nullable", "withdrawn", "null", "room"])
     func validatesReplacement(_ defect: String) throws {
         let message = UUID().uuidString, room = UUID().uuidString
         var state: [String: Any] = ["event_type":"message.accepted", "message_id":message, "room_id":room, "room_sequence":1, "timeline_sequence":1, "sender_user_id":UUID().uuidString, "server_created_at_ms":1_750_000_000_000, "message_revision":3, "text":"current", "media_ids":[String](), "media_presentations":[String](), "mention_user_ids":[String](), "mentions_everyone":false, "entities":[String](), "reply_to_message_id":NSNull(), "forwarded_from_message_id":NSNull(), "forwarded_from_user_id":NSNull()]
@@ -25,13 +25,15 @@ struct MessageEditReplacementTests {
         default: break
         }
         replacement["state"] = state
-        event["replacement"] = defect == "null" ? NSNull() : replacement
+        if defect != "missing" {
+            event["replacement"] = defect == "null" ? NSNull() : replacement
+        }
         if defect == "valid" {
-            let parsed = try #require(try MessageEditReplacement.decodeIfPresent(in: event))
+            let parsed = try MessageEditReplacement.decode(in: event)
             #expect(parsed.state.messageRevision == 3 && parsed.state.acceptedRoomSequence == 1)
             #expect(try JSONDecoder().decode(MessageEditReplacement.self, from: Data(parsed.encodedJSON().utf8)) == parsed)
         } else {
-            #expect(throws: MessageProjectionStateError.invalidPayload) { _ = try MessageEditReplacement.decodeIfPresent(in: event) }
+            #expect(throws: MessageProjectionStateError.invalidPayload) { _ = try MessageEditReplacement.decode(in: event) }
         }
     }
 }

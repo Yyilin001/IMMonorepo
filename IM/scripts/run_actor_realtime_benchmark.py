@@ -318,7 +318,6 @@ def gateway_env(args, database, index, actors, manifest, *, node_name=None):
     values['IM_SEND_PATH_TRACE_MODE'] = getattr(args, 'candidate_send_path_trace_mode', 'off')
     if getattr(args, 'candidate_actor_binary_invocations', 'enabled') != 'enabled':
         raise ValueError('candidate Actor transport requires binary invocations')
-    values['IM_ACTOR_BINARY_INVOCATIONS_ENABLED'] = 'true'
     values['IM_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'] = 'true' if getattr(args, 'candidate_message_write_prepared_queries', 'enabled') == 'enabled' else 'false'
     values['IM_DATABASE_MESSAGE_WRITE_PIPELINE_DEPTH'] = str(getattr(args, 'candidate_message_write_pipeline_depth', 2))
     socket = candidate_message_write_socket(args)

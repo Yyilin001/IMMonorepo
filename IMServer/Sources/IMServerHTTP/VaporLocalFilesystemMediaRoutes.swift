@@ -32,12 +32,12 @@ public struct VaporLocalFilesystemMediaRoutes<Provider: LocalMediaByteServing>: 
     }
 
     /// 挂载短期签名资源相关接口：
-    /// - `PUT /api/local-media/upload/{mediaID}`：开始并提交对象上传。
-    /// - `GET /api/local-media/download/{mediaID}`：下载对象。
+    /// - `PUT /api/resource-bytes/upload/{mediaID}`：开始并提交对象上传。
+    /// - `GET /api/resource-bytes/download/{mediaID}`：下载对象。
     public func register(on routes: RoutesBuilder) {
         routes.on(
             .put,
-            "api", "local-media", "upload", ":mediaID",
+            "api", "resource-bytes", "upload", ":mediaID",
             maxBodySize: ByteCount(value: maximumUploadBytes)
         ) { request async throws -> Response in
             guard let rawMediaID = request.parameters.get("mediaID"),
@@ -101,7 +101,7 @@ public struct VaporLocalFilesystemMediaRoutes<Provider: LocalMediaByteServing>: 
             return noStoreResponse(status: .noContent)
         }
 
-        routes.get("api", "local-media", "download", ":mediaID") { request async throws -> Response in
+        routes.get("api", "resource-bytes", "download", ":mediaID") { request async throws -> Response in
             guard let rawMediaID = request.parameters.get("mediaID"),
                   let mediaID = try? MediaID(rawMediaID),
                   let targetURL = targetURL(for: request)

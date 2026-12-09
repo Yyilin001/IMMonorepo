@@ -15,7 +15,7 @@ struct ResourceDeliveryContractTests {
         let facts = try await storage.write(reference, byteCount: Int64(bytes.count), sha256: Data(SHA256.hash(data: bytes)),
             bytes: .init { await source.next() })
         let registry = try ResourceStorageRegistry(storages: [storage], defaultBinding: storage.binding)
-        let delivery = try LocalResourceDelivery(registry: registry, baseURL: URL(string: "https://resources.example")!,
+        let delivery = try SignedResourceDelivery(registry: registry, baseURL: URL(string: "https://resources.example")!,
             keyID: "test", keys: ["test": Data(repeating: 3, count: 32)])
         let plan = try await delivery.issue(.init(facts: facts, expiresAt: Date().addingTimeInterval(30)))
         let grant = try #require(plan.backgroundDownloadAuthorization)
@@ -34,7 +34,7 @@ struct ResourceDeliveryContractTests {
         let facts=try StoredObjectFacts(reference:reference,byteCount:700_000,sha256:Data(repeating:0,count:32))
         let storage=ExpiryDuringReadStorage(facts:facts,clock:clock)
         let registry=try ResourceStorageRegistry(storages:[storage],defaultBinding:binding)
-        let delivery=try LocalResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
+        let delivery=try SignedResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
         let plan=try await delivery.issue(.init(facts:facts,expiresAt:clock.get().addingTimeInterval(5)))
         let token=try #require(URLComponents(url:plan.url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value)
         let opened=try await delivery.stream(placementID:reference.placementID,capability:token)
@@ -52,7 +52,7 @@ struct ResourceDeliveryContractTests {
         let factsA=try await a.write(first,byteCount:3,sha256:Data(SHA256.hash(data:bytesA)),bytes:.init { await sourceA.next() })
         let factsB=try await b.write(second,byteCount:3,sha256:Data(SHA256.hash(data:bytesB)),bytes:.init { await sourceB.next() })
         let registry=try ResourceStorageRegistry(storages:[a,b],defaultBinding:b.binding)
-        let delivery=try LocalResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)])
+        let delivery=try SignedResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)])
         func token(_ facts:StoredObjectFacts) async throws -> String {
             let plan=try await delivery.issue(.init(facts:facts,expiresAt:Date().addingTimeInterval(30)))
             return try #require(URLComponents(url:plan.url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value)
@@ -76,7 +76,7 @@ struct ResourceDeliveryContractTests {
         let facts=try await storage.write(reference,byteCount:Int64(payload.count),sha256:Data(SHA256.hash(data:payload)),bytes:.init { await source.next() })
         let registry=try ResourceStorageRegistry(storages:[storage],defaultBinding:storage.binding)
         let clock=DeliveryTestClock(Date())
-        let delivery=try LocalResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
+        let delivery=try SignedResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
         let plan=try await delivery.issue(.init(facts:facts,expiresAt:clock.get().addingTimeInterval(30)))
         let token=try #require(URLComponents(url:plan.url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value)
         await #expect(throws:ResourceProviderError.unsupportedCapability) { _ = try await delivery.bytes(placementID:reference.placementID,capability:token) }
@@ -104,7 +104,7 @@ struct ResourceDeliveryContractTests {
         let facts=try await storage.write(reference,byteCount:Int64(bytes.count),sha256:Data(SHA256.hash(data:bytes)),bytes:.init { await source.next() })
         let registry=try ResourceStorageRegistry(storages:[storage],defaultBinding:binding)
         let clock=DeliveryTestClock(Date())
-        let delivery=try LocalResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
+        let delivery=try SignedResourceDelivery(registry:registry,baseURL:URL(string:"https://resources.example")!,keyID:"test",keys:["test":Data(repeating:3,count:32)],now:{clock.get()})
         let plan=try await delivery.issue(.init(facts:facts,expiresAt:clock.get().addingTimeInterval(30)))
         let token=try #require(URLComponents(url:plan.url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value)
         try await withThrowingTaskGroup(of:Void.self) { group in

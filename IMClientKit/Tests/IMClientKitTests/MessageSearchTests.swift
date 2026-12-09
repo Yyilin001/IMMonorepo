@@ -291,7 +291,7 @@ struct MessageSearchTests {
         try await store.messageSearch.rebuildMessageSearchIndex()
 
         try await applyRoomEvents(store, records: [
-            editedRecord(sequence: 2, sourceEvent: "00000000-0000-0000-0000-000000000b12", roomID: roomID, messageID: messageID, revision: 2, text: "新文本")
+            editedRecord(sequence: 2, sourceEvent: "00000000-0000-0000-0000-000000000b12", acceptedEvent: "00000000-0000-0000-0000-000000000b11", roomID: roomID, senderID: senderID, messageID: messageID, revision: 2, text: "新文本")
         ])
         #expect(try await store.messageSearch.messageSearchIndexProgress().isCatchingUp)
         // The old document may still be physically present in Search, but
@@ -456,7 +456,7 @@ struct MessageSearchTests {
         ])
         try await first.messageSearch.rebuildMessageSearchIndex()
         try await applyRoomEvents(first, records: [
-            editedRecord(sequence: 2, sourceEvent: "00000000-0000-0000-0000-000000000e12", roomID: roomID, messageID: messageID, revision: 2, text: "恢复后的文本")
+            editedRecord(sequence: 2, sourceEvent: "00000000-0000-0000-0000-000000000e12", acceptedEvent: "00000000-0000-0000-0000-000000000e11", roomID: roomID, senderID: senderID, messageID: messageID, revision: 2, text: "恢复后的文本")
         ])
 
         let restarted = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
@@ -502,8 +502,27 @@ struct MessageSearchTests {
         )
     }
 
-    func editedRecord(sequence: UInt64, sourceEvent: String, roomID: RoomID, messageID: MessageID, revision: UInt64, text: String) throws -> ClientSyncRecord {
-        try .init(
+    func editedRecord(sequence: UInt64, sourceEvent: String, acceptedEvent: String, roomID: RoomID, senderID: UserID, messageID: MessageID, revision: UInt64, text: String, acceptedRoomSequence: UInt64 = 1, createdAtMilliseconds: Int64 = 1_750_000_000_000) throws -> ClientSyncRecord {
+        let state: [String: Any] = [
+            "event_type": "message.accepted",
+            "message_id": messageID.rawValue,
+            "room_id": roomID.rawValue,
+            "room_sequence": acceptedRoomSequence,
+            "timeline_sequence": acceptedRoomSequence,
+            "message_revision": revision,
+            "sender_user_id": senderID.rawValue,
+            "text": text,
+            "media_ids": [String](),
+            "media_presentations": [[String: Any]](),
+            "mention_user_ids": [String](),
+            "mentions_everyone": false,
+            "entities": [[String: Any]](),
+            "reply_to_message_id": NSNull(),
+            "forwarded_from_message_id": NSNull(),
+            "forwarded_from_user_id": NSNull(),
+            "server_created_at_ms": createdAtMilliseconds
+        ]
+        return try .init(
             sequence: sequence,
             sourceEventID: .init(sourceEvent),
             projectionKind: "message",
@@ -513,7 +532,14 @@ struct MessageSearchTests {
                 "room_id": roomID.rawValue,
                 "message_id": messageID.rawValue,
                 "message_revision": revision,
-                "text": text
+                "text": text,
+                "entities": [[String: Any]](),
+                "replacement": [
+                    "schema_version": 1,
+                    "accepted_event_id": acceptedEvent,
+                    "accepted_membership_revision": 0,
+                    "state": state
+                ]
             ])
         )
     }

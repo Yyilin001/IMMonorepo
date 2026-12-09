@@ -36,7 +36,7 @@ class NativeBackgroundDownloadGate:
             self.foreground = foreground
 
     def claim(self, path, status, body, headers):
-        if not path.startswith(('/api/resource-bytes/', '/api/local-media/download/')):
+        if not path.startswith('/api/resource-bytes/'):
             return False
         with self.lock:
             if self.scope is None or status not in ((200, 206) if self.foreground else (200,)) or body != BACKGROUND_FIXTURE_BYTES:

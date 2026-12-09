@@ -70,7 +70,7 @@ if [[ ! -f "${env_file}" ]]; then
     printf 'IM_ACCOUNT_CLIENT_RATE_LIMIT_HMAC_KEY_BASE64=%s\n' "${edge_client_rate_limit_key}"
     printf 'IM_ACCOUNT_ASSERTION_HMAC_KEY_BASE64=%s\n' "${assertion_key}"
     printf 'IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64=%s\n' "${group_invite_key}"
-    printf 'IM_LOCAL_MEDIA_SIGNING_KEY_BASE64=%s\n' "${local_media_signing_key}"
+    printf 'IM_RESOURCE_SIGNING_KEY_BASE64=%s\n' "${local_media_signing_key}"
     printf 'IM_OPERATOR_REPLAY_BEARER_TOKEN_BASE64=%s\n' "${operator_replay_bearer_token}"
     printf 'IM_OPERATOR_ACCOUNT_DISABLE_BEARER_TOKEN_BASE64=%s\n' "${operator_account_disable_bearer_token}"
   } > "${env_file}"

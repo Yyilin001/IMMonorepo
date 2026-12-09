@@ -482,7 +482,7 @@ def main():
                         length = int(self.headers.get('Content-Length', '0'))
                         if not 0 <= length <= 2 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
                             self.send_error(413); return
-                        if slow_gate is not None and self.command == 'PUT' and re.fullmatch(r'/api/local-media/upload/[0-9a-fA-F-]{36}', path):
+                        if slow_gate is not None and self.command == 'PUT' and re.fullmatch(r'/api/resource-bytes/upload/[0-9a-fA-F-]{36}', path):
                             self._slow_claimed = slow_gate.claim(self.connection)
                         body = slow_gate.read(self, length) if self._slow_claimed else self.rfile.read(length)
                         if path.startswith('/__fixture__/author-capacity/'):
@@ -585,8 +585,8 @@ def main():
                             status, response_headers, payload = self.upstream.request(self.command, self.path, body,
                                 headers, timeout=5 if self._slow_claimed else 20)
                             path = self.path.split('?')[0]
-                            if path.startswith('/api/resource-bytes/'): path = '/api/resource-bytes/:placement'
-                            if path.startswith('/api/local-media/upload/'): path = '/api/local-media/upload/:media'
+                            if path.startswith('/api/resource-bytes/upload/'): path = '/api/resource-bytes/upload/:media'
+                            elif path.startswith('/api/resource-bytes/'): path = '/api/resource-bytes/:placement'
                             if path.startswith('/api/profile-presentations/groups/') and path.rsplit('/', 1)[-1] in ('nickname', 'nicknames'):
                                 path = '/api/profile-presentations/groups/:room/' + path.rsplit('/', 1)[-1]
                             with counts_lock: counts[(self.command, path, status)] += 1
@@ -633,14 +633,14 @@ def main():
                     IM_DIRECT_ROOM_SHARD_ID='rooms-primary', IM_GROUP_ROOM_SHARD_ID='rooms-primary',
                     IM_ROOM_SHARD_STORES_JSON=json.dumps([{'shard_id': 'rooms-primary', 'database_url': db_url, 'schema': 'im'}]),
                     IM_USER_SHARD_STORES_JSON=json.dumps([{'bucket': 'users-primary', 'database_url': db_url, 'schema': 'im'}]),
-                    IM_LOCAL_MEDIA_MODE='filesystem', IM_LOCAL_MEDIA_UNSAFE_TEST_ONLY='1',
-                    IM_LOCAL_MEDIA_ROOT_DIRECTORY=str(private / 'media'), IM_LOCAL_MEDIA_PUBLIC_BASE_URL=base_url,
+                    IM_RESOURCE_MODE='enabled', IM_RESOURCE_SCANNER='disabled',
+                    IM_RESOURCE_STORAGE_BINDINGS_JSON=json.dumps([{'id': 'local-filesystem', 'revision': 1, 'directory': str(private / 'media')}]),
+                    IM_RESOURCE_WORK_DIRECTORY=str(private / 'media'), IM_RESOURCE_PUBLIC_BASE_URL=base_url,
+                    IM_RESOURCE_MAXIMUM_BYTES='52428800',
                     IM_RESOURCE_IMAGE_WORKER=str(binary / 'IMResourceImageWorker'), IM_LOG_LEVEL='warning')
                 if args.oss:
                     bucket, region = os.environ['IM_OSS_BUCKET'], os.environ['IM_OSS_REGION']
                     prefix = args.oss_test_parent + 'native-' + uuid.uuid4().hex + '/'
-                    for config_key in list(shared):
-                        if config_key.startswith('IM_LOCAL_MEDIA_'): shared.pop(config_key)
                     shared.update(IM_RESOURCE_MODE='enabled',
                         IM_RESOURCE_SCANNER='clamav',
                         IM_RESOURCE_CLAMSCAN_EXECUTABLE=os.environ['IM_RESOURCE_CLAMSCAN_EXECUTABLE'],
@@ -659,9 +659,6 @@ def main():
                     (output / 'oss-fixture.json').write_text(json.dumps(dict(bucket=bucket, region=region, prefix=prefix)) + '\n')
                 for name, tls_port, node_metrics_port in node_endpoints:
                     gateway = compose_defaults('gateway'); gateway.update(shared)
-                    if args.oss:
-                        for config_key in list(gateway):
-                            if config_key.startswith('IM_LOCAL_MEDIA_'): gateway.pop(config_key)
                     node = private / 'actors' / name
                     gateway.update(IM_ROOM_ACTOR_CONFIGURATION_FILE=str(node / 'configuration.json'),
                         IM_TLS_HOST='127.0.0.1', IM_TLS_PORT=str(tls_port),
@@ -672,9 +669,6 @@ def main():
                     # The Core creates the policy deployment row before ingress validates it.
                     wait_listener(process, tls_port)
                 account = compose_defaults('account'); account.update(shared)
-                if args.oss:
-                    for config_key in list(account):
-                        if config_key.startswith('IM_LOCAL_MEDIA_'): account.pop(config_key)
                 account.update(IM_ROOM_ACTOR_CONFIGURATION_FILE=str(private / 'actors/account/configuration.json'),
                                IM_ACCOUNT_LISTEN_HOST='127.0.0.1', IM_ACCOUNT_LISTEN_PORT=str(account_port))
                 wait_listener(launch('IMAccountServerApp', account), account_port)

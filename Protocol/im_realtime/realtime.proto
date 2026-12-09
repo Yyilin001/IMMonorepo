@@ -737,10 +737,9 @@ message GroupEventPageResult {
 }
 message GroupEventPageBatch { repeated GroupEventPageResult rooms = 1; }
 
-// Protocol 27 message.edited payloads include replacement schema 1: accepted
-// event identity, accepted membership revision, and complete authorized state.
-// Only this explicit contract permits content revision gaps; legacy text deltas
-// still require the preceding revision. Both personal and room feeds preserve it.
+// Protocol 27 message.edited payloads always include replacement schema 1:
+// accepted event identity, accepted membership revision, and complete authorized
+// state. Both personal and room feeds preserve it.
 message GroupEvent {
   string source_event_id = 1;
   uint64 room_sequence = 2;

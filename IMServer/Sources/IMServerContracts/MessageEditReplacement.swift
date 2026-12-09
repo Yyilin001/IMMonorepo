@@ -43,18 +43,15 @@ package struct MessageEditReplacement: Codable, Equatable, Sendable {
         return String(decoding: try encoder.encode(self), as: UTF8.self)
     }
 
-    /// 从投影对象中解码可选的替换值。
+    /// 从投影对象中解码必需的替换值。
     ///
-    /// 字段存在即为权威：一旦出现 `replacement` 则必须是合法替换值，
-    /// 格式错误不得退化为增量合并，以免丢失被编辑过的正文。
-    ///
-    /// - Parameter object: 包含或不包含 `replacement` 的投影对象。
-    /// - Returns: 解码后的替换值；字段缺失时返回 `nil`。
-    /// - Throws: 结构版本不符、成员修订为负、状态已撤回或修订不大于 1、
+    /// - Parameter object: 包含 `replacement` 的编辑投影对象。
+    /// - Returns: 解码后的替换值。
+    /// - Throws: 字段缺失、结构版本不符、成员修订为负、状态已撤回或修订不大于 1、
     ///   消息与房间标识不匹配、头部修订与状态不一致、房间序号未严格递增、
     ///   正文或实体不一致时抛出 ``MessageProjectionStateError/invalidPayload``。
-    package static func decodeIfPresent(in object: [String: Any]) throws -> Self? {
-        guard let raw = object["replacement"] else { return nil }
+    package static func decode(in object: [String: Any]) throws -> Self {
+        guard let raw = object["replacement"] else { throw MessageProjectionStateError.invalidPayload }
         do {
             struct Header: Decodable {
                 let message_id: String; let room_id: String; let message_revision: UInt64

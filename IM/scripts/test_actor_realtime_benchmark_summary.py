@@ -320,14 +320,12 @@ class CandidateAuthorizationConfigurationTests(unittest.TestCase):
             two = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(two['IM_SEND_PATH_TRACE_MODE'], 'off')
             self.assertEqual(two['IM_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'], 'true')
-            self.assertEqual(two['IM_ACTOR_BINARY_INVOCATIONS_ENABLED'], 'true')
             args.candidate_actor_binary_invocations = 'enabled'
             args.candidate_send_path_trace_mode = 'all'
             args.candidate_message_write_prepared_queries = 'disabled'
             comparison = benchmark.gateway_env(args, 'test_database', 0, fixture, manifest)
             self.assertEqual(comparison['IM_SEND_PATH_TRACE_MODE'], 'all')
             self.assertEqual(comparison['IM_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED'], 'false')
-            self.assertEqual(comparison['IM_ACTOR_BINARY_INVOCATIONS_ENABLED'], 'true')
             self.assertEqual(two['IM_DATABASE_EVENT_LOOP_THREADS'], '2')
             self.assertEqual(two['IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS'], '1')
             self.assertEqual(two['IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP'], '2')

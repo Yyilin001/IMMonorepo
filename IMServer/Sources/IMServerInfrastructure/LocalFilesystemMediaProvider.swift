@@ -461,7 +461,7 @@ public actor LocalFilesystemMediaProvider: LocalMediaByteServing, MediaObjectPro
         guard var components = URLComponents(url: targetBaseURL, resolvingAgainstBaseURL: false) else {
             throw LocalFilesystemMediaProviderError.invalidTarget
         }
-        components.path += "/api/local-media/" + kind.rawValue + "/" + mediaID.rawValue
+        components.path += "/api/resource-bytes/" + kind.rawValue + "/" + mediaID.rawValue
         components.queryItems = [
             .init(name: "target", value: "lm1.\(encodedPayload).\(Self.base64URL(Data(signature)))"),
         ]

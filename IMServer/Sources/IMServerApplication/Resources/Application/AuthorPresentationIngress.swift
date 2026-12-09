@@ -269,7 +269,7 @@ package struct AuthorPresentationHints: Sendable {
             // Its original sender, never the editing actor or an extra header
             // field, owns the display. Reuse the full replacement contract.
             guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let replacement = try? MessageEditReplacement.decodeIfPresent(in: object),
+                  let replacement = try? MessageEditReplacement.decode(in: object),
                   replacement.state.senderUserID.uuidValue != nil else { return nil }
             return replacement.state.senderUserID
         default: return nil

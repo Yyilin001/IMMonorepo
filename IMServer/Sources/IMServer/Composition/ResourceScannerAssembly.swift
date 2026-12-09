@@ -7,8 +7,6 @@ public enum ResourceScannerAssembly {
         switch configuration.scanner {
         case .integrityOnly:
             return IntegrityOnlyResourceScanner(maximumBytes: configuration.maximumBytes)
-        case .unsafeLocalFixture:
-            return LocalResourceScanner()
         case .clamAV(let executable, let databaseDirectory):
             let scanner = try ClamAVResourceScanner(executable: executable, databaseDirectory: databaseDirectory,
                 maximumBytes: configuration.maximumBytes)

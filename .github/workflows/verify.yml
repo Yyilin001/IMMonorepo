@@ -86,8 +86,6 @@ jobs:
           IM_ACTOR_HOST_DRAIN_DATABASE_IS_DISPOSABLE: "1"
           IM_ACTOR_HOST_OVERLOAD_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
           IM_ACTOR_HOST_OVERLOAD_DATABASE_IS_DISPOSABLE: "1"
-          IM_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
-          IM_ACTOR_HOST_SHARED_ACK_LOSS_DATABASE_IS_DISPOSABLE: "1"
           IM_ACTOR_HOST_G2_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test
           IM_ACTOR_HOST_G2_DATABASE_IS_DISPOSABLE: "1"
           IM_ACTOR_PAIR_INTERLEAVE_DATABASE_URL: postgres://im_test:im_test@postgres:5432/im_test

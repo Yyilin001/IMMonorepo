@@ -296,7 +296,7 @@ struct ResourceForwardPostgresTests {
                         #expect(row.value == targetRoom.uuidValue)
                         #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.resource_upload_sessions WHERE media_id=\(bind:currentLease.targetMediaID.uuidValue!)").first(decoding: ResourceForwardCount.self)?.value == 0)
                         #expect(try await targetSQL.raw("SELECT count(*) AS value FROM im.messages WHERE room_id=\(bind:targetRoom.uuidValue!) AND client_message_id=\(bind:export.intent.targetClientMessageID)").first(decoding: ResourceForwardCount.self)?.value == 1)
-                        let delivery = try LocalResourceDelivery(registry: switched, baseURL: URL(string: "https://resource.test")!,
+                        let delivery = try SignedResourceDelivery(registry: switched, baseURL: URL(string: "https://resource.test")!,
                             keyID: "test", keys: ["test": Data(repeating: 3, count: 32)])
                         let downloads = try BoundMediaProvider(database: targetDB, registry: switched, delivery: delivery, transports: [])
                         let plan = try await downloads.issueDownloadTarget(mediaID: currentLease.targetMediaID, expiresAt: Date().addingTimeInterval(60))

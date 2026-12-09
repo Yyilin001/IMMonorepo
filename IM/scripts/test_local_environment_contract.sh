@@ -23,7 +23,7 @@ write_valid_environment() {
     printf 'IM_ACCOUNT_CLIENT_RATE_LIMIT_HMAC_KEY_BASE64=%s\n' "${base64_key}"
     printf 'IM_ACCOUNT_ASSERTION_HMAC_KEY_BASE64=%s\n' "${base64_key}"
     printf 'IM_GROUP_INVITE_TOKEN_HMAC_KEY_BASE64=%s\n' "${base64_key}"
-    printf 'IM_LOCAL_MEDIA_SIGNING_KEY_BASE64=%s\n' "${base64_key}"
+    printf 'IM_RESOURCE_SIGNING_KEY_BASE64=%s\n' "${base64_key}"
     printf 'IM_OPERATOR_REPLAY_BEARER_TOKEN_BASE64=%s\n' "${base64_key}"
     printf 'IM_OPERATOR_ACCOUNT_DISABLE_BEARER_TOKEN_BASE64=%s\n' "${base64_key}"
   } > "${destination}"

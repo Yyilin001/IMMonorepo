@@ -18,7 +18,7 @@ struct ResourceMigrationPostgresTests {
             let store = PostgresResourceMigrationStore(database: f.database, authorize: { _,_ in })
             let service = try service(f, store: store, destination: destination)
             let request = try request(f, variant: variant)
-            let delivery = try LocalResourceDelivery(registry: f.registry, baseURL: #require(URL(string: "https://migration.test")),
+            let delivery = try SignedResourceDelivery(registry: f.registry, baseURL: #require(URL(string: "https://migration.test")),
                 keyID: "test", keys: ["test": Data(repeating: 7, count: 32)])
             let avatars = ResourceAvatarDelivery(delivery: delivery)
             let before = variant ? try await avatars.authorizedAvatar(mediaID: f.media, database: f.database, expiresAt: Date().addingTimeInterval(60)) : nil
