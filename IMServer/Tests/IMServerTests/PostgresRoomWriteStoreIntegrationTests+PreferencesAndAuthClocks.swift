@@ -536,7 +536,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
     }
 
     @Test("Mutation replay uses its committed timestamp while new work requires a valid clock",
-          arguments: ["edit", "withdrawal", "membership", "reaction", "pin", "announcement", "permissions", "role"])
+          arguments: ["edit", "withdrawal", "membership", "pin", "announcement", "permissions", "role"])
     func mutationReplayTimestampBounds(kind: String) async throws {
         try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000), profile = try forwardImportTestProfile()
@@ -594,13 +594,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         }
                         guard case .receipt(let receipt) = result, case .committed(let value) = receipt.outcome else { throw CancellationError() }
                         sequence = value.roomSequence; proofEvent = value.eventID
-                    case "reaction":
-                        let command = try MessageReactionOperationCommand(command: .init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: id),
-                            messageID: message.messageID, reaction: "👍", action: .add), expectedReactionRevision: 0, firstSubmissionDeadlineMilliseconds: deadline)
-                        guard case .receipt(let receipt) = try await PostgresMessageReactionOperationStore(database: database, clock: { now }).change(command,
-                            token: token, capacityProfile: profile, eventID: event, now: now), case .committed(let value) = receipt.outcome, let savedEvent = value.event else { throw CancellationError() }
-                        #expect(try receipt.validates(identity: command.identity, fingerprint: command.fingerprint))
-                        sequence = savedEvent.roomSequence; proofEvent = savedEvent.eventID
                     case "membership":
                         let store = PostgresMembershipOperationStore(database: database, clock: { now })
                         let command: MembershipOperationCommand
@@ -638,14 +631,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 let receiptTable: String = switch kind {
                 case "edit", "withdrawal": "message_mutation_receipts"
-                case "reaction": "message_reaction_receipts"
                 case "membership": "room_operation_receipts"
                 default: "room_operation_receipts"
                 }
                 func snapshot() async throws -> [String] {
                     var values: [String] = []
                     for table in ["rooms", "room_memberships", "messages", "room_admission", "shard_admission_pools", "room_events", receiptTable,
-                        "message_reactions", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies",
+                        "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies",
                         "room_operation_admissions"] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text AS value FROM im.\(unsafeRaw:table) r").first(decoding: StringValueRow.self)
                         values.append(try #require(row).value)

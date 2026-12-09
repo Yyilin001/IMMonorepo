@@ -125,7 +125,6 @@ def main():
             if service == 'gateway' and args.cross_room_limit is not None:
                 values['IM_MESSAGE_WRITE_CROSS_ROOM_LIMIT'] = str(args.cross_room_limit)
             if service == 'gateway' and args.author_presentations:
-                values['IM_AUTHOR_PRESENTATIONS_ENABLED']='true'
             return values
         account_env=environment('account')
         def spawn(name,binary,env):

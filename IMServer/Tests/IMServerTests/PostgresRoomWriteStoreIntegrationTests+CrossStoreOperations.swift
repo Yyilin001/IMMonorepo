@@ -573,8 +573,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     await #expect(throws: ProfilePresentationError.corruptPersistenceState) { try await update(at: invalid) }
                 }
             }
-            let operations = ["public_profile_update_operations", "contact_alias_operation_receipts", "group_nickname_operation_receipts"]
-            for table in operations + ["public_profile_update_outbox"] { #expect(try await count("im." + table, on: sql) == 0) }
+            for table in ["profile_operation_receipts", "public_profile_update_outbox"] { #expect(try await count("im." + table, on: sql) == 0) }
             #expect(try await PostgresProfileUpdateStore(database: database).currentProfile(for: senderID) == before)
             if kind != "profile" {
                 let table = kind == "alias" ? "user_contact_aliases" : "room_member_nicknames"
@@ -584,8 +583,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // The original ledger response needs no new timestamp, so it is
             // still available while a later server clock is invalid.
             for invalid in invalidDates { #expect(try await update(at: invalid).signedValue == (kind == "profile" && !change ? 1 : 2)) }
-            let selected = kind == "profile" ? operations[0] : (kind == "alias" ? operations[1] : operations[2])
-            for table in operations { #expect(try await count("im." + table, on: sql) == (table == selected ? 1 : 0)) }
+            let domains = ["publicProfile", "contactAlias", "groupNickname"]
+            let selected = kind == "profile" ? domains[0] : (kind == "alias" ? domains[1] : domains[2])
+            for domain in domains {
+                let rowCount = try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain = \(bind: domain)").first(decoding: CountRow.self)?.value ?? -1
+                #expect(rowCount == (domain == selected ? 1 : 0))
+            }
             #expect(try await count("im.public_profile_update_outbox", on: sql) == (kind == "profile" && change ? 1 : 0))
         }
     }
@@ -1299,10 +1302,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let eventID = EventID(uuid: UUID())
             try await withRoomActivation(database: resources.database(.psql), roomID: roomID) { token in
                 let mutations=PostgresMessageMutationOperationStore(database:resources.database(.psql),contentReviewMode:.disabled,clock:{now})
-                let reactionOperations=PostgresMessageReactionOperationStore(database:resources.database(.psql),clock:{now})
                 let deadline=UInt64(now.timeIntervalSince1970*1000)+60_000
                 let editOperation=try MessageEditOperationCommand(command:edit,firstSubmissionDeadlineMilliseconds:deadline)
-                let reactionOperation=try MessageReactionOperationCommand(command:reaction,expectedReactionRevision:0,firstSubmissionDeadlineMilliseconds:deadline)
                 let withdrawalOperation=try MessageWithdrawalOperationCommand(command:withdrawal,firstSubmissionDeadlineMilliseconds:deadline)
                 let redactionIntent = try MessageModerationIntent(roomID: roomID, actorUserID: senderID,
                     operationID: redaction.operationID, messageID: message.messageID, reasonCode: redaction.reasonCode,
@@ -1310,18 +1311,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let redactionStore = PostgresMessageModerationOperationStore(database: resources.database(.psql), clock: { now })
                 guard case .admitted(let gate) = try await redactionStore.admit(redactionIntent, token: token) else { throw CancellationError() }
                 let redactionOperation = try MessageModerationCommand(intent: redactionIntent, admission: gate)
-                let tables = ["message_mutation_receipts", "message_reaction_receipts", "room_operation_receipts", "moderation_audit_entries", "room_member_mutes", "room_events", "user_sync_log"]
+                let tables = ["message_mutation_receipts", "room_operation_receipts", "moderation_audit_entries", "room_member_mutes", "room_events", "user_sync_log"]
                 var before: [Int64] = []
                 for table in tables { before.append(try await count("im." + table, on: sql)) }
                 for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e17, -1.0] {
                     let invalid = Date(timeIntervalSince1970: seconds)
                     let invalidMutations = PostgresMessageMutationOperationStore(database: resources.database(.psql), contentReviewMode: .disabled, clock: { invalid })
-                    let invalidReactions = PostgresMessageReactionOperationStore(database: resources.database(.psql), clock: { invalid })
                     await #expect(throws: MessageOperationValidationError.invalidReceipt) {
                         try await invalidMutations.edit(editOperation, token: token, capacityProfile: profile, eventID: eventID, now: invalid, maximumUTF8Bytes: 64)
-                    }
-                    await #expect(throws: MessageOperationValidationError.invalidReceipt) {
-                        try await invalidReactions.change(reactionOperation, token: token, capacityProfile: profile, eventID: eventID, now: invalid)
                     }
                     await #expect(throws: MessageOperationValidationError.invalidReceipt) {
                         try await invalidMutations.withdraw(withdrawalOperation, token: token, capacityProfile: profile, eventID: eventID, now: invalid)
@@ -1366,17 +1363,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 for (index, table) in tables.enumerated() { #expect(try await count("im." + table, on: sql) == before[index]) }
                 guard case .receipt(let edited)=try await mutations.edit(editOperation,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now,maximumUTF8Bytes:64),
-                      case .receipt(let reacted)=try await reactionOperations.change(reactionOperation,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now),
                       case .receipt(let withdrawn)=try await mutations.withdraw(withdrawalOperation,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now),
                       case .applied(let muted)=try await applyAdmittedMemberFixture(database:resources.database(.psql),command:mute,profile:profile,eventID:.init(uuid:UUID()),now:now,token:token) else { throw CancellationError() }
                 #expect(try await mutations.edit(editOperation,token:token,capacityProfile:profile,eventID:eventID,now:now,maximumUTF8Bytes:64) == .receipt(edited))
-                #expect(try await reactionOperations.change(reactionOperation,token:token,capacityProfile:profile,eventID:eventID,now:now) == .receipt(reacted))
                 #expect(try await mutations.withdraw(withdrawalOperation,token:token,capacityProfile:profile,eventID:eventID,now:now) == .receipt(withdrawn))
                 // Expired mutes still replay their original result.
                 #expect(try await applyAdmittedMemberFixture(database:resources.database(.psql),command:mute,profile:profile,eventID:eventID,now:now.addingTimeInterval(61),token:token) == .idempotent(muted))
                 #expect(try await count("im.message_mutation_receipts",on:sql)==2)
-                for table in tables.dropFirst().prefix(4) { #expect(try await count("im."+table,on:sql)==1) }
-                #expect(try await count("im.room_events", on: sql) == before[5] + 4)
+                for table in tables.dropFirst().prefix(3) { #expect(try await count("im."+table,on:sql)==1) }
+                #expect(try await count("im.room_events", on: sql) == before[4] + 3)
                 #expect(try await count("im.moderation_audit_entries WHERE retain_until = occurred_at + INTERVAL '180 days'", on: sql) == 1)
 
             }

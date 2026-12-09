@@ -23,7 +23,7 @@ import VaporTesting
 extension PostgresRoomWriteStoreIntegrationTests {
     @Test("Message mutations preserve response and event timestamp precision across accepted delivery authorities",
           arguments: ["groupPersonal", "groupRoomLog", "directPersonal", "directPreplanned", "directRoomLog"],
-          ["edit", "edit-owner", "withdraw", "withdraw-owner", "reaction", "reaction-owner"])
+          ["edit", "edit-owner", "withdraw", "withdraw-owner"])
     func messageMutationTimestampPrecision(deliveryKind: String, path: String) async throws {
         let mode: GroupCapacityClass = deliveryKind == "groupRoomLog" ? .large : .standard
         try await withSeededRoom(mode) { database, sql in
@@ -51,9 +51,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     shardID: "room-a", epoch: 0, activationToken: token),
                     capacityProfile: profile, limits: .init(maxUTF8Bytes: 64), now: { base })
                 let mutations=PostgresMessageMutationOperationStore(database:database,contentReviewMode:.disabled,clock:{base})
-                let reactions=PostgresMessageReactionOperationStore(database:database,clock:{base})
                 let kind=String(path.split(separator:"-")[0])
-                let table=kind=="reaction" ? "message_reaction_receipts" : "message_mutation_receipts"
+                let table="message_mutation_receipts"
                 @Sendable func invoke(_ id:UUID,message:MessageID,remove:Bool,now:Date,replay:Bool) async throws -> (Date,UInt64,EventID) {
                     let deadline=UInt64(base.timeIntervalSince1970*1000)+60_000
                     let sequence:UInt64,event:EventID
@@ -63,16 +62,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         guard case .receipt(let receipt)=try await mutations.edit(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now,maximumUTF8Bytes:64),case .committed(let commit)=receipt.outcome else { throw CancellationError() }
                         #expect(commit.messageRevision==2)
                         sequence=commit.roomSequence;event=commit.eventID
-                    case "withdraw":
+                    default:
                         let command=try MessageWithdrawalOperationCommand(command:.init(roomID:destination,actorUserID:senderID,operationID:.init(uuid:id),messageID:message,expectedMessageRevision:1),firstSubmissionDeadlineMilliseconds:deadline)
                         guard case .receipt(let receipt)=try await mutations.withdraw(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now),case .committed(let commit)=receipt.outcome else { throw CancellationError() }
                         #expect(commit.messageRevision==2)
                         sequence=commit.roomSequence;event=commit.eventID
-                    default:
-                        let command=try MessageReactionOperationCommand(command:.init(roomID:destination,actorUserID:senderID,operationID:.init(uuid:id),messageID:message,reaction:"👍",action:remove ? .remove : .add),expectedReactionRevision:remove ? 1 : 0,firstSubmissionDeadlineMilliseconds:deadline)
-                        guard case .receipt(let receipt)=try await reactions.change(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now),case .committed(let commit)=receipt.outcome,let proof=commit.event else { throw CancellationError() }
-                        #expect(commit.targetState==(remove ? .absent : .present))
-                        sequence=proof.roomSequence;event=proof.eventID
                     }
                     // Minimal original receipts do not carry a message body or grant
                     // display access. This owner fixture independently inspects its event.
@@ -82,7 +76,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 @Sendable func snapshot() async throws -> [String] {
                     var result: [String] = []
                     for name in ["rooms", "messages", "room_memberships", "room_admission", "shard_admission_pools", "room_events",
-                        "message_projection_states", "content_review_jobs", "message_reactions", table] {
+                        "message_projection_states", "content_review_jobs", table] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                         result.append(try #require(row).value)
                     }
@@ -131,9 +125,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let original = try await sql.raw("SELECT COUNT(*) AS value FROM im.messages WHERE message_id = \(bind: message.messageID.uuidValue!) AND created_at = \(bind: base)").first(decoding: CountRow.self)
                     #expect(original?.value == 1)
                 }
-                #expect(try await count("im." + table, on: sql) == (kind == "reaction" ? 10 : 5))
+                #expect(try await count("im." + table, on: sql) == 5)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.messages WHERE room_id = \(bind: destinationUUID)").first(decoding: CountRow.self)?.value == 5)
-                if kind == "reaction" { #expect(try await count("im.message_reactions", on: sql) == 0) }
             }
         }
     }

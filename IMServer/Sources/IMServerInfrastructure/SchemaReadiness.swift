@@ -11,10 +11,10 @@ public enum SchemaReadiness {
     public static let currentSchemaID = "im-current-96"
     private static let requiredTables = [
         "schema_contract", "room_core_writer", "room_dispatch_progress", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "account_notification_outbox", "author_presentation_change_head", "author_presentation_control_changes", "control_housekeeping_cursor", "realtime_device_control_versions", "auth_devices", "device_access_tokens", "device_refresh_sessions", "device_refresh_token_history", "device_credential_operations", "device_revocation_events", "gateway_worker_cursors", "device_session_operations", "remote_device_revocation_baselines", "remote_device_revocation_receipts", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits", "account_password_credentials", "account_password_login_rate_limits", "account_password_authentication_audit", "account_edge_client_rate_limits", "account_disables", "public_user_profiles", "public_identity_lookup_rate_limits",
-        "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "public_profile_update_operations", "user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts", "group_rooms", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
-        "group_join_quota_aliases", "group_join_submission_receipts", "user_relationships", "user_blocks", "user_stranger_message_preferences", "user_add_preferences", "stranger_message_windows", "user_direct_send_policy_versions", "room_memberships", "room_member_mutes", "room_membership_operations", "message_reactions", "message_reaction_key_revisions", "message_reaction_receipts", "room_read_receipts", "read_receipt_operations", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "user_live_activity_preferences", "user_live_presence_leases", "room_admission",
+        "rooms", "group_room_creation_intents", "group_room_creation_intent_members", "group_room_creation_intent_pages", "direct_room_pairs", "room_timeline_activities", "special_accounts", "support_conversation_sessions", "special_account_message_operations", "special_account_message_audit", "public_profile_update_outbox", "profile_security_invalidation_outbox", "profile_operation_receipts", "user_contact_aliases", "room_member_nicknames", "group_rooms", "group_invitation_control_commands", "group_invite_links", "group_invite_directory", "group_invite_creation_recovery", "group_join_requests", "group_join_quota_intents",
+        "group_join_quota_aliases", "group_join_submission_receipts", "user_relationships", "user_blocks", "user_stranger_message_preferences", "user_add_preferences", "stranger_message_windows", "user_direct_send_policy_versions", "room_memberships", "room_member_mutes", "room_membership_operations", "room_read_receipts", "read_receipt_operations", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "user_live_activity_preferences", "user_live_presence_leases", "room_admission",
         "shard_admission_pools", "messages", "message_send_completions", "message_mutation_receipts", "message_content_versions", "message_edit_visibility", "message_projection_states", "message_projection_state_values", "room_events", "realtime_partition_leases", "user_sync_wake_outbox", "durable_work_replay_audit", "forward_work_replay_audit",
-        "personal_preference_operation_receipts", "account_favorite_snapshots", "account_favorite_assets", "user_room_preferences", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "room_operation_admissions", "room_operation_receipts", "account_operation_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
+        "account_favorite_snapshots", "account_favorite_assets", "user_room_preferences", "room_pinned_messages", "group_announcements", "group_role_permissions", "group_role_policies", "room_operation_admissions", "room_operation_receipts", "account_operation_receipts", "account_preference_revisions", "group_creation_operations", "group_creation_pages", "group_creation_owner_receipts", "direct_room_operation_handoffs", "social_relationship_revisions", "social_block_revisions", "forward_plan_operations", "forward_preparation_rejections", "message_forward_operations", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media", "message_forward_media_imports", "message_forward_export_receipts", "message_forward_delivery_jobs",
         "user_state_event_outbox", "user_state_event_receipts", "user_sync_sequences", "user_sync_log", "user_projection_effects", "device_sync_cursors", "revoked_device_projection_tombstones",
         "user_projection_versions", "user_projection_checkpoints", "user_projection_ready", "user_sync_retention", "sync_snapshot_artifacts",
         "sync_snapshot_pages", "device_snapshot_resets", "sync_tokens", "sync_receipts", "push_campaigns",
@@ -150,9 +150,9 @@ public enum SchemaReadiness {
                   AND t.tgname = 'message_edit_visibility_immutable' AND t.tgtype = 27
                   AND t.tgenabled = 'O' AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
                   AND p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = \(bind: schema))
-                  AND p.proname = 'reject_message_edit_visibility_mutation' AND p.provolatile = 'v'
+                  AND p.proname = 'reject_immutable_row_mutation' AND p.provolatile = 'v'
                   AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') =
-                    '129858c982b37359241ca4bdabd9a403b7d4e6661989a2abfcebcec57bbf1c51') AS valid
+                    '1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS valid
             """).first(decoding: ProfileOperationContractRow.self), editVisibility.valid else {
             throw SchemaReadinessError.unavailableTable(schema + ".message_edit_visibility.retained_audience")
         }
@@ -163,9 +163,9 @@ public enum SchemaReadiness {
                     AND actual.column_name=expected.name AND actual.udt_name=expected.type WHERE actual.column_name IS NULL)
                     AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
                     WHERE t.tgrelid=to_regclass(\(bind:schema+"."+table)) AND t.tgname=\(bind:table+"_immutable")
-                    AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal AND p.proname='reject_message_mutation_receipt_mutation'
+                    AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal AND p.proname='reject_immutable_row_mutation'
                     AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema))
-                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3a110559fbb4f875263df3b192f1eebe272b3d51a0a6f7354ca389e00a8583b2') AS valid
+                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS valid
                 """).first(decoding:ProfileOperationContractRow.self),contract.valid else {
                 throw SchemaReadinessError.unavailableTable("\(schema).\(table).contract")
             }
@@ -176,8 +176,8 @@ public enum SchemaReadiness {
             AND actual.column_name=expected.name AND actual.udt_name=expected.type WHERE actual.column_name IS NULL)
             AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass(\(bind:schema+".account_operation_receipts"))
             AND t.tgname='account_operation_receipts_immutable' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
-            AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='reject_message_mutation_receipt_mutation'
-            AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3a110559fbb4f875263df3b192f1eebe272b3d51a0a6f7354ca389e00a8583b2') AS valid
+            AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='reject_immutable_row_mutation'
+            AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS valid
             """).first(decoding:ProfileOperationContractRow.self),accountLedger.valid else { throw SchemaReadinessError.unavailableTable(schema+".account_operation_receipts.contract") }
         for table in ["group_creation_owner_receipts"] {
             guard let proof=try await sql.raw("""
@@ -188,8 +188,8 @@ public enum SchemaReadiness {
                   WHERE t.tgrelid=to_regclass(\(bind:schema+"."+table)) AND t.tgname=\(bind:table+"_immutable")
                   AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema))
-                  AND p.proname='reject_message_mutation_receipt_mutation'
-                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3a110559fbb4f875263df3b192f1eebe272b3d51a0a6f7354ca389e00a8583b2') AS valid
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS valid
                 """).first(decoding:ProfileOperationContractRow.self),proof.valid else { throw SchemaReadinessError.unavailableTable(schema+"."+table+".proof_contract") }
         }
         guard let phase=try await sql.raw("""
@@ -217,8 +217,8 @@ public enum SchemaReadiness {
                 AND actual.column_name=expected.name AND actual.udt_name=expected.type WHERE actual.column_name IS NULL)
                 AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass(\(bind:schema+"."+table))
                 AND t.tgname=\(bind:trigger) AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27
-                AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='reject_group_invitation_operation_mutation'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='ce8a82cb032c668a6f5bafaeec509440491e5284df8e4812ef2d0b5d3c54d3df') AS valid
+                AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind:schema)) AND p.proname='reject_immutable_row_mutation'
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS valid
                 """).first(decoding:ProfileOperationContractRow.self),invitation.valid else { throw SchemaReadinessError.unavailableTable(schema+"."+table+".operation_contract") }
         }
         for (table,payload,trigger) in [("remote_device_revocation_baselines","baseline","remote_device_revocation_baseline_immutable"),("remote_device_revocation_receipts","receipt","remote_device_revocation_receipt_immutable")] {
@@ -330,28 +330,6 @@ public enum SchemaReadiness {
             """).first(decoding:ProfileOperationContractRow.self), mutationContract.valid else {
             throw SchemaReadinessError.unavailableTable("\(schema).message_mutation_receipts.contract")
         }
-        guard let reactionContract = try await sql.raw("""
-            SELECT NOT EXISTS (
-                SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),
-                    ('room_id','uuid'),('message_id','uuid'),('fingerprint_version','int2'),
-                    ('request_fingerprint','bytea'),('receipt','jsonb'),('resolved_at','timestamptz')) expected(name,type)
-                LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema)
-                    AND actual.table_name='message_reaction_receipts' AND actual.column_name=expected.name
-                    AND actual.udt_name=expected.type AND actual.is_nullable='NO'
-                WHERE actual.column_name IS NULL)
-              AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + ".message_reaction_receipts"))
-                AND tgname='message_reaction_receipts_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
-              AND to_regclass(\(bind:schema + ".message_reaction_operations")) IS NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM (VALUES ('room_id','uuid'),('message_id','uuid'),('actor_user_id','uuid'),
-                    ('reaction','text'),('revision','int8'),('target_state','text')) expected(name,type)
-                LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema)
-                    AND actual.table_name='message_reaction_key_revisions' AND actual.column_name=expected.name
-                    AND actual.udt_name=expected.type AND actual.is_nullable='NO'
-                WHERE actual.column_name IS NULL) AS valid
-            """).first(decoding:ProfileOperationContractRow.self), reactionContract.valid else {
-            throw SchemaReadinessError.unavailableTable("\(schema).message_reaction_receipts.contract")
-        }
         guard try await sql.raw("""
             SELECT NOT EXISTS (
                 SELECT FROM (VALUES
@@ -382,65 +360,37 @@ public enum SchemaReadiness {
             """).first(decoding: ProfileOperationContractRow.self)?.valid == true else {
             throw SchemaReadinessError.unavailableTable("\(schema).account_favorite_snapshots.contract")
         }
-        guard let personalContract = try await sql.raw("""
+        guard let profileReceiptContract = try await sql.raw("""
             SELECT NOT EXISTS (
                 SELECT 1 FROM (VALUES
-                    ('personal_preference_operation_receipts','receipt','jsonb','NO'),
-                    ('personal_preference_operation_receipts','request_fingerprint','bytea','NO'),
-                    ('personal_preference_operation_receipts','fingerprint_version','int2','NO'),
-                    ('personal_preference_operation_receipts','identity_key','text','NO'),
+                    ('profile_operation_receipts','domain','text','NO'),
+                    ('profile_operation_receipts','identity_key','text','NO'),
+                    ('profile_operation_receipts','actor_user_id','uuid','NO'),
+                    ('profile_operation_receipts','operation_id','uuid','NO'),
+                    ('profile_operation_receipts','scope_id','uuid','YES'),
+                    ('profile_operation_receipts','kind','text','YES'),
+                    ('profile_operation_receipts','fingerprint_version','int2','NO'),
+                    ('profile_operation_receipts','request_fingerprint','bytea','NO'),
+                    ('profile_operation_receipts','outcome_kind','text','YES'),
+                    ('profile_operation_receipts','result_revision','int8','YES'),
+                    ('profile_operation_receipts','receipt','jsonb','NO'),
+                    ('profile_operation_receipts','created_at','timestamptz','NO'),
                     ('user_room_preferences','revision','int8','NO')) AS expected(table_name,column_name,udt_name,is_nullable)
                 LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema)
                     AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
                         (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
                 WHERE actual.column_name IS NULL)
-              AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + ".personal_preference_operation_receipts"))
-                AND tgname='personal_preference_operation_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27) AS valid
-            """).first(decoding: ProfileOperationContractRow.self), personalContract.valid else {
-            throw SchemaReadinessError.unavailableTable("\(schema).personal_preference_operation_receipts.contract")
-        }
-        for (table, entity, trigger) in [
-            ("contact_alias_operation_receipts", "target_user_id", "contact_alias_operation_immutable"),
-            ("group_nickname_operation_receipts", "room_id", "group_nickname_operation_immutable")
-        ] {
-            guard let contract = try await sql.raw("""
-                SELECT NOT EXISTS (
-                    SELECT 1 FROM (VALUES ('identity_key','text'), ('actor_user_id','uuid'),
-                        ('operation_id','uuid'), (\(bind:entity),'uuid'), ('fingerprint_version','int2'),
-                        ('request_fingerprint','bytea'), ('receipt','jsonb'), ('created_at','timestamptz')) expected(name,type)
-                    LEFT JOIN information_schema.columns actual ON actual.table_schema=\(bind:schema)
-                        AND actual.table_name=\(bind:table) AND actual.column_name=expected.name
-                        AND actual.udt_name=expected.type AND actual.is_nullable='NO'
-                    WHERE actual.column_name IS NULL)
-                  AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + "." + table))
-                    AND tgname=\(bind:trigger) AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
-                  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass(\(bind:schema + "." + table))
-                    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (actor_user_id, operation_id)') AS valid
-                """).first(decoding:ProfileOperationContractRow.self), contract.valid else {
-                throw SchemaReadinessError.unavailableTable("\(schema).\(table).contract")
-            }
-        }
-        guard let profileContract = try await sql.raw("""
-            SELECT EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_schema=\(bind:schema) AND table_name='public_profile_update_operations'
-                  AND column_name='receipt' AND data_type='jsonb' AND is_nullable='NO')
-              AND EXISTS (SELECT 1 FROM information_schema.columns
-                WHERE table_schema=\(bind:schema) AND table_name='public_profile_update_operations'
-                  AND column_name='request_fingerprint' AND data_type='bytea' AND is_nullable='NO')
-              AND EXISTS (SELECT 1 FROM pg_trigger trigger
-                JOIN pg_class relation ON relation.oid=trigger.tgrelid JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace
-                WHERE namespace.nspname=\(bind:schema) AND relation.relname='public_profile_update_operations'
-                  AND trigger.tgname='public_profile_operation_immutable' AND NOT trigger.tgisinternal AND trigger.tgenabled='O' AND trigger.tgtype=27)
+              AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass(\(bind:schema + ".profile_operation_receipts"))
+                AND tgname='profile_operation_receipts_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
               AND EXISTS (SELECT 1 FROM pg_constraint
-                WHERE conrelid=to_regclass(\(bind:schema + ".public_profile_update_operations"))
-                  AND conname='public_profile_update_operations_result_check' AND convalidated
+                WHERE conrelid=to_regclass(\(bind:schema + ".profile_operation_receipts"))
+                  AND conname='profile_operation_receipts_domain_check' AND convalidated
                   AND pg_get_constraintdef(oid) LIKE '%result_revision IS NOT NULL%')
-              AND EXISTS (SELECT 1 FROM pg_proc procedure
-                JOIN pg_namespace namespace ON namespace.oid=procedure.pronamespace
-                WHERE namespace.nspname=\(bind:schema) AND procedure.proname='protect_profile_operation_receipt'
-                  AND procedure.prosrc LIKE '%RAISE EXCEPTION ''profile operation receipts are immutable''%') AS valid
-            """).first(decoding: ProfileOperationContractRow.self), profileContract.valid else {
-            throw SchemaReadinessError.unavailableTable("\(schema).public_profile_update_operations.contract")
+              AND EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass(\(bind:schema + ".profile_operation_receipts"))
+                  AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (domain, identity_key)') AS valid
+            """).first(decoding: ProfileOperationContractRow.self), profileReceiptContract.valid else {
+            throw SchemaReadinessError.unavailableTable("\(schema).profile_operation_receipts.contract")
         }
         guard let resourceContract = try await sql.raw("""
             SELECT NOT EXISTS (
@@ -609,8 +559,8 @@ public enum SchemaReadiness {
                   AND t.tgname='resource_group_avatar_operations_immutable' AND t.tgenabled='O'
                   AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind: schema))
-                  AND p.proname='reject_group_avatar_operation_mutation'
-                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='4296ae3a368755188ceb1df59239b3860fe445da8ab147d948b411c1645aa542'
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
             )
             AND (SELECT count(*)=3 FROM pg_index
                 WHERE indrelid=to_regclass(\(bind: schema + ".resource_storage_migrations")) AND indisvalid AND indisready
@@ -631,8 +581,8 @@ public enum SchemaReadiness {
                   AND t.tgname='resource_import_source_closures_immutable' AND t.tgenabled='O'
                   AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind: schema))
-                  AND p.proname='reject_resource_import_source_closure_mutation'
-                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='12ddbdfcf09ecb0d8a1b825f56786746463fc42ed7074494aa3c515bf85f7a3b')
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5')
             AS exists
             """).first(decoding: ExistsRow.self), resourceContract.exists else {
             throw SchemaReadinessError.unavailableTable("\(schema).resource_upload_sessions[lifecycle-contract]")
@@ -683,8 +633,8 @@ public enum SchemaReadiness {
                   AND t.tgname='resource_group_avatar_closures_immutable' AND t.tgenabled='O'
                   AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname=\(bind: schema))
-                  AND p.proname='reject_group_avatar_operation_mutation'
-                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='4296ae3a368755188ceb1df59239b3860fe445da8ab147d948b411c1645aa542'
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
             ) AS exists
             """).first(decoding: ExistsRow.self), groupAvatarRecovery.exists else {
             throw SchemaReadinessError.unavailableTable("im.resource_group_avatar_closures[terminal-contract]")

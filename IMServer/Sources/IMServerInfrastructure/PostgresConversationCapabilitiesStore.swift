@@ -131,7 +131,7 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
     {
         guard
             let row = try await sql.raw(
-                "SELECT receipt::text AS value,fingerprint_version,request_fingerprint,kind,actor_user_id,operation_id,room_id,outcome_kind FROM im.personal_preference_operation_receipts WHERE identity_key=\(bind:identity.storageKey)"
+                "SELECT receipt::text AS value,fingerprint_version,request_fingerprint,kind,actor_user_id,operation_id,scope_id AS room_id,outcome_kind FROM im.profile_operation_receipts WHERE domain='personalPreference' AND identity_key=\(bind:identity.storageKey)"
             ).first(decoding: PreferenceReceiptRow.self)
         else { return nil }
         let receipt = try ServerJSON.decode(PersonalPreferenceReceipt.self, from: Data(row.value.utf8))
@@ -167,7 +167,7 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
         case .closed: outcomeKind = "closed"
         }
         try await sql.raw(
-            "INSERT INTO im.personal_preference_operation_receipts(identity_key,actor_user_id,operation_id,room_id,kind,fingerprint_version,request_fingerprint,outcome_kind,receipt,created_at) VALUES(\(bind:identity.storageKey),\(bind:persistenceUUID(identity.accountID, invalid: ConversationCapabilitiesStoreError.corruptPersistenceState)),\(bind:operationUUID),\(bind:roomUUID(identity)),\(bind:identity.kind.rawValue),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:outcomeKind),\(bind:json)::jsonb,\(bind:time))"
+            "INSERT INTO im.profile_operation_receipts(domain,identity_key,actor_user_id,operation_id,scope_id,kind,fingerprint_version,request_fingerprint,outcome_kind,receipt,created_at) VALUES('personalPreference',\(bind:identity.storageKey),\(bind:persistenceUUID(identity.accountID, invalid: ConversationCapabilitiesStoreError.corruptPersistenceState)),\(bind:operationUUID),\(bind:roomUUID(identity)),\(bind:identity.kind.rawValue),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:outcomeKind),\(bind:json)::jsonb,\(bind:time))"
         ).run()
         return receipt
     }

@@ -29,14 +29,3 @@ struct PostgresMessageWithdrawalStore: MessageWithdrawalStore {
         }
     }
 }
-
-struct PostgresMessageReactionStore: MessageReactionStore {
-    private let database: any Database
-    init(database: any Database) { self.database = database }
-    func change(command: ChangeMessageReactionCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) async throws -> MessageReactionOutcome {
-        try await database.transaction { transaction in
-            try await PostgresMessageReactionPersistence(transaction: transaction)
-                .change(command: command, capacityProfile: capacityProfile, eventID: eventID, now: now)
-        }
-    }
-}

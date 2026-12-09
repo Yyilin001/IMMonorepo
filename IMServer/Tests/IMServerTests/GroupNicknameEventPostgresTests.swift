@@ -113,7 +113,7 @@ private struct NicknameFixture {
     func state() async throws -> NicknameState {
         try #require(try await sql.raw("""
             SELECT r.room_sequence AS sequence, a.command_window_used AS used, n.revision, n.nickname,
-                   (SELECT COUNT(*) FROM im.group_nickname_operation_receipts WHERE room_id=r.room_id) AS operations
+                   (SELECT COUNT(*) FROM im.profile_operation_receipts WHERE domain='groupNickname' AND scope_id=r.room_id) AS operations
             FROM im.rooms r JOIN im.room_admission a ON a.room_id=r.room_id
             JOIN im.room_member_nicknames n ON n.room_id=r.room_id AND n.user_id=\(bind: user.uuidValue!)
             WHERE r.room_id=\(bind: room.uuidValue!)

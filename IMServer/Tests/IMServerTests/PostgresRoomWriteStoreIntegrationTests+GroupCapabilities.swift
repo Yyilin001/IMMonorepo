@@ -134,7 +134,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("message mutations fence the selected owner before writes and operation replay", arguments: [GroupCapacityClass.standard, .large], ["edit", "withdraw", "reaction"])
+    @Test("message mutations fence the selected owner before writes and operation replay", arguments: [GroupCapacityClass.standard, .large], ["edit", "withdraw"])
     func routedMessageMutationOwnerEpochFence(_ mode: GroupCapacityClass, _ kind: String) async throws {
         try await withForwardOwnerDatabases(mode: mode) { control, owner, sql, ownerSQL, room in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -165,17 +165,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 case "edit":
                     let command=try MessageEditOperationCommand(command:.init(roomID:room,actorUserID:senderID,operationID:.init(uuid:operationID),messageID:message.messageID,expectedMessageRevision:1,text:"edited",maximumUTF8Bytes:64),firstSubmissionDeadlineMilliseconds:deadline)
                     guard case .receipt(let receipt)=try await mutations.edit(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now.addingTimeInterval(1),maximumUTF8Bytes:64),case .committed=receipt.outcome else { throw CancellationError() }
-                case "withdraw":
+                default:
                     let command=try MessageWithdrawalOperationCommand(command:.init(roomID:room,actorUserID:senderID,operationID:.init(uuid:operationID),messageID:message.messageID,expectedMessageRevision:1),firstSubmissionDeadlineMilliseconds:deadline)
                     guard case .receipt(let receipt)=try await mutations.withdraw(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now.addingTimeInterval(1)),case .committed=receipt.outcome else { throw CancellationError() }
-                default:
-                    let command=try MessageReactionOperationCommand(command:.init(roomID:room,actorUserID:senderID,operationID:.init(uuid:operationID),messageID:message.messageID,reaction:"👍",action:.add),expectedReactionRevision:0,firstSubmissionDeadlineMilliseconds:deadline)
-                    guard case .receipt(let receipt)=try await PostgresMessageReactionOperationStore(database:database,clock:{now}).change(command,token:token,capacityProfile:profile,eventID:.init(uuid:UUID()),now:now.addingTimeInterval(1)),case .committed=receipt.outcome else { throw CancellationError() }
                 }
                 return "committed"
                 }
             }
-            let table = kind == "reaction" ? "message_reaction_receipts" : "message_mutation_receipts"
+            let table = "message_mutation_receipts"
             let before = try await ownerSQL.raw("SELECT to_jsonb(x)::text AS value FROM im.messages x WHERE message_id=\(bind: message.messageID.uuidValue!)").first(decoding: StringValueRow.self)?.value
             let sequenceBefore = try await ownerSQL.raw("SELECT room_sequence AS value FROM im.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: CountRow.self)?.value
             await #expect(throws: RoomOwnerFenceError.ownerChanged) { _ = try await run(router, on: owner, operationID: operation) }

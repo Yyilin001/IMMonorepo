@@ -196,7 +196,7 @@ public struct PostgresProfileUpdateStore: ProfileUpdateStore, OwnProfileReading 
         catch ProfileUpdateError.unavailable { return nil }
     }
     private func operation(actorID: UUID, operationID: UUID, sql: any SQLDatabase) async throws -> ProfileOperationReceipt? {
-        guard let row = try await sql.raw("SELECT receipt::text AS receipt, fingerprint_version, request_fingerprint, outcome_kind, result_revision FROM im.public_profile_update_operations WHERE actor_user_id=\(bind:actorID) AND operation_id=\(bind:operationID)").first(decoding: ProfileOperationRow.self) else { return nil }
+        guard let row = try await sql.raw("SELECT receipt::text AS receipt, fingerprint_version, request_fingerprint, outcome_kind, result_revision FROM im.profile_operation_receipts WHERE domain='publicProfile' AND actor_user_id=\(bind:actorID) AND operation_id=\(bind:operationID)").first(decoding: ProfileOperationRow.self) else { return nil }
         let receipt = try ServerJSON.decode(ProfileOperationReceipt.self, from: Data(row.receipt.utf8))
         guard receipt.actorUserID.uuidValue == actorID, receipt.operationID.uuidValue == operationID,
               row.fingerprintVersion > 0, Int16(receipt.fingerprint.version) == row.fingerprintVersion, receipt.fingerprint.digest == row.requestFingerprint else {
@@ -223,9 +223,10 @@ public struct PostgresProfileUpdateStore: ProfileUpdateStore, OwnProfileReading 
         case .rejected: kind = "rejected"; revision = nil
         case .closed: kind = "closed"; revision = nil
         }
+        let identityKey = "\(actorID.uuidString.lowercased()):\(operationID.uuidString.lowercased())"
         try await sql.raw("""
-            INSERT INTO im.public_profile_update_operations (actor_user_id,operation_id,fingerprint_version,request_fingerprint,outcome_kind,result_revision,receipt,created_at)
-            VALUES (\(bind:actorID),\(bind:operationID),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:kind),\(bind:revision),\(bind:encoded)::jsonb,\(bind:resolvedAt))
+            INSERT INTO im.profile_operation_receipts (domain,identity_key,actor_user_id,operation_id,fingerprint_version,request_fingerprint,outcome_kind,result_revision,receipt,created_at)
+            VALUES ('publicProfile',\(bind:identityKey),\(bind:actorID),\(bind:operationID),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:kind),\(bind:revision),\(bind:encoded)::jsonb,\(bind:resolvedAt))
             """).run()
         return receipt
     }

@@ -30,11 +30,11 @@ struct ResourceProfileBindingPostgresTests {
                 guard let value = try await f.store.update(command).currentSnapshot else { Issue.record("valid avatar rejected"); return }
                 #expect(value.avatar?.mediaID == media)
                 #expect(try await f.store.update(command).currentSnapshot == value)
-                #expect(try await f.count("public_profile_update_operations") == 1)
+                #expect(try await f.count("profile_operation_receipts") == 1)
             } else {
                 #expect(try await f.store.update(command).receipt.outcome == .rejected(.avatarUnavailable))
                 #expect(try await f.store.currentProfile(for: f.actor) == before)
-                #expect(try await f.count("public_profile_update_operations") == 1)
+                #expect(try await f.count("profile_operation_receipts") == 1)
                 #expect(try await f.count("public_profile_update_outbox") == 0)
             }
         }
@@ -113,12 +113,12 @@ struct ResourceProfileBindingPostgresTests {
                     guard case .failure = await holder.result else { Issue.record("GC transaction did not roll back"); _ = await binding.result; return }
                     guard let value = try await binding.value.currentSnapshot else { Issue.record("rolled back GC blocked a valid avatar"); return }
                     #expect(value.avatar?.mediaID == media)
-                    #expect(try await f.count("public_profile_update_operations") == 1)
+                    #expect(try await f.count("profile_operation_receipts") == 1)
                 } else {
                     try await holder.value
                     #expect(try await binding.value.receipt.outcome == .rejected(.avatarUnavailable))
                     #expect(try await f.store.currentProfile(for: f.actor) == before)
-                    #expect(try await f.count("public_profile_update_operations") == 1)
+                    #expect(try await f.count("profile_operation_receipts") == 1)
                     #expect(try await f.count("public_profile_update_outbox") == 0)
                 }
                 #expect(try await f.state(media) == (scenario == "committed-gc" ? "expired" : "available"))
@@ -176,8 +176,11 @@ private struct ProfileBindingFixture: Sendable {
         return media
     }
     func count(_ table: String) async throws -> Int64 {
-        let actorColumn = table == "public_profile_update_operations" ? "actor_user_id" : "source_user_id"
-        return try #require(try await sql.raw("SELECT count(*) AS value FROM im.\(ident:table) WHERE \(ident:actorColumn)=\(bind:actor.uuidValue!)")
+        if table == "profile_operation_receipts" {
+            return try #require(try await sql.raw("SELECT count(*) AS value FROM im.profile_operation_receipts WHERE domain='publicProfile' AND actor_user_id=\(bind:actor.uuidValue!)")
+                .first(decoding: ProfileBindingCount.self)).value
+        }
+        return try #require(try await sql.raw("SELECT count(*) AS value FROM im.\(ident:table) WHERE source_user_id=\(bind:actor.uuidValue!)")
             .first(decoding: ProfileBindingCount.self)).value
     }
     func state(_ media: MediaID) async throws -> String? {

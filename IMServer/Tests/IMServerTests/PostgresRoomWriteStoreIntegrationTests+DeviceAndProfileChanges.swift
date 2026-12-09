@@ -483,18 +483,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let profile = try forwardImportTestProfile()
         return try await withRoomActivation(database: database, roomID: room) { token in
-            if operation == "reaction" {
-                let command = try MessageReactionOperationCommand(command: .init(roomID: room, actorUserID: senderID,
-                    operationID: .init(uuid: operationID), messageID: message, reaction: "👍", action: .add),
-                    expectedReactionRevision: 0, firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
-                let result = try await PostgresMessageReactionOperationStore(database: database, clock: { now })
-                    .change(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID()), now: now)
-                guard case .receipt(let proof) = result, proof.validates(identity: try command.identity, fingerprint: try command.fingerprint),
-                      case .committed(let value) = proof.outcome, let event = value.event else {
-                    throw MessageReactionStoreError.corruptPersistenceState
-                }
-                return event.eventID
-            }
             let store = PostgresMessageMutationOperationStore(database: database, contentReviewMode: .disabled, clock: { now })
             let result: MessageMutationRecoveryResult
             if operation == "edit" {
@@ -582,8 +570,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let column = kind == "alias" ? "remark_name" : "nickname"
             #expect(try await sql.raw("SELECT \(unsafeRaw: column) AS value FROM im.\(unsafeRaw: table)").first(decoding: StringValueRow.self)?.value == (exhausted ? "original" : name))
             #expect(try await sql.raw("SELECT revision AS value FROM im.\(unsafeRaw: table)").first(decoding: CountRow.self)?.value == resultRevision.signedValue)
-            let operations = kind == "alias" ? "contact_alias_operation_receipts" : "group_nickname_operation_receipts"
-            #expect(try await count("im." + operations, on: sql) == 1)
+            let domain = kind == "alias" ? "contactAlias" : "groupNickname"
+            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain = \(bind: domain)").first(decoding: CountRow.self)?.value == 1)
         }
     }
 
@@ -705,12 +693,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(replay.receipt == a.receipt)
             #expect(replay.currentSnapshot == b.currentSnapshot)
             #expect(replay.currentSnapshot?.revision != snapshotA.revision)
-            #expect(try await count("im.public_profile_update_operations", on: sql) == 2)
+            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain='publicProfile'").first(decoding: CountRow.self)?.value == 2)
             #expect(try await count("im.public_profile_update_outbox", on: sql) == 2)
             let recover = ProfileOperationRecoveryRequest(actorUserID: senderID, operationID: first.operationID, fingerprint: first.fingerprint, action: .closeIfAbsent)
             #expect(try await store.recover(recover) == .receipt(a.receipt, currentSnapshot: b.currentSnapshot))
             await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE im.public_profile_update_operations SET outcome_kind='closed',result_revision=NULL WHERE actor_user_id=\(bind:senderUUID)").run()
+                try await sql.raw("UPDATE im.profile_operation_receipts SET outcome_kind='closed',result_revision=NULL WHERE domain='publicProfile' AND actor_user_id=\(bind:senderUUID)").run()
             }
         }
     }
@@ -749,7 +737,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             async let close = store.recover(request)
             let result = try await update, recovery = try await close
             #expect(recovery == .receipt(result.receipt,currentSnapshot:result.currentSnapshot))
-            #expect(try await count("im.public_profile_update_operations",on:sql) == 1)
+            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain='publicProfile'").first(decoding: CountRow.self)?.value == 1)
             switch result.receipt.outcome {
             case .closed: #expect(try await store.currentProfile(for:senderID) == before)
             case .committed: #expect(try await count("im.public_profile_update_outbox",on:sql) == 1)
@@ -1022,7 +1010,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
     }
 
-    @Test("room pulls intersect original and mutation visibility and advance hidden tails", arguments: ["personal", "roomLog"], ["edit", "withdraw", "reaction"])
+    @Test("room pulls intersect original and mutation visibility and advance hidden tails", arguments: ["personal", "roomLog"], ["edit", "withdraw"])
     func roomMutationHistoricalRead(_ kind: String, operation: String) async throws {
         let mode: GroupCapacityClass = kind == "personal" ? .standard : .large
         try await withSeededRoom(mode) { database, sql in
@@ -1075,56 +1063,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("reaction actors need accepted-time visibility before even a no-op", arguments: [GroupCapacityClass.standard, .large], ["newAdd", "newRemove", "rejoined"])
-    func reactionRequiresAcceptedMembership(_ mode: GroupCapacityClass, scenario: String) async throws {
-        try await withSeededRoom(mode) { database, sql in
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            try await sql.raw("DELETE FROM im.room_memberships WHERE user_id=\(bind: memberThreeUUID)").run()
-            try await sql.raw("UPDATE im.room_admission SET eligible_member_count=2").run()
-            let sender = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
-                store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { now })
-            guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "original")) else { throw RoomWriteStoreError.corruptPersistenceState }
-            try await sql.raw("UPDATE im.room_memberships SET left_revision=1 WHERE user_id=\(bind: memberTwoUUID)").run()
-            try await sql.raw("INSERT INTO im.room_memberships (room_id,user_id,joined_revision) VALUES (\(bind: roomUUID),\(bind: memberTwoUUID),2),(\(bind: roomUUID),\(bind: memberThreeUUID),2)").run()
-            try await sql.raw("UPDATE im.rooms SET membership_revision=2").run()
-            try await sql.raw("UPDATE im.room_admission SET eligible_member_count=3").run()
-            let actor = UserID(uuid: scenario == "rejoined" ? memberTwoUUID : memberThreeUUID)
-            let command = AuthenticatedMessageReaction(roomID: roomID, actorUserID: actor, operationID: .init(uuid: UUID()), messageID: message.messageID, reaction: "👍", action: scenario == "newRemove" ? .remove : .add)
-            let frozen = try MessageReactionOperationCommand(command: .init(roomID: command.roomID, actorUserID: command.actorUserID,
-                operationID: command.operationID, messageID: command.messageID, reaction: command.reaction, action: command.action),
-                expectedReactionRevision: 0, firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
-            func change() async throws -> MessageReactionRecoveryResult {
-                try await withRoomActivation(database: database, roomID: roomID) { token in
-                    try await PostgresMessageReactionOperationStore(database: database, clock: { now })
-                        .change(frozen, token: token, capacityProfile: forwardImportTestProfile(), eventID: .init(uuid: UUID()), now: now)
-                }
-            }
-            if scenario == "rejoined" {
-                let original = try await change()
-                guard case .receipt(let proof) = original, case .committed = proof.outcome else { throw MessageReactionStoreError.corruptPersistenceState }
-                try await sql.raw("UPDATE im.room_memberships SET left_revision=3 WHERE user_id=\(bind: memberTwoUUID) AND left_revision IS NULL").run()
-                try await sql.raw("UPDATE im.rooms SET membership_revision=3").run()
-                #expect(try await change() == original)
-            } else {
-                let tables = ["rooms", "room_events", "message_reactions", "room_admission", "shard_admission_pools"]
-                var before: [String] = []
-                for table in tables {
-                    before.append(try #require(try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb)::text AS value FROM im.\(ident: table) t").first(decoding: StringValueRow.self)).value)
-                }
-                guard case .receipt(let rejection) = try await change(), case .rejected(.permissionDenied) = rejection.outcome else {
-                    throw MessageReactionStoreError.corruptPersistenceState
-                }
-                #expect(rejection.validates(identity: try frozen.identity, fingerprint: try frozen.fingerprint))
-                #expect(try await count("im.message_reaction_receipts", on: sql) == 1)
-                for (index, table) in tables.enumerated() {
-                    let after = try #require(try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb)::text AS value FROM im.\(ident: table) t").first(decoding: StringValueRow.self)).value
-                    #expect(after == before[index], "Unexpected change to \(table)")
-                }
-            }
-        }
-    }
-
-    @Test("message mutations intersect accepted and mutation membership across rejoin", arguments: ["edit", "withdraw", "reaction"])
+    @Test("message mutations intersect accepted and mutation membership across rejoin", arguments: ["edit", "withdraw"])
     func messageMutationHistoricalAudience(_ operation: String) async throws {
         try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -1178,7 +1117,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
     }
 
-    @Test("message mutations use the original acceptance fact", arguments: ["direct", "directRich", "directReviewed", "standardGroup", "largeGroup"], ["edit", "withdraw", "reaction"])
+    @Test("message mutations use the original acceptance fact", arguments: ["direct", "directRich", "directReviewed", "standardGroup", "largeGroup"], ["edit", "withdraw"])
     func messageMutationAcceptanceFact(_ kind: String, operation: String) async throws {
         let mode: GroupCapacityClass = kind == "largeGroup" ? .large : .standard
         try await withSeededRoom(mode) { database, sql in
@@ -1239,7 +1178,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("new message mutations cannot guess a missing acceptance fact", arguments: [GroupCapacityClass.standard, .large], ["edit", "withdraw", "reaction"])
+    @Test("new message mutations cannot guess a missing acceptance fact", arguments: [GroupCapacityClass.standard, .large], ["edit", "withdraw"])
     func messageMutationRequiresAcceptance(_ mode: GroupCapacityClass, operation: String) async throws {
         try await withSeededRoom(mode) { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -1250,7 +1189,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 clientMessageID: .init(uuid: UUID()), text: "accepted authority")) else { throw RoomWriteStoreError.corruptPersistenceState }
             try await removeAcceptanceForCorruptionTest(database: database, message: try #require(message.messageID.uuidValue))
             let tables = ["rooms", "messages", "room_events", "room_admission", "shard_admission_pools",
-                "message_mutation_receipts", "message_reaction_receipts", "message_reactions", "message_projection_state_values"]
+                "message_mutation_receipts", "message_projection_state_values"]
             var before: [String] = []
             for table in tables {
                 before.append(try #require(try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb)::text AS value FROM im.\(ident: table) t").first(decoding: StringValueRow.self)).value)

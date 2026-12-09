@@ -206,7 +206,7 @@ AND to_regclass('im.device_room_progress') IS NOT NULL
       AND ((attname IN ('user_id','device_id','room_id') AND atttypid = 'uuid'::regtype) OR (attname = 'applied_through' AND atttypid = 'bigint'::regtype)))
  AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('im.device_room_progress') AND contype = 'p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (user_id, device_id, room_id)')
  AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('im.device_room_progress') AND contype = 'c' AND pg_get_constraintdef(oid) = 'CHECK ((applied_through >= 0))')
- AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.account_operation_receipts') AND tgname='account_operation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.social_relationship_revisions') IS NOT NULL AND to_regclass('im.social_block_revisions') IS NOT NULL AND to_regclass('im.user_relationship_operations') IS NULL AND to_regclass('im.user_block_operations') IS NULL AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.room_operation_admissions') AND tgname='room_operation_admissions_immutable' AND tgtype=27 AND tgenabled='O') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.room_operation_receipts') AND tgname='room_operation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.room_pinned_message_operations') IS NULL AND to_regclass('im.group_announcement_operations') IS NULL AND to_regclass('im.group_permission_operations') IS NULL AND to_regclass('im.group_role_operations') IS NULL AND EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace=to_regnamespace('im') AND proname='reject_message_mutation_receipt_mutation' AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='3a110559fbb4f875263df3b192f1eebe272b3d51a0a6f7354ca389e00a8583b2') AND to_regclass('im.message_reaction_operations') IS NULL AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.message_reaction_receipts') AND tgname='message_reaction_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.message_mutation_receipts') AND tgname='message_mutation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.message_send_operation_receipts') IS NULL AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='im' AND table_name='message_send_completions' AND ((column_name='operation_fingerprint' AND udt_name='bytea') OR (column_name='operation_resolved_at_ms' AND udt_name='int8') OR (column_name='rejection_code' AND udt_name='text'))) AND (SELECT count(*)=5 FROM information_schema.columns WHERE table_schema='im' AND table_name='message_send_completions' AND is_nullable='YES' AND column_name IN ('message_id','event_id','room_sequence','timeline_sequence','accepted_membership_revision')) AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid=to_regclass('im.message_send_completions') AND convalidated AND NOT condeferrable AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check')) AND to_regclass('im.message_edit_operations') IS NULL AND to_regclass('im.message_withdrawal_operations') IS NULL AND to_regclass('im.direct_message_denials') IS NULL AND to_regclass('im.direct_authorization_intents') IS NULL AND to_regclass('im.policy_authorization_holders') IS NULL AND to_regclass('im.policy_authorization_revocations') IS NULL AND to_regclass('im.policy_authorization_holder_generation') IS NULL AND to_regclass('im.room_policy_authorization_leases') IS NULL AND to_regclass('im.direct_authorization_receipts') IS NULL AND to_regprocedure('im.guard_direct_authorization_intent()') IS NULL AND to_regprocedure('im.reject_direct_authorization_receipt_mutation()') IS NULL) AND ((SELECT count(*) = 19 FROM information_schema.columns
+ AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.account_operation_receipts') AND tgname='account_operation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.social_relationship_revisions') IS NOT NULL AND to_regclass('im.social_block_revisions') IS NOT NULL AND to_regclass('im.user_relationship_operations') IS NULL AND to_regclass('im.user_block_operations') IS NULL AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.room_operation_admissions') AND tgname='room_operation_admissions_immutable' AND tgtype=27 AND tgenabled='O') AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.room_operation_receipts') AND tgname='room_operation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.room_pinned_message_operations') IS NULL AND to_regclass('im.group_announcement_operations') IS NULL AND to_regclass('im.group_permission_operations') IS NULL AND to_regclass('im.group_role_operations') IS NULL AND EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace=to_regnamespace('im') AND proname='reject_immutable_row_mutation' AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AND to_regclass('im.message_reaction_operations') IS NULL AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.message_mutation_receipts') AND tgname='message_mutation_receipts_immutable' AND tgtype=27 AND tgenabled='O') AND to_regclass('im.message_send_operation_receipts') IS NULL AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='im' AND table_name='message_send_completions' AND ((column_name='operation_fingerprint' AND udt_name='bytea') OR (column_name='operation_resolved_at_ms' AND udt_name='int8') OR (column_name='rejection_code' AND udt_name='text'))) AND (SELECT count(*)=5 FROM information_schema.columns WHERE table_schema='im' AND table_name='message_send_completions' AND is_nullable='YES' AND column_name IN ('message_id','event_id','room_sequence','timeline_sequence','accepted_membership_revision')) AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid=to_regclass('im.message_send_completions') AND convalidated AND NOT condeferrable AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check')) AND to_regclass('im.message_edit_operations') IS NULL AND to_regclass('im.message_withdrawal_operations') IS NULL AND to_regclass('im.direct_message_denials') IS NULL AND to_regclass('im.direct_authorization_intents') IS NULL AND to_regclass('im.policy_authorization_holders') IS NULL AND to_regclass('im.policy_authorization_revocations') IS NULL AND to_regclass('im.policy_authorization_holder_generation') IS NULL AND to_regclass('im.room_policy_authorization_leases') IS NULL AND to_regclass('im.direct_authorization_receipts') IS NULL AND to_regprocedure('im.guard_direct_authorization_intent()') IS NULL AND to_regprocedure('im.reject_direct_authorization_receipt_mutation()') IS NULL) AND ((SELECT count(*) = 19 FROM information_schema.columns
  WHERE table_schema = 'im' AND table_name = 'group_join_quota_intents'
  AND (column_name,udt_name,is_nullable,COALESCE(column_default,'')) IN (('applicant_user_id','uuid','NO',''),
 ('operation_id','uuid','NO',''),
@@ -725,30 +725,30 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im.dev
        AND NOT tg.tgisinternal AND tg.tgenabled='O' AND tg.tgtype=17 AND f.proname='delete_account_favorite_snapshots')
    AND EXISTS (SELECT FROM pg_indexes WHERE schemaname='im' AND tablename='account_favorite_assets'
      AND indexname='account_favorite_assets_media' AND indexdef LIKE '%USING btree (media_id, account_id)'))
-   AND to_regclass('im.personal_preference_operation_receipts') IS NOT NULL
+   AND to_regclass('im.profile_operation_receipts') IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM (VALUES
-       ('personal_preference_operation_receipts','receipt','jsonb','NO'),
-       ('personal_preference_operation_receipts','request_fingerprint','bytea','NO'),
-       ('personal_preference_operation_receipts','fingerprint_version','int2','NO'),
-       ('personal_preference_operation_receipts','identity_key','text','NO'),
+       ('profile_operation_receipts','domain','text','NO'),
+       ('profile_operation_receipts','identity_key','text','NO'),
+       ('profile_operation_receipts','actor_user_id','uuid','NO'),
+       ('profile_operation_receipts','operation_id','uuid','NO'),
+       ('profile_operation_receipts','scope_id','uuid','YES'),
+       ('profile_operation_receipts','kind','text','YES'),
+       ('profile_operation_receipts','fingerprint_version','int2','NO'),
+       ('profile_operation_receipts','request_fingerprint','bytea','NO'),
+       ('profile_operation_receipts','outcome_kind','text','YES'),
+       ('profile_operation_receipts','result_revision','int8','YES'),
+       ('profile_operation_receipts','receipt','jsonb','NO'),
+       ('profile_operation_receipts','created_at','timestamptz','NO'),
        ('user_room_preferences','revision','int8','NO')) expected(table_name,column_name,udt_name,is_nullable)
        LEFT JOIN information_schema.columns actual ON actual.table_schema='im'
           AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
               (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
        WHERE actual.column_name IS NULL)
-   AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.personal_preference_operation_receipts')
-       AND tgname='personal_preference_operation_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
-   AND to_regclass('im.public_profile_update_operations') IS NOT NULL
-   AND (SELECT count(*) = 3 FROM information_schema.columns
-        WHERE table_schema='im' AND table_name='public_profile_update_operations'
-          AND (column_name,udt_name,is_nullable) IN
-          (('request_fingerprint','bytea','NO'),('receipt','jsonb','NO'),('outcome_kind','text','NO')))
-   AND EXISTS (SELECT 1 FROM pg_trigger
-        WHERE tgrelid=to_regclass('im.public_profile_update_operations')
-          AND tgname='public_profile_operation_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
+   AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('im.profile_operation_receipts')
+       AND tgname='profile_operation_receipts_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27)
    AND EXISTS (SELECT 1 FROM pg_constraint
-        WHERE conrelid=to_regclass('im.public_profile_update_operations')
-          AND conname='public_profile_update_operations_result_check' AND convalidated
+        WHERE conrelid=to_regclass('im.profile_operation_receipts')
+          AND conname='profile_operation_receipts_domain_check' AND convalidated
           AND pg_get_constraintdef(oid) LIKE '%result_revision IS NOT NULL%')
    AND to_regclass('im.message_send_completions') IS NOT NULL
    AND (SELECT count(*) = 5 FROM information_schema.columns
@@ -780,9 +780,9 @@ AND (SELECT count(*) = 5 FROM pg_constraint WHERE conrelid = to_regclass('im.dev
        AND t.tgname = 'message_edit_visibility_immutable' AND t.tgtype = 27
        AND t.tgenabled = 'O' AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
        AND p.pronamespace = to_regnamespace('im')
-       AND p.proname = 'reject_message_edit_visibility_mutation' AND p.provolatile = 'v'
+       AND p.proname = 'reject_immutable_row_mutation' AND p.provolatile = 'v'
        AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') =
-         '129858c982b37359241ca4bdabd9a403b7d4e6661989a2abfcebcec57bbf1c51')
+         '1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5')
    AND EXISTS (
      SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
      JOIN pg_language l ON l.oid = p.prolang
@@ -1194,8 +1194,8 @@ AND EXISTS (
                   AND t.tgname='resource_group_avatar_operations_immutable' AND t.tgenabled='O'
                   AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='im')
-                  AND p.proname='reject_group_avatar_operation_mutation'
-                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='4296ae3a368755188ceb1df59239b3860fe445da8ab147d948b411c1645aa542'
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
             )
 AND (SELECT count(*)=3 FROM pg_index
     WHERE indrelid=to_regclass('im.resource_storage_migrations') AND indisvalid AND indisready
@@ -1216,8 +1216,8 @@ AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
       AND t.tgname='resource_import_source_closures_immutable' AND t.tgenabled='O'
       AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
       AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='im')
-      AND p.proname='reject_resource_import_source_closure_mutation'
-      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='12ddbdfcf09ecb0d8a1b825f56786746463fc42ed7074494aa3c515bf85f7a3b')
+      AND p.proname='reject_immutable_row_mutation'
+      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5')
 AND (current_setting('transaction_isolation') = 'read committed'
             AND NOT EXISTS (
                 SELECT 1 FROM pg_trigger t
@@ -1243,8 +1243,8 @@ AND (current_setting('transaction_isolation') = 'read committed'
                   AND t.tgname='resource_group_avatar_closures_immutable' AND t.tgenabled='O'
                   AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='im')
-                  AND p.proname='reject_group_avatar_operation_mutation'
-                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='4296ae3a368755188ceb1df59239b3860fe445da8ab147d948b411c1645aa542'
+                  AND p.proname='reject_immutable_row_mutation'
+                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
             ))
 AND (to_regclass('im.forward_plan_operations') IS NOT NULL AND to_regclass('im.forward_preparation_rejections') IS NOT NULL
  AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass('im.forward_plan_operations') AND t.tgname='forward_plan_operations_original' AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27 AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='80cbb1adb53b73cdadf02e34c635e15e575f28e6656a786af2eb041a97e718cd')
@@ -1255,7 +1255,7 @@ AND (to_regclass('im.forward_plan_operations') IS NOT NULL AND to_regclass('im.f
  AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE tgrelid=to_regclass('im.direct_room_operation_handoffs') AND tgname='direct_room_handoff_protected' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27 AND p.pronamespace=to_regnamespace('im') AND p.proname='protect_direct_room_handoff' AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='50f166da94a12a8fbc19826e0180d1e483786cfae2f5ed96bafc42cd0883b9b1')
  AND to_regclass('im.direct_room_operations') IS NULL
  AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='im' AND table_name='user_live_presence_leases' AND column_name='publication_suppressed' AND udt_name='bool' AND is_nullable='NO' AND column_default='true')
- AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE tgrelid=to_regclass('im.group_invitation_control_commands') AND tgname='group_invitation_command_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27 AND p.pronamespace=to_regnamespace('im') AND p.proname='reject_group_invitation_operation_mutation' AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='ce8a82cb032c668a6f5bafaeec509440491e5284df8e4812ef2d0b5d3c54d3df')
+ AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE tgrelid=to_regclass('im.group_invitation_control_commands') AND tgname='group_invitation_command_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27 AND p.pronamespace=to_regnamespace('im') AND p.proname='reject_immutable_row_mutation' AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5')
  AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE tgrelid=to_regclass('im.remote_device_revocation_baselines') AND tgname='remote_device_revocation_baseline_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27 AND p.pronamespace=to_regnamespace('im') AND p.proname='guard_remote_device_revocation_metadata' AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1454e5f25a2fc7b4b156af0e678ae84170cc1664029ac6b9df6af631f9595c60')
  AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='im' AND table_name='remote_device_revocation_baselines' AND is_nullable='NO' AND (column_name,udt_name) IN (('actor_user_id','uuid'),('current_device_id','uuid'),('baseline','jsonb')))
  AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE tgrelid=to_regclass('im.remote_device_revocation_receipts') AND tgname='remote_device_revocation_receipt_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27 AND p.pronamespace=to_regnamespace('im') AND p.proname='guard_remote_device_revocation_metadata' AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1454e5f25a2fc7b4b156af0e678ae84170cc1664029ac6b9df6af631f9595c60')

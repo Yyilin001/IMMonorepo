@@ -147,7 +147,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     }, deadline: .now + .seconds(5))
                     guard case .groupNickname(let changedReceipt) = changed else { throw RoomActorStateError.activationChanged }
                     #expect(try changedReceipt.committedValue.groupNickname == "Alice B")
-                    #expect(try await count("im.group_nickname_operation_receipts", on: sql) == 3)
+                    #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain='groupNickname'").first(decoding: CountRow.self)?.value == 3)
                     #expect(try await sql.raw("SELECT EXISTS(SELECT 1 FROM im.room_events WHERE event_id=\(bind: eventID.uuidValue!) AND room_id=\(bind: roomUUID) AND event_type='group.nickname_changed') AS value")
                         .first(decoding: D2ExistsRow.self)?.value == true)
                     try await first.stop(); try await next.stop()

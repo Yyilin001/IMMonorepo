@@ -109,7 +109,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let maximumProtobufMessageDepth: Int
     /// Optional author supplements require the complete configured resource
     /// reader/delivery runtime. Disabled by default for deployment rollout.
-    public let authorPresentationsEnabled: Bool
     public let frameCompression: NegotiatedFrameCompression?
     public let frameCompressionThresholdBytes: Int
     public let frameCompressionMaximumExpansionRatio: Int
@@ -398,9 +397,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
             throw GatewayRuntimeConfigurationError.invalid("IM_MESSAGE_SEND_MAX_IN_FLIGHT_BYTES_PER_CONNECTION")
         }
         maximumProtobufMessageDepth = try Self.positive("IM_MAX_PROTOBUF_MESSAGE_DEPTH", environment: environment)
-        if Self.optional("IM_AUTHOR_PRESENTATIONS_ENABLED", environment: environment) != nil {
-            authorPresentationsEnabled = try Self.explicitBoolean("IM_AUTHOR_PRESENTATIONS_ENABLED", environment: environment)
-        } else { authorPresentationsEnabled = false }
         switch Self.optional("IM_FRAME_COMPRESSION", environment: environment)?.lowercased() {
         case nil, "none", "disabled": frameCompression = nil
         case "zlib": frameCompression = .zlib

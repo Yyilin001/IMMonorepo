@@ -33,7 +33,6 @@
 | 环境变量 | 缺省值 | 当前作用 |
 | --- | --- | --- |
 | `IM_MESSAGE_SEND_OPERATIONS_ENABLED` | `true` | 协商普通消息 TCP 提交和恢复能力；关闭不会启用 HTTPS 后备通道 |
-| `IM_AUTHOR_PRESENTATIONS_ENABLED` | `false` | 作者资料临时补充通道须显式开启后再协商 |
 
 [当前合同检查](../../scripts/check_protocol_documentation.py)核对本页协议/schema、上述默认值与[普通消息通道表](../../docs/reviews/message-send-contract.md#入口与身份)，并由现有必需门禁执行。实际 HTTP 挂载和客户端入口由网络登记测试校验；这些检查不替代真实部署验收。
 

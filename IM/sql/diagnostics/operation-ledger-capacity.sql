@@ -22,8 +22,7 @@ LEFT JOIN pg_catalog.pg_stat_database AS d ON d.datname = current_database()
 WHERE n.nspname = 'im' AND c.relkind = 'r'
   AND c.relname IN (
       'message_send_completions',
-      'message_mutation_receipts',
-      'message_reaction_receipts'
+      'message_mutation_receipts'
   )
 ORDER BY c.relname;
 

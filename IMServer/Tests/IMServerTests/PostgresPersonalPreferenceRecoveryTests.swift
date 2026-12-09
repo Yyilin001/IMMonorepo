@@ -79,7 +79,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 ).first(decoding: PreferenceTestRevision.self))
             #expect(row.value == 2)
             #expect(try await count("im.user_state_event_outbox", on: sql) == priorOutbox + 2)
-            #expect(try await count("im.personal_preference_operation_receipts", on: sql) == 5)
+            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain='personalPreference'").first(decoding: PreferenceTestRevision.self)?.value == 5)
             // Deliver later B before A to a distinct user database. The snapshot keeps B's
             // false state and revision, including after a reset rebuild.
             let projector = try PostgresUserStateEventProjector(database: userDatabase)
@@ -125,10 +125,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             // Permanent receipts cannot be mutated or deleted through ordinary SQL.
             await #expect(throws: (any Error).self) {
-                try await sql.raw("DELETE FROM im.personal_preference_operation_receipts").run()
+                try await sql.raw("DELETE FROM im.profile_operation_receipts WHERE domain='personalPreference'").run()
             }
             await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE im.personal_preference_operation_receipts SET outcome_kind='closed'").run()
+                try await sql.raw("UPDATE im.profile_operation_receipts SET outcome_kind='closed' WHERE domain='personalPreference'").run()
             }
             }
         }

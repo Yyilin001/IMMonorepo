@@ -89,9 +89,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let (s, c) = try await (submitted, cancelled)
                 #expect(c == s)
             }
-            let table = alias ? "contact_alias_operation_receipts":"group_nickname_operation_receipts"
-            await #expect(throws: (any Error).self) { try await sql.raw("DELETE FROM im.\(unsafeRaw:table)").run() }
-            await #expect(throws: (any Error).self) { try await sql.raw("UPDATE im.\(unsafeRaw:table) SET receipt='{}'").run() }
+            let domain = alias ? "contactAlias" : "groupNickname"
+            await #expect(throws: (any Error).self) { try await sql.raw("DELETE FROM im.profile_operation_receipts WHERE domain=\(bind:domain)").run() }
+            await #expect(throws: (any Error).self) { try await sql.raw("UPDATE im.profile_operation_receipts SET receipt='{}' WHERE domain=\(bind:domain)").run() }
             if alias {
                 try await sql.raw("DELETE FROM im.user_relationships").run()
                 await #expect(throws: ProfilePresentationError.forbidden) { _ = try await store.contactAliasSnapshot(ownerUserID: senderID, targetUserID: target) }

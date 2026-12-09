@@ -59,9 +59,8 @@ class CurrentDocumentationTests(unittest.TestCase):
         cases = [
             (SEND, lambda source: source.replace("| 普通消息提交 | TCP（TLS） |", "| 普通消息提交 | HTTPS |"), "普通消息提交"),
             (REGISTRY, lambda source: source.replace("case .sendMessage: [.tcp]", "case .sendMessage: [.tcp, .accountHTTP]"), "普通消息提交"),
-            (CONFIGURATION, lambda source: source.replace("else { authorPresentationsEnabled = false }", "else { authorPresentationsEnabled = true }"), "documented default"),
         ]
-        for key in ("IM_MESSAGE_SEND_OPERATIONS_ENABLED", "IM_AUTHOR_PRESENTATIONS_ENABLED"):
+        for key in ("IM_MESSAGE_SEND_OPERATIONS_ENABLED",):
             def flip_default(source, key=key):
                 return re.sub(
                     rf"(\| `{key}` \| `)(true|false)(` \|)",

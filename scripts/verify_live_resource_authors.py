@@ -664,7 +664,6 @@ def main():
                             if config_key.startswith('IM_LOCAL_MEDIA_'): gateway.pop(config_key)
                     node = private / 'actors' / name
                     gateway.update(IM_ROOM_ACTOR_CONFIGURATION_FILE=str(node / 'configuration.json'),
-                        IM_AUTHOR_PRESENTATIONS_ENABLED='true',
                         IM_TLS_HOST='127.0.0.1', IM_TLS_PORT=str(tls_port),
                         IM_TLS_CERTIFICATE_CHAIN_PATH=str(node / 'tls.pem'), IM_TLS_PRIVATE_KEY_PATH=str(node / 'tls.key'),
                         IM_METRICS_HOST='127.0.0.1', IM_METRICS_PORT=str(node_metrics_port), IM_GATEWAY_NODE_ID=name)

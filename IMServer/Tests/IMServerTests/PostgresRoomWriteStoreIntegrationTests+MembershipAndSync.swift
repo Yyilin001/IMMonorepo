@@ -495,48 +495,21 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("message reactions and withdrawal persist ordered room events without personal copies")
+    @Test("message withdrawal persists ordered room events without personal copies")
     func reactionWritesSetChangeAndDeliversIt() async throws {
         try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
-            let profile = try RoomCapacityProfile(maxEligibleMembers: 10, maxCommandsPerWindow: 10,    retryAfterSeconds: 3)
+            let profile = try RoomCapacityProfile(maxEligibleMembers: 10, maxCommandsPerWindow: 10, retryAfterSeconds: 3)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
                 store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "room-a", epoch: 0), capacityProfile: try .init(id: "standard", limits: profile), limits: try .init(maxUTF8Bytes: 64), now: { now })
-            guard case .accepted(let message) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: clientMessageID, text: "react to me")) else { Issue.record("expected accepted message"); return }
-            try await withRoomActivation(database: resources.database(.psql), roomID: roomID) { token in
-            let reaction=PostgresMessageReactionOperationStore(database:resources.database(.psql),clock:{now})
-            let request=try MessageReactionOperationCommand(command:.init(roomID:roomID,actorUserID:senderID,operationID:.init(uuid:UUID()),messageID:message.messageID,reaction:"👍",action:.add),expectedReactionRevision:0,firstSubmissionDeadlineMilliseconds:UInt64(now.timeIntervalSince1970*1000)+60_000)
-            let first=try await reaction.change(request,token:token,capacityProfile:.init(id:"standard",limits:profile),eventID:.init(uuid:UUID()),now:now.addingTimeInterval(1))
-            guard case .receipt(let original)=first,case .committed(let commit)=original.outcome,let change=commit.event else { throw CancellationError() }
-            let replay=try await reaction.change(request,token:token,capacityProfile:.init(id:"standard",limits:profile),eventID:.init(uuid:UUID()),now:now.addingTimeInterval(2))
-
-            let reactionState = try #require(try await sql.raw("SELECT COUNT(*) AS value FROM im.message_reactions WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!) AND actor_user_id = \(bind: senderUUID) AND reaction = '👍'").first(decoding: CountRow.self))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'message_id' AS message_id, payload->>'reaction' AS reaction, payload->>'action' AS action FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: change.eventID.rawValue)!)").first(decoding: ReactionEventRow.self))
-            let delivered = try #require(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE source_event_id = \(bind: UUID(uuidString: change.eventID.rawValue)!)").first(decoding: CountRow.self))
-            #expect(replay == .receipt(original))
-            #expect(change.roomSequence == 2)
-            #expect(reactionState.value == 1)
-            #expect(event.eventType == "message.reaction_changed")
-            #expect(event.messageID == message.messageID.rawValue)
-            #expect(event.reaction == "👍")
-            #expect(event.action == "add")
-            #expect(delivered.value == 0)
-            #expect(try await count("im.message_reaction_receipts", on: sql) == 1)
-
-            let removal=try MessageReactionOperationCommand(command:.init(roomID:roomID,actorUserID:senderID,operationID:.init(uuid:UUID()),messageID:message.messageID,reaction:"👍",action:.remove),expectedReactionRevision:1,firstSubmissionDeadlineMilliseconds:UInt64(now.timeIntervalSince1970*1000)+60_000)
-            guard case .receipt(let removedReceipt)=try await reaction.change(removal,token:token,capacityProfile:.init(id:"standard",limits:profile),eventID:.init(uuid:UUID()),now:now.addingTimeInterval(4)),case .committed(let removedCommit)=removedReceipt.outcome,let removed=removedCommit.event else { throw CancellationError() }
-            #expect(try await count("im.message_reactions", on: sql) == 0)
-            let removedEvent = try #require(try await sql.raw("SELECT event_type, payload->>'message_id' AS message_id, payload->>'reaction' AS reaction, payload->>'action' AS action FROM im.room_events WHERE event_id = \(bind: removed.eventID.uuidValue!)").first(decoding: ReactionEventRow.self))
-            #expect(removedEvent.action == "remove")
-            #expect(removed.roomSequence > change.roomSequence)
+            guard case .accepted(let message) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: clientMessageID, text: "withdraw me")) else { Issue.record("expected accepted message"); return }
             let withdrawal = MessageWithdrawalService(store: PostgresMessageWithdrawalStore(database: resources.database(.psql)), capacityProfile: try .init(id: "standard", limits: profile), now: { now.addingTimeInterval(8) })
             guard case .withdrawn(let withdrawn) = try await withdrawal.withdraw(.init(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: message.messageID, expectedMessageRevision: 1)) else { throw UserProjectionWorkerError.invalidPayload }
-            #expect(withdrawn.roomSequence > removed.roomSequence)
+            #expect(withdrawn.roomSequence > message.roomSequence)
             #expect(withdrawn.messageRevision == 2)
             #expect(try await count("im.user_sync_log", on: sql) == 0)
-            }
         }
     }
 

@@ -65,9 +65,6 @@ struct GatewayComposition {
         var roomCoreAuthority: GatewaySingleRoomCoreAuthority?
         var resourceStorage: ResourceStorageAssembly?
         do {
-            guard !configuration.authorPresentationsEnabled || resourceConfiguration != nil else {
-                throw GatewayRuntimeConfigurationError.invalid("IM_AUTHOR_PRESENTATIONS_ENABLED")
-            }
             // 1. 准备数据库拓扑、认证/限流、投影和房间归属资源，供后续装配阶段共享；
             // 此时尚未启动房间 Actor，也未绑定任何监听端口。
             let prepared = try await GatewayPreparedAssembly.build(
@@ -136,7 +133,7 @@ struct GatewayComposition {
                 resourceStorage = try await ResourceStorageAssembly.build(configuration: backends,
                     environment: ProcessRuntimeEnvironment())
             }
-            if configuration.authorPresentationsEnabled, let resourceConfiguration, let resourceStorage {
+            if let resourceConfiguration, let resourceStorage {
                 // Use the configured delivery handle. With workload isolation
                 // enabled, optional SQL does not use foreground connections.
                 let delivery = try await GatewayAuthorPresentationAssembly.delivery(

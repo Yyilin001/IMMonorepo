@@ -17,9 +17,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(throws: MessageWithdrawalStoreError.corruptPersistenceState) {
                 _ = try PostgresMessageWithdrawalPersistence(transaction: database)
             }
-            #expect(throws: MessageReactionStoreError.corruptPersistenceState) {
-                _ = try PostgresMessageReactionPersistence(transaction: database)
-            }
             let now=Date(timeIntervalSince1970:1_750_000_000)
             let profile=try forwardImportTestProfile()
             let sends=try SendMessageService(store:PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,

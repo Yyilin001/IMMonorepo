@@ -27,7 +27,6 @@ public enum HTTPRouteRegistry {
     /// No prefix defaults: each added route must have a deliberate contract.
     public static let policies: [HTTPRoutePolicy] = [
         .init("GET", "/api/public-identities/resolve", .authorityRead, maximumResponseBytes: 8192),
-        .init("GET", "/api/public-identities/me", .read, maximumResponseBytes: 8192),
         .init("POST", "/api/rooms/*/member-administration/admissions", .authorityRead, maximumResponseBytes: 65_536),
         .init("POST", "/api/rooms/*/member-administration/submit", .submission, maximumResponseBytes: 65_536),
         .init("POST", "/api/rooms/*/member-administration/operations/recover", .recovery, maximumResponseBytes: 65_536),

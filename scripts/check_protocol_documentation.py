@@ -68,11 +68,6 @@ def check(root: pathlib.Path) -> None:
             r'messageSendOperationsEnabled\s*=\s*try Self\.optional\("IM_MESSAGE_SEND_OPERATIONS_ENABLED",\s*environment:\s*environment\)'
             r'\s*\.map\s*\{[^{}]*\}\s*\?\?\s*(true|false)\b'
         ),
-        "IM_AUTHOR_PRESENTATIONS_ENABLED": (
-            r'if\s+Self\.optional\("IM_AUTHOR_PRESENTATIONS_ENABLED",\s*environment:\s*environment\)\s*!=\s*nil\s*\{'
-            r'\s*authorPresentationsEnabled\s*=\s*try Self\.explicitBoolean\("IM_AUTHOR_PRESENTATIONS_ENABLED",\s*environment:\s*environment\)'
-            r'\s*\}\s*else\s*\{\s*authorPresentationsEnabled\s*=\s*(true|false)\s*\}'
-        ),
     }
     for key, pattern in default_patterns.items():
         actual_default = one(pattern, configuration, f"{key} source default")

@@ -884,14 +884,15 @@ CREATE TABLE im.message_forward_export_receipts (
             AND error_code IS NOT NULL AND octet_length(error_code) BETWEEN 1 AND 128)
     )
 );
-CREATE FUNCTION im.reject_forward_export_receipt_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION im.reject_immutable_row_mutation() RETURNS trigger
+    LANGUAGE plpgsql VOLATILE AS $$
 BEGIN
-    RAISE EXCEPTION 'forward export terminal receipt is immutable' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'immutable row in %.% cannot be mutated', TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = '23514';
 END;
 $$;
 CREATE TRIGGER message_forward_export_receipts_immutable
     BEFORE UPDATE OR DELETE ON im.message_forward_export_receipts FOR EACH ROW
-    EXECUTE FUNCTION im.reject_forward_export_receipt_mutation();
+    EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 CREATE TABLE im.message_forward_delivery_jobs (
     export_id uuid PRIMARY KEY REFERENCES im.message_forward_exports(export_id) ON DELETE RESTRICT,
@@ -1247,15 +1248,6 @@ CREATE VIEW im.message_projection_state_values AS
   WHERE ((state.payload_storage = 'inline'::text) OR (event.event_id IS NOT NULL));
 
 
-CREATE TABLE im.message_reactions (
-    message_id uuid NOT NULL,
-    actor_user_id uuid NOT NULL,
-    reaction text NOT NULL,
-    created_at timestamp with time zone NOT NULL,
-    CONSTRAINT message_reactions_reaction_check CHECK (((octet_length(reaction) > 0) AND (octet_length(reaction) <= 16)))
-);
-
-
 CREATE TABLE im.messages (
     message_id uuid NOT NULL,
     room_id uuid NOT NULL,
@@ -1584,15 +1576,9 @@ CREATE TRIGGER room_events_capture_message_edit_visibility
     AFTER INSERT ON im.room_events FOR EACH ROW WHEN (NEW.event_type = 'message.edited')
     EXECUTE FUNCTION im.capture_message_edit_visibility();
 
-CREATE FUNCTION im.reject_message_edit_visibility_mutation() RETURNS trigger
-    LANGUAGE plpgsql VOLATILE AS $$
-BEGIN
-    RAISE EXCEPTION 'message edit visibility is immutable' USING ERRCODE='23514';
-END;
-$$;
 CREATE TRIGGER message_edit_visibility_immutable
     BEFORE UPDATE OR DELETE ON im.message_edit_visibility
-    FOR EACH ROW EXECUTE FUNCTION im.reject_message_edit_visibility_mutation();
+    FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 CREATE TABLE im.moderation_audit_entries (
     actor_user_id uuid NOT NULL,
@@ -1639,29 +1625,41 @@ CREATE TABLE im.public_identity_lookup_rate_limits (
     CONSTRAINT public_identity_lookup_rate_limits_query_count_check CHECK ((query_count > 0))
 );
 
-CREATE TABLE im.public_profile_update_operations (
+CREATE TABLE im.profile_operation_receipts (
+    domain text NOT NULL CHECK (domain IN ('publicProfile', 'personalPreference', 'contactAlias', 'groupNickname')),
+    identity_key text NOT NULL,
     actor_user_id uuid NOT NULL,
     operation_id uuid NOT NULL,
+    scope_id uuid,
+    kind text,
     fingerprint_version smallint NOT NULL CHECK (fingerprint_version = 1),
     request_fingerprint bytea NOT NULL CHECK (octet_length(request_fingerprint) = 32),
-    outcome_kind text NOT NULL CHECK (outcome_kind IN ('committed', 'rejected', 'closed')),
+    outcome_kind text CHECK (outcome_kind IS NULL OR outcome_kind IN ('committed', 'rejected', 'closed')),
     result_revision bigint,
     receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt) = 'object'),
-    created_at timestamp with time zone NOT NULL,
-    CONSTRAINT public_profile_update_operations_result_check CHECK (
-        (outcome_kind = 'committed' AND result_revision IS NOT NULL AND result_revision > 0) OR
-        (outcome_kind IN ('rejected', 'closed') AND result_revision IS NULL))
+    created_at timestamp with time zone NOT NULL CHECK (isfinite(created_at)),
+    PRIMARY KEY (domain, actor_user_id, operation_id),
+    UNIQUE (domain, identity_key),
+    CONSTRAINT profile_operation_receipts_domain_check CHECK (
+        (domain = 'publicProfile'
+            AND scope_id IS NULL
+            AND outcome_kind IS NOT NULL
+            AND ((outcome_kind = 'committed' AND result_revision IS NOT NULL AND result_revision > 0)
+                 OR (outcome_kind IN ('rejected', 'closed') AND result_revision IS NULL)))
+        OR (domain = 'personalPreference'
+            AND scope_id IS NOT NULL
+            AND kind = 'conversationPreference'
+            AND outcome_kind IS NOT NULL
+            AND result_revision IS NULL)
+        OR (domain IN ('contactAlias', 'groupNickname')
+            AND scope_id IS NOT NULL
+            AND result_revision IS NULL)
+    )
 );
 
-CREATE FUNCTION im.protect_profile_operation_receipt() RETURNS trigger
-    LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'profile operation receipts are immutable';
-END;
-$$;
-CREATE TRIGGER public_profile_operation_immutable
-BEFORE UPDATE OR DELETE ON im.public_profile_update_operations
-FOR EACH ROW EXECUTE FUNCTION im.protect_profile_operation_receipt();
+CREATE TRIGGER profile_operation_receipts_immutable
+BEFORE UPDATE OR DELETE ON im.profile_operation_receipts
+FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 -- One row orders profile outbox publication by COMMIT, not by sequence allocation.
 CREATE TABLE im.author_presentation_change_head (
@@ -2858,9 +2856,6 @@ ALTER TABLE ONLY im.message_projection_states
 
 
 
-ALTER TABLE ONLY im.message_reactions
-    ADD CONSTRAINT message_reactions_pkey PRIMARY KEY (message_id, actor_user_id, reaction);
-
 
 
 ALTER TABLE ONLY im.messages
@@ -2884,9 +2879,6 @@ ALTER TABLE ONLY im.moderation_operations
 
 ALTER TABLE ONLY im.public_identity_lookup_rate_limits
     ADD CONSTRAINT public_identity_lookup_rate_limits_pkey PRIMARY KEY (actor_user_id);
-
-ALTER TABLE ONLY im.public_profile_update_operations
-    ADD CONSTRAINT public_profile_update_operations_pkey PRIMARY KEY (actor_user_id, operation_id);
 
 ALTER TABLE ONLY im.public_profile_update_outbox
     ADD CONSTRAINT public_profile_update_outbox_pkey PRIMARY KEY (source_event_id);
@@ -3155,7 +3147,7 @@ CREATE INDEX moderation_audit_retention_idx ON im.moderation_audit_entries USING
 
 CREATE INDEX moderation_operations_cleanup_idx ON im.moderation_operations USING btree (created_at);
 
-CREATE INDEX public_profile_update_operations_cleanup_idx ON im.public_profile_update_operations USING btree (created_at);
+CREATE INDEX profile_operation_receipts_cleanup_idx ON im.profile_operation_receipts USING btree (domain, created_at);
 
 CREATE INDEX profile_security_invalidation_claim_idx ON im.profile_security_invalidation_outbox USING btree (state, lease_expires_at, created_at) WHERE (state <> 'completed'::text);
 
@@ -3398,9 +3390,6 @@ ALTER TABLE ONLY im.message_mentions
 
 
 
-ALTER TABLE ONLY im.message_reactions
-    ADD CONSTRAINT message_reactions_message_id_fkey FOREIGN KEY (message_id) REFERENCES im.messages(message_id);
-
 
 
 -- Forward attribution may name a message in another physical owner. Its
@@ -3627,13 +3616,8 @@ CREATE TABLE im.message_mutation_receipts (
     resolved_at timestamptz NOT NULL CHECK (isfinite(resolved_at)),
     PRIMARY KEY(actor_user_id,operation_id)
 );
-CREATE FUNCTION im.reject_message_mutation_receipt_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'message mutation receipt is permanent' USING ERRCODE='23514';
-END;
-$$;
 CREATE TRIGGER message_mutation_receipts_immutable BEFORE UPDATE OR DELETE ON im.message_mutation_receipts
-    FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+    FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 
 
@@ -3717,14 +3701,9 @@ CREATE TABLE im.resource_group_avatar_operations (
     created_at timestamptz NOT NULL,
     PRIMARY KEY(actor_user_id,operation_id)
 );
-CREATE FUNCTION im.reject_group_avatar_operation_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'group avatar operation receipts are immutable' USING ERRCODE='23514';
-END;
-$$;
 CREATE TRIGGER resource_group_avatar_operations_immutable
     BEFORE UPDATE OR DELETE ON im.resource_group_avatar_operations FOR EACH ROW
-    EXECUTE FUNCTION im.reject_group_avatar_operation_mutation();
+    EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 CREATE TABLE im.resource_upload_sessions (
     session_id uuid PRIMARY KEY,
@@ -3829,15 +3808,9 @@ CREATE TABLE im.resource_import_source_closures (
     CONSTRAINT resource_import_source_closures_finite_time CHECK (isfinite(closed_at)),
     PRIMARY KEY(actor_user_id, operation_id)
 );
-CREATE FUNCTION im.reject_resource_import_source_closure_mutation() RETURNS trigger
-    LANGUAGE plpgsql VOLATILE AS $$
-BEGIN
-    RAISE EXCEPTION 'resource import source closures are immutable' USING ERRCODE='23514';
-END;
-$$;
 CREATE TRIGGER resource_import_source_closures_immutable
     BEFORE UPDATE OR DELETE ON im.resource_import_source_closures
-    FOR EACH ROW EXECUTE FUNCTION im.reject_resource_import_source_closure_mutation();
+    FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 -- Same-home provider migration. Source/output references survive process failure.
 CREATE TABLE im.resource_storage_migrations (
@@ -3909,73 +3882,7 @@ CREATE TRIGGER resource_group_avatar_operations_close_fence BEFORE INSERT ON im.
 CREATE TRIGGER resource_group_avatar_closures_commit_fence BEFORE INSERT ON im.resource_group_avatar_closures
     FOR EACH ROW EXECUTE FUNCTION im.fence_group_avatar_terminal_result();
 CREATE TRIGGER resource_group_avatar_closures_immutable BEFORE UPDATE OR DELETE ON im.resource_group_avatar_closures
-    FOR EACH ROW EXECUTE FUNCTION im.reject_group_avatar_operation_mutation();
-
--- Immutable room-owned receipt. No entity FK: rejected/closed absence is a durable fact.
-CREATE TABLE im.personal_preference_operation_receipts (
-    identity_key text PRIMARY KEY,
-    actor_user_id uuid NOT NULL,
-    operation_id uuid NOT NULL,
-    room_id uuid NOT NULL,
-    kind text NOT NULL CHECK(kind = 'conversationPreference'),
-    fingerprint_version smallint NOT NULL CHECK(fingerprint_version=1),
-    request_fingerprint bytea NOT NULL CHECK(octet_length(request_fingerprint)=32),
-    outcome_kind text NOT NULL CHECK(outcome_kind IN ('committed','rejected','closed')),
-    receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object'),
-    created_at timestamptz NOT NULL CHECK(isfinite(created_at))
-);
-CREATE TRIGGER personal_preference_operation_immutable BEFORE UPDATE OR DELETE ON im.personal_preference_operation_receipts
-FOR EACH ROW EXECUTE FUNCTION im.protect_profile_operation_receipt();
-
-CREATE TABLE im.contact_alias_operation_receipts (
-    target_user_id uuid NOT NULL,
-    UNIQUE(actor_user_id,operation_id),
-    identity_key text PRIMARY KEY,
-    actor_user_id uuid NOT NULL,
-    operation_id uuid NOT NULL,
-    fingerprint_version smallint NOT NULL CHECK(fingerprint_version=1),
-    request_fingerprint bytea NOT NULL CHECK(octet_length(request_fingerprint)=32),
-    receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object'),
-    created_at timestamptz NOT NULL CHECK(isfinite(created_at))
-);
-CREATE TRIGGER contact_alias_operation_immutable BEFORE UPDATE OR DELETE ON im.contact_alias_operation_receipts
-FOR EACH ROW EXECUTE FUNCTION im.protect_profile_operation_receipt();
-
-CREATE TABLE im.group_nickname_operation_receipts (
-    room_id uuid NOT NULL,
-    UNIQUE(actor_user_id,operation_id),
-    identity_key text PRIMARY KEY,
-    actor_user_id uuid NOT NULL,
-    operation_id uuid NOT NULL,
-    fingerprint_version smallint NOT NULL CHECK(fingerprint_version=1),
-    request_fingerprint bytea NOT NULL CHECK(octet_length(request_fingerprint)=32),
-    receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object'),
-    created_at timestamptz NOT NULL CHECK(isfinite(created_at))
-);
-CREATE TRIGGER group_nickname_operation_immutable BEFORE UPDATE OR DELETE ON im.group_nickname_operation_receipts
-FOR EACH ROW EXECUTE FUNCTION im.protect_profile_operation_receipt();
-
-CREATE TABLE im.message_reaction_key_revisions (
-    room_id uuid NOT NULL REFERENCES im.rooms(room_id),
-    message_id uuid NOT NULL REFERENCES im.messages(message_id) ON DELETE CASCADE,
-    actor_user_id uuid NOT NULL,
-    reaction text NOT NULL CHECK (octet_length(reaction)>0 AND octet_length(reaction)<=16),
-    revision bigint NOT NULL CHECK (revision>0),
-    target_state text NOT NULL CHECK (target_state IN ('present','absent')),
-    PRIMARY KEY(message_id,actor_user_id,reaction)
-);
-CREATE TABLE im.message_reaction_receipts (
-    actor_user_id uuid NOT NULL,
-    operation_id uuid NOT NULL,
-    room_id uuid NOT NULL,
-    message_id uuid NOT NULL,
-    fingerprint_version smallint NOT NULL CHECK (fingerprint_version=1),
-    request_fingerprint bytea NOT NULL CHECK (octet_length(request_fingerprint)=32),
-    receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt)='object'),
-    resolved_at timestamptz NOT NULL CHECK (isfinite(resolved_at)),
-    PRIMARY KEY(actor_user_id,operation_id)
-);
-CREATE TRIGGER message_reaction_receipts_immutable BEFORE UPDATE OR DELETE ON im.message_reaction_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+    FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 -- Permanent bounded account-owned forward manifests. No room content or room writer authority.
 CREATE TABLE im.forward_plan_operations (
@@ -4006,7 +3913,7 @@ CREATE TABLE im.forward_preparation_rejections (
  error_code text NOT NULL CHECK(error_code IN ('NOT_FOUND','SOURCE_CHANGED','MEDIA_UNAVAILABLE','INVALID_ARGUMENT','CLOSED_BEFORE_EXECUTION')),
  PRIMARY KEY(actor_user_id,operation_id,source_message_id,target_room_id)
 );
-CREATE TRIGGER forward_preparation_rejections_immutable BEFORE UPDATE OR DELETE ON im.forward_preparation_rejections FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER forward_preparation_rejections_immutable BEFORE UPDATE OR DELETE ON im.forward_preparation_rejections FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 -- Permanent minimal admission and original proof for control-plane room & account operations.
 CREATE TABLE im.room_operation_admissions (
  domain text NOT NULL CHECK (domain IN ('memberAdministration','membership','groupCapability','groupInvitation','messageModeration')),
@@ -4032,8 +3939,8 @@ CREATE TABLE im.room_operation_receipts (
   OR (domain='groupInvitation' AND kind IN ('groupInvite','groupJoinRequest','groupJoinDecision'))
  )
 );
-CREATE TRIGGER room_operation_admissions_immutable BEFORE UPDATE OR DELETE ON im.room_operation_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
-CREATE TRIGGER room_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.room_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER room_operation_admissions_immutable BEFORE UPDATE OR DELETE ON im.room_operation_admissions FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
+CREATE TRIGGER room_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.room_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 CREATE TABLE im.account_operation_receipts (
  domain text NOT NULL CHECK (domain IN ('accountPreference','social','directRoomOwner')),
  actor_user_id uuid NOT NULL, operation_id uuid NOT NULL,
@@ -4046,7 +3953,7 @@ CREATE TABLE im.account_operation_receipts (
   OR (domain='directRoomOwner' AND kind='')
  )
 );
-CREATE TRIGGER account_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.account_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER account_operation_receipts_immutable BEFORE UPDATE OR DELETE ON im.account_operation_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 CREATE TABLE im.social_relationship_revisions (
  lower_user_id uuid NOT NULL,higher_user_id uuid NOT NULL,revision bigint NOT NULL CHECK(revision>0),
  PRIMARY KEY(lower_user_id,higher_user_id),CHECK(lower_user_id<>higher_user_id)
@@ -4110,7 +4017,7 @@ BEGIN
  RETURN OLD;
 END $$;
 CREATE TRIGGER group_creation_pages_immutable BEFORE UPDATE OR DELETE ON im.group_creation_pages FOR EACH ROW EXECUTE FUNCTION im.protect_group_creation_page();
-CREATE TRIGGER group_creation_owner_receipts_immutable BEFORE UPDATE OR DELETE ON im.group_creation_owner_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_message_mutation_receipt_mutation();
+CREATE TRIGGER group_creation_owner_receipts_immutable BEFORE UPDATE OR DELETE ON im.group_creation_owner_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 -- Direct-room fixed control handoff and minimal permanent owner proof.
 CREATE TABLE im.direct_room_operation_handoffs (
@@ -4150,10 +4057,7 @@ CREATE TABLE im.group_invitation_control_commands (
  command JSONB NOT NULL CHECK (jsonb_typeof(command) = 'object' AND octet_length(command::text) <= 8192),
  PRIMARY KEY(actor_user_id,operation_id)
 );
-CREATE FUNCTION im.reject_group_invitation_operation_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN RAISE EXCEPTION 'immutable invitation operation metadata'; END;
-$$;
-CREATE TRIGGER group_invitation_command_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_control_commands FOR EACH ROW EXECUTE FUNCTION im.reject_group_invitation_operation_mutation();
+CREATE TRIGGER group_invitation_command_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_control_commands FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
 CREATE TABLE im.remote_device_revocation_baselines (
  baseline_id UUID PRIMARY KEY, actor_user_id UUID NOT NULL, current_device_id UUID NOT NULL,

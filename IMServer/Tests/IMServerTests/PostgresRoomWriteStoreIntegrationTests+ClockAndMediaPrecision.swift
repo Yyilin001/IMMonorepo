@@ -512,7 +512,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let otherRoom = UUID()
             let resources = alias ? [memberTwoUUID, memberThreeUUID] : [roomUUID, otherRoom]
             let table = alias ? "user_contact_aliases" : "room_member_nicknames"
-            let operations = alias ? "contact_alias_operation_receipts" : "group_nickname_operation_receipts"
+            let domain = alias ? "contactAlias" : "groupNickname"
             if !alias {
                 try await sql.raw("INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id, membership_revision) SELECT \(bind: otherRoom), room_shard_id, capacity_profile_id, 1 FROM im.rooms WHERE room_id = \(bind: roomUUID)").run()
                 try await sql.raw("INSERT INTO im.room_memberships (room_id, user_id, joined_revision) VALUES (\(bind: otherRoom), \(bind: senderUUID), 1)").run()
@@ -584,14 +584,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await holder.value
                 #expect(try await first.value == resulting)
                 #expect(try await #require(second).value == (sameResource ? resulting : nil))
-                #expect(try await count("im." + operations, on: sql) == 1)
+                #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.profile_operation_receipts WHERE domain = \(bind: domain)").first(decoding: CountRow.self)?.value == 1)
                 let resourceColumn = alias ? "target_user_id" : "room_id"
                 let nameColumn = alias ? "remark_name" : "nickname"
-                #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.\(unsafeRaw: table) state JOIN im.\(unsafeRaw: operations) op USING (\(unsafeRaw: resourceColumn)) WHERE op.operation_id = \(bind: operation) AND state.updated_at = \(bind: maximum ? baseline : now) AND op.created_at = \(bind: now) AND state.revision = \(bind: Int64(resulting)) AND state.\(unsafeRaw: nameColumn) = \(bind: desired)").first(decoding: CountRow.self)?.value == 1)
+                #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.\(unsafeRaw: table) state JOIN im.profile_operation_receipts op ON op.domain = \(bind: domain) AND op.scope_id = state.\(unsafeRaw: resourceColumn) WHERE op.operation_id = \(bind: operation) AND state.updated_at = \(bind: maximum ? baseline : now) AND op.created_at = \(bind: now) AND state.revision = \(bind: Int64(resulting)) AND state.\(unsafeRaw: nameColumn) = \(bind: desired)").first(decoding: CountRow.self)?.value == 1)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.\(unsafeRaw: table) WHERE \(unsafeRaw: resourceColumn) = \(bind: resources[1]) AND revision = \(bind: starting) AND updated_at = \(bind: baseline) AND \(unsafeRaw: nameColumn) = 'original'").first(decoding: CountRow.self)?.value == 1)
                 func snapshot() async throws -> [String] {
                     var values: [String] = []
-                    for name in ["user_contact_aliases", "contact_alias_operation_receipts", "room_member_nicknames", "group_nickname_operation_receipts"] {
+                    for name in ["user_contact_aliases", "room_member_nicknames", "profile_operation_receipts"] {
                         let row = try #require(try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self))
                         values.append(row.value)
                     }

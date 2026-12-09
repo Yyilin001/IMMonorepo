@@ -53,7 +53,6 @@ struct AuthenticatedAccountMiddlewareTests {
             routes.post("api", "rooms", ":roomID", "resources", "query") { _ in Response(status: .ok) }
             routes.post("api", "group-creation-operations", "begin") { _ in Response(status: .ok) }
             routes.get("api", "devices") { _ in Response(status: .ok) }
-            routes.get("api", "public-identities", "me") { _ in Response(status: .ok) }
             routes.get("api", "public-identities", "resolve") { _ in Response(status: .ok) }
             routes.get("api", "push-endpoint", "session") { _ in Response(status: .ok) }
             routes.post("api", "push-endpoint", "session") { _ in Response(status: .ok) }
@@ -72,7 +71,6 @@ struct AuthenticatedAccountMiddlewareTests {
                 (.post, "api/rooms/00000000-0000-0000-0000-000000000001/resources/query"),
                 (.post, "api/group-creation-operations/begin"),
                 (.get, "api/devices?page_size=100"),
-                (.get, "api/public-identities/me"),
                 (.get, "api/public-identities/resolve?handle=alice"),
                 (.get, "api/push-endpoint/session"),
                 (.post, "api/push-endpoint/session"),
@@ -88,9 +86,9 @@ struct AuthenticatedAccountMiddlewareTests {
                 "profile", "profile-recovery", "personal-preference-recovery",
                 "profile-presentations", "contact-alias-recovery", "group-nickname-recovery",
                 "resource", "resource", "resource", "resource", "group-creations",
-                "devices", "public-identities", "push", "push", "push",
+                "devices", "push", "push", "push",
             ])
-            #expect(charges.map(\.cost) == [3, 3, 3, 6, 3, 3, 5, 5, 5, 3, 3, 2, 1, 1, 3, 3])
+            #expect(charges.map(\.cost) == [3, 3, 3, 6, 3, 3, 5, 5, 5, 3, 3, 2, 1, 3, 3])
         }
     }
 

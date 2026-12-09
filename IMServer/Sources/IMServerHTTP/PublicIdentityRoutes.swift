@@ -27,7 +27,6 @@ public struct VaporPublicIdentityRoutes: Sendable {
 
     /// 注册端点：
     /// - `GET /api/public-identities/resolve?handle=`：按 handle 解析用户身份。
-    /// - `GET /api/public-identities/me`：读取当前调用者公开身份信息。
     /// 查询到的 profile 仅返回对外展示字段，避免返回内部信息。
     public func register(on routes: RoutesBuilder) {
         routes.get("api", "public-identities", "resolve") { request async throws -> Response in
@@ -50,21 +49,6 @@ public struct VaporPublicIdentityRoutes: Sendable {
             } catch is CancellationError { throw CancellationError() }
             catch { return noStoreResponse(status: .serviceUnavailable) }
         }
-
-        routes.get("api", "public-identities", "me") { request async throws -> Response in
-            let actor = try await authenticate(request)
-            do {
-                guard let result = try await directory.profile(for: actor.userID) else { throw Abort(.notFound) }
-                return try noStoreJSONResponse(PublicIdentityHTTPResponse(userID: result.userID.rawValue, handle: result.handle.rawValue, displayName: result.displayName, accountKind: result.accountKind))
-            } catch is Abort { throw Abort(.notFound) }
-            catch { throw Abort(.serviceUnavailable) }
-        }
-
-    }
-
-    /// 解析认证连接上下文。
-    private func authenticate(_ request: Request) async throws -> AuthenticatedConnection {
-        try await request.authenticatedAccountIdentity(using: authenticator)
     }
 
     /// no-store JSON 响应输出。
@@ -91,16 +75,4 @@ public struct VaporPublicIdentityRoutes: Sendable {
         headers[.retryAfter] = String(seconds)
         return .init(status: .tooManyRequests, headers: headers)
     }
-}
-
-/// 公共身份查询响应模型。
-public struct PublicIdentityHTTPResponse: Content, Sendable {
-    /// 用户 ID。
-    public let userID: String
-    /// 公开 handle。
-    public let handle: String
-    /// 展示名。
-    public let displayName: String
-    /// 账号类型。
-    public let accountKind: AccountKind
 }

@@ -495,21 +495,21 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
     }
   }
   private func readReceipt(
-    _ table: PresentationReceiptTable, identity: OperationIdentity, sql: any SQLDatabase
+    _ domain: PresentationReceiptDomain, identity: OperationIdentity, sql: any SQLDatabase
   ) async throws -> PresentationReceiptRow? {
     guard UUID(uuidString: identity.operation.rawOperationID) != nil else {
       throw ProfilePresentationError.corruptPersistenceState
     }
     guard
       let row = try await sql.raw(
-        "SELECT receipt::text AS payload,fingerprint_version,request_fingerprint,actor_user_id,operation_id,\(unsafeRaw:table.entityColumn) AS entity_id FROM im.\(unsafeRaw:table.rawValue) WHERE actor_user_id=\(bind:uuid(identity.accountID)) AND operation_id=\(bind:try (identity.operation.rawOperationID).requireUUID())"
+        "SELECT receipt::text AS payload,fingerprint_version,request_fingerprint,actor_user_id,operation_id,scope_id AS entity_id FROM im.profile_operation_receipts WHERE domain=\(bind:domain.rawValue) AND actor_user_id=\(bind:uuid(identity.accountID)) AND operation_id=\(bind:try (identity.operation.rawOperationID).requireUUID())"
       ).first(decoding: PresentationReceiptRow.self)
     else { return nil }
     _ = try row.fingerprint
     return row
   }
   private func persistReceipt<Receipt: Encodable>(
-    _ table: PresentationReceiptTable, identity: OperationIdentity,
+    _ domain: PresentationReceiptDomain, identity: OperationIdentity,
     fingerprint: OperationFingerprint, receipt: Receipt, time: Date, sql: any SQLDatabase
   ) async throws {
     guard let operation = UUID(uuidString: identity.operation.rawOperationID) else {
@@ -517,7 +517,7 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
     }
     let payload = String(decoding: try ServerJSON.encode(receipt), as: UTF8.self)
     try await sql.raw(
-      "INSERT INTO im.\(unsafeRaw:table.rawValue)(identity_key,actor_user_id,operation_id,fingerprint_version,request_fingerprint,receipt,created_at,\(unsafeRaw:table.entityColumn)) VALUES(\(bind:identity.storageKey),\(bind:uuid(identity.accountID)),\(bind:operation),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:payload)::jsonb,\(bind:time),\(bind:presentationEntityUUID(identity)))"
+      "INSERT INTO im.profile_operation_receipts(domain,identity_key,actor_user_id,operation_id,scope_id,fingerprint_version,request_fingerprint,receipt,created_at) VALUES(\(bind:domain.rawValue),\(bind:identity.storageKey),\(bind:uuid(identity.accountID)),\(bind:operation),\(bind:presentationEntityUUID(identity)),\(bind:Int16(fingerprint.version)),\(bind:fingerprint.digest),\(bind:payload)::jsonb,\(bind:time))"
     ).run()
   }
 
@@ -613,10 +613,9 @@ private struct NicknameRoomFenceRow: Decodable {
   enum CodingKeys: String, CodingKey { case roomID = "room_id" }
 }
 
-private enum PresentationReceiptTable: String {
-  case alias = "contact_alias_operation_receipts"
-  case nickname = "group_nickname_operation_receipts"
-  var entityColumn: String { self == .alias ? "target_user_id" : "room_id" }
+private enum PresentationReceiptDomain: String {
+  case alias = "contactAlias"
+  case nickname = "groupNickname"
 }
 private struct PresentationReceiptRow: Decodable {
   let payload: String

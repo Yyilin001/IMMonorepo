@@ -139,18 +139,6 @@ struct GatewayRuntimeConfigurationTests {
         #expect(durable.maximumPendingRequests == pending)
     }
 
-    @Test("author supplements default off and require an explicit boolean rollout value")
-    func authorPresentationRollout() throws {
-        #expect(try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(runtimeValues)).authorPresentationsEnabled == false)
-        for (value, expected) in [("true", true), ("1", true), ("false", false), ("0", false)] {
-            var environment = runtimeValues; environment["IM_AUTHOR_PRESENTATIONS_ENABLED"] = value
-            #expect(try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(environment)).authorPresentationsEnabled == expected)
-        }
-        var environment = runtimeValues; environment["IM_AUTHOR_PRESENTATIONS_ENABLED"] = "automatic"
-        #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_AUTHOR_PRESENTATIONS_ENABLED")) {
-            _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(environment))
-        }
-    }
     @Test("Gateway frame configuration respects the wire length range")
     func framePayloadWireRange() throws {
         for limit in [-1, Int(UInt32.max) + 1, Int.max] {

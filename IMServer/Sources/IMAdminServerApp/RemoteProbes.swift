@@ -14,7 +14,7 @@ import NIOSSL
 struct AdminRemoteProbes {
     static func make(configuration: AdminRuntimeConfiguration, caller: RoomActorApplication,
                      http: HTTPClient, group: EventLoopGroup) throws -> [AdminProbeTarget: AdminProbe] {
-        let accountURL = configuration.accountProbeOrigin + "/api/public-identities/me"
+        let accountURL = configuration.accountProbeOrigin + "/api/profile/me"
         let gateway = try GatewayHelloProbe(host: configuration.gatewayProbeHost, port: configuration.gatewayProbePort)
         return [
             .account: {

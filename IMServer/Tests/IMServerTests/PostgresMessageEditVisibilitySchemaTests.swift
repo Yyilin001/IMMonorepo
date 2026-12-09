@@ -37,7 +37,7 @@ extension PostgresRoomRecoverySchemaTests {
                 try await sql.raw("DROP TRIGGER message_edit_visibility_immutable ON \(unsafeRaw: schema).message_edit_visibility").run()
             default:
                 try await sql.raw("""
-                    CREATE OR REPLACE FUNCTION \(unsafeRaw: schema).reject_message_edit_visibility_mutation()
+                    CREATE OR REPLACE FUNCTION \(unsafeRaw: schema).reject_immutable_row_mutation()
                     RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$ BEGIN RETURN OLD; END; $$
                     """).run()
             }

@@ -12,15 +12,6 @@ message Envelope {
   uint64 request_id = 1;
   uint32 protocol_version = 2;
 
-  reserved 22, 45, 47, 49, 53, 55, 58, 67, 68, 69, 70, 71, 72, 73, 74, 76, 80, 97, 99, 101, 103;
-  reserved "begin_group_room_creation", "append_group_room_creation_members", "finalize_group_room_creation", "cancel_group_room_creation", "group_room_created", "group_room_creation_prepared", "group_room_creation_members_appended", "group_room_creation_cancelled", "set_stranger_message_permission", "change_relationship", "change_user_block", "set_user_add_permission", "set_read_receipt_preferences", "set_live_activity_preferences", "change_room_membership", "mute_member", "moderate_member_removal", "set_pinned_message", "set_group_announcement", "set_group_role_permissions", "change_group_member_role";
-  reserved 43, 44;
-  reserved "open_direct_room", "direct_room_opened";
-  reserved 51, 52;
-  reserved "moderate_message", "message_redacted";
-  reserved 20, 24, 26, 28, 105, 106;
-  reserved "send_message", "withdraw_message", "change_message_reaction", "edit_message", "forward_messages", "messages_forwarded";
-  reserved 95, 96;
   oneof body {
     DeviceRoomProgressReport device_room_progress_report = 131;
     DeviceRoomProgressRecorded device_room_progress_recorded = 132;
@@ -144,11 +135,10 @@ message ConversationStateSet {
 
 // The immutable outcome of the original command, never a later current snapshot.
 message PersonalPreferenceReceipt {
-  enum Kind { KIND_UNSPECIFIED = 0; CONVERSATION_STATE = 1; reserved 2; }
+  enum Kind { KIND_UNSPECIFIED = 0; CONVERSATION_STATE = 1; }
   string actor_user_id = 1;
   string operation_id = 2;
   string room_id = 3;
-  reserved 4, 10;
   Kind kind = 5;
   uint32 fingerprint_version = 6;
   bytes fingerprint = 7;
@@ -290,7 +280,6 @@ message MessageSendOperationRecover {
   MessageSendOperationIdentity identity = 1;
   MessageSendOperationFingerprint fingerprint = 2;
   MessageSendOperationFingerprint domain_fingerprint = 3;
-  reserved 4;
   Action action = 5;
 }
 message MessageSendOperationAcceptance {
@@ -310,8 +299,6 @@ message MessageSendOperationRejection {
   Reason reason = 1;
 }
 message MessageSendOperationReceipt {
-  reserved 6;
-  reserved "closed";
   MessageSendOperationIdentity identity = 1;
   MessageSendOperationFingerprint fingerprint = 2;
   uint64 resolved_at_ms = 3;
@@ -496,9 +483,6 @@ message MessageAccepted {
   int64 server_created_at_ms = 4;
   // A retry may happen after content was edited or erased. ACK never echoes
   // content, references, links or presentation facts; use authorized sync/read.
-  reserved 5 to 10;
-  reserved "media_ids", "mentioned_user_ids", "mentions_everyone",
-           "media_presentations", "entities", "reply_to_message_id";
 }
 
 // The initial gateway-exposed moderation action is explicit message redaction.
@@ -667,8 +651,6 @@ message RoomMember {
   RoomMembershipRole role = 2;
   // Directory facts do not grant permission to display profile content.
   // Visible rows resolve names/avatars through profile-presentations/batch.
-  reserved 3, 4, 5;
-  reserved "public_handle", "display_name", "account_kind";
 }
 
 message RoomMembersPage {
@@ -831,7 +813,6 @@ message GroupEventSubscribe {
   string room_id = 1;
   uint64 after_room_sequence = 2;
   // Retired author-view nonce; author presentation now starts independently.
-  reserved 3;
 }
 
 message GroupEventSubscribed {
@@ -844,7 +825,6 @@ message GroupEventSubscribed {
   // the durable room log.
   uint64 membership_revision = 3;
   // Retired author-view echo.
-  reserved 4;
 }
 
 // request_id = 0; JSON follows the validated IMCore contract (at most 32 KiB).
@@ -979,8 +959,6 @@ message ReadReceiptReader {
   string user_id = 1;
   // Receipt disclosure and profile presentation have separate authorization.
   // The page discloses reader IDs; names/avatars need a current room lease.
-  reserved 2, 3, 4;
-  reserved "public_handle", "display_name", "account_kind";
 }
 
 message ReadReceiptReadersPage {
