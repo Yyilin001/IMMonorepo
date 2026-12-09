@@ -10,28 +10,16 @@ enum GatewayPoolMetricsTopology {
         workloadRoles: [PostgresWorkloadPoolBudget.Role]
     ) -> DatabasePoolTopologySnapshot {
         let configuredHandleCount = configuration.databaseNonMessagePoolEventLoopThreads
-        let workloadPoolTopology: DatabasePoolTopologySnapshot
-        if configuration.databaseWorkloadPoolIsolationEnabled {
-            workloadPoolTopology = .init(
-                pools: workloadRoles.map { role in
-                    .init(
-                        poolClass: metricClass(for: role),
-                        eventLoopHandles: configuration.databasePoolEventLoopCount(for: role),
-                        connectionCeiling: configuration.databasePoolEventLoopCount(for: role) *
-                            configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
-                    )
-                }
-            )
-        } else {
-            workloadPoolTopology = .init(pools: [
+        let workloadPoolTopology = DatabasePoolTopologySnapshot(
+            pools: workloadRoles.map { role in
                 .init(
-                    poolClass: .shared,
-                    eventLoopHandles: configuredHandleCount,
-                    connectionCeiling: configuredHandleCount *
-                        configuration.databasePolicy.maximumConnectionsPerEventLoop
+                    poolClass: metricClass(for: role),
+                    eventLoopHandles: configuration.databasePoolEventLoopCount(for: role),
+                    connectionCeiling: configuration.databasePoolEventLoopCount(for: role) *
+                        configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
                 )
-            ])
-        }
+            }
+        )
         return .init(pools: workloadPoolTopology.pools + [
             .init(poolClass: .initialization,
                   eventLoopHandles: configuredHandleCount,

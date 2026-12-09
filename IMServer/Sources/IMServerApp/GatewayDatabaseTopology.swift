@@ -99,34 +99,28 @@ struct GatewayDatabaseTopology {
         let resources = workloads.resources(for: .foreground)
         let allControlEventLoops = Array(resources.eventLoopGroup.makeIterator())
         let controlEventLoops = Array(allControlEventLoops.prefix(configuration.databaseNonMessagePoolEventLoopThreads))
-        let expectedControlLoops = configuration.databaseWorkloadPoolIsolationEnabled
-            ? configuration.databaseNonMessagePoolEventLoopThreads : configuration.databasePolicy.eventLoopThreads
+        let expectedControlLoops = configuration.databaseNonMessagePoolEventLoopThreads
         guard allControlEventLoops.count == expectedControlLoops,
-              !configuration.databaseWorkloadPoolIsolationEnabled || actorConfiguration.isSingleCoreIngress || workloads.messageWrite != nil else {
+              actorConfiguration.isSingleCoreIngress || workloads.messageWrite != nil else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
         let url = configuration.databaseURL
         var databasesByRole: [PostgresWorkloadPoolBudget.Role: EventLoopBalancedDatabase] = [:]
         let databaseRoles: [PostgresWorkloadPoolBudget.Role] =
-            configuration.databaseWorkloadPoolIsolationEnabled
-                ? PostgresWorkloadPoolBudget.Role.allCases.filter {
-                    configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: $0) > 0
-                        && !(actorConfiguration.isSingleCoreIngress && ($0 == .messageWrite || $0 == .projection))
-                }
-                : [.foreground]
+            PostgresWorkloadPoolBudget.Role.allCases.filter {
+                configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: $0) > 0
+                    && !(actorConfiguration.isSingleCoreIngress && ($0 == .messageWrite || $0 == .projection))
+            }
         for role in databaseRoles {
             let roleResources = workloads.resources(for: role)
             let roleEventLoops = Array(roleResources.eventLoopGroup.makeIterator()).prefix(configuration.databasePoolEventLoopCount(for: role))
-            guard roleEventLoops.count == configuration.databasePoolEventLoopCount(for: role) ||
-                !configuration.databaseWorkloadPoolIsolationEnabled else {
+            guard roleEventLoops.count == configuration.databasePoolEventLoopCount(for: role) else {
                 throw RoomWriteStoreError.corruptPersistenceState
             }
             let identifier: DatabaseID = role == .foreground
                 ? .psql
                 : DatabaseID(string: "gateway-\(role.rawValue)-pool-0")
-            let capacity = configuration.databaseWorkloadPoolIsolationEnabled
-                ? configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
-                : configuration.databasePolicy.maximumConnectionsPerEventLoop
+            let capacity = configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: role)
             let loanPolicy = try PhysicalDatabaseLoanPolicy(
                 maximumConnections: capacity,
                 reservedRenewalConnections: role == .foreground ? min(2, max(0, capacity - 1)) :
@@ -144,8 +138,7 @@ struct GatewayDatabaseTopology {
                     unixSocketPath: configuration.databasePoolUnixSocket ?? (role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil),
                     prepareRoomQueries: (role == .messageWrite || role == .foreground)
                         && ProcessInfo.processInfo.environment["IM_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED"] != "false",
-                    prepareSyncQueries: role == .sync ||
-                        (role == .foreground && !configuration.databaseWorkloadPoolIsolationEnabled)
+                    prepareSyncQueries: role == .sync
                 ),
                 as: identifier
             )

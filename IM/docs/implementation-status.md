@@ -97,7 +97,7 @@
 | Sync 与 Snapshot V3 | per-user projection/checkpoint、statement-level checkpoint/effect capture、有界 artifact page、ACK-before-activate、独立 busy-drain compaction、retained floor、撤销设备清理 | 本机 PostgreSQL/ClientKit 故障回归 | 生产 replay window、存储阈值与长周期运行证据 |
 | ClientKit 本地状态 | Keychain 设备会话、安装绑定、当前 SQLite schema、持久化 outbox、搜索派生库、有界历史定位、事件授权与 delivery mode 分离；群邀请只经认证 no-store HTTPS 传输 | 本机 ClientKit 全量及 iOS 聚焦回归 | 受保护数据、重启和真机 Keychain 发布验收 |
 | 媒体 | 设备绑定上传/下载 grant、扫描/审核/清理 outbox；本地与 OSS provider；生产资源模式强制 ClamAV，EICAR 夹具限显式本地测试模式 | OSS 已有历史真实云端证据；ClamAV 的 [macOS 记录](../../docs/verification/resource-scanner-clamav-20261101.json)与[隔离 Linux 记录](../../docs/verification/resource-scanner-clamav-linux-20261101.json)验证真实引擎和官方签名库；[Linux ext4 读取边界](../../docs/verification/local-media-linux-20261101.json)的 6 个定向方法通过 | 生产容器组装、服务账号/挂载权限、签名更新/恢复与资源预算、CDN、multipart abort、滥用和故障恢复测试 |
-| Push 与实时提示 | 加密 APNs endpoint、generic wake；schema 19 条件意图存储；NATS 只作为可丢失提示，PostgreSQL/cursor 保持正确性 | 版本意图 HTTP/客户端传输、持久状态、自动执行器及 App 设置/退出接线已验证 | B16 真实网络与账号生命周期组合验收、真实 APNs、NATS TLS/NKey、broker 指标与 soak/failover |
+| Push 与实时提示 | 加密 APNs endpoint、generic wake；schema 19 条件意图存储；实时正文与通知由物理 Room Owner 签名 Relay 推送，PostgreSQL/cursor 保持正确性 | 版本意图 HTTP/客户端传输、持久状态、自动执行器及 App 设置/退出接线已验证 | B16 真实网络与账号生命周期组合验收、真实 APNs 与 soak/failover |
 | 用户分片 | 部署前固定逻辑桶到物理库映射；持久化 route/epoch 与当前归属栅栏；控制面个人投影按当前路由投递 | 静态路由的双 PostgreSQL 本机集成已有分层证据；不提供在线换桶 | 独立权限部署、网络分区与当前静态拓扑下的故障演练 |
 | 可观测与运维 | 低基数 metrics、paused work 告警、loopback operator、非破坏性 PostgreSQL 前后快照差值、host-local exporter、逻辑恢复与物理备份/WAL 时间点恢复 drill | 本机脚本与测试覆盖；[时间点恢复证据](../../docs/verification/postgres-pitr-20261101.json)验证目标边界与恢复后写入 | Alertmanager receiver、bastion/mTLS、生产规模/跨区/密钥恢复、批准的 RPO/RTO 演练 |
 | iOS App | SwiftUI 状态、认证/同步、联系人、会话、群管理、邀请链接/QR/扫码/审批、媒体、Push 设置、离线 outbox；Swift 6 严格并发 | Simulator 构建、unit/UI 与本机双安装入口 | 真机签名、邀请双端、相机权限、APNs、完整 VoiceOver/Reduce Motion/对比度与发布验收 |
@@ -144,7 +144,7 @@ bash IM/scripts/test_local_environment_contract.sh
 2. 完成当前密码认证、APNs 和 Alertmanager 的生产接入；对已实现的 OSS、ClamAV 适配完成当前部署验收。Passkey 不属于本轮交付要求。
 3. 在批准的普通聊天与热点群工作负载上测量 PostgreSQL/WAL、队列年龄、sync lag、连接池和
    拒绝行为，据此批准或下调 admission profile。
-4. 完成生产规模、跨区与密钥恢复的 WAL/PITR、批准的 RPO/RTO、gateway/worker/database kill 与 NATS 分区演练。
+4. 完成生产规模、跨区与密钥恢复的 WAL/PITR、批准的 RPO/RTO、gateway/worker/database kill 故障演练。
 5. 服务端版本更新采用停机部署，用户分片使用部署前确定的静态映射。上线验收覆盖停机、启动、数据完整性与回滚。
 
 开放风险及关闭条件以

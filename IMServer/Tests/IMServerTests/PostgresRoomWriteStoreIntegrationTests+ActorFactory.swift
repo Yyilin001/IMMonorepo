@@ -188,22 +188,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("readiness rejects a retired control draft table",
-          .enabled(if: ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
-    func actorCreationDraftReadiness() async throws {
-        try await withSeededRoom { database, sql in
-            try await SchemaReadiness.verify(database: database)
-            try await sql.raw("""
-                CREATE TABLE im.group_room_creation_drafts (
-                    room_id UUID REFERENCES im.rooms(room_id)
-                )
-                """).run()
-            await #expect(throws: SchemaReadinessError.unavailableTable("im.group_room_creation_drafts.retired")) {
-                try await SchemaReadiness.verify(database: database)
-            }
-        }
-    }
-
     @Test("control route selects the physical owner for an Actor-hosted send")
     func actorSendUsesSelectedRemoteOwner() async throws {
         try await withForwardOwnerDatabases(mode: .standard) {

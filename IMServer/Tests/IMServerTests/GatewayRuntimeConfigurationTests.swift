@@ -35,6 +35,23 @@ struct GatewayRuntimeConfigurationTests {
         }
     }
 
+    @Test("connection send window defaults to 100 and accepts explicit smaller limits")
+    func messageSendConnectionWindow() throws {
+        let key = "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION"
+        var values = runtimeValues
+        for (raw, expected) in [(nil, 100), ("4", 4), ("100", 100)] {
+            values[key] = raw
+            let config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            #expect(config.messageSendMaximumInFlightPerConnection == expected)
+        }
+        for invalid in ["0", "101", "invalid"] {
+            values[key] = invalid
+            #expect(throws: GatewayRuntimeConfigurationError.invalid(key)) {
+                _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+            }
+        }
+    }
+
     @Test("process message request capacity is independent of payload and per-connection limits")
     func messageSendProcessCountBudget() throws {
         var values = runtimeValues
@@ -76,19 +93,13 @@ struct GatewayRuntimeConfigurationTests {
         #expect(config.databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop == (cpus < 4 ? 1 : 2))
     }
 
-    @Test("persistent message workers reject a shared pool and require an explicit write budget")
+    @Test("persistent message workers require an explicit write budget")
     func persistentMessageWritePoolRequired() throws {
         var values = runtimeValues
         var config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
         #expect(throws: GatewayRuntimeConfigurationError.missing("IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP")) {
             try config.requirePersistentMessageWritePool()
         }
-        values["IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED"] = "false"
-        config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
-        #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED")) {
-            try config.requirePersistentMessageWritePool()
-        }
-        values["IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED"] = "true"
         values["IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP"] = "1"
         values["IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP"] = "9"
         config = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
@@ -317,18 +328,6 @@ struct GatewayRuntimeConfigurationTests {
         #expect(sharedConfiguration.messageProjectionStateRetentionSeconds == 86_400)
 
         let roomLog = runtimeValues
-        for retiredMode in ["", "room", "shard_only"] {
-            var retiredAdmission = roomLog
-            retiredAdmission["IM_DIRECT_ROOM_LOG_ADMISSION_MODE"] = retiredMode
-            #expect(throws: GatewayRuntimeConfigurationError.invalid(
-                "IM_DIRECT_ROOM_LOG_ADMISSION_MODE"
-            )) {
-                _ = try GatewayRuntimeConfiguration(
-                    environment: DictionaryRuntimeEnvironment(retiredAdmission)
-                )
-            }
-        }
-
         var appendBatch = roomLog
         appendBatch["IM_ROOM_TURN_BATCH_MAX_DELAY_MS"] = "2"
         let appendBatchConfiguration = try GatewayRuntimeConfiguration(
@@ -490,15 +489,14 @@ struct GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("route and direct authority pools stay inside the process connection ceiling", arguments: [false, true])
-    func userStateRoutePoolBudget(isolated: Bool) throws {
+    @Test("route and direct authority pools stay inside the process connection ceiling")
+    func userStateRoutePoolBudget() throws {
         var values = runtimeValues
-        values["IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED"] = isolated ? "true" : "false"
         values["IM_DATABASE_MAX_TOTAL_CONNECTIONS"] = "32"
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")) {
             _ = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
         }
-        let controlConnections = isolated ? 4 : 8
+        let controlConnections = 4
         let total = 4 * (12 + 2 + controlConnections)
         values["IM_DATABASE_MAX_TOTAL_CONNECTIONS"] = String(total - 1)
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")) {
@@ -509,11 +507,10 @@ struct GatewayRuntimeConfigurationTests {
         #expect(configuration.directSendControlConnectionsPerEventLoop == controlConnections)
     }
 
-    @Test("policy control overrides preserve other pools and obey the process ceiling", arguments: [false, true])
-    func independentPolicyControlPool(isolated: Bool) throws {
+    @Test("policy control overrides preserve other pools and obey the process ceiling")
+    func independentPolicyControlPool() throws {
         var values = runtimeValues
         let key = "IM_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP"
-        values["IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED"] = isolated ? "true" : "false"
         values["IM_DATABASE_MAX_TOTAL_CONNECTIONS"] = "1000"
         let baseline = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
         let count = baseline.directSendControlConnectionsPerEventLoop + 4
@@ -575,7 +572,6 @@ struct GatewayRuntimeConfigurationTests {
         )
         #expect(configuration.databasePolicy.eventLoopThreads == 4)
         #expect(configuration.databaseWorkloadPoolBudget.totalConnectionsPerEventLoop == 8)
-        #expect(configuration.databaseWorkloadPoolIsolationEnabled)
         #expect(configuration.databasePolicy.poolTimeoutMilliseconds == 3_000)
         #expect(configuration.databasePolicy.startupParameters.count == 1)
         #expect(configuration.databasePolicy.startupParameters.first?.0 == "options")
@@ -992,7 +988,6 @@ struct GatewayRuntimeConfigurationTests {
             "IM_DATABASE_DELIVERY_CONNECTIONS_PER_EVENT_LOOP": "1",
             "IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP": "1",
             "IM_DATABASE_MAINTENANCE_CONNECTIONS_PER_EVENT_LOOP": "1",
-            "IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED": "true",
             "IM_DATABASE_MAX_TOTAL_CONNECTIONS": "512",
             "IM_DATABASE_CONNECT_TIMEOUT_MS": "5000",
             "IM_DATABASE_POOL_TIMEOUT_MS": "3000",

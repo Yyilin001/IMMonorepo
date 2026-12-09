@@ -144,20 +144,6 @@ struct PostgresRoomWriteStoreIntegrationTests {
         #expect(try await count("pg_catalog.pg_proc WHERE pronamespace=to_regnamespace('im') AND proname IN ('guard_direct_authorization_intent','reject_direct_authorization_receipt_mutation')", on: sql) == 0)
     }
 
-    @Test("startup rejects a recreated retired message rejection ledger")
-    func schemaReadinessRejectsRetiredDirectDenials() async throws {
-        try await withSeededRoom { database, sql in
-            #expect(try await retiredDirectDenialTableIsAbsent(on: sql))
-            try await SchemaReadiness.verify(database: database)
-            try await assertSQLSchemaGate(true, on: sql)
-            try await sql.raw("CREATE TABLE im.direct_message_denials (obsolete integer)").run()
-            try await assertSQLSchemaGate(false, on: sql)
-            await #expect(throws: SchemaReadinessError.unavailableTable("im.direct_message_denials.retired")) {
-                try await SchemaReadiness.verify(database: database)
-            }
-        }
-    }
-
     @Test("current startup requires room state without requiring retired authorization tables")
     func schemaReadinessDoesNotRequireRetiredAuthorizationTables() async throws {
         try await withSeededRoom { database, sql in

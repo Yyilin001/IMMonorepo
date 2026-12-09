@@ -156,17 +156,6 @@ public enum SchemaReadiness {
             """).first(decoding: ProfileOperationContractRow.self), editVisibility.valid else {
             throw SchemaReadinessError.unavailableTable(schema + ".message_edit_visibility.retained_audience")
         }
-        let retiredTables = ["room_activation_leases","direct_message_denials","direct_authorization_intents","direct_authorization_receipts","policy_authorization_holders","policy_authorization_revocations","policy_authorization_holder_generation","room_policy_authorization_leases","room_pinned_message_operations","group_announcement_operations","group_permission_operations","group_role_operations","user_relationship_operations","user_block_operations","user_stranger_message_preference_operations","user_add_preference_operations","user_read_receipt_preference_operations","user_live_activity_preference_operations","group_room_operations","group_room_creation_drafts","group_room_creation_draft_members","direct_room_operations"]
-        if let retired = try await sql.raw("""
-            SELECT retired.name
-            FROM unnest(string_to_array(\(bind: retiredTables.joined(separator: ",")), ','))
-                WITH ORDINALITY AS retired(name, position)
-            WHERE to_regclass(\(bind: schema) || '.' || retired.name) IS NOT NULL
-            ORDER BY retired.position
-            LIMIT 1
-            """).first(decoding: RetiredTableRow.self) {
-            throw SchemaReadinessError.unavailableTable(schema + "." + retired.name + ".retired")
-        }
         for (table,payload) in [("room_operation_admissions","admission"),("room_operation_receipts","receipt")] {
             guard let contract=try await sql.raw("""
                 SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('domain','text'),('actor_user_id','uuid'),('operation_id','uuid'),('room_id','uuid'),('kind','text'),(\(bind:payload),'jsonb')) expected(name,type)
@@ -1839,7 +1828,6 @@ public enum SchemaReadiness {
 }
 
 private struct ExistsRow: Decodable { let exists: Bool }
-private struct RetiredTableRow: Decodable { let name: String }
 private struct SearchPathRow: Decodable { let path: String }
 
 private struct ProfileOperationContractRow: Decodable { let valid: Bool }

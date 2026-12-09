@@ -76,9 +76,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let databasePolicy: PostgresRuntimePolicy
     package let databaseAllocatedConnectionLimit: Int
     public let databaseWorkloadPoolBudget: PostgresWorkloadPoolBudget
-    public let databaseWorkloadPoolIsolationEnabled: Bool
-    /// Control/background group size when pool isolation is enabled.
-    /// In shared mode this remains the cap for non-message pool handles.
+    /// Control/background group size for non-message pool handles.
     public let databaseNonMessagePoolEventLoopThreads: Int
     public func databasePoolEventLoopCount(for role: PostgresWorkloadPoolBudget.Role) -> Int {
         role == .messageWrite ? databasePolicy.eventLoopThreads : databaseNonMessagePoolEventLoopThreads
@@ -269,9 +267,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
     /// Persistent message workers require an exclusive message-write pool;
     /// occupying the general foreground pool would starve initialization/control.
     public func requirePersistentMessageWritePool() throws {
-        guard databaseWorkloadPoolIsolationEnabled else {
-            throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED")
-        }
         guard databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop > 0 else {
             throw GatewayRuntimeConfigurationError.missing("IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP")
         }
@@ -343,19 +338,14 @@ public struct GatewayRuntimeConfiguration: Sendable {
             messageWritePipelineDepth = depth
         } else { messageWritePipelineDepth = 2 }
 
-        databaseWorkloadPoolIsolationEnabled = try Self.explicitBoolean(
-            "IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED", environment: environment
-        )
         let automaticDatabaseThreads = environment.value(for: "IM_DATABASE_EVENT_LOOP_THREADS") == nil
         let writeLoopBudget = min(8, max(1, cpus - 2))
-        databasePolicy = try .init(environment: environment, defaultEventLoopThreads:
-            databaseWorkloadPoolIsolationEnabled ? writeLoopBudget : 1)
+        databasePolicy = try .init(environment: environment, defaultEventLoopThreads: writeLoopBudget)
         databaseWorkloadPoolBudget = try .init(environment: environment, automaticMessageWriteConnections:
-            automaticDatabaseThreads && databaseWorkloadPoolIsolationEnabled ? min(3, max(1, cpus / 2)) : 0,
+            automaticDatabaseThreads ? min(3, max(1, cpus / 2)) : 0,
             maximumConnectionsPerEventLoop: databasePolicy.maximumConnectionsPerEventLoop)
         if let raw = Self.optional("IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS", environment: environment) {
-            guard let count = Int(raw), count > 0, count <= databasePolicy.eventLoopThreads,
-                  databaseWorkloadPoolIsolationEnabled || count == databasePolicy.eventLoopThreads else {
+            guard let count = Int(raw), count > 0, count <= databasePolicy.eventLoopThreads else {
                 throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS")
             }
             databaseNonMessagePoolEventLoopThreads = count
@@ -368,9 +358,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
             }
             directSendControlConnectionsPerEventLoop = count
         } else {
-            directSendControlConnectionsPerEventLoop = databaseWorkloadPoolIsolationEnabled
-                ? databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
-                : databasePolicy.maximumConnectionsPerEventLoop
+            directSendControlConnectionsPerEventLoop = databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
         }
         initializationConnectionsPerEventLoop = try Self.positiveWithDefault(
             "IM_DATABASE_INITIALIZATION_CONNECTIONS_PER_EVENT_LOOP", defaultValue: 4,
@@ -395,7 +383,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
         messageSendOperationsEnabled = try Self.optional("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment)
             .map { _ in try Self.explicitBoolean("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment) } ?? true
         messageSendMaximumInFlightPerConnection = try Self.positiveWithDefault(
-            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 4, maximum: 64, environment: environment)
+            "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 100, maximum: 100, environment: environment)
         messageSendMaximumInFlightProcess = try Self.positiveWithDefault(
             "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS", defaultValue: max(256, min(cpus, 64) * 192),
             maximum: 1_048_576, environment: environment)
@@ -721,11 +709,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
             throw GatewayRuntimeConfigurationError.invalid("IM_ROOM_LOG_RETENTION_WINDOW_SECONDS")
         }
         roomLogRetentionWindowSeconds = retentionWindow
-        guard environment.value(for: "IM_DIRECT_ROOM_LOG_ADMISSION_MODE") == nil else {
-            throw GatewayRuntimeConfigurationError.invalid(
-                "IM_DIRECT_ROOM_LOG_ADMISSION_MODE"
-            )
-        }
         let rawDirectRoomLogAppendMaximumPending = Self.optional(
             "IM_DIRECT_ROOM_LOG_APPEND_MAX_PENDING_REQUESTS",
             environment: environment
@@ -861,46 +844,26 @@ public struct GatewayRuntimeConfiguration: Sendable {
                 "IM_DATABASE_WORKLOAD_POOL_BUDGET"
             )
         }
-        let foregroundPoolCapacity = databaseNonMessagePoolEventLoopThreads * (
-            databaseWorkloadPoolIsolationEnabled
-                ? databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
-                : databasePolicy.maximumConnectionsPerEventLoop
-        )
-        let syncPoolCapacity = databaseNonMessagePoolEventLoopThreads * (
-            databaseWorkloadPoolIsolationEnabled
-                ? databaseWorkloadPoolBudget.syncConnectionsPerEventLoop
-                : databasePolicy.maximumConnectionsPerEventLoop
-        )
-        if databaseWorkloadPoolIsolationEnabled {
-            let messageWriteCapacity = databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
-            guard (messageWriteCapacity > 0 ? foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit :
-                    foregroundWriteDatabaseWorkLimit + foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit) <= foregroundPoolCapacity,
-                  syncDatabaseWorkLimit <= syncPoolCapacity
-            else {
-                throw GatewayRuntimeConfigurationError.invalid(
-                    "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT/IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT/IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT/IM_SYNC_DATABASE_WORK_LIMIT"
-                )
-            }
-            let projectionPoolCapacity = databaseNonMessagePoolEventLoopThreads *
-                databaseWorkloadPoolBudget.projectionConnectionsPerEventLoop
-            // Projection lanes and the snapshot builder share this pool.
-            guard userProjectionConcurrency < projectionPoolCapacity else {
-                throw GatewayRuntimeConfigurationError.invalid(
-                    "IM_USER_PROJECTION_CONCURRENCY/IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"
-                )
-            }
-        } else {
-            // 准入必须在等待 Fluent 连接池之前完成。
-            // 两个获准通道共用一个物理连接池，其余连接留给持久 worker。
-            guard foregroundWriteDatabaseWorkLimit + foregroundControlWriteDatabaseWorkLimit +
-                    interactiveReadDatabaseWorkLimit +
-                    syncDatabaseWorkLimit <=
-                    foregroundPoolCapacity
-            else {
-                throw GatewayRuntimeConfigurationError.invalid(
-                    "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT/IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT/IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT/IM_SYNC_DATABASE_WORK_LIMIT"
-                )
-            }
+        let foregroundPoolCapacity = databaseNonMessagePoolEventLoopThreads *
+            databaseWorkloadPoolBudget.foregroundConnectionsPerEventLoop
+        let syncPoolCapacity = databaseNonMessagePoolEventLoopThreads *
+            databaseWorkloadPoolBudget.syncConnectionsPerEventLoop
+        let messageWriteCapacity = databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
+        guard (messageWriteCapacity > 0 ? foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit :
+                foregroundWriteDatabaseWorkLimit + foregroundControlWriteDatabaseWorkLimit + interactiveReadDatabaseWorkLimit) <= foregroundPoolCapacity,
+              syncDatabaseWorkLimit <= syncPoolCapacity
+        else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT/IM_FOREGROUND_CONTROL_WRITE_DATABASE_WORK_LIMIT/IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT/IM_SYNC_DATABASE_WORK_LIMIT"
+            )
+        }
+        let projectionPoolCapacity = databaseNonMessagePoolEventLoopThreads *
+            databaseWorkloadPoolBudget.projectionConnectionsPerEventLoop
+        // Projection lanes and the snapshot builder share this pool.
+        guard userProjectionConcurrency < projectionPoolCapacity else {
+            throw GatewayRuntimeConfigurationError.invalid(
+                "IM_USER_PROJECTION_CONCURRENCY/IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP"
+            )
         }
         let (baseDedicated, baseOverflow) = directSendControlConnectionsPerEventLoop.addingReportingOverflow(1)
         let (dedicatedPerLoop, dedicatedOverflow) = baseDedicated.addingReportingOverflow(1)
@@ -914,13 +877,9 @@ public struct GatewayRuntimeConfiguration: Sendable {
         guard Set(messageWriteUnixSockets.keys).isSubset(of: [databaseURL]) else {
             throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON")
         }
-        let workloadPerLoop = databaseWorkloadPoolIsolationEnabled
-            ? databaseWorkloadPoolBudget.totalConnectionsPerEventLoop
-            : databasePolicy.maximumConnectionsPerEventLoop
-        let workloadPerDatabase = databaseWorkloadPoolIsolationEnabled
-            ? databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
-                + databaseNonMessagePoolEventLoopThreads * (workloadPerLoop - databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop)
-            : databasePolicy.eventLoopThreads * workloadPerLoop
+        let workloadPerLoop = databaseWorkloadPoolBudget.totalConnectionsPerEventLoop
+        let workloadPerDatabase = databasePolicy.eventLoopThreads * databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop
+            + databaseNonMessagePoolEventLoopThreads * (workloadPerLoop - databaseWorkloadPoolBudget.messageWriteConnectionsPerEventLoop)
         try databasePolicy.validateConnectionBudget(
             connectionsPerEventLoop: workloadPerLoop,
             additionalConnections: allDedicatedConnections,

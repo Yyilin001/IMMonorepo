@@ -302,7 +302,6 @@ def gateway_env(args, database, index, actors, manifest, *, node_name=None):
         IM_FOREGROUND_WRITE_DATABASE_WORK_LIMIT='5', IM_INTERACTIVE_READ_DATABASE_WORK_LIMIT='3',
         IM_SYNC_DATABASE_WORK_LIMIT='3', IM_DATABASE_EVENT_LOOP_THREADS='1',
         IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP='11', IM_DATABASE_MAX_TOTAL_CONNECTIONS='100',
-        IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='false',
         IM_FOREGROUND_WRITE_DATABASE_WORK_MAX_QUEUED='1152', IM_INTERACTIVE_READ_DATABASE_WORK_MAX_QUEUED='384',
         IM_SYNC_DATABASE_WORK_MAX_QUEUED='1536', IM_DATABASE_WORK_ADMISSION_TIMEOUT_MS='5000',
         IM_LISTEN_BACKLOG='4096', IM_ACCEPT_BATCH_SIZE='256', IM_GATEWAY_REPLICA_COUNT=str(NODES),
@@ -344,7 +343,6 @@ def gateway_env(args, database, index, actors, manifest, *, node_name=None):
     values.update(IM_DATABASE_POLICY_CONTROL_CONNECTIONS_PER_EVENT_LOOP=str(getattr(args, 'candidate_policy_control_connections', 4)),
                   IM_DATABASE_EVENT_LOOP_THREADS=str(loops),
                   IM_DATABASE_NON_MESSAGE_POOL_EVENT_LOOP_THREADS='1',
-                  IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='true',
                   IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP=str(message_connections),
                   IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP=str(7 + delivery_connections + message_connections + sync_connections),
                   IM_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
@@ -384,7 +382,7 @@ def account_env(args, database, actors, manifest):
     values.pop('IM_DATABASE_MESSAGE_WRITE_CONNECTIONS_PER_EVENT_LOOP', None)
     # The gateway's sync budget does not change the Account pool.
     values.update(IM_DATABASE_SYNC_CONNECTIONS_PER_EVENT_LOOP='1', IM_SYNC_DATABASE_WORK_LIMIT='1')
-    values.update(IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED='false',
+    values.update(
                   IM_DATABASE_FOREGROUND_CONNECTIONS_PER_EVENT_LOOP='4',
                   IM_DATABASE_PROJECTION_CONNECTIONS_PER_EVENT_LOOP='1')
     database_url=values['IM_DATABASE_URL']

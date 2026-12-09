@@ -61,6 +61,5 @@ services:
       # pool. Admission, worker concurrency, batching and bounded queues remain
       # enabled; only hard per-role connection reservations are bypassed so an
       # idle worker class cannot strand capacity during a benchmark phase.
-      IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED: "false"
     ports:
       - "0.0.0.0:443:7443"

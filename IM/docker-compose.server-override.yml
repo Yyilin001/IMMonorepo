@@ -126,7 +126,6 @@ services:
       # Shared borrowing remains the production default until an identical
       # workload proves a role split improves both foreground and convergence
       # SLOs. The role budgets above remain an explicit rollback experiment.
-      IM_DATABASE_WORKLOAD_POOL_ISOLATION_ENABLED: "false"
       # Message appends, control writes, and interactive reads reserve 12/4/16
       # of one 32-permit foreground admission budget. The controller is
       # work-conserving: a hot lane can borrow an idle peer reservation, but

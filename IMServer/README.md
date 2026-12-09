@@ -182,6 +182,8 @@ Gateway 发给 Core 的短文本批量 RPC 支持分批回传。Core 收到首�
 
 ## 按 CPU 配额初始化并发预算
 
+单连接的消息发送在途上限由 `IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION` 控制，默认 100，可设为 1 到 100。该值包含尚未完成的请求，不代表每秒发送速率。进程总量和字节额度仍独立生效。收到可重试的 `SERVER_BUSY` 时保留连接，对原请求退避重试，避免其他在途请求失去回执。
+
 网关进程启动时用 SwiftNIO 读取可用逻辑 CPU 数。Linux 同时按进程 CPU 亲和性收紧预算，覆盖 cpuset 和进程绑核。未设置 `IM_TCP_EVENT_LOOP_THREADS` 时，TLS EventLoop 默认留出一个 CPU，至少使用一个 EventLoop。未设置 `IM_MESSAGE_SEND_MAX_IN_FLIGHT_PROCESS` 时，进程发送在途额度按 CPU 数计算，每核 192 个，最低 256 个，最高按 64 核计算。
 
 省略 `IM_DATABASE_EVENT_LOOP_THREADS` 时，独立池模式给非消息工作留一个 EventLoop，给消息写入分配可用 CPU 数减二个 EventLoop，范围为 1 到 8。Core 每个写入 EventLoop 默认分配 1 到 3 条连接，且受 `IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP` 的剩余预算限制。自动模式下，显式覆盖非消息 EventLoop 时，按该值重新核对前台、同步、投影的并发额度和进程总连接上限。独立接入 Gateway 只创建控制数据库池。六核 Core 在池容量充足时启动 4 个写入 EventLoop 和 12 条写连接。实际分配见启动日志 `IM process concurrency initialized`。

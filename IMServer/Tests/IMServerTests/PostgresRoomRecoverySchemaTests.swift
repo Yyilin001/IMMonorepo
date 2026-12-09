@@ -96,24 +96,6 @@ struct PostgresRoomRecoverySchemaTests {
         }
     }
 
-    @Test("readiness rejects retired authorization schema instead of accepting a mixed deployment",
-          arguments: ["direct_authorization_intents", "direct_authorization_receipts",
-                      "policy_authorization_holders", "policy_authorization_revocations",
-                      "policy_authorization_holder_generation", "room_policy_authorization_leases"])
-    func rejectsRetiredAuthorizationSchema(name: String) async throws {
-        try await withUserEventDatabase { database, sql, schema in
-            try await SchemaReadiness.verify(database: database, schema: schema)
-            if name == "policy_authorization_holder_generation" {
-                try await sql.raw("CREATE SEQUENCE \(unsafeRaw: schema).\(unsafeRaw: name)").run()
-            } else {
-                try await sql.raw("CREATE TABLE \(unsafeRaw: schema).\(unsafeRaw: name) (marker boolean)").run()
-            }
-            await #expect(throws: SchemaReadinessError.unavailableTable(schema + "." + name + ".retired")) {
-                try await SchemaReadiness.verify(database: database, schema: schema)
-            }
-        }
-    }
-
     @Test(arguments: [PostgresControlPlaneHousekeepingStore.housekeepingRotationPeriod, Int64.max])
     func housekeepingReadinessRejectsOutOfRangeRotation(rotation: Int64) async throws {
         try await withUserEventDatabase { database, sql, schema in
