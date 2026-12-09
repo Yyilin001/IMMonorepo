@@ -116,8 +116,7 @@ public struct AuthenticatedAccountRateLimitMiddleware: Middleware, Sendable {
     /// 按路径和方法返回速率预算（scope 与 cost）。
     private static func budget(for request: Request) -> (scope: String, cost: Int)? {
         let path = request.url.path
-        if path.hasPrefix("/api/media/") || path == "/api/media/uploads" { return ("media", 5) }
-        if path.hasPrefix("/api/resource-uploads") || path.hasPrefix("/api/resource-imports") || path.hasPrefix("/api/resource-bytes/") {
+        if path.hasPrefix("/api/resource-uploads") || path.hasPrefix("/api/resource-imports") || path.hasPrefix("/api/resource-downloads/") || path.hasPrefix("/api/resource-bytes/") {
             return ("resource", 5)
         }
         if path.hasPrefix("/api/rooms/"), path.hasSuffix("/resources/query") { return ("resource", 3) }

@@ -796,7 +796,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'catalog', (SELECT jsonb_agg(to_jsonb(r) ORDER BY media_id) FROM im.resource_catalog r),
                         'uploads', (SELECT jsonb_agg(to_jsonb(r) ORDER BY session_id) FROM im.resource_upload_sessions r),
                         'placements', (SELECT jsonb_agg(to_jsonb(r) ORDER BY placement_id) FROM im.resource_blob_placements r),
-                        'downloads', (SELECT jsonb_agg(to_jsonb(r) ORDER BY download_session_id) FROM im.media_download_grants r),
                         'scans', (SELECT jsonb_agg(to_jsonb(r) ORDER BY media_id) FROM im.media_scan_outbox r)
                     )::text AS value
                     """).first(decoding: State.self)).value
@@ -871,125 +870,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { [completedAt] in completedAt.addingTimeInterval(1) })
             guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "media lifecycle", media: [.init(mediaID: mediaID)])) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(try await count("im.user_sync_log", on: sql) == 0)
-            let beforeDownload = try await snapshot()
-            for invalid in badDates {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.requestDownload(requesterUserID: senderID, deviceID: device, mediaID: mediaID, expiresAt: base.addingTimeInterval(120), now: invalid) }
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.requestDownload(requesterUserID: senderID, deviceID: device, mediaID: mediaID, expiresAt: invalid, now: base) }
-                #expect(try await snapshot() == beforeDownload)
-            }
-            for (start, end) in invalidPairs {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.requestDownload(requesterUserID: senderID, deviceID: device, mediaID: mediaID, expiresAt: end, now: start) }
-            }
-            #expect(try await snapshot() == beforeDownload)
-            let download = try await store.requestDownload(requesterUserID: senderID, deviceID: device, mediaID: mediaID, expiresAt: base.addingTimeInterval(120), now: completedAt.addingTimeInterval(2))
-            let downloads = PostgresMediaDownloadSessionStore(database: database)
-            let downloadClaim = try await downloads.claimDownload(requesterUserID: senderID, deviceID: device, downloadSessionID: download.downloadSessionID, now: completedAt.addingTimeInterval(3), leaseDuration: 15)
-            try await downloads.completeDownload(downloadClaim, now: completedAt.addingTimeInterval(4))
-            #expect(try await count("im.media_download_grants WHERE state = 'consumed'", on: sql) == 1)
+            try await store.authorizeDownload(requesterUserID: senderID, deviceID: device, mediaID: mediaID)
             #expect(try await count("im.messages", on: sql) == 1)
-        }
-    }
-
-    @Test("Current resource download clock failures preserve leases and provider exchange recovers")
-    func resourceDownloadSessionClockBounds() async throws {
-        try await withSeededRoom { database, sql in
-            let base = Date(timeIntervalSince1970: 1_750_000_000)
-            let device = DeviceID(uuid: UUID()), downloadMedia = MediaID(uuid: UUID())
-            // A fresh, live local device fixture; only business timestamps vary.
-            let deviceExpiry = Date().addingTimeInterval(3600)
-            try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at, session_expires_at) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), \(bind: base), \(bind: base), \(bind: deviceExpiry))").run()
-            let media = PostgresMediaStore(database: database)
-            let uploads = PostgresResourceLifecycleStore(database: database, authorize: { _ in })
-            let reference = try StoredObjectReference(placementID: UUID(), binding: .init(id: "download-clock", configurationRevision: 1), handle: Data("exact-object".utf8))
-            let input = try ResourceUploadRequest(operationID: .init(uuid: UUID()), mediaID: downloadMedia, usage: .messageAttachment(roomID),
-                contentType: "text/plain", byteCount: 42, checksum: .init(value: String(repeating: "a", count: 64)))
-            let upload = try await uploads.create(homeKind: "room", homeID: roomUUID, usageKind: "message_attachment", actor: senderUUID,
-                device: device.uuidValue!, operation: input.operationID.uuidValue!, mediaID: downloadMedia.uuidValue!, contentType: input.contentType,
-                byteCount: input.byteCount, requestJSON: String(decoding: JSONEncoder().encode(input), as: UTF8.self), allocate: { reference },
-                expiresAt: base.addingTimeInterval(600), now: base)
-            let uploadClaim = try await uploads.claimFinalize(session: upload.sessionID, generation: 1, actor: senderUUID, device: device.uuidValue!, now: base)
-            try await uploads.publish(uploadClaim, facts: .init(reference: reference, byteCount: 42, sha256: Data(repeating: 0xaa, count: 32)),
-                actor: senderUUID, device: device.uuidValue!, now: base)
-            let scans = PostgresMediaScanStore(database: database)
-            let scan = try #require(try await scans.claimPending(now: base, leaseDuration: 30, limit: 1).first)
-            try await scans.complete(scan, result: .passed, now: base)
-            let sender = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
-                store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { base })
-            guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "media session clock", media: [.init(mediaID: downloadMedia)])) else { throw RoomWriteStoreError.corruptPersistenceState }
-            #expect(try await count("im.user_sync_log", on: sql) == 0)
-            let download = try await media.requestDownload(requesterUserID: senderID, deviceID: device, mediaID: downloadMedia, expiresAt: base.addingTimeInterval(600), now: base)
-            let downloads = PostgresMediaDownloadSessionStore(database: database)
-            func claimDownload(at time: Date, duration: TimeInterval = 30) async throws -> ClaimedMediaDownload {
-                try await downloads.claimDownload(requesterUserID: senderID, deviceID: device, downloadSessionID: download.downloadSessionID, now: time, leaseDuration: duration)
-            }
-            func snapshot() async throws -> String {
-                struct State: Decodable { let value: String }
-                return try #require(try await sql.raw("""
-                    SELECT jsonb_build_object(
-                        'media', (SELECT jsonb_agg(to_jsonb(r) ORDER BY media_id) FROM im.media_objects r),
-                        'catalog', (SELECT jsonb_agg(to_jsonb(r) ORDER BY media_id) FROM im.resource_catalog r),
-                        'uploads', (SELECT jsonb_agg(to_jsonb(r) ORDER BY session_id) FROM im.resource_upload_sessions r),
-                        'downloads', (SELECT jsonb_agg(to_jsonb(r) ORDER BY download_session_id) FROM im.media_download_grants r)
-                    )::text AS value
-                    """).first(decoding: State.self)).value
-            }
-            let badDates = [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e14, -1e14, -1e12].map { Date(timeIntervalSince1970: $0) }
-            let initial = try await snapshot()
-            for invalid in badDates {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await claimDownload(at: invalid) }
-            }
-            for duration in [Double.infinity, .greatestFiniteMagnitude, .leastNonzeroMagnitude, 0.000000001] {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await claimDownload(at: base, duration: duration) }
-            }
-            for duration in [Double.nan, 0, -1] {
-                await #expect(throws: MediaDownloadSessionStoreError.invalidRequest) { try await claimDownload(at: base, duration: duration) }
-            }
-            let upper = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 10)
-            await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await claimDownload(at: upper) }
-            #expect(try await snapshot() == initial)
-            let firstDownload = try await claimDownload(at: base)
-            let claimed = try await snapshot()
-            for invalid in badDates {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await downloads.completeDownload(firstDownload, now: invalid) }
-                #expect(try await snapshot() == claimed)
-            }
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) { try await claimDownload(at: base.addingTimeInterval(29)) }
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) { try await downloads.completeDownload(firstDownload, now: base.addingTimeInterval(30)) }
-            #expect(try await snapshot() == claimed)
-            let nextDownload = try await claimDownload(at: base.addingTimeInterval(30))
-            #expect(nextDownload.claimToken != firstDownload.claimToken)
-            let reclaimed = try await snapshot()
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) { try await downloads.completeDownload(firstDownload, now: badDates[0]) }
-            try await downloads.releaseDownload(firstDownload)
-            #expect(try await snapshot() == reclaimed)
-            try await downloads.releaseDownload(nextDownload)
-            struct Provider: MediaObjectProvider {
-                func issueDownloadTarget(mediaID: MediaID, expiresAt: Date) async throws -> ResourceTransferPlan {
-                    try resourceDownloadTestPlan(url: URL(string: "https://media.invalid/download")!, expiresAt: expiresAt, expectedByteCount: 42)
-                }
-            }
-            let clock = TestSequenceClock([base.addingTimeInterval(60)])
-            let downloadService = try MediaProviderSessionService(store: downloads, provider: Provider(), now: { clock.now() })
-            for (index, invalid) in badDates.enumerated() {
-                // Signing succeeds, then the completion clock becomes invalid.
-                // The service must release its exact claim so a healthy retry works.
-                clock.set([base.addingTimeInterval(60), base.addingTimeInterval(60), invalid])
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await downloadService.exchangeDownload(actorUserID: senderID, deviceID: device, downloadSessionID: download.downloadSessionID) }
-                for table in ["media_download_grants"] {
-                    #expect(try await sql.raw("SELECT state = 'pending' AND claim_token IS NULL AND lease_expires_at IS NULL AND redeemed_at IS NULL AND retry_count = \(bind: Int64(index + 3)) AS exists FROM im.\(unsafeRaw: table)").first(decoding: ExistsRow.self)?.exists == true)
-                }
-            }
-            clock.set([base.addingTimeInterval(61)])
-            #expect(try await downloadService.exchangeDownload(actorUserID: senderID, deviceID: device, downloadSessionID: download.downloadSessionID).expiresAt == download.expiresAt)
-            for table in ["media_download_grants"] {
-                #expect(try await sql.raw("SELECT state = 'consumed' AND claim_token IS NULL AND lease_expires_at IS NULL AND redeemed_at = \(bind: base.addingTimeInterval(61)) AS exists FROM im.\(unsafeRaw: table)").first(decoding: ExistsRow.self)?.exists == true)
-            }
-            let completed = try await snapshot()
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) { try await claimDownload(at: base.addingTimeInterval(62)) }
-            try await downloads.releaseDownload(firstDownload)
-            #expect(try await snapshot() == completed)
-            #expect(try await count("im.messages", on: sql) == 1)
-            #expect(try await count("im.message_media_references", on: sql) == 1)
         }
     }
 

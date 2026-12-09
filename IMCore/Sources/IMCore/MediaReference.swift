@@ -80,25 +80,6 @@ public struct MediaPresentation: Hashable, Codable, Sendable {
     }
 }
 
-/// 经授权取得的不透明短期下载会话，媒体服务将其换取具体对象目标。
-///
-/// 对象地址及 Bearer 凭证不属于持久聊天状态。
-public struct MediaDownloadGrant: Equatable, Sendable {
-    /// 授权关联的媒体身份。
-    public let mediaID: MediaID
-    /// 不透明下载会话身份。
-    public let downloadSessionID: MediaDownloadSessionID
-    /// 下载会话期限。
-    public let expiresAt: Date
-
-    /// 保存下载会话字段，不读取时钟或检查当前可见性。
-    public init(mediaID: MediaID, downloadSessionID: MediaDownloadSessionID, expiresAt: Date) {
-        self.mediaID = mediaID
-        self.downloadSessionID = downloadSessionID
-        self.expiresAt = expiresAt
-    }
-}
-
 /// 已认证边缘返回的临时下载计划；不可写入消息、投影、journal、备份或日志。
 /// 下载只接受完整 GET，并要求长度和摘要，解码与普通构造使用同一校验。
 public enum MediaImagePreviewSize: Int, Codable, Sendable { case thumbnail = 320, large = 1280 }

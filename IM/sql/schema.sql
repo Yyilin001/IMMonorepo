@@ -712,35 +712,6 @@ CREATE TABLE im.group_join_submission_receipts (
         OR (disposition IN ('already_member', 'unavailable', 'rate_limited', 'permission_denied') AND target_request_id IS NULL))
 );
 
-CREATE TABLE im.media_download_grants (
-    download_session_id uuid NOT NULL,
-    media_id uuid NOT NULL,
-    user_id uuid NOT NULL,
-    device_id uuid NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    claim_token uuid,
-    lease_expires_at timestamp with time zone,
-    retry_count bigint DEFAULT 0 NOT NULL,
-    redeemed_at timestamp with time zone,
-    created_at timestamp with time zone NOT NULL,
-    message_room_id uuid,
-    message_id uuid,
-    owner_shard_id text,
-    owner_epoch bigint,
-    CONSTRAINT media_download_grants_scope_check CHECK (
-        (message_room_id IS NULL AND message_id IS NULL AND owner_shard_id IS NULL AND owner_epoch IS NULL)
-        OR (message_room_id IS NOT NULL AND message_id IS NOT NULL AND owner_shard_id IS NOT NULL
-            AND length(btrim(owner_shard_id)) > 0 AND owner_epoch IS NOT NULL AND owner_epoch >= 0)
-    ),
-    CONSTRAINT media_download_grants_check CHECK ((expires_at > created_at)),
-    CONSTRAINT media_download_grants_check1 CHECK (((state = 'claimed'::text) = (claim_token IS NOT NULL))),
-    CONSTRAINT media_download_grants_check2 CHECK (((state = 'claimed'::text) = (lease_expires_at IS NOT NULL))),
-    CONSTRAINT media_download_grants_check3 CHECK (((state = 'consumed'::text) = (redeemed_at IS NOT NULL))),
-    CONSTRAINT media_download_grants_retry_count_check CHECK ((retry_count >= 0)),
-    CONSTRAINT media_download_grants_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'consumed'::text])))
-);
-
 CREATE TABLE im.media_objects (
     media_id uuid NOT NULL,
     owner_user_id uuid NOT NULL,
@@ -2807,9 +2778,6 @@ CREATE INDEX group_join_requests_applicant_history_idx ON im.group_join_requests
 ALTER TABLE ONLY im.group_join_requests
     ADD CONSTRAINT group_join_requests_reviewer_decision_key UNIQUE (decided_by_user_id, decision_operation_id);
 
-ALTER TABLE ONLY im.media_download_grants
-    ADD CONSTRAINT media_download_grants_pkey PRIMARY KEY (download_session_id);
-
 ALTER TABLE ONLY im.media_objects
     ADD CONSTRAINT media_objects_pkey PRIMARY KEY (media_id);
 
@@ -3112,10 +3080,6 @@ CREATE INDEX group_join_requests_applicant_pending_idx ON im.group_join_requests
 
 
 
-CREATE INDEX media_download_grants_claim_idx ON im.media_download_grants USING btree (state, lease_expires_at, expires_at) WHERE (state <> 'consumed'::text);
-
-CREATE INDEX media_download_grants_expiry_idx ON im.media_download_grants USING btree (expires_at);
-
 CREATE INDEX media_objects_owner_state_idx ON im.media_objects USING btree (owner_user_id, state, expires_at);
 
 CREATE INDEX media_purge_outbox_claim_idx ON im.media_purge_outbox USING btree (state, next_attempt_at, lease_expires_at, created_at) WHERE (state = ANY (ARRAY['pending'::text, 'claimed'::text]));
@@ -3343,24 +3307,6 @@ ALTER TABLE ONLY im.group_join_requests
 
 ALTER TABLE ONLY im.group_join_requests
     ADD CONSTRAINT group_join_requests_room_id_fkey FOREIGN KEY (room_id) REFERENCES im.group_rooms(room_id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY im.media_download_grants
-    ADD CONSTRAINT media_download_grants_media_id_fkey FOREIGN KEY (media_id) REFERENCES im.media_objects(media_id);
-
-CREATE FUNCTION im.reject_media_download_grant_identity_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF ROW(NEW.download_session_id, NEW.media_id, NEW.user_id, NEW.device_id, NEW.expires_at, NEW.created_at,
-           NEW.message_room_id, NEW.message_id, NEW.owner_shard_id, NEW.owner_epoch)
-       IS DISTINCT FROM ROW(OLD.download_session_id, OLD.media_id, OLD.user_id, OLD.device_id, OLD.expires_at, OLD.created_at,
-           OLD.message_room_id, OLD.message_id, OLD.owner_shard_id, OLD.owner_epoch)
-       OR (OLD.state = 'consumed' AND NEW IS DISTINCT FROM OLD) THEN
-        RAISE EXCEPTION 'media download grant identity is immutable' USING ERRCODE = '23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER media_download_grants_identity BEFORE UPDATE ON im.media_download_grants
-    FOR EACH ROW EXECUTE FUNCTION im.reject_media_download_grant_identity_mutation();
 
 ALTER TABLE ONLY im.media_purge_outbox
     ADD CONSTRAINT media_purge_outbox_media_id_fkey FOREIGN KEY (media_id) REFERENCES im.media_objects(media_id);

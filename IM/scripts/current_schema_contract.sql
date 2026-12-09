@@ -444,24 +444,6 @@ AND to_regclass('im.device_room_progress') IS NOT NULL
  AND c.contype = 'f' AND c.convalidated AND c.confrelid = to_regclass('im.rooms')
  AND c.confdeltype = 'r' AND cardinality(c.conkey) = 1
  AND c.conkey[1] = (SELECT attnum FROM pg_attribute WHERE attrelid = c.conrelid AND attname = 'room_id')
-)) AND (((
- SELECT count(*) = 4 AND count(*) FILTER (WHERE is_nullable = 'YES') = 4
- FROM information_schema.columns WHERE table_schema = 'im' AND table_name = 'media_download_grants'
- AND (column_name, udt_name) IN (('message_room_id','uuid'), ('message_id','uuid'), ('owner_shard_id','text'), ('owner_epoch','int8'))
-) AND EXISTS (
- SELECT 1 FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace
- WHERE n.nspname = 'im' AND r.relname = 'media_download_grants'
- AND c.conname = 'media_download_grants_scope_check' AND c.convalidated AND c.contype = 'c'
- AND pg_get_constraintdef(c.oid) = 'CHECK ((((message_room_id IS NULL) AND (message_id IS NULL) AND (owner_shard_id IS NULL) AND (owner_epoch IS NULL)) OR ((message_room_id IS NOT NULL) AND (message_id IS NOT NULL) AND (owner_shard_id IS NOT NULL) AND (length(btrim(owner_shard_id)) > 0) AND (owner_epoch IS NOT NULL) AND (owner_epoch >= 0))))'
-) AND EXISTS (
- SELECT 1 FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid JOIN pg_namespace n ON n.oid = r.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
- WHERE n.nspname = 'im' AND r.relname = 'media_download_grants'
- AND t.tgname = 'media_download_grants_identity' AND t.tgtype = 19 AND t.tgenabled = 'O' AND NOT t.tgisinternal
- AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = '7e371b5f666d2e9d466345a5efd112e9d214149a739e287246232638c29e5cb6'
-) AND NOT EXISTS (
- SELECT 1 FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace
- WHERE n.nspname = 'im' AND r.relname = 'media_download_grants' AND c.contype = 'f'
- AND c.confrelid = to_regclass('im.auth_devices')
 )) AND ((
  SELECT count(*) = 9 AND count(*) FILTER (WHERE is_nullable = 'NO') = 8
  FROM information_schema.columns WHERE table_schema = 'im' AND table_name = 'forward_work_replay_audit'

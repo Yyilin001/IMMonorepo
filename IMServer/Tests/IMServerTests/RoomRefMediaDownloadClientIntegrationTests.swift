@@ -53,11 +53,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
             }
             let localProvider = MediaProviderProbe { _ in }
-            let local = MediaEdgeDownloadService(media: .init(
-                store: PostgresMediaStore(database: controlDB)),
-                providerSessions: try .init(
-                    store: PostgresMediaDownloadSessionStore(database: controlDB),
-                    provider: localProvider))
+            let local = MediaEdgeDownloadService(
+                store: PostgresMediaStore(database: controlDB),
+                provider: localProvider
+            )
             let client = RoomRefMediaDownloadClient(local: local,
                 rooms: PostgresRoomShardRouter(database: controlDB),
                 owners: ["room-b": .init(database: ownerDB, provider: provider)],
@@ -68,22 +67,18 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let target = try await client.downloadTarget(actorUserID: user,
                     deviceID: device, mediaID: media, message: location)
                 #expect(target.url.scheme == "https")
-                #expect(try await count("im.media_download_grants WHERE state = 'consumed'", on: ownerSQL) == 1)
             } else if scenario == "deadline-exceeded" {
                 await #expect(throws: RoomCallFailure.notAccepted(.deadlineExceeded)) {
                     try await client.downloadTarget(actorUserID: user,
                         deviceID: device, mediaID: media, message: location)
                 }
-                #expect(try await count("im.media_download_grants WHERE state = 'pending'", on: ownerSQL) == 1)
             } else {
                 await #expect(throws: MediaStoreError.downloadNotAuthorized) {
                     try await client.downloadTarget(actorUserID: user,
                         deviceID: device, mediaID: media, message: location)
                 }
-                #expect(try await count("im.media_download_grants WHERE state = 'pending'", on: ownerSQL) == 1)
-                #expect(try await count("im.media_download_grants WHERE state = 'consumed'", on: ownerSQL) == 0)
             }
-            #expect(await visibility.calls >= (scenario == "device-revoked" || scenario == "deadline-exceeded" ? 3 : 4))
+            #expect(await visibility.calls == (scenario == "device-revoked" || scenario == "deadline-exceeded" ? 1 : 2))
             #expect(await provider.calls == 1)
         }
     }

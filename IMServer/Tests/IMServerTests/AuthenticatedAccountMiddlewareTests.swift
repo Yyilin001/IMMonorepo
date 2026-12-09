@@ -49,6 +49,7 @@ struct AuthenticatedAccountMiddlewareTests {
             routes.post("api", "profile-presentations", "groups", ":room", "nickname", "operations", "recover") { _ in Response(status: .ok) }
             routes.post("api", "resource-uploads") { _ in Response(status: .ok) }
             routes.post("api", "resource-imports") { _ in Response(status: .ok) }
+            routes.get("api", "resource-downloads", ":mediaID") { _ in Response(status: .ok) }
             routes.get("api", "resource-bytes", ":placementID") { _ in Response(status: .ok) }
             routes.post("api", "rooms", ":roomID", "resources", "query") { _ in Response(status: .ok) }
             routes.post("api", "group-creation-operations", "begin") { _ in Response(status: .ok) }
@@ -67,6 +68,7 @@ struct AuthenticatedAccountMiddlewareTests {
                 (.post, "api/profile-presentations/groups/00000000-0000-0000-0000-000000000001/nickname/operations/recover"),
                 (.post, "api/resource-uploads"),
                 (.post, "api/resource-imports"),
+                (.get, "api/resource-downloads/00000000-0000-0000-0000-000000000004"),
                 (.get, "api/resource-bytes/00000000-0000-0000-0000-000000000003"),
                 (.post, "api/rooms/00000000-0000-0000-0000-000000000001/resources/query"),
                 (.post, "api/group-creation-operations/begin"),
@@ -85,10 +87,10 @@ struct AuthenticatedAccountMiddlewareTests {
             #expect(charges.map(\.scope) == [
                 "profile", "profile-recovery", "personal-preference-recovery",
                 "profile-presentations", "contact-alias-recovery", "group-nickname-recovery",
-                "resource", "resource", "resource", "resource", "group-creations",
+                "resource", "resource", "resource", "resource", "resource", "group-creations",
                 "devices", "push", "push", "push",
             ])
-            #expect(charges.map(\.cost) == [3, 3, 3, 6, 3, 3, 5, 5, 5, 3, 3, 2, 1, 3, 3])
+            #expect(charges.map(\.cost) == [3, 3, 3, 6, 3, 3, 5, 5, 5, 5, 3, 3, 2, 1, 3, 3])
         }
     }
 

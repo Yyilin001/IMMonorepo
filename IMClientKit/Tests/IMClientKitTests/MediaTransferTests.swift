@@ -20,7 +20,7 @@ struct MediaTransferTests {
             expiresAt: Date().addingTimeInterval(60), expectedByteCount: 3, checksum: checksum)
         let preview = try ResourceVariantDescriptor(key: .init(resource: .init(home: .room(room), mediaID: media),
             rendition: .derived(id: .init(uuid: UUID()), version: .init(1))), checksum: checksum, byteCount: 3)
-        let endpoint = try #require(URL(string: "https://edge.invalid/api/media"))
+        let endpoint = try #require(URL(string: "https://edge.invalid/api/resource-downloads"))
         let response = try #require(HTTPURLResponse(url: endpoint, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type":"application/json"]))
         let transport = RecordingEdgeTransport(result: .success((try JSONEncoder().encode(MediaDownloadTargetEnvelope(plan: plan, preview: valid ? preview : nil)), response)))
         let resolver = try HTTPMediaDownloadTargetResolver(endpoint: endpoint,
@@ -85,7 +85,7 @@ struct MediaTransferTests {
     }
     @Test("structured object credentials are vendor-neutral and never forward the account token", arguments:["valid","account-token","missing-plan"])
     func resourcePlanCredentials(_ mode:String) async throws {
-        let endpoint=try #require(URL(string:"https://account.invalid/api/media"))
+        let endpoint=try #require(URL(string:"https://account.invalid/api/resource-downloads"))
         let objectURL=try #require(URL(string:"https://independent-edge.invalid/object"))
         let credential=mode == "account-token" ? "Bearer account-secret" : "Bearer object-capability"
         let plan=try ResourceTransferPlan(mode:.httpGet,url:objectURL,
@@ -184,7 +184,7 @@ struct MediaTransferTests {
             headers: [.init(name: "X-Object-Ticket", value: "opaque")], expiresAt: expiry,
             expectedByteCount: 9, checksum: .init(value: String(repeating: "a", count: 64))))
         let credentials = FixedMediaEdgeCredentials(accessToken: "access-token", deviceID: try .init("device"))
-        let edgeResponseURL = try #require(URL(string: "https://edge.invalid/api/media/media"))
+        let edgeResponseURL = try #require(URL(string: "https://edge.invalid/api/resource-downloads/media"))
         let edgeResponse = try #require(HTTPURLResponse(
             url: edgeResponseURL,
             statusCode: 200,
@@ -199,7 +199,7 @@ struct MediaTransferTests {
             ))
         )
         let resolver = try HTTPMediaDownloadTargetResolver(
-            endpoint: #require(URL(string: "https://edge.invalid/api/media")),
+            endpoint: #require(URL(string: "https://edge.invalid/api/resource-downloads")),
             credentials: credentials,
             transport: transport
         )
@@ -212,7 +212,7 @@ struct MediaTransferTests {
         #expect(target.expectedByteCount == 9)
         let request = try #require(await transport.lastRequest())
         #expect(request.httpMethod == "GET")
-        #expect(request.url?.path == "/api/media/media")
+        #expect(request.url?.path == "/api/resource-downloads/media")
         let query = URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems
         #expect(query == (scoped ? [.init(name: "room_id", value: location.roomID.rawValue), .init(name: "message_id", value: location.messageID.rawValue)] : nil))
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer access-token")
@@ -224,7 +224,7 @@ struct MediaTransferTests {
     func edgeResolverRejectsInsecureEndpoint() throws {
         #expect(throws: ClientMediaTransferError.invalidMediaEdgeEndpoint) {
             _ = try HTTPMediaDownloadTargetResolver(
-                endpoint: #require(URL(string: "http://edge.invalid/api/media")),
+                endpoint: #require(URL(string: "http://edge.invalid/api/resource-downloads")),
                 credentials: FixedMediaEdgeCredentials(accessToken: "access-token", deviceID: try .init("device"))
             )
         }

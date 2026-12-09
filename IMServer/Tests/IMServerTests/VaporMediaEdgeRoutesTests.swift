@@ -16,18 +16,18 @@ struct VaporMediaEdgeRoutesTests {
         try await withApp { app in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let mediaID = try MediaID("media")
-            let sessionID = try MediaDownloadSessionID("session")
-            let mediaStore = RouteMediaStore(grant: .init(mediaID: mediaID, downloadSessionID: sessionID, expiresAt: now.addingTimeInterval(30)))
-            let sessionStore = RouteSessionStore(claim: .init(mediaID: mediaID, downloadSessionID: sessionID, expiresAt: now.addingTimeInterval(30), claimToken: UUID()))
+            let mediaStore = RouteMediaStore()
             let target = try resourceDownloadTestPlan(
                 url: try #require(URL(string: "https://provider.invalid/object")),
                 headers: ["x-oss-meta-provider": "opaque"],
                 expiresAt: now.addingTimeInterval(20),
                 expectedByteCount: 5
             )
-            let edge = try MediaEdgeDownloadService(
-                media: .init(store: mediaStore, downloadLimits: try .init(grantLifetime: 30), now: { now }),
-                providerSessions: .init(store: sessionStore, provider: RouteProvider(target: target), now: { now })
+            let edge = MediaEdgeDownloadService(
+                store: mediaStore,
+                provider: RouteProvider(target: target),
+                downloadLimits: try .init(grantLifetime: 30),
+                now: { now }
             )
             VaporMediaEdgeRoutes(
                 authenticator: RouteAuthenticator(result: .success(try .init("user"))),
@@ -38,7 +38,7 @@ struct VaporMediaEdgeRoutesTests {
                 let response = try await client.send(.get, headers: [
                 .authorization: "Bearer access-token",
                 HTTPField.Name("X-IM-Device-ID")!: "device",
-            ], to: "api/media/media")
+            ], to: "api/resource-downloads/media")
                 #expect(response.status == .ok)
                 #expect(response.headers[.cacheControl] == "no-store")
                 #expect(response.headers[.pragma] == "no-cache")
@@ -51,8 +51,7 @@ struct VaporMediaEdgeRoutesTests {
                 #expect(envelope.plan.url.absoluteString == "https://provider.invalid/object")
                 #expect(envelope.plan.expectedByteCount == 5)
             }
-            #expect(await mediaStore.requests() == [mediaID])
-            #expect(await sessionStore.completions() == [sessionID])
+            #expect(await mediaStore.requests() == [mediaID, mediaID])
         }
     }
 
@@ -75,7 +74,7 @@ struct VaporMediaEdgeRoutesTests {
             try await app.testing { client in
                 let response = try await client.send(.get, headers: [
                 .authorization: "Bearer access-token", HTTPField.Name("X-IM-Device-ID")!: "device",
-            ], to: URI(string: "api/media/media?\(query)"))
+            ], to: URI(string: "api/resource-downloads/media?\(query)"))
                 #expect(response.status == (scenario == "valid" ? .ok : .badRequest))
             }
             #expect(await resolver.locations == (scenario == "valid" ? [.init(roomID: room, messageID: message)] : []))
@@ -85,9 +84,9 @@ struct VaporMediaEdgeRoutesTests {
     @Test("missing or invalid authentication is rejected before the media handler")
     func routeRejectsUnauthenticatedRequest() async throws {
         try await withApp { app in
-            let edge = try MediaEdgeDownloadService(
-                media: .init(store: UnusedMediaStore()),
-                providerSessions: .init(store: UnusedSessionStore(), provider: UnusedProvider())
+            let edge = MediaEdgeDownloadService(
+                store: UnusedMediaStore(),
+                provider: UnusedProvider()
             )
             VaporMediaEdgeRoutes(
                 authenticator: RouteAuthenticator(result: .failure(RouteAuthenticationFailure.unauthenticated)),
@@ -95,14 +94,14 @@ struct VaporMediaEdgeRoutesTests {
             ).register(on: app)
 
             try await app.testing { client in
-                let response = try await client.send(.get, to: "api/media/media")
+                let response = try await client.send(.get, to: "api/resource-downloads/media")
                 #expect(response.status == .unauthorized)
             }
             try await app.testing { client in
                 let response = try await client.send(.get, headers: [
                 .authorization: "Bearer invalid",
                 HTTPField.Name("X-IM-Device-ID")!: "device",
-            ], to: "api/media/media")
+            ], to: "api/resource-downloads/media")
                 #expect(response.status == .unauthorized)
             }
         }
@@ -111,9 +110,9 @@ struct VaporMediaEdgeRoutesTests {
     @Test("authorization denial is an opaque not-found response")
     func routeDoesNotExposeMediaAuthorizationFailure() async throws {
         try await withApp { app in
-            let edge = try MediaEdgeDownloadService(
-                media: .init(store: DenyingMediaStore()),
-                providerSessions: .init(store: UnusedSessionStore(), provider: UnusedProvider())
+            let edge = MediaEdgeDownloadService(
+                store: DenyingMediaStore(),
+                provider: UnusedProvider()
             )
             VaporMediaEdgeRoutes(
                 authenticator: RouteAuthenticator(result: .success(try .init("user"))),
@@ -124,7 +123,7 @@ struct VaporMediaEdgeRoutesTests {
                 let response = try await client.send(.get, headers: [
                 .authorization: "Bearer access-token",
                 HTTPField.Name("X-IM-Device-ID")!: "device",
-            ], to: "api/media/media")
+            ], to: "api/resource-downloads/media")
                 #expect(response.status == .notFound)
             }
         }
@@ -134,19 +133,11 @@ struct VaporMediaEdgeRoutesTests {
     func routeDoesNotExposeProviderFailure() async throws {
         try await withApp { app in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let mediaID = try MediaID("media")
-            let sessionID = try MediaDownloadSessionID("session")
-            let edge = try MediaEdgeDownloadService(
-                media: .init(
-                    store: RouteMediaStore(grant: .init(mediaID: mediaID, downloadSessionID: sessionID, expiresAt: now.addingTimeInterval(30))),
-                    downloadLimits: try .init(grantLifetime: 30),
-                    now: { now }
-                ),
-                providerSessions: .init(
-                    store: RouteSessionStore(claim: .init(mediaID: mediaID, downloadSessionID: sessionID, expiresAt: now.addingTimeInterval(30), claimToken: UUID())),
-                    provider: InsecureRouteProvider(),
-                    now: { now }
-                )
+            let edge = MediaEdgeDownloadService(
+                store: RouteMediaStore(),
+                provider: InsecureRouteProvider(),
+                downloadLimits: try .init(grantLifetime: 30),
+                now: { now }
             )
             VaporMediaEdgeRoutes(
                 authenticator: RouteAuthenticator(result: .success(try .init("user"))),
@@ -157,7 +148,7 @@ struct VaporMediaEdgeRoutesTests {
                 let response = try await client.send(.get, headers: [
                 .authorization: "Bearer access-token",
                 HTTPField.Name("X-IM-Device-ID")!: "device",
-            ], to: "api/media/media")
+            ], to: "api/resource-downloads/media")
                 #expect(response.status == .serviceUnavailable)
             }
         }
@@ -165,21 +156,9 @@ struct VaporMediaEdgeRoutesTests {
 }
 
 private actor RouteMediaStore: MediaStore {
-    private let grant: MediaDownloadGrant
     private var received: [MediaID] = []
-    init(grant: MediaDownloadGrant) { self.grant = grant }
-    func requestDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID: MediaID, expiresAt _: Date, now _: Date) -> MediaDownloadGrant { received.append(mediaID); return grant }
+    func authorizeDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID: MediaID) { received.append(mediaID) }
     func requests() -> [MediaID] { received }
-}
-
-private actor RouteSessionStore: MediaDownloadSessionStore {
-    private let claim: ClaimedMediaDownload
-    private var completed: [MediaDownloadSessionID] = []
-    init(claim: ClaimedMediaDownload) { self.claim = claim }
-    func claimDownload(requesterUserID _: UserID, deviceID _: DeviceID, downloadSessionID _: MediaDownloadSessionID, now _: Date, leaseDuration _: TimeInterval) -> ClaimedMediaDownload { claim }
-    func completeDownload(_ claim: ClaimedMediaDownload, now _: Date) { completed.append(claim.downloadSessionID) }
-    func releaseDownload(_: ClaimedMediaDownload) {}
-    func completions() -> [MediaDownloadSessionID] { completed }
 }
 
 private struct RouteProvider: MediaObjectProvider {
@@ -203,17 +182,11 @@ private struct RouteAuthenticator: GatewayAuthenticator {
 private typealias RouteAuthenticationFailure = GatewayAuthenticationError
 
 private actor UnusedMediaStore: MediaStore {
-    func requestDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID _: MediaID, expiresAt _: Date, now _: Date) -> MediaDownloadGrant { fatalError("unused") }
+    func authorizeDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID _: MediaID) { fatalError("unused") }
 }
 
 private actor DenyingMediaStore: MediaStore {
-    func requestDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID _: MediaID, expiresAt _: Date, now _: Date) throws -> MediaDownloadGrant { throw MediaStoreError.downloadNotAuthorized }
-}
-
-private actor UnusedSessionStore: MediaDownloadSessionStore {
-    func claimDownload(requesterUserID _: UserID, deviceID _: DeviceID, downloadSessionID _: MediaDownloadSessionID, now _: Date, leaseDuration _: TimeInterval) -> ClaimedMediaDownload { fatalError("unused") }
-    func completeDownload(_: ClaimedMediaDownload, now _: Date) {}
-    func releaseDownload(_: ClaimedMediaDownload) {}
+    func authorizeDownload(requesterUserID _: UserID, deviceID _: DeviceID, mediaID _: MediaID) throws { throw MediaStoreError.downloadNotAuthorized }
 }
 
 private struct UnusedProvider: MediaObjectProvider {

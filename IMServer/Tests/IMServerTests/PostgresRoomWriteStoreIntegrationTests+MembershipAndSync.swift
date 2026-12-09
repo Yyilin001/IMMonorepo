@@ -1315,60 +1315,29 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).run()
             #expect(try await count("im.user_sync_log", on: sql) == 0)
 
-            let download = try await mediaStore.requestDownload(
+            try await mediaStore.authorizeDownload(
                 requesterUserID: senderID,
                 deviceID: deviceID,
-                mediaID: availableID,
-                expiresAt: now.addingTimeInterval(60),
-                now: now.addingTimeInterval(6)
-            )
-            #expect(download.mediaID == availableID)
-            #expect(download.expiresAt == now.addingTimeInterval(60))
-            let downloadSessions = PostgresMediaDownloadSessionStore(database: resources.database(.psql))
-            let claimedDownload = try await downloadSessions.claimDownload(
-                requesterUserID: senderID,
-                deviceID: deviceID,
-                downloadSessionID: download.downloadSessionID,
-                now: now.addingTimeInterval(6),
-                leaseDuration: 10
-            )
-            try await downloadSessions.completeDownload(claimedDownload, now: now.addingTimeInterval(7))
-            let consumedGrant = try #require(try await sql.raw("SELECT state FROM im.media_download_grants WHERE download_session_id = \(bind: UUID(uuidString: download.downloadSessionID.rawValue)!)").first(decoding: PushStateRow.self))
-            #expect(consumedGrant.state == "consumed")
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                _ = try await downloadSessions.claimDownload(requesterUserID: senderID, deviceID: deviceID, downloadSessionID: download.downloadSessionID, now: now.addingTimeInterval(8), leaseDuration: 10)
-            }
-            let unexchangedDownload = try await mediaStore.requestDownload(
-                requesterUserID: senderID,
-                deviceID: deviceID,
-                mediaID: availableID,
-                expiresAt: now.addingTimeInterval(60),
-                now: now.addingTimeInterval(8)
+                mediaID: availableID
             )
 
             await #expect(throws: MediaStoreError.mediaUnavailable) {
                 _ = try await service.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: try .init("00000000-0000-0000-0000-000000000096"), text: "", media: [.init(mediaID: unavailableID)]))
             }
 
-            // A newly-issued grant must fail after a withdrawal even though a
-            // previously handed-off provider target may naturally expire.
+            // Authorization must fail immediately after a withdrawal.
             try await sql.raw("UPDATE im.messages SET withdrawn_at = \(bind: now.addingTimeInterval(7)), withdrawn_by_user_id = \(bind: senderUUID) WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!)").run()
             await #expect(throws: MediaStoreError.downloadNotAuthorized) {
-                _ = try await mediaStore.requestDownload(requesterUserID: senderID, deviceID: deviceID, mediaID: availableID, expiresAt: now.addingTimeInterval(60), now: now.addingTimeInterval(9))
-            }
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                _ = try await downloadSessions.claimDownload(requesterUserID: senderID, deviceID: deviceID, downloadSessionID: unexchangedDownload.downloadSessionID, now: now.addingTimeInterval(9), leaseDuration: 10)
+                try await mediaStore.authorizeDownload(requesterUserID: senderID, deviceID: deviceID, mediaID: availableID)
             }
             try await sql.raw("UPDATE im.messages SET withdrawn_at = NULL, withdrawn_by_user_id = NULL WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!)").run()
 
-            // Removal has the same effect for subsequent grants, while the
-            // row above remains a bounded record of the already-issued grant.
+            // Removal has the same effect for subsequent authorization checks.
             try await sql.raw("UPDATE im.rooms SET membership_revision = 1 WHERE room_id = \(bind: roomUUID)").run()
             try await sql.raw("UPDATE im.room_memberships SET left_revision = 1 WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: senderUUID) AND joined_revision = 0").run()
             await #expect(throws: MediaStoreError.downloadNotAuthorized) {
-                _ = try await mediaStore.requestDownload(requesterUserID: senderID, deviceID: deviceID, mediaID: availableID, expiresAt: now.addingTimeInterval(60), now: now.addingTimeInterval(10))
+                try await mediaStore.authorizeDownload(requesterUserID: senderID, deviceID: deviceID, mediaID: availableID)
             }
-            #expect(try await count("im.media_download_grants", on: sql) == 2)
 
             // Retention changes metadata to a terminal state and emits a
             // provider-owned cleanup task; it does not destroy message or

@@ -20,7 +20,7 @@ public enum SchemaReadiness {
         "sync_snapshot_pages", "device_snapshot_resets", "sync_tokens", "sync_receipts", "push_campaigns",
         "push_device_budgets", "push_wake_outbox", "push_device_endpoints", "push_device_intents",
         "resource_group_avatar_closures", "resource_group_avatars", "resource_group_avatar_operations", "resource_catalog", "resource_forward_outputs", "resource_upload_sessions", "resource_blob_placements", "resource_variants", "resource_imports", "resource_import_holds", "resource_import_source_closures", "resource_storage_migrations",
-        "media_objects", "media_scan_outbox", "media_download_grants", "media_purge_outbox", "message_media_references", "message_mentions", "moderation_operations", "moderation_audit_entries", "content_review_jobs", "content_review_decisions", "content_review_findings", "content_review_cases",
+        "media_objects", "media_scan_outbox", "media_purge_outbox", "message_media_references", "message_mentions", "moderation_operations", "moderation_audit_entries", "content_review_jobs", "content_review_decisions", "content_review_findings", "content_review_cases",
         "room_recovery_topology",
         "device_room_progress",
         "policy_authorization_scopes",
@@ -1181,29 +1181,6 @@ public enum SchemaReadiness {
             )) AS exists
             """).first(decoding: ExistsRow.self), policyContract.exists else {
             throw SchemaReadinessError.unavailableTable("\(schema).group_role_policies[current-policy]")
-        }
-        guard let scopedMediaContract = try await sql.raw("""
-            SELECT ((
-             SELECT count(*) = 4 AND count(*) FILTER (WHERE is_nullable = 'YES') = 4
-             FROM information_schema.columns WHERE table_schema = \(bind: schema) AND table_name = 'media_download_grants'
-             AND (column_name, udt_name) IN (('message_room_id','uuid'), ('message_id','uuid'), ('owner_shard_id','text'), ('owner_epoch','int8'))
-            ) AND EXISTS (
-             SELECT 1 FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace
-             WHERE n.nspname = \(bind: schema) AND r.relname = 'media_download_grants'
-             AND c.conname = 'media_download_grants_scope_check' AND c.convalidated AND c.contype = 'c'
-             AND pg_get_constraintdef(c.oid) = 'CHECK ((((message_room_id IS NULL) AND (message_id IS NULL) AND (owner_shard_id IS NULL) AND (owner_epoch IS NULL)) OR ((message_room_id IS NOT NULL) AND (message_id IS NOT NULL) AND (owner_shard_id IS NOT NULL) AND (length(btrim(owner_shard_id)) > 0) AND (owner_epoch IS NOT NULL) AND (owner_epoch >= 0))))'
-            ) AND EXISTS (
-             SELECT 1 FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid JOIN pg_namespace n ON n.oid = r.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
-             WHERE n.nspname = \(bind: schema) AND r.relname = 'media_download_grants'
-             AND t.tgname = 'media_download_grants_identity' AND t.tgtype = 19 AND t.tgenabled = 'O' AND NOT t.tgisinternal
-             AND encode(sha256(convert_to(replace(p.prosrc,\(bind: schema + "."),'im.'), 'UTF8')), 'hex') = '7e371b5f666d2e9d466345a5efd112e9d214149a739e287246232638c29e5cb6'
-            ) AND NOT EXISTS (
-             SELECT 1 FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace
-             WHERE n.nspname = \(bind: schema) AND r.relname = 'media_download_grants' AND c.contype = 'f'
-             AND c.confrelid = to_regclass(\(bind: "\(schema).auth_devices"))
-            )) AS exists
-            """).first(decoding: ExistsRow.self), scopedMediaContract.exists else {
-            throw SchemaReadinessError.unavailableTable("\(schema).media_download_grants[message-scope]")
         }
         guard let replayContract = try await sql.raw("""
             SELECT ((

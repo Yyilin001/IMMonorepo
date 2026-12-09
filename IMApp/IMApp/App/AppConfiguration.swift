@@ -84,9 +84,9 @@ struct AppConfiguration: Sendable {
     /// 媒体边缘端点。
     ///
     /// 在本地 组合中它与账号服务共用同一 HTTPS 源；
-    /// 生产环境仍保留独立的 `/api/media` 授权边界与部署监听。
+    /// 生产环境仍保留独立的 `/api/resource-downloads` 授权边界与部署监听。
     var mediaEdgeEndpoint: URL {
-        endpoint("api/media")
+        endpoint("api/resource-downloads")
     }
 
     /// 推送端点地址。

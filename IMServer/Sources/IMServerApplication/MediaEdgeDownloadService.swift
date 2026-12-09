@@ -2,6 +2,28 @@ import IMServerContracts
 import Foundation
 import IMCore
 
+/// 对象存储细节所属的边界。
+///
+/// 生产适配器可以使用 S3、CDN 或其他提供方，而不会把提供方凭据泄漏到 IM 权威库或协议中。
+public protocol MediaObjectProvider: Sendable {
+    /// 为指定媒体签发下载目标。
+    ///
+    /// - Parameters:
+    ///   - mediaID: 目标媒体标识。
+    ///   - expiresAt: 目标到期时刻。
+    /// - Returns: 提供方对象目标。
+    /// - Throws: 提供方失败时抛出。
+    func issueDownloadTarget(mediaID: MediaID, expiresAt: Date) async throws -> ResourceTransferPlan
+}
+
+/// 媒体下载可见性校验边界。
+public protocol MediaStore: Sendable {
+    /// 校验已认证用户与设备当前是否有权下载指定媒体。
+    ///
+    /// - Throws: 无可见性或设备失效时抛出 ``MediaStoreError/downloadNotAuthorized``。
+    func authorizeDownload(requesterUserID: UserID, deviceID: DeviceID, mediaID: MediaID) async throws
+}
+
 /// 需认证的媒体边缘下载用例。
 ///
 /// 薄 HTTP 处理层只负责解码设备身份与媒体标识，然后调用本服务；
@@ -32,40 +54,50 @@ public protocol MediaImagePreviewProviding: Sendable {
     func issueImagePreviewTarget(mediaID: MediaID, roomID: RoomID, size: MediaImagePreviewSize, expiresAt: Date) async throws -> MediaDownloadTargetEnvelope
 }
 
-/// 媒体边缘下载的标准实现，串联媒体授权与提供方会话交换。
+/// 媒体边缘下载的标准实现：只读可见性校验 + 签发短期下载计划 + 签发后复检。
 public struct MediaEdgeDownloadService: MediaDownloadTargetResolving {
-    private let media: MediaService
-    private let providerSessions: MediaProviderSessionService
+    private let store: any MediaStore
+    private let provider: any MediaObjectProvider
+    private let downloadLimits: MediaDownloadLimits
+    private let now: @Sendable () -> Date
 
-    /// 组合媒体服务与提供方会话服务。
-    ///
-    /// - Parameters:
-    ///   - media: 负责媒体状态与可见性判断的服务。
-    ///   - providerSessions: 负责把下载会话兑换为提供方目标的服务。
-    public init(media: MediaService, providerSessions: MediaProviderSessionService) {
-        self.media = media
-        self.providerSessions = providerSessions
+    public init(
+        store: any MediaStore,
+        provider: any MediaObjectProvider,
+        downloadLimits: MediaDownloadLimits = .standard,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.store = store
+        self.provider = provider
+        self.downloadLimits = downloadLimits
+        self.now = now
     }
 
-    /// 为某一个已认证设备生成内存中的提供方目标。
-    ///
-    /// 不透明授权凭据只在本用例内部流转，不会返回给聊天客户端，也不写入事件日志或持久化记录。
-    ///
-    /// - Parameters:
-    ///   - actorUserID: 发起下载的用户。
-    ///   - deviceID: 发起下载的设备。
-    ///   - mediaID: 目标媒体标识。
-    ///   - message: 媒体所属消息位置；当前非空即拒绝。
-    /// - Returns: 仅在本进程内使用的提供方对象目标。
-    /// - Throws: `message` 非空时抛出 ``MediaEdgeHTTPHandlerError/messageOwnerUnavailable``；
-    ///   其余错误来自媒体授权或提供方会话兑换。
     public func downloadTarget(actorUserID: UserID, deviceID: DeviceID, mediaID: MediaID, message: MediaMessageLocation? = nil) async throws -> ResourceTransferPlan {
         guard message == nil else { throw MediaEdgeHTTPHandlerError.messageOwnerUnavailable }
-        let grant = try await media.requestDownload(actorUserID: actorUserID, deviceID: deviceID, mediaID: mediaID)
-        return try await providerSessions.exchangeDownload(
-            actorUserID: actorUserID,
-            deviceID: deviceID,
-            downloadSessionID: grant.downloadSessionID
-        )
+        try Task.checkCancellation()
+        try await store.authorizeDownload(requesterUserID: actorUserID, deviceID: deviceID, mediaID: mediaID)
+        let instant = now()
+        guard let expiry = postgresFutureTimestamp(now: instant, interval: downloadLimits.grantLifetime) else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
+        let target = try await provider.issueDownloadTarget(mediaID: mediaID, expiresAt: expiry)
+        try Task.checkCancellation()
+        let completionTime = now()
+        guard postgresTimestampCanEncode(completionTime) else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
+        guard target.mode == .httpGet, target.checksum != nil,
+              target.expiresAt > completionTime, target.expiresAt <= expiry
+        else { throw MediaEdgeHTTPHandlerError.invalidProviderTarget }
+        // 提供方签名期间权限或设备状态可能失效，返回前再次复检。
+        try await store.authorizeDownload(requesterUserID: actorUserID, deviceID: deviceID, mediaID: mediaID)
+        try Task.checkCancellation()
+        let returnedAt = now()
+        guard postgresTimestampCanEncode(returnedAt) else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
+        guard target.expiresAt > returnedAt else { throw MediaStoreError.downloadNotAuthorized }
+        return target
     }
 }

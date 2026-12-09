@@ -3,7 +3,7 @@ import IMServerContracts
 import Foundation
 import IMCore
 
-/// `GET /api/media/{mediaID}` 的框架无关 HTTP 传输适配器。
+/// `GET /api/resource-downloads/{mediaID}` 的框架无关 HTTP 传输适配器。
 ///
 /// Vapor 路由只负责取出已认证的用户与设备，并把本类型的返回值或错误映射为 HTTP 响应。
 /// 本处理器刻意不负责 Bearer 令牌解析，也不持有提供方配置。

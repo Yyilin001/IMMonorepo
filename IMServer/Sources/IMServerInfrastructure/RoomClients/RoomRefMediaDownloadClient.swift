@@ -53,12 +53,15 @@ public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
                     interval: MediaDownloadLimits.standard.grantLifetime) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
-        let store = RoomRefMediaSessions(owner: owner.database, context: context,
-                                         guardrail: guardrail, snapshot: snapshot)
-        let grant = try await store.issue(now: instant, expiresAt: expiry)
-        let sessions = try MediaProviderSessionService(store: store, provider: owner.provider, now: now)
-        let target = try await sessions.exchangeDownload(actorUserID: actorUserID,
-            deviceID: deviceID, downloadSessionID: grant.downloadSessionID)
+        let target = try await owner.provider.issueDownloadTarget(mediaID: mediaID, expiresAt: expiry)
+        try Task.checkCancellation()
+        let completionTime = now()
+        guard postgresTimestampCanEncode(completionTime) else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
+        guard target.mode == .httpGet, target.checksum != nil,
+              target.expiresAt > completionTime, target.expiresAt <= expiry
+        else { throw MediaEdgeHTTPHandlerError.invalidProviderTarget }
         // 提供方签名可能等待网络或存储。等待结束后，
         // 此前获准的快照不能继续充当有效授权。
         try await guardrail.recheck(snapshot)
@@ -66,7 +69,7 @@ public struct RoomRefMediaDownloadClient: MediaDownloadTargetResolving {
         guard postgresTimestampCanEncode(returnedAt) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
-        guard target.expiresAt > returnedAt else { throw MediaProviderSessionError.expiredSession }
+        guard target.expiresAt > returnedAt else { throw MediaStoreError.downloadNotAuthorized }
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline else {
             throw RoomCallFailure.notAccepted(.deadlineExceeded)
@@ -185,99 +188,4 @@ private struct RoomRefMediaGuard: Sendable {
             throw RoomCallFailure.notAccepted(.deadlineExceeded)
         }
     }
-}
-
-/// 只有限定范围的授权生命周期会访问所有者 SQL。
-/// RoomRef 与控制侧检查在每次所有者事务前结束，
-/// 因此没有 SQL 锁跨越房间轮次。
-private struct RoomRefMediaSessions: MediaDownloadSessionStore {
-    let owner: any Database
-    let context: RoomRefMediaContext
-    let guardrail: RoomRefMediaGuard
-    let snapshot: ActorMessageMediaVisibilitySnapshotWire
-
-    func issue(now: Date, expiresAt: Date) async throws -> MediaDownloadGrant {
-        guard postgresTimestampPrecedes(now, expiresAt) else {
-            throw RoomWriteStoreError.corruptPersistenceState
-        }
-        try await guardrail.recheck(snapshot)
-        guard let sql = owner as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
-        let id = UUID()
-        try await sql.raw("""
-            INSERT INTO im.media_download_grants
-                (download_session_id, media_id, user_id, device_id, expires_at, created_at,
-                 message_room_id, message_id, owner_shard_id, owner_epoch)
-            VALUES (\(bind: id), \(bind: context.media), \(bind: context.actor), \(bind: context.device),
-                    \(bind: expiresAt), \(bind: now), \(bind: context.room), \(bind: context.message),
-                    \(bind: context.route.shardID), \(bind: context.route.epoch))
-            """).run()
-        return .init(mediaID: context.mediaID, downloadSessionID: .init(uuid: id), expiresAt: expiresAt)
-    }
-
-    func claimDownload(requesterUserID: UserID, deviceID: DeviceID,
-                       downloadSessionID: MediaDownloadSessionID, now: Date,
-                       leaseDuration: TimeInterval) async throws -> ClaimedMediaDownload {
-        guard requesterUserID.uuidValue == context.actor, deviceID.uuidValue == context.device,
-              let session = downloadSessionID.uuidValue, leaseDuration.isFinite,
-              leaseDuration > 0 else { throw MediaDownloadSessionStoreError.sessionUnavailable }
-        guard let leaseExpiresAt = postgresFutureTimestamp(now: now, interval: leaseDuration) else {
-            throw RoomWriteStoreError.corruptPersistenceState
-        }
-        try await guardrail.recheck(snapshot)
-        guard let sql = owner as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
-        let token = UUID()
-        guard let row = try await sql.raw("""
-            UPDATE im.media_download_grants SET state = 'claimed', claim_token = \(bind: token),
-                lease_expires_at = \(bind: leaseExpiresAt), retry_count = retry_count + 1
-            WHERE download_session_id = \(bind: session) AND media_id = \(bind: context.media)
-              AND user_id = \(bind: context.actor) AND device_id = \(bind: context.device)
-              AND message_room_id = \(bind: context.room) AND message_id = \(bind: context.message)
-              AND owner_shard_id = \(bind: context.route.shardID) AND owner_epoch = \(bind: context.route.epoch)
-              AND expires_at > \(bind: now) AND retry_count < 9223372036854775807
-              AND (state = 'pending' OR (state = 'claimed' AND lease_expires_at <= \(bind: now)))
-            RETURNING expires_at
-            """).first(decoding: RoomRefGrantExpiry.self) else {
-            throw MediaDownloadSessionStoreError.sessionUnavailable
-        }
-        return .init(mediaID: context.mediaID, downloadSessionID: downloadSessionID,
-                     expiresAt: row.expiresAt, claimToken: token)
-    }
-
-    func completeDownload(_ claim: ClaimedMediaDownload, now: Date) async throws {
-        guard claim.mediaID.uuidValue == context.media, let session = claim.downloadSessionID.uuidValue else {
-            throw MediaDownloadSessionStoreError.sessionUnavailable
-        }
-        guard postgresTimestampCanEncode(now) else { throw RoomWriteStoreError.corruptPersistenceState }
-        try await guardrail.recheck(snapshot)
-        guard let sql = owner as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
-        guard try await sql.raw("""
-            UPDATE im.media_download_grants SET state = 'consumed', redeemed_at = \(bind: now),
-                claim_token = NULL, lease_expires_at = NULL
-            WHERE download_session_id = \(bind: session) AND claim_token = \(bind: claim.claimToken)
-              AND media_id = \(bind: context.media) AND user_id = \(bind: context.actor)
-              AND device_id = \(bind: context.device) AND message_room_id = \(bind: context.room)
-              AND message_id = \(bind: context.message) AND owner_shard_id = \(bind: context.route.shardID)
-              AND owner_epoch = \(bind: context.route.epoch) AND state = 'claimed'
-              AND lease_expires_at > \(bind: now) AND expires_at > \(bind: now)
-            RETURNING download_session_id
-            """).first() != nil else { throw MediaDownloadSessionStoreError.sessionUnavailable }
-    }
-
-    func releaseDownload(_ claim: ClaimedMediaDownload) async throws {
-        guard claim.mediaID.uuidValue == context.media, let session = claim.downloadSessionID.uuidValue,
-              let sql = owner as? any SQLDatabase else {
-            throw MediaDownloadSessionStoreError.sessionUnavailable
-        }
-        try await sql.raw("""
-            UPDATE im.media_download_grants SET state = 'pending', claim_token = NULL,
-                lease_expires_at = NULL
-            WHERE download_session_id = \(bind: session) AND state = 'claimed'
-              AND claim_token = \(bind: claim.claimToken)
-            """).run()
-    }
-}
-
-private struct RoomRefGrantExpiry: Decodable {
-    let expiresAt: Date
-    enum CodingKeys: String, CodingKey { case expiresAt = "expires_at" }
 }

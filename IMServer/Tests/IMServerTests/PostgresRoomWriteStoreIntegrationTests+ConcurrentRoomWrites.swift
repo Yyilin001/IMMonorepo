@@ -305,7 +305,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await sourceSQL.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: memberTwoUUID), \(bind: device.uuidValue!), \(bind: now), \(bind: now))").run()
                 let copiedMessage = try #require(try await targetSQL.raw("SELECT message_id AS value FROM im.messages").first(decoding: ForwardInboxUUIDAssertion.self))
                 let downloads = MediaEdgeHTTPHandler(resolver: RoomRefMediaDownloadClient(
-                    local: .init(media: .init(store: PostgresMediaStore(database: sourceDB)), providerSessions: try .init(store: PostgresMediaDownloadSessionStore(database: sourceDB), provider: sourceProvider)),
+                    local: .init(store: PostgresMediaStore(database: sourceDB), provider: sourceProvider),
                     rooms: PostgresRoomShardRouter(database: targetDB), owners: ["room-b": .init(database: targetDB, provider: targetProvider)],
                     controlDatabase: sourceDB, authorization: roomMediaAuthorizationPort(database: targetDB), now: { now }))
                 for (row, value) in zip(mapped, ["first attachment", "second attachment"]) {
@@ -366,7 +366,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 if scenario == "cancel" { try await Task.sleep(for: .seconds(3_600)) }
             }
             let service = RoomRefMediaDownloadClient(
-                local: .init(media: .init(store: PostgresMediaStore(database: controlDB)), providerSessions: try .init(store: PostgresMediaDownloadSessionStore(database: controlDB), provider: provider)),
+                local: .init(store: PostgresMediaStore(database: controlDB), provider: provider),
                 rooms: PostgresRoomShardRouter(database: controlDB), owners: ["room-b": .init(database: ownerDB, provider: signing)],
                 controlDatabase: controlDB, authorization: roomMediaAuthorizationPort(database: ownerDB), now: { clock.now() })
             let handler = MediaEdgeHTTPHandler(resolver: service)
@@ -379,58 +379,27 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 for invalid in badDates {
                     clock.set([invalid])
                     await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await download() }
-                    #expect(try await count("im.media_download_grants", on: ownerSQL) == 0)
                 }
                 let upper = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 10)
                 clock.set([upper])
                 await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await download() }
-                #expect(try await count("im.media_download_grants", on: ownerSQL) == 0)
-                // The grant fits, but a later claim clock cannot represent its lease.
-                clock.set([upper.addingTimeInterval(-120), upper])
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await download() }
-                #expect(try await ownerSQL.raw("SELECT state = 'pending' AND retry_count = 0 AND claim_token IS NULL AND lease_expires_at IS NULL AS exists FROM im.media_download_grants").first(decoding: ExistsRow.self)?.exists == true)
                 #expect(await signing.calls == 0)
-                for (index, invalid) in badDates.enumerated() {
-                    clock.set([now, now, now, invalid])
+                for invalid in badDates {
+                    clock.set([now, invalid])
                     await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await download() }
-                    #expect(try await count("im.media_download_grants WHERE state = 'pending' AND retry_count = 1 AND claim_token IS NULL AND lease_expires_at IS NULL AND redeemed_at IS NULL", on: ownerSQL) == Int64(index + 1))
-                    // A final router clock failure cannot return a target or reopen
-                    // the session already consumed by the provider exchange.
-                    clock.set([now, now, now, now, now, invalid])
+                    clock.set([now, now, invalid])
                     await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await download() }
-                    #expect(try await count("im.media_download_grants WHERE state = 'consumed' AND redeemed_at IS NOT NULL AND claim_token IS NULL", on: ownerSQL) == Int64(index + 1))
                 }
                 clock.set([now])
                 let result = try await download()
                 #expect(try await resource.bytes(at: result.plan.url) == bytes)
-                #expect(try await count("im.media_download_grants WHERE state = 'consumed'", on: ownerSQL) == 9)
-                #expect(try await count("im.media_download_grants WHERE state = 'claimed'", on: ownerSQL) == 0)
-                #expect(try await count("im.media_download_grants", on: controlSQL) == 0)
                 #expect(await signing.calls == 17)
                 return
             }
             if scenario == "standard" || scenario == "room-log" {
                 let result = try await download()
                 #expect(try await resource.bytes(at: result.plan.url) == bytes)
-                #expect(try await ownerSQL.raw("SELECT count(*) AS value FROM im.media_download_grants WHERE state = 'consumed' AND message_room_id = \(bind: room.uuidValue!) AND message_id = \(bind: message.messageID.uuidValue!)").first(decoding: CountRow.self)?.value == 1)
-                #expect(try await count("im.media_download_grants", on: controlSQL) == 0)
                 #expect(await signing.calls == 1)
-                // A consumed URL grant cannot be redirected or reopened, even
-                // by a caller with database write access to the row.
-                await #expect(throws: (any Error).self) {
-                    try await ownerSQL.raw("UPDATE im.media_download_grants SET message_id = \(bind: UUID())").run()
-                }
-                await #expect(throws: (any Error).self) {
-                    try await ownerSQL.raw("UPDATE im.media_download_grants SET state = 'pending', redeemed_at = NULL").run()
-                }
-                await #expect(throws: (any Error).self) {
-                    try await ownerSQL.raw("""
-                        INSERT INTO im.media_download_grants
-                            (download_session_id, media_id, user_id, device_id, expires_at, created_at, message_room_id)
-                        VALUES (\(bind: UUID()), \(bind: media.uuidValue!), \(bind: memberTwoUUID), \(bind: device.uuidValue!),
-                                \(bind: now.addingTimeInterval(60)), \(bind: now), \(bind: room.uuidValue!))
-                        """).run()
-                }
             } else if scenario == "cancel" {
                 let task = Task { try await download() }
                 do {
@@ -443,14 +412,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             } else if scenario == "owner" {
                 await #expect(throws: RoomActorStateError.ownerChanged) { try await download() }
                 #expect(await signing.calls == 0)
-                #expect(try await count("im.media_download_grants", on: ownerSQL) == 0)
             } else {
                 await #expect(throws: MediaStoreError.downloadNotAuthorized) { try await download() }
                 #expect(await signing.calls == (scenario.hasPrefix("provider-") ? 1 : 0))
-            }
-            if scenario.hasPrefix("provider-") || scenario == "cancel" {
-                #expect(try await ownerSQL.raw("SELECT count(*) AS value FROM im.media_download_grants WHERE state = 'pending'").first(decoding: CountRow.self)?.value == 1)
-                #expect(try await ownerSQL.raw("SELECT count(*) AS value FROM im.media_download_grants WHERE state = 'consumed'").first(decoding: CountRow.self)?.value == 0)
             }
         }
     }

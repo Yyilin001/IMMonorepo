@@ -88,7 +88,7 @@ public actor URLSessionMediaEdgeHTTPTransport: ClientMediaEdgeHTTPTransport {
 
 }
 
-/// 面向与框架无关的 `GET /api/media/{mediaID}` 边缘契约的 HTTPS 适配器。
+/// 面向与框架无关的 `GET /api/resource-downloads/{mediaID}` 边缘契约的 HTTPS 适配器。
 ///
 /// 该请求刻意使用 no-store 且不重试：
 /// 新目标必须反映当前的撤回、成员与设备状态。

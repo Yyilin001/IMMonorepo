@@ -218,35 +218,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("Download retry counters allow the final claim and reject exhaustion without writes",
-          arguments: [false, true], 0..<3)
-    func mediaSessionRetryCounterBoundary(reclaim: Bool, index: Int) async throws {
-        try await withSeededRoom { database, sql in
-            let base = Date(timeIntervalSince1970: 1_750_000_000.1234567)
-            let now = base.addingTimeInterval(30)
-            let device = DeviceID(uuid: UUID()), media = MediaID(uuid: UUID())
-            try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at, session_expires_at) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), \(bind: base), \(bind: base), \(bind: Date().addingTimeInterval(3600)))").run()
-            try await prepareDownloadableResource(mediaID: media, device: device, database: database)
-            let grant = try await PostgresMediaStore(database: database).requestDownload(requesterUserID: senderID, deviceID: device, mediaID: media, expiresAt: base.addingTimeInterval(600), now: base)
-            let downloads = PostgresMediaDownloadSessionStore(database: database)
-            if reclaim { _ = try await downloads.claimDownload(requesterUserID: senderID, deviceID: device, downloadSessionID: grant.downloadSessionID, now: base, leaseDuration: 30) }
-            let starting = [Int64(0), Int64.max - 1, Int64.max][index]
-            try await sql.raw("UPDATE im.media_download_grants SET retry_count = \(bind: starting)").run()
-            let initial = try #require(try await sql.raw("SELECT to_jsonb(r)::text AS value FROM im.media_download_grants r").first(decoding: StringValueRow.self)).value
-            if starting == Int64.max {
-                await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                    try await downloads.claimDownload(requesterUserID: senderID, deviceID: device, downloadSessionID: grant.downloadSessionID, now: now, leaseDuration: 30)
-                }
-                #expect(try await sql.raw("SELECT to_jsonb(r)::text AS value FROM im.media_download_grants r").first(decoding: StringValueRow.self)?.value == initial)
-                return
-            }
-            let claim = try await downloads.claimDownload(requesterUserID: senderID, deviceID: device, downloadSessionID: grant.downloadSessionID, now: now, leaseDuration: 30)
-            #expect(claim.mediaID == media && claim.expiresAt == grant.expiresAt)
-            try await downloads.completeDownload(claim, now: now.addingTimeInterval(1))
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.media_download_grants WHERE state = 'consumed' AND retry_count = \(bind: starting + 1) AND redeemed_at = \(bind: now.addingTimeInterval(1)) AND claim_token IS NULL AND lease_expires_at IS NULL").first(decoding: CountRow.self)?.value == 1)
-        }
-    }
-
     @Test("Media workers handle saturated retry counts without blocking healthy work",
           arguments: ["scan-pending", "scan-expired", "purge-pending", "purge-expired"], 0..<6)
     func mediaWorkerRetryCounterBoundary(path: String, index: Int) async throws {
@@ -401,12 +372,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(replay.sessionID == upload.sessionID && replay.expiresAt == saved)
                 #expect(try await sql.raw("SELECT to_jsonb(s)::text AS value FROM im.resource_upload_sessions s").first(decoding: StringValueRow.self)?.value == committed)
             }
-            let downloadMedia = MediaID(uuid: UUID())
-            try await prepareDownloadableResource(mediaID: downloadMedia, device: device, database: database)
-            let download = try await PostgresMediaStore(database: database).requestDownload(requesterUserID: senderID, deviceID: device, mediaID: downloadMedia, expiresAt: expiry, now: now)
-            #expect(download.expiresAt == (try await sql.raw("SELECT expires_at AS value FROM im.media_download_grants").first(decoding: RevocationClockDateRow.self)?.value))
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.media_download_grants WHERE expires_at = \(bind: expiry) AND created_at = \(bind: now)").first(decoding: CountRow.self)?.value == 1)
-            #expect(try await count("im.resource_upload_sessions", on: sql) == 2)
+            #expect(try await count("im.resource_upload_sessions", on: sql) == 1)
         }
     }
 

@@ -692,7 +692,7 @@ struct LiveResourceAuthorTests {
         let sent = try await verifyPersistentSend(fixture, author: author, room: room, media: media, source: file,
             sample: sample, checksum: checksum, bytes: Int64(bytes.count), directory: directory, transport: transport, connection: connection)
         let message = MediaMessageLocation(roomID: room, messageID: sent.messageID)
-        let resolver = try HTTPMediaDownloadTargetResolver(endpoint: fixture.url("api/media"), credentials: credentials, transport: http)
+        let resolver = try HTTPMediaDownloadTargetResolver(endpoint: fixture.url("api/resource-downloads"), credentials: credentials, transport: http)
         let target = try await resolver.resolveDownloadTarget(mediaID: media, message: message)
         #expect(target.expectedByteCount == Int64(bytes.count) && target.checksum == checksum)
         let backgroundGrant = try #require(target.backgroundDownloadAuthorization)

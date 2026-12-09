@@ -1524,7 +1524,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("startup rejects incomplete completion and forward revision contracts", arguments: ["table", "schema", "forward-column", "forward-room-column", "forward-constraint", "forward-trigger", "content-index", "content-index-shape", "export-epoch", "export-completion-column", "export-compaction-column", "export-compaction-check", "export-compaction-index", "export-compaction-trigger", "export-payload", "export-trigger", "export-index", "inbox-column", "inbox-owner-shard", "inbox-owner-epoch", "inbox-owner-constraint", "inbox-compaction-column", "inbox-compaction-constraint", "inbox-compaction-index", "inbox-trigger", "inbox-constraint", "inbox-media-index", "inbox-source-fk", "media-import-column", "media-import-trigger", "media-import-shape", "receipt-column", "receipt-trigger", "receipt-shape", "receipt-fk", "delivery-column", "delivery-trigger", "delivery-shape", "delivery-index", "delivery-fk", "replay-column", "replay-trigger", "replay-shape", "replay-weak-shape", "replay-pk", "media-scope-column", "media-scope-shape", "media-scope-trigger", "media-scope-function", "media-scope-fk"])
+    @Test("startup rejects incomplete completion and forward revision contracts", arguments: ["table", "schema", "forward-column", "forward-room-column", "forward-constraint", "forward-trigger", "content-index", "content-index-shape", "export-epoch", "export-completion-column", "export-compaction-column", "export-compaction-check", "export-compaction-index", "export-compaction-trigger", "export-payload", "export-trigger", "export-index", "inbox-column", "inbox-owner-shard", "inbox-owner-epoch", "inbox-owner-constraint", "inbox-compaction-column", "inbox-compaction-constraint", "inbox-compaction-index", "inbox-trigger", "inbox-constraint", "inbox-media-index", "inbox-source-fk", "media-import-column", "media-import-trigger", "media-import-shape", "receipt-column", "receipt-trigger", "receipt-shape", "receipt-fk", "delivery-column", "delivery-trigger", "delivery-shape", "delivery-index", "delivery-fk", "replay-column", "replay-trigger", "replay-shape", "replay-weak-shape", "replay-pk"])
     func sendCompletionSchemaReadinessRejectsIncompleteContract(scenario: String) async throws {
         try await withRoomWriteSchema { resources, sql in
             try await SchemaReadiness.verify(database: resources.database(.psql))
@@ -1539,16 +1539,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 if scenario == "content-index-shape" {
                     try await sql.raw("CREATE UNIQUE INDEX room_events_message_edit_revision_idx ON im.room_events (room_id, room_sequence, event_type)").run()
                 }
-            } else if scenario == "media-scope-column" {
-                try await sql.raw("ALTER TABLE im.media_download_grants DROP COLUMN owner_epoch CASCADE").run()
-            } else if scenario == "media-scope-shape" {
-                try await sql.raw("ALTER TABLE im.media_download_grants DROP CONSTRAINT media_download_grants_scope_check, ADD CONSTRAINT media_download_grants_scope_check CHECK (true)").run()
-            } else if scenario == "media-scope-trigger" {
-                try await sql.raw("ALTER TABLE im.media_download_grants DISABLE TRIGGER media_download_grants_identity").run()
-            } else if scenario == "media-scope-function" {
-                try await sql.raw("CREATE OR REPLACE FUNCTION im.reject_media_download_grant_identity_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$").run()
-            } else if scenario == "media-scope-fk" {
-                try await sql.raw("ALTER TABLE im.media_download_grants ADD CONSTRAINT renamed_device_fk FOREIGN KEY (user_id, device_id) REFERENCES im.auth_devices(user_id, device_id)").run()
             } else if scenario == "replay-column" {
                 try await sql.raw("ALTER TABLE im.forward_work_replay_audit ALTER COLUMN shard_id DROP NOT NULL").run()
             } else if scenario == "replay-trigger" {

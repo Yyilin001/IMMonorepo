@@ -133,7 +133,7 @@ struct LiveResourceAppSendTests {
                 let directory = try HTTPRoomResourceDirectoryClient(baseURL: fixture.url(""), credentials: reader, transport: http)
                 let remotePage = try #require(try await receiver.synchronize(roomID: room, query: .init(), using: directory))
                 #expect(remotePage.items.count == 2)
-                let resolver = try HTTPMediaDownloadTargetResolver(endpoint: fixture.url("api/media"), credentials: reader, transport: http)
+                let resolver = try HTTPMediaDownloadTargetResolver(endpoint: fixture.url("api/resource-downloads"), credentials: reader, transport: http)
                 let downloads = try await receiver.downloadCache(using: .init(targetResolver: resolver, byteTransfer: URLSessionMediaByteTransfer(session: fixture.http)))
                 for item in remotePage.items {
                     let source = MediaMessageLocation(roomID: room, messageID: message.messageID)

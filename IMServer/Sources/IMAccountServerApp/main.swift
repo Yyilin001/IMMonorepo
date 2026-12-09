@@ -234,9 +234,6 @@ enum IMAccountServerApp {
                 }
             }
             if let resourceConfiguration {
-                let media = MediaService(
-                    store: PostgresMediaStore(database: database)
-                )
                 let backendConfiguration = try ResourceBackendConfiguration(environment: ProcessRuntimeEnvironment(), defaultDirectory: resourceConfiguration.rootDirectory)
                 let storageAssembly = try await ResourceStorageAssembly.build(configuration: backendConfiguration,
                     environment: ProcessRuntimeEnvironment())
@@ -333,9 +330,7 @@ enum IMAccountServerApp {
                 VaporResourceImportRoutes(authenticator: authenticator, service: resourceImports).register(on: authenticatedAccountRoutes)
 
                 let mediaDownloads = RoomRefMediaDownloadClient(
-                    local: .init(media: media, providerSessions: try MediaProviderSessionService(
-                        store: PostgresMediaDownloadSessionStore(database: database),
-                        provider: mediaProvider)),
+                    local: .init(store: PostgresMediaStore(database: database), provider: mediaProvider),
                     rooms: roomRouter, owners: mediaOwners, controlDatabase: database,
                     authorization: .init(directory: actor.commands)
                 )

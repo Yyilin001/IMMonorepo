@@ -23,10 +23,9 @@ public struct VaporMediaEdgeRoutes: Sendable {
         self.handler = handler
     }
 
-    /// 挂载 `GET /api/media/{mediaID}`。
-    /// 该端点通常部署在独立 media-edge 监听器上。
+    /// 挂载 `GET /api/resource-downloads/{mediaID}`。
     public func register(on routes: RoutesBuilder) {
-        routes.get("api", "media", ":mediaID") { request async throws -> Response in
+        routes.get("api", "resource-downloads", ":mediaID") { request async throws -> Response in
             let identity = try await authenticate(request)
             guard let rawMediaID = request.parameters.get("mediaID") else {
                 throw Abort(.badRequest)
@@ -51,10 +50,6 @@ public struct VaporMediaEdgeRoutes: Sendable {
             } catch is MediaStoreError {
                 // 不要区分对象不存在与已认证调用方不再有权访问该对象。
                 throw Abort(.notFound)
-            } catch is MediaDownloadSessionStoreError {
-                throw Abort(.notFound)
-            } catch is MediaProviderSessionError {
-                throw Abort(.serviceUnavailable)
             } catch {
                 // 服务商和数据库实现故障，不得向客户端暴露详情或对象标识。
                 throw Abort(.serviceUnavailable)

@@ -90,10 +90,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await store.remove(account: owner, id: a.id)
             let retention = PostgresMediaRetentionStore(database: database), gcTime = now.addingTimeInterval(1_000)
             #expect(try await retention.expireEligibleMedia(now: gcTime, withdrawnRetention: 1, limit: 10) == 0)
-            let grants = MediaService(store: PostgresMediaStore(database: database), now: { now })
-            let exchange = try MediaProviderSessionService(store: PostgresMediaDownloadSessionStore(database: database),
-                provider: resources.provider(database: database), now: { now })
-            let edge = MediaEdgeHTTPHandler(edge: MediaEdgeDownloadService(media: grants, providerSessions: exchange))
+            let edge = MediaEdgeHTTPHandler(edge: MediaEdgeDownloadService(
+                store: PostgresMediaStore(database: database),
+                provider: try resources.provider(database: database),
+                now: { now }
+            ))
             let file = try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue)
             #expect(file.plan.expectedByteCount == Int64(bytes.count))
             #expect(try await resources.bytes(at: file.plan.url) == bytes)
@@ -101,11 +102,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await edge.downloadTarget(actorUserID: other, deviceID: otherDevice, rawMediaID: media.rawValue)
             }
             // Keep the clock fixed so that refusal below can only come from releasing the last reference.
-            let outstanding = try await grants.requestDownload(actorUserID: owner, deviceID: device, mediaID: media)
             try await store.remove(account: owner, id: b.id)
-            await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                try await exchange.exchangeDownload(actorUserID: owner, deviceID: device, downloadSessionID: outstanding.downloadSessionID)
-            }
             await #expect(throws: MediaStoreError.downloadNotAuthorized) {
                 try await edge.downloadTarget(actorUserID: owner, deviceID: device, rawMediaID: media.rawValue)
             }

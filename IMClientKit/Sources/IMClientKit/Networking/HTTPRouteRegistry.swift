@@ -111,7 +111,7 @@ public enum HTTPRouteRegistry {
         .init("POST", "/api/resource-imports", .submission, maximumResponseBytes: 65536),
         .init("POST", "/api/resource-imports/status", .recovery, maximumResponseBytes: 65536),
         .init("POST", "/api/resource-imports/cancel", .recovery, maximumResponseBytes: 65536),
-        .init("GET", "/api/media/*", .authorityRead),
+        .init("GET", "/api/resource-downloads/*", .authorityRead),
         .init("GET", "/api/resource-bytes/*", .byteTransfer),
         .init("PUT", "/api/local-media/upload/*", .byteTransfer),
         .init("GET", "/api/local-media/download/*", .byteTransfer),

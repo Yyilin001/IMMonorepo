@@ -229,7 +229,6 @@ public enum ProfileUpdateOperationIDTag: IdentifierTag {}
 public enum ContactAliasOperationIDTag: IdentifierTag {}
 public enum GroupNicknameOperationIDTag: IdentifierTag {}
 public enum MediaUploadSessionIDTag: IdentifierTag {}
-public enum MediaDownloadSessionIDTag: IdentifierTag {}
 public enum GroupInviteIDTag: IdentifierTag {}
 public enum GroupInviteOperationIDTag: IdentifierTag {}
 public enum GroupJoinRequestIDTag: IdentifierTag {}
@@ -272,7 +271,6 @@ public typealias ProfileUpdateOperationID = Identifier<ProfileUpdateOperationIDT
 public typealias ContactAliasOperationID = Identifier<ContactAliasOperationIDTag>
 public typealias GroupNicknameOperationID = Identifier<GroupNicknameOperationIDTag>
 public typealias MediaUploadSessionID = Identifier<MediaUploadSessionIDTag>
-public typealias MediaDownloadSessionID = Identifier<MediaDownloadSessionIDTag>
 public typealias GroupInviteID = Identifier<GroupInviteIDTag>
 public typealias GroupInviteOperationID = Identifier<GroupInviteOperationIDTag>
 public typealias GroupJoinRequestID = Identifier<GroupJoinRequestIDTag>

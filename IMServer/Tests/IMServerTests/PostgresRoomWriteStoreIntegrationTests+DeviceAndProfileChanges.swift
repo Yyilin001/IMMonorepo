@@ -779,7 +779,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("room-log media grants revalidate historical content and provider completion", arguments: ["healthy", "issue-gap", "claim-gap", "provider-gap", "provider-device", "provider-device-expiry", "provider-account", "provider-profile", "provider-reference", "provider-lease", "provider-takeover", "provider-expiry", "avatar-gap", "issue-missing", "claim-missing", "provider-missing"])
+    @Test("room-log media downloads revalidate historical content and provider completion", arguments: ["healthy", "issue-gap", "provider-gap", "provider-device", "provider-device-expiry", "provider-account", "provider-profile", "provider-reference", "provider-expiry", "avatar-gap", "issue-missing", "provider-missing"])
     func roomLogMediaAuthorization(scenario: String) async throws {
         try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -800,7 +800,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "media baseline", media: [.init(mediaID: media)])) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(try await count("im.user_sync_log", on: sql) == 0)
             let store = PostgresMediaStore(database: database)
-            let sessions = PostgresMediaDownloadSessionStore(database: database)
             @Sendable func change() async throws {
                 if scenario.hasSuffix("gap") {
                     try await sql.raw("UPDATE im.room_memberships SET left_revision=1 WHERE user_id=\(bind: memberTwoUUID)").run()
@@ -821,50 +820,38 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     try await sql.raw("UPDATE im.public_user_profiles SET state='suspended' WHERE user_id=\(bind: memberTwoUUID)").run()
                 } else if scenario == "provider-reference" {
                     try await sql.raw("UPDATE im.message_media_references SET revoked_at=\(bind: now) WHERE message_id=\(bind: message.messageID.uuidValue!)").run()
-                } else if scenario == "provider-lease" || scenario == "provider-takeover" {
-                    clock.advance(by: 20)
                 } else if scenario == "provider-expiry" { clock.advance(by: 61) }
             }
-            if scenario.hasPrefix("issue") || scenario == "avatar-gap" { try await change() }
             if scenario.hasPrefix("issue") || scenario == "avatar-gap" {
+                try await change()
                 // Avatar presentation has its own lease. A profile reference
                 // cannot bypass the attachment's current content audience.
                 await #expect(throws: MediaStoreError.downloadNotAuthorized) {
-                    _ = try await store.requestDownload(requesterUserID: actor, deviceID: device, mediaID: media, expiresAt: now.addingTimeInterval(60), now: now)
+                    try await store.authorizeDownload(requesterUserID: actor, deviceID: device, mediaID: media)
                 }
-                #expect(try await count("im.media_download_grants", on: sql) == 0)
-                return
-            }
-            let grant = try await store.requestDownload(requesterUserID: actor, deviceID: device, mediaID: media, expiresAt: now.addingTimeInterval(60), now: now)
-            if scenario.hasPrefix("claim") {
-                try await change()
-                await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                    _ = try await sessions.claimDownload(requesterUserID: actor, deviceID: device, downloadSessionID: grant.downloadSessionID, now: now, leaseDuration: 15)
-                }
-                #expect(try await sql.raw("SELECT state AS value FROM im.media_download_grants").first(decoding: StringValueRow.self)?.value == "pending")
                 return
             }
             let provider = LegacyMediaTransitionProvider {
                 if scenario.hasPrefix("provider") { try await change() }
-                if scenario == "provider-takeover" {
-                    _ = try await sessions.claimDownload(requesterUserID: actor, deviceID: device, downloadSessionID: grant.downloadSessionID, now: clock.now(), leaseDuration: 15)
-                }
             }
-            let service = try MediaProviderSessionService(store: sessions, provider: provider, now: { clock.now() })
+            let service = MediaEdgeDownloadService(
+                store: store,
+                provider: provider,
+                downloadLimits: try .init(grantLifetime: 60),
+                now: { clock.now() }
+            )
             if scenario == "healthy" {
-                let result = try await service.exchangeDownload(actorUserID: actor, deviceID: device, downloadSessionID: grant.downloadSessionID)
-                #expect(result.expiresAt == grant.expiresAt)
+                let result = try await service.downloadTarget(actorUserID: actor, deviceID: device, mediaID: media)
+                #expect(result.expiresAt == now.addingTimeInterval(60))
             } else if scenario == "provider-expiry" {
-                await #expect(throws: MediaProviderSessionError.invalidProviderTarget) {
-                    _ = try await service.exchangeDownload(actorUserID: actor, deviceID: device, downloadSessionID: grant.downloadSessionID)
+                await #expect(throws: MediaEdgeHTTPHandlerError.invalidProviderTarget) {
+                    _ = try await service.downloadTarget(actorUserID: actor, deviceID: device, mediaID: media)
                 }
             } else {
-                await #expect(throws: MediaDownloadSessionStoreError.sessionUnavailable) {
-                    _ = try await service.exchangeDownload(actorUserID: actor, deviceID: device, downloadSessionID: grant.downloadSessionID)
+                await #expect(throws: MediaStoreError.downloadNotAuthorized) {
+                    _ = try await service.downloadTarget(actorUserID: actor, deviceID: device, mediaID: media)
                 }
             }
-            let expected = scenario == "provider-takeover" ? "claimed" : (scenario == "healthy" ? "consumed" : "pending")
-            #expect(try await sql.raw("SELECT state AS value FROM im.media_download_grants").first(decoding: StringValueRow.self)?.value == expected)
             #expect(await provider.calls == 1)
         }
     }
