@@ -215,44 +215,6 @@ public nonisolated enum IMMembershipChangeAction: SwiftProtobuf.Enum, Swift.Case
 
 }
 
-public nonisolated enum IMMessageReactionAction: SwiftProtobuf.Enum, Swift.CaseIterable {
-  public typealias RawValue = Int
-  case unspecified // = 0
-  case add // = 1
-  case remove // = 2
-  case UNRECOGNIZED(Int)
-
-  public init() {
-    self = .unspecified
-  }
-
-  public init?(rawValue: Int) {
-    switch rawValue {
-    case 0: self = .unspecified
-    case 1: self = .add
-    case 2: self = .remove
-    default: self = .UNRECOGNIZED(rawValue)
-    }
-  }
-
-  public var rawValue: Int {
-    switch self {
-    case .unspecified: return 0
-    case .add: return 1
-    case .remove: return 2
-    case .UNRECOGNIZED(let i): return i
-    }
-  }
-
-  // The compiler won't synthesize support with the UNRECOGNIZED case.
-  public static let allCases: [IMMessageReactionAction] = [
-    .unspecified,
-    .add,
-    .remove,
-  ]
-
-}
-
 public nonisolated enum IMGroupCapacityClass: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -682,14 +644,6 @@ public nonisolated struct IMEnvelope: Sendable {
       return IMMessageWithdrawn()
     }
     set {body = .messageWithdrawn(newValue)}
-  }
-
-  public var messageReactionChanged: IMMessageReactionChanged {
-    get {
-      if case .messageReactionChanged(let v)? = body {return v}
-      return IMMessageReactionChanged()
-    }
-    set {body = .messageReactionChanged(newValue)}
   }
 
   public var messageEdited: IMMessageEdited {
@@ -1309,7 +1263,6 @@ public nonisolated struct IMEnvelope: Sendable {
     case messageAccepted(IMMessageAccepted)
     case membershipChanged(IMMembershipChanged)
     case messageWithdrawn(IMMessageWithdrawn)
-    case messageReactionChanged(IMMessageReactionChanged)
     case messageEdited(IMMessageEdited)
     case syncPull(IMSyncPull)
     case syncBatch(IMSyncBatch)
@@ -2710,6 +2663,8 @@ public nonisolated struct IMMessageAccepted: Sendable {
 
   public var roomSequence: UInt64 = 0
 
+  /// A retry may happen after content was edited or erased. ACK never echoes
+  /// content, references, links or presentation facts; use authorized sync/read.
   public var serverCreatedAtMs: Int64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -2789,30 +2744,6 @@ public nonisolated struct IMMessageWithdrawn: Sendable {
   public var messageID: String = String()
 
   public var messageRevision: UInt64 = 0
-
-  public var roomSequence: UInt64 = 0
-
-  public var serverCreatedAtMs: Int64 = 0
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
-public nonisolated struct IMMessageReactionChanged: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var roomID: String = String()
-
-  public var messageID: String = String()
-
-  public var actorUserID: String = String()
-
-  public var reaction: String = String()
-
-  public var action: IMMessageReactionAction = .unspecified
 
   public var roomSequence: UInt64 = 0
 
@@ -2908,6 +2839,8 @@ public nonisolated struct IMRoomMember: Sendable {
 
   public var userID: String = String()
 
+  /// Directory facts do not grant permission to display profile content.
+  /// Visible rows resolve names/avatars through profile-presentations/batch.
   public var role: IMRoomMembershipRole = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -3338,6 +3271,7 @@ public nonisolated struct IMGroupEventSubscribe: Sendable {
 
   public var roomID: String = String()
 
+  /// Retired author-view nonce; author presentation now starts independently.
   public var afterRoomSequence: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -3648,6 +3582,8 @@ public nonisolated struct IMReadReceiptReader: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// Receipt disclosure and profile presentation have separate authorization.
+  /// The page discloses reader IDs; names/avatars need a current room lease.
   public var userID: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -4332,10 +4268,6 @@ nonisolated extension IMMembershipChangeAction: SwiftProtobuf._ProtoNameProvidin
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MEMBERSHIP_CHANGE_ACTION_UNSPECIFIED\0\u{1}MEMBERSHIP_CHANGE_ACTION_ADD\0\u{1}MEMBERSHIP_CHANGE_ACTION_REMOVE\0")
 }
 
-nonisolated extension IMMessageReactionAction: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MESSAGE_REACTION_ACTION_UNSPECIFIED\0\u{1}MESSAGE_REACTION_ACTION_ADD\0\u{1}MESSAGE_REACTION_ACTION_REMOVE\0")
-}
-
 nonisolated extension IMGroupCapacityClass: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0GROUP_CAPACITY_CLASS_UNSPECIFIED\0\u{1}GROUP_CAPACITY_CLASS_STANDARD\0\u{1}GROUP_CAPACITY_CLASS_LARGE\0")
 }
@@ -4366,7 +4298,7 @@ nonisolated extension IMUserBlockAction: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension IMEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Envelope"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}protocol_version\0\u{4}\u{8}client_hello\0\u{3}server_hello\0\u{1}authenticate\0\u{1}authenticated\0\u{1}heartbeat\0\u{3}heartbeat_ack\0\u{4}\u{6}message_accepted\0\u{4}\u{2}membership_changed\0\u{4}\u{2}message_withdrawn\0\u{4}\u{2}message_reaction_changed\0\u{4}\u{2}message_edited\0\u{3}sync_pull\0\u{3}sync_batch\0\u{3}sync_ack\0\u{3}reset_required\0\u{3}snapshot_ack\0\u{1}acknowledged\0\u{3}sync_snapshot\0\u{3}snapshot_manifest\0\u{3}snapshot_page_pull\0\u{3}snapshot_page\0\u{3}sync_available\0\u{3}record_read_receipt\0\u{3}read_receipt_recorded\0\u{4}\u{4}stranger_message_permission_set\0\u{4}\u{2}relationship_changed\0\u{4}\u{2}user_block_changed\0\u{4}\u{4}member_muted\0\u{4}\u{2}member_removed_by_moderator\0\u{4}\u{3}list_room_members\0\u{3}room_members_page\0\u{3}group_event_pull\0\u{3}group_event_page\0\u{3}group_event_subscribe\0\u{3}group_event_subscribed\0\u{3}group_event_unsubscribe\0\u{3}group_event_available\0\u{4}\u{9}user_add_permission_set\0\u{4}\u{2}read_receipt_preferences_set\0\u{3}list_read_receipt_readers\0\u{3}read_receipt_readers_page\0\u{4}\u{2}live_activity_preferences_set\0\u{3}subscribe_presence\0\u{3}presence_subscribed\0\u{3}unsubscribe_presence\0\u{3}subscribe_typing\0\u{3}unsubscribe_typing\0\u{3}set_typing_state\0\u{3}typing_state_changed\0\u{3}presence_changed\0\u{1}error\0\u{3}get_live_activity_preferences\0\u{3}live_activity_preferences\0\u{3}set_conversation_state\0\u{3}conversation_state_set\0\u{4}\u{4}pinned_message_changed\0\u{4}\u{2}group_announcement_changed\0\u{4}\u{2}group_role_permissions_changed\0\u{4}\u{2}group_member_role_changed\0\u{4}\u{3}get_group_role_policy_baseline\0\u{3}group_role_policy_baseline\0\u{4}\u{3}user_room_directory_list\0\u{3}user_room_directory_page\0\u{3}room_sync_state_batch\0\u{3}room_sync_state_batch_result\0\u{3}account_room_changes_start\0\u{3}account_room_changes_ready\0\u{4}\u{2}account_room_resync_required\0\u{3}room_latest_visible_batch\0\u{3}room_latest_visible_batch_result\0\u{3}author_presentation_delta\0\u{3}author_presentation_end\0\u{3}author_presentation_ended\0\u{3}personal_preference_receipt\0\u{3}presence_publication_control\0\u{3}presence_publication_controlled\0\u{3}message_send_operation\0\u{3}message_send_operation_recover\0\u{3}message_send_operation_result\0\u{3}realtime_coverage\0\u{3}device_room_progress_report\0\u{3}device_room_progress_recorded\0\u{3}author_presentation_receipt\0\u{3}author_presentation_receipted\0\u{3}author_presentation_interests\0\u{3}author_presentation_interests_received\0\u{3}author_presentation_start\0\u{3}author_presentation_started\0\u{3}group_event_pull_batch\0\u{3}group_event_page_batch\0\u{3}group_event_tail_pull\0\u{3}group_event_tail_page\0\u{b}begin_group_room_creation\0\u{b}append_group_room_creation_members\0\u{b}finalize_group_room_creation\0\u{b}cancel_group_room_creation\0\u{b}group_room_created\0\u{b}group_room_creation_prepared\0\u{b}group_room_creation_members_appended\0\u{b}group_room_creation_cancelled\0\u{b}set_stranger_message_permission\0\u{b}change_relationship\0\u{b}change_user_block\0\u{b}set_user_add_permission\0\u{b}set_read_receipt_preferences\0\u{b}set_live_activity_preferences\0\u{b}change_room_membership\0\u{b}mute_member\0\u{b}moderate_member_removal\0\u{b}set_pinned_message\0\u{b}set_group_announcement\0\u{b}set_group_role_permissions\0\u{b}change_group_member_role\0\u{b}open_direct_room\0\u{b}direct_room_opened\0\u{b}moderate_message\0\u{b}message_redacted\0\u{b}send_message\0\u{b}withdraw_message\0\u{b}change_message_reaction\0\u{b}edit_message\0\u{b}forward_messages\0\u{b}messages_forwarded\0\u{c}\u{16}\u{1}\u{c}-\u{1}\u{c}/\u{1}\u{c}1\u{1}\u{c}5\u{1}\u{c}7\u{1}\u{c}:\u{1}\u{c}C\u{1}\u{1}\u{c}D\u{1}\u{1}\u{c}E\u{1}\u{1}\u{c}F\u{1}\u{1}\u{c}G\u{1}\u{1}\u{c}H\u{1}\u{1}\u{c}I\u{1}\u{1}\u{c}J\u{1}\u{1}\u{c}L\u{1}\u{1}\u{c}P\u{1}\u{1}\u{c}a\u{1}\u{1}\u{c}c\u{1}\u{1}\u{c}e\u{1}\u{1}\u{c}g\u{1}\u{1}\u{c}+\u{1}\u{c},\u{1}\u{c}3\u{1}\u{c}4\u{1}\u{c}\u{14}\u{1}\u{c}\u{18}\u{1}\u{c}\u{1a}\u{1}\u{c}\u{1c}\u{1}\u{c}i\u{1}\u{1}\u{c}j\u{1}\u{1}\u{c}_\u{1}\u{1}\u{c}`\u{1}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}protocol_version\0\u{4}\u{8}client_hello\0\u{3}server_hello\0\u{1}authenticate\0\u{1}authenticated\0\u{1}heartbeat\0\u{3}heartbeat_ack\0\u{4}\u{6}message_accepted\0\u{4}\u{2}membership_changed\0\u{4}\u{2}message_withdrawn\0\u{4}\u{4}message_edited\0\u{3}sync_pull\0\u{3}sync_batch\0\u{3}sync_ack\0\u{3}reset_required\0\u{3}snapshot_ack\0\u{1}acknowledged\0\u{3}sync_snapshot\0\u{3}snapshot_manifest\0\u{3}snapshot_page_pull\0\u{3}snapshot_page\0\u{3}sync_available\0\u{3}record_read_receipt\0\u{3}read_receipt_recorded\0\u{4}\u{4}stranger_message_permission_set\0\u{4}\u{2}relationship_changed\0\u{4}\u{2}user_block_changed\0\u{4}\u{4}member_muted\0\u{4}\u{2}member_removed_by_moderator\0\u{4}\u{3}list_room_members\0\u{3}room_members_page\0\u{3}group_event_pull\0\u{3}group_event_page\0\u{3}group_event_subscribe\0\u{3}group_event_subscribed\0\u{3}group_event_unsubscribe\0\u{3}group_event_available\0\u{4}\u{9}user_add_permission_set\0\u{4}\u{2}read_receipt_preferences_set\0\u{3}list_read_receipt_readers\0\u{3}read_receipt_readers_page\0\u{4}\u{2}live_activity_preferences_set\0\u{3}subscribe_presence\0\u{3}presence_subscribed\0\u{3}unsubscribe_presence\0\u{3}subscribe_typing\0\u{3}unsubscribe_typing\0\u{3}set_typing_state\0\u{3}typing_state_changed\0\u{3}presence_changed\0\u{1}error\0\u{3}get_live_activity_preferences\0\u{3}live_activity_preferences\0\u{3}set_conversation_state\0\u{3}conversation_state_set\0\u{4}\u{4}pinned_message_changed\0\u{4}\u{2}group_announcement_changed\0\u{4}\u{2}group_role_permissions_changed\0\u{4}\u{2}group_member_role_changed\0\u{4}\u{3}get_group_role_policy_baseline\0\u{3}group_role_policy_baseline\0\u{4}\u{3}user_room_directory_list\0\u{3}user_room_directory_page\0\u{3}room_sync_state_batch\0\u{3}room_sync_state_batch_result\0\u{3}account_room_changes_start\0\u{3}account_room_changes_ready\0\u{4}\u{2}account_room_resync_required\0\u{3}room_latest_visible_batch\0\u{3}room_latest_visible_batch_result\0\u{3}author_presentation_delta\0\u{3}author_presentation_end\0\u{3}author_presentation_ended\0\u{3}personal_preference_receipt\0\u{3}presence_publication_control\0\u{3}presence_publication_controlled\0\u{3}message_send_operation\0\u{3}message_send_operation_recover\0\u{3}message_send_operation_result\0\u{3}realtime_coverage\0\u{3}device_room_progress_report\0\u{3}device_room_progress_recorded\0\u{3}author_presentation_receipt\0\u{3}author_presentation_receipted\0\u{3}author_presentation_interests\0\u{3}author_presentation_interests_received\0\u{3}author_presentation_start\0\u{3}author_presentation_started\0\u{3}group_event_pull_batch\0\u{3}group_event_page_batch\0\u{3}group_event_tail_pull\0\u{3}group_event_tail_page\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4491,19 +4423,6 @@ nonisolated extension IMEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if let v = v {
           if hadOneofValue {try decoder.handleConflictingOneOf()}
           self.body = .messageWithdrawn(v)
-        }
-      }()
-      case 27: try {
-        var v: IMMessageReactionChanged?
-        var hadOneofValue = false
-        if let current = self.body {
-          hadOneofValue = true
-          if case .messageReactionChanged(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.body = .messageReactionChanged(v)
         }
       }()
       case 29: try {
@@ -5625,10 +5544,6 @@ nonisolated extension IMEnvelope: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       guard case .messageWithdrawn(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
     }()
-    case .messageReactionChanged?: try {
-      guard case .messageReactionChanged(let v)? = self.body else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
-    }()
     case .messageEdited?: try {
       guard case .messageEdited(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 29)
@@ -6088,7 +6003,7 @@ nonisolated extension IMConversationStateSet: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension IMPersonalPreferenceReceipt: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PersonalPreferenceReceipt"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}actor_user_id\0\u{3}operation_id\0\u{3}room_id\0\u{2}\u{2}kind\0\u{3}fingerprint_version\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{3}conversation_state\0\u{2}\u{2}rejected\0\u{1}closed\0\u{c}\u{4}\u{1}\u{c}\u{a}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}actor_user_id\0\u{3}operation_id\0\u{3}room_id\0\u{2}\u{2}kind\0\u{3}fingerprint_version\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{3}conversation_state\0\u{2}\u{2}rejected\0\u{1}closed\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7103,7 +7018,7 @@ nonisolated extension IMMessageSendOperationFingerprint: SwiftProtobuf.Message, 
 
 nonisolated extension IMMessageSendOperationRecover: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageSendOperationRecover"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}domain_fingerprint\0\u{2}\u{2}action\0\u{c}\u{4}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}domain_fingerprint\0\u{2}\u{2}action\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7225,7 +7140,7 @@ nonisolated extension IMMessageSendOperationRejection.Reason: SwiftProtobuf._Pro
 
 nonisolated extension IMMessageSendOperationReceipt: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageSendOperationReceipt"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{1}accepted\0\u{1}rejected\0\u{b}closed\0\u{c}\u{6}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}resolved_at_ms\0\u{1}accepted\0\u{1}rejected\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8251,7 +8166,7 @@ nonisolated extension IMMediaPresentation: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension IMMessageAccepted: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageAccepted"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}message_id\0\u{3}room_id\0\u{3}room_sequence\0\u{3}server_created_at_ms\0\u{b}media_ids\0\u{b}mentioned_user_ids\0\u{b}mentions_everyone\0\u{b}media_presentations\0\u{b}entities\0\u{b}reply_to_message_id\0\u{c}\u{5}\u{6}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}message_id\0\u{3}room_id\0\u{3}room_sequence\0\u{3}server_created_at_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8499,66 +8414,6 @@ nonisolated extension IMMessageWithdrawn: SwiftProtobuf.Message, SwiftProtobuf._
   }
 }
 
-nonisolated extension IMMessageReactionChanged: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".MessageReactionChanged"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}message_id\0\u{3}actor_user_id\0\u{1}reaction\0\u{1}action\0\u{3}room_sequence\0\u{3}server_created_at_ms\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.roomID) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.messageID) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.actorUserID) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.reaction) }()
-      case 5: try { try decoder.decodeSingularEnumField(value: &self.action) }()
-      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.roomSequence) }()
-      case 7: try { try decoder.decodeSingularInt64Field(value: &self.serverCreatedAtMs) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.roomID.isEmpty {
-      try visitor.visitSingularStringField(value: self.roomID, fieldNumber: 1)
-    }
-    if !self.messageID.isEmpty {
-      try visitor.visitSingularStringField(value: self.messageID, fieldNumber: 2)
-    }
-    if !self.actorUserID.isEmpty {
-      try visitor.visitSingularStringField(value: self.actorUserID, fieldNumber: 3)
-    }
-    if !self.reaction.isEmpty {
-      try visitor.visitSingularStringField(value: self.reaction, fieldNumber: 4)
-    }
-    if self.action != .unspecified {
-      try visitor.visitSingularEnumField(value: self.action, fieldNumber: 5)
-    }
-    if self.roomSequence != 0 {
-      try visitor.visitSingularUInt64Field(value: self.roomSequence, fieldNumber: 6)
-    }
-    if self.serverCreatedAtMs != 0 {
-      try visitor.visitSingularInt64Field(value: self.serverCreatedAtMs, fieldNumber: 7)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: IMMessageReactionChanged, rhs: IMMessageReactionChanged) -> Bool {
-    if lhs.roomID != rhs.roomID {return false}
-    if lhs.messageID != rhs.messageID {return false}
-    if lhs.actorUserID != rhs.actorUserID {return false}
-    if lhs.reaction != rhs.reaction {return false}
-    if lhs.action != rhs.action {return false}
-    if lhs.roomSequence != rhs.roomSequence {return false}
-    if lhs.serverCreatedAtMs != rhs.serverCreatedAtMs {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
 nonisolated extension IMMessageEdited: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageEdited"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}message_id\0\u{1}text\0\u{3}message_revision\0\u{3}room_sequence\0\u{3}server_created_at_ms\0")
@@ -8741,7 +8596,7 @@ nonisolated extension IMListRoomMembers: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension IMRoomMember: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RoomMember"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}user_id\0\u{1}role\0\u{b}public_handle\0\u{b}display_name\0\u{b}account_kind\0\u{c}\u{3}\u{1}\u{c}\u{4}\u{1}\u{c}\u{5}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}user_id\0\u{1}role\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9655,7 +9510,7 @@ nonisolated extension IMGroupEventTailPage: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension IMGroupEventSubscribe: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GroupEventSubscribe"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}after_room_sequence\0\u{c}\u{3}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}after_room_sequence\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9690,7 +9545,7 @@ nonisolated extension IMGroupEventSubscribe: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension IMGroupEventSubscribed: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GroupEventSubscribed"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}high_watermark\0\u{3}membership_revision\0\u{c}\u{4}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}room_id\0\u{3}high_watermark\0\u{3}membership_revision\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10300,7 +10155,7 @@ nonisolated extension IMListReadReceiptReaders: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension IMReadReceiptReader: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ReadReceiptReader"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}user_id\0\u{b}public_handle\0\u{b}display_name\0\u{b}account_kind\0\u{c}\u{2}\u{1}\u{c}\u{3}\u{1}\u{c}\u{4}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}user_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {

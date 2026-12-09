@@ -98,7 +98,7 @@ public struct PostgresUserProjectionWorker: Sendable {
                     lastApplied = heads[heads.count-1].sequence; rowIndex = end
                     continue
                 }
-                if ["message", "message_reaction", "group_capability", "moderation"].contains(row.projectionKind) {
+                if ["message", "group_capability", "moderation"].contains(row.projectionKind) {
                     throw ProjectionApplyFailure(userID: checkpoint.userID,
                         expectedCheckpoint: checkpoint.projectedSequence, failedSequence: row.sequence,
                         sourceEventID: row.sourceEventID, code: "public_content_in_personal_stream")

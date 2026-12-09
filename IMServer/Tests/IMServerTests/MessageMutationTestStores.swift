@@ -34,17 +34,3 @@ public protocol MessageWithdrawalStore: Sendable {
     /// - Throws: 房间或消息不存在、发起者非作者、持久化失败时抛出。
     func withdraw(command: WithdrawMessageCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) async throws -> MessageWithdrawalOutcome
 }
-
-/// 消息表态的持久化边界。
-public protocol MessageReactionStore: Sendable {
-    /// 在权威存储中执行一次表态变更。
-    ///
-    /// - Parameters:
-    ///   - command: 待执行的表态命令。
-    ///   - capacityProfile: 本次命令使用的容量档位。
-    ///   - eventID: 本次变更的来源事件标识。
-    ///   - now: 服务端统一授时时刻。
-    /// - Returns: 表态处理结果。
-    /// - Throws: 房间/消息不存在、非成员、消息已撤回或持久化失败时抛出。
-    func change(command: ChangeMessageReactionCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) async throws -> MessageReactionOutcome
-}

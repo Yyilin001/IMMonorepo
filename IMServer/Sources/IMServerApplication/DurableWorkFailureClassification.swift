@@ -28,7 +28,6 @@ package func durableWorkFailureKind(for error: any Error) -> DurableWorkFailureK
          ForwardInboxError.corruptPersistenceState,
          MessageEditStoreError.corruptPersistenceState,
          MessageWithdrawalStoreError.corruptPersistenceState,
-         MessageReactionStoreError.corruptPersistenceState,
          ModerationStoreError.corruptPersistenceState,
          RoomMembershipStoreError.corruptPersistenceState,
          GroupMessagingStoreError.corruptPersistenceState,

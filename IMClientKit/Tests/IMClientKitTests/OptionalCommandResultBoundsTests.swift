@@ -46,45 +46,15 @@ struct OptionalCommandResultBoundsTests {
         }
     }
 
-    @Test(arguments: ["send", "reaction"],
+    @Test(arguments: ["send"],
           [nil, Int64.min, -1, 0, 1, Int64.max] as [Int64?])
     func persistedResults(kind: String, value: Int64?) throws {
-        let field: String
-        switch kind {
-        case "send": field = "accepted_room_sequence"
-        case "redactionRevision": field = "resulting_message_revision"
-        default: field = "resulting_room_sequence"
-        }
-        var columns: [String: (any DatabaseValueConvertible)?] = [
-            "room_id": UUID().uuidString, "operation_id": UUID().uuidString, "message_id": UUID().uuidString,
-            "target_user_id": UUID().uuidString, "client_message_id": UUID().uuidString,
-            "accepted_message_id": value == nil ? nil : UUID().uuidString,
-            "state": value == nil ? "pending" : (kind == "send" ? "accepted" : "acknowledged"),
-            "action": "add", "reaction": "👍", "reason_code": "test_reason", "mute_until": 100.0,
-            "attempt_count": 0, "next_attempt_at": 1.0, "text": "text",
-            "media_ids": "[]", "mention_targets": "[]", "entities": "[]", "reply_to_message_id": nil,
-            "terminal_code": nil, "accepted_room_sequence": nil, "resulting_room_sequence": nil,
-            "resulting_message_revision": nil, "resulting_membership_revision": nil
-        ]
-        if value != nil {
-            columns["resulting_room_sequence"] = 1
-            columns["resulting_message_revision"] = 2
-            columns["resulting_membership_revision"] = 2
-        }
-        columns.updateValue(value, forKey: field)
         func decodedValue() throws -> UInt64? {
-            switch kind {
-            case "send":
-                guard let value else { return nil }
-                return try MessageOperationAcceptance(messageID:.init(uuid:UUID()),roomSequence:UInt64(exactly:value) ?? 0).roomSequence
-            default:
-                guard let value else { return nil }
-                return try MessageReactionEventProof(roomSequence:UInt64(exactly:value) ?? 0,eventID:.init(uuid:UUID())).roomSequence
-            }
+            guard let value else { return nil }
+            return try MessageOperationAcceptance(messageID:.init(uuid:UUID()),roomSequence:UInt64(exactly:value) ?? 0).roomSequence
         }
-        if let value, value < 0 || (["send","reaction"].contains(kind) && value==0) {
-            if ["send","reaction"].contains(kind) { #expect(throws:(any Error).self) { _ = try decodedValue() } }
-            else { #expect(throws:ClientCommandError.commandConflict) { _ = try decodedValue() } }
+        if let value, value <= 0 {
+            #expect(throws:(any Error).self) { _ = try decodedValue() }
         } else {
             #expect(try decodedValue() == value.map(UInt64.init))
         }

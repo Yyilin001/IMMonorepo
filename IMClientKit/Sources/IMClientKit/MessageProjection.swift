@@ -346,45 +346,6 @@ struct ClientMessageReplacement: Decodable, Equatable, Sendable {
     }
 }
 
-/// 属于某条消息表态集合的、可持久查询的成员。
-///
-/// 增量事件会添加/移除这个精确的键；不会改变消息文本或内容修订。
-public struct ClientMessageReaction: Equatable, Sendable {
-    public let roomID: RoomID
-    public let messageID: MessageID
-    public let actorUserID: UserID
-    public let reaction: String
-
-    public init(roomID: RoomID, messageID: MessageID, actorUserID: UserID, reaction: String) {
-        self.roomID = roomID; self.messageID = messageID; self.actorUserID = actorUserID; self.reaction = reaction
-    }
-
-    init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String; let roomID: String; let messageID: String; let actorUserID: String
-            let reaction: String; let action: String
-            enum CodingKeys: String, CodingKey { case eventType = "event_type"; case roomID = "room_id"; case messageID = "message_id"; case actorUserID = "actor_user_id"; case reaction; case action }
-        }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        guard record.projectionKind == "message_reaction", payload.eventType == "message.reaction_changed",
-              (payload.action == "add" || payload.action == "remove"), !payload.reaction.isEmpty,
-              payload.reaction.utf8.count <= MessageReactionLimits.maximumReactionBytes
-        else { throw ClientProjectionError.invalidMessagePayload }
-        do { roomID = try .init(payload.roomID); messageID = try .init(payload.messageID); actorUserID = try .init(payload.actorUserID); reaction = payload.reaction }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-    }
-
-    func action(record: ClientSyncRecord) throws -> MessageReactionAction {
-        struct Header: Decodable { let action: String }
-        guard let action = try? JSONDecoder().decode(Header.self, from: record.payload).action,
-              let value = MessageReactionAction(rawValue: action)
-        else { throw ClientProjectionError.invalidMessagePayload }
-        return value
-    }
-}
-
 struct ClientMessageTombstone: Equatable, Sendable {
     let sourceEventID: EventID
     let roomID: RoomID

@@ -496,7 +496,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
     }
 
     @Test("message withdrawal persists ordered room events without personal copies")
-    func reactionWritesSetChangeAndDeliversIt() async throws {
+    func withdrawalWritesOrderedRoomEventWithoutPersonalCopies() async throws {
         try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
 
@@ -1591,17 +1591,6 @@ private struct WithdrawalEventRow: Decodable {
     let messageID: String
     let withdrawn: String
     enum CodingKeys: String, CodingKey { case eventType = "event_type", messageID = "message_id", withdrawn }
-}
-private struct ReactionEventRow: Decodable {
-    let eventType: String
-    let messageID: String
-    let reaction: String
-    let action: String
-    enum CodingKeys: String, CodingKey {
-        case eventType = "event_type"
-        case messageID = "message_id"
-        case reaction, action
-    }
 }
 private struct TombstonedEditStateRow: Decodable {
     let text: String; let revision: Int64; let isWithdrawn: Bool

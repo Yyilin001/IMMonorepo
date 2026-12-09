@@ -191,7 +191,6 @@ public enum GatewayTelemetryCommand: String, CaseIterable, Hashable, Sendable {
     case messageSendOperationRecover = "message_send_operation_recover"
     case sendMessage = "send_message"
     case withdrawMessage = "withdraw_message"
-    case changeMessageReaction = "change_message_reaction"
     case editMessage = "edit_message"
     case recordReadReceipt = "record_read_receipt"
     case syncPull = "sync_pull"

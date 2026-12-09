@@ -94,7 +94,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             now: Date(timeIntervalSince1970: 946_684_800 - 211_813_488_000), replay: false)
                     }
                     #expect(try await snapshot() == beforeInvalidClock)
-                    for remove in kind == "reaction" ? [false, true] : [false] {
+                    for remove in [false] {
                         let operation = UUID()
                         let first = try await invoke(operation, message: message.messageID, remove: remove, now: now, replay: false)
                         #expect(first.1 == message.roomSequence + (remove ? 2 : 1))
@@ -113,10 +113,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         #expect(exact?.value == 1)
                         let payload = try await sql.raw("SELECT (payload->>'server_created_at_ms')::bigint AS value FROM im.room_events WHERE event_id = \(bind: first.2.uuidValue!)").first(decoding: CountRow.self)
                         #expect(try payload?.value == gatewayMilliseconds(stored))
-                        if kind != "reaction" {
-                            let state = try await sql.raw("SELECT COUNT(*) AS value FROM im.message_projection_states WHERE state_event_id = \(bind: first.2.uuidValue!) AND created_at = \(bind: now)").first(decoding: CountRow.self)
-                            #expect(state?.value == 1)
-                        }
+                        let state = try await sql.raw("SELECT COUNT(*) AS value FROM im.message_projection_states WHERE state_event_id = \(bind: first.2.uuidValue!) AND created_at = \(bind: now)").first(decoding: CountRow.self)
+                        #expect(state?.value == 1)
                         let before = try await snapshot()
                         let replay = try await invoke(operation, message: message.messageID, remove: remove, now: base, replay: true)
                         #expect(replay.0 == first.0 && replay.1 == first.1 && replay.2 == first.2)

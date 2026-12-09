@@ -4,7 +4,7 @@ import IMClientKit
 import Testing
 
 struct MutationReceiptBoundsTests {
-    @Test(arguments: ["acceptance.sequence", "membership.sequence", "membership.revision", "withdrawal.sequence", "withdrawal.revision", "redaction.sequence", "redaction.revision", "edit.sequence", "edit.revision", "receipt.sequence", "reaction.sequence"], [UInt64(0), 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max])
+    @Test(arguments: ["acceptance.sequence", "membership.sequence", "membership.revision", "withdrawal.sequence", "withdrawal.revision", "redaction.sequence", "redaction.revision", "edit.sequence", "edit.revision", "receipt.sequence"], [UInt64(0), 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max])
     func persistedReceiptBounds(field: String, value: UInt64) throws {
         let room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID()), user = UserID(uuid: UUID())
         let now = Date(timeIntervalSince1970: 1000)
@@ -21,7 +21,6 @@ struct MutationReceiptBoundsTests {
                 return (sequence,revision)
             case "edit": let result = try ClientMessageEdit(roomID: room, messageID: message, text: "edit", messageRevision: revision, roomSequence: sequence, createdAt: now); return (result.roomSequence, result.messageRevision)
             case "receipt": let result = try ClientReadReceipt(roomID: room, userID: user, readThroughRoomSequence: sequence, recordedAt: now); return (result.readThroughRoomSequence, nil)
-            case "reaction": let result = try ClientMessageReactionChange(roomID: room, messageID: message, actorUserID: user, reaction: "👍", action: .add, roomSequence: sequence, createdAt: now); return (result.roomSequence, nil)
             default: throw RevisionValidationError.outOfRange
             }
         }

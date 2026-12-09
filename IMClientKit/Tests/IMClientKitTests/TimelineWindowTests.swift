@@ -64,7 +64,6 @@ struct TimelineWindowTests {
         let target = messageID(5), room = room
         try await f.store.databasePool.write { db in
             try db.execute(sql: "INSERT INTO timeline_activity_projections VALUES (?, ?, 5, 'direct_message_restricted', 5)", arguments: [target.rawValue, room.rawValue])
-            try db.execute(sql: "INSERT INTO message_reactions VALUES (?, ?, ?, '👍')", arguments: [target.rawValue, room.rawValue, self.user.rawValue])
             try db.execute(sql: "INSERT INTO group_pinned_messages (room_id, message_id, is_pinned, updated_at) VALUES (?, ?, 1, 5)", arguments: [room.rawValue, target.rawValue])
         }
         guard case .found(let window) = try await f.store.conversationTimelineWindow(in: room, for: user, around: target, before: 1, after: 1) else { throw CancellationError() }

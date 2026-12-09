@@ -9,7 +9,7 @@ import Testing
 
 @Suite("Personal synchronization excludes public room projections")
 struct PersonalProjectionBoundaryTests {
-    @Test(arguments: ["message", "message_reaction", "group_capability", "moderation"])
+    @Test(arguments: ["message", "group_capability", "moderation"])
     func incrementalBatchRejectsPublicContentAtomically(kind: String) async throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -32,7 +32,7 @@ struct PersonalProjectionBoundaryTests {
         } catch { try? await fixture.store.close(); throw error }
     }
 
-    @Test(arguments: ["message", "message_reaction", "group_capability", "moderation"])
+    @Test(arguments: ["message", "group_capability", "moderation"])
     func snapshotPageRejectsPublicContentWithoutAdvancingImport(kind: String) async throws {
         let fixture = try Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

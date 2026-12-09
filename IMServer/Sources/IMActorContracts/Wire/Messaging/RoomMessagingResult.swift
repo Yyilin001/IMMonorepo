@@ -130,28 +130,6 @@ public struct ActorMessageWithdrawalWire: Codable, Equatable, Sendable {
     }
 }
 
-public struct ActorMessageReactionChangeWire: Codable, Equatable, Sendable {
-    public let roomID: RoomID
-    public let messageID: MessageID
-    public let actorUserID: UserID
-    public let reaction: String
-    public let action: MessageReactionAction
-    public let roomSequence: UInt64
-    public let eventID: EventID
-    public let createdAt: Date
-
-    public init(roomID: RoomID, messageID: MessageID, actorUserID: UserID, reaction: String, action: MessageReactionAction, roomSequence: UInt64, eventID: EventID, createdAt: Date) {
-        self.roomID = roomID
-        self.messageID = messageID
-        self.actorUserID = actorUserID
-        self.reaction = reaction
-        self.action = action
-        self.roomSequence = roomSequence
-        self.eventID = eventID
-        self.createdAt = createdAt
-    }
-}
-
 public enum ActorSendMessageResultWire: Codable, Equatable, Sendable {
     case accepted(ActorAcceptedMessageWire)
     case idempotent(ActorMessageAcceptanceReceiptWire)

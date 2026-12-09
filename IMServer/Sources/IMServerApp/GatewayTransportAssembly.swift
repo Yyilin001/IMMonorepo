@@ -35,7 +35,6 @@ enum GatewayTransportAssembly {
                 maximumCompressionExpansionRatio: configuration.frameCompressionMaximumExpansionRatio,
                 preparedGroupEventPageCache: preparedGroupEventPageCache,
                 supportsAuthorPresentationDelta: authors != nil,
-                messageSendOperationsEnabled: configuration.messageSendOperationsEnabled,
                 maximumMessageSendPayloadBytes: configuration.frameLimits.maximumMessageSendPayloadBytes,
                 commandAdmission: commandRateLimiter
             )

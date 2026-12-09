@@ -11,10 +11,8 @@ struct ActorMessagingErrorWireTests {
             ActorMessagingSendStoreErrorWire.allCases.map { .sendStore($0) }
             + ActorMessagingEditStoreErrorWire.allCases.map { .editStore($0) }
             + ActorMessagingWithdrawalStoreErrorWire.allCases.map { .withdrawalStore($0) }
-            + ActorMessagingReactionStoreErrorWire.allCases.map { .reactionStore($0) }
             + ActorMessagingSendValidationErrorWire.allCases.map { .sendValidation($0) }
             + ActorMessagingEditValidationErrorWire.allCases.map { .editValidation($0) }
-            + ActorMessagingReactionValidationErrorWire.allCases.map { .reactionValidation($0) }
             + ActorMessagingRevisionErrorWire.allCases.map { .revision($0) }
             + ActorMessagingContentErrorWire.allCases.map { .content($0) }
             + ActorMessagingMentionErrorWire.allCases.map { .mention($0) }

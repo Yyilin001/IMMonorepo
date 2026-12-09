@@ -107,54 +107,6 @@ public struct MessageWithdrawalIDFactory: Sendable {
 }
 
 /// 一次已认证的消息表态请求。
-///
-/// HTTP/领域适配器在完成身份与权限校验后构造该值；
-/// 服务层只负责补齐事件标识并转交存储边界。
-public struct AuthenticatedMessageReaction: Sendable {
-    /// 目标房间。
-    public let roomID: RoomID
-    /// 发起表态的已认证用户。
-    public let actorUserID: UserID
-    /// 该次表态操作的稳定标识，用于幂等重试。
-    public let operationID: MessageReactionOperationID
-    /// 被表态的消息。
-    public let messageID: MessageID
-    /// 表态内容（例如表情标识）。
-    public let reaction: String
-    /// 本次要执行的动作（添加或移除）。
-    public let action: MessageReactionAction
-
-    /// 创建表态请求。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - actorUserID: 发起表态的已认证用户。
-    ///   - operationID: 该次表态操作的稳定标识。
-    ///   - messageID: 被表态的消息。
-    ///   - reaction: 表态内容。
-    ///   - action: 要执行的动作。
-    public init(roomID: RoomID, actorUserID: UserID, operationID: MessageReactionOperationID, messageID: MessageID, reaction: String, action: MessageReactionAction) {
-        self.roomID = roomID; self.actorUserID = actorUserID; self.operationID = operationID
-        self.messageID = messageID; self.reaction = reaction; self.action = action
-    }
-}
-
-/// 为一次表态变更生成来源事件标识。
-public struct MessageReactionIDFactory: Sendable {
-    private let makeUUID: @Sendable () -> UUID
-    /// 创建标识工厂。
-    ///
-    /// - Parameter makeUUID: UUID 生成器，默认使用 `UUID.init`。
-    public init(makeUUID: @escaping @Sendable () -> UUID = UUID.init) { self.makeUUID = makeUUID }
-    /// 生成一对全新的来源事件标识。
-    ///
-    /// - Returns: 来源事件标识。
-    /// - Throws: UUID 生成失败时抛出。
-    public func make() throws -> EventID {
-        try .init(makeUUID().uuidString)
-    }
-}
-
 /// 群能力命令的事件标识生成器。
 public struct GroupCapabilitiesIDFactory: Sendable {
     private let makeUUID: @Sendable () -> UUID

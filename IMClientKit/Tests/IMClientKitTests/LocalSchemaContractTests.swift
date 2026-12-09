@@ -19,10 +19,10 @@ struct LocalSchemaContractTests {
         let primary = try DatabasePool(path: url.path)
         let search = try DatabasePool(path: url.deletingPathExtension().appendingPathExtension("search.sqlite").path)
 
-        #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema", "localAvatarThumbnails"])
+        #expect(try migrationIdentifiers(in: primary) == ["createCurrentSchema", "localAvatarThumbnails", "roomEventGaps"])
         #expect(try migrationIdentifiers(in: search) == ["createCurrentMessageSearchSchema"])
         let primaryObjectCount = try schemaObjectCount(in: primary)
-        #expect(primaryObjectCount == 285)
+        #expect(primaryObjectCount == 282)
         #expect(try schemaObjectExists(named: "local_profile_display_meta", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_directory", in: primary) == false)
         #expect(try schemaObjectExists(named: "room_unread_rotation", in: primary) == false)
@@ -35,12 +35,12 @@ struct LocalSchemaContractTests {
         }
         #expect(try schemaObjectExists(named: "pending_conversation_states", in: primary) == false)
         #expect(try schemaObjectExists(named: "pending_message_favorites", in: primary) == false)
-        for table in ["pending_member_mutes", "pending_moderated_member_removals", "forward_message_plans", "forward_message_chunks", "pending_message_commands", "pending_message_edits", "pending_message_withdrawals", "pending_read_receipts", "pending_message_reactions", "message_reaction_intents"] {
+        for table in ["pending_member_mutes", "pending_moderated_member_removals", "forward_message_plans", "forward_message_chunks", "pending_message_commands", "pending_message_edits", "pending_message_withdrawals", "pending_read_receipts", "pending_message_reactions", "message_reaction_intents", "message_reactions", "reaction_versions", "reaction_effects"] {
             #expect(try schemaObjectExists(named: table, in: primary) == false)
         }
         let primaryFingerprint = try schemaFingerprint(in: primary)
         // One canonical baseline includes durable account-local display facts.
-        #expect(primaryFingerprint == 0x35c880d81c655a30)
+        #expect(primaryFingerprint == 0x39961249cdbddd05)
         #expect(try schemaObjectCount(in: search) == 6)
         #expect(try schemaFingerprint(in: search) == 0x6723192dc6632b1e)
 

@@ -48,7 +48,7 @@ public enum NetworkEntryRegistry {
     /// turn a TCP domain command into a generic HTTP replay.
     public static func boundaries(for kind: OperationKind) -> Set<NetworkEntryBoundary> {
         switch kind {
-        case .withdrawMessage, .editMessage, .reaction, .forwardMessage,
+        case .withdrawMessage, .editMessage, .forwardMessage,
              .profileUpdate, .contactAlias, .groupNickname, .groupInvite, .groupJoinRequest,
              .groupJoinDecision, .mediaUpload, .groupAvatar, .memberMute, .moderatedMemberRemoval, .membership, .pinnedMessage, .groupAnnouncement, .groupPermission, .groupRole, .groupOwnership, .groupDissolution, .groupRoom, .relationship, .userBlock, .strangerMessagePreference, .userAddPreference, .readReceiptPreference, .liveActivityPreference, .directRoom, .moderation: [.accountHTTP]
         case .sendMessage: [.tcp]

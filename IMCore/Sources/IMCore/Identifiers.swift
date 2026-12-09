@@ -204,7 +204,6 @@ public enum SnapshotIDTag: IdentifierTag {}
 public enum MembershipOperationIDTag: IdentifierTag {}
 public enum MessageWithdrawalOperationIDTag: IdentifierTag {}
 public enum ModerationOperationIDTag: IdentifierTag {}
-public enum MessageReactionOperationIDTag: IdentifierTag {}
 public enum MessageEditOperationIDTag: IdentifierTag {}
 public enum ReadReceiptOperationIDTag: IdentifierTag {}
 public enum DirectRoomOperationIDTag: IdentifierTag {}
@@ -246,7 +245,6 @@ public typealias SnapshotID = Identifier<SnapshotIDTag>
 public typealias MembershipOperationID = Identifier<MembershipOperationIDTag>
 public typealias MessageWithdrawalOperationID = Identifier<MessageWithdrawalOperationIDTag>
 public typealias ModerationOperationID = Identifier<ModerationOperationIDTag>
-public typealias MessageReactionOperationID = Identifier<MessageReactionOperationIDTag>
 public typealias MessageEditOperationID = Identifier<MessageEditOperationIDTag>
 public typealias ReadReceiptOperationID = Identifier<ReadReceiptOperationIDTag>
 public typealias DirectRoomOperationID = Identifier<DirectRoomOperationIDTag>

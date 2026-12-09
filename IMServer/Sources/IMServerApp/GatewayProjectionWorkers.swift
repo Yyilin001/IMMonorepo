@@ -26,8 +26,7 @@ extension GatewayBackgroundWorkers {
                     // 消息发送使用独立物理调度器，旧准入队列不能反映其压力。
                     // 繁忙时额外 worker 让出容量，保底 worker 仍限速推进持久投影。
                     let messagePressure = await messageWritesAreBusy()
-                    let sharedPressure = configuration.databaseWorkAdmissionEnabled
-                        ? await databaseWorkAdmission.snapshot().queued > 0 : false
+                    let sharedPressure = await databaseWorkAdmission.snapshot().queued > 0
                     if messagePressure || sharedPressure {
                         do {
                             try await sleep(for: .milliseconds(max(25,

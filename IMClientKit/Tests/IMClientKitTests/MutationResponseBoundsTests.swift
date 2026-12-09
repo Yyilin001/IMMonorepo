@@ -7,7 +7,7 @@ import IMCore
 import Testing
 
 struct MutationResponseBoundsTests {
-    @Test(arguments: ["editRevision", "editSequence", "withdrawalRevision", "withdrawalSequence", "receiptSequence", "reactionSequence"],
+    @Test(arguments: ["editRevision", "editSequence", "withdrawalRevision", "withdrawalSequence", "receiptSequence"],
           [UInt64(0), 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max])
     func responseIntegers(scenario: String, value: UInt64) throws {
         let room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID()), actor = UserID(uuid: UUID())
@@ -15,7 +15,6 @@ struct MutationResponseBoundsTests {
             if scenario == "receiptSequence" {
                 return try ReadReceipt(roomID: room, userID: actor, readThroughRoomSequence: value, recordedAt: Date()).readThroughRoomSequence
             }
-            if scenario == "reactionSequence" { return try MessageReactionEventProof(roomSequence: value, eventID: .init(uuid: UUID())).roomSequence }
             let revision = scenario.hasSuffix("Revision") ? value : 2
             let sequence = scenario.hasSuffix("Sequence") ? value : 2
             let result = try MessageMutationCommit(messageID: message, messageRevision: revision, roomSequence: sequence, eventID: .init(uuid: UUID()))

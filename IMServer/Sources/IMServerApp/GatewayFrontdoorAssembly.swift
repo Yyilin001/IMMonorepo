@@ -60,10 +60,7 @@ struct GatewayFrontdoorAssembly {
             maximumConcurrentDeliveries:
                 configuration.syncWakeDeliveryConcurrency
         )
-        let liveSyncNotifier: any LiveSyncNotifier =
-            configuration.syncWakeCoalescingEnabled
-                ? syncWakeCoalescer
-                : connectionRegistry
+        let liveSyncNotifier: any LiveSyncNotifier = syncWakeCoalescer
         let databaseWorkAdmission = DatabaseWorkAdmissionController(
             policy: Self.databaseWorkAdmissionPolicy(configuration),
             interactiveReadCoverageReservedQueued: coverageReservedQueued(

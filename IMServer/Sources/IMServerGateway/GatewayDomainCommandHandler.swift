@@ -429,7 +429,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             }
         } catch RoomMembershipDirectoryError.revisionConflict(let currentRevision) {
             return errorEnvelope(code: "REVISION_CONFLICT", retryable: false, currentRevision: currentRevision)
-        } catch RevisionValidationError.outOfRange, CoreError.invalidIdentifier, CoreError.invalidPositiveValue, SendMessageValidationError.invalidTextLength, MediaStoreError.invalidReferenceSet, MentionValidationError.invalidLimits, MentionValidationError.invalidTargetSet, ModerationValidationError.invalidReasonCode, ModerationValidationError.invalidActionShape, ModerationValidationError.invalidMuteExpiry, RoomMembershipValidationError.selfTargetingNotAllowed, DirectMessagingValidationError.selfTargetingNotAllowed, SocialRelationshipValidationError.selfTargetingNotAllowed, MessageReactionValidationError.invalidReaction, MessageEditValidationError.invalidText, ReadReceiptValidationError.invalidRoomSequence, GroupMessagingValidationError.invalidTitle, GroupMessagingValidationError.invalidInitialMembers, RoomMembershipDirectoryError.invalidRequest, RoomMembershipDirectoryError.invalidCursor, GroupEventLogError.invalidRequest {
+        } catch RevisionValidationError.outOfRange, CoreError.invalidIdentifier, CoreError.invalidPositiveValue, SendMessageValidationError.invalidTextLength, MediaStoreError.invalidReferenceSet, MentionValidationError.invalidLimits, MentionValidationError.invalidTargetSet, ModerationValidationError.invalidReasonCode, ModerationValidationError.invalidActionShape, ModerationValidationError.invalidMuteExpiry, RoomMembershipValidationError.selfTargetingNotAllowed, DirectMessagingValidationError.selfTargetingNotAllowed, SocialRelationshipValidationError.selfTargetingNotAllowed, MessageEditValidationError.invalidText, ReadReceiptValidationError.invalidRoomSequence, GroupMessagingValidationError.invalidTitle, GroupMessagingValidationError.invalidInitialMembers, RoomMembershipDirectoryError.invalidRequest, RoomMembershipDirectoryError.invalidCursor, GroupEventLogError.invalidRequest {
             return errorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
         } catch RoomMembershipStoreError.ownerChanged, RoomOwnerFenceError.ownerChanged, ReadReceiptStoreError.ownerChanged {
             return errorEnvelope(code: "UNAVAILABLE", retryable: true)
@@ -521,13 +521,6 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             return errorEnvelope(code: "FORBIDDEN", retryable: false)
         } catch ReadReceiptStoreError.invalidRequest {
             return errorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
-        } catch MessageReactionStoreError.roomNotFound, MessageReactionStoreError.messageNotFound {
-            return errorEnvelope(code: "NOT_FOUND", retryable: false)
-        } catch MessageReactionStoreError.actorNotMember {
-            return errorEnvelope(code: "FORBIDDEN", retryable: false)
-        } catch MessageReactionStoreError.messageWithdrawn,
-                MessageReactionStoreError.reactionLimitReached {
-            return errorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
         } catch SyncStoreError.invalidOrExpiredSyncToken {
             // 令牌只是不可解读的续传能力。令牌过期不属于传输故障：
             // 客户端可从持久化游标重新拉取，无须重连。
@@ -557,7 +550,6 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
         } catch RoomMembershipStoreError.corruptPersistenceState,
                 MessageWithdrawalStoreError.corruptPersistenceState,
                 MessageEditStoreError.corruptPersistenceState,
-                MessageReactionStoreError.corruptPersistenceState,
                 ModerationStoreError.corruptPersistenceState,
                 ReadReceiptStoreError.corruptPersistenceState,
                 DirectMessagingStoreError.corruptPersistenceState,

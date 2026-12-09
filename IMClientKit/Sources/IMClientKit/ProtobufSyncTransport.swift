@@ -316,53 +316,6 @@ public protocol ClientLiveActivityTransport: Sendable {
     func setTyping(roomID: RoomID, isTyping: Bool) async throws
 }
 
-/// 服务器确认的消息表情变更，包含执行用户、动作与房间位置。
-public struct ClientMessageReactionChange: Equatable, Sendable {
-    /// 结果所属房间。
-    public let roomID: RoomID
-    /// 被添加或移除表情的消息。
-    public let messageID: MessageID
-    /// 服务端报告的执行用户。
-    public let actorUserID: UserID
-    /// 服务器确认的表情内容。
-    public let reaction: String
-    /// 添加或移除动作。
-    public let action: MessageReactionAction
-    /// 变更对应的房间位置。
-    public let roomSequence: UInt64
-    /// 服务器操作时间。
-    public let createdAt: Date
-
-    /// 保存表情回执并检查房间序列为正且不超过 Int64.max。
-    ///
-    /// - Parameters:
-    ///   - roomID: 房间身份。
-    ///   - messageID: 消息身份。
-    ///   - actorUserID: 执行用户。
-    ///   - reaction: 表情内容。
-    ///   - action: 变更动作。
-    ///   - roomSequence: 房间位置。
-    ///   - createdAt: 创建日期，不在此检查有限性或正负。
-    /// - Throws: 房间序列超范围时抛出修订范围错误。
-    ///
-    /// 构造不验证表情内容或与原始请求的一致性。
-    public init(roomID: RoomID, messageID: MessageID, actorUserID: UserID, reaction: String, action: MessageReactionAction, roomSequence: UInt64, createdAt: Date) throws {
-        guard roomSequence > 0 && roomSequence <= UInt64(Int64.max) else { throw RevisionValidationError.outOfRange }
-        self.roomID = roomID
-        self.messageID = messageID
-        self.actorUserID = actorUserID
-        self.reaction = reaction
-        self.action = action
-        self.roomSequence = roomSequence
-        self.createdAt = createdAt
-    }
-}
-
-/// 消息表情添加与移除的已认证传输边界；持久化重试由调用方管理。
-public protocol ClientMessageReactionTransport: Sendable {
-    /// 使用稳定操作身份提交表情变更并返回服务器结果；请求重试需保持原意图，服务端拒绝或传输失败通过错误报告。
-}
-
 /// 运行时发送存活心跳所需的最小接口，不定义定时器或重连策略。
 public protocol HeartbeatSender: Sendable {
     /// 发送带客户端时间的心跳并等待响应；具体编码、响应验证和错误由实现负责，调用者持有调度与取消生命周期。
@@ -410,7 +363,7 @@ public struct SHA256SnapshotPageDigestVerifier: SnapshotPageDigestVerifier {
 ///
 /// 本层校验响应关联、版本和各方法声明的业务字段，不保存同步投影，也不管理持久化命令重试。
 /// 请求号由 actor 在发送前分配；等待期间允许其他请求进入，实际关联与网络生命周期由底层连接负责。
-public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBaselineTransport, ClientMessageTransport, ClientConversationCapabilitiesTransport, ClientMembershipDirectoryTransport, ClientGroupEventTransport, ClientGroupEventSubscriptionTransport, ClientMessageWithdrawalTransport, ClientMessageEditTransport, ClientMessageReactionTransport, ClientReadReceiptTransport, ClientLiveActivityTransport, HeartbeatSender {
+public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBaselineTransport, ClientMessageTransport, ClientConversationCapabilitiesTransport, ClientMembershipDirectoryTransport, ClientGroupEventTransport, ClientGroupEventSubscriptionTransport, ClientMessageWithdrawalTransport, ClientMessageEditTransport, ClientReadReceiptTransport, ClientLiveActivityTransport, HeartbeatSender {
     /// 拥有认证连接与帧请求关联的底层传输。
     private let wire: any AuthenticatedFrameTransport
     /// 所有请求使用的已协商非零协议版本。

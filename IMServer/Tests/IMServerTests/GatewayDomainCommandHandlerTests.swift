@@ -1467,7 +1467,7 @@ private actor GatewayOwnerChangedReadReceiptStore: ReadReceiptStore {
 }
 
 // Returns domain outputs directly so response encoding is exercised independently of storage validation.
-private actor GatewayResponseClockStore: ReadReceiptStore, LiveActivityStore, MessageEditStore, MessageWithdrawalStore, MessageReactionStore,
+private actor GatewayResponseClockStore: ReadReceiptStore, LiveActivityStore, MessageEditStore, MessageWithdrawalStore,
     ConversationCapabilitiesStore, GroupCapabilitiesStore {
     func presenceBatch(_ requests: [PresenceObservationRequest], now: Date) async throws -> [PresenceObservationRequest: PresenceObservationOutcome] {
         try await fixturePresenceBatch(store: self, requests, now: now)
@@ -1509,12 +1509,6 @@ private actor GatewayResponseClockStore: ReadReceiptStore, LiveActivityStore, Me
         let value = try MessageWithdrawal(roomID: command.roomID, messageID: command.messageID,
             messageRevision: 2, roomSequence: 3, eventID: eventID, createdAt: date)
         return replay ? .idempotent(value) : .withdrawn(value)
-    }
-    func change(command: ChangeMessageReactionCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) throws -> MessageReactionOutcome {
-        calls += 1
-        let value = try MessageReactionChange(roomID: command.roomID, messageID: command.messageID, actorUserID: command.actorUserID,
-            reaction: command.reaction, action: command.action, roomSequence: 3, eventID: eventID, createdAt: date)
-        return replay ? .idempotent(value) : .changed(value)
     }
     func change(command: ChangeRoomMembershipCommand, capacityProfile: CapacityProfile, eventID: EventID, now: Date) throws -> RoomMembershipChangeOutcome {
         calls += 1

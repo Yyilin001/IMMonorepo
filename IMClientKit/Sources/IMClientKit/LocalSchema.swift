@@ -293,31 +293,6 @@ extension GRDBLocalSyncStore {
 
         CREATE TABLE sync_rebuild_requests (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));
 
-        CREATE TABLE reaction_versions (
-            message_id TEXT NOT NULL, room_id TEXT NOT NULL, actor_user_id TEXT NOT NULL,
-            reaction TEXT NOT NULL, room_sequence INTEGER NOT NULL CHECK (room_sequence > 0),
-            source_event_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('add','remove')),
-            canonical_digest BLOB NOT NULL CHECK (length(canonical_digest) = 32),
-            PRIMARY KEY (message_id, actor_user_id, reaction)
-        );
-        CREATE TABLE reaction_effects (
-            source_event_id TEXT NOT NULL, message_id TEXT NOT NULL, room_id TEXT NOT NULL,
-            actor_user_id TEXT NOT NULL, reaction TEXT NOT NULL,
-            room_sequence INTEGER NOT NULL CHECK (room_sequence > 0),
-            canonical_digest BLOB NOT NULL CHECK (length(canonical_digest) = 32),
-            PRIMARY KEY (source_event_id, message_id, actor_user_id, reaction)
-        );
-
-        CREATE TABLE message_reactions (
-                message_id TEXT NOT NULL,
-                room_id TEXT NOT NULL,
-                actor_user_id TEXT NOT NULL,
-                reaction TEXT NOT NULL CHECK (
-                    length(CAST(reaction AS BLOB)) BETWEEN 1 AND 16
-                ),
-                PRIMARY KEY (message_id, actor_user_id, reaction)
-            );
-
         \(searchJobsSchema)
 
         CREATE TABLE message_search_state (
@@ -532,12 +507,10 @@ extension GRDBLocalSyncStore {
         CREATE INDEX group_event_cursors_invalid_sequence_idx ON group_event_cursors (room_id) WHERE (typeof(applied_room_sequence) <> 'integer' OR applied_room_sequence < 0);
         CREATE INDEX group_events_invalid_sequence_idx ON group_events (room_id) WHERE (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
         CREATE INDEX message_projections_invalid_sequence_idx ON message_projections (room_id) WHERE (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
-        CREATE INDEX reaction_versions_invalid_sequence_idx ON reaction_versions (room_id) WHERE (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
         CREATE INDEX group_pinned_messages_invalid_sequence_idx ON group_pinned_messages (room_id) WHERE room_sequence IS NOT NULL AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
         CREATE INDEX group_announcements_invalid_sequence_idx ON group_announcements (room_id) WHERE room_sequence IS NOT NULL AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
         CREATE INDEX group_role_policies_invalid_sequence_idx ON group_role_policies (room_id) WHERE room_sequence IS NOT NULL AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
         CREATE INDEX group_member_roles_invalid_sequence_idx ON group_member_roles (room_id) WHERE (typeof(room_sequence) <> 'integer' OR room_sequence < 1);
-        CREATE INDEX reaction_versions_sequence_idx ON reaction_versions (room_id, room_sequence);
         CREATE INDEX group_member_roles_sequence_idx ON group_member_roles (room_id, room_sequence);
         CREATE INDEX group_pinned_messages_sequence_idx ON group_pinned_messages (room_id, room_sequence);
 
@@ -548,9 +521,6 @@ extension GRDBLocalSyncStore {
             ON message_projections (room_id, room_sequence, message_id);
 
         CREATE UNIQUE INDEX message_projections_room_timeline_idx ON message_projections (room_id, timeline_sequence);
-
-        CREATE INDEX message_reactions_message_idx
-                ON message_reactions (message_id, reaction, actor_user_id);
 
 
 

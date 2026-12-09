@@ -198,7 +198,7 @@ struct PostgresUserStateEventTests {
 
     @Test("public content cannot be routed through the user state event type")
     func excludesPublicContent() throws {
-        for kind in ["message", "message_reaction", "group_capability"] {
+        for kind in ["message", "group_capability"] {
             #expect(UserStateEventKind(rawValue: kind) == nil)
             #expect(throws: DurableWorkReplayValidationError.invalidTargetShape) {
                 _ = try DurableWorkReplayTarget(kind: .userStateEvent, sourceEventID: .init(uuid: UUID()),
@@ -641,7 +641,7 @@ struct PostgresUserStateEventTests {
         }
     }
 
-    @Test("public content in a personal stream pauses without advancing the checkpoint", arguments: ["message", "message_reaction", "group_capability", "moderation"])
+    @Test("public content in a personal stream pauses without advancing the checkpoint", arguments: ["message", "group_capability", "moderation"])
     func rejectsPublicProjection(kind: String) async throws {
         try await withUserEventDatabase { database, sql, schema in
             let user = UUID(), source = UUID(), now = Date()

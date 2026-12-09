@@ -74,34 +74,6 @@ public struct MessageWithdrawalService: Sendable {
     }
 }
 
-public struct MessageReactionService: Sendable {
-    private let store: any MessageReactionStore
-    private let capacityProfile: CapacityProfile
-    private let identifiers: MessageReactionIDFactory
-    private let now: @Sendable () -> Date
-
-    /// 创建表态服务。
-    ///
-    /// - Parameters:
-    ///   - store: 表态持久化边界。
-    ///   - capacityProfile: 本次部署使用的容量档位。
-    ///   - identifiers: 标识工厂，默认使用随机 UUID。
-    ///   - now: 服务端时钟，默认取当前时间。
-    public init(store: any MessageReactionStore, capacityProfile: CapacityProfile, identifiers: MessageReactionIDFactory = .init(), now: @escaping @Sendable () -> Date = Date.init) {
-        self.store = store; self.capacityProfile = capacityProfile; self.identifiers = identifiers; self.now = now
-    }
-
-    /// 执行一次消息表态变更。
-    ///
-    /// - Parameter request: 已认证的表态请求。
-    /// - Returns: 表态处理结果。
-    /// - Throws: 存储拒绝或持久化失败时抛出。
-    public func change(_ request: AuthenticatedMessageReaction) async throws -> MessageReactionOutcome {
-        let eventID = try identifiers.make()
-        return try await store.change(command: .init(roomID: request.roomID, actorUserID: request.actorUserID, operationID: request.operationID, messageID: request.messageID, reaction: request.reaction, action: request.action), capacityProfile: capacityProfile, eventID: eventID, now: now())
-    }
-}
-
 public struct GroupCapabilitiesService: Sendable {
     private let store: any GroupCapabilitiesStore
     private let capacityProfile: CapacityProfile

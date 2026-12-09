@@ -61,7 +61,7 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
     let candidates: SQLQueryString = usesSharedCandidates ? "SELECT * FROM room_candidates" :
         groupEventPullCandidates(room: room, cursor: cursor, candidateLimit: candidateLimit)
     let acceptance = messageAcceptanceFactQuery(
-        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
         roomID: "event.room_id"
     )
     let activeMember = groupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
@@ -100,14 +100,14 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
             ), visible_events AS MATERIALIZED (
                 SELECT event.event_id, event.room_sequence, event.event_type,
                        event.payload, event.message_id, event.is_message_row,
-                       (event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                       (event.event_type NOT IN ('message.edited', 'message.withdrawn')
                         OR accepted.message_id IS NOT NULL) AS authority_complete
                 FROM room
                 JOIN scan_window AS event ON TRUE
                 LEFT JOIN LATERAL (
                     SELECT original.*
                     FROM LATERAL (\(acceptance)) AS original
-                    WHERE event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                    WHERE event.event_type IN ('message.edited', 'message.withdrawn')
                     LIMIT 1
                 ) AS accepted ON TRUE
                 CROSS JOIN viewer_span
@@ -116,7 +116,7 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                   AND event.room_sequence > \(cursor)
                   AND \(eventMember)
                   AND (
-                      event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                      event.event_type NOT IN ('message.edited', 'message.withdrawn')
                       -- Keep unknown authority as an incomplete row: fail the
                       -- page instead of silently skipping its cursor range.
                       OR accepted.message_id IS NULL
@@ -225,7 +225,7 @@ func groupEventTailPullQuery(
     candidateLimit: SQLQueryString
 ) -> SQLQueryString {
     let acceptance = messageAcceptanceFactQuery(
-        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
         roomID: "event.room_id"
     )
     let activeMember = groupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
@@ -285,14 +285,14 @@ func groupEventTailPullQuery(
             ), visible_events AS MATERIALIZED (
                 SELECT event.event_id, event.room_sequence, event.event_type,
                        event.payload, event.message_id, event.is_message_row,
-                       (event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                       (event.event_type NOT IN ('message.edited', 'message.withdrawn')
                         OR accepted.message_id IS NOT NULL) AS authority_complete
                 FROM room
                 JOIN scan_window AS event ON TRUE
                 LEFT JOIN LATERAL (
                     SELECT original.*
                     FROM LATERAL (\(acceptance)) AS original
-                    WHERE event.event_type IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                    WHERE event.event_type IN ('message.edited', 'message.withdrawn')
                     LIMIT 1
                 ) AS accepted ON TRUE
                 CROSS JOIN viewer_span
@@ -300,7 +300,7 @@ func groupEventTailPullQuery(
                   AND room.actor_is_active_member
                   AND \(eventMember)
                   AND (
-                      event.event_type NOT IN ('message.edited', 'message.withdrawn', 'message.reaction_changed')
+                      event.event_type NOT IN ('message.edited', 'message.withdrawn')
                       OR accepted.message_id IS NULL
                       OR \(originalMember)
                   )

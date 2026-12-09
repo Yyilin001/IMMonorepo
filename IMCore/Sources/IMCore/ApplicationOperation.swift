@@ -5,7 +5,6 @@ public enum OperationKind: String, CaseIterable, Codable, Sendable {
     case sendMessage
     case withdrawMessage
     case editMessage
-    case reaction
     case readReceipt
     case directRoom
     case groupRoom
@@ -42,7 +41,6 @@ public enum OperationReference: Equatable, Codable, Sendable {
     case sendMessage(ClientMessageID)
     case withdrawMessage(MessageWithdrawalOperationID)
     case editMessage(MessageEditOperationID)
-    case reaction(MessageReactionOperationID)
     case readReceipt(ReadReceiptOperationID)
     case directRoom(DirectRoomOperationID)
     case groupRoom(GroupRoomOperationID)
@@ -77,7 +75,6 @@ public enum OperationReference: Equatable, Codable, Sendable {
         case .sendMessage: .sendMessage
         case .withdrawMessage: .withdrawMessage
         case .editMessage: .editMessage
-        case .reaction: .reaction
         case .readReceipt: .readReceipt
         case .directRoom: .directRoom
         case .groupRoom: .groupRoom
@@ -115,7 +112,6 @@ public enum OperationReference: Equatable, Codable, Sendable {
         case .sendMessage(let id): id.rawValue
         case .withdrawMessage(let id): id.rawValue
         case .editMessage(let id): id.rawValue
-        case .reaction(let id): id.rawValue
         case .readReceipt(let id): id.rawValue
         case .directRoom(let id): id.rawValue
         case .groupRoom(let id): id.rawValue
@@ -182,7 +178,7 @@ public struct OperationIdentity: Equatable, Codable, Sendable {
             if case .account(let user) = scope { valid = user == accountID } else { valid = false }
         case .relationship, .userBlock, .contactAlias, .directRoom:
             if case .userPair(let user, let target) = scope { valid = user == accountID && target != user } else { valid = false }
-        case .withdrawMessage, .editMessage, .reaction, .pinnedMessage:
+        case .withdrawMessage, .editMessage, .pinnedMessage:
             if case .message = scope { valid = true } else { valid = false }
         case .forwardMessage:
             if case .account(let user) = scope { valid = user == accountID }

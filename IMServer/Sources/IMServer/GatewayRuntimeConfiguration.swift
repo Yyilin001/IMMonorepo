@@ -101,7 +101,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let capacityProfile: CapacityProfile
     public let messageLimits: MessageCommandLimits
     public let frameLimits: FrameLimits
-    public let messageSendOperationsEnabled: Bool
     public let messageSendMaximumInFlightPerConnection: Int
     public let messageSendMaximumInFlightProcess: Int
     public let messageSendMaximumInFlightBytesPerConnection: Int
@@ -185,12 +184,10 @@ public struct GatewayRuntimeConfiguration: Sendable {
     public let syncDatabaseWorkMaximumQueued: Int
     public let databaseWorkAdmissionTimeoutMilliseconds: Int
     public let syncDatabaseWorkAdmissionTimeoutMilliseconds: Int
-    public let databaseWorkAdmissionEnabled: Bool
     /// 尽力而为的同步提示按用户合并；游标拉取仍是权威恢复机制。
     public let syncWakeCoalescingMilliseconds: Int
     public let syncWakeMaximumPendingUsers: Int
     public let syncWakeDeliveryConcurrency: Int
-    public let syncWakeCoalescingEnabled: Bool
     /// 成功命令日志独立于完整的 Prometheus 记账进行采样。
     ///
     /// 慢命令、被拒绝命令与失败命令的日志会为每种结果保留一小的突发量，
@@ -379,8 +376,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
         capabilityProfile = try requiredEnvironmentValue("IM_CAPABILITY_PROFILE", environment: environment)
         messageLimits = try .init(maxUTF8Bytes: try requiredEnvironmentInteger("IM_MAX_MESSAGE_UTF8_BYTES", environment: environment))
         frameLimits = try .init(maximumPayloadBytes: try requiredEnvironmentInteger("IM_MAX_FRAME_BYTES", environment: environment), acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
-        messageSendOperationsEnabled = try Self.optional("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment)
-            .map { _ in try Self.explicitBoolean("IM_MESSAGE_SEND_OPERATIONS_ENABLED", environment: environment) } ?? true
         messageSendMaximumInFlightPerConnection = try Self.positiveWithDefault(
             "IM_MESSAGE_SEND_MAX_IN_FLIGHT_PER_CONNECTION", defaultValue: 100, maximum: 100, environment: environment)
         messageSendMaximumInFlightProcess = try Self.positiveWithDefault(
@@ -656,9 +651,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
         syncDatabaseWorkAdmissionTimeoutMilliseconds = environment.value(for: "IM_SYNC_DATABASE_WORK_ADMISSION_TIMEOUT_MS") == nil
             ? max(1_000, databaseWorkAdmissionTimeoutMilliseconds)
             : try Self.boundedPositive("IM_SYNC_DATABASE_WORK_ADMISSION_TIMEOUT_MS", maximum: 5_000, environment: environment)
-        databaseWorkAdmissionEnabled = try Self.explicitBoolean(
-            "IM_DATABASE_WORK_ADMISSION_ENABLED", environment: environment
-        )
         syncWakeCoalescingMilliseconds = try Self.boundedPositive(
             "IM_SYNC_WAKE_COALESCING_MS", maximum: 1_000, environment: environment
         )
@@ -669,9 +661,6 @@ public struct GatewayRuntimeConfiguration: Sendable {
             "IM_SYNC_WAKE_DELIVERY_CONCURRENCY",
             maximum: 1_024,
             environment: environment
-        )
-        syncWakeCoalescingEnabled = try Self.explicitBoolean(
-            "IM_SYNC_WAKE_COALESCING_ENABLED", environment: environment
         )
         commandSuccessLogSamplePermille = try requiredEnvironmentInteger(
             "IM_COMMAND_SUCCESS_LOG_SAMPLE_PERMILLE", environment: environment

@@ -29,7 +29,6 @@ public struct CommandPolicy: Equatable, Sendable {
         case .conversationPreference: window = 7 * 86_400_000; merge = .unfrozenTarget
         case .sendMessage, .forwardMessage, .profileUpdate, .contactAlias, .groupNickname, .mediaUpload:
             window = 86_400_000; merge = .never
-        case .reaction: window = 86_400_000; merge = .unfrozenTarget
         case .editMessage, .withdrawMessage, .directRoom, .groupRoom, .relationship, .groupJoinRequest:
             window = 600_000; merge = .never
         case .membership, .moderation, .memberMute, .moderatedMemberRemoval, .userBlock, .strangerMessagePreference, .userAddPreference,

@@ -1291,7 +1291,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .accepted(let message) = try await send.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: clientMessageID, text: "before")) else { throw CancellationError() }
             let moderation = PostgresModerationStore(database: resources.database(.psql))
             let edit = try EditMessageCommand(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: message.messageID, expectedMessageRevision: 1, text: "after", maximumUTF8Bytes: 64)
-            let reaction = try ChangeMessageReactionCommand(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: message.messageID, reaction: "👍", action: .add)
             let withdrawal = try WithdrawMessageCommand(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), messageID: message.messageID, expectedMessageRevision: 2)
             let mute = try ModerationCommand(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), action: .muteMember, targetUserID: .init(uuid: memberTwoUUID), muteUntil: now.addingTimeInterval(60), reasonCode: .init("abuse_spam"))
             let removal = try ModerationCommand(roomID: roomID, actorUserID: senderID, operationID: .init(uuid: UUID()), action: .removeMember, targetUserID: .init(uuid: memberTwoUUID), reasonCode: .init("abuse_spam"))

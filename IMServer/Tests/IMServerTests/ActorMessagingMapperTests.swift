@@ -73,16 +73,11 @@ struct ActorMessagingMapperTests {
             firstSubmissionDeadlineMilliseconds: 1_700_000_600_000)
         let returnedWithdrawal = try JSONDecoder().decode(MessageWithdrawalOperationCommand.self, from: JSONEncoder().encode(withdrawal))
         #expect(try returnedWithdrawal.domainCommand().expectedMessageRevision == 3)
-        let reaction = try MessageReactionOperationCommand(command: .init(roomID: room, actorUserID: user,
-            operationID: .init("reaction-1"), messageID: message, reaction: "👍", action: .add),
-            expectedReactionRevision: 0, firstSubmissionDeadlineMilliseconds: 1_700_000_600_000)
-        let returnedReaction = try JSONDecoder().decode(MessageReactionOperationCommand.self, from: JSONEncoder().encode(reaction))
-        #expect(try returnedReaction.domainCommand().reaction == "👍")
     }
 
-    @Test("edit, withdrawal and reaction outcomes preserve committed event details")
+    @Test("edit and withdrawal outcomes preserve committed event details")
     func mutations() throws {
-        let (room, user, message, _, event, _) = try ids()
+        let (room, _, message, _, event, _) = try ids()
         let time = Date(timeIntervalSince1970: 1_700_000_000)
         let edit = try MessageEdit(roomID: room, messageID: message, text: "new",
                                      messageRevision: 2, roomSequence: 3,
@@ -90,13 +85,9 @@ struct ActorMessagingMapperTests {
         let withdrawal = try MessageWithdrawal(roomID: room, messageID: message,
                                                   messageRevision: 3, roomSequence: 4,
                                                   eventID: event, createdAt: time)
-        let reaction = try MessageReactionChange(roomID: room, messageID: message,
-            actorUserID: user, reaction: "👍", action: .add, roomSequence: 5,
-            eventID: event, createdAt: time)
         // Projection leaves remain current even though unbound outcome envelopes retired.
         #expect(try ActorMessageEditWire(edit).toDomain() == edit)
         #expect(try ActorMessageWithdrawalWire(withdrawal).toDomain() == withdrawal)
-        #expect(try ActorMessageReactionChangeWire(reaction).toDomain() == reaction)
     }
 
     @Test("decoded malformed leaves and precondition inputs throw instead of trapping")

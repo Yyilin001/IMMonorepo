@@ -94,7 +94,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                   let effectiveRevision = row.effective_revision, effectiveRevision >= revision else {
                 throw RoomSubscriptionSourceError.corruptPersistence
             }
-            if ["message.edited", "message.withdrawn", "message.reaction_changed"].contains(type) {
+            if ["message.edited", "message.withdrawn"].contains(type) {
                 guard let accepted = row.accepted_membership_revision, accepted >= 0, accepted <= revision,
                       row.eligible_json != nil else {
                     throw RoomSubscriptionSourceError.corruptPersistence
@@ -165,7 +165,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                         THEN NULL ELSE event.payload::text END AS payload_json,
                    CASE WHEN event.event_type IN ('room.created','membership_changed','group.member_role_changed','group.ownership_transferred','group.dissolved')
                         THEN (\(states))::text ELSE NULL END AS members_json,
-                   CASE WHEN event.event_type IN ('message.edited','message.withdrawn','message.reaction_changed') THEN (
+                   CASE WHEN event.event_type IN ('message.edited','message.withdrawn') THEN (
                        SELECT coalesce(jsonb_agg(u.user_id::text ORDER BY u.user_id), '[]'::jsonb)
                        FROM unnest(\(bind: users)::uuid[]) u(user_id)
                        WHERE EXISTS (
@@ -173,7 +173,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                            WHERE m.room_id = \(bind: room) AND m.user_id = u.user_id
                              AND m.joined_revision <= event.effective_revision
                              AND (m.left_revision IS NULL OR m.left_revision > event.effective_revision)
-                       ) AND (event.event_type NOT IN ('message.edited','message.withdrawn','message.reaction_changed')
+                       ) AND (event.event_type NOT IN ('message.edited','message.withdrawn')
                            OR EXISTS (
                                SELECT 1 FROM \(unsafeRaw: schema).room_memberships original
                                WHERE original.room_id = \(bind: room) AND original.user_id = u.user_id
@@ -188,7 +188,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                 JOIN \(unsafeRaw: schema).message_send_completions completion
                   ON completion.room_id = message.room_id AND completion.sender_user_id = message.sender_user_id
                  AND completion.client_message_id = message.client_message_id
-                WHERE event.event_type IN ('message.edited','message.withdrawn','message.reaction_changed')
+                WHERE event.event_type IN ('message.edited','message.withdrawn')
                   AND message.room_id = \(bind: room) AND message.message_id = (event.payload->>'message_id')::uuid
                   AND completion.message_id = message.message_id AND completion.room_sequence = message.room_sequence
             ) acceptance ON TRUE
@@ -252,7 +252,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
     }
     private static let knownTypes: Set<String> = [
         "room.created", "membership_changed", "group.member_role_changed", "group.ownership_transferred", "group.dissolved", "member.muted", "room.frozen", "room.unfrozen",
-        "message.accepted", "message.edited", "message.withdrawn", "message.redacted", "message.reaction_changed",
+        "message.accepted", "message.edited", "message.withdrawn", "message.redacted",
         "message.pinned_changed", "group.announcement_changed", "group.role_permissions_changed", "group.avatar_changed", "group.nickname_changed"
     ]
     private struct SnapshotRow: Decodable {

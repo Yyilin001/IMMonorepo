@@ -453,8 +453,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                     UNION ALL
                     SELECT room_id FROM message_projections WHERE room_id = ? AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1)
                     UNION ALL
-                    SELECT room_id FROM reaction_versions WHERE room_id = ? AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1)
-                    UNION ALL
                     SELECT room_id FROM group_pinned_messages WHERE room_id = ? AND room_sequence IS NOT NULL AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1)
                     UNION ALL
                     SELECT room_id FROM group_announcements WHERE room_id = ? AND room_sequence IS NOT NULL AND (typeof(room_sequence) <> 'integer' OR room_sequence < 1)
@@ -474,8 +472,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                         UNION ALL
                         SELECT MAX(room_sequence) AS value FROM message_projections WHERE room_id = ?
                         UNION ALL
-                        SELECT MAX(room_sequence) AS value FROM reaction_versions WHERE room_id = ?
-                        UNION ALL
                         SELECT MAX(room_sequence) AS value FROM group_pinned_messages WHERE room_id = ?
                         UNION ALL
                         SELECT MAX(room_sequence) AS value FROM group_announcements WHERE room_id = ?
@@ -489,7 +485,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                         SELECT MAX(room_sequence) AS value FROM group_nickname_invalidations WHERE room_id = ?
                     )
                 ) END AS value
-                """, arguments: StatementArguments(Array(repeating: roomID.rawValue, count: 20))) else {
+                """, arguments: StatementArguments(Array(repeating: roomID.rawValue, count: 18))) else {
                 throw ClientSyncError.storageRangeExceeded
             }
             return try Self.storageUnsigned(row, column: "value")
@@ -1212,9 +1208,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         "message_projections",
         "message_tombstones",
         "message_effects",
-        "message_reactions",
-        "reaction_versions",
-        "reaction_effects",
         "moderation_projections",
         "room_control_projections",
         "room_profile_projections",
@@ -1283,7 +1276,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         let shadowDirectIdentities = snapshotShadowTable(for: "direct_room_identities")
         let shadowMessages = snapshotShadowTable(for: "message_projections")
         let shadowTombstones = snapshotShadowTable(for: "message_tombstones")
-        let shadowReactions = snapshotShadowTable(for: "message_reactions")
         let shadowModeration = snapshotShadowTable(for: "moderation_projections")
         let shadowRoomControl = snapshotShadowTable(for: "room_control_projections")
         let shadowTimeline = snapshotShadowTable(for: "timeline_activity_projections")
@@ -1376,17 +1368,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             ON CONFLICT DO NOTHING
             """)
         try preserveMessageEffectsInSnapshot(db: db)
-        try preserveReactionStateInSnapshot(authorizedRoomsSQL: authorizedRoomsSQL, db: db)
-        try preserveReactionEffectsInSnapshot(db: db)
-        try db.execute(sql: "DELETE FROM \(shadowReactions)")
-        try db.execute(sql: """
-            INSERT INTO \(shadowReactions) (message_id, room_id, actor_user_id, reaction)
-            SELECT state.message_id, state.room_id, state.actor_user_id, state.reaction
-            FROM \(snapshotShadowTable(for: "reaction_versions")) AS state
-            WHERE state.action = 'add'
-              AND NOT EXISTS (SELECT 1 FROM \(shadowTombstones) AS removed WHERE removed.message_id = state.message_id)
-              AND NOT EXISTS (SELECT 1 FROM \(shadowMessages) AS message WHERE message.message_id = state.message_id AND message.is_withdrawn = 1)
-            """)
         try copyRoomRows(table: "moderation_projections", shadow: shadowModeration, positiveSequence: "room_sequence")
         try copyRoomRows(table: "room_control_projections", shadow: shadowRoomControl, positiveSequence: "room_sequence")
         try copyRoomRows(table: "timeline_activity_projections", shadow: shadowTimeline, positiveSequence: "timeline_sequence")
@@ -2734,29 +2715,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         }
     }
 
-    public func reactions(for messageID: MessageID) throws -> [ClientMessageReaction] {
-        try databasePool.read { db in
-            try Row.fetchAll(db, sql: "SELECT room_id, message_id, actor_user_id, reaction FROM message_reactions WHERE message_id = ? ORDER BY reaction, actor_user_id", arguments: [messageID.rawValue]).map { row in
-                try .init(roomID: .init(row["room_id"] as String), messageID: .init(row["message_id"] as String), actorUserID: .init(row["actor_user_id"] as String), reaction: row["reaction"])
-            }
-        }
-    }
-
-    /// 以一次查询读取某个可见会话所需的全部表情记录。
-    ///
-    /// 调用方可以据此自行分组这些值投影，而不必为每条渲染消息各执行一次查询（避免 N+1 读取）。
-    ///
-    /// - Parameter roomID: 目标房间。
-    /// - Returns: 该房间的表情记录。
-    /// - Throws: 数据库读取失败时抛出。
-    public func reactions(in roomID: RoomID) throws -> [ClientMessageReaction] {
-        try databasePool.read { db in
-            try Row.fetchAll(db, sql: "SELECT room_id, message_id, actor_user_id, reaction FROM message_reactions WHERE room_id = ? ORDER BY message_id, reaction, actor_user_id", arguments: [roomID.rawValue]).map { row in
-                try .init(roomID: .init(row["room_id"] as String), messageID: .init(row["message_id"] as String), actorUserID: .init(row["actor_user_id"] as String), reaction: row["reaction"])
-            }
-        }
-    }
-
     /// 批量读取全部关系，供测试与诊断使用。
     ///
     /// 联系人界面通过 contactDirectory 在同一事务读取有效关系和可展示资料。
@@ -3206,7 +3164,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     /// Personal cursors/snapshots never carry public room content. Both direct
     /// and group conversations recover that content through the room log.
     private static func requirePersonalProjection(_ kind: String) throws {
-        guard !["message", "message_reaction", "group_capability", "moderation"].contains(kind) else {
+        guard !["message", "group_capability", "moderation"].contains(kind) else {
             throw ClientSyncError.unexpectedPersonalProjection(kind)
         }
     }
@@ -3459,15 +3417,13 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
 
     static func applyRoomEventProjection(_ record: ClientSyncRecord, roomID: RoomID, db: Database) throws {
         struct RoomHeader: Decodable { let room_id: String }
-        guard ["message", "message_reaction", "moderation", "room", "membership", "group_capability"].contains(record.projectionKind),
+        guard ["message", "moderation", "room", "membership", "group_capability"].contains(record.projectionKind),
               let header = try? JSONDecoder().decode(RoomHeader.self, from: record.payload),
               let payloadRoom = try? RoomID(header.room_id), payloadRoom == roomID
         else { throw ClientProjectionError.invalidMessagePayload }
         if try isRevokedRoomRecord(record, db: db) { return }
         switch record.projectionKind {
         case "message": try applyMessage(record, expectedRoomID: roomID, expectedRoomSequence: record.sequence, db: db)
-        case "message_reaction":
-            try applyReaction(record, expectedRoomSequence: record.sequence, db: db)
         case "moderation": try applyModeration(record, expectedRoomID: roomID, db: db)
         case "room", "membership": try applyMembershipAwareRoomProjection(record, expectedRoomID: roomID, expectedRoomSequence: record.sequence, db: db)
         case "group_capability": try applyGroupCapability(record, expectedRoomSequence: record.sequence, expectedRoomID: roomID, db: db)
@@ -3578,7 +3534,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             for messageID in messageIDs { try enqueueMessageSearchDeletionJob(messageID: messageID, db: db) }
         }
         for table in [
-            "message_reactions", "reaction_versions", "reaction_effects", "message_effects", "message_tombstones", "message_projections",
+            "message_effects", "message_tombstones", "message_projections",
             "moderation_projections", "room_control_projections", "room_profile_projections", "account_room_heads",
             "conversation_states", "timeline_activity_projections",
             "group_pinned_messages", "pin_effects", "group_announcements", "announcement_effects", "group_avatar_invalidations", "group_avatar_effects", "group_nickname_invalidations", "group_nickname_effects", "group_role_policies", "role_policy_effects", "group_role_policy_baselines", "role_policy_recovery_requests",
@@ -4584,10 +4540,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         } else {
             try db.execute(sql: "INSERT INTO message_tombstones (message_id, source_event_id, room_id, message_revision) VALUES (?, ?, ?, ?)", arguments: [tombstone.messageID.rawValue, tombstone.sourceEventID.rawValue, tombstone.roomID.rawValue, try storageInteger(tombstone.messageRevision)])
         }
-        try db.execute(
-            sql: "DELETE FROM message_reactions WHERE message_id = ?",
-            arguments: [tombstone.messageID.rawValue]
-        )
         if let projection = try Row.fetchOne(db, sql: "SELECT * FROM message_projections WHERE message_id = ?", arguments: [tombstone.messageID.rawValue]) {
             let roomID: String = projection["room_id"]
             let revision = try storageInteger(projection, column: "message_revision")
@@ -4711,113 +4663,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             try indexMessageResources(decodeMessageProjection(updated), db: db)
         }
         try enqueueMessageSearchIndexJob(messageID: edit.messageID, db: db)
-    }
-
-    private static func applyReaction(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, expectedRoomSequence: UInt64? = nil, db: Database) throws {
-        let effect = try LocalReactionEffect(record: record)
-        if let expectedRoomSequence, UInt64(effect.roomSequence) != expectedRoomSequence { throw ClientProjectionError.invalidMessagePayload }
-        let reaction = effect.reaction
-        let receipts = target.table("reaction_effects"), versions = target.table("reaction_versions")
-        let key: StatementArguments = [reaction.messageID.rawValue, reaction.actorUserID.rawValue, reaction.reaction]
-        if let row = try Row.fetchOne(db, sql: "SELECT room_id, room_sequence, canonical_digest FROM \(receipts) WHERE source_event_id = ? AND message_id = ? AND actor_user_id = ? AND reaction = ?", arguments: [effect.sourceEventID.rawValue, reaction.messageID.rawValue, reaction.actorUserID.rawValue, reaction.reaction]) {
-            guard try effectInteger(row, "room_sequence") == effect.roomSequence,
-                  (row["room_id"] as String) == reaction.roomID.rawValue, (row["canonical_digest"] as Data) == effect.digest else { throw ClientProjectionError.invalidMessagePayload }
-            return
-        }
-        try db.execute(sql: "INSERT INTO \(receipts) VALUES (?, ?, ?, ?, ?, ?, ?)", arguments: [effect.sourceEventID.rawValue, reaction.messageID.rawValue, reaction.roomID.rawValue, reaction.actorUserID.rawValue, reaction.reaction, effect.roomSequence, effect.digest])
-        if let row = try Row.fetchOne(db, sql: "SELECT room_id, room_sequence, source_event_id, canonical_digest FROM \(versions) WHERE message_id = ? AND actor_user_id = ? AND reaction = ?", arguments: key) {
-            guard (row["room_id"] as String) == reaction.roomID.rawValue else { throw ClientProjectionError.invalidMessagePayload }
-            let current = try effectInteger(row, "room_sequence")
-            if current > effect.roomSequence { return }
-            if current == effect.roomSequence {
-                guard (row["source_event_id"] as String) == effect.sourceEventID.rawValue, (row["canonical_digest"] as Data) == effect.digest else { throw ClientProjectionError.invalidMessagePayload }
-                return
-            }
-        }
-        try db.execute(sql: """
-            INSERT INTO \(versions) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(message_id, actor_user_id, reaction) DO UPDATE SET room_sequence = excluded.room_sequence,
-                source_event_id = excluded.source_event_id, action = excluded.action, canonical_digest = excluded.canonical_digest
-            """, arguments: [reaction.messageID.rawValue, reaction.roomID.rawValue, reaction.actorUserID.rawValue, reaction.reaction, effect.roomSequence, effect.sourceEventID.rawValue, effect.action.rawValue, effect.digest])
-        let withdrawn = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM \(target.table("message_tombstones")) WHERE message_id = ?) OR EXISTS(SELECT 1 FROM \(target.table("message_projections")) WHERE message_id = ? AND is_withdrawn = 1)", arguments: [reaction.messageID.rawValue, reaction.messageID.rawValue]) == true
-        let table = target.table("message_reactions")
-        if effect.action == .add && !withdrawn {
-            try db.execute(sql: "INSERT INTO \(table) (message_id, room_id, actor_user_id, reaction) VALUES (?, ?, ?, ?) ON CONFLICT(message_id, actor_user_id, reaction) DO NOTHING", arguments: [reaction.messageID.rawValue, reaction.roomID.rawValue, reaction.actorUserID.rawValue, reaction.reaction])
-        } else {
-            try db.execute(sql: "DELETE FROM \(table) WHERE message_id = ? AND actor_user_id = ? AND reaction = ?", arguments: key)
-        }
-    }
-
-    private static func preserveReactionStateInSnapshot(authorizedRoomsSQL: String, db: Database) throws {
-        let versions = snapshotShadowTable(for: "reaction_versions")
-        if try Bool.fetchOne(db, sql: """
-            WITH authorized AS (\(authorizedRoomsSQL))
-            SELECT EXISTS (
-                SELECT 1 FROM (
-                    SELECT room_sequence FROM \(versions)
-                    UNION ALL SELECT live.room_sequence FROM reaction_versions AS live
-                    JOIN authorized AS room ON room.room_id = live.room_id
-                ) WHERE typeof(room_sequence) <> 'integer' OR room_sequence <= 0
-            )
-            """) == true { throw ClientProjectionError.invalidMessagePayload }
-        if try Bool.fetchOne(db, sql: """
-            WITH authorized AS (\(authorizedRoomsSQL))
-            SELECT EXISTS (
-                SELECT 1 FROM reaction_versions AS live
-                JOIN authorized AS room ON room.room_id = live.room_id
-                JOIN \(versions) AS incoming ON incoming.message_id = live.message_id
-                    AND incoming.actor_user_id = live.actor_user_id AND incoming.reaction = live.reaction
-                WHERE live.room_id <> incoming.room_id
-                   OR (live.room_sequence = incoming.room_sequence AND
-                       (live.source_event_id <> incoming.source_event_id OR live.canonical_digest <> incoming.canonical_digest OR live.action <> incoming.action))
-                   OR (live.source_event_id = incoming.source_event_id AND
-                       (live.room_sequence <> incoming.room_sequence OR live.canonical_digest <> incoming.canonical_digest OR live.action <> incoming.action))
-            )
-            """) == true { throw ClientProjectionError.invalidMessagePayload }
-        try db.execute(sql: """
-            WITH authorized AS (\(authorizedRoomsSQL))
-            INSERT INTO \(versions)
-            SELECT live.* FROM reaction_versions AS live JOIN authorized AS room ON room.room_id = live.room_id
-            WHERE true
-            ON CONFLICT(message_id, actor_user_id, reaction) DO UPDATE SET
-                room_sequence = excluded.room_sequence, source_event_id = excluded.source_event_id,
-                action = excluded.action, canonical_digest = excluded.canonical_digest
-            WHERE excluded.room_sequence > \(versions).room_sequence
-            """)
-    }
-
-    private static func preserveReactionEffectsInSnapshot(db: Database) throws {
-        let versions = snapshotShadowTable(for: "reaction_versions")
-        let receipts = snapshotShadowTable(for: "reaction_effects")
-        if try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (
-                SELECT 1 FROM (
-                    SELECT room_sequence FROM \(versions)
-                    UNION ALL SELECT room_sequence FROM \(receipts)
-                    UNION ALL SELECT effect.room_sequence FROM reaction_effects AS effect
-                    JOIN \(versions) AS state ON state.message_id = effect.message_id AND state.room_id = effect.room_id
-                        AND state.actor_user_id = effect.actor_user_id AND state.reaction = effect.reaction
-                ) WHERE typeof(room_sequence) <> 'integer' OR room_sequence <= 0
-            )
-            """) == true { throw ClientProjectionError.invalidMessagePayload }
-        if try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (
-                SELECT 1 FROM reaction_effects AS live JOIN \(receipts) AS incoming
-                    ON incoming.source_event_id = live.source_event_id AND incoming.message_id = live.message_id
-                    AND incoming.actor_user_id = live.actor_user_id AND incoming.reaction = live.reaction
-                WHERE incoming.room_id <> live.room_id OR incoming.room_sequence <> live.room_sequence
-                    OR incoming.canonical_digest <> live.canonical_digest
-            )
-            """) == true { throw ClientProjectionError.invalidMessagePayload }
-        try db.execute(sql: """
-            INSERT INTO \(snapshotShadowTable(for: "reaction_effects"))
-            SELECT effect.* FROM reaction_effects AS effect
-            JOIN \(snapshotShadowTable(for: "reaction_versions")) AS state
-              ON state.message_id = effect.message_id AND state.room_id = effect.room_id
-             AND state.actor_user_id = effect.actor_user_id AND state.reaction = effect.reaction
-             AND state.room_sequence >= effect.room_sequence
-            ON CONFLICT DO NOTHING
-            """)
     }
 
     static func decodeMessageProjection(_ row: Row) throws -> ClientMessageProjection {

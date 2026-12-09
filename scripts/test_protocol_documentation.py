@@ -60,12 +60,6 @@ class CurrentDocumentationTests(unittest.TestCase):
             (SEND, lambda source: source.replace("| 普通消息提交 | TCP（TLS） |", "| 普通消息提交 | HTTPS |"), "普通消息提交"),
             (REGISTRY, lambda source: source.replace("case .sendMessage: [.tcp]", "case .sendMessage: [.tcp, .accountHTTP]"), "普通消息提交"),
         ]
-        for key in ("IM_MESSAGE_SEND_OPERATIONS_ENABLED",):
-            def flip_default(source, key=key):
-                return re.sub(
-                    rf"(\| `{key}` \| `)(true|false)(` \|)",
-                    lambda match: match[1] + ("false" if match[2] == "true" else "true") + match[3], source)
-            cases.append((STATUS, flip_default, key))
         for index, (path, replacement, error) in enumerate(cases):
             with self.subTest(case=index, path=path):
                 self.assert_rejected(path, replacement, error)

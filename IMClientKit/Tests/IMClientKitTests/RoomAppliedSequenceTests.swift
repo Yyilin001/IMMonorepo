@@ -46,46 +46,6 @@ struct RoomAppliedSequenceTests {
         #expect(try await store.groupEventCursor(roomID: room) == 8)
     }
 
-    @Test("a reaction-only room-log tail advances the applied room sequence")
-    func reactionOnTheRoomLogAdvances() async throws {
-        let (store, directory) = try makeAppliedSequenceStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let room = try RoomID("00000000-0000-0000-0000-0000000004b0")
-        let messageID = try MessageID("00000000-0000-0000-0000-0000000004b1")
-
-        // Reactions share the room log with messages, including standard groups.
-        _ = try await store.applyGroupEventPage(roomPage(
-            room: room,
-            events: [
-                try ClientGroupEvent(
-                    sourceEventID: .init("00000000-0000-0000-0000-0000000004b2"),
-                    roomSequence: 4,
-                    projectionKind: "message",
-                    payload: appliedSequenceMessagePayload(room: room, roomSequence: 4)
-                ),
-                try ClientGroupEvent(
-                    sourceEventID: .init("00000000-0000-0000-0000-0000000004b3"),
-                    roomSequence: 5,
-                    projectionKind: "message_reaction",
-                    payload: try JSONSerialization.data(withJSONObject: [
-                        "event_type": "message.reaction_changed",
-                        "room_id": room.rawValue,
-                        "message_id": messageID.rawValue,
-                        "actor_user_id": "00000000-0000-0000-0000-0000000004b4",
-                        "reaction": "👍",
-                        "action": "add",
-                        "room_sequence": 5
-                    ])
-                )
-            ],
-            nextRoomSequence: 5
-        ))
-
-        #expect(try await store.roomAppliedRoomSequence(roomID: room) == 5)
-        #expect(try await store.groupEventCursor(roomID: room) == 5)
-        #expect(try await store.cursor() == nil)
-    }
-
     @Test("a room with no local evidence has no applied sequence")
     func roomWithoutEvidenceStaysAtZero() async throws {
         let (store, directory) = try makeAppliedSequenceStore()

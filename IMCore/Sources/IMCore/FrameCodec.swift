@@ -45,9 +45,6 @@ public struct FrameCommand: RawRepresentable, Equatable, Hashable, Sendable {
     /// 消息撤回请求。
     /// 消息撤回结果。
     public static let messageWithdrawn = Self(rawValue: 25)
-    /// 消息回应变更请求。
-    /// 消息回应变更结果。
-    public static let messageReactionChanged = Self(rawValue: 27)
     /// 消息编辑请求。
     /// 消息编辑结果。
     public static let messageEdited = Self(rawValue: 29)

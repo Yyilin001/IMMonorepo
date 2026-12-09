@@ -177,7 +177,7 @@ final class ProjectionTransactionObserver: TransactionObserver {
             return .init(scopes: conversation, requiresImmediateRefresh: kind == .delete)
         case "sync_rebuild_requests", "sync_cursor", "sync_events", "group_events", "group_event_cursors",
              "snapshot_import", "reset_rollback",
-             "local_installation", "push_intent", "message_search_jobs", "message_search_state", "message_effects", "message_reactions", "reaction_versions", "reaction_effects", "announcement_effects", "pin_effects", "role_policy_effects":
+             "local_installation", "push_intent", "message_search_jobs", "message_search_state", "message_effects", "announcement_effects", "pin_effects", "role_policy_effects":
             return .none
         // Derived summary rows may be deleted/reinserted for an ordinary new
         // message. Their source projection separately raises urgent changes.

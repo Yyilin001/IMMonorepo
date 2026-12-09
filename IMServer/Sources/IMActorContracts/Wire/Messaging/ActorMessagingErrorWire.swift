@@ -4,10 +4,8 @@ public enum ActorMessagingErrorWire: Codable, Equatable, Sendable {
     case sendStore(ActorMessagingSendStoreErrorWire)
     case editStore(ActorMessagingEditStoreErrorWire)
     case withdrawalStore(ActorMessagingWithdrawalStoreErrorWire)
-    case reactionStore(ActorMessagingReactionStoreErrorWire)
     case sendValidation(ActorMessagingSendValidationErrorWire)
     case editValidation(ActorMessagingEditValidationErrorWire)
-    case reactionValidation(ActorMessagingReactionValidationErrorWire)
     case revision(ActorMessagingRevisionErrorWire)
     case content(ActorMessagingContentErrorWire)
     case mention(ActorMessagingMentionErrorWire)
@@ -43,25 +41,12 @@ public enum ActorMessagingWithdrawalStoreErrorWire: String, Codable, CaseIterabl
     case corruptPersistenceState
 }
 
-public enum ActorMessagingReactionStoreErrorWire: String, Codable, CaseIterable, Sendable {
-    case roomNotFound
-    case messageNotFound
-    case actorNotMember
-    case messageWithdrawn
-    case reactionLimitReached
-    case corruptPersistenceState
-}
-
 public enum ActorMessagingSendValidationErrorWire: String, Codable, CaseIterable, Sendable {
     case invalidTextLength
 }
 
 public enum ActorMessagingEditValidationErrorWire: String, Codable, CaseIterable, Sendable {
     case invalidText
-}
-
-public enum ActorMessagingReactionValidationErrorWire: String, Codable, CaseIterable, Sendable {
-    case invalidReaction
 }
 
 public enum ActorMessagingRevisionErrorWire: String, Codable, CaseIterable, Sendable {
@@ -100,6 +85,5 @@ public enum ActorMessagingMappingErrorWire: String, Codable, CaseIterable, Senda
     case invalidMembershipRevision
     case invalidMediaPresentationIdentity
     case invalidDate
-    case noncanonicalReaction
     case invalidRetryDelay
 }

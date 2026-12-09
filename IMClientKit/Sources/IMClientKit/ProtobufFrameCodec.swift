@@ -245,7 +245,6 @@ public enum ProtobufFrameCodec {
         case .messageAccepted?: return .messageAccepted
         case .membershipChanged?: return .membershipChanged
         case .messageWithdrawn?: return .messageWithdrawn
-        case .messageReactionChanged?: return .messageReactionChanged
         case .messageEdited?: return .messageEdited
         case .syncPull?: return .syncPull
         case .syncBatch?: return .syncBatch

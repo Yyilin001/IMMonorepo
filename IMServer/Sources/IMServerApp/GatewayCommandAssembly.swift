@@ -66,9 +66,7 @@ struct GatewayCommandAssembly {
                 )
             )),
             telemetry: frontdoor.telemetry,
-            databaseWorkAdmission: configuration.databaseWorkAdmissionEnabled
-                ? frontdoor.databaseWorkAdmission
-                : nil,
+            databaseWorkAdmission: frontdoor.databaseWorkAdmission,
             databaseFailureIsTransient: postgresGatewayFailureIsTransient,
             maximumGroupEventPagePayloadBytes: max(
                 1,

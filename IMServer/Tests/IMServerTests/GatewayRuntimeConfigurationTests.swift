@@ -631,11 +631,9 @@ struct GatewayRuntimeConfigurationTests {
         #expect(configuration.interactiveReadDatabaseWorkMaximumQueued == 96)
         #expect(configuration.syncDatabaseWorkMaximumQueued == 128)
         #expect(configuration.databaseWorkAdmissionTimeoutMilliseconds == 200)
-        #expect(configuration.databaseWorkAdmissionEnabled)
         #expect(configuration.syncWakeCoalescingMilliseconds == 40)
         #expect(configuration.syncWakeMaximumPendingUsers == 50_000)
         #expect(configuration.syncWakeDeliveryConcurrency == 64)
-        #expect(configuration.syncWakeCoalescingEnabled)
         #expect(configuration.commandSuccessLogSamplePermille == 10)
         #expect(configuration.commandSlowLogThresholdMilliseconds == 250)
         #expect(configuration.commandDiagnosticLogMaximumPerSecond == 20)
@@ -1021,11 +1019,9 @@ struct GatewayRuntimeConfigurationTests {
             "IM_INTERACTIVE_READ_DATABASE_WORK_MAX_QUEUED": "96",
             "IM_SYNC_DATABASE_WORK_MAX_QUEUED": "128",
             "IM_DATABASE_WORK_ADMISSION_TIMEOUT_MS": "200",
-            "IM_DATABASE_WORK_ADMISSION_ENABLED": "true",
             "IM_SYNC_WAKE_COALESCING_MS": "40",
             "IM_SYNC_WAKE_MAX_PENDING_USERS": "50000",
             "IM_SYNC_WAKE_DELIVERY_CONCURRENCY": "64",
-            "IM_SYNC_WAKE_COALESCING_ENABLED": "true",
             "IM_COMMAND_SUCCESS_LOG_SAMPLE_PERMILLE": "10",
             "IM_COMMAND_SLOW_LOG_THRESHOLD_MS": "250",
             "IM_COMMAND_DIAGNOSTIC_LOG_MAX_PER_SECOND": "20",

@@ -8,10 +8,8 @@ public extension ActorMessagingErrorWire {
         case let value as RoomWriteStoreError: self = .sendStore(.init(value))
         case let value as MessageEditStoreError: self = .editStore(.init(value))
         case let value as MessageWithdrawalStoreError: self = .withdrawalStore(.init(value))
-        case let value as MessageReactionStoreError: self = .reactionStore(.init(value))
         case let value as SendMessageValidationError: self = .sendValidation(.init(value))
         case let value as MessageEditValidationError: self = .editValidation(.init(value))
-        case let value as MessageReactionValidationError: self = .reactionValidation(.init(value))
         case let value as RevisionValidationError: self = .revision(.init(value))
         case let value as RichMessageContentError: self = .content(.init(value))
         case let value as MentionValidationError: self = .mention(.init(value))
@@ -27,10 +25,8 @@ public extension ActorMessagingErrorWire {
         case .sendStore(let value): value.domainValue()
         case .editStore(let value): value.domainValue()
         case .withdrawalStore(let value): value.domainValue()
-        case .reactionStore(let value): value.domainValue()
         case .sendValidation(let value): value.domainValue()
         case .editValidation(let value): value.domainValue()
-        case .reactionValidation(let value): value.domainValue()
         case .revision(let value): value.domainValue()
         case .content(let value): value.domainValue()
         case .mention(let value): value.domainValue()
@@ -113,30 +109,6 @@ public extension ActorMessagingWithdrawalStoreErrorWire {
     }
 }
 
-public extension ActorMessagingReactionStoreErrorWire {
-    init(_ value: MessageReactionStoreError) {
-        switch value {
-        case .roomNotFound: self = .roomNotFound
-        case .messageNotFound: self = .messageNotFound
-        case .actorNotMember: self = .actorNotMember
-        case .messageWithdrawn: self = .messageWithdrawn
-        case .reactionLimitReached: self = .reactionLimitReached
-        case .corruptPersistenceState: self = .corruptPersistenceState
-        }
-    }
-
-    func domainValue() -> MessageReactionStoreError {
-        switch self {
-        case .roomNotFound: .roomNotFound
-        case .messageNotFound: .messageNotFound
-        case .actorNotMember: .actorNotMember
-        case .messageWithdrawn: .messageWithdrawn
-        case .reactionLimitReached: .reactionLimitReached
-        case .corruptPersistenceState: .corruptPersistenceState
-        }
-    }
-}
-
 public extension ActorMessagingSendValidationErrorWire {
     init(_ value: SendMessageValidationError) {
         switch value {
@@ -161,20 +133,6 @@ public extension ActorMessagingEditValidationErrorWire {
     func domainValue() -> MessageEditValidationError {
         switch self {
         case .invalidText: .invalidText
-        }
-    }
-}
-
-public extension ActorMessagingReactionValidationErrorWire {
-    init(_ value: MessageReactionValidationError) {
-        switch value {
-        case .invalidReaction: self = .invalidReaction
-        }
-    }
-
-    func domainValue() -> MessageReactionValidationError {
-        switch self {
-        case .invalidReaction: .invalidReaction
         }
     }
 }
@@ -278,7 +236,6 @@ public extension ActorMessagingMappingErrorWire {
         case .invalidMembershipRevision: self = .invalidMembershipRevision
         case .invalidMediaPresentationIdentity: self = .invalidMediaPresentationIdentity
         case .invalidDate: self = .invalidDate
-        case .noncanonicalReaction: self = .noncanonicalReaction
         case .invalidRetryDelay: self = .invalidRetryDelay
         }
     }
@@ -289,7 +246,6 @@ public extension ActorMessagingMappingErrorWire {
         case .invalidMembershipRevision: .invalidMembershipRevision
         case .invalidMediaPresentationIdentity: .invalidMediaPresentationIdentity
         case .invalidDate: .invalidDate
-        case .noncanonicalReaction: .noncanonicalReaction
         case .invalidRetryDelay: .invalidRetryDelay
         }
     }

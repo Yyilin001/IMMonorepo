@@ -136,8 +136,7 @@ struct GatewayDatabaseTopology {
                     maximumConnectionsPerEventLoop: capacity,
                     sessionTimeouts: role == .foreground || role == .messageWrite ? .default : nil,
                     unixSocketPath: configuration.databasePoolUnixSocket ?? (role == .messageWrite ? configuration.messageWriteUnixSockets[url] : nil),
-                    prepareRoomQueries: (role == .messageWrite || role == .foreground)
-                        && ProcessInfo.processInfo.environment["IM_MESSAGE_WRITE_PREPARED_QUERIES_ENABLED"] != "false",
+                    prepareRoomQueries: role == .messageWrite || role == .foreground,
                     prepareSyncQueries: role == .sync
                 ),
                 as: identifier

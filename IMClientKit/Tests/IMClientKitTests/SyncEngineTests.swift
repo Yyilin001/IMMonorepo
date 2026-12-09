@@ -59,31 +59,27 @@ struct SyncEngineTests {
     }
 
     @Test("applied room sequence validates all sources before aggregation", arguments:
-        ["group_event_cursors", "group_events", "message_projections", "reaction_versions", "group_pinned_messages", "group_announcements", "group_role_policies", "group_member_roles"],
+        ["group_event_cursors", "group_events", "message_projections", "group_pinned_messages", "group_announcements", "group_role_policies", "group_member_roles"],
         [1.5, Double(Int64.max)])
     func appliedRoomSequenceStorage(tableSuffix: String, value: Double) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "room-applied-storage-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: testInstallationBinding)
-        var reaction = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: "add")) as? [String: Any])
-        reaction["room_id"] = announcementRoom.rawValue
-        reaction["room_sequence"] = 24
         let records = try [
             pinFact(sequence: 1, source: UUID().uuidString, pinned: true, roomSequence: 20),
             announcementFact(sequence: 2, revision: 2, body: "announcement", roomSequence: 21),
             rolePolicyFact(sequence: 3, revision: 2, permissions: [], roomSequence: 22),
             ClientSyncRecord(sequence: 4, sourceEventID: .init(uuid: UUID()), projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: [
                 "event_type": "group.member_role_changed", "room_id": announcementRoom.rawValue,
-                "target_user_id": UUID().uuidString, "role": "admin", "membership_revision": 2, "room_sequence": 23])),
-            ClientSyncRecord(sequence: 5, sourceEventID: .init(uuid: UUID()), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: reaction))
+                "target_user_id": UUID().uuidString, "role": "admin", "membership_revision": 2, "room_sequence": 23]))
         ]
         let initialEvents = try records.map { record in
             try ClientGroupEvent(sourceEventID: record.sourceEventID, roomSequence: record.sequence + 19,
                 projectionKind: record.projectionKind, payload: record.payload)
         }
         _ = try await store.applyGroupEventPage(.init(roomID: announcementRoom, events: initialEvents,
-            nextRoomSequence: 24, hasMore: false))
+            nextRoomSequence: 23, hasMore: false))
         let events = try [UInt64(100), 200].map { sequence in
             try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: sequence, projectionKind: "message",
                 payload: messagePayload(roomID: announcementRoom.rawValue, roomSequence: sequence, text: "message"))
@@ -108,7 +104,7 @@ struct SyncEngineTests {
         }
         #expect(try await store.roomAppliedRoomSequence(roomID: announcementRoom) == UInt64(Int64.max))
         try await store.databasePool.write { db in
-            for suffix in ["group_events", "message_projections", "reaction_versions", "group_member_roles"] {
+            for suffix in ["group_events", "message_projections", "group_member_roles"] {
                 try db.execute(sql: "DELETE FROM \(suffix)")
             }
             for suffix in ["group_pinned_messages", "group_announcements", "group_role_policies"] {
@@ -2268,26 +2264,6 @@ struct SyncEngineTests {
         try await store.close()
     }
 
-    @Test("withdrawal clears independently projected reactions")
-    func withdrawalClearsIndependentReactions() async throws {
-        let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-0000000002c1"), projectionKind: "message", payload: messagePayload(text: "react then withdraw"))
-        let added = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-0000000002c2"), projectionKind: "message_reaction", payload: reactionPayload(action: "add"))
-        let withdrawn = try ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-0000000002c3"), projectionKind: "message", payload: withdrawalPayload())
-
-        _ = try await store.applyGroupEventPage(roomMessagePage([accepted, added, withdrawn], through: 3))
-
-        var late = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: "add")) as? [String: Any])
-        late["actor_user_id"] = "00000000-0000-0000-0000-000000000223"
-        late["room_sequence"] = 4
-        let lateRecord = try ClientSyncRecord(sequence: 4, sourceEventID: .init("late-unseen-reaction"), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: late))
-        let cursor = try await store.applyGroupEventPage(roomMessagePage([lateRecord], through: 4))
-        #expect(cursor == 4)
-        #expect(try await store.reactions(for: .init("00000000-0000-0000-0000-000000000001")).isEmpty)
-        #expect(try await store.cursor() == nil)
-        try await store.close()
-    }
-
     @Test("moderator redaction becomes the same durable tombstone projection")
     func redactionTombstoneIsApplied() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
@@ -2303,130 +2279,6 @@ struct SyncEngineTests {
         }
         #expect(sources == [accepted.sourceEventID.rawValue, redacted.sourceEventID.rawValue])
         #expect(try await store.events().isEmpty)
-        #expect(try await store.cursor() == nil)
-        try await store.close()
-    }
-
-
-    @Test("reaction retention and new room effects reject noninteger stored versions", arguments:
-        ["receipt", "new-remove", "new-add"], [1.5, Double(Int64.max)])
-    func reactionStorageTypes(path: String, value: Double) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "reaction-storage-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: testInstallationBinding)
-        let room = try RoomID("00000000-0000-0000-0000-000000000220")
-        let removesFirst = path == "new-add"
-        let firstPosition: UInt64 = removesFirst ? 3 : 2
-        func record(_ sequence: UInt64, action: String) throws -> ClientSyncRecord {
-            var fields = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: action)) as? [String: Any])
-            fields["room_sequence"] = sequence
-            return try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "message_reaction",
-                payload: JSONSerialization.data(withJSONObject: fields))
-        }
-        let first = try record(firstPosition, action: removesFirst ? "remove" : "add")
-        _ = try await store.applyGroupEventPage(roomMessagePage([first], through: firstPosition))
-        let incoming = try record(firstPosition + 1, action: removesFirst ? "add" : "remove")
-        let table = path == "receipt" ? "reaction_effects" : "reaction_versions"
-        let manifest = path == "receipt" ? try await stagePersonalSnapshot(store,
-            items: [roomMembershipSnapshotItem(roomID: room, sequence: 1)]) : nil
-        let before = try await store.cursor()
-        try await store.databasePool.write { try $0.execute(sql: "UPDATE \(table) SET room_sequence = ?", arguments: [value]) }
-        func applyCandidate() async throws {
-            if let manifest { try await store.prepareSnapshotActivation(manifest) }
-            else { _ = try await store.applyGroupEventPage(roomMessagePage([incoming], through: incoming.sequence)) }
-        }
-        await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await applyCandidate() }
-        #expect(try await store.cursor() == before)
-        #expect(try await store.groupEventCursor(roomID: room) == firstPosition)
-        let state = try await store.databasePool.read { db in
-            (try Double.fetchOne(db, sql: "SELECT room_sequence FROM \(table)"),
-             try String.fetchOne(db, sql: "SELECT typeof(room_sequence) FROM \(table)"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reaction_effects"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_reactions"))
-        }
-        #expect(state.0 == value && state.1 == "real" && state.2 == 1)
-        #expect(state.3 == (removesFirst ? 0 : 1))
-        try await store.databasePool.write { try $0.execute(sql: "UPDATE \(table) SET room_sequence = ?", arguments: [Int64(firstPosition)]) }
-        try await applyCandidate()
-        if let manifest { try await store.activateAcknowledgedSnapshot(manifest) }
-        let after = try await store.databasePool.read { db in
-            (try String.fetchOne(db, sql: "SELECT action FROM reaction_versions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_reactions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reaction_effects"))
-        }
-        let finalAdds = path != "new-remove"
-        #expect(after.0 == (finalAdds ? "add" : "remove"))
-        #expect(after.1 == (finalAdds ? 1 : 0))
-        #expect(after.2 == (path == "receipt" ? 1 : 2))
-        #expect(try await store.groupEventCursor(roomID: room) == (path == "receipt" ? firstPosition : incoming.sequence))
-        try await store.close()
-    }
-
-
-    @Test("room reaction removals survive overlapping delivery and restart", arguments: [false, true])
-    func orderedReactionEffects(split: Bool) async throws {
-        let url = temporaryDatabaseURL()
-        let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
-        let room = try RoomID("00000000-0000-0000-0000-000000000220"), message = try MessageID("00000000-0000-0000-0000-000000000001")
-        func record(_ sequence: UInt64, _ action: String, event: String) throws -> ClientSyncRecord {
-            var payload = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: action)) as? [String: Any])
-            payload["room_sequence"] = sequence
-            return try .init(sequence: sequence, sourceEventID: .init(event), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: payload))
-        }
-        let base = try ClientSyncRecord(sequence: 1, sourceEventID: .init("reaction-base"), projectionKind: "message", payload: messagePayload(text: "reaction base"))
-        let add = try record(20, "add", event: "reaction-add"), remove = try record(30, "remove", event: "reaction-remove")
-        if split {
-            _ = try await store.applyGroupEventPage(roomMessagePage([base, add], through: 20))
-            _ = try await store.applyGroupEventPage(roomMessagePage([add, remove], through: 30))
-        } else { _ = try await store.applyGroupEventPage(roomMessagePage([base, add, remove], through: 30)) }
-        _ = try await store.applyGroupEventPage(roomMessagePage([add], through: 30))
-        #expect(try await store.groupEventCursor(roomID: room) == 30)
-        #expect(try await store.reactions(for: message).isEmpty)
-        try await store.close()
-        let reopened = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
-        let readd = try record(40, "add", event: "reaction-readd")
-        _ = try await reopened.applyGroupEventPage(roomMessagePage([readd], through: 40))
-        _ = try await reopened.applyGroupEventPage(roomMessagePage([remove], through: 40))
-        #expect(try await reopened.reactions(for: message).count == 1)
-        let conflict = try record(30, "add", event: "reaction-remove")
-        await #expect(throws: ClientSyncError.invalidRecordOrdering) {
-            try await reopened.applyGroupEventPage(roomMessagePage([conflict], through: 40))
-        }
-        #expect(try await reopened.groupEventCursor(roomID: room) == 40)
-        #expect(try await reopened.cursor() == nil)
-        #expect(try await reopened.messages(in: room).first?.text == "reaction base")
-        try await reopened.close()
-    }
-
-
-    @Test("reaction version must come from the payload and match a room envelope")
-    func reactionVersionBoundary() async throws {
-        let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        var payload = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: "add")) as? [String: Any])
-        payload.removeValue(forKey: "room_sequence")
-        let missing = try ClientSyncRecord(sequence: 1, sourceEventID: .init("missing-reaction-version"), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: payload))
-        await #expect(throws: ClientProjectionError.invalidMessagePayload) {
-            try await store.applyGroupEventPage(roomMessagePage([missing], through: 1))
-        }
-        await #expect(throws: ClientProjectionError.invalidMessagePayload) {
-            try await store.applyGroupEventPage(.init(roomID: .init("00000000-0000-0000-0000-000000000220"), events: [.init(sourceEventID: missing.sourceEventID, roomSequence: 99, projectionKind: "message_reaction", payload: reactionPayload(action: "add"))], nextRoomSequence: 99, hasMore: false))
-        }
-        #expect(try await store.groupEventCursor(roomID: .init("00000000-0000-0000-0000-000000000220")) == 0)
-        #expect(try await store.cursor() == nil)
-        try await store.close()
-    }
-
-    @Test("reaction add and remove converge as a set without changing message content")
-    func reactionSetProjectionConverges() async throws {
-        let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000227"), projectionKind: "message", payload: messagePayload(text: "react to me"))
-        let added = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000228"), projectionKind: "message_reaction", payload: reactionPayload(action: "add"))
-        let removed = try ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-000000000229"), projectionKind: "message_reaction", payload: reactionPayload(action: "remove"))
-        _ = try await store.applyGroupEventPage(roomMessagePage([accepted, added, removed], through: 3))
-
-        #expect(try await store.reactions(for: .init("00000000-0000-0000-0000-000000000001")).isEmpty)
-        #expect(try await store.messages(in: .init("00000000-0000-0000-0000-000000000220")).first?.text == "react to me")
         #expect(try await store.cursor() == nil)
         try await store.close()
     }
@@ -2867,7 +2719,6 @@ struct SyncEngineTests {
         #expect(restored.text == "[removed]")
         #expect(restored.messageRevision == 2)
         #expect(restored.isWithdrawn)
-        #expect(try await store.reactions(for: messageID).isEmpty)
         #expect(try await store.relationships() == [
             .init(
                 targetUserID: relationshipTarget,
@@ -2899,47 +2750,6 @@ struct SyncEngineTests {
         try await store.activateAcknowledgedSnapshot(manifest)
         #expect(try await store.favorite(id: value.id)?.snapshot == value)
         #expect(try await store.favoritePage().items.map(\.snapshot) == [value])
-        try await store.close()
-    }
-
-    @Test("personal reset preserves ordered room-log reaction presence and removal", arguments: [false, true])
-    func snapshotV3RestoresIndependentReaction(removed: Bool) async throws {
-        let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let messageID = try MessageID("00000000-0000-0000-0000-000000000001")
-        let roomID = try RoomID("00000000-0000-0000-0000-000000000220")
-        let actorID = try UserID("00000000-0000-0000-0000-000000000222")
-        let reset = try ClientResetRequired(
-            snapshotID: .init("00000000-0000-0000-0000-0000000002d0"),
-            generation: 2,
-            baseSequence: 2,
-            expiresAt: .distantFuture
-        )
-        let reaction = "👍"
-        let accepted = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,
-            projectionKind: "message", payload: messagePayload(text: "retained reaction"))
-        let add = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "message_reaction", payload: reactionPayload(action: "add"))
-        var events = [accepted, add]
-        if removed {
-            events.append(try .init(sourceEventID: .init(uuid: UUID()), roomSequence: 3,
-                projectionKind: "message_reaction", payload: reactionPayload(action: "remove")))
-        }
-        let through: UInt64 = removed ? 3 : 2
-        _ = try await store.applyGroupEventPage(.init(roomID: roomID, events: events, nextRoomSequence: through, hasMore: false))
-        let items = [try roomMembershipSnapshotItem(roomID: roomID, sequence: 1)]
-        let transport = try ProjectionSnapshotTransport(reset: reset, pages: [.init(items: items)])
-        let engine = SyncEngine(transport: transport, store: store, capabilityProfile: "base")
-
-        #expect(try await engine.synchronizeOnce() == .resetPending(reset))
-        try await engine.completePendingReset()
-
-        #expect(try await store.reactions(for: messageID) == (removed ? [] : [
-            .init(roomID: roomID, messageID: messageID, actorUserID: actorID, reaction: reaction)
-        ]))
-        let replay = try ClientGroupEventPage(roomID: roomID, events: [add], nextRoomSequence: through, hasMore: false)
-        #expect(try await store.applyGroupEventPageReportingChanges(replay).insertedEventCount == 0)
-        #expect(try await store.groupEventCursor(roomID: roomID) == through)
-        if removed { #expect(try await store.reactions(for: messageID).isEmpty) }
         try await store.close()
     }
 
@@ -3722,10 +3532,6 @@ private func redactionPayload() -> Data {
     try! JSONEncoder().encode(TestWithdrawalPayload(eventType: "message.redacted"))
 }
 
-private func reactionPayload(action: String) -> Data {
-    try! JSONEncoder().encode(TestReactionPayload(action: action))
-}
-
 private func editPayload(text: String, revision: UInt64) -> Data {
     try! JSONEncoder().encode(TestEditPayload(text: text, messageRevision: revision))
 }
@@ -3737,18 +3543,6 @@ private struct TestEditPayload: Encodable {
     let text: String
     let messageRevision: UInt64
     enum CodingKeys: String, CodingKey { case eventType = "event_type"; case roomID = "room_id"; case messageID = "message_id"; case text; case messageRevision = "message_revision" }
-}
-
-private struct TestReactionPayload: Encodable {
-    let eventType = "message.reaction_changed"
-    let roomID = "00000000-0000-0000-0000-000000000220"
-    let messageID = "00000000-0000-0000-0000-000000000001"
-    let actorUserID = "00000000-0000-0000-0000-000000000222"
-    let reaction = "👍"
-    let action: String
-    let roomSequence: UInt64
-    init(action: String) { self.action = action; roomSequence = action == "add" ? 2 : 3 }
-    enum CodingKeys: String, CodingKey { case eventType = "event_type"; case roomID = "room_id"; case messageID = "message_id"; case actorUserID = "actor_user_id"; case reaction; case action; case roomSequence = "room_sequence" }
 }
 
 private struct TestWithdrawalPayload: Encodable {
@@ -3968,155 +3762,6 @@ extension SyncEngineTests {
         let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: try JSONSerialization.data(withJSONObject: object))
         #expect(try LocalRolePolicyEffect(record: normalized).digest == LocalRolePolicyEffect(record: minimal, expectedRoomSequence: 20).digest)
         try db.close()
-        try await store.close()
-    }
-
-
-    @Test("personal reset retains room reactions received before or during import", arguments: 0..<8)
-    func reactionSnapshotLatestState(scenario: Int) async throws {
-        let newerDuringImport = scenario & 1 != 0
-        let newestRemoves = scenario & 2 != 0
-        let withdrawn = scenario & 4 != 0
-        let directory = FileManager.default.temporaryDirectory.appending(path: "reaction-snapshot-order-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appending(path: "client.sqlite")
-        let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
-        func fact(newer: Bool) throws -> ClientSyncRecord {
-            let removes = newer ? newestRemoves : !newestRemoves
-            var payload = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: removes ? "remove" : "add")) as? [String: Any])
-            payload["room_id"] = announcementRoom.rawValue
-            payload["room_sequence"] = newer ? 30 : 20
-            return try .init(sequence: newer ? 30 : 20, sourceEventID: .init(uuid: UUID()), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: payload))
-        }
-        let accepted = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "message",
-            payload: messagePayload(roomID: announcementRoom.rawValue, text: "reaction target"))
-        let old = try fact(newer: false), latest = try fact(newer: true)
-        _ = try await store.applyGroupEventPage(announcementPage(accepted, sequence: 1))
-        _ = try await store.applyGroupEventPage(announcementPage(old, sequence: 20))
-        if !newerDuringImport { _ = try await store.applyGroupEventPage(announcementPage(latest, sequence: 30)) }
-        let manifest = try await stagePersonalSnapshot(store, items: [roomMembershipSnapshotItem(roomID: announcementRoom, sequence: 1)])
-        if newerDuringImport { _ = try await store.applyGroupEventPage(announcementPage(latest, sequence: 30)) }
-        if withdrawn {
-            let removal = try ClientSyncRecord(sequence: 40, sourceEventID: .init(uuid: UUID()), projectionKind: "message",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": "00000000-0000-0000-0000-000000000001", "room_id": announcementRoom.rawValue, "room_sequence": 40, "message_revision": 3]))
-            _ = try await store.applyGroupEventPage(announcementPage(removal, sequence: 40))
-        }
-        try await store.prepareSnapshotActivation(manifest)
-        try await store.activateAcknowledgedSnapshot(manifest)
-        try await store.close()
-        let reopened = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
-        let state = try await reopened.databasePool.read { db in
-            (try Int64.fetchOne(db, sql: "SELECT room_sequence FROM reaction_versions"),
-             try String.fetchOne(db, sql: "SELECT action FROM reaction_versions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_reactions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reaction_effects"))
-        }
-        #expect(state.0 == 30 && state.3 == 2)
-        #expect(state.1 == (newestRemoves ? "remove" : "add"))
-        #expect(state.2 == (newestRemoves || withdrawn ? 0 : 1))
-        let through: UInt64 = withdrawn ? 40 : 30
-        _ = try await reopened.applyGroupEventPage(announcementPage(old, sequence: 20, through: through))
-        #expect(try await reopened.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message_reactions") } == (newestRemoves || withdrawn ? 0 : 1))
-        #expect(try await reopened.groupEventCursor(roomID: announcementRoom) == through)
-        #expect(try await reopened.cursor()?.appliedSequence == 10)
-        try await reopened.close()
-    }
-
-
-    @Test("personal reset retains reaction identities against conflicting room delivery", arguments: ["same-version", "same-source", "historical-source"])
-    func reactionSnapshotSourceConflicts(scenario: String) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "reaction-snapshot-conflict-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: testInstallationBinding)
-        func fact(_ sequence: UInt64, source: EventID, action: String) throws -> ClientSyncRecord {
-            var payload = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: action)) as? [String: Any])
-            payload["room_id"] = announcementRoom.rawValue; payload["room_sequence"] = sequence
-            return try .init(sequence: sequence, sourceEventID: source, projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: payload))
-        }
-        let source = EventID(uuid: UUID())
-        let old = try fact(20, source: source, action: "add")
-        _ = try await store.applyGroupEventPage(announcementPage(old, sequence: 20))
-        let historical = scenario == "historical-source"
-        if historical {
-            let removal = try fact(30, source: .init(uuid: UUID()), action: "remove")
-            _ = try await store.applyGroupEventPage(announcementPage(removal, sequence: 30))
-        }
-        let manifest = try await stagePersonalSnapshot(store, items: [roomMembershipSnapshotItem(roomID: announcementRoom, sequence: 1)])
-        try await store.prepareSnapshotActivation(manifest)
-        try await store.activateAcknowledgedSnapshot(manifest)
-        let incoming = try fact(scenario == "same-version" ? 20 : 40,
-            source: scenario == "same-version" ? .init(uuid: UUID()) : source, action: "remove")
-        if scenario == "same-version" {
-            await #expect(throws: ClientSyncError.invalidRecordOrdering) { try await store.applyGroupEventPage(announcementPage(incoming, sequence: incoming.sequence)) }
-        } else {
-            await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await store.applyGroupEventPage(announcementPage(incoming, sequence: incoming.sequence)) }
-        }
-        let state = try await store.databasePool.read { db in
-            (try Int64.fetchOne(db, sql: "SELECT room_sequence FROM reaction_versions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_reactions"),
-             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reaction_effects"))
-        }
-        #expect(state.0 == (historical ? 30 : 20))
-        #expect(state.1 == (historical ? 0 : 1))
-        #expect(state.2 == (historical ? 2 : 1))
-        #expect(try await store.groupEventCursor(roomID: announcementRoom) == (historical ? 30 : 20))
-        #expect(try await store.cursor()?.appliedSequence == 10)
-        try await store.close()
-    }
-
-    @Test("reaction snapshot checks stored sequences before retaining receipts", arguments:
-        ["live-state", "live-receipt", "shadow-state", "shadow-receipt"], [1.5, Double(Int64.max)])
-    func reactionSnapshotStorageTypes(location: String, value: Double) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "reaction-snapshot-storage-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: testInstallationBinding)
-        var payload = try #require(JSONSerialization.jsonObject(with: reactionPayload(action: "add")) as? [String: Any])
-        payload["room_id"] = announcementRoom.rawValue
-        let old = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "message_reaction", payload: JSONSerialization.data(withJSONObject: payload))
-        _ = try await store.applyGroupEventPage(announcementPage(old, sequence: 2))
-        let member = try policyRecoveryMembership(sequence: 9, revision: 2)
-        let items = [try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: announcementRoom.rawValue), sourceEventID: member.sourceEventID, sequence: 9, payload: member.payload)]
-        let reset = try ClientResetRequired(snapshotID: .init(uuid: UUID()), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
-        let fixture = try makeSnapshotFixture(reset: reset, pages: [.init(items: items.sorted { $0.key < $1.key })])
-        try await store.beginReset(reset)
-        try await store.beginSnapshotImport(fixture.manifest, initialDigest: SnapshotV3Digest.initial(baseSequence: 10, capabilityProfile: "base"))
-        try await store.applySnapshotPage(fixture.pages[0], for: fixture.manifest)
-        let table = (location.hasPrefix("shadow") ? "snapshot_shadow_" : "") + (location.hasSuffix("receipt") ? "reaction_effects" : "reaction_versions")
-        let before = try await store.cursor()
-        try await store.databasePool.write { db in
-            if location.hasPrefix("shadow") {
-                let live = location.hasSuffix("receipt") ? "reaction_effects" : "reaction_versions"
-                try db.execute(sql: "INSERT INTO \(table) SELECT * FROM \(live)")
-            }
-            try db.execute(sql: "UPDATE \(table) SET room_sequence = ?", arguments: [value])
-        }
-        await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await store.prepareSnapshotActivation(fixture.manifest) }
-        #expect(try await store.cursor() == before)
-        let after = try await store.databasePool.read { db in
-            let raw = try Double.fetchOne(db, sql: "SELECT room_sequence FROM \(table)")
-            let type = try String.fetchOne(db, sql: "SELECT typeof(room_sequence) FROM \(table)")
-            let visible = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_reactions")
-            let prepared = try Bool.fetchOne(db, sql: "SELECT activation_prepared FROM snapshot_import")
-            return (raw, type, visible, prepared)
-        }
-        #expect(after.0 == value)
-        #expect(after.1 == "real")
-        #expect(after.2 == 1)
-        #expect(after.3 == false)
-        try await store.databasePool.write { try $0.execute(sql: "UPDATE \(table) SET room_sequence = 2") }
-        try await store.prepareSnapshotActivation(fixture.manifest)
-        try await store.activateAcknowledgedSnapshot(fixture.manifest)
-        #expect(try await store.cursor()?.generation == 2)
-        let merged = try await store.databasePool.read { db in
-            let sequence = try Int64.fetchOne(db, sql: "SELECT room_sequence FROM reaction_versions")
-            let receipts = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reaction_effects")
-            return (sequence, receipts)
-        }
-        #expect(merged.0 == 2)
-        #expect(merged.1 == 1)
         try await store.close()
     }
 

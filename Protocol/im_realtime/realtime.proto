@@ -30,7 +30,6 @@ message Envelope {
     MessageAccepted message_accepted = 21;
     MembershipChanged membership_changed = 23;
     MessageWithdrawn message_withdrawn = 25;
-    MessageReactionChanged message_reaction_changed = 27;
     MessageEdited message_edited = 29;
     SyncPull sync_pull = 30;
     SyncBatch sync_batch = 31;
@@ -544,26 +543,6 @@ message MessageWithdrawn {
   uint64 message_revision = 3;
   uint64 room_sequence = 4;
   int64 server_created_at_ms = 5;
-}
-
-enum MessageReactionAction {
-  MESSAGE_REACTION_ACTION_UNSPECIFIED = 0;
-  MESSAGE_REACTION_ACTION_ADD = 1;
-  MESSAGE_REACTION_ACTION_REMOVE = 2;
-}
-
-// Reaction operations are stable client intent.  Reactions are a set keyed by
-// message, actor, and normalized reaction value; they do not mutate text.
-
-
-message MessageReactionChanged {
-  string room_id = 1;
-  string message_id = 2;
-  string actor_user_id = 3;
-  string reaction = 4;
-  MessageReactionAction action = 5;
-  uint64 room_sequence = 6;
-  int64 server_created_at_ms = 7;
 }
 
 // Edits are author-only, revision-fenced mutations. `operation_id` is stable

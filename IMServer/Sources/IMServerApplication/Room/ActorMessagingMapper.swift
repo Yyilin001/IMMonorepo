@@ -9,7 +9,6 @@ public enum ActorMessagingMappingError: Error, Equatable, Sendable {
     case invalidMembershipRevision
     case invalidMediaPresentationIdentity
     case invalidDate
-    case noncanonicalReaction
     case invalidRetryDelay
 }
 
@@ -35,17 +34,6 @@ private func checkPresentations(_ media: [MediaReference], _ presentations: [Med
         _ = try MediaPresentation(mediaID: presentation.mediaID, kind: presentation.kind,
                                     contentType: presentation.contentType, byteCount: presentation.byteCount, resourceDescriptor: presentation.resourceDescriptor)
     }
-}
-
-private func checkReaction(_ value: String) throws {
-    guard value.utf8.elementsEqual(value.precomposedStringWithCanonicalMapping.utf8),
-          !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-          value.utf8.count <= MessageReactionLimits.maximumReactionBytes,
-          value.unicodeScalars.allSatisfy({
-              !CharacterSet.whitespacesAndNewlines.contains($0)
-                  && !CharacterSet.controlCharacters.contains($0)
-          })
-    else { throw ActorMessagingMappingError.noncanonicalReaction }
 }
 
 public extension ActorMentionTargetWire {
@@ -171,22 +159,6 @@ public extension ActorMessageWithdrawalWire {
         try checkDate(createdAt)
         return try .init(roomID: roomID, messageID: messageID,
                          messageRevision: messageRevision, roomSequence: roomSequence,
-                         eventID: eventID, createdAt: createdAt)
-    }
-}
-
-public extension ActorMessageReactionChangeWire {
-    init(_ value: MessageReactionChange) {
-        self.init(roomID: value.roomID, messageID: value.messageID,
-                  actorUserID: value.actorUserID, reaction: value.reaction, action: value.action,
-                  roomSequence: value.roomSequence, eventID: value.eventID, createdAt: value.createdAt)
-    }
-
-    func toDomain() throws -> MessageReactionChange {
-        try checkDate(createdAt)
-        try checkReaction(reaction)
-        return try .init(roomID: roomID, messageID: messageID, actorUserID: actorUserID,
-                         reaction: reaction, action: action, roomSequence: roomSequence,
                          eventID: eventID, createdAt: createdAt)
     }
 }

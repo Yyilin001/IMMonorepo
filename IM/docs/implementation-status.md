@@ -26,15 +26,9 @@
 
 远程设备撤销已接完整目标 baseline、固定原 ID 的 Keychain metadata、账户 activity、页面原操作观察及账号关闭围栏。原 proof 永久保留，baseline 有界并由 housekeeping 清理；本机 self-revoke 仍使用独立 capability 队列。在线发布 suppression 已接前后台连接和服务端 lease，长期偏好保持独立权威。最新业务与夹具正在集中收口；最新远程关闭围栏未运行验证，不将历史套件通过记录作为本批完整验收。
 
-## 关键配置默认值
+## 关键配置说明
 
-以下为[Gateway 配置解析器](../../IMServer/Sources/IMServer/GatewayRuntimeConfiguration.swift)在变量缺省时的行为，显式部署值可以覆盖；不能用能力代码存在推断生产已开启。
-
-| 环境变量 | 缺省值 | 当前作用 |
-| --- | --- | --- |
-| `IM_MESSAGE_SEND_OPERATIONS_ENABLED` | `true` | 协商普通消息 TCP 提交和恢复能力；关闭不会启用 HTTPS 后备通道 |
-
-[当前合同检查](../../scripts/check_protocol_documentation.py)核对本页协议/schema、上述默认值与[普通消息通道表](../../docs/reviews/message-send-contract.md#入口与身份)，并由现有必需门禁执行。实际 HTTP 挂载和客户端入口由网络登记测试校验；这些检查不替代真实部署验收。
+[当前合同检查](../../scripts/check_protocol_documentation.py)核对本页协议/schema 与[普通消息通道表](../../docs/reviews/message-send-contract.md#入口与身份)，并由现有必需门禁执行。实际 HTTP 挂载和客户端入口由网络登记测试校验；这些检查不替代真实部署验收。
 
 ## 当前兼容与 Schema 政策
 

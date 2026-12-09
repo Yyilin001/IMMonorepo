@@ -13,7 +13,7 @@
 | 普通消息提交 | TCP（TLS） |
 | 普通消息结果恢复 | TCP（TLS） |
 
-[App 装配](../../IMApp/IMApp/App/AppRealtimeRuntime.swift)为[发送客户端](../../IMClientKit/Sources/IMClientKit/RoutedMessageSendOperationClient.swift)注入实时连接。普通提交与恢复仅支持 TLS/TCP，连接不可用时按原任务恢复。`IM_MESSAGE_SEND_OPERATIONS_ENABLED` 默认开启，控制 Gateway 是否协商该能力。
+[App 装配](../../IMApp/IMApp/App/AppRealtimeRuntime.swift)为[发送客户端](../../IMClientKit/Sources/IMClientKit/RoutedMessageSendOperationClient.swift)注入实时连接。普通提交与恢复仅支持 TLS/TCP，连接不可用时按原任务恢复。Gateway 默认开启并协商该能力。
 关键开关的默认值统一登记在[当前实现与发布证据](../../IM/docs/implementation-status.md#关键配置默认值)。
 
 服务端以 `(room_id, sender_user_id, client_message_id)` 标识一次发送。

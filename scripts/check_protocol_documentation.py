@@ -73,19 +73,6 @@ def check(root: pathlib.Path) -> None:
         if transports != expected_transports:
             raise ValueError(f"{operation}: {sorted(transports)!r} must match registry {sorted(expected_transports)!r}")
 
-    configuration = (root / "IMServer/Sources/IMServer/GatewayRuntimeConfiguration.swift").read_text()
-    default_patterns = {
-        "IM_MESSAGE_SEND_OPERATIONS_ENABLED": (
-            r'messageSendOperationsEnabled\s*=\s*try Self\.optional\("IM_MESSAGE_SEND_OPERATIONS_ENABLED",\s*environment:\s*environment\)'
-            r'\s*\.map\s*\{[^{}]*\}\s*\?\?\s*(true|false)\b'
-        ),
-    }
-    for key, pattern in default_patterns.items():
-        actual_default = one(pattern, configuration, f"{key} source default")
-        claimed_default = one(rf"(?m)^\|\s*`{key}`\s*\|\s*`(true|false)`\s*\|", status, f"{key} documented default")
-        if claimed_default != actual_default:
-            raise ValueError(f"{key}: documented default {claimed_default} must match source {actual_default}")
-
 
 if __name__ == "__main__":
     root = pathlib.Path(__file__).resolve().parents[1]

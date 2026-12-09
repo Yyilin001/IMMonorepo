@@ -26,18 +26,6 @@ struct PendingCommandRecoveryBoundsTests {
         try checkStoredValue(scenario: scenario, value: value.databaseValue, expected: nil)
     }
 
-    @Test("reaction edit baseline and immutable receipt have independent numeric bounds",arguments:["0","1","9223372036854775806","9223372036854775807","9223372036854775808","-1","1.5"])
-    func reactionTypedBounds(number:String) throws {
-        let command=try MessageReactionOperationCommand(command:.init(roomID:.init(uuid:UUID()),actorUserID:.init(uuid:UUID()),operationID:.init(uuid:UUID()),messageID:.init(uuid:UUID()),reaction:"👍",action:.add),expectedReactionRevision:1,firstSubmissionDeadlineMilliseconds:1_000)
-        let encoded=String(decoding:try JSONEncoder().encode(command),as:UTF8.self)
-        let data=Data(encoded.replacingOccurrences(of:"\"expectedReactionRevision\":1",with:"\"expectedReactionRevision\":"+number).utf8)
-        if let n=UInt64(number),n<UInt64(Int64.max) { #expect(try JSONDecoder().decode(MessageReactionOperationCommand.self,from:data).expectedReactionRevision==n) }
-        else { #expect(throws:(any Error).self) { _ = try JSONDecoder().decode(MessageReactionOperationCommand.self,from:data) } }
-        let commit=Data("{\"targetState\":\"present\",\"revision\":\(number)}".utf8)
-        if let n=UInt64(number),n>0,n<=UInt64(Int64.max) { #expect(try JSONDecoder().decode(MessageReactionCommit.self,from:commit).revision==n) }
-        else { #expect(throws:(any Error).self) { _ = try JSONDecoder().decode(MessageReactionCommit.self,from:commit) } }
-    }
-
     private func checkStoredValue(scenario: String, value: DatabaseValue, expected: UInt64?) throws {
         let parts = scenario.split(separator: ".").map(String.init)
         let kind = parts[0], field = parts[1]

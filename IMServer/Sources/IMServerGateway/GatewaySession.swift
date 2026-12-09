@@ -160,7 +160,6 @@ public actor GatewaySession {
     /// 握手中可选绑定的设备，认证时若存在则必须匹配。
     private var helloDeviceID: DeviceID?
     private let supportsAuthorPresentationDelta: Bool
-    private let messageSendOperationsEnabled: Bool
     private let maximumMessageSendPayloadBytes: Int
     private var negotiatedMessageSendOperations = false
     private var authorPresentationStreamID: UUID?
@@ -194,7 +193,6 @@ public actor GatewaySession {
         maximumCompressionExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio,
         preparedGroupEventPageCache: PreparedGroupEventPageCache? = nil,
         supportsAuthorPresentationDelta: Bool = false,
-        messageSendOperationsEnabled: Bool = true,
         maximumMessageSendPayloadBytes: Int = MessageSendWireLimits.maximumPayloadBytes,
         commandAdmission: any AuthenticatedGatewayCommandAdmitting,
         now: @escaping @Sendable () -> Date = Date.init
@@ -215,7 +213,6 @@ public actor GatewaySession {
         self.commandAdmission = commandAdmission
         self.supportsAuthorPresentationDelta = supportsAuthorPresentationDelta
         precondition(maximumMessageSendPayloadBytes > 0 && maximumMessageSendPayloadBytes <= Int(UInt32.max))
-        self.messageSendOperationsEnabled = messageSendOperationsEnabled
         self.maximumMessageSendPayloadBytes = maximumMessageSendPayloadBytes
         self.now = now
     }
@@ -307,7 +304,7 @@ public actor GatewaySession {
             }
             helloDeviceID = deviceID
             let selected = try state.receiveClientHello(frame.header, clientSupportedVersions: versions, serverSupportedVersions: IMProtocolVersion.supportedVersions)
-            negotiatedMessageSendOperations = messageSendOperationsEnabled && hello.supportsMessageSendOperations
+            negotiatedMessageSendOperations = hello.supportsMessageSendOperations
             if supportedFrameCompression == .zlib,
                hello.supportedFrameCompressions.contains(.zlib) {
                 negotiatedFrameCompression = .zlib

@@ -42,7 +42,7 @@ struct RoomEventEnvelopeTests {
         try await store.close()
     }
 
-    @Test(arguments: ["message.accepted", "message.reaction_changed", "member.muted", "room.frozen", "room.unfrozen"], ["room", "sequence"])
+    @Test(arguments: ["message.accepted", "member.muted", "room.frozen", "room.unfrozen"], ["room", "sequence"])
     func mismatchedPayloadRollsBackWholePage(type: String, defect: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "room-envelope-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -57,9 +57,6 @@ struct RoomEventEnvelopeTests {
             if type == "message.accepted" {
                 fields["message_id"] = message.rawValue; fields["message_revision"] = 1
                 fields["sender_user_id"] = actor.rawValue; fields["text"] = "room content"
-            } else if type == "message.reaction_changed" {
-                fields["message_id"] = message.rawValue; fields["actor_user_id"] = actor.rawValue
-                fields["reaction"] = "👍"; fields["action"] = "add"
             } else {
                 fields["actor_user_id"] = actor.rawValue
                 if type == "member.muted" { fields["target_user_id"] = actor.rawValue; fields["mute_until_ms"] = 2000 }
@@ -70,7 +67,7 @@ struct RoomEventEnvelopeTests {
             let first = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,
                 projectionKind: "message", payload: payload("message.accepted", room: room, sequence: 1, message: firstID))
             let invalid = try ClientGroupEvent(sourceEventID: secondSource, roomSequence: 2,
-                projectionKind: type == "message.accepted" ? "message" : (type == "message.reaction_changed" ? "message_reaction" : "moderation"),
+                projectionKind: type == "message.accepted" ? "message" : "moderation",
                 payload: payload(type, room: defect == "room" ? other : room,
                     sequence: defect == "sequence" ? 99 : 2, message: secondID))
             let page = try ClientGroupEventPage(roomID: room, events: [first, invalid], nextRoomSequence: 2, hasMore: false)
@@ -82,14 +79,12 @@ struct RoomEventEnvelopeTests {
             #expect(try await store.roomControl(roomID: room) == nil)
             #expect(try await store.roomControl(roomID: other) == nil)
             #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM message_effects") } == 0)
-            #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM reaction_effects") } == 0)
 
             let corrected = try ClientGroupEvent(sourceEventID: secondSource, roomSequence: 2,
                 projectionKind: invalid.projectionKind, payload: payload(type, room: room, sequence: 2, message: secondID))
             _ = try await store.applyGroupEventPage(.init(roomID: room, events: [first, corrected], nextRoomSequence: 2, hasMore: false))
             #expect(try await store.groupEventCursor(roomID: room) == 2)
             #expect(try await store.messages(in: room).count == (type == "message.accepted" ? 2 : 1))
-            if type == "message.reaction_changed" { #expect(try await store.reactions(for: secondID).count == 1) }
             if type == "member.muted" { #expect(try await store.moderationActions().first?.roomSequence == 2) }
             if type.hasPrefix("room.") { #expect(try await store.roomControl(roomID: room)?.isFrozen == (type == "room.frozen")) }
             #expect(try await store.cursor() == nil)
