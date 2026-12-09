@@ -8,21 +8,16 @@ set -Eeuo pipefail
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sql_dir="${root_dir}/IM/sql"
-readiness_source="${root_dir}/IMServer/Sources/IMServerInfrastructure/SchemaReadiness.swift"
-
-command -v rg >/dev/null 2>&1 || {
-  printf 'ripgrep (rg) is required to validate schema-readiness coverage.\n' >&2
-  exit 1
-}
+readiness_source="${root_dir}/IMServer/Sources/IMServerInfrastructure/SchemaContractChecks.generated.swift"
 
 sql_relations() {
-  sed -nE 's/^[[:space:]]*CREATE (TABLE|VIEW) im\.([a-z0-9_]+).*/\2/p' \
+  sed -nE 's/^[[:space:]]*CREATE (UNLOGGED )?(TABLE|VIEW) (IF NOT EXISTS )?im\.([a-z0-9_]+).*/\4/p' \
     "${sql_dir}/schema.sql" | sort -u
 }
 
 readiness_tables() {
-  sed -n '/requiredTables = \[/,/^    \]/p' "${readiness_source}" \
-    | rg -No '"[a-z0-9_]+"' \
+  sed -n '/requiredTables: \[String\] = \[/,/^    \]/p' "${readiness_source}" \
+    | grep -Eo '"[a-z0-9_]+"' \
     | tr -d '"' \
     | sort -u
 }

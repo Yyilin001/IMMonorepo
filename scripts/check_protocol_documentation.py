@@ -37,6 +37,17 @@ def check(root: pathlib.Path) -> None:
     shell_schema_ids = set(re.findall(r"im-current-(\d+)", shell_contract))
     if shell_schema_ids != {schema_id}:
         raise ValueError(f"shell schema contract IDs {sorted(shell_schema_ids)!r} must match readiness {schema_id}")
+    contract_source = root / "IM/sql/schema_contract.sql"
+    generated_swift = root / "IMServer/Sources/IMServerInfrastructure/SchemaContractChecks.generated.swift"
+    if contract_source.exists() and generated_swift.exists():
+        import sync_schema_contract
+
+        parsed_id, relations, fn_hashes = sync_schema_contract.parse_schema(schema)
+        parsed_checks = sync_schema_contract.parse_contract_checks(contract_source.read_text())
+        if generated_swift.read_text() != sync_schema_contract.render_swift(parsed_id, relations, parsed_checks, fn_hashes):
+            raise ValueError("SchemaContractChecks.generated.swift is out of sync; run python3 scripts/sync_schema_contract.py")
+        if shell_contract != sync_schema_contract.render_shell_contract(parsed_id, relations, parsed_checks, fn_hashes):
+            raise ValueError("IM/scripts/current_schema_contract.sql is out of sync; run python3 scripts/sync_schema_contract.py")
     # Historical introductions such as 'schema 19→20' are not current-ID claims.
     schema_claims = re.findall(r"(?:im-current-|\bcurrent)(\d+)\b", status)
     if not schema_claims or any(value != schema_id for value in schema_claims):
