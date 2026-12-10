@@ -12,7 +12,7 @@ final class RootNavigationStore {
         case account
     }
 
-    enum ConversationAction { case newDirect, newGroup, search, favorites, preferences }
+    enum ConversationAction { case newDirect, newGroup, search, favorites }
 
     private(set) var conversationAction: ConversationAction?
     private(set) var path = NavigationPath()

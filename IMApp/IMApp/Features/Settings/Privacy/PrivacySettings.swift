@@ -494,7 +494,6 @@ final class PrivacySettingsStore {
 
 struct PrivacySettingsView: View {
     @Bindable var store: PrivacySettingsStore
-    let pushWakeSettingsStore: PushWakeSettingsStore?
     let userBlockSettingsStore: UserBlockSettingsStore?
     @State private var preferenceTask: Task<Void, Never>?
 
@@ -557,9 +556,6 @@ struct PrivacySettingsView: View {
                     Text("在线与输入状态")
                 } footer: {
                     Text("关闭后，不再向会话成员共享你的在线状态或正在输入提示；这些状态不会写入聊天记录。")
-                }
-                if let pushWakeSettingsStore {
-                    PushWakeSettingsSection(store: pushWakeSettingsStore)
                 }
                 if let userBlockSettingsStore {
                     UserBlockSettingsSection(store: userBlockSettingsStore)
@@ -690,73 +686,6 @@ private struct UserBlockSettingsSection: View {
         let submittedHandle = handle
         changeTask = Task {
             await store.changeBlock(handle: submittedHandle, action: action)
-        }
-    }
-}
-
-private struct PushWakeSettingsSection: View {
-    @Bindable var store: PushWakeSettingsStore
-    @State private var preferenceTask: Task<Void, Never>?
-
-    var body: some View {
-        Section("后台同步唤醒") {
-            Toggle(
-                "允许后台同步唤醒",
-                isOn: Binding(
-                    get: { store.isEnabled },
-                    set: { desiredValue in
-                        preferenceTask?.cancel()
-                        preferenceTask = Task { await store.setEnabled(desiredValue) }
-                    }
-                )
-            )
-            .disabled(store.state == .loading || store.isSigningOut)
-            .accessibilityIdentifier("im.push-wake.enabled")
-            Text(pushRegistrationStatus)
-                .accessibilityIdentifier("im.push-wake.registration-status")
-            Text("线上 APNs 仅携带不透明通知标识与兜底提醒，锁屏消息预览由本机通知扩展按最小权限凭据实时拉取。")
-                // This is actionable privacy information, not decorative
-                // caption text. Use a fully Dynamic-Type-scaled body style.
-                .font(.body)
-                .foregroundStyle(.secondary)
-            if store.bannerPermissionDenied && store.isEnabled {
-                Text("系统通知权限未开启，离线横幅提醒将不显示；请前往系统设置开启通知。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("im.push-wake.banner-permission-hint")
-            }
-            if store.state == .waitingForToken || store.state == .registering {
-                ProgressView("正在更新后台同步唤醒…")
-            }
-            if store.state == .retryableFailure && !store.isSigningOut {
-                Button("重试后台同步唤醒设置") {
-                    preferenceTask?.cancel()
-                    preferenceTask = Task { await store.retry() }
-                }
-                .accessibilityIdentifier("im.push-wake.retry")
-            }
-            if let feedback = store.feedback {
-                Text(feedback)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .onAppear { announceAccessibilityAnnouncement(feedback) }
-                    .onChange(of: feedback) { _, updatedFeedback in
-                        announceAccessibilityAnnouncement(updatedFeedback)
-                    }
-                    .accessibilityIdentifier("im.push-wake.feedback")
-            }
-        }
-        .onDisappear { preferenceTask?.cancel() }
-    }
-
-    private var pushRegistrationStatus: String {
-        switch store.state {
-        case .loading: "正在读取设置"
-        case .disabled: "后台同步唤醒已关闭"
-        case .waitingForToken: "正在获取设备唤醒令牌"
-        case .registering: "正在注册后台同步唤醒"
-        case .enabled: "后台同步唤醒已就绪"
-        case .retryableFailure: "后台同步唤醒尚未就绪"
         }
     }
 }

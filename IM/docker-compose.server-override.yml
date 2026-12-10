@@ -92,6 +92,8 @@ services:
   account:
     restart: unless-stopped
     mem_limit: 1g
+    environment:
+      IM_DATABASE_MAX_TOTAL_CONNECTIONS: 128
     ulimits:
       nofile:
         soft: 65536
@@ -106,6 +108,7 @@ services:
     stop_grace_period: 120s
     environment:
       IM_SHUTDOWN_GRACE_MS: 20000
+      IM_DATABASE_MAX_TOTAL_CONNECTIONS: 128
       # A delivery pass holds one PostgreSQL connection while it leases rows,
       # then performs commit-sized projection transactions. The generic 100k
       # profile permits much larger claims, but that burst can monopolize this

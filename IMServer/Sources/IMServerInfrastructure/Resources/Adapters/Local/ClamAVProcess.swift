@@ -15,14 +15,13 @@ final class ClamAVProcess: @unchecked Sendable {
     private let state = Mutex(State())
     private let process = Process()
     private let pipe = Pipe()
-    private let termination: AsyncStream<Void>
+    private let exitBarrier = ProcessExitBarrier()
     private let timeout: TimeInterval
 
     init(executable: URL, arguments: [String], input: FileHandle?, timeout: TimeInterval) {
         self.timeout = timeout
-        let exit = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        termination = exit.stream
-        process.terminationHandler = { _ in exit.continuation.yield(()); exit.continuation.finish() }
+        let barrier = exitBarrier
+        process.terminationHandler = { _ in barrier.signal() }
         #if os(Linux)
         let memory = "ulimit -v 2097152 || exit 78; "
         #else
@@ -63,9 +62,7 @@ final class ClamAVProcess: @unchecked Sendable {
                 } catch { stop() }
                 return bytes
             }
-            await runCancellableBlockingIO { [termination] in
-                for await _ in termination { break }
-            }
+            await exitBarrier.wait()
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

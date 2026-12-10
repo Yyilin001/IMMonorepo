@@ -30,11 +30,6 @@ public enum ResourceStorageReadiness {
             SELECT reference_json->'binding'->>'id',
                 (reference_json->'binding'->>'configurationRevision')::integer
             FROM im.resource_import_holds WHERE released_at IS NULL
-            UNION
-            SELECT reference->'binding'->>'id', (reference->'binding'->>'configurationRevision')::integer
-            FROM im.resource_storage_migrations migration
-            CROSS JOIN LATERAL (VALUES(migration.source_json),(migration.destination_json)) refs(reference)
-            WHERE migration.source_released_at IS NULL
             """).all(decoding: Binding.self)
         return try Set(rows.map { try .init(id: $0.id, configurationRevision: $0.revision) })
     }

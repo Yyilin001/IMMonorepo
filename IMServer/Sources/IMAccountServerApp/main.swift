@@ -174,7 +174,7 @@ enum IMAccountServerApp {
             // Route waiters cannot consume identity/authorization/projection capacity.
             let socialCoordinationID=DatabaseID(string:"account-social-coordination")
             resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
-                connectionsPerEventLoop:configuration.databasePolicy.maximumConnectionsPerEventLoop-1),as:socialCoordinationID)
+                connectionsPerEventLoop:max(1, configuration.databasePolicy.maximumConnectionsPerEventLoop-1)),as:socialCoordinationID)
             let socialCoordinationPool=try EventLoopDatabasePool(databases:resources.databases,logger:logger,identifier:socialCoordinationID,eventLoops:databaseEventLoops)
             let directPairRouteID=DatabaseID(string:"account-direct-pair-route")
             resources.databases.use(try postgresDatabaseConfiguration(url:configuration.databaseURL,policy:configuration.databasePolicy,
@@ -354,26 +354,26 @@ enum IMAccountServerApp {
                 let purger = try MediaPurgeWorker(store: PostgresMediaPurgeStore(database: database),
                     provider: PlacementMediaPurger(database: database, registry: resourceRegistry,
                         uploads: mediaProvider))
-                let retention = try MediaRetentionWorker(store: PostgresMediaRetentionStore(database: database))
                 let recovery = ResourceRecoveryWorker(database: database, service: resourceService)
                 let stagingCleanup = ResourceStagingCleanupWorker(database: database, service: resourceService)
-                // Each durable queue owns its loop: a slow provider must not
-                // delay expiry, crash recovery, or deletion on the same owner.
-                let maintenance: [(String, @Sendable () async throws -> Void)] = [
-                    ("resource_recovery", { try await recovery.runOnce(limit: 16) }),
-                    ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) }),
-                    ("resource_import", { try await resourceImports.runOnce(ownerID: configuration.databaseURL, limit: 16) }),
-                    ("resource_scan", { _ = try await scanner.runOnce(limit: 16) }),
-                    ("resource_retention", { _ = try await retention.runOnce(limit: 16) }),
-                    ("resource_purge", { _ = try await purger.runOnce(limit: 16) })
+                // MediaRetentionWorker 统一由单活网关维护回路执行，避免双进程重复扫描同一媒体表；
+                // 各资源持久队列采用独立自适应退避循环，空闲期指数退避至 5s，繁忙期立即以 200ms 排空。
+                let maintenance: [(String, @Sendable () async throws -> Bool)] = [
+                    ("resource_recovery", { try await recovery.runOnce(limit: 16) > 0 }),
+                    ("resource_staging_cleanup", { try await stagingCleanup.runOnce(limit: 16) > 0 }),
+                    ("resource_import", { try await resourceImports.runOnce(ownerID: configuration.databaseURL, limit: 16) > 0 }),
+                    ("resource_scan", { try await scanner.runOnce(limit: 16).claimedCount > 0 }),
+                    ("resource_purge", { try await purger.runOnce(limit: 16).claimedCount > 0 })
                 ]
                 for (worker, runOnce) in maintenance {
                     await runtimeTasks.start(worker) {
+                        var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: 200, maximumIdleIntervalMilliseconds: 5_000)
                         while !Task.isCancelled {
-                            do { try await runOnce() }
+                            var didWork = false
+                            do { didWork = try await runOnce() }
                             catch is CancellationError { break }
                             catch { ServiceLogging.logWorkerFailure(logger, worker: worker, error: error) }
-                            do { try await sleep(for: .milliseconds(200)) } catch { break }
+                            do { try await sleep(for: cadence.delayAfterPass(didWork: didWork)) } catch { break }
                         }
                     }
                 }
@@ -480,6 +480,9 @@ enum IMAccountServerApp {
                 passwords: passwordWorker,
                 loginAttemptLimiter: passwordAttemptLimiter
             ).register(on: app)
+            app.get("healthz") { _ -> Response in
+                Response(status: .ok, headers: [.cacheControl: "no-store"], body: .init(string: "ok"))
+            }
             stage = "account_http_runtime"
             try await HTTPService.withRunning(app, logger: logger,
                 waitForShutdown: ProcessTerminationSignal.wait) { shutdown in

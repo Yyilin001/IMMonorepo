@@ -1367,6 +1367,7 @@ $$;
 -- Latest authorized summary candidates skip withdrawn history and avoid per-room sorting.
 CREATE UNIQUE INDEX messages_latest_visible_idx
     ON im.messages ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC)
+    INCLUDE (sender_user_id)
     WHERE withdrawn_at IS NULL;
 
 -- Group membership gaps require seeks by acceptance revision.
@@ -2442,14 +2443,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-102'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-102'::text))
+    schema_id text DEFAULT 'im-current-103'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-103'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-102');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-103');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -3202,7 +3203,7 @@ CREATE INDEX auth_devices_revoked_cleanup_idx ON im.auth_devices USING btree (re
 
 CREATE INDEX content_review_jobs_claim_idx ON im.content_review_jobs USING btree (state, next_attempt_at, lease_expires_at, created_at, message_id);
 
-CREATE INDEX content_review_jobs_completed_cleanup_idx ON im.content_review_jobs USING btree (completed_at, message_id) WHERE (state = ANY (ARRAY['completed'::text, 'superseded'::text]));
+CREATE INDEX content_review_jobs_completed_cleanup_idx ON im.content_review_jobs USING btree (room_id, completed_at, message_id) WHERE (state = ANY (ARRAY['completed'::text, 'superseded'::text]));
 
 CREATE INDEX device_access_tokens_active_idx ON im.device_access_tokens USING btree (device_id, expires_at) WHERE (revoked_at IS NULL);
 
@@ -3253,7 +3254,7 @@ CREATE INDEX media_scan_outbox_claim_idx ON im.media_scan_outbox USING btree (st
 CREATE INDEX media_scan_outbox_completed_cleanup_idx ON im.media_scan_outbox USING btree (completed_at, media_id) WHERE (state = 'completed'::text);
 
 
-CREATE INDEX message_forward_operations_cleanup_idx ON im.message_forward_operations USING btree (created_at);
+CREATE INDEX message_forward_operations_cleanup_idx ON im.message_forward_operations USING btree (created_at) WHERE (result_message_id IS NOT NULL);
 
 CREATE UNIQUE INDEX message_mentions_one_everyone_idx ON im.message_mentions USING btree (message_id) WHERE (mention_kind = 'everyone'::text);
 
@@ -3271,9 +3272,9 @@ CREATE INDEX messages_reply_to_message_idx ON im.messages USING btree (reply_to_
 
 CREATE INDEX moderation_audit_retention_idx ON im.moderation_audit_entries USING btree (retain_until);
 
-CREATE INDEX moderation_operations_cleanup_idx ON im.moderation_operations USING btree (created_at);
+CREATE INDEX moderation_operations_cleanup_idx ON im.moderation_operations USING btree (room_id, created_at);
 
-CREATE INDEX profile_operation_receipts_cleanup_idx ON im.profile_operation_receipts USING btree (domain, created_at);
+CREATE INDEX profile_operation_receipts_cleanup_idx ON im.profile_operation_receipts USING btree (created_at);
 
 CREATE INDEX profile_security_invalidation_claim_idx ON im.profile_security_invalidation_outbox USING btree (state, lease_expires_at, created_at) WHERE (state <> 'completed'::text);
 
@@ -3291,7 +3292,7 @@ CREATE INDEX push_device_endpoints_active_idx ON im.push_device_endpoints USING 
 
 CREATE INDEX account_password_login_rate_limits_cleanup_idx ON im.account_password_login_rate_limits USING btree (updated_at, account_handle);
 
-CREATE INDEX read_receipt_operations_cleanup_idx ON im.read_receipt_operations USING btree (recorded_at);
+CREATE INDEX read_receipt_operations_cleanup_idx ON im.read_receipt_operations USING btree (room_id, recorded_at);
 
 
 CREATE INDEX read_receipt_preference_propagation_claim_idx ON im.read_receipt_preference_propagation_outbox USING btree (state, next_attempt_at, lease_expires_at, created_at, actor_user_id, operation_id) WHERE (state = ANY (ARRAY['pending'::text, 'claimed'::text]));
@@ -3301,7 +3302,7 @@ CREATE INDEX read_receipt_preference_propagation_completed_cleanup_idx ON im.rea
 CREATE INDEX room_member_mutes_active_idx ON im.room_member_mutes USING btree (room_id, user_id, mute_until);
 
 
-CREATE INDEX room_membership_operations_cleanup_idx ON im.room_membership_operations USING btree (created_at);
+CREATE INDEX room_membership_operations_cleanup_idx ON im.room_membership_operations USING btree (room_id, created_at);
 
 CREATE INDEX room_memberships_current_user_rooms_idx ON im.room_memberships USING btree (user_id, room_id, joined_revision DESC) INCLUDE (role) WHERE (left_revision IS NULL);
 
@@ -3316,7 +3317,7 @@ CREATE INDEX room_timeline_activities_recipient_order_idx ON im.room_timeline_ac
 
 CREATE INDEX special_account_message_audit_account_created_idx ON im.special_account_message_audit USING btree (account_user_id, created_at DESC);
 
-CREATE INDEX special_account_message_operations_cleanup_idx ON im.special_account_message_operations USING btree (created_at);
+CREATE INDEX special_account_message_operations_cleanup_idx ON im.special_account_message_operations USING btree (room_id, created_at);
 
 
 CREATE INDEX support_conversation_sessions_customer_idx ON im.support_conversation_sessions USING btree (customer_user_id, last_activity_at DESC);
@@ -3899,36 +3900,6 @@ CREATE TRIGGER resource_import_source_closures_immutable
     BEFORE UPDATE OR DELETE ON im.resource_import_source_closures
     FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
--- Same-home provider migration. Source/output references survive process failure.
-CREATE TABLE im.resource_storage_migrations (
-    operation_id uuid PRIMARY KEY,
-    media_id uuid NOT NULL REFERENCES im.media_objects(media_id),
-    generation bigint NOT NULL CHECK(generation > 0),
-    variant_id uuid,
-    request_json jsonb NOT NULL,
-    source_json jsonb NOT NULL,
-    destination_json jsonb NOT NULL,
-    destination_placement_id uuid NOT NULL UNIQUE,
-    byte_count bigint NOT NULL CHECK(byte_count > 0),
-    sha256 bytea NOT NULL CHECK(octet_length(sha256)=32),
-    state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','copying','switched')),
-    claim_token uuid,
-    lease_expires_at timestamptz,
-    attempt_count bigint NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
-    retry_at timestamptz NOT NULL,
-    switched_at timestamptz,
-    source_released_at timestamptz,
-    created_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    CHECK((state='copying') = (claim_token IS NOT NULL)),
-    CHECK((state='copying') = (lease_expires_at IS NOT NULL)),
-    CHECK((state='switched') = (switched_at IS NOT NULL)),
-    CHECK(source_released_at IS NULL OR (state='switched' AND isfinite(source_released_at)))
-);
-CREATE UNIQUE INDEX resource_storage_migrations_active_media_idx ON im.resource_storage_migrations(media_id) WHERE state IN ('pending','copying');
-CREATE INDEX resource_storage_migrations_recovery_idx ON im.resource_storage_migrations(updated_at,operation_id) WHERE state IN ('pending','copying');
-CREATE INDEX resource_storage_migrations_retained_idx ON im.resource_storage_migrations(media_id) WHERE source_released_at IS NULL;
-
 -- Message-operation permanent recovery fence.
 -- Apply to every room owner before enabling message-operation recovery.
 -- Permanent negative receipts have no cascading room/message FK or retention cleanup.
@@ -4440,5 +4411,35 @@ $$;
 CREATE TRIGGER clear_deleted_account_favorites AFTER UPDATE OF state ON im.public_user_profiles
     FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state AND NEW.state='deleted')
     EXECUTE FUNCTION im.delete_account_favorite_snapshots();
+
+CREATE INDEX room_operation_admissions_cleanup_idx ON im.room_operation_admissions USING btree (created_at);
+CREATE INDEX room_operation_receipts_cleanup_idx ON im.room_operation_receipts USING btree (created_at);
+CREATE INDEX account_operation_receipts_cleanup_idx ON im.account_operation_receipts USING btree (created_at);
+CREATE INDEX group_creation_owner_receipts_cleanup_idx ON im.group_creation_owner_receipts USING btree (created_at);
+CREATE INDEX group_invitation_control_commands_cleanup_idx ON im.group_invitation_control_commands USING btree (created_at);
+CREATE INDEX remote_device_revocation_receipts_cleanup_idx ON im.remote_device_revocation_receipts USING btree (created_at);
+CREATE INDEX resource_group_avatar_operations_cleanup_idx ON im.resource_group_avatar_operations USING btree (created_at);
+CREATE INDEX resource_group_avatar_closures_cleanup_idx ON im.resource_group_avatar_closures USING btree (closed_at);
+CREATE INDEX resource_import_source_closures_cleanup_idx ON im.resource_import_source_closures USING btree (closed_at);
+CREATE INDEX forward_preparation_rejections_cleanup_idx ON im.forward_preparation_rejections USING btree (created_at);
+CREATE INDEX direct_room_operation_handoffs_cleanup_idx ON im.direct_room_operation_handoffs USING btree (updated_at) WHERE (phase = 'resolved'::text);
+CREATE INDEX forward_plan_operations_cleanup_idx ON im.forward_plan_operations USING btree (created_at) WHERE (resolved_json IS NOT NULL);
+CREATE INDEX group_creation_operations_cleanup_idx ON im.group_creation_operations USING btree (updated_at) WHERE (phase = ANY (ARRAY['committed'::text, 'closed'::text, 'rejected'::text]));
+CREATE INDEX message_forward_exports_cleanup_idx ON im.message_forward_exports USING btree (delivery_completed_at, export_id) WHERE (delivery_completed_at IS NOT NULL);
+CREATE INDEX message_forward_inbox_cleanup_idx ON im.message_forward_inbox USING btree (completed_at, export_id) WHERE (state = ANY (ARRAY['completed'::text, 'rejected'::text]));
+CREATE INDEX forward_work_replay_audit_active_export_idx ON im.forward_work_replay_audit USING btree (export_id) WHERE (outcome = 'processing'::text);
+CREATE INDEX messages_withdrawn_cleanup_idx ON im.messages USING btree (withdrawn_at, room_id, message_id) WHERE (withdrawn_at IS NOT NULL);
+CREATE INDEX rooms_dissolved_cleanup_idx ON im.rooms USING btree (dissolved_at, room_id) WHERE (dissolved_at IS NOT NULL);
+CREATE INDEX rooms_trimmed_cleanup_idx ON im.rooms USING btree (room_id, log_trimmed_through_room_sequence) WHERE (log_trimmed_through_room_sequence > 0);
+CREATE INDEX account_password_authentication_audit_cleanup_idx ON im.account_password_authentication_audit USING btree (occurred_at);
+CREATE INDEX special_account_message_audit_cleanup_idx ON im.special_account_message_audit USING btree (created_at);
+CREATE INDEX user_state_event_receipts_cleanup_idx ON im.user_state_event_receipts USING btree (source_created_at);
+CREATE INDEX group_invite_creation_recovery_cleanup_idx ON im.group_invite_creation_recovery USING btree (completed_at) WHERE (state = 'completed'::text);
+CREATE INDEX group_join_quota_intents_cleanup_idx ON im.group_join_quota_intents USING btree (updated_at) WHERE (phase = ANY (ARRAY['terminal'::text, 'denied'::text]));
+CREATE INDEX group_join_submission_receipts_cleanup_idx ON im.group_join_submission_receipts USING btree (recorded_at);
+CREATE INDEX resource_import_holds_cleanup_idx ON im.resource_import_holds USING btree (released_at) WHERE (released_at IS NOT NULL);
+CREATE INDEX resource_imports_cleanup_idx ON im.resource_imports USING btree (updated_at) WHERE ((state = ANY (ARRAY['ready'::text, 'cancelled'::text, 'failed'::text])) AND (source_released_at IS NOT NULL));
+CREATE INDEX policy_authorization_changes_cleanup_idx ON im.policy_authorization_changes USING btree (committed_at, operation_key) WHERE committed;
+CREATE INDEX device_registration_cancellations_cleanup_idx ON im.device_registration_cancellations USING btree (created_at);
 
 COMMIT;

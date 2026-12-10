@@ -14,7 +14,6 @@ struct ConversationListView: View {
         case newDirect
         case newGroup
         case messageSearch
-        case preferences
         case favorites
 
         var id: String { rawValue }
@@ -97,7 +96,6 @@ struct ConversationListView: View {
                     messageSearchStore = store.messageSearchStore()
                     presentedSheet = messageSearchStore == nil ? nil : .messageSearch
                 case .favorites: presentedSheet = .favorites
-                case .preferences: presentedSheet = .preferences
                 }
             }
             .task { await store.observeDirectConversationRequests() }
@@ -107,13 +105,6 @@ struct ConversationListView: View {
                 messageSearchStore = nil
             }) { sheet in
                 switch sheet {
-                case .preferences:
-                    if let activity = store.preferenceActivity {
-                        PreferenceActivityView(store: activity, roomTitles: store.collection.rooms.mapValues(\.title)) { roomID in
-                            if let id = try? RoomID(roomID) { conversationAfterSheetDismissal = .init(roomID: id) }
-                            presentedSheet = nil
-                        }
-                    }
                 case .favorites:
                     FavoriteMessagesSheet(store: store)
                 case .messageSearch:

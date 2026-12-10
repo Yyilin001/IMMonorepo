@@ -1,9 +1,38 @@
 import Foundation
 import IMClientKit
 import IMCore
-import OSLog
 import UIKit
 import UserNotifications
+
+/// 远程通知注册能力。
+///
+/// UIKit 的注册请求是主线程副作用；其回调由 `AppDelegate` 持有并转发给当前活动账号状态所有者。
+@MainActor
+protocol RemoteNotificationRegistering: AnyObject {
+    /// 向系统发起远程通知注册。
+    func registerForRemoteNotifications()
+}
+
+/// 本地可见通知权限请求能力。
+@MainActor
+protocol UserNotificationAuthorizing: AnyObject {
+    /// 请求系统通知横幅、声音与角标权限。
+    ///
+    /// - Returns: 用户或系统当前是否允许通知展示。
+    func requestAlertAuthorization() async -> Bool
+}
+
+/// 推送设备令牌接收能力。
+@MainActor
+protocol PushDeviceTokenReceiving: AnyObject {
+    /// 接收系统下发的 APNs 令牌。
+    ///
+    /// - Parameter token: 不透明设备令牌。
+    func receiveAPNSToken(_ token: String) async
+
+    /// 处理远程通知注册失败。
+    func remoteNotificationRegistrationFailed() async
+}
 
 /// 通知横幅与点击路由接收协议。
 @MainActor
@@ -38,12 +67,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
         if let configuration { launchConfiguration = configuration }
         store = makeStore(self)
         tokenReceiver = store
-        wakeHandler = store
         notificationPresenter = store
     }
 
     weak var tokenReceiver: (any PushDeviceTokenReceiving)?
-    weak var wakeHandler: (any PushWakeHandling)?
     weak var notificationPresenter: (any PushNotificationPresentationHandling)?
 
     func application(
@@ -85,22 +112,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
         }
     }
 
-    func application(
-        _: UIApplication,
-        didReceiveRemoteNotification _: [AnyHashable: Any],
-        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
-    ) {
-        Logger(subsystem: "com.stskcxfz.imapp", category: "BackgroundWake")
-            .notice("Received system remote-notification fetch callback")
-        Task { [weak self] in
-            guard let handler = self?.wakeHandler else {
-                completionHandler(.noData)
-                return
-            }
-            completionHandler(await handler.handlePushWake())
-        }
-    }
-
     func userNotificationCenter(
         _: UNUserNotificationCenter,
         willPresent notification: UNNotification
@@ -120,9 +131,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, RemoteNotificationRegi
         let messageID = PushNotificationAlertPayload.targetMessageID(from: userInfo)
         if isDefaultTap, let roomID {
             notificationPresenter?.openConversationFromNotification(roomID: roomID, messageID: messageID)
-        }
-        if let wakeHandler {
-            _ = await wakeHandler.handlePushWake()
         }
     }
 }

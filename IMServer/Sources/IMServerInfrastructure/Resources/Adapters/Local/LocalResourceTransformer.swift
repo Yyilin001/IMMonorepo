@@ -90,14 +90,12 @@ private final class ResourceImageProcess: @unchecked Sendable {
     private struct State { var cancelled = false; var timedOut = false; var finished = false }
     private let state = Mutex(State())
     private let process:Process
-    private let termination: AsyncStream<Void>
+    private let exitBarrier = ProcessExitBarrier()
     init(executable:URL,arguments:[String]) {
-        let exit = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        termination = exit.stream
+        let barrier = exitBarrier
         process=Process();process.executableURL=executable;process.arguments=arguments
         process.terminationHandler = { _ in
-            exit.continuation.yield(())
-            exit.continuation.finish()
+            barrier.signal()
         }
         process.standardInput=FileHandle.nullDevice
         process.standardOutput=FileHandle.nullDevice
@@ -124,9 +122,7 @@ private final class ResourceImageProcess: @unchecked Sendable {
             }
             // Caller cancellation kills the owned child but must not cancel
             // this wait before physical termination has been acknowledged.
-            await runCancellableBlockingIO { [termination] in
-                for await _ in termination { break }
-            }
+            await exitBarrier.wait()
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

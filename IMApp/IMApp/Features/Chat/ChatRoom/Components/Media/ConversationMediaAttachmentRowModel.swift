@@ -4,6 +4,37 @@ import IMCore
 import Observation
 import UniformTypeIdentifiers
 
+@MainActor
+final class ResourcePresentation: Identifiable {
+    enum Purpose: Equatable { case preview, share }
+    let id = UUID()
+    let purpose: Purpose
+    let descriptor: ResourceDescriptor
+    let lease: ConversationMediaFileLease
+    init(purpose: Purpose, descriptor: ResourceDescriptor, lease: ConversationMediaFileLease) {
+        self.purpose = purpose
+        self.descriptor = descriptor
+        self.lease = lease
+    }
+}
+
+nonisolated enum ResourceFailure {
+    static func message(_ error: any Error) -> String {
+        switch error {
+        case ResourceAutomaticDownloadError.policyRestricted: "此文件不符合自动下载设置，可调整设置或主动下载。"
+        case ResourceDownloadControlError.paused: "下载已暂停，请稍后重试。"
+        case ResourceTransferManagementError.actionUnavailable: "任务状态已变化，当前无法执行此操作。"
+        case ResourceStorageError.expiredCleanupPlan: "清理预览已过期，请重新预览。"
+        case ResourceStorageError.capacityExceeded: "资源任务繁忙或空间不足，请稍后重试。"
+        case ResourceStorageError.integrityMismatch: "文件校验失败，请重新下载。"
+        case ClientResourceDirectoryError.notVisible, ResourceStorageError.unavailable,
+             ResourceStorageError.closed, ClientMediaTransferError.authorizationDenied,
+             MediaFileAccessError.unavailable: "资源当前不可访问，请联网后重试。"
+        default: "暂时无法完成，请稍后重试。"
+        }
+    }
+}
+
 /// Owns the file-preview lease and QuickLook item for one chat media row.
 /// The View only requests a preview and presents `preview`.
 @MainActor

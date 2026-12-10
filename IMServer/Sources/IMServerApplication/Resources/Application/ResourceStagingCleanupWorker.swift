@@ -29,12 +29,15 @@ public struct ResourceStagingCleanupWorker: Sendable {
         self.persistence = persistence; self.service = service; self.timeout = timeout
     }
 
-    public func runOnce(limit: Int = 16) async throws {
+    @discardableResult
+    public func runOnce(limit: Int = 16) async throws -> Int {
         guard (1...100).contains(limit), timeout > .zero, timeout <= .seconds(120) else { throw ResourceProviderError.configurationInvalid }
         // Claim one item at a time so later leases cannot expire while earlier I/O runs.
+        var claimed = 0
         for _ in 0..<limit {
             try Task.checkCancellation()
             guard let claim = try await persistence.claim(limit: 1).first else { break }
+            claimed += 1
             do {
                 let source = try claim.source.get()
                 try await withThrowingTaskGroup(of: Void.self) { group in
@@ -56,5 +59,6 @@ public struct ResourceStagingCleanupWorker: Sendable {
                 try await persistence.retry(claim)
             }
         }
+        return claimed
     }
 }

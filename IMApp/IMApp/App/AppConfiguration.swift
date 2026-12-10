@@ -9,8 +9,10 @@ struct AppConfiguration: Sendable {
     let realtimeEndpoint: RealtimeEndpoint
     /// 钥匙串服务名。
     let keychainService: String
-    /// 主应用与 `NotificationServiceExtension` 共享钥匙串访问组（真机签名后解析，模拟器未解析变量由存储层自动回退）。
+    /// 主应用与 `NotificationServiceExtension` 共享钥匙串访问组（真机签名后解析，模拟器未解析变量由存储层自动回退到共享 App Group 容器）。
     let sharedKeychainAccessGroup: String?
+    /// 主应用与 `NotificationServiceExtension` 共享的 App Group 容器标识。
+    let appGroupIdentifier: String
     /// 推送端点运行环境。
     let pushEndpointEnvironment: ClientPushEndpointEnvironment
 
@@ -72,12 +74,21 @@ struct AppConfiguration: Sendable {
               let pushEndpointEnvironment = ClientPushEndpointEnvironment(rawValue: rawPushEnvironment)
         else { throw AppConfigurationError.invalidPushEnvironment }
         self.pushEndpointEnvironment = pushEndpointEnvironment
-        keychainService = (bundle.bundleIdentifier ?? "com.stskcxfz.imapp") + ""
+        let rawService = (bundle.object(forInfoDictionaryKey: "IMKeychainService") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        keychainService = (rawService?.isEmpty == false)
+            ? rawService!
+            : (bundle.bundleIdentifier ?? KeychainNotificationServiceCredentialStore.defaultService)
         let rawAccessGroup = (bundle.object(forInfoDictionaryKey: "IMSharedKeychainAccessGroup") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         sharedKeychainAccessGroup = (rawAccessGroup?.isEmpty == false && rawAccessGroup?.contains("$(") == false)
             ? rawAccessGroup
             : nil
+        let rawAppGroup = (bundle.object(forInfoDictionaryKey: "IMAppGroupIdentifier") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        appGroupIdentifier = (rawAppGroup?.isEmpty == false && rawAppGroup?.contains("$(") == false)
+            ? rawAppGroup!
+            : KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier
     }
 
     /// 在账号服务基础地址下拼出指定路径的端点。

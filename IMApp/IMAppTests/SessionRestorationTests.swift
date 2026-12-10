@@ -7,19 +7,11 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct SessionRestorationTests {
-    @Test("Push callback has a shared store before any view exists and completes once")
-    func delegateOwnsColdSession() async {
+    @Test("AppDelegate binds token and notification presentation receivers to its shared store")
+    func delegateOwnsColdSession() {
         let delegate = AppDelegate(makeStore: { _ in .init(startupMode: .uiTestingSignedOut) })
-        #expect(delegate.wakeHandler === delegate.store)
         #expect(delegate.tokenReceiver === delegate.store)
-        var results: [UIBackgroundFetchResult] = []
-        await withCheckedContinuation { continuation in
-            delegate.application(UIApplication.shared, didReceiveRemoteNotification: ["aps": ["content-available": 1]]) { result in
-                results.append(result)
-                continuation.resume()
-            }
-        }
-        #expect(results == [.noData])
+        #expect(delegate.notificationPresenter === delegate.store)
         #expect(delegate.store.route == .signedOut)
     }
 

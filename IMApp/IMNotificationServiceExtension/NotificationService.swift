@@ -1,6 +1,7 @@
 import Foundation
 import IMClientRuntime
 import IMCore
+import os
 import UserNotifications
 
 /// 离线消息富化系统扩展（`com.apple.usernotifications.service`）。
@@ -9,6 +10,7 @@ import UserNotifications
 /// 请求 `POST /api/push-notifications/resolve` 补齐会话标题、发送者与预览正文，并在超时或离线时零丢失回退到兜底提醒。
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     private let coordinator = PushNotificationDeliveryCoordinator()
+    private let cachedEnricher = OSAllocatedUnfairLock<PushNotificationContentEnricher?>(initialState: nil)
 
     override func didReceive(
         _ request: UNNotificationRequest,
@@ -16,7 +18,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     ) {
         coordinator.deliver(
             request: request,
-            enricher: Self.makeEnricher(),
+            enricher: enricher(),
             contentHandler: contentHandler
         )
     }
@@ -25,18 +27,38 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         coordinator.expireAll()
     }
 
+    private func enricher() -> PushNotificationContentEnricher {
+        cachedEnricher.withLock { state in
+            if let existing = state {
+                return existing
+            }
+            let created = Self.makeEnricher()
+            state = created
+            return created
+        }
+    }
+
     private static func makeEnricher(bundle: Bundle = .main) -> PushNotificationContentEnricher {
         let rawService = (bundle.object(forInfoDictionaryKey: "IMKeychainService") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let service = (rawService?.isEmpty == false) ? rawService! : "com.stskcxfz.imapp"
+        let service = (rawService?.isEmpty == false)
+            ? rawService!
+            : KeychainNotificationServiceCredentialStore.defaultService
         let accessGroup = bundle.object(forInfoDictionaryKey: "IMSharedKeychainAccessGroup") as? String
+        let rawAppGroup = (bundle.object(forInfoDictionaryKey: "IMAppGroupIdentifier") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let appGroupIdentifier = (rawAppGroup?.isEmpty == false)
+            ? rawAppGroup!
+            : KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier
         let store = KeychainNotificationServiceCredentialStore(
             service: service,
-            accessGroup: accessGroup
+            accessGroup: accessGroup,
+            appGroupIdentifier: appGroupIdentifier
         )
         return PushNotificationContentEnricher(
             credentialStore: store,
-            resolver: HTTPPushNotificationResolveClient()
+            resolver: HTTPPushNotificationResolveClient(),
+            timeout: .seconds(20)
         )
     }
 }

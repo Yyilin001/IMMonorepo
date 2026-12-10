@@ -1086,6 +1086,15 @@ final class ConversationDetailStore {
     ///
     /// - Parameter message: 已进入可见区域的消息。
     func reportVisibleMessage(_ message: ConversationMessageItem) async {
+        if let parsedRoom = try? RoomID(roomID) {
+            let sequence = message.roomSequence
+            Task {
+                await DeliveredNotificationReconciler.shared.reconcileRead(
+                    roomID: parsedRoom,
+                    readThroughSequence: sequence
+                )
+            }
+        }
         guard let readReceiptReporter else { return }
         do {
             _ = try await readReceiptReporter.recordReadThrough(roomID: roomID, roomSequence: message.roomSequence)
@@ -1130,6 +1139,14 @@ final class ConversationDetailStore {
         }
         // 零不是合法的已读线：没有任何本地证据时保持现状，服务端也会拒绝。
         guard let target, target > 0 else { return }
+        if let parsedRoom = try? RoomID(roomID) {
+            Task {
+                await DeliveredNotificationReconciler.shared.reconcileRead(
+                    roomID: parsedRoom,
+                    readThroughSequence: target
+                )
+            }
+        }
         do {
             _ = try await readReceiptReporter.recordReadThrough(roomID: roomID, roomSequence: target)
         } catch is CancellationError {
@@ -1398,9 +1415,15 @@ final class ConversationDetailStore {
             try Task.checkCancellation()
             switch outcome {
             case .accepted:
+                if let parsedMessageID = try? MessageID(message.id) {
+                    Task { await DeliveredNotificationReconciler.shared.reconcileWithdrawnMessage(parsedMessageID) }
+                }
                 messageActionFeedback = "撤回已提交，正在同步。"
                 await refresh()
             case .queuedForRetry:
+                if let parsedMessageID = try? MessageID(message.id) {
+                    Task { await DeliveredNotificationReconciler.shared.reconcileWithdrawnMessage(parsedMessageID) }
+                }
                 messageActionFeedback = "撤回请求已安全保存，连接恢复后会重试。"
             case .rejected(let code):
                 messageActionFeedback = "撤回被拒绝（\(code)），请刷新后重试。"

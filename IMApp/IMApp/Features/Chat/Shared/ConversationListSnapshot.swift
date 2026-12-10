@@ -1,5 +1,6 @@
 import Foundation
 import IMClientKit
+import IMCore
 import Observation
 import RankedSortedMap
 @_exported import RankedSortedMapSwiftUI
@@ -24,11 +25,13 @@ struct ConversationListSnapshot: Equatable, Sendable {
         let revision: UInt64
         let archived: Bool
         let query: String
+        let localDisplayRevision: UInt64
 
-        init(revision: UInt64, archived: Bool, query: String) {
+        init(revision: UInt64, archived: Bool, query: String, localDisplayRevision: UInt64 = 0) {
             self.revision = revision
             self.archived = archived
             self.query = query
+            self.localDisplayRevision = localDisplayRevision
         }
 
         func sameList(as other: Key?) -> Bool {
@@ -40,17 +43,30 @@ struct ConversationListSnapshot: Equatable, Sendable {
         let key: Key
         let conversations: ConversationListCollection
         let pending: [DirectRoomPending]
+        let localDisplay: LocalProfileDisplaySnapshot?
 
-        init(key: Key, collection: ConversationListCollection, pending: [DirectRoomPending]) {
+        init(
+            key: Key,
+            collection: ConversationListCollection,
+            pending: [DirectRoomPending],
+            localDisplay: LocalProfileDisplaySnapshot? = nil
+        ) {
             self.key = key
             self.conversations = collection
             self.pending = pending
+            self.localDisplay = localDisplay
         }
 
-        init(key: Key, conversations: [ConversationListItem], pending: [DirectRoomPending]) {
+        init(
+            key: Key,
+            conversations: [ConversationListItem],
+            pending: [DirectRoomPending],
+            localDisplay: LocalProfileDisplaySnapshot? = nil
+        ) {
             self.key = key
             self.conversations = ConversationListCollection(conversations)
             self.pending = pending
+            self.localDisplay = localDisplay
         }
     }
 
@@ -162,15 +178,25 @@ actor ConversationListSnapshotBuilder {
             )
         }
 
-        var rows = pendingRows
-        var hasRows = !rows.isEmpty
+        var hasRows = !pendingRows.isEmpty
+        var rows: [ConversationListSnapshot.Row]
+        if query.isEmpty {
+            rows = pendingRows
+        } else {
+            rows = pendingRows.filter { row in
+                guard case let .pending(request, status) = row else { return false }
+                return (request.publicIdentity?.displayName.localizedStandardContains(query) == true)
+                    || status.localizedStandardContains(query)
+            }
+        }
         for (index, item) in input.conversations.enumerated() {
             if index.isMultiple(of: 100) { try Task.checkCancellation() }
             guard item.isArchived == input.key.archived else { continue }
             hasRows = true
-            // 私聊身份仍由可失效的身份展示管线持有，不复制进搜索索引。
-            if query.isEmpty || item.preview.localizedStandardContains(query)
-                || (item.kind == .group && item.title.localizedStandardContains(query)) {
+            // 私聊不索引未授权的原始投影标题，仅通过当前账号已授权且可即时撤权的 LocalProfileDisplaySnapshot 匹配昵称/备注。
+            if query.isEmpty
+                || item.preview.localizedStandardContains(query)
+                || Self.matchesConversationTitle(item, query: query, localDisplay: input.localDisplay) {
                 rows.append(.conversation(item))
             }
         }
@@ -190,6 +216,24 @@ actor ConversationListSnapshotBuilder {
         }
         try Task.checkCancellation()
         return .init(key: input.key, hasUnfilteredRows: hasRows, rows: .init(rows))
+    }
+
+    private static func matchesConversationTitle(
+        _ item: ConversationListItem,
+        query: String,
+        localDisplay: LocalProfileDisplaySnapshot?
+    ) -> Bool {
+        switch ConversationLabel(item: item) {
+        case .group(let title):
+            return title.localizedStandardContains(query)
+        case .profile(let key):
+            guard let resolved = localDisplay?.value(for: key) else { return false }
+            if resolved.name.localizedStandardContains(query) { return true }
+            if resolved.identity.displayName.localizedStandardContains(query) { return true }
+            return false
+        case .unavailable:
+            return false
+        }
     }
 }
 

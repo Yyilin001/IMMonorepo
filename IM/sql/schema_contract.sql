@@ -544,25 +544,6 @@ SELECT NOT EXISTS (
       ('resource_blob_placements','sha256','bytea','NO'),
       ('resource_variants','reference_json','jsonb','NO'),
       ('resource_variants','variant_id','uuid','NO'),
-      ('resource_storage_migrations','operation_id','uuid','NO'),
-      ('resource_storage_migrations','media_id','uuid','NO'),
-      ('resource_storage_migrations','generation','int8','NO'),
-      ('resource_storage_migrations','variant_id','uuid','YES'),
-      ('resource_storage_migrations','request_json','jsonb','NO'),
-      ('resource_storage_migrations','source_json','jsonb','NO'),
-      ('resource_storage_migrations','destination_json','jsonb','NO'),
-      ('resource_storage_migrations','destination_placement_id','uuid','NO'),
-      ('resource_storage_migrations','byte_count','int8','NO'),
-      ('resource_storage_migrations','sha256','bytea','NO'),
-      ('resource_storage_migrations','source_released_at','timestamptz','YES'),
-      ('resource_storage_migrations','state','text','NO'),
-      ('resource_storage_migrations','claim_token','uuid','YES'),
-      ('resource_storage_migrations','lease_expires_at','timestamptz','YES'),
-      ('resource_storage_migrations','attempt_count','int8','NO'),
-      ('resource_storage_migrations','retry_at','timestamptz','NO'),
-      ('resource_storage_migrations','switched_at','timestamptz','YES'),
-      ('resource_storage_migrations','created_at','timestamptz','NO'),
-      ('resource_storage_migrations','updated_at','timestamptz','NO'),
       ('resource_imports','home_json','jsonb','NO'),
       ('resource_imports','request_json','jsonb','NO'),
       ('resource_imports','target_media_id','uuid','NO'),
@@ -621,16 +602,6 @@ SELECT NOT EXISTS (
       ('resource_blob_placements','CHECK ((byte_count > 0))'),
       ('resource_variants','PRIMARY KEY (media_id, generation, recipe, recipe_version, size)'),
       ('resource_variants','UNIQUE (variant_id)'),
-      ('resource_storage_migrations','PRIMARY KEY (operation_id)'),
-      ('resource_storage_migrations','UNIQUE (destination_placement_id)'),
-      ('resource_storage_migrations','FOREIGN KEY (media_id) REFERENCES im.media_objects(media_id)'),
-      ('resource_storage_migrations','CHECK ((generation > 0))'),
-      ('resource_storage_migrations','CHECK ((byte_count > 0))'),
-      ('resource_storage_migrations','CHECK ((octet_length(sha256) = 32))'),
-      ('resource_storage_migrations','CHECK (((state = ''copying''::text) = (claim_token IS NOT NULL)))'),
-      ('resource_storage_migrations','CHECK (((state = ''copying''::text) = (lease_expires_at IS NOT NULL)))'),
-      ('resource_storage_migrations','CHECK (((state = ''switched''::text) = (switched_at IS NOT NULL)))'),
-      ('resource_storage_migrations','CHECK (((source_released_at IS NULL) OR ((state = ''switched''::text) AND isfinite(source_released_at))))'),
       ('resource_variants','CHECK (((state <> ''ready''::text) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
       ('resource_imports','PRIMARY KEY (actor_user_id, operation_id)'),
       ('resource_imports','CHECK (((source_released_at IS NULL) OR ((state = ANY (ARRAY[''processing''::text, ''ready''::text, ''cancelled''::text, ''failed''::text])) AND isfinite(source_released_at))))'),
@@ -653,12 +624,6 @@ SELECT NOT EXISTS (
       AND p.proname='reject_immutable_row_mutation'
       AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='{{sha256:reject_immutable_row_mutation}}'
 )
-AND (SELECT count(*)=3 FROM pg_index
-    WHERE indrelid=to_regclass('{{schema}}.resource_storage_migrations') AND indisvalid AND indisready
-      AND replace(pg_get_indexdef(indexrelid),'{{schema}}.','im.') IN (
-        'CREATE UNIQUE INDEX resource_storage_migrations_active_media_idx ON im.resource_storage_migrations USING btree (media_id) WHERE (state = ANY (ARRAY[''pending''::text, ''copying''::text]))',
-        'CREATE INDEX resource_storage_migrations_recovery_idx ON im.resource_storage_migrations USING btree (updated_at, operation_id) WHERE (state = ANY (ARRAY[''pending''::text, ''copying''::text]))',
-        'CREATE INDEX resource_storage_migrations_retained_idx ON im.resource_storage_migrations USING btree (media_id) WHERE (source_released_at IS NULL)'))
 AND EXISTS (SELECT 1 FROM pg_index
     WHERE indrelid=to_regclass('{{schema}}.resource_upload_sessions') AND indisvalid AND indisready
       AND replace(pg_get_indexdef(indexrelid),'{{schema}}.','im.') =
@@ -854,10 +819,11 @@ SELECT
         WHERE namespace.nspname = '{{schema}}' AND relation.relname = 'messages'
           AND index_record.relname = 'messages_latest_visible_idx'
           AND definition.indisunique AND definition.indisvalid AND definition.indisready
-          AND definition.indnkeyatts=3 AND definition.indnatts=3
+          AND definition.indnkeyatts=3 AND definition.indnatts=4
           AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
           AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
           AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence' AND (definition.indoption[2] & 1)=1
+          AND pg_get_indexdef(definition.indexrelid,4,true)='sender_user_id'
           AND pg_get_expr(definition.indpred,definition.indrelid)='(withdrawn_at IS NULL)'
     )
     AND EXISTS (
@@ -1606,6 +1572,12 @@ SELECT
           AND t.tgenabled = 'O' AND t.tgtype = 23 AND f.proname = 'touch_room_last_event_at'
           AND f.prosrc LIKE '%NEW.log_trimmed_through_room_sequence < OLD.log_trimmed_through_room_sequence%'
           AND f.prosrc LIKE '%NEW.room_kind IS DISTINCT FROM OLD.room_kind%')
+    AND (SELECT count(*) = 2 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+        WHERE t.tgrelid = to_regclass('{{schema}}' || '.rooms')
+          AND t.tgname IN ('rooms_recovery_fence', 'rooms_recovery_truncate_fence')
+          AND t.tgenabled = 'O' AND NOT t.tgisinternal
+          AND f.proname = 'invalidate_room_recovery_topology'
+          AND encode(sha256(convert_to(replace(f.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='{{sha256:invalidate_room_recovery_topology}}')
     AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('{{schema}}' || '.message_projection_states')
         AND c.conname = 'message_projection_states_inline_payload_check' AND c.convalidated
         AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%octet_length(payload) > 0%')

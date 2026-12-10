@@ -32,8 +32,12 @@ final class AvatarPipeline {
         self.readNow = now
     }
     let users = UserDirectory()
+    private(set) var localDisplayRevision: UInt64 = 0
     @ObservationIgnored private(set) var localDisplay: LocalProfileDisplaySnapshot? {
-        didSet { users.updateDisplay() }
+        didSet {
+            localDisplayRevision &+= 1
+            users.updateDisplay()
+        }
     }
     @ObservationIgnored private var localDisplayTask: Task<Void, Never>?
     private var groupMedia: [RoomID: MediaID] = [:]

@@ -4,6 +4,13 @@ import IMCore
 import Observation
 import UniformTypeIdentifiers
 
+protocol PersonalPreferenceManaging: Sendable {
+    func preferenceUpdates(limit: Int) async -> AsyncThrowingStream<[PersonalPreferencePending], any Error>
+    func desiredPreferenceTarget(_ fallback: PersonalPreferenceTarget) async throws -> PersonalPreferenceTarget
+    func resumePreference(_ id: UUID) async throws
+    func discardPreference(_ id: UUID) async throws
+}
+
 @MainActor
 @Observable
 final class ConversationListStore {
@@ -18,7 +25,6 @@ final class ConversationListStore {
     private let favoritesReader: (any ConversationFavoritesReading)?
     private let messageSearcher: (any ConversationMessageSearching)?
     private let userID: String
-    let preferenceActivity: PreferenceActivityStore?
     private let conversationStateChanger: (any ConversationStateChanging)?
     private let directConversationOpener: (any DirectConversationOpening)?
     private let publicIdentityResolver: (any ConversationPublicIdentityResolving)?
@@ -33,12 +39,30 @@ final class ConversationListStore {
 
     private(set) var listRevision: UInt64 = 0
     private(set) var unmutedUnreadBadgeCount: Int = 0
+    @ObservationIgnored private var reconciledZeroUnreadRoomIDs = Set<RoomID>()
     private(set) var collection: ConversationListCollection = .empty {
         didSet {
             listRevision &+= 1
             refreshUnmutedUnreadBadgeCountIfNeeded()
+            reconcileDeliveredNotificationsForZeroUnreadRooms()
             publishSnapshotFeed()
             prioritizeTopVisibleRoomsIfNeeded()
+        }
+    }
+
+    private func reconcileDeliveredNotificationsForZeroUnreadRooms() {
+        var newlyZeroUnread = Set<RoomID>()
+        for item in collection {
+            guard let roomID = try? RoomID(item.id) else { continue }
+            if let unread = item.unreadCount, unread > 0 {
+                reconciledZeroUnreadRoomIDs.remove(roomID)
+            } else if reconciledZeroUnreadRoomIDs.insert(roomID).inserted {
+                newlyZeroUnread.insert(roomID)
+            }
+        }
+        guard !newlyZeroUnread.isEmpty else { return }
+        Task {
+            await DeliveredNotificationReconciler.shared.reconcileZeroUnreadRooms(newlyZeroUnread)
         }
     }
 
@@ -225,7 +249,6 @@ final class ConversationListStore {
         messageSearcher = environment.projections.messageSearcher
         userID = environment.userID
         conversationStateChanger = environment.messages.stateChanger
-        preferenceActivity = (environment.messages.stateChanger as? any PersonalPreferenceManaging).map { PreferenceActivityStore(manager: $0) }
         directConversationOpener = environment.discovery.directConversationOpener
         publicIdentityResolver = environment.discovery.publicIdentityResolver
         groupConversationCreator = environment.groups.conversationCreator

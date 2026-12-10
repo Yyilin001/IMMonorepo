@@ -164,7 +164,6 @@ struct UserProfileSheet: View {
                             profileContent
                         }
                     }
-                    .environment(\.resourceNavigation, profileNavigation)
                 }
                 .environment(\.userInteractionContext, context.map {
                     .init(contacts: $0.contacts, conversations: $0.conversations, navigation: profileNavigation)

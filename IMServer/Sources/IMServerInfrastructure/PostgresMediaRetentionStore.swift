@@ -47,10 +47,6 @@ public struct PostgresMediaRetentionStore: MediaRetentionStore {
                 WHERE media.state <> 'expired'
                   AND NOT EXISTS (SELECT 1 FROM im.account_favorite_assets AS f WHERE f.media_id = media.media_id)
                   AND NOT EXISTS (
-                    SELECT 1 FROM im.resource_storage_migrations migration
-                    WHERE migration.media_id = media.media_id AND migration.source_released_at IS NULL
-                  )
-                  AND NOT EXISTS (
                     SELECT 1 FROM im.resource_import_holds hold
                     WHERE hold.media_id = media.media_id AND hold.released_at IS NULL
                   )

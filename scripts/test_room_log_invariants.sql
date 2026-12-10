@@ -13,8 +13,18 @@ END;
 $$;
 
 CREATE FUNCTION pg_temp.append_event(room uuid, seq bigint, kind text, id uuid) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO im.room_events(event_id, room_id, room_sequence, event_type, payload, committed_membership_revision, created_at)
-    VALUES(id, room, seq, kind, '{}', 1, now())
+    INSERT INTO im.room_events(event_id, room_id, room_sequence, event_type, payload, committed_membership_revision, created_at, message_id, message_revision)
+    VALUES(
+        id,
+        room,
+        seq,
+        kind,
+        '\x0801'::bytea,
+        1,
+        now(),
+        CASE WHEN kind = ANY (ARRAY['message.accepted', 'message.edited', 'message.withdrawn', 'message.redacted']) THEN gen_random_uuid() END,
+        CASE WHEN kind = ANY (ARRAY['message.accepted', 'message.edited', 'message.withdrawn', 'message.redacted']) THEN 1 END
+    )
 $$;
 CREATE FUNCTION pg_temp.accept_send(room uuid, seq bigint, id uuid) RETURNS void LANGUAGE sql AS $$
     INSERT INTO im.message_send_completions(room_id, sender_user_id, client_message_id, fingerprint_version,
@@ -233,31 +243,18 @@ DECLARE
     room uuid := gen_random_uuid();
     message uuid := gen_random_uuid();
     state uuid := gen_random_uuid();
-    payload_v1 jsonb := jsonb_build_object('event_type','message.accepted','room_id',upper(room::text),
-        'message_id',upper(message::text),'message_revision',1,'room_sequence',2,'timeline_sequence',1,
-        'server_created_at_ms',1234,'sender_user_id',gen_random_uuid(),'text','hello','entities','[]'::jsonb,
-        'media_ids','[]'::jsonb,'media_presentations','[]'::jsonb,'mention_user_ids','[]'::jsonb,'mentions_everyone',false);
-    field text;
-    bad jsonb;
+    origin_event uuid := gen_random_uuid();
 BEGIN
     INSERT INTO im.message_projection_states(state_id,room_id,message_id,message_revision,
         origin_event_id,is_withdrawn,payload_schema_version,payload,created_at)
-    VALUES(state,room,message,1,gen_random_uuid(),false,1,payload_v1,now());
-    FOR field IN SELECT jsonb_object_keys(payload_v1) LOOP
-        FOREACH bad IN ARRAY ARRAY[payload_v1 - field, jsonb_set(payload_v1,ARRAY[field],'null')] LOOP
-            PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload=%L WHERE state_id=%L',bad,state),'23514');
-        END LOOP;
-    END LOOP;
-    FOR bad IN SELECT v FROM (VALUES ('{}'::jsonb), ('[]'::jsonb), (payload_v1 || '{"room_id":"wrong"}'),
-        (payload_v1 || '{"message_revision":"1"}'), (payload_v1 || '{"message_revision":2}'),
-        (payload_v1 || '{"room_sequence":1.5}'), (payload_v1 || '{"timeline_sequence":0}'),
-        (payload_v1 || '{"server_created_at_ms":9223372036854775808}'), (payload_v1 || '{"entities":{}}'),
-        (payload_v1 || '{"is_withdrawn":"false"}'), (payload_v1 || '{"is_withdrawn":true}')) AS invalid(v)
-    LOOP
-        PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload=%L WHERE state_id=%L',bad,state),'23514');
-    END LOOP;
-    UPDATE im.message_projection_states SET is_withdrawn=true,
-        payload=payload_v1 || '{"is_withdrawn":true,"text":"[removed]"}' WHERE state_id=state;
+    VALUES(state,room,message,1,origin_event,false,1,'\x0801'::bytea,now());
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload=''''::bytea WHERE state_id=%L',state),'23514');
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload=NULL WHERE state_id=%L',state),'23514');
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload_schema_version=2 WHERE state_id=%L',state),'23514');
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET message_revision=0 WHERE state_id=%L',state),'23514');
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET variant_key=-1 WHERE state_id=%L',state),'23514');
+    PERFORM pg_temp.expect_error(format('UPDATE im.message_projection_states SET payload_storage=''room_event'', payload=NULL WHERE state_id=%L',state),'23514');
+    UPDATE im.message_projection_states SET is_withdrawn=true, payload='\x0802'::bytea WHERE state_id=state;
 END;
 $$;
 ROLLBACK;

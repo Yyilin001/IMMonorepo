@@ -94,15 +94,15 @@ assert_scalar() {
 # remote-device security metadata. Counts include views and application-only
 # triggers; retired ledgers must remain absent rather than be recreated.
 assert_scalar 'im relation count' \
-  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '157'
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '156'
 assert_scalar 'unused Room Core writer authority' \
   "SELECT count(*) FROM im.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
 assert_scalar 'im index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '355'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '379'
 assert_scalar 'im application trigger count' \
   "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '54'
 assert_scalar 'im function count' \
-  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '43'
+  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '42'
 assert_scalar 'fresh CDC source checkpoint' \
   "SELECT count(*) FROM im.room_dispatch_cdc_checkpoint WHERE singleton AND snapshot_lsn IS NULL" '1'
 
@@ -234,7 +234,7 @@ for drift in \
   "ALTER TABLE im.resource_import_source_closures DROP CONSTRAINT resource_import_source_closures_pkey;" \
   "ALTER TABLE im.resource_import_source_closures DROP CONSTRAINT resource_import_source_closures_finite_time;" \
   "DROP TRIGGER resource_import_source_closures_immutable ON im.resource_import_source_closures;" \
-  'CREATE OR REPLACE FUNCTION im.reject_resource_import_source_closure_mutation() RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$ BEGIN RETURN OLD; END; $$;' \
+  'CREATE OR REPLACE FUNCTION im.reject_immutable_row_mutation() RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$ BEGIN RETURN OLD; END; $$;' \
   "DROP TRIGGER device_revocation_events_commit_order ON im.device_revocation_events;" \
   "ALTER TABLE im.device_revocation_events DISABLE TRIGGER device_revocation_events_commit_order;" \
   "ALTER SEQUENCE im.device_revocation_events_event_id_seq CACHE 8;" \
@@ -247,9 +247,6 @@ for drift in \
   "ALTER TABLE im.resource_group_avatars DROP CONSTRAINT resource_group_avatars_media_id_fkey;" \
   "ALTER TABLE im.resource_catalog DROP CONSTRAINT resource_catalog_check;" \
   "ALTER TABLE im.resource_variants DROP CONSTRAINT resource_variants_variant_id_key;" \
-  "ALTER TABLE im.resource_storage_migrations DROP CONSTRAINT resource_storage_migrations_destination_placement_id_key;" \
-  "DROP INDEX im.resource_storage_migrations_active_media_idx;" \
-  "DROP INDEX im.resource_storage_migrations_retained_idx;" \
   "ALTER TABLE im.resource_variants ALTER COLUMN variant_id DROP NOT NULL;" \
   "ALTER TABLE im.resource_import_holds ALTER COLUMN sha256 DROP NOT NULL;" \
   "ALTER TABLE im.resource_forward_outputs DROP CONSTRAINT resource_forward_outputs_export_id_ordinal_fkey;" \
@@ -318,7 +315,8 @@ for retired_table in \
   direct_room_operations user_relationship_operations user_block_operations \
   room_pinned_message_operations group_announcement_operations \
   group_permission_operations group_role_operations \
-  message_edit_operations message_withdrawal_operations message_reaction_operations
+  message_edit_operations message_withdrawal_operations message_reaction_operations \
+  resource_storage_migrations
 do
   psql -c "CREATE TABLE im.${retired_table} (operation_id UUID PRIMARY KEY)" >/dev/null
   test "$(current_schema_contract)" = 'f'
@@ -337,6 +335,9 @@ psql -c 'CREATE INDEX messages_latest_visible_idx ON im.messages(room_id)' >/dev
 test "$(current_schema_contract)" = 'f'
 psql -c 'DROP INDEX im.messages_latest_visible_idx' >/dev/null
 psql -c 'CREATE UNIQUE INDEX messages_latest_visible_idx ON im.messages((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) WHERE withdrawn_at IS NULL' >/dev/null
+test "$(current_schema_contract)" = 'f'
+psql -c 'DROP INDEX im.messages_latest_visible_idx' >/dev/null
+psql -c 'CREATE UNIQUE INDEX messages_latest_visible_idx ON im.messages((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) INCLUDE (sender_user_id) WHERE withdrawn_at IS NULL' >/dev/null
 test "$(current_schema_contract)" = 't'
 
 psql -c 'DROP INDEX im.messages_room_log_candidates_idx' >/dev/null

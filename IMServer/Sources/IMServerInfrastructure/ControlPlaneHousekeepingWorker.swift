@@ -532,6 +532,8 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
         case terminalGroupCreations
         case terminalForwardExports
         case terminalForwardInboxes
+        case terminalPolicyAuthorizations
+        case terminalGroupJoinQuotaIntents
     }
 
     static let fencedReceiptTargets: [FencedReceiptTarget] = [
@@ -553,6 +555,42 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
             additionalPredicate: "AND target.outcome IN ('requeued', 'not_paused')"
         ),
         .simple(
+            table: "durable_work_replay_audit",
+            timestamp: "requested_at",
+            additionalPredicate: "AND target.outcome IN ('requeued', 'not_paused')"
+        ),
+        .simple(table: "account_password_authentication_audit", timestamp: "occurred_at"),
+        .simple(table: "special_account_message_audit", timestamp: "created_at"),
+        .simple(
+            table: "user_state_event_receipts",
+            timestamp: "source_created_at",
+            additionalPredicate: "AND NOT EXISTS (SELECT 1 FROM im.user_state_event_outbox AS w WHERE w.user_id = target.user_id AND w.source_event_id = target.source_event_id AND w.projection_kind = target.projection_kind)"
+        ),
+        .simple(
+            table: "group_invite_creation_recovery",
+            timestamp: "completed_at",
+            additionalPredicate: "AND target.state = 'completed'"
+        ),
+        .simple(
+            table: "group_join_submission_receipts",
+            timestamp: "recorded_at"
+        ),
+        .simple(
+            table: "resource_import_holds",
+            timestamp: "released_at",
+            additionalPredicate: "AND target.released_at IS NOT NULL"
+        ),
+        .simple(
+            table: "resource_imports",
+            timestamp: "updated_at",
+            additionalPredicate: "AND target.state IN ('ready', 'cancelled', 'failed') AND target.source_released_at IS NOT NULL"
+        ),
+        .simple(
+            table: "device_registration_cancellations",
+            timestamp: "created_at",
+            additionalPredicate: "AND (target.cancelled_at IS NOT NULL OR (target.session_expires_at IS NOT NULL AND target.session_expires_at <= target.created_at + interval '35 days'))"
+        ),
+        .simple(
             table: "forward_plan_operations",
             timestamp: "created_at",
             additionalPredicate: "AND target.resolved_json IS NOT NULL"
@@ -570,6 +608,8 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
         .terminalGroupCreations,
         .terminalForwardExports,
         .terminalForwardInboxes,
+        .terminalPolicyAuthorizations,
+        .terminalGroupJoinQuotaIntents,
     ]
 
     private func purgeFencedOperationReceipts(
@@ -621,6 +661,18 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
                 )
             case .terminalForwardInboxes:
                 deleted += try await purgeTerminalForwardInboxes(
+                    sql: sql,
+                    cutoff: cutoff,
+                    limit: remaining
+                )
+            case .terminalPolicyAuthorizations:
+                deleted += try await purgeTerminalPolicyAuthorizations(
+                    sql: sql,
+                    cutoff: cutoff,
+                    limit: remaining
+                )
+            case .terminalGroupJoinQuotaIntents:
+                deleted += try await purgeTerminalGroupJoinQuotaIntents(
                     sql: sql,
                     cutoff: cutoff,
                     limit: remaining
@@ -798,6 +850,86 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
             """).all(decoding: ControlHousekeepingDeletedRow.self).count
     }
 
+    private func purgeTerminalPolicyAuthorizations(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        let candidates = try await sql.raw("""
+            SELECT target.operation_key
+            FROM im.policy_authorization_changes AS target
+            WHERE target.committed
+              AND target.committed_at IS NOT NULL
+              AND target.committed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.policy_authorization_outbox AS outbox
+                  WHERE outbox.operation_key = target.operation_key
+                    AND (outbox.published_at IS NULL OR outbox.published_at > \(bind: cutoff))
+              )
+            ORDER BY target.committed_at, target.operation_key
+            LIMIT \(bind: limit)
+            FOR UPDATE OF target SKIP LOCKED
+            """).all(decoding: PolicyAuthorizationCandidateKeyRow.self)
+        guard !candidates.isEmpty else { return 0 }
+        let keys = candidates.map(\.operationKey)
+        _ = try await sql.raw("""
+            DELETE FROM im.policy_authorization_outbox
+            WHERE operation_key = ANY(\(bind: keys))
+              AND published_at IS NOT NULL
+              AND published_at <= \(bind: cutoff)
+            """).run()
+        return try await sql.raw("""
+            DELETE FROM im.policy_authorization_changes AS target
+            WHERE target.operation_key = ANY(\(bind: keys))
+              AND target.committed
+              AND target.committed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.policy_authorization_outbox AS outbox
+                  WHERE outbox.operation_key = target.operation_key
+              )
+            RETURNING 1 AS value
+            """).all(decoding: ControlHousekeepingDeletedRow.self).count
+    }
+
+    private func purgeTerminalGroupJoinQuotaIntents(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        let candidates = try await sql.raw("""
+            SELECT target.applicant_user_id, target.operation_id
+            FROM im.group_join_quota_intents AS target
+            WHERE target.phase IN ('terminal', 'denied')
+              AND target.updated_at <= \(bind: cutoff)
+            ORDER BY target.updated_at, target.applicant_user_id, target.operation_id
+            LIMIT \(bind: limit)
+            FOR UPDATE OF target SKIP LOCKED
+            """).all(decoding: GroupJoinQuotaCandidateKeyRow.self)
+        guard !candidates.isEmpty else { return 0 }
+        var deleted = 0
+        for key in candidates {
+            _ = try await sql.raw("""
+                DELETE FROM im.group_join_quota_aliases
+                WHERE applicant_user_id = \(bind: key.applicantUserID)
+                  AND canonical_operation_id = \(bind: key.operationID)
+                """).run()
+            deleted += try await sql.raw("""
+                DELETE FROM im.group_join_quota_intents AS target
+                WHERE target.applicant_user_id = \(bind: key.applicantUserID)
+                  AND target.operation_id = \(bind: key.operationID)
+                  AND target.phase IN ('terminal', 'denied')
+                  AND target.updated_at <= \(bind: cutoff)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM im.group_join_quota_aliases AS alias
+                      WHERE alias.applicant_user_id = target.applicant_user_id
+                        AND alias.canonical_operation_id = target.operation_id
+                  )
+                RETURNING 1 AS value
+                """).all(decoding: ControlHousekeepingDeletedRow.self).count
+        }
+        return deleted
+    }
+
     private func purgeObsoleteEditVisibility(
         sql: any SQLDatabase,
         cutoff: Date,
@@ -805,23 +937,61 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
     ) async throws -> Int {
         guard limit > 0 else { return 0 }
         try await sql.raw("SELECT set_config('app.allow_edit_visibility_gc', 'on', true)").run()
+        // 由稀疏局部索引（已撤回消息 / 已解散房间 / 已裁剪日志房间）反向定位 message_edit_visibility 主键与唯一键，
+        // 避免正常未撤回编辑占绝大多数时每轮对 message_edit_visibility 做全表回表扫描。
         let deleted = try await sql.raw("""
-            WITH candidates AS (
-                SELECT ev.ctid
-                FROM im.message_edit_visibility AS ev
-                JOIN im.room_dispatch_progress AS progress
-                  ON progress.room_id = ev.room_id
-                 AND progress.delivered_through >= ev.room_sequence
-                LEFT JOIN im.messages AS m
-                  ON m.message_id = ev.message_id AND m.room_id = ev.room_id
-                LEFT JOIN im.rooms AS r
-                  ON r.room_id = ev.room_id
-                WHERE (m.message_id IS NULL)
-                   OR (m.withdrawn_at IS NOT NULL AND m.withdrawn_at <= \(bind: cutoff))
-                   OR (r.dissolved_at IS NOT NULL AND r.dissolved_at <= \(bind: cutoff))
-                ORDER BY ev.room_id, ev.room_sequence
+            WITH raw_candidates AS (
+                (
+                    SELECT ev.ctid
+                    FROM im.messages AS m
+                    JOIN im.message_edit_visibility AS ev
+                      ON ev.message_id = m.message_id AND ev.room_id = m.room_id
+                    JOIN im.room_dispatch_progress AS progress
+                      ON progress.room_id = ev.room_id
+                     AND progress.delivered_through >= ev.room_sequence
+                    WHERE m.withdrawn_at IS NOT NULL
+                      AND m.withdrawn_at <= \(bind: cutoff)
+                    ORDER BY m.withdrawn_at, ev.message_id, ev.message_revision
+                    LIMIT \(bind: limit)
+                )
+                UNION
+                (
+                    SELECT ev.ctid
+                    FROM im.rooms AS r
+                    JOIN im.message_edit_visibility AS ev
+                      ON ev.room_id = r.room_id
+                    JOIN im.room_dispatch_progress AS progress
+                      ON progress.room_id = ev.room_id
+                     AND progress.delivered_through >= ev.room_sequence
+                    WHERE r.dissolved_at IS NOT NULL
+                      AND r.dissolved_at <= \(bind: cutoff)
+                    ORDER BY r.dissolved_at, ev.room_id, ev.room_sequence
+                    LIMIT \(bind: limit)
+                )
+                UNION
+                (
+                    SELECT ev.ctid
+                    FROM im.rooms AS r
+                    JOIN im.message_edit_visibility AS ev
+                      ON ev.room_id = r.room_id
+                     AND ev.room_sequence <= r.log_trimmed_through_room_sequence
+                    JOIN im.room_dispatch_progress AS progress
+                      ON progress.room_id = ev.room_id
+                     AND progress.delivered_through >= ev.room_sequence
+                    WHERE r.log_trimmed_through_room_sequence > 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM im.messages AS m
+                          WHERE m.message_id = ev.message_id
+                      )
+                    ORDER BY ev.room_id, ev.room_sequence
+                    LIMIT \(bind: limit)
+                )
+            ), candidates AS (
+                SELECT target.ctid
+                FROM im.message_edit_visibility AS target
+                JOIN raw_candidates ON raw_candidates.ctid = target.ctid
                 LIMIT \(bind: limit)
-                FOR UPDATE OF ev SKIP LOCKED
+                FOR UPDATE OF target SKIP LOCKED
             )
             DELETE FROM im.message_edit_visibility AS ev
             USING candidates
@@ -862,6 +1032,18 @@ private struct GroupCreationCandidateKeyRow: Decodable {
 private struct ForwardExportCandidateKeyRow: Decodable {
     let exportID: UUID
     enum CodingKeys: String, CodingKey { case exportID = "export_id" }
+}
+private struct PolicyAuthorizationCandidateKeyRow: Decodable {
+    let operationKey: String
+    enum CodingKeys: String, CodingKey { case operationKey = "operation_key" }
+}
+private struct GroupJoinQuotaCandidateKeyRow: Decodable {
+    let applicantUserID: UUID
+    let operationID: UUID
+    enum CodingKeys: String, CodingKey {
+        case applicantUserID = "applicant_user_id"
+        case operationID = "operation_id"
+    }
 }
 
 /// 分配行数预算时避免在接近 Int.max 的位置进行乘加运算。

@@ -1,4 +1,6 @@
 import IMCore
+@testable import IMClientKit
+@testable import IMClientRuntime
 import Foundation
 import Testing
 @testable import IMApp
@@ -14,6 +16,130 @@ struct ConversationSnapshotTests {
         #expect(snapshot.rows.map(\.id) == ["first", "preview"])
         let all = try await builder.build(.init(key: .init(revision: 1, archived: false, query: "  "), conversations: rows, pending: []))
         #expect(all.rows.map(\.id) == rows.map(\.id))
+    }
+
+    @Test("会话列表支持按已授权私聊联系人昵称与备注搜索，且撤权后立即不可命中")
+    func searchMatchesAuthorizedDirectDisplayNameAndRemarkAndHonorsRevocation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "dm-search-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let account = UserID(uuid: UUID())
+        let peer = UserID(uuid: UUID())
+        let directRoom = RoomID(uuid: UUID())
+        let store = try GRDBLocalSyncStore(
+            databaseURL: root.appending(path: "store.sqlite"),
+            installationBinding: .init(value: UUID()),
+            userID: account
+        )
+        let peerIdentity = try PublicIdentity(
+            userID: peer,
+            handle: .init("zhang_san"),
+            displayName: "张三丰",
+            accountKind: .regular
+        )
+        try await store.cacheDirectRoomIdentity(
+            roomID: directRoom,
+            publicIdentity: peerIdentity,
+            roomCreatedAt: Date(timeIntervalSince1970: 100)
+        )
+        let key = ProfileViewLookupKey(userID: peer, context: .directConversation)
+        let directItem = ConversationListItem(
+            id: directRoom.rawValue,
+            title: "未授权投影标题不应参与匹配",
+            preview: "普通聊天正文",
+            lastActivity: .now,
+            isOutgoing: false,
+            kind: .direct(accountKind: .regular),
+            presentationKey: key
+        )
+        let builder = ConversationListSnapshotBuilder()
+
+        // 1. 仅凭已授权本地可读私聊目录即可按联系人昵称搜出私聊
+        let initialDisplay = try await store.cachedLocalProfileDisplay(accountID: account)
+        let byNickname = try await builder.build(.init(
+            key: .init(revision: 1, archived: false, query: "三丰"),
+            conversations: [directItem],
+            pending: [],
+            localDisplay: initialDisplay
+        ))
+        #expect(byNickname.rows.map(\.id) == [directRoom.rawValue])
+
+        // 未授权原始 item.title 绝不会被搜出
+        let byRawTitle = try await builder.build(.init(
+            key: .init(revision: 2, archived: false, query: "未授权投影标题"),
+            conversations: [directItem],
+            pending: [],
+            localDisplay: initialDisplay
+        ))
+        #expect(byRawTitle.rows.isEmpty)
+
+        // 2. 写入包含联系人备注名的授权展示记录后，按备注名和原昵称均可搜出
+        let journal = try await store.localProfileDisplayJournal(accountID: account)
+        let profileRev = try #require(ProfileRevision(rawValue: 2))
+        let visibilityRev = try #require(ProfileRevision(rawValue: 1))
+        let view = try ProfileView(
+            userID: peer,
+            publicIdentity: peerIdentity,
+            avatar: nil,
+            state: .active,
+            revision: profileRev,
+            visibilityRevision: visibilityRev
+        )
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let lease = try PresentationAccessLease(
+            actorUserID: account,
+            deviceID: .init(uuid: UUID()),
+            key: key,
+            profileRevision: profileRev,
+            visibilityRevision: visibilityRev,
+            contextRevision: 1,
+            observedAt: now,
+            validUntil: now.addingTimeInterval(300)
+        )
+        let alias = try ContactAlias(
+            ownerUserID: account,
+            targetUserID: peer,
+            remarkName: "老张同学",
+            revision: try #require(.init(rawValue: 1))
+        )
+        let presentation = try AuthorizedProfilePresentation(
+            view: view,
+            lease: lease,
+            contactAlias: alias
+        )
+        if let displayRecord = LocalProfileDisplay(presentation) {
+            _ = try journal.save(displayRecord)
+        }
+        let remarkDisplay = try await store.cachedLocalProfileDisplay(accountID: account)
+        let byRemark = try await builder.build(.init(
+            key: .init(revision: 3, archived: false, query: "老张"),
+            conversations: [directItem],
+            pending: [],
+            localDisplay: remarkDisplay
+        ))
+        #expect(byRemark.rows.map(\.id) == [directRoom.rawValue])
+
+        let stillByNickname = try await builder.build(.init(
+            key: .init(revision: 4, archived: false, query: "张三丰"),
+            conversations: [directItem],
+            pending: [],
+            localDisplay: remarkDisplay
+        ))
+        #expect(stillByNickname.rows.map(\.id) == [directRoom.rawValue])
+
+        // 3. 身份撤权后立即从搜索结果中隔离
+        try journal.deny(key, globally: true)
+        let revokedDisplay = try await store.cachedLocalProfileDisplay(accountID: account)
+        let afterRevocation = try await builder.build(.init(
+            key: .init(revision: 5, archived: false, query: "老张"),
+            conversations: [directItem],
+            pending: [],
+            localDisplay: revokedDisplay
+        ))
+        #expect(afterRevocation.rows.isEmpty)
+
+        try await store.close()
     }
 
     @Test func archiveAndSearchHaveDifferentEmptyStates() async throws {

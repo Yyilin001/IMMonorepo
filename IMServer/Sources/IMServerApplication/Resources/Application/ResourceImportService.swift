@@ -129,8 +129,10 @@ public struct ResourceImportService: Sendable {
         return try .init(locator: locator, mediaID: snapshot.request.targetMediaID, state: .cancelled, bindableUntil: nil)
     }
 
-    public func runOnce(ownerID: String, limit: Int = 16) async throws {
-        for item in try await persistence.recoveryCandidates(ownerID: ownerID, limit: limit) {
+    @discardableResult
+    public func runOnce(ownerID: String, limit: Int = 16) async throws -> Int {
+        let candidates = try await persistence.recoveryCandidates(ownerID: ownerID, limit: limit)
+        for item in candidates {
             try Task.checkCancellation()
             do {
                 if try await persistence.reconcileTargetClosure(item) {
@@ -145,6 +147,7 @@ public struct ResourceImportService: Sendable {
                 }
             }
         }
+        return candidates.count
     }
 
     private static func importState(_ session: ResourceUploadSession) -> ResourceImportState {

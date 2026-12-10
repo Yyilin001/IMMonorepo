@@ -6,6 +6,9 @@ import Foundation
 #if canImport(Security)
 import Security
 #endif
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 /// Bearers never enter SQLite; installation/account/ref bind a device-only unlocked item.
 public struct KeychainInvitationSecretStore:InvitationSecretStoring {
     private let service:String
@@ -27,7 +30,10 @@ public struct KeychainInvitationSecretStore:InvitationSecretStoring {
         try check(status)
     }
     public func load(reference:UUID,accountID:UserID) throws -> GroupInvitationSecretAuthorization {
-        var q=try query(reference:reference,accountID:accountID);q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne;q[kSecUseAuthenticationUI as String]=kSecUseAuthenticationUIFail
+        var q=try query(reference:reference,accountID:accountID);q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
+        #if canImport(LocalAuthentication)
+        let context=LAContext();context.interactionNotAllowed=true;q[kSecUseAuthenticationContext as String]=context
+        #endif
         var result:CFTypeRef?;try check(SecItemCopyMatching(q as CFDictionary,&result))
         guard let bytes=result as? Data,let value=String(data:bytes,encoding:.utf8),let secret=try? GroupInviteSecret(value) else {throw InvitationSecretStoreError.invalidSecret}
         return .init(secret:secret)

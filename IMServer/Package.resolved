@@ -1,5 +1,5 @@
 {
-  "originHash" : "6bcb9f96677fb1642ec70cbf1d3ae07a70219cb1e8ad8d186f90e594951df767",
+  "originHash" : "8641277036eee7406b8be612e90630b9811f04074a6405c86de28ede234dc883",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/vapor/console-kit.git",
       "state" : {
-        "revision" : "27a3a13fcbc16295f7010d1c119a1c7990291aa7",
-        "version" : "5.0.0-beta.2"
+        "revision" : "0b534dc28f5f9e19149ed9b348515c8c1dd37454",
+        "version" : "5.0.0-beta.4"
       }
     },
     {
@@ -38,30 +38,12 @@
       }
     },
     {
-      "identity" : "fluent-postgres-driver",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/fluent-postgres-driver.git",
-      "state" : {
-        "revision" : "59bff45a41d1ece1950bb8a6e0006d88c1fb6e69",
-        "version" : "2.12.0"
-      }
-    },
-    {
       "identity" : "multipart-kit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/vapor/multipart-kit.git",
       "state" : {
         "revision" : "66b94723fd279ade478677c5253ccf89f13e152a",
         "version" : "5.0.0-beta.3"
-      }
-    },
-    {
-      "identity" : "postgres-kit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/postgres-kit.git",
-      "state" : {
-        "revision" : "218aaf6810db9e61398f887aaaf26424142bdb53",
-        "version" : "2.16.1"
       }
     },
     {
@@ -305,15 +287,6 @@
       "state" : {
         "revision" : "869129b7bf4ecc57b97d0193ad29690ca2134750",
         "version" : "1.8.1"
-      }
-    },
-    {
-      "identity" : "vapor",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vapor/vapor.git",
-      "state" : {
-        "revision" : "52603874473ad2f4fc384aef0b7a8d4e9ca17990",
-        "version" : "5.0.0-beta.6"
       }
     }
   ],

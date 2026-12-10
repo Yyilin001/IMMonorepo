@@ -32,9 +32,12 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
             try await sql.raw(
                 "INSERT INTO im.user_room_preferences(user_id,room_id,pinned_at,archived_at,mute_until,updated_at,revision) VALUES(\(bind:actor),\(bind:room),\(bind:pinned),\(bind:archived),\(bind:command.muteUntil),\(bind:time),\(bind:revision)) ON CONFLICT(user_id,room_id) DO UPDATE SET pinned_at=EXCLUDED.pinned_at,archived_at=EXCLUDED.archived_at,mute_until=EXCLUDED.mute_until,updated_at=EXCLUDED.updated_at,revision=EXCLUDED.revision"
             ).run()
+            guard let rawRevision = UInt64(exactly: revision),
+                  let typedRevision = PersonalPreferenceRevision(rawValue: rawRevision)
+            else { throw ConversationCapabilitiesStoreError.corruptPersistenceState }
             let value = ConversationState(
                 roomID: command.roomID, isPinned: command.isPinned, isArchived: command.isArchived,
-                muteUntil: command.muteUntil, updatedAt: time, revision: .init(rawValue: UInt64(revision))!)
+                muteUntil: command.muteUntil, updatedAt: time, revision: typedRevision)
             try await appendStateProjection(
                 actor: actor, source: persistenceUUID(command.operationID, invalid: ConversationCapabilitiesStoreError.corruptPersistenceState), value: value, now: time, sql: sql)
             return .conversationState(value)
@@ -82,7 +85,10 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
                         "SELECT revision AS value FROM im.user_room_preferences WHERE user_id=\(bind:actor) AND room_id=\(bind:room) FOR UPDATE"
                     ).first(decoding: PreferenceRevisionRow.self)?.value ?? 0
                 if current != expected.signedValue || current == Int64.max {
-                    rejection = .revisionConflict(current: .init(rawValue: UInt64(current))!)
+                    guard let rawCurrent = UInt64(exactly: current),
+                          let typedCurrent = PersonalPreferenceRevision(rawValue: rawCurrent)
+                    else { throw ConversationCapabilitiesStoreError.corruptPersistenceState }
+                    rejection = .revisionConflict(current: typedCurrent)
                 }
             }
             let outcome: PersonalPreferenceTerminalOutcome

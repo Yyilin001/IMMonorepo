@@ -49,7 +49,6 @@ struct ConversationDetailView: View {
     }
 
     @Environment(\.userInteractionContext) private var userContext
-    @Environment(\.resourceNavigation) private var resourceNavigation
     @State private var userProfile: UserProfileTarget?
     @State private var peerActions: UserProfileActionStore?
     @State private var store: ConversationDetailStore

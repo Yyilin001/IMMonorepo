@@ -37,7 +37,6 @@ struct OfflineStartupTests {
         let restoring = Task { await f.app.restore() }
         try await waitUntil { f.app.conversationStore != nil }
         #expect(f.app.route == .signedIn(userID: f.credentials.userID.rawValue))
-        #expect(f.app.offlinePresentation == nil)
         let conversations = try #require(f.app.conversationStore)
         #expect(conversations.items.map(\.id) == [f.room.rawValue])
         await f.refresh.waitForStart()

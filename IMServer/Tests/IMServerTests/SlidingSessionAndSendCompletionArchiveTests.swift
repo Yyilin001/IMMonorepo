@@ -543,7 +543,40 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 WHERE export_id = \(bind: export.intent.exportID)
                 """).run()
 
-            // 4) 运行控制面维护：所有超过 35 天的终态控制面与转发台账被回收，2 天前的新鲜回执全部保留。
+            // 种入第二梯队追加表（policy_authorization_changes/outbox、user_state_event_receipts、durable_work_replay_audit、account_password_authentication_audit）过期记录。
+            let digest32 = Data(repeating: 0x11, count: 32)
+            let sampleBytes = Data([0x08, 0x01])
+            try await sql.raw("""
+                INSERT INTO im.policy_authorization_scopes (scope_key, revision)
+                VALUES ('social:gc-test', 2)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.policy_authorization_changes
+                    (operation_key, scope_key, fingerprint, command, expected_revision, next_revision, committed, receipt, created_at, committed_at)
+                VALUES ('op:expired', 'social:gc-test', \(bind: digest32), '{"k":1}'::jsonb, 1, 2, true, \(bind: sampleBytes), \(bind: expiredAt), \(bind: expiredAt))
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.policy_authorization_outbox
+                    (operation_key, scope_key, revision, created_at, published_at)
+                VALUES ('op:expired', 'social:gc-test', 2, \(bind: expiredAt), \(bind: expiredAt))
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.user_state_event_receipts
+                    (user_id, source_event_id, projection_kind, payload, projection_payload, source_created_at, user_sync_sequence)
+                VALUES (\(bind: senderUUID), \(bind: expiredOp), 'room_head', \(bind: sampleBytes), NULL, \(bind: expiredAt), 1)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.durable_work_replay_audit
+                    (operation_id, operator_principal, target_kind, source_event_id, reason_code, requested_at, outcome)
+                VALUES (\(bind: expiredOp), 'ops-admin', 'media_scan', \(bind: UUID()), 'dependency_recovered', \(bind: expiredAt), 'requeued')
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.account_password_authentication_audit
+                    (event_id, outcome, user_id, device_id, occurred_at)
+                VALUES (\(bind: expiredOp), 'assertion_succeeded', \(bind: senderUUID), \(bind: UUID()), \(bind: expiredAt))
+                """).run()
+
+            // 4) 运行控制面维护：所有超过 35 天的终态控制面、转发与第二梯队追加台账被回收，2 天前的新鲜回执全部保留。
             let housekeeping = PostgresControlPlaneHousekeepingStore(database: database)
             let report = try await housekeeping.purgeTerminal(
                 now: now,
@@ -551,7 +584,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 idempotencyRetention: IdempotencyPolicy.minimumServerRetention,
                 limit: 1_024
             )
-            #expect(report.purgedIdempotencyRows >= 7)
+            #expect(report.purgedIdempotencyRows >= 11)
             #expect(try await count("im.room_operation_receipts", on: sql) == 1)
             #expect(try await count("im.account_operation_receipts", on: sql) == 1)
             #expect(try await count("im.direct_room_operation_handoffs", on: sql) == 1)
@@ -562,6 +595,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.message_forward_export_receipts", on: sql) == 0)
             #expect(try await count("im.message_forward_exports", on: sql) == 0)
             #expect(try await count("im.message_forward_inbox", on: sql) == 0)
+            #expect(try await count("im.policy_authorization_outbox", on: sql) == 0)
+            #expect(try await count("im.policy_authorization_changes", on: sql) == 0)
+            #expect(try await count("im.user_state_event_receipts", on: sql) == 0)
+            #expect(try await count("im.durable_work_replay_audit", on: sql) == 0)
+            #expect(try await count("im.account_password_authentication_audit", on: sql) == 0)
         }
     }
 

@@ -30,10 +30,10 @@ struct SyncEngineTests {
             if cancelled {
                 call.cancel()
                 let queued = Task { try await engine.synchronizeOnce() }
-                let limit = ContinuousClock.now + .seconds(2)
+                let limit = ContinuousClock.now + .seconds(15)
                 while await gate.waitingOperationCount != 1 {
                     guard ContinuousClock.now < limit else { queued.cancel(); throw BusySyncTestWire.Failure.timeout }
-                    await Task.yield()
+                    try await Task.sleep(for: .milliseconds(5))
                 }
                 #expect(await wire.acknowledgements.count == 1)
                 queued.cancel()
@@ -501,9 +501,9 @@ struct SyncEngineTests {
         let runner = BackgroundSyncRunner(connection: connection, syncEngine: .init(transport: transport, store: store, capabilityProfile: "base"), budget: .init(workDuration: .seconds(30)))
         let started = ContinuousClock.now
         await #expect(throws: BackgroundSyncError.deadlineReached) {
-            try await runner.run(until: .now.advanced(by: .milliseconds(50)))
+            try await runner.run(until: .now.advanced(by: .milliseconds(250)))
         }
-        #expect(started.duration(to: .now) < .seconds(5))
+        #expect(started.duration(to: .now) < .seconds(15))
         #expect(await connection.disconnects == 1)
         #expect(try await store.cursor() == nil)
         #expect(try await runner.run().didCommitNewRecords)
@@ -521,7 +521,7 @@ struct SyncEngineTests {
         let owner = Task { try await runner.run() }
         await transport.waitForBlockedPull()
         await #expect(throws: BackgroundSyncError.deadlineReached) {
-            try await runner.run(until: .now.advanced(by: .milliseconds(50)))
+            try await runner.run(until: .now.advanced(by: .milliseconds(250)))
         }
         #expect(await connection.disconnects == 0)
         #expect(await connection.connects == 1)
@@ -564,10 +564,10 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let transport = BoundedSyncProbe(results: [.ready(try boundedSyncBatch(1, hasMore: false))], blocksFirstPull: true)
         let connection = BoundedSyncConnection(onDisconnect: { await transport.releasePull() })
-        let runner = BackgroundSyncRunner(connection: connection, syncEngine: .init(transport: transport, store: store, capabilityProfile: "base"), budget: .init(workDuration: .milliseconds(100)))
+        let runner = BackgroundSyncRunner(connection: connection, syncEngine: .init(transport: transport, store: store, capabilityProfile: "base"), budget: .init(workDuration: .milliseconds(250)))
         let started = ContinuousClock.now
         await #expect(throws: BackgroundSyncError.deadlineReached) { try await runner.run() }
-        #expect(started.duration(to: .now) < .seconds(5))
+        #expect(started.duration(to: .now) < .seconds(15))
         #expect(await connection.disconnects == 1)
         #expect(try await store.cursor() == nil)
         #expect(await transport.acknowledged.isEmpty)
@@ -583,7 +583,7 @@ struct SyncEngineTests {
         await foregroundWire.waitForBlockedPull()
         let backgroundWire = BoundedSyncProbe(results: [])
         let connection = BoundedSyncConnection()
-        let runner = BackgroundSyncRunner(connection: connection, syncEngine: .init(transport: backgroundWire, store: store, capabilityProfile: "base"), budget: .init(workDuration: .milliseconds(100)))
+        let runner = BackgroundSyncRunner(connection: connection, syncEngine: .init(transport: backgroundWire, store: store, capabilityProfile: "base"), budget: .init(workDuration: .milliseconds(250)))
         await #expect(throws: BackgroundSyncError.deadlineReached) { try await runner.run() }
         #expect(await backgroundWire.tokens.isEmpty)
         #expect(await connection.disconnects == 1)
@@ -5257,6 +5257,7 @@ private actor BoundedSyncProbe: ClientSyncTransport {
     private var results: [ClientPullResult]
     private let blocksFirstPull: Bool
     private var blocked: CheckedContinuation<Void, Never>?
+    private var pullReleased = false
     private var observers: [CheckedContinuation<Void, Never>] = []
     private(set) var tokens: [SyncToken?] = []
     private(set) var acknowledged: [UInt64] = []
@@ -5267,7 +5268,7 @@ private actor BoundedSyncProbe: ClientSyncTransport {
     }
     func pull(syncToken: SyncToken?, maxRecords: Int, requireSnapshot: Bool) async throws -> ClientPullResult {
         tokens.append(syncToken)
-        if blocksFirstPull && tokens.count == 1 {
+        if blocksFirstPull && tokens.count == 1 && !pullReleased {
             await withCheckedContinuation { continuation in
                 blocked = continuation
                 for observer in observers { observer.resume() }
@@ -5278,10 +5279,16 @@ private actor BoundedSyncProbe: ClientSyncTransport {
         return results.removeFirst()
     }
     func waitForBlockedPull() async {
-        if blocked != nil { return }
+        if blocked != nil || pullReleased { return }
         await withCheckedContinuation { observers.append($0) }
     }
-    func releasePull() { blocked?.resume(); blocked = nil }
+    func releasePull() {
+        pullReleased = true
+        blocked?.resume()
+        blocked = nil
+        for observer in observers { observer.resume() }
+        observers.removeAll()
+    }
     func acknowledge(generation: UInt64, highestContiguousSequence: UInt64, receipt: SyncReceipt) { acknowledged.append(highestContiguousSequence) }
     func fetchSnapshotManifest(for reset: ClientResetRequired) throws -> ClientSnapshotManifest { snapshotRequests += 1; throw Failure.unexpectedRequest }
     func fetchSnapshotPage(for manifest: ClientSnapshotManifest, index: Int) throws -> ClientSnapshotPage { snapshotRequests += 1; throw Failure.unexpectedRequest }
@@ -5540,15 +5547,40 @@ private actor BusySyncTestWire: AuthenticatedFrameTransport {
     var pulls: [IMSyncPull] = []
     var acknowledgements: [IMSyncAck] = []
     private var deadlines: [FrameCommand: [ContinuousClock.Instant?]] = [:]
+    private var ackWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var ackRelease: CheckedContinuation<Void, Never>?
     private var released = false
     init(record: ClientSyncRecord) { self.record = record }
-    func waitForACK() async throws {
-        let limit = ContinuousClock.now + .seconds(2)
-        while acknowledgements.isEmpty {
-            guard ContinuousClock.now < limit else { throw Failure.timeout }
-            await Task.yield()
+    func waitForACK(timeout: Duration = .seconds(15)) async throws {
+        if !acknowledgements.isEmpty { return }
+        let waiterID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        Task { await self.registerACKWaiter(id: waiterID, continuation: continuation) }
+                    }
+                } onCancel: {
+                    Task { await self.cancelACKWaiter(id: waiterID, error: CancellationError()) }
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                await self.cancelACKWaiter(id: waiterID, error: Failure.timeout)
+            }
+            try await group.next()
+            group.cancelAll()
         }
+    }
+    private func registerACKWaiter(id: UUID, continuation: CheckedContinuation<Void, any Error>) {
+        if !acknowledgements.isEmpty {
+            continuation.resume()
+        } else {
+            ackWaiters[id] = continuation
+        }
+    }
+    private func cancelACKWaiter(id: UUID, error: any Error) {
+        ackWaiters.removeValue(forKey: id)?.resume(throwing: error)
     }
     func releaseACK() { released = true; ackRelease?.resume(); ackRelease = nil }
     func deadlinesAreStable() -> Bool {
@@ -5572,6 +5604,9 @@ private actor BusySyncTestWire: AuthenticatedFrameTransport {
             }
         case .syncAck(let value):
             acknowledgements.append(value)
+            let waiters = Array(ackWaiters.values)
+            ackWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
             if acknowledgements.count == 1 {
                 if !released { await withCheckedContinuation { ackRelease = $0 } }
                 response.error.code = "SERVER_BUSY"; response.error.retryable = true

@@ -513,13 +513,17 @@ extension GRDBLocalSyncStore {
 
     private static func decodeConversationState(_ row: Row) throws -> ClientConversationState {
         let muteUntil: Double = row["mute_until"]
+        let rawRevision = try projectionStorageUnsigned(row, column: "revision")
+        guard let revision = PersonalPreferenceRevision(rawValue: rawRevision) else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
         return try .init(
             roomID: .init(row["room_id"] as String),
             isPinned: row["is_pinned"],
             isArchived: row["is_archived"],
             muteUntil: muteUntil == 0 ? nil : Date(timeIntervalSince1970: muteUntil),
             updatedAt: Date(timeIntervalSince1970: row["updated_at"] as Double),
-            revision: PersonalPreferenceRevision(rawValue: UInt64(row["revision"] as Int64))!
+            revision: revision
         )
     }
 

@@ -4,6 +4,7 @@ import ImageIO
 import IMClientKit
 import IMCore
 import Observation
+import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -209,6 +210,39 @@ struct ConversationMediaAttachmentRow: View {
 
     private var playbackTitle: String { presentation.kind == .video ? "播放视频" : "播放音频" }
     private var playbackSymbol: String { presentation.kind == .video ? "play.rectangle" : "play.circle" }
+}
+
+/// The platform controller retains its byte owner until UIKit releases the
+/// actual preview hierarchy, including any dismissal transition.
+struct ResourceQuickLook: UIViewControllerRepresentable {
+    let presentation: ResourcePresentation
+    func makeCoordinator() -> Coordinator { Coordinator(presentation: presentation) }
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.owner = context.coordinator
+        controller.dataSource = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Coordinator) {
+        controller.dataSource = nil
+    }
+    final class Controller: QLPreviewController { var owner: Coordinator? }
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        private let presentation: ResourcePresentation
+        private let item: Item
+        init(presentation: ResourcePresentation) { self.presentation = presentation; item = Item(presentation: presentation) }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { item }
+    }
+    final class Item: NSObject, QLPreviewItem {
+        let previewItemURL: URL?
+        let previewItemTitle: String?
+        init(presentation: ResourcePresentation) {
+            previewItemURL = presentation.lease.fileURL
+            previewItemTitle = presentation.descriptor.displayName.value
+        }
+    }
 }
 
 /// 本地媒体图片预览。

@@ -9,7 +9,6 @@ IM 是使用 Swift 构建的即时通信项目，包含 原生 iOS 客户端及�
 | 路径 | 职责 |
 | --- | --- |
 | `IMApp/` | iOS SwiftUI 应用与依赖组装。 |
-| `ConversationListKit/` | 独立的 Swift 包，提供会话排序索引和 iOS 固定位置列表渲染器。 |
 | `IMCore/` | 领域类型、帧与命令规则，以及准入、扇出和同步约束。 |
 | `IMClientKit/` | iOS 客户端库，负责设备 Keychain 会话、SQLite 同步投影、持久化客户端发件箱，以及 TLS/HTTPS 传输。 |
 | `IMAdminWeb/` | Web 管理后台：管理员登录、用户查询、账户禁用与操作审计；配置见其 README。 |

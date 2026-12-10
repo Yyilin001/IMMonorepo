@@ -3,6 +3,9 @@ import IMClientKit
 import IMClientPlatform
 @testable import IMClientRuntime
 import IMCore
+#if canImport(Security)
+import Security
+#endif
 import Testing
 #if canImport(UserNotifications)
 import UserNotifications
@@ -306,6 +309,190 @@ struct PushNotificationEnrichmentTests {
     }
     #endif
 
+    #if canImport(Security)
+    @Test("missing entitlement (-34018) falls back to shared App Group container across processes instead of isolated local Keychain")
+    func missingEntitlementFallsBackToSharedAppGroupContainer() async throws {
+        let sharedGroupDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("im-app-group-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sharedGroupDir) }
+
+        let localAppKeychain = Lock<[String: Data]>(initialState: [:])
+        let localExtensionKeychain = Lock<[String: Data]>(initialState: [:])
+
+        func makeIsolatedKeychain(storage: Lock<[String: Data]>) -> KeychainNotificationServiceCredentialStore.KeychainBackend {
+            .init(
+                load: { query in
+                    if query[kSecAttrAccessGroup as String] != nil {
+                        return (errSecMissingEntitlement, nil)
+                    }
+                    let key = "\(query[kSecAttrService as String] ?? ""):\(query[kSecAttrAccount as String] ?? "")"
+                    guard let data = storage.withLock({ $0[key] }) else {
+                        return (errSecItemNotFound, nil)
+                    }
+                    return (errSecSuccess, data)
+                },
+                update: { query, attributes in
+                    if query[kSecAttrAccessGroup as String] != nil {
+                        return errSecMissingEntitlement
+                    }
+                    let key = "\(query[kSecAttrService as String] ?? ""):\(query[kSecAttrAccount as String] ?? "")"
+                    return storage.withLock { dict in
+                        guard dict[key] != nil, let data = attributes[kSecValueData as String] as? Data else {
+                            return errSecItemNotFound
+                        }
+                        dict[key] = data
+                        return errSecSuccess
+                    }
+                },
+                add: { query in
+                    if query[kSecAttrAccessGroup as String] != nil {
+                        return errSecMissingEntitlement
+                    }
+                    let key = "\(query[kSecAttrService as String] ?? ""):\(query[kSecAttrAccount as String] ?? "")"
+                    guard let data = query[kSecValueData as String] as? Data else {
+                        return errSecParam
+                    }
+                    storage.withLock { $0[key] = data }
+                    return errSecSuccess
+                },
+                delete: { query in
+                    if query[kSecAttrAccessGroup as String] != nil {
+                        return errSecMissingEntitlement
+                    }
+                    let key = "\(query[kSecAttrService as String] ?? ""):\(query[kSecAttrAccount as String] ?? "")"
+                    return storage.withLock { $0.removeValue(forKey: key) != nil ? errSecSuccess : errSecItemNotFound }
+                }
+            )
+        }
+
+        let mainAppStore = KeychainNotificationServiceCredentialStore(
+            service: "com.stskcxfz.imapp",
+            accessGroup: "com.stskcxfz.imapp",
+            appGroupIdentifier: "group.com.stskcxfz.imapp",
+            containerURLProvider: { groupID in
+                groupID == "group.com.stskcxfz.imapp" ? sharedGroupDir : nil
+            },
+            keychain: makeIsolatedKeychain(storage: localAppKeychain)
+        )
+        let extensionStore = KeychainNotificationServiceCredentialStore(
+            service: "com.stskcxfz.imapp",
+            accessGroup: "$(AppIdentifierPrefix)com.stskcxfz.imapp",
+            appGroupIdentifier: "group.com.stskcxfz.imapp",
+            containerURLProvider: { groupID in
+                groupID == "group.com.stskcxfz.imapp" ? sharedGroupDir : nil
+            },
+            keychain: makeIsolatedKeychain(storage: localExtensionKeychain)
+        )
+
+        let credential = try NotificationServiceCredential(
+            userID: userID,
+            deviceID: deviceID,
+            accountBaseURL: baseURL,
+            pullSecret: NotificationServiceCredential.generatePullSecret()
+        )
+
+        try await mainAppStore.save(credential)
+        #expect(localAppKeychain.withLock { $0.isEmpty })
+        #expect(try await extensionStore.load() == credential)
+
+        try await mainAppStore.delete()
+        #expect(try await extensionStore.load() == nil)
+
+        // 无签名命令行环境（App Group 容器也为 nil）仍回退到本地 Keychain。
+        let unsignedLocalStore = KeychainNotificationServiceCredentialStore(
+            service: "com.stskcxfz.imapp",
+            accessGroup: "com.stskcxfz.imapp",
+            appGroupIdentifier: "group.com.stskcxfz.imapp",
+            containerURLProvider: { _ in nil },
+            keychain: makeIsolatedKeychain(storage: localAppKeychain)
+        )
+        try await unsignedLocalStore.save(credential)
+        #expect(localAppKeychain.withLock { !$0.isEmpty })
+        #expect(try await unsignedLocalStore.load() == credential)
+        try await unsignedLocalStore.delete()
+        #expect(try await unsignedLocalStore.load() == nil)
+    }
+    #endif
+
+    @Test("HTTP resolve client retries once on transient 5xx or URLError and does not retry deterministic 401/403/404")
+    func httpResolveClientFastRetryPolicy() async throws {
+        let credential = try NotificationServiceCredential(
+            userID: userID,
+            deviceID: deviceID,
+            accountBaseURL: baseURL,
+            pullSecret: NotificationServiceCredential.generatePullSecret()
+        )
+        let expected = ClientResolvedPushNotification(
+            roomKind: .direct,
+            title: "王五",
+            subtitle: nil,
+            body: "重试后成功富化",
+            isWithdrawn: false,
+            isRoomMuted: false,
+            badgeCount: 2
+        )
+        let okData = try JSONEncoder().encode(expected)
+
+        func makeSession() -> URLSession {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [ScriptedPushResolveURLProtocol.self]
+            return URLSession(configuration: config)
+        }
+
+        ScriptedPushResolveURLProtocol.configure([
+            .response(status: 503, body: Data()),
+            .response(status: 200, body: okData),
+        ])
+        let clientAfter503 = HTTPPushNotificationResolveClient(
+            session: makeSession(),
+            perAttemptTimeout: 8,
+            maxAttempts: 2,
+            retryBackoff: .milliseconds(10)
+        )
+        let resolvedAfter503 = try await clientAfter503.resolve(
+            credential: credential,
+            roomID: roomID,
+            messageID: messageID
+        )
+        #expect(resolvedAfter503 == expected)
+        #expect(ScriptedPushResolveURLProtocol.callCount == 2)
+        #expect(ScriptedPushResolveURLProtocol.lastTimeoutInterval == 8)
+
+        ScriptedPushResolveURLProtocol.configure([
+            .failure(URLError(.networkConnectionLost)),
+            .response(status: 200, body: okData),
+        ])
+        let clientAfterURLError = HTTPPushNotificationResolveClient(
+            session: makeSession(),
+            perAttemptTimeout: 8,
+            maxAttempts: 2,
+            retryBackoff: .milliseconds(10)
+        )
+        #expect(try await clientAfterURLError.resolve(credential: credential, roomID: roomID, messageID: messageID) == expected)
+        #expect(ScriptedPushResolveURLProtocol.callCount == 2)
+
+        for (status, expectedError) in [
+            (401, ClientPushNotificationResolveError.unauthorized),
+            (403, .forbidden),
+            (404, .notFound),
+        ] {
+            ScriptedPushResolveURLProtocol.configure([
+                .response(status: status, body: Data()),
+                .response(status: 200, body: okData),
+            ])
+            let deterministicClient = HTTPPushNotificationResolveClient(
+                session: makeSession(),
+                perAttemptTimeout: 8,
+                maxAttempts: 2,
+                retryBackoff: .milliseconds(10)
+            )
+            await #expect(throws: expectedError) {
+                _ = try await deterministicClient.resolve(credential: credential, roomID: roomID, messageID: messageID)
+            }
+            #expect(ScriptedPushResolveURLProtocol.callCount == 1)
+        }
+    }
+
     private func makeUserInfo(isMention: Bool) -> [AnyHashable: Any] {
         [
             "im": [
@@ -442,4 +629,59 @@ private actor RecordingPullSecretIntentPublisher: ClientPushIntentPublishing {
             lastPullSecret = pullSecret
         }
     }
+}
+
+private final class ScriptedPushResolveURLProtocol: URLProtocol, @unchecked Sendable {
+    enum Outcome: Sendable {
+        case response(status: Int, body: Data)
+        case failure(URLError)
+    }
+
+    private static let state = Lock<(outcomes: [Outcome], calls: Int, lastTimeout: TimeInterval?)>(
+        initialState: ([], 0, nil)
+    )
+
+    static func configure(_ outcomes: [Outcome]) {
+        state.withLock { $0 = (outcomes, 0, nil) }
+    }
+
+    static var callCount: Int {
+        state.withLock { $0.calls }
+    }
+
+    static var lastTimeoutInterval: TimeInterval? {
+        state.withLock { $0.lastTimeout }
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let next = Self.state.withLock { current -> Outcome in
+            current.calls += 1
+            current.lastTimeout = request.timeoutInterval
+            if current.outcomes.isEmpty {
+                return .failure(URLError(.cannotConnectToHost))
+            }
+            return current.outcomes.removeFirst()
+        }
+        switch next {
+        case .failure(let error):
+            client?.urlProtocol(self, didFailWithError: error)
+        case .response(let status, let body):
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://account.example")!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !body.isEmpty {
+                client?.urlProtocol(self, didLoad: body)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

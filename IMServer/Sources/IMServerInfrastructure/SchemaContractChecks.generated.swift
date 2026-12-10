@@ -8,7 +8,7 @@ struct SchemaContractCheck: Sendable {
 }
 
 enum SchemaContractChecks {
-    static let currentSchemaID = "im-current-102"
+    static let currentSchemaID = "im-current-103"
     static let requiredTables: [String] = [
         "schema_contract", "account_disables", "account_edge_client_rate_limits", "account_favorite_assets", "account_favorite_snapshots", "account_notification_deliveries",
         "account_notification_outbox", "account_operation_receipts", "account_password_authentication_audit", "account_password_credentials", "account_password_login_rate_limits", "account_preference_revisions",
@@ -27,16 +27,15 @@ enum SchemaContractChecks {
         "profile_security_invalidation_outbox", "public_identity_lookup_rate_limits", "public_profile_update_outbox", "public_user_profiles", "push_device_endpoints", "push_device_intents",
         "read_receipt_operations", "read_receipt_preference_propagation_outbox", "realtime_device_control_versions", "realtime_partition_leases", "remote_device_revocation_baselines", "remote_device_revocation_receipts",
         "resource_blob_placements", "resource_catalog", "resource_forward_outputs", "resource_group_avatar_closures", "resource_group_avatar_operations", "resource_group_avatars",
-        "resource_import_holds", "resource_import_source_closures", "resource_imports", "resource_storage_migrations", "resource_upload_sessions", "resource_variants",
-        "revoked_device_projection_tombstones", "room_admission", "room_core_writer", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "room_dispatch_progress",
-        "room_events", "room_member_mutes", "room_member_nicknames", "room_membership_operations", "room_memberships", "room_operation_admissions",
-        "room_operation_receipts", "room_pinned_messages", "room_read_receipts", "room_recovery_topology", "room_timeline_activities", "rooms",
-        "social_block_revisions", "social_relationship_revisions", "special_account_message_audit", "special_account_message_operations", "special_accounts", "stranger_message_windows",
-        "support_conversation_sessions", "sync_receipts", "sync_snapshot_artifacts", "sync_snapshot_pages", "sync_tokens", "user_add_preferences",
-        "user_blocks", "user_contact_aliases", "user_direct_send_policy_versions", "user_live_activity_preferences", "user_live_presence_leases", "user_projection_checkpoints",
-        "user_projection_effects", "user_projection_ready", "user_projection_versions", "user_read_receipt_preferences", "user_relationships", "user_room_preferences",
-        "user_state_event_outbox", "user_state_event_receipts", "user_stranger_message_preferences", "user_sync_log", "user_sync_retention", "user_sync_sequences",
-        "user_sync_wake_outbox",
+        "resource_import_holds", "resource_import_source_closures", "resource_imports", "resource_upload_sessions", "resource_variants", "revoked_device_projection_tombstones",
+        "room_admission", "room_core_writer", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "room_dispatch_progress", "room_events",
+        "room_member_mutes", "room_member_nicknames", "room_membership_operations", "room_memberships", "room_operation_admissions", "room_operation_receipts",
+        "room_pinned_messages", "room_read_receipts", "room_recovery_topology", "room_timeline_activities", "rooms", "social_block_revisions",
+        "social_relationship_revisions", "special_account_message_audit", "special_account_message_operations", "special_accounts", "stranger_message_windows", "support_conversation_sessions",
+        "sync_receipts", "sync_snapshot_artifacts", "sync_snapshot_pages", "sync_tokens", "user_add_preferences", "user_blocks",
+        "user_contact_aliases", "user_direct_send_policy_versions", "user_live_activity_preferences", "user_live_presence_leases", "user_projection_checkpoints", "user_projection_effects",
+        "user_projection_ready", "user_projection_versions", "user_read_receipt_preferences", "user_relationships", "user_room_preferences", "user_state_event_outbox",
+        "user_state_event_receipts", "user_stranger_message_preferences", "user_sync_log", "user_sync_retention", "user_sync_sequences", "user_sync_wake_outbox",
     ]
 
     static let checks: [SchemaContractCheck] = [
@@ -649,25 +648,6 @@ enum SchemaContractChecks {
                       ('resource_blob_placements','sha256','bytea','NO'),
                       ('resource_variants','reference_json','jsonb','NO'),
                       ('resource_variants','variant_id','uuid','NO'),
-                      ('resource_storage_migrations','operation_id','uuid','NO'),
-                      ('resource_storage_migrations','media_id','uuid','NO'),
-                      ('resource_storage_migrations','generation','int8','NO'),
-                      ('resource_storage_migrations','variant_id','uuid','YES'),
-                      ('resource_storage_migrations','request_json','jsonb','NO'),
-                      ('resource_storage_migrations','source_json','jsonb','NO'),
-                      ('resource_storage_migrations','destination_json','jsonb','NO'),
-                      ('resource_storage_migrations','destination_placement_id','uuid','NO'),
-                      ('resource_storage_migrations','byte_count','int8','NO'),
-                      ('resource_storage_migrations','sha256','bytea','NO'),
-                      ('resource_storage_migrations','source_released_at','timestamptz','YES'),
-                      ('resource_storage_migrations','state','text','NO'),
-                      ('resource_storage_migrations','claim_token','uuid','YES'),
-                      ('resource_storage_migrations','lease_expires_at','timestamptz','YES'),
-                      ('resource_storage_migrations','attempt_count','int8','NO'),
-                      ('resource_storage_migrations','retry_at','timestamptz','NO'),
-                      ('resource_storage_migrations','switched_at','timestamptz','YES'),
-                      ('resource_storage_migrations','created_at','timestamptz','NO'),
-                      ('resource_storage_migrations','updated_at','timestamptz','NO'),
                       ('resource_imports','home_json','jsonb','NO'),
                       ('resource_imports','request_json','jsonb','NO'),
                       ('resource_imports','target_media_id','uuid','NO'),
@@ -726,16 +706,6 @@ enum SchemaContractChecks {
                       ('resource_blob_placements','CHECK ((byte_count > 0))'),
                       ('resource_variants','PRIMARY KEY (media_id, generation, recipe, recipe_version, size)'),
                       ('resource_variants','UNIQUE (variant_id)'),
-                      ('resource_storage_migrations','PRIMARY KEY (operation_id)'),
-                      ('resource_storage_migrations','UNIQUE (destination_placement_id)'),
-                      ('resource_storage_migrations','FOREIGN KEY (media_id) REFERENCES im.media_objects(media_id)'),
-                      ('resource_storage_migrations','CHECK ((generation > 0))'),
-                      ('resource_storage_migrations','CHECK ((byte_count > 0))'),
-                      ('resource_storage_migrations','CHECK ((octet_length(sha256) = 32))'),
-                      ('resource_storage_migrations','CHECK (((state = ''copying''::text) = (claim_token IS NOT NULL)))'),
-                      ('resource_storage_migrations','CHECK (((state = ''copying''::text) = (lease_expires_at IS NOT NULL)))'),
-                      ('resource_storage_migrations','CHECK (((state = ''switched''::text) = (switched_at IS NOT NULL)))'),
-                      ('resource_storage_migrations','CHECK (((source_released_at IS NULL) OR ((state = ''switched''::text) AND isfinite(source_released_at))))'),
                       ('resource_variants','CHECK (((state <> ''ready''::text) OR ((byte_count IS NOT NULL) AND (sha256 IS NOT NULL) AND (byte_count > 0) AND (octet_length(sha256) = 32))))'),
                       ('resource_imports','PRIMARY KEY (actor_user_id, operation_id)'),
                       ('resource_imports','CHECK (((source_released_at IS NULL) OR ((state = ANY (ARRAY[''processing''::text, ''ready''::text, ''cancelled''::text, ''failed''::text])) AND isfinite(source_released_at))))'),
@@ -758,12 +728,6 @@ enum SchemaContractChecks {
                       AND p.proname='reject_immutable_row_mutation'
                       AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41'
                 )
-                AND (SELECT count(*)=3 FROM pg_index
-                    WHERE indrelid=to_regclass('{{schema}}.resource_storage_migrations') AND indisvalid AND indisready
-                      AND replace(pg_get_indexdef(indexrelid),'{{schema}}.','im.') IN (
-                        'CREATE UNIQUE INDEX resource_storage_migrations_active_media_idx ON im.resource_storage_migrations USING btree (media_id) WHERE (state = ANY (ARRAY[''pending''::text, ''copying''::text]))',
-                        'CREATE INDEX resource_storage_migrations_recovery_idx ON im.resource_storage_migrations USING btree (updated_at, operation_id) WHERE (state = ANY (ARRAY[''pending''::text, ''copying''::text]))',
-                        'CREATE INDEX resource_storage_migrations_retained_idx ON im.resource_storage_migrations USING btree (media_id) WHERE (source_released_at IS NULL)'))
                 AND EXISTS (SELECT 1 FROM pg_index
                     WHERE indrelid=to_regclass('{{schema}}.resource_upload_sessions') AND indisvalid AND indisready
                       AND replace(pg_get_indexdef(indexrelid),'{{schema}}.','im.') =
@@ -886,11 +850,11 @@ enum SchemaContractChecks {
                 """#
         ),
         .init(
-            tag: "schema_contract[im-current-102]",
+            tag: "schema_contract[im-current-103]",
             sqlTemplate: #"""
                 SELECT
                     COALESCE((
-                        SELECT column_default = '''im-current-102''::text'
+                        SELECT column_default = '''im-current-103''::text'
                         FROM information_schema.columns
                         WHERE table_schema = '{{schema}}'
                           AND table_name = 'schema_contract'
@@ -908,7 +872,7 @@ enum SchemaContractChecks {
                           AND relation.relname = 'schema_contract'
                           AND constraint_record.contype = 'c'
                           AND pg_get_constraintdef(constraint_record.oid)
-                              LIKE '%im-current-102%'
+                              LIKE '%im-current-103%'
                     ) AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}' AND table_name = 'auth_devices'
@@ -986,10 +950,11 @@ enum SchemaContractChecks {
                         WHERE namespace.nspname = '{{schema}}' AND relation.relname = 'messages'
                           AND index_record.relname = 'messages_latest_visible_idx'
                           AND definition.indisunique AND definition.indisvalid AND definition.indisready
-                          AND definition.indnkeyatts=3 AND definition.indnatts=3
+                          AND definition.indnkeyatts=3 AND definition.indnatts=4
                           AND pg_get_indexdef(definition.indexrelid,1,true)='((room_sequence / 64 % 4::bigint)::smallint)'
                           AND pg_get_indexdef(definition.indexrelid,2,true)='room_id'
                           AND pg_get_indexdef(definition.indexrelid,3,true)='room_sequence' AND (definition.indoption[2] & 1)=1
+                          AND pg_get_indexdef(definition.indexrelid,4,true)='sender_user_id'
                           AND pg_get_expr(definition.indpred,definition.indrelid)='(withdrawn_at IS NULL)'
                     )
                     AND EXISTS (
@@ -1813,6 +1778,12 @@ enum SchemaContractChecks {
                           AND t.tgenabled = 'O' AND t.tgtype = 23 AND f.proname = 'touch_room_last_event_at'
                           AND f.prosrc LIKE '%NEW.log_trimmed_through_room_sequence < OLD.log_trimmed_through_room_sequence%'
                           AND f.prosrc LIKE '%NEW.room_kind IS DISTINCT FROM OLD.room_kind%')
+                    AND (SELECT count(*) = 2 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
+                        WHERE t.tgrelid = to_regclass('{{schema}}' || '.rooms')
+                          AND t.tgname IN ('rooms_recovery_fence', 'rooms_recovery_truncate_fence')
+                          AND t.tgenabled = 'O' AND NOT t.tgisinternal
+                          AND f.proname = 'invalidate_room_recovery_topology'
+                          AND encode(sha256(convert_to(replace(f.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='5a6667deb57a5c775c2f36973e64cabff4a0c01d1b9d354d5134a99bf71b92f3')
                     AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('{{schema}}' || '.message_projection_states')
                         AND c.conname = 'message_projection_states_inline_payload_check' AND c.convalidated
                         AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%octet_length(payload) > 0%')

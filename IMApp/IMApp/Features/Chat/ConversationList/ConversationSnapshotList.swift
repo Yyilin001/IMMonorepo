@@ -9,10 +9,16 @@ struct ConversationSnapshotList: View {
     let store: ConversationListStore
     let query: String
     let navigation: RootNavigationStore
+    @Environment(\.avatarPipeline) private var avatarPipeline
     @State var presentation = ConversationSnapshotPresentation()
     @State private var position = ScrollPosition(edge: .top)
     @State private var openSwipe: ConversationSwipeSelection?
     @ScaledMetric(relativeTo: .body) private var avatarSize: CGFloat = 52
+
+    private struct FeedTaskKey: Equatable {
+        let query: String
+        let localDisplayRevision: UInt64
+    }
 
     var body: some View {
         let structure = presentation.displayedStructure
@@ -73,20 +79,33 @@ struct ConversationSnapshotList: View {
                 }
             }
         }
-        .task(id: query) {
+        .task(id: FeedTaskKey(
+            query: query,
+            localDisplayRevision: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? 0
+                : (avatarPipeline?.localDisplayRevision ?? 0)
+        )) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayRev = trimmed.isEmpty ? 0 : (avatarPipeline?.localDisplayRevision ?? 0)
             var lastKey: ConversationListSnapshot.Key?
             for await event in store.snapshotFeed() {
                 let key = ConversationListSnapshot.Key(
                     revision: event.revision,
                     archived: event.archived,
-                    query: query
+                    query: query,
+                    localDisplayRevision: displayRev
                 )
                 if let lastKey, !key.sameList(as: lastKey) {
                     openSwipe = nil
                     position.scrollTo(edge: .top)
                 }
                 lastKey = key
-                presentation.submit(.init(key: key, collection: event.collection, pending: event.pending))
+                presentation.submit(.init(
+                    key: key,
+                    collection: event.collection,
+                    pending: event.pending,
+                    localDisplay: trimmed.isEmpty ? nil : avatarPipeline?.localDisplay
+                ))
             }
         }
         .task { await presentation.run() }

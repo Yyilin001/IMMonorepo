@@ -73,8 +73,6 @@ public struct PlacementMediaPurger: MediaPurgeProvider {
         try await database.transaction { transaction in
             guard let owner = transaction as? any SQLDatabase else { throw ResourceProviderError.configurationInvalid }
             _ = try await owner.raw("SELECT 1 FROM im.media_objects WHERE media_id=\(bind: id) FOR UPDATE").first()
-            guard try await owner.raw("SELECT 1 FROM im.resource_storage_migrations WHERE media_id=\(bind: id) AND source_released_at IS NULL").first() == nil
-            else { throw ResourceProviderError.preconditionFailed }
             try await owner.raw("""
                 UPDATE im.media_objects m SET state='expired',state_updated_at=clock_timestamp()
                 WHERE media_id=\(bind: id) AND state<>'expired'

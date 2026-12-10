@@ -74,21 +74,9 @@ struct RootView: View {
     }
 
     @ViewBuilder private var accountContent: some View {
-        if case .localReadOnly = store.route {
-            if store.offlineStartupPresentation == .restoringSession {
-                ProgressView("正在恢复 会话…")
-            } else if let presentation = store.offlinePresentation {
-                OfflineRootView(
-                    presentation: presentation,
-                    retryOnline: { await store.retryOnlineFromLocalReadOnly() },
-                    signOut: { store.requestSignOut() }
-                )
-            } else {
-                ProgressView("正在打开本地内容…")
-            }
-        } else if let conversationStore = store.conversationStore,
-                  let contactsStore = store.contactsStore,
-                  let privacySettingsStore = store.privacySettingsStore {
+        if let conversationStore = store.conversationStore,
+           let contactsStore = store.contactsStore,
+           let privacySettingsStore = store.privacySettingsStore {
             SignedInRootView(
                 appStore: store,
                 conversationStore: conversationStore,
@@ -96,7 +84,6 @@ struct RootView: View {
                 privacySettingsStore: privacySettingsStore,
                 userBlockSettingsStore: store.userBlockSettingsStore,
                 publicIdentitySettingsStore: store.publicIdentitySettingsStore,
-                pushWakeSettingsStore: store.pushWakeSettingsStore,
                 deviceSessionsStore: store.deviceSessionsStore,
                 groupInvitationStore: store.groupInvitationStore,
                 pendingGroupInvitationURL: $pendingGroupInvitationURL,
@@ -160,10 +147,7 @@ struct RootView: View {
 
     @ViewBuilder private var signedOutContent: some View {
         #if DEBUG
-        if let scope = configuration.resourceCenterTestScope {
-            ResourceCenterUITestView(scope: scope,
-                cleanup: configuration.resourceCenterTestCleanup)
-        } else if let scope = configuration.mediaFileTestScope {
+        if let scope = configuration.mediaFileTestScope {
             MediaFileUsageUITestView(scope: scope,
                 cleanup: configuration.mediaFileTestCleanup)
         } else if let scope = configuration.groupAvatarRecoveryTestScope {

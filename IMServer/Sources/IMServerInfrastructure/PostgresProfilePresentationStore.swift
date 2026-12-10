@@ -333,10 +333,13 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
             \(bind:payloadData),
             \(bind:time),\(bind:time))
           """).run()
+        guard let rawRevision = UInt64(exactly: revision),
+              let typedRevision = ProfileRevision(rawValue: rawRevision)
+        else { throw ProfilePresentationError.corruptPersistenceState }
         outcome = .committed(
           try .init(
             ownerUserID: command.ownerUserID, targetUserID: command.targetUserID,
-            remarkName: command.remarkName, revision: .init(rawValue: UInt64(revision))!))
+            remarkName: command.remarkName, revision: typedRevision))
       }
       let receipt = try ContactAliasUpdateReceipt(
         identity: command.identity, fingerprint: command.fingerprint, outcome: outcome,
@@ -439,10 +442,13 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
         try await sql.raw(
           "INSERT INTO im.room_member_nicknames(room_id,user_id,nickname,revision,updated_at) VALUES(\(bind:room),\(bind:actor),\(bind:command.nickname),\(bind:revision),\(bind:time)) ON CONFLICT(room_id,user_id) DO UPDATE SET nickname=EXCLUDED.nickname,revision=EXCLUDED.revision,updated_at=EXCLUDED.updated_at"
         ).run()
+        guard let rawRevision = UInt64(exactly: revision),
+              let typedRevision = ProfileRevision(rawValue: rawRevision)
+        else { throw ProfilePresentationError.corruptPersistenceState }
         outcome = .committed(
           try .init(
             roomID: command.roomID, userID: command.actorUserID, groupNickname: command.nickname,
-            revision: .init(rawValue: UInt64(revision))!))
+            revision: typedRevision))
       }
       let receipt = try GroupNicknameUpdateReceipt(
         identity: command.identity, fingerprint: command.fingerprint, outcome: outcome,

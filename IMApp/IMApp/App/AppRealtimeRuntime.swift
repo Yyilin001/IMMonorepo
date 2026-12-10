@@ -953,7 +953,6 @@ struct AppRealtimeRuntime {
     let lastTimedOutRealtimeCommand: @Sendable () async -> FrameCommand?
     let realtimeCoverage: AppRealtimeCoverage
     let roomRecovery: RoomRecoveryRunner
-    let backgroundSync: BackgroundSyncRunner
     let projectionChangeNotifier: ProjectionChangeNotifier
     let sender: any ConversationSending
     let messageWithdrawer: any MessageWithdrawing
@@ -1133,27 +1132,6 @@ struct AppRealtimeRuntime {
         let profileRepository = profiles.projections
         self.profileRepository = profileRepository
         let syncEngine = SyncEngine(transport: transport, store: localStore, capabilityProfile: "base")
-        let backgroundConnection = TLSFrameConnection(endpoint: configuration.realtimeEndpoint, frameLimits: frameLimits, workScheduler: accountRuntime.scheduler, workService: "realtime-background")
-        let backgroundTransport = ProtobufSyncTransport(wire: backgroundConnection, protocolVersion: UInt8(IMProtocolVersion.current))
-        let backgroundPersonalSync = SyncEngine(transport: backgroundTransport, store: localStore, capabilityProfile: "base", maxRecords: 100)
-        let backgroundRecovery = RoomRecoveryRunner(
-            engine: RoomRecoveryEngine(transport: backgroundTransport, latestVisible: backgroundTransport, store: localStore,
-                groupEvents: GroupEventSyncEngine(transport: backgroundTransport, store: localStore, pageSize: 100),
-                didPersistProgress: { room, cursor in
-                    try await backgroundTransport.enqueueDeviceRoomProgress(roomID: room, appliedThrough: cursor)
-                }),
-            source: backgroundConnection, personalSync: backgroundPersonalSync)
-        backgroundSync = BackgroundSyncRunner(
-            connection: RealtimeSessionCoordinator(authSession: authSession, connection: backgroundConnection, supportedCapabilityProfiles: ["base"]),
-            syncEngine: backgroundPersonalSync,
-            roomSync: { pages in
-                let credentials = try await authSession.realtimeCredentials()
-                try await authSession.requireAuthenticatedEpoch(authEpoch)
-                let result = try await backgroundRecovery.runBounded(userID: credentials.userID, maximumPages: pages)
-                try await backgroundTransport.flushDeviceRoomProgressReports()
-                return result
-            }
-        )
         let groupEventSync = GroupEventSyncEngine(transport: transport, store: localStore)
         let activeHybridGroupSynchronizer = RealtimeActiveHybridGroupSynchronizer(
             groupEventSync: groupEventSync,

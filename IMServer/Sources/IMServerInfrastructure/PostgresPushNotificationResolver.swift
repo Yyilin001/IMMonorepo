@@ -290,13 +290,17 @@ func queryAccountUnreadBadgeCount(
          AND pref.room_id = r.room_id
         CROSS JOIN LATERAL (
             SELECT COUNT(*)::bigint AS cnt
-            FROM unnest(ARRAY[0::smallint, 1::smallint, 2::smallint, 3::smallint]) AS band
-            JOIN im.messages AS m
-              ON (((m.room_sequence / 64) % 4)::smallint) = band
-             AND m.room_id = r.room_id
-             AND m.room_sequence > COALESCE(rr.read_through_room_sequence, 0)
-             AND m.withdrawn_at IS NULL
-            WHERE m.sender_user_id <> \(bind: userUUID)
+            FROM (
+                SELECT 1
+                FROM unnest(ARRAY[0::smallint, 1::smallint, 2::smallint, 3::smallint]) AS band
+                JOIN im.messages AS m
+                  ON (((m.room_sequence / 64) % 4)::smallint) = band
+                 AND m.room_id = r.room_id
+                 AND m.room_sequence > COALESCE(rr.read_through_room_sequence, 0)
+                 AND m.withdrawn_at IS NULL
+                WHERE m.sender_user_id <> \(bind: userUUID)
+                LIMIT 10000
+            ) AS bounded_room_unread
         ) AS room_unread
         WHERE cur.user_id = \(bind: userUUID)
           AND cur.left_revision IS NULL

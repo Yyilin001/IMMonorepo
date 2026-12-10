@@ -1,0 +1,31 @@
+{
+  "upstream": "https://github.com/vapor/fluent-postgres-driver",
+  "release": "2.12.0",
+  "revision": "59bff45a41d1ece1950bb8a6e0006d88c1fb6e69",
+  "license": "MIT",
+  "included": [
+    "Package.swift",
+    "Sources",
+    "LICENSE"
+  ],
+  "patch": {
+    "file": "Package.swift",
+    "reason": "Point postgres-kit dependency at ../postgres-kit to unify local postgres-nio identity."
+  },
+  "files": {
+    "LICENSE": "6ec96737402ccb39f28993826a09d7a372cb268c001c2ceb47f0e3ab58e9fe59",
+    "Package.swift": "eff6daa8f94328eafef7fc58699f56db263bfed6cdf2f4a0f0d55877ba4fb095",
+    "Sources/FluentPostgresDriver/DatabaseID+PostgreSQL.swift": "cf9750487b2f4e22702e364a4c77ac97ec6965b7d13ac20abacf30fbc7d6f745",
+    "Sources/FluentPostgresDriver/Deprecations/FluentPostgresConfiguration+Deprecated.swift": "09b0ff71fb31d0c7ad556da77bbc3f82ec3e1325bdf5630b1342e4a9dc17d421",
+    "Sources/FluentPostgresDriver/Docs.docc/Resources/vapor-fluentpostgresdriver-logo.svg": "36a1863550999f2ea0ff607404538655edb7b7cb0aad9033510e7b0cbff81ea4",
+    "Sources/FluentPostgresDriver/Docs.docc/index.md": "33f88086479d958d485728cf7142ee9efaae329a61036817150369c4db7e646b",
+    "Sources/FluentPostgresDriver/Docs.docc/theme-settings.json": "911bae8a8c03a2c5dfb69361b5ece1abad276b4fea77af6ccf2e147a51562be4",
+    "Sources/FluentPostgresDriver/Exports.swift": "1a63aaa6829fe4d33d56112508ccf34a13091261126493bd7368c1b342ccad4b",
+    "Sources/FluentPostgresDriver/FluentPostgresConfiguration.swift": "afb10355d53f801df3497291c9f1132f11aa42f676a7665b8327e63c09f7ed76",
+    "Sources/FluentPostgresDriver/FluentPostgresDatabase.swift": "5614c82326297dccb9e8a3006eefa8f975bed846c21fe4ff43f89e66a469e79c",
+    "Sources/FluentPostgresDriver/FluentPostgresDriver.swift": "ef7527a3dc8b5abed711ae84e2582ee4f1e5b3a0e1d475aabfb43d2484a58546",
+    "Sources/FluentPostgresDriver/PostgresConverterDelegate.swift": "cf9f59d45de43b1809f5f75df6d5cd6ab07eaf28e1921c9b1135c20ce5a012df",
+    "Sources/FluentPostgresDriver/PostgresError+Database.swift": "e3652a2a098f3bdb97d31e4ef1836a82dc7c76d7c77431c22e876f35719b7c82",
+    "Sources/FluentPostgresDriver/PostgresRow+Database.swift": "d44a34ddb5cffcc87447ece6b8d862fc52a43a042a85cc999485437a492a16e3"
+  }
+}

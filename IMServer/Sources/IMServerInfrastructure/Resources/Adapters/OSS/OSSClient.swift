@@ -45,12 +45,17 @@ public final class OSSClient: Sendable {
                  headers: [String: String] = [:], body: ResourceByteStream? = nil,
                  byteCount: Int64 = 0, maximumResponseBytes: Int = 65_536) async throws -> OSSResponse {
         try Task.checkCancellation()
-        var url = URLComponents(url: configuration.endpoint, resolvingAgainstBaseURL: false)!
+        guard var url = URLComponents(url: configuration.endpoint, resolvingAgainstBaseURL: false) else {
+            throw ResourceProviderError.configurationInvalid
+        }
         url.percentEncodedPath = "/" + OSSSigner.encode(key, preserveSlash: true)
         if !query.isEmpty { url.percentEncodedQuery = OSSSigner.queryString(query) }
+        guard let resolvedURL = url.url else {
+            throw ResourceProviderError.configurationInvalid
+        }
         let signed = try await signer().authorization(method: method, key: key, query: query,
             headers: headers, additionalHeaders: Set(headers.keys.filter { !$0.hasPrefix("x-oss-") }), now: Date())
-        var request = HTTPClientRequest(url: url.url!.absoluteString)
+        var request = HTTPClientRequest(url: resolvedURL.absoluteString)
         request.method = .init(rawValue: method)
         for (name, value) in signed { request.headers.add(name: name, value: value) }
         if let body {

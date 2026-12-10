@@ -45,12 +45,15 @@ public actor SignedResourceDelivery: ResourceDelivery, ResourceByteServing {
         let claims=DeliveryClaims(reference:request.facts.reference,byteCount:request.facts.byteCount,
             sha256:request.facts.sha256,expiresAt:request.expiresAt.timeIntervalSince1970,audience:"resource-bytes-v1",method:"GET",
             backgroundDownloadAuthorization: grant)
-        let encrypted=try AES.GCM.seal(ServerJSON.encode(claims),using:SymmetricKey(data:keys[keyID]!))
+        guard let signingKey = keys[keyID] else { throw ResourceProviderError.configurationInvalid }
+        let encrypted=try AES.GCM.seal(ServerJSON.encode(claims),using:SymmetricKey(data:signingKey))
         guard let combined=encrypted.combined else { throw ResourceProviderError.configurationInvalid }
         let token=keyID+"."+combined.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
-        var url=URLComponents(url:baseURL.appendingPathComponent("api/resource-bytes").appendingPathComponent(request.facts.reference.placementID.uuidString.lowercased()),resolvingAgainstBaseURL:false)!
+        guard var url=URLComponents(url:baseURL.appendingPathComponent("api/resource-bytes").appendingPathComponent(request.facts.reference.placementID.uuidString.lowercased()),resolvingAgainstBaseURL:false)
+        else { throw ResourceProviderError.configurationInvalid }
         url.queryItems=[.init(name:"cap",value:token)]
-        return try .init(mode:.httpGet,url:url.url!,expiresAt:request.expiresAt,expectedByteCount:request.facts.byteCount,
+        guard let resolvedURL=url.url else { throw ResourceProviderError.configurationInvalid }
+        return try .init(mode:.httpGet,url:resolvedURL,expiresAt:request.expiresAt,expectedByteCount:request.facts.byteCount,
             checksum: checksum, backgroundDownloadAuthorization: grant)
     }
     public func bytes(placementID:UUID,capability:String) async throws -> Data {

@@ -2,6 +2,14 @@ import Foundation
 import IMClientKit
 import IMCore
 
+/// A source selection is descriptive context, never an access grant.
+struct AvatarResourceSelection: Equatable, Sendable {
+    let key: ResourceKey
+    let source: ResourceMessageSource
+    let displayName: String
+    var importSource: ResourceImportSource { .message(location: source.location, mediaID: key.mediaID, variantID: nil) }
+}
+
 protocol GroupAvatarManaging: Sendable {
     func load(roomID: RoomID) async throws -> GroupAvatarManagementSnapshot
     func pending(roomID: RoomID) async throws -> [GroupAvatarIntent]

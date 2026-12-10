@@ -28,4 +28,7 @@ def verify(name):
 
 if __name__ == "__main__":
     verify("postgres-nio")
+    verify("postgres-kit")
+    verify("fluent-postgres-driver")
     verify("swift-http-server")
+    verify("vapor")

@@ -1,0 +1,36 @@
+{
+  "upstream": "https://github.com/vapor/postgres-kit",
+  "release": "2.16.1",
+  "revision": "218aaf6810db9e61398f887aaaf26424142bdb53",
+  "license": "MIT",
+  "included": [
+    "Package.swift",
+    "Sources",
+    "LICENSE"
+  ],
+  "patch": {
+    "file": "Package.swift",
+    "reason": "Point postgres-nio dependency at ../postgres-nio to avoid SwiftPM package identity conflict."
+  },
+  "files": {
+    "LICENSE": "6ec96737402ccb39f28993826a09d7a372cb268c001c2ceb47f0e3ab58e9fe59",
+    "Package.swift": "c72c971b14704389a7ceef8190c830ae92738d2e8c42bfd568a6b5aea4630a93",
+    "Sources/PostgresKit/ConnectionPool+Postgres.swift": "a66aa65d2b7a529088e6c6a0c8abcd9b65836c9f307bf9b9963d6ca10c584637",
+    "Sources/PostgresKit/Deprecations/PostgresColumnType.swift": "0c3d4dff823e600c66e7ba6258304a559eb81ab8d66c399d63d06813a6050919",
+    "Sources/PostgresKit/Deprecations/PostgresConfiguration.swift": "e9e3b6a4f6bd6ffd38e3fe86f139ced1e4b72a2e67a3f8b5c65c010dbc457a5e",
+    "Sources/PostgresKit/Deprecations/PostgresConnectionSource+PostgresConfiguration.swift": "88c25a1c7e350828c2d2f174fe53fdf37c76ef45b7685c51b90001fefcc98faf",
+    "Sources/PostgresKit/Deprecations/PostgresDataDecoder.swift": "2cc0174e520a987ef81dcd94d230d26d0b4c1756ff6631cb835860af9d318afd",
+    "Sources/PostgresKit/Deprecations/PostgresDataEncoder.swift": "eb45463ba09edce0dd9adb25ed1ef8787a882482e5936cfb78c03116e4dcc3f7",
+    "Sources/PostgresKit/Deprecations/PostgresDatabase+SQL+Deprecated.swift": "3fdf03237149abe14c783d2bc5b3d9b632caeec75ba47e2decb7268a96f97726",
+    "Sources/PostgresKit/Docs.docc/PostgresKit.md": "6188bff7a75c7559a38c3b410a82386a9d7cfa93d3b7770f604168b0c3e989b5",
+    "Sources/PostgresKit/Docs.docc/Resources/vapor-postgreskit-logo.svg": "2918702b7f012ce58824f4640c664eb1f288dc7bf0fe1138eac06aa107d4d4a5",
+    "Sources/PostgresKit/Docs.docc/theme-settings.json": "0bf0d8bd5ffffa314f25fb85c3d9473fe7b242abba2a63d6f921312b5d1f94e8",
+    "Sources/PostgresKit/Exports.swift": "e31f5bd7611ec985b913b28e4bdab3078707af96043f02860e90462881904845",
+    "Sources/PostgresKit/PostgresConnectionSource.swift": "267d5cb2220e7fc0c42a73e62fc9e8b49606ee14b055c6067b4f4de552463594",
+    "Sources/PostgresKit/PostgresDataTranslation.swift": "a263585b4a9bb57d109b6da7be0845fb3a11cce44282026768feca085dafb13d",
+    "Sources/PostgresKit/PostgresDatabase+SQL.swift": "e970ca0dd40895655d4823c064c61f6e663f3714f968fc6fb95091114075a27e",
+    "Sources/PostgresKit/PostgresDialect.swift": "bfb240817dacb6887fb8933b68f7d322f2bd169d29abbb8c044b17ac66829539",
+    "Sources/PostgresKit/PostgresRow+SQL.swift": "b89094d18dc9a10a6c3e8a93affe9ac32f9b7119a3a41702e5574a479d98884e",
+    "Sources/PostgresKit/SQLPostgresConfiguration.swift": "499006822d9d8220ea5bcf72973b92c13f51a3b3b3f183e7eba2ae5cdba0b47e"
+  }
+}

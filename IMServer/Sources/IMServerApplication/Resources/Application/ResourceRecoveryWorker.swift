@@ -34,7 +34,8 @@ public struct ResourceRecoveryWorker: Sendable {
         self.service = service
     }
 
-    public func runOnce(limit: Int = 16) async throws {
+    @discardableResult
+    public func runOnce(limit: Int = 16) async throws -> Int {
         guard (1...100).contains(limit) else { throw ResourceProviderError.configurationInvalid }
         let rows = try await persistence.prepare(limit: limit)
         for row in rows {
@@ -48,5 +49,6 @@ public struct ResourceRecoveryWorker: Sendable {
                 _ = try await service.finalize(.init(locator: locator, generation: row.generation, parts: current.confirmedParts), actor: actor, device: .init(uuid: row.deviceID))
             } catch { /* Durable expiry/recovery owns the next bounded pass. */ }
         }
+        return rows.count
     }
 }

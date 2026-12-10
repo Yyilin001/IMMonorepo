@@ -131,15 +131,13 @@ private final class BoundedMediaProbeProcess: @unchecked Sendable {
     private let state = Mutex(State())
     private let process = Process()
     private let pipe = Pipe()
-    private let termination: AsyncStream<Void>
+    private let exitBarrier = ProcessExitBarrier()
     private let timeout: TimeInterval
     init(executable: URL, arguments: [String], input: FileHandle?, timeout: TimeInterval) {
         self.timeout = timeout
-        let exit = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        termination = exit.stream
+        let barrier = exitBarrier
         process.terminationHandler = { _ in
-            exit.continuation.yield(())
-            exit.continuation.finish()
+            barrier.signal()
         }
         #if os(Linux)
         let memory = "ulimit -v 524288 || exit 78; "
@@ -180,11 +178,9 @@ private final class BoundedMediaProbeProcess: @unchecked Sendable {
                 } catch { failed = true; stop() }
                 return (bytes, failed)
             }
-            // A detached waiter does not inherit caller cancellation: cancellation
-            // requests SIGKILL, but must still await the actual process exit.
-            await runCancellableBlockingIO { [termination] in
-                for await _ in termination { break }
-            }
+            // Physical exit barrier: cancellation requests SIGKILL, and still
+            // awaits actual process exit without detaching onto the cooperative pool.
+            await exitBarrier.wait()
             state.withLock { $0.finished = true }
             deadline.cancel(); _ = await deadline.result
             try Task.checkCancellation()

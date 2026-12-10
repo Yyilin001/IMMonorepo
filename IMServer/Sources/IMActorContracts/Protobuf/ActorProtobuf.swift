@@ -72,7 +72,7 @@ private final class PBObject {
 private final class PBArray { var values: [PBNode] = [] }
 private final class PBNode {
     enum Storage {
-        case unset, scalar(Im_Actor_V1_Value.OneOf_Kind)
+        case unset, invalidContainer, scalar(Im_Actor_V1_Value.OneOf_Kind)
         case object(PBObject), array(PBArray)
     }
     var storage: Storage = .unset
@@ -80,13 +80,23 @@ private final class PBNode {
     var contentLength = 0
     func field(_ key: String) -> PBNode {
         if case .unset = storage { storage = .object(PBObject()) }
-        guard case .object(let object) = storage else { preconditionFailure("incompatible Codable containers") }
+        guard case .object(let object) = storage else {
+            storage = .invalidContainer
+            let rejected = PBNode()
+            rejected.storage = .invalidContainer
+            return rejected
+        }
         if let node = object.fields[key] { return node }
         let node = PBNode(); object.fields[key] = node; return node
     }
     func append() -> PBNode {
         if case .unset = storage { storage = .array(PBArray()) }
-        guard case .array(let array) = storage else { preconditionFailure("incompatible Codable containers") }
+        guard case .array(let array) = storage else {
+            storage = .invalidContainer
+            let rejected = PBNode()
+            rejected.storage = .invalidContainer
+            return rejected
+        }
         let node = PBNode(); array.values.append(node); return node
     }
     var count: Int { if case .array(let array) = storage { array.values.count } else { 0 } }
@@ -94,14 +104,15 @@ private final class PBNode {
         guard depth < 64 else { throw PBError.invalid }
         var result = Im_Actor_V1_Value()
         switch storage {
-        case .unset: throw PBError.invalid
+        case .unset, .invalidContainer: throw PBError.invalid
         case .scalar(let kind): result.kind = kind
         case .object(let container):
             let fields = container.fields
             var object = Im_Actor_V1_Object()
-            object.fields = try fields.keys.sorted().map { name in
+            object.fields = try fields.keys.sorted().compactMap { name in
+                guard let node = fields[name] else { return nil }
                 var field = Im_Actor_V1_Field(); field.name = name
-                field.value = try fields[name]!.message(depth: depth + 1); return field
+                field.value = try node.message(depth: depth + 1); return field
             }
             result.objectValue = object
         case .array(let container):
@@ -117,6 +128,7 @@ private struct PBKey: CodingKey {
     let stringValue: String
     let intValue: Int?
     init(_ index: Int) { stringValue = "\(index)"; intValue = index }
+    init(name: String) { stringValue = name; intValue = nil }
     init?(stringValue: String) { self.stringValue = stringValue; intValue = nil }
     init?(intValue: Int) { self.init(intValue) }
 }
@@ -154,7 +166,7 @@ private struct PBKeyedEncoder<Key: CodingKey>: KeyedEncodingContainerProtocol {
     mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws { try encoder.child(key).encode(value) }
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy: NestedKey.Type, forKey key: Key) -> KeyedEncodingContainer<NestedKey> { encoder.child(key).container(keyedBy: keyedBy) }
     mutating func nestedUnkeyedContainer(forKey key: Key) -> any UnkeyedEncodingContainer { encoder.child(key).unkeyedContainer() }
-    mutating func superEncoder() -> any Encoder { encoder.child(PBKey(stringValue: "super")!) }
+    mutating func superEncoder() -> any Encoder { encoder.child(PBKey(name: "super")) }
     mutating func superEncoder(forKey key: Key) -> any Encoder { encoder.child(key) }
 }
 private struct PBArrayEncoder: UnkeyedEncodingContainer {
@@ -193,16 +205,20 @@ private struct PBDecoder: Swift.Decoder {
     var userInfo: [CodingUserInfoKey: Any] { [:] }
     func decode<T: Decodable>(_ type: T.Type) throws -> T {
         if type == Data.self {
-            guard case .bytesValue(let data)? = value.kind else { throw mismatch(type) }
-            return data as! T
+            guard case .bytesValue(let data)? = value.kind, let typed = data as? T else { throw mismatch(type) }
+            return typed
         }
         if type == UUID.self {
             guard case .bytesValue(let data)? = value.kind, data.count == 16 else { throw mismatch(type) }
-            return data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) } as! T
+            let parsed = data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+            guard let typed = parsed as? T else { throw mismatch(type) }
+            return typed
         }
         if type == Date.self {
-            guard case .doubleValue(let number)? = value.kind else { throw mismatch(type) }
-            return Date(timeIntervalSinceReferenceDate: number) as! T
+            guard case .doubleValue(let number)? = value.kind,
+                  let typed = Date(timeIntervalSinceReferenceDate: number) as? T
+            else { throw mismatch(type) }
+            return typed
         }
         return try T(from: self)
     }
@@ -336,15 +352,15 @@ private extension PBNode {
     func wireBytes() throws -> Data {
         let size = try prepareLength(depth: 0)
         var writer = PBWriter(capacity: size)
-        write(to: &writer)
-        precondition(writer.bytes.count == size)
+        try write(to: &writer)
+        guard writer.bytes.count == size else { throw PBError.invalid }
         return writer.bytes
     }
     func prepareLength(depth: Int) throws -> Int {
         guard depth < 64 else { throw PBError.invalid }
         contentLength = 0
         switch storage {
-        case .unset: throw PBError.invalid
+        case .unset, .invalidContainer: throw PBError.invalid
         case .scalar(let kind):
             switch kind {
             case .nullValue, .boolValue: wireLength = 2
@@ -356,7 +372,9 @@ private extension PBNode {
             case .objectValue, .arrayValue: throw PBError.invalid
             }
         case .object(let object):
-            object.ordered = object.fields.keys.sorted().map { ($0, object.fields[$0]!) }
+            object.ordered = object.fields.keys.sorted().compactMap { name in
+                object.fields[name].map { (name, $0) }
+            }
             for (name, child) in object.ordered {
                 let childLength = try child.prepareLength(depth: depth + 1)
                 let fieldLength = (name.isEmpty ? 0 : PBWriter.delimited(name.utf8.count)) + PBWriter.delimited(childLength)
@@ -370,9 +388,9 @@ private extension PBNode {
         return wireLength
     }
     func zigzag(_ value: Int64) -> UInt64 { (UInt64(bitPattern: value) << 1) ^ UInt64(bitPattern: value >> 63) }
-    func write(to writer: inout PBWriter) {
+    func write(to writer: inout PBWriter) throws {
         switch storage {
-        case .unset: preconditionFailure("Unprepared PB node")
+        case .unset, .invalidContainer: throw PBError.invalid
         case .scalar(let kind):
             switch kind {
             case .nullValue: writer.bytes.append(contentsOf: [8, 1])
@@ -384,7 +402,7 @@ private extension PBNode {
                 withUnsafeBytes(of: &bits) { writer.bytes.append(contentsOf: $0) }
             case .stringValue(let value): writer.string(value, tag: 50)
             case .bytesValue(let value): writer.header(58, size: value.count); writer.bytes.append(value)
-            case .objectValue, .arrayValue: preconditionFailure("Non-scalar PB node")
+            case .objectValue, .arrayValue: throw PBError.invalid
             }
         case .object(let object):
             writer.header(66, size: contentLength)
@@ -392,11 +410,11 @@ private extension PBNode {
                 let fieldLength = (name.isEmpty ? 0 : PBWriter.delimited(name.utf8.count)) + PBWriter.delimited(child.wireLength)
                 writer.header(10, size: fieldLength)
                 if !name.isEmpty { writer.string(name, tag: 10) }
-                writer.header(18, size: child.wireLength); child.write(to: &writer)
+                writer.header(18, size: child.wireLength); try child.write(to: &writer)
             }
         case .array(let array):
             writer.header(74, size: contentLength)
-            for child in array.values { writer.header(10, size: child.wireLength); child.write(to: &writer) }
+            for child in array.values { writer.header(10, size: child.wireLength); try child.write(to: &writer) }
         }
     }
 }

@@ -164,25 +164,83 @@ public protocol NotificationServiceCredentialStoring: Sendable {
 }
 
 #if canImport(Security)
-/// 基于 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）的主应用与 `NotificationServiceExtension` 共享凭据存储。
+/// 基于 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）与共享 App Group 容器的主应用 / `NotificationServiceExtension` 跨进程凭据存储。
 ///
-/// 若真机签名配置了共享 `accessGroup`，优先写入共享组并在未命中时回退当前默认组，使未配置 Team ID 的本地模拟器构建同样开箱可用。
+/// - 真机具备共享 Keychain Access Group 签名时，优先写入共享 Keychain 访问组；
+/// - 模拟器或无 Team 签名导致共享组返回 `errSecMissingEntitlement (-34018)`（或未展开 `$(AppIdentifierPrefix)`）时，
+///   自动回退到 `group.com.stskcxfz.imapp` 共享 App Group 容器下的受保护凭据文件，避免回退到进程隔离的 `accessGroup: nil` Keychain；
+/// - 若无签名单测环境下 App Group 容器亦返回 `nil`，最终回退至当前进程默认 Keychain。
 public actor KeychainNotificationServiceCredentialStore: NotificationServiceCredentialStoring {
+    public static let defaultService = "com.stskcxfz.imapp"
+    public static let defaultAppGroupIdentifier = "group.com.stskcxfz.imapp"
+
+    struct KeychainBackend: Sendable {
+        var load: @Sendable ([String: Any]) -> (status: OSStatus, data: Data?)
+        var update: @Sendable ([String: Any], [String: Any]) -> OSStatus
+        var add: @Sendable ([String: Any]) -> OSStatus
+        var delete: @Sendable ([String: Any]) -> OSStatus
+
+        static let system = Self(
+            load: { query in
+                var result: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &result)
+                return (status, result as? Data)
+            },
+            update: { query, attributes in
+                SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            },
+            add: { query in
+                SecItemAdd(query as CFDictionary, nil)
+            },
+            delete: { query in
+                SecItemDelete(query as CFDictionary)
+            }
+        )
+    }
+
     private let service: String
     private let account: String
     private let accessGroup: String?
+    private let appGroupIdentifier: String?
+    private let containerURLProvider: @Sendable (String) -> URL?
+    private let keychain: KeychainBackend
 
     public init(
+        service: String = KeychainNotificationServiceCredentialStore.defaultService,
+        account: String = "notification-service-pull-credential",
+        accessGroup: String? = nil,
+        appGroupIdentifier: String? = KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier
+    ) {
+        self.init(
+            service: service,
+            account: account,
+            accessGroup: accessGroup,
+            appGroupIdentifier: appGroupIdentifier,
+            containerURLProvider: { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) },
+            keychain: .system
+        )
+    }
+
+    init(
         service: String,
         account: String = "notification-service-pull-credential",
-        accessGroup: String? = nil
+        accessGroup: String? = nil,
+        appGroupIdentifier: String? = KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier,
+        containerURLProvider: @escaping @Sendable (String) -> URL?,
+        keychain: KeychainBackend = .system
     ) {
         self.service = service
         let trimmedGroup = accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.accessGroup = (trimmedGroup?.isEmpty == false && trimmedGroup?.contains("$(") == false)
             ? trimmedGroup
             : nil
+        let trimmedAppGroup = appGroupIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.appGroupIdentifier = (trimmedAppGroup?.isEmpty == false && trimmedAppGroup?.contains("$(") == false)
+            ? trimmedAppGroup
+            : nil
         self.account = account
+        self.containerURLProvider = containerURLProvider
+        self.keychain = keychain
     }
 
     public func load() throws -> NotificationServiceCredential? {
@@ -193,6 +251,12 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
             case .missingOrGroupUnavailable:
                 break
             }
+        }
+        switch try loadSharedContainerItem() {
+        case .found(let credential):
+            return credential
+        case .missingOrGroupUnavailable:
+            break
         }
         switch try loadItem(accessGroup: nil) {
         case .found(let credential):
@@ -211,21 +275,27 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
         }
         if let accessGroup {
             if try saveItem(data, accessGroup: accessGroup, allowMissingEntitlementFallback: true) {
+                removeSharedContainerFileIfPresent()
                 return
             }
+        }
+        if try saveSharedContainerItem(data) {
+            _ = keychain.delete(baseQuery(accessGroup: nil))
+            return
         }
         _ = try saveItem(data, accessGroup: nil, allowMissingEntitlementFallback: false)
     }
 
     public func delete() throws {
         if let accessGroup {
-            let status = SecItemDelete(baseQuery(accessGroup: accessGroup) as CFDictionary)
+            let status = keychain.delete(baseQuery(accessGroup: accessGroup))
             if status != errSecSuccess && status != errSecItemNotFound && status != errSecMissingEntitlement {
                 throw map(status)
             }
         }
-        let fallbackStatus = SecItemDelete(baseQuery(accessGroup: nil) as CFDictionary)
-        guard fallbackStatus == errSecSuccess || fallbackStatus == errSecItemNotFound else {
+        try deleteSharedContainerItem()
+        let fallbackStatus = keychain.delete(baseQuery(accessGroup: nil))
+        guard fallbackStatus == errSecSuccess || fallbackStatus == errSecItemNotFound || fallbackStatus == errSecMissingEntitlement else {
             throw map(fallbackStatus)
         }
     }
@@ -239,13 +309,12 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
         var query = baseQuery(accessGroup: accessGroup)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let (status, rawData) = keychain.load(query)
         if status == errSecItemNotFound || (accessGroup != nil && status == errSecMissingEntitlement) {
             return .missingOrGroupUnavailable
         }
         guard status == errSecSuccess else { throw map(status) }
-        guard let data = result as? Data else {
+        guard let data = rawData else {
             throw NotificationServiceCredentialError.malformedRecord
         }
         do {
@@ -265,7 +334,7 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let updateStatus = keychain.update(query, attributes)
         if updateStatus == errSecSuccess { return true }
         if allowMissingEntitlementFallback && updateStatus == errSecMissingEntitlement {
             return false
@@ -275,12 +344,90 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
         var insert = query
         insert[kSecValueData as String] = data
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let insertStatus = SecItemAdd(insert as CFDictionary, nil)
+        let insertStatus = keychain.add(insert)
         if insertStatus == errSecSuccess { return true }
         if allowMissingEntitlementFallback && insertStatus == errSecMissingEntitlement {
             return false
         }
         throw map(insertStatus)
+    }
+
+    private func sharedCredentialFileURL() -> URL? {
+        guard let appGroupIdentifier,
+              let containerRoot = containerURLProvider(appGroupIdentifier)
+        else {
+            return nil
+        }
+        let digest = SHA256.hash(data: Data("\(service):\(account)".utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return containerRoot
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Application Support", isDirectory: true)
+            .appendingPathComponent("IMPushCredentials", isDirectory: true)
+            .appendingPathComponent("\(digest).json", isDirectory: false)
+    }
+
+    private func loadSharedContainerItem() throws -> LookupResult {
+        guard let fileURL = sharedCredentialFileURL() else {
+            return .missingOrGroupUnavailable
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .missingOrGroupUnavailable
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            return .missingOrGroupUnavailable
+        } catch {
+            throw NotificationServiceCredentialError.unavailable
+        }
+        do {
+            return .found(try JSONDecoder().decode(NotificationServiceCredential.self, from: data))
+        } catch {
+            throw NotificationServiceCredentialError.malformedRecord
+        }
+    }
+
+    private func saveSharedContainerItem(_ data: Data) throws -> Bool {
+        guard var fileURL = sharedCredentialFileURL() else {
+            return false
+        }
+        var directoryURL = fileURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            var excluded = URLResourceValues()
+            excluded.isExcludedFromBackup = true
+            try? directoryURL.setResourceValues(excluded)
+
+            var writeOptions: Data.WritingOptions = [.atomic]
+            #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+            writeOptions.insert(.completeFileProtectionUntilFirstUserAuthentication)
+            #endif
+            try data.write(to: fileURL, options: writeOptions)
+            try? fileURL.setResourceValues(excluded)
+            return true
+        } catch {
+            throw NotificationServiceCredentialError.unavailable
+        }
+    }
+
+    private func removeSharedContainerFileIfPresent() {
+        guard let fileURL = sharedCredentialFileURL() else { return }
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    private func deleteSharedContainerItem() throws {
+        guard let fileURL = sharedCredentialFileURL() else { return }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            return
+        } catch {
+            throw NotificationServiceCredentialError.unavailable
+        }
     }
 
     private func baseQuery(accessGroup: String?) -> [String: Any] {
@@ -308,10 +455,14 @@ public actor KeychainNotificationServiceCredentialStore: NotificationServiceCred
 }
 #else
 public actor KeychainNotificationServiceCredentialStore: NotificationServiceCredentialStoring {
+    public static let defaultService = "com.stskcxfz.imapp"
+    public static let defaultAppGroupIdentifier = "group.com.stskcxfz.imapp"
+
     public init(
-        service _: String,
+        service _: String = KeychainNotificationServiceCredentialStore.defaultService,
         account _: String = "notification-service-pull-credential",
-        accessGroup _: String? = nil
+        accessGroup _: String? = nil,
+        appGroupIdentifier _: String? = KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier
     ) {}
 
     public func load() throws -> NotificationServiceCredential? {

@@ -39,6 +39,10 @@
 	<string>$(IM_GATEWAY_HOST)</string>
 	<key>IMGatewayPort</key>
 	<string>$(IM_GATEWAY_PORT)</string>
+	<key>IMAppGroupIdentifier</key>
+	<string>group.com.stskcxfz.imapp</string>
+	<key>IMKeychainService</key>
+	<string>com.stskcxfz.imapp</string>
 	<key>IMPushEnvironment</key>
 	<string>$(IM_PUSH_ENVIRONMENT)</string>
 	<key>IMSharedKeychainAccessGroup</key>
@@ -78,10 +82,6 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

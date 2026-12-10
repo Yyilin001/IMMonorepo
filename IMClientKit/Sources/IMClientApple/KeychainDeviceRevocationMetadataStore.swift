@@ -6,6 +6,9 @@ import Foundation
 #if canImport(Security)
 import Security
 #endif
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 /// Dedicated security metadata; contains no access/refresh/revocation credential.
 public struct KeychainRemoteDeviceRevocationMetadataStore: RemoteDeviceRevocationMetadataStoring {
     private let service: String
@@ -17,7 +20,10 @@ public struct KeychainRemoteDeviceRevocationMetadataStore: RemoteDeviceRevocatio
     #if canImport(Security)
     private var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecAttrSynchronizable as String: false] }
     public func read() throws -> Data? {
-        var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne; q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+        #if canImport(LocalAuthentication)
+        let context = LAContext(); context.interactionNotAllowed = true; q[kSecUseAuthenticationContext as String] = context
+        #endif
         var value: CFTypeRef?; let status = SecItemCopyMatching(q as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
         try check(status)

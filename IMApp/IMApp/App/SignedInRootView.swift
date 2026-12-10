@@ -56,7 +56,6 @@ struct SignedInRootView: View {
     let privacySettingsStore: PrivacySettingsStore
     let userBlockSettingsStore: UserBlockSettingsStore?
     let publicIdentitySettingsStore: PublicIdentitySettingsStore?
-    let pushWakeSettingsStore: PushWakeSettingsStore?
     let deviceSessionsStore: DeviceSessionsStore?
     let groupInvitationStore: GroupInvitationStore?
     @Binding var pendingGroupInvitationURL: URL?
@@ -255,7 +254,6 @@ struct SignedInRootView: View {
                 rootNavigation.showConversation(target)
                 appStore.consumePendingNotificationRoute(target)
             }
-            .environment(\.resourceNavigation, rootNavigation)
             .onDisappear {
                 signOutTask?.cancel()
                 #if DEBUG
@@ -283,7 +281,6 @@ struct SignedInRootView: View {
                     NavigationStack(path: $privacySettingsPath) {
                         PrivacySettingsView(
                             store: privacySettingsStore,
-                            pushWakeSettingsStore: pushWakeSettingsStore,
                             userBlockSettingsStore: userBlockSettingsStore
                         )
                             .toolbar {
@@ -331,7 +328,6 @@ struct SignedInRootView: View {
             try? await UNUserNotificationCenter.current().setBadgeCount(conversationStore.unmutedUnreadBadgeCount)
         }
         .authorPresentationPage(context: .list(signedInProfilePageID))
-        .environment(\.resourceNavigation, rootNavigation)
         .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))
     }
 }

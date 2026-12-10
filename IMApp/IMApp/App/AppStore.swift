@@ -105,7 +105,7 @@ struct AppLocalRestorationDependencies {
 /// 负责登录／恢复 route、认证代次、前后台 runtime、页面依赖和退出收尾。
 /// 异步激活返回后需要重新验证 attempt generation 和认证 epoch，
 /// 防止旧账号结果覆盖新状态。普通退出保留数据库 outbox，与显式擦除不同。
-final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificationPresentationHandling {
+final class AppStore: PushDeviceTokenReceiving, PushNotificationPresentationHandling {
     private static let authenticationLogger = Logger(
         subsystem: "com.stskcxfz.imapp",
         category: "im.authentication"
@@ -149,7 +149,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         case signedOut
         case authenticating
         case signedIn(userID: String)
-        case localReadOnly(userID: String)
         /// 在受保护数据不可用期间，一次 Keychain 读取被临时拒绝。
         ///
         /// 它与终态配置或本地存储失败不同，因为前台重试可能使其恢复。
@@ -163,7 +162,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
 
         var showsAccount: Bool {
             switch self {
-            case .signedIn, .localReadOnly: true
+            case .signedIn: true
             default: false
             }
         }
@@ -175,7 +174,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             case .signOutPendingCredentialDeletion: .retry(.signOut)
             case .unavailable(let message): .unavailable(message)
             case .uiTestingLiveLocalAccountCleanupCompleted: .testCleanupCompleted
-            case .signedOut, .authenticating, .localReadOnly, .signedIn: nil
+            case .signedOut, .authenticating, .signedIn: nil
             }
         }
     }
@@ -192,15 +191,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         case signOut
     }
 
-    enum OfflineStartupPresentation: Equatable { case restoringSession, localContent }
-    private(set) var offlineStartupPresentation: OfflineStartupPresentation = .restoringSession
-
-    enum AccountAccessMode: Equatable { case blocked, localReadOnly, authenticated }
+    enum AccountAccessMode: Equatable { case blocked, authenticated }
     private(set) var accountAccessMode: AccountAccessMode = .blocked
-    private(set) var offlinePresentation: OfflineProjectionPresentation?
-    @ObservationIgnored private var offlinePermit: OfflineReadBootstrap?
-    @ObservationIgnored private var offlineLocalStore: GRDBLocalSyncStore?
-    @ObservationIgnored private var offlineUpgradeTask: (id: UUID, task: Task<Void, Never>)?
 
     enum PasswordMode: Sendable { case register, signIn }
 
@@ -241,11 +233,12 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
     @ObservationIgnored private let liveLocalAccountE2ETestScope: LiveLocalAccountE2ETestScope?
     @ObservationIgnored private let pendingCredentialDeletionStore: (any PendingCredentialDeletionStoring)?
     @ObservationIgnored private weak var remoteNotificationRegistrar: (any RemoteNotificationRegistering)?
+    @ObservationIgnored private let deliveredNotifications: DeliveredNotificationReconciler
+    @ObservationIgnored private var pushIntentReconciler: PushIntentReconciler?
     @ObservationIgnored private var realtimeRuntime: ClientRuntime?
     private(set) var realtimeCoverage: AppRealtimeCoverage?
 
     @ObservationIgnored private var accountRuntime: AccountRuntime?
-    @ObservationIgnored private var backgroundSync: BackgroundSyncRunner?
     @ObservationIgnored private var realtimeTask: Task<Void, Never>?
     @ObservationIgnored private var accountSearch: SearchService?
     @ObservationIgnored private var authenticatedLocalStore: GRDBLocalSyncStore?
@@ -275,7 +268,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
     private(set) var privacySettingsStore: PrivacySettingsStore?
     private(set) var userBlockSettingsStore: UserBlockSettingsStore?
     private(set) var publicIdentitySettingsStore: PublicIdentitySettingsStore?
-    private(set) var pushWakeSettingsStore: PushWakeSettingsStore?
     private(set) var deviceSessionsStore: DeviceSessionsStore?
     private(set) var groupInvitationStore: GroupInvitationStore?
     private(set) var pendingNotificationRoute: ConversationRoute?
@@ -286,10 +278,12 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         liveLocalAccountE2ETestScope: LiveLocalAccountE2ETestScope? = nil,
         debugForcesUnavailableRealtimeForLiveLocalAccountE2E: Bool = false,
         remoteNotificationRegistrar: (any RemoteNotificationRegistering)? = nil,
+        deliveredNotifications: DeliveredNotificationReconciler = .shared,
         localRestorationDependencies: AppLocalRestorationDependencies? = nil
     ) {
         self.startupMode = startupMode
         self.remoteNotificationRegistrar = remoteNotificationRegistrar
+        self.deliveredNotifications = deliveredNotifications
         guard startupMode.needsRuntimeConfiguration else {
             configuration = nil
             authSession = nil
@@ -311,7 +305,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             privacySettingsStore = nil
             userBlockSettingsStore = nil
             publicIdentitySettingsStore = nil
-            pushWakeSettingsStore = nil
             deviceSessionsStore = nil
             groupInvitationStore = nil
             realtimeRuntime = nil; realtimeCoverage = nil
@@ -329,7 +322,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             deviceRevocationRunner = nil; registrationCancellationRunner = nil
             route = .launching; authenticationMessage = nil
             conversationStore = nil; contactsStore = nil; privacySettingsStore = nil
-            userBlockSettingsStore = nil; publicIdentitySettingsStore = nil; pushWakeSettingsStore = nil
+            userBlockSettingsStore = nil; publicIdentitySettingsStore = nil
             deviceSessionsStore = nil; groupInvitationStore = nil
             realtimeRuntime = nil; realtimeCoverage = nil; realtimeTask = nil
             return
@@ -400,7 +393,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             privacySettingsStore = nil
             userBlockSettingsStore = nil
             publicIdentitySettingsStore = nil
-            pushWakeSettingsStore = nil
             deviceSessionsStore = nil
             groupInvitationStore = nil
             realtimeRuntime = nil; realtimeCoverage = nil
@@ -426,7 +418,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             privacySettingsStore = nil
             userBlockSettingsStore = nil
             publicIdentitySettingsStore = nil
-            pushWakeSettingsStore = nil
             deviceSessionsStore = nil
             groupInvitationStore = nil
             realtimeRuntime = nil; realtimeCoverage = nil
@@ -531,99 +522,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             guard authenticationAttemptGate.matchesCurrentGeneration(attemptGeneration) else { return }
             route = .unavailable(message: "无法打开本地 数据。")
         }
-    }
-
-    private func withdrawOfflineTrust(_ error: any Error) async {
-        _ = authenticationAttemptGate.begin()
-        let destination: Route
-        if (error as? OfflineReadBootstrapError) == .localExitPending { destination = .signOutPendingCredentialDeletion }
-        else if (error as? AuthSessionError) == .credentialsUnavailable || (error as? OfflineReadBootstrapError) == .installationBindingUnavailable {
-            destination = .protectedDataUnavailable
-        } else { destination = .signedOut }
-        await discardAuthenticatedPresentation(route: destination)
-    }
-
-    func retryOnlineFromLocalReadOnly() async {
-        guard case .localReadOnly = route, let permit = offlinePermit, let bootstrapper,
-              let marker = pendingCredentialDeletionStore else { return }
-        do {
-            try await bootstrapper.requireLocalReadBootstrap(permit, isLocalExitPending: { try await marker.isPending() })
-            startOfflineUpgradeIfNeeded()
-        } catch OfflineReadBootstrapError.localExitPending {
-            await discardAuthenticatedPresentation(route: .signOutPendingCredentialDeletion)
-        } catch AuthSessionError.credentialsUnavailable, OfflineReadBootstrapError.installationBindingUnavailable {
-            await discardAuthenticatedPresentation(route: .protectedDataUnavailable)
-        } catch { await discardAuthenticatedPresentation(route: .signedOut) }
-    }
-
-    private func startOfflineUpgradeIfNeeded() {
-        guard offlineUpgradeTask == nil, case .localReadOnly = route,
-              let permit = offlinePermit, let bootstrapper, let clientSession, let authSession,
-              let marker = pendingCredentialDeletionStore else { return }
-        let generation = authenticationAttemptGate.generation
-        let id = UUID()
-        offlineUpgradeTask = (id, Task { [weak self] in
-            guard let self else { return }
-            defer { if self.offlineUpgradeTask?.id == id { self.offlineUpgradeTask = nil } }
-            do {
-                _ = try await HTTPRequestDeadline.run(until: .now.advanced(by: .seconds(15)), service: "authentication") {
-                    try await authSession.realtimeCredentials()
-                }
-                try Task.checkCancellation()
-                try await bootstrapper.requireLocalReadBootstrap(permit, isLocalExitPending: { try await marker.isPending() })
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation), !self.signOutAttemptGate.isInFlight,
-                      case .localReadOnly = self.route, let readOnlyStore = self.offlineLocalStore else { return }
-                // Remove the read-only dependency, then close and drain it before any writable adoption.
-                self.offlinePresentation?.invalidate(); self.offlinePresentation = nil
-                self.accountAccessMode = .blocked; self.route = .launching
-                try await clientSession.closeLocalStore(readOnlyStore)
-                // Closing may yield to sign-out or another activation. Do not
-                // clear the next account's offline dependencies on a late return.
-                try Task.checkCancellation()
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation),
-                      !self.signOutAttemptGate.isInFlight, self.offlineUpgradeTask?.id == id else { return }
-                self.offlineLocalStore = nil; self.offlinePermit = nil
-                let writable = try await clientSession.openEstablishedSession()
-                do {
-                    try Task.checkCancellation()
-                    guard self.authenticationAttemptGate.matchesCurrentGeneration(generation), !self.signOutAttemptGate.isInFlight else {
-                        try await clientSession.closeLocalStore(writable); return
-                    }
-                    try await self.activate(localStore: writable, authenticationAttemptGeneration: generation)
-                } catch { try await clientSession.closeLocalStore(writable); throw error }
-            } catch AuthSessionError.unauthenticated {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                await self.discardAuthenticatedPresentation(route: .signedOut)
-            } catch AuthSessionError.credentialsUnavailable, OfflineReadBootstrapError.installationBindingUnavailable {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                await self.discardAuthenticatedPresentation(route: .protectedDataUnavailable)
-            } catch ClientLocalStorageError.unsupportedResourceSchema, ClientLocalStorageError.unsupportedAccountRecoverySchema {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                await self.discardAuthenticatedPresentation(route: .unavailable(message: "此版本无法打开本机数据，现有数据已保留。"))
-            } catch ClientSessionBootstrapError.localStoreCloseFailed {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                self.accountAccessMode = .blocked
-                self.route = .unavailable(message: "无法关闭本地只读数据，请重新启动应用后重试。")
-            } catch let trustError as AuthSessionError where trustError == .sessionInvalidated {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                await self.withdrawOfflineTrust(trustError)
-            } catch let trustError as OfflineReadBootstrapError {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation) else { return }
-                await self.withdrawOfflineTrust(trustError)
-            } catch is CancellationError { return }
-            catch {
-                guard self.authenticationAttemptGate.matchesCurrentGeneration(generation), !self.signOutAttemptGate.isInFlight else { return }
-                if case .localReadOnly = self.route {
-                    do {
-                        try await bootstrapper.requireLocalReadBootstrap(permit, isLocalExitPending: { try await marker.isPending() })
-                        self.authenticationMessage = "暂时无法连接账户服务，本地内容仍可查看。"
-                        self.offlineStartupPresentation = .localContent
-                    } catch { await self.withdrawOfflineTrust(error) }
-                } else if self.route == .launching {
-                    await self.performRestore()
-                }
-            }
-        })
     }
 
     /// 只重试明确可恢复的受保护数据状态。
@@ -850,12 +748,17 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
 
     private func completeLocalSignOut() async throws {
         guard let clientSession else { return }
+        if let reconciler = pushIntentReconciler {
+            try? await reconciler.prepareSignOut()
+            for _ in 0..<3 { _ = try? await reconciler.flushOnce() }
+        }
         await discardAuthenticatedPresentation(route: .signOutPendingCredentialDeletion)
         guard route == .signOutPendingCredentialDeletion else { return }
         if let localKeychainService {
             try? await KeychainNotificationServiceCredentialStore(
                 service: localKeychainService,
-                accessGroup: configuration?.sharedKeychainAccessGroup
+                accessGroup: configuration?.sharedKeychainAccessGroup,
+                appGroupIdentifier: configuration?.appGroupIdentifier ?? KeychainNotificationServiceCredentialStore.defaultAppGroupIdentifier
             ).delete()
         }
         try await clientSession.completeSignOut()
@@ -875,24 +778,19 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         }
         let closingGeneration = authenticationAttemptGate.generation
         let closingSession = clientSession
-        let closingBackgroundSync = backgroundSync
         let closingAccountRuntime = accountRuntime
         let closingRealtimeRuntime = realtimeRuntime
         let closingRealtimeTask = realtimeTask
         // Capture and detach every account owner before the first suspension.
         // Cleanup of an old account must never stop a subsequently adopted one.
-        backgroundSync = nil; accountRuntime = nil; realtimeRuntime = nil; realtimeCoverage = nil
+        accountRuntime = nil; realtimeRuntime = nil; realtimeCoverage = nil
         realtimeAttemptGate.cancel()
         closingRealtimeTask?.cancel(); realtimeTask = nil
         authenticationObserver.stop()
         let oldActivityObservation=accountActivityObservation
         oldActivityObservation?.cancel(); accountActivityObservation=nil; accountWorkPaused=false
         networkDiagnosticsObservation?.cancel(); networkDiagnosticsObservation=nil
-        offlineUpgradeTask?.task.cancel()
         accountAccessMode = .blocked
-        let closingOfflineStore = offlineLocalStore
-        offlineLocalStore = nil; offlinePermit = nil
-        offlinePresentation?.invalidate(); offlinePresentation = nil
         groupInvitationStore?.invalidate()
         let thumbnails = mediaThumbnailCache
         let closingAvatarInvalidations = avatarInvalidationTask
@@ -902,7 +800,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         mediaThumbnailCache = nil
         let localStore = authenticatedLocalStore
         let closingSearch = accountSearch; accountSearch = nil
-        let pushSettings = pushWakeSettingsStore
+        let closingPushReconciler = pushIntentReconciler
+        pushIntentReconciler = nil
         let closingDownloader = mediaCacheDownloader
         let closingUploader = accountAttachmentUploader
         let closingStager = accountAttachmentStager
@@ -920,26 +819,25 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         privacySettingsStore = nil
         userBlockSettingsStore = nil
         publicIdentitySettingsStore = nil
-        pushWakeSettingsStore = nil
         let closingDeviceSessions = deviceSessionsStore
         deviceSessionsStore = nil
         groupInvitationStore = nil
         visibleConversationPresentation = nil
         if clearsLocalDisplay {
             pendingNotificationRoute = nil
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            deliveredNotifications.removeAllDelivered()
             Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
         }
         if let closingSearch { await closingSearch.close() }
         else { await localStore?.messageSearch.close() }
-        await closingOfflineStore?.messageSearch.close()
         await closingDeviceSessions?.close()
         await closingProfiles?.close()
         await oldAvatarPipeline?.close()
         await closingAvatarInvalidations?.value
         await oldActivityObservation?.value
         await thumbnails?.close()
-        await pushSettings?.stop()
-        await closingBackgroundSync?.stop()
+        await closingPushReconciler?.stop()
         await clientSession?.suspendRealtime()
         await closingAccountRuntime?.suspendRealtime()
         await closingRealtimeRuntime?.stop()
@@ -954,8 +852,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                 { await closingStager?.close() },
                 { try await closingDownloader?.close() },
                 { if clearsLocalDisplay { try await localStore?.clearLocalProfileDisplays() } },
-                { if clearsLocalDisplay { try await closingOfflineStore?.clearLocalProfileDisplays() } },
-                { if let closingOfflineStore { try await closingSession?.closeLocalStore(closingOfflineStore) } },
                 { if let localStore { try await closingSession?.closeLocalStore(localStore) } }
             ])
             guard authenticationAttemptGate.matchesCurrentGeneration(closingGeneration) else { return }
@@ -1041,7 +937,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                 clientSession: clientSession
             )
             activation.onDiscard {
-                await realtime.backgroundSync.stop()
                 await realtime.runtime.stop()
                 await clientSession.closeAccount(realtime.accountRuntime)
                 await realtime.profileRepository.close()
@@ -1197,19 +1092,18 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                     credentials: accountHTTP, transport: accountHTTP), operations: remoteDeviceRevocations)
             activation.onDiscard { await deviceSessions.close() }
             let groupInvitations = GroupInvitationStore(client: realtime.groups, operations: invitationOperations)
-            let pushWakeSettings: PushWakeSettingsStore?
-            if let remoteNotificationRegistrar {
+            let pushReconciler: PushIntentReconciler?
+            if remoteNotificationRegistrar != nil {
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
                 try await authSession.requireAuthenticatedEpoch(authEpoch)
-                await pushWakeSettingsStore?.stop()
-                let preferences = UserDefaultsPushWakePreferenceStore(key: localKeychainService + ".push-wake-enabled." + userID.rawValue)
-                let initialPreference = preferences.isEnabled()
+                await pushIntentReconciler?.stop()
                 let pushScope = try await localStore.pushIntentScope(deviceID: deviceID)
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
                 try await authSession.requireAuthenticatedEpoch(authEpoch)
                 let notificationCredentials = KeychainNotificationServiceCredentialStore(
                     service: localKeychainService,
-                    accessGroup: configuration.sharedKeychainAccessGroup
+                    accessGroup: configuration.sharedKeychainAccessGroup,
+                    appGroupIdentifier: configuration.appGroupIdentifier
                 )
                 let reconciler = try await PushIntentReconciler.activate(
                     store: localStore,
@@ -1217,18 +1111,19 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                         transport: URLSessionPushEndpointHTTPTransport(executor: realtime.accountRuntime.httpExecutor),
                         scheduler: realtime.accountRuntime.scheduler),
                     scope: pushScope,
-                    initialPreference: initialPreference,
+                    initialPreference: true,
                     notificationCredentials: notificationCredentials,
                     accountBaseURL: configuration.accountBaseURL
                 )
+                try? await reconciler.setEnabled(true)
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else {
                     await reconciler.stop(); return
                 }
                 do { try await authSession.requireAuthenticatedEpoch(authEpoch); try Task.checkCancellation() }
                 catch { await reconciler.stop(); throw error }
-                pushWakeSettings = .init(reconciler: reconciler, preferences: preferences, remoteNotificationRegistrar: remoteNotificationRegistrar, environment: configuration.pushEndpointEnvironment)
-            } else { pushWakeSettings = nil }
-            activation.onDiscard { await pushWakeSettings?.stop() }
+                pushReconciler = reconciler
+            } else { pushReconciler = nil }
+            activation.onDiscard { await pushReconciler?.stop() }
             let presentations = realtime.profiles.presentations
             let groupPresentations = realtime.resources.groupAvatars.presentations
             let pipeline = AvatarPipeline(profiles: presentations, groups: groupPresentations,
@@ -1270,6 +1165,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             mediaThumbnailCache = thumbnails
             avatarPipeline = pipeline
             avatarInvalidationTask?.cancel()
+            let reconcilerForDelivered = deliveredNotifications
             avatarInvalidationTask = Task {
                 let notifier = realtime.projectionChangeNotifier
                 await withTaskGroup(of: Void.self) { group in
@@ -1291,19 +1187,31 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                             try? await presentations.refreshAliasInvalidations()
                         }
                     }
+                    group.addTask {
+                        for await _ in await notifier.updates(scopes: [.conversations, .conversationTimeline, .conversationDetails]) {
+                            guard !Task.isCancelled else { return }
+                            let zeroUnread = await MainActor.run { () -> Set<RoomID> in
+                                var rooms = Set<RoomID>()
+                                for item in conversations.collection where (item.unreadCount ?? 0) == 0 {
+                                    if let id = try? RoomID(item.id) { rooms.insert(id) }
+                                }
+                                return rooms
+                            }
+                            await reconcilerForDelivered.reconcile(with: localStore, zeroUnreadRooms: zeroUnread)
+                        }
+                    }
                     await group.waitForAll()
                 }
             }
             realtimeRuntime = realtime.runtime
             realtimeCoverage = realtime.realtimeCoverage
             accountRuntime = realtime.accountRuntime
-            backgroundSync = realtime.backgroundSync
             conversationStore = conversations
             contactsStore = contacts
             privacySettingsStore = privacySettings
             userBlockSettingsStore = userBlockSettings
             publicIdentitySettingsStore = publicIdentitySettings
-            pushWakeSettingsStore = pushWakeSettings
+            pushIntentReconciler = pushReconciler
             deviceSessionsStore = deviceSessions
             groupInvitationStore = groupInvitations
             accountSearch = searchBusiness
@@ -1359,6 +1267,11 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             }, onFailure: { _ in
                 Logger(subsystem: "IMApp", category: "ResourceRecovery").error("Resource preparation paused; durable drafts remain available.")
             })
+            if let pushReconciler {
+                await realtime.accountRuntime.startActivity(id: "pushIntentReconciliation") {
+                    try await pushReconciler.run()
+                }
+            }
             observeAccountActivities(realtime.accountRuntime)
             recordAccountWorkSnapshot(localStore: localStore, owner: realtime.accountRuntime)
             guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true,
@@ -1368,9 +1281,7 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
                   accountAttachmentUploader === realtime.attachmentUploader, isApplicationActive else { return }
             await conversations.refresh()
             guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
-            await realtime.accountRuntime.startActivity(id: "activatePushWake") {
-                await pushWakeSettings?.activate()
-            }
+            requestRemoteNotificationRegistrationIfAvailable()
             guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
             startRealtimeIfApplicationActive(runtime: realtime.runtime, conversations: conversations)
         }
@@ -1404,7 +1315,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         isApplicationActive = false
         await avatarPipeline?.authors?.setBackgrounded(true)
         guard !isApplicationActive else { return }
-        offlineUpgradeTask?.task.cancel()
         deviceRevocationTask?.cancel()
         deviceRevocationObservation?.cancel()
         registrationCancellationTask?.cancel()
@@ -1424,7 +1334,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         startDeviceRevocationIfActive()
         startRegistrationCancellationObservationIfActive()
         startRegistrationCancellationIfActive()
-        await backgroundSync?.stop()
         if route == .launching { await restore() }
         if route == .signOutPendingCredentialDeletion {
             await retryPendingCredentialDeletion()
@@ -1432,10 +1341,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         }
         if route == .protectedDataUnavailable {
             await retryProtectedDataAccess()
-            return
-        }
-        if case .localReadOnly = route {
-            await retryOnlineFromLocalReadOnly()
             return
         }
         guard case .signedIn = route,
@@ -1450,7 +1355,15 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         }
         await conversationStore.refresh()
         guard isApplicationActive, authenticationAttemptGate.matchesCurrentGeneration(activationGeneration) else { return }
-        await pushWakeSettingsStore?.activate()
+        if let authenticatedLocalStore {
+            var zeroUnread = Set<RoomID>()
+            for item in conversationStore.collection where (item.unreadCount ?? 0) == 0 {
+                if let id = try? RoomID(item.id) { zeroUnread.insert(id) }
+            }
+            await deliveredNotifications.reconcile(with: authenticatedLocalStore, zeroUnreadRooms: zeroUnread)
+        }
+        guard isApplicationActive, authenticationAttemptGate.matchesCurrentGeneration(activationGeneration) else { return }
+        requestRemoteNotificationRegistrationIfAvailable()
         guard isApplicationActive, authenticationAttemptGate.matchesCurrentGeneration(activationGeneration), case .signedIn = route else { return }
         startRealtimeIfApplicationActive(runtime: realtimeRuntime, conversations: conversationStore)
     }
@@ -1703,13 +1616,24 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
         realtimeTask = nil
     }
 
-    func receiveAPNSToken(_ token: String) async {
-        await pushWakeSettingsStore?.receiveAPNSToken(token)
+    private func requestRemoteNotificationRegistrationIfAvailable() {
+        guard let remoteNotificationRegistrar else { return }
+        remoteNotificationRegistrar.registerForRemoteNotifications()
+        if let authorizer = remoteNotificationRegistrar as? any UserNotificationAuthorizing {
+            Task { _ = await authorizer.requestAlertAuthorization() }
+        }
     }
 
-    func remoteNotificationRegistrationFailed() async {
-        await pushWakeSettingsStore?.remoteNotificationRegistrationFailed()
+    func receiveAPNSToken(_ token: String) async {
+        guard let configuration, let reconciler = pushIntentReconciler else { return }
+        try? await reconciler.receiveToken(
+            provider: .apns,
+            environment: configuration.pushEndpointEnvironment,
+            value: token
+        )
     }
+
+    func remoteNotificationRegistrationFailed() async {}
 
     func markConversationVisible(roomID: RoomID, token: UUID) {
         visibleConversationPresentation = (roomID, token)
@@ -1735,26 +1659,6 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
     func consumePendingNotificationRoute(_ route: ConversationRoute) {
         if pendingNotificationRoute == route {
             pendingNotificationRoute = nil
-        }
-    }
-
-    func handlePushWake() async -> UIBackgroundFetchResult {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
-        do { try await restore(until: deadline) } catch { return .failed }
-        guard case .signedIn = route,
-              let backgroundSync
-        else { return .noData }
-        do {
-            let result = try await backgroundSync.run(until: deadline)
-            return result.didCommitNewRecords ? .newData : .noData
-        } catch is CancellationError {
-            return .noData
-        } catch RealtimeSessionCoordinatorError.authenticationRequired {
-            // The coordinator already notified the auth owner. Its observer
-            // owns UI/logout cleanup; never add that work to the fetch budget.
-            return .failed
-        } catch {
-            return .failed
         }
     }
 
@@ -1790,7 +1694,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificati
             try await KeychainInstallationBindingStore(service: localKeychainService).delete()
             try? await KeychainNotificationServiceCredentialStore(
                 service: localKeychainService,
-                accessGroup: configuration.sharedKeychainAccessGroup
+                accessGroup: configuration.sharedKeychainAccessGroup,
+                appGroupIdentifier: configuration.appGroupIdentifier
             ).delete()
             try await pendingCredentialDeletionStore?.clearPending()
             try Self.eraseDatabaseArtifacts(at: localDatabaseURL)

@@ -438,3 +438,79 @@ extension GRDBLocalSyncStore {
         return entities
     }
 }
+
+public struct DeliveredNotificationProjectionStatus: Equatable, Sendable {
+    public let readThroughByRoom: [RoomID: UInt64]
+    public let withdrawnMessageIDs: Set<MessageID>
+
+    public init(
+        readThroughByRoom: [RoomID: UInt64] = [:],
+        withdrawnMessageIDs: Set<MessageID> = []
+    ) {
+        self.readThroughByRoom = readThroughByRoom
+        self.withdrawnMessageIDs = withdrawnMessageIDs
+    }
+}
+
+extension GRDBLocalSyncStore {
+    /// 按通知中心当前已送达提醒中的候选房间与消息主键，读取本机已读水位与撤回状态。
+    public func deliveredNotificationProjectionStatus(
+        roomIDs: Set<RoomID>,
+        messageIDs: Set<MessageID>
+    ) throws -> DeliveredNotificationProjectionStatus {
+        guard !roomIDs.isEmpty || !messageIDs.isEmpty else {
+            return .init()
+        }
+        return try databasePool.read { db in
+            var readThroughByRoom: [RoomID: UInt64] = [:]
+            if !roomIDs.isEmpty {
+                let rawRooms = roomIDs.map(\.rawValue)
+                let placeholders = Array(repeating: "?", count: rawRooms.count).joined(separator: ",")
+                let args = StatementArguments(rawRooms)
+                for row in try Row.fetchAll(
+                    db,
+                    sql: "SELECT room_id, read_through_room_sequence AS seq FROM room_read_watermarks WHERE room_id IN (\(placeholders))",
+                    arguments: args
+                ) {
+                    if let room = try? RoomID(row["room_id"] as String),
+                       let seq = (row["seq"] as Int64?).flatMap(UInt64.init(exactly:)),
+                       seq > 0 {
+                        readThroughByRoom[room] = max(readThroughByRoom[room] ?? 0, seq)
+                    }
+                }
+                for row in try Row.fetchAll(
+                    db,
+                    sql: "SELECT room_id, read_through AS seq FROM room_sync_states WHERE room_id IN (\(placeholders)) AND read_through > 0",
+                    arguments: args
+                ) {
+                    if let room = try? RoomID(row["room_id"] as String),
+                       let seq = (row["seq"] as Int64?).flatMap(UInt64.init(exactly:)),
+                       seq > 0 {
+                        readThroughByRoom[room] = max(readThroughByRoom[room] ?? 0, seq)
+                    }
+                }
+            }
+
+            var withdrawnMessageIDs = Set<MessageID>()
+            if !messageIDs.isEmpty {
+                let rawMessages = messageIDs.map(\.rawValue)
+                let placeholders = Array(repeating: "?", count: rawMessages.count).joined(separator: ",")
+                let args = StatementArguments(rawMessages)
+                for row in try Row.fetchAll(
+                    db,
+                    sql: "SELECT message_id FROM message_projections WHERE is_withdrawn = 1 AND message_id IN (\(placeholders))",
+                    arguments: args
+                ) {
+                    if let messageID = try? MessageID(row["message_id"] as String) {
+                        withdrawnMessageIDs.insert(messageID)
+                    }
+                }
+            }
+
+            return .init(
+                readThroughByRoom: readThroughByRoom,
+                withdrawnMessageIDs: withdrawnMessageIDs
+            )
+        }
+    }
+}

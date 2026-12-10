@@ -15,8 +15,6 @@ struct AppLaunchConfiguration {
     let revocationVisualAccessibility: Bool
     let groupAvatarRecoveryTestScope: UUID?
     let mediaFileTestScope: UUID?
-    let resourceCenterTestScope: UUID?
-    let resourceCenterTestCleanup: Bool
     let mediaFileTestCleanup: Bool
     let groupAvatarRecoveryTestCleanup: Bool
     let showsPausedRevocation: Bool
@@ -45,8 +43,6 @@ struct AppLaunchConfiguration {
             ? Self.launchArgumentValue(arguments, named: "ui-testing-resource-scope").flatMap(UUID.init(uuidString:)) : nil
         mediaFileTestScope = startupMode == .uiTestingSignedOut
             ? Self.launchArgumentValue(arguments, named: "ui-testing-media-scope").flatMap(UUID.init(uuidString:)) : nil
-        resourceCenterTestScope = startupMode == .uiTestingSignedOut
-            ? Self.launchArgumentValue(arguments, named: "ui-testing-resource-center-scope").flatMap(UUID.init(uuidString:)) : nil
         revocationVisualAccessibility = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-revocation-accessibility")
         showsPausedRevocation = startupMode == .uiTestingSignedOut && arguments.contains("ui-testing-revocation-paused")
         initialPasswordMode = arguments.contains("ui-testing-password-register") ? .register : .signIn
@@ -71,7 +67,6 @@ struct AppLaunchConfiguration {
                 initialGroupMemberHandles: Self.launchArgumentValue(arguments, named: "ui-testing-group-members")
             )
             : nil
-        resourceCenterTestCleanup = arguments.contains("ui-testing-resource-center-cleanup")
         mediaFileTestCleanup = arguments.contains("ui-testing-media-cleanup")
         groupAvatarRecoveryTestCleanup = arguments.contains("ui-testing-resource-cleanup")
         #else

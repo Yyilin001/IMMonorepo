@@ -169,6 +169,14 @@ struct PostgresRoomRecoverySchemaTests {
                 CREATE UNIQUE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages
                     ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) WHERE withdrawn_at IS NULL
                 """).run()
+            await #expect(throws: SchemaReadinessError.unavailableTable(schema + ".rooms[activity-contract]")) {
+                try await SchemaReadiness.verify(database: database, schema: schema)
+            }
+            try await sql.raw("DROP INDEX \(unsafeRaw: schema).messages_latest_visible_idx").run()
+            try await sql.raw("""
+                CREATE UNIQUE INDEX messages_latest_visible_idx ON \(unsafeRaw: schema).messages
+                    ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence DESC) INCLUDE (sender_user_id) WHERE withdrawn_at IS NULL
+                """).run()
             try await SchemaReadiness.verify(database: database, schema: schema)
         }
     }

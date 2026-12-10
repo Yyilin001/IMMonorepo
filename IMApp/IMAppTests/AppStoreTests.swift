@@ -1,3 +1,8 @@
+import Foundation
+import IMClientKit
+@testable import IMClientRuntime
+import IMCore
+import os
 import Testing
 @testable import IMApp
 
@@ -96,5 +101,125 @@ struct AppStoreTests {
         #expect(AppStore.StartupMode.uiTestingLiveLocalAccountRestore.usesLiveLocalAccountE2ETestScope)
         #expect(AppStore.StartupMode.uiTestingLiveLocalAccountCleanup.usesLiveLocalAccountE2ETestScope)
         #expect(!AppStore.StartupMode.production.usesLiveLocalAccountE2ETestScope)
+    }
+
+    @Test("AppStore notification routing records deep-link conversation route and clears on consumption")
+    func appStoreNotificationTapRouting() {
+        let store = AppStore(startupMode: .uiTestingSignedOut)
+        let roomID = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000951")!)
+        let messageID = MessageID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000952")!)
+        #expect(store.pendingNotificationRoute == nil)
+        store.openConversationFromNotification(roomID: roomID, messageID: messageID)
+        let expected = ConversationRoute(roomID: roomID, messageID: messageID)
+        #expect(store.pendingNotificationRoute == expected)
+        store.consumePendingNotificationRoute(expected)
+        #expect(store.pendingNotificationRoute == nil)
+    }
+
+    @Test("已送达通知对账在退出登录、推进已读水位、未读清零与消息撤回时精确移除锁屏提醒")
+    func deliveredNotificationLifecycleReconciliation() async throws {
+        let roomA = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000801")!)
+        let roomB = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000802")!)
+        let msgA1 = MessageID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000811")!)
+        let msgA2 = MessageID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000812")!)
+        let msgB1 = MessageID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000821")!)
+        let user = UserID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000899")!)
+
+        let center = InMemoryDeliveredNotificationCenter(initial: [
+            .init(
+                identifier: "notif-a1",
+                threadIdentifier: roomA.rawValue,
+                userInfo: [
+                    "im": [
+                        "v": 1,
+                        "user_id": user.rawValue,
+                        "room_id": roomA.rawValue,
+                        "message_id": msgA1.rawValue,
+                        "room_sequence": 5,
+                        "is_mention": false,
+                    ],
+                ]
+            ),
+            .init(
+                identifier: "notif-a2",
+                threadIdentifier: roomA.rawValue,
+                userInfo: [
+                    "im": [
+                        "v": 1,
+                        "user_id": user.rawValue,
+                        "room_id": roomA.rawValue,
+                        "message_id": msgA2.rawValue,
+                        "room_sequence": 8,
+                        "is_mention": true,
+                    ],
+                ]
+            ),
+            .init(
+                identifier: "notif-b1",
+                threadIdentifier: roomB.rawValue,
+                userInfo: [
+                    "im_room_id": roomB.rawValue,
+                    "im_message_id": msgB1.rawValue,
+                ]
+            ),
+        ])
+        let reconciler = DeliveredNotificationReconciler(center: center)
+
+        // 1. 阅读推进到序号 5：仅清理 roomA 中 <= 5 的 notif-a1，保留序号 8 的 notif-a2
+        await reconciler.reconcileRead(roomID: roomA, readThroughSequence: 5)
+        #expect(center.remainingIdentifiers == ["notif-a2", "notif-b1"])
+
+        // 2. 收到消息撤回（msgA2）：精确清理 notif-a2
+        await reconciler.reconcileWithdrawnMessage(msgA2)
+        #expect(center.remainingIdentifiers == ["notif-b1"])
+
+        // 3. 会话未读清零（roomB）：清理 notif-b1
+        await reconciler.reconcileZeroUnreadRooms([roomB])
+        #expect(center.remainingIdentifiers.isEmpty)
+
+        // 4. 退出登录清空全部已送达通知
+        center.reset([
+            .init(identifier: "notif-signout", roomID: roomA, messageID: msgA1, roomSequence: 1),
+        ])
+        let store = AppStore(startupMode: .uiTestingSignedOut, deliveredNotifications: reconciler)
+        await store.signOut()
+        #expect(center.removeAllCallCount == 1)
+        #expect(center.remainingIdentifiers.isEmpty)
+    }
+}
+
+private final class InMemoryDeliveredNotificationCenter: DeliveredNotificationCenterProviding, @unchecked Sendable {
+    private let state: OSAllocatedUnfairLock<(items: [DeliveredNotificationDescriptor], removeAllCalls: Int)>
+
+    init(initial: [DeliveredNotificationDescriptor]) {
+        state = .init(initialState: (initial, 0))
+    }
+
+    var remainingIdentifiers: [String] {
+        state.withLock { $0.items.map(\.identifier) }
+    }
+
+    var removeAllCallCount: Int {
+        state.withLock { $0.removeAllCalls }
+    }
+
+    func reset(_ items: [DeliveredNotificationDescriptor]) {
+        state.withLock { $0.items = items }
+    }
+
+    func deliveredDescriptors() async -> [DeliveredNotificationDescriptor] {
+        state.withLock { $0.items }
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        let toRemove = Set(identifiers)
+        state.withLock { $0.items.removeAll { toRemove.contains($0.identifier) } }
+    }
+
+    func removeAllDeliveredNotifications() {
+        state.withLock {
+            $0.removeAllCalls += 1
+            $0.items.removeAll()
+        }
     }
 }

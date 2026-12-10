@@ -258,65 +258,6 @@ public struct ForwardImportEndpoint: ForwardExportDelivering {
     }
 }
 
-public struct ResourceMigrationService: Sendable {
-    let store: any ResourceMigrationPort
-    let registry: ResourceStorageRegistry
-    let maximumBytes: Int64
-    let allocate: @Sendable (StorageBinding) throws -> StoredObjectReference
-    public init(store: any ResourceMigrationPort, registry: ResourceStorageRegistry, maximumBytes: Int64,
-                allocate: @escaping @Sendable (StorageBinding) throws -> StoredObjectReference) throws {
-        guard maximumBytes > 0 else { throw ResourceProviderError.configurationInvalid }
-        self.store=store; self.registry=registry; self.maximumBytes=maximumBytes; self.allocate=allocate
-    }
-    public func prepare(_ request: ResourceMigrationRequest) async throws -> ResourceMigrationStatus {
-        _ = try registry.storage(for: request.targetBinding)
-        return try await store.prepare(request, maximumBytes: maximumBytes, allocate: { source in
-            _ = try registry.storage(for: source.reference.binding)
-            return try allocate(request.targetBinding)
-        })
-    }
-    public func resume(_ operationID: UUID) async throws -> ResourceMigrationStatus {
-        guard let claim = try await store.claim(operationID) else { return try await store.status(operationID) }
-        do {
-            try Task.checkCancellation()
-            let expected = claim.status.destination
-            let destination = try registry.storage(for: expected.reference.binding)
-            let facts: StoredObjectFacts
-            do {
-                facts = try await destination.inspect(expected.reference)
-            } catch ResourceProviderError.notFound {
-                let input = claim.status.source
-                let source = try registry.storage(for: input.reference.binding)
-                guard try await source.inspect(input.reference) == input else { throw ResourceProviderError.integrityMismatch }
-                facts = try await destination.write(expected.reference, byteCount: expected.byteCount, sha256: expected.sha256,
-                                                     bytes: source.read(input.reference))
-            }
-            guard facts == expected else { throw ResourceProviderError.integrityMismatch }
-            try Task.checkCancellation()
-            try await store.publish(claim, observed: facts)
-        } catch {
-            // Unknown writes keep their identity and both holds. A failed bookkeeping
-            // attempt is recovered after the existing claim expires.
-            try? await store.retry(claim)
-            throw error
-        }
-        return try await store.status(operationID)
-    }
-    /// One bounded maintenance pass. Per-operation failures remain retryable and
-    /// are returned to the owner for metrics/logging; they do not erase the job.
-    public func recover(limit: Int = 16) async throws -> (switched: [UUID], retrying: [UUID]) {
-        let operations = try await store.recoverable(limit: limit)
-        var switched: [UUID] = [], retrying: [UUID] = []
-        for operation in operations {
-            try Task.checkCancellation()
-            do { _ = try await resume(operation); switched.append(operation) }
-            catch is CancellationError { throw CancellationError() }
-            catch { retrying.append(operation) }
-        }
-        return (switched, retrying)
-    }
-}
-
 public struct ForwardSourceEndpoint: Sendable {
     /// 源端转发导出存储。
     let exports: any ForwardExportPreparing
