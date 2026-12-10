@@ -383,11 +383,11 @@ private actor InvalidReceiptPageWire: AuthenticatedFrameTransport {
         var response = IMEnvelope()
         response.requestID = request.requestID; response.protocolVersion = request.protocolVersion
         var page = IMReadReceiptReadersPage()
-        page.roomID = scenario == "wrong-room" ? UUID().uuidString : command.roomID
-        page.messageID = scenario == "wrong-message" ? UUID().uuidString : command.messageID
-        let reader = IMReadReceiptReader.with { $0.userID = scenario == "invalid-id" ? "" : UUID().uuidString }
+        page.roomID = scenario == "wrong-room" ? UUID().wireBytes : command.roomID
+        page.messageID = scenario == "wrong-message" ? UUID().wireBytes : command.messageID
+        let reader = IMReadReceiptReader.with { $0.userID = scenario == "invalid-id" ? Data([0x01]) : UUID().wireBytes }
         page.readers = [reader]
-        if scenario == "oversized" { page.readers += (0..<2).map { _ in .with { $0.userID = UUID().uuidString } } }
+        if scenario == "oversized" { page.readers += (0..<2).map { _ in .with { $0.userID = UUID().wireBytes } } }
         if scenario == "duplicate" { page.readers.append(reader) }
         if scenario == "long-cursor" { page.nextCursor = String(repeating: "a", count: 513) }
         if scenario == "same-cursor" { page.nextCursor = command.cursor }
@@ -451,11 +451,11 @@ private actor MembershipDirectoryWire: AuthenticatedFrameTransport {
         response.roomMembersPage.actorRole = .owner
         response.roomMembersPage.members = [
             .with {
-                $0.userID = "00000000-0000-0000-0000-000000000341"
+                $0.userID = testUUIDWireBytes("00000000-0000-0000-0000-000000000341")
                 $0.role = validRole ? .owner : .UNRECOGNIZED(99)
             },
             .with {
-                $0.userID = "00000000-0000-0000-0000-000000000342"
+                $0.userID = testUUIDWireBytes("00000000-0000-0000-0000-000000000342")
                 $0.role = .member
             }
         ]
@@ -481,8 +481,8 @@ private actor ReadReceiptReadersWire: AuthenticatedFrameTransport {
         response.readReceiptReadersPage.messageID = command.messageID
         response.readReceiptReadersPage.readers = [.with {
             $0.userID = isFirstPage
-                ? "00000000-0000-0000-0000-000000000344"
-                : "00000000-0000-0000-0000-000000000345"
+                ? testUUIDWireBytes("00000000-0000-0000-0000-000000000344")
+                : testUUIDWireBytes("00000000-0000-0000-0000-000000000345")
         }]
         response.readReceiptReadersPage.nextCursor = isFirstPage ? "opaque-cursor" : ""
         return try ProtobufFrameCodec.encode(response, frameVersion: 1)
@@ -505,11 +505,11 @@ private actor ForbiddenDeviceProgressWire: AuthenticatedFrameTransport {
         guard case .deviceRoomProgressReport(let report)? = request.body else { throw RealtimeTransportError.unexpectedResponse }
         var response = IMEnvelope()
         response.requestID = request.requestID; response.protocolVersion = request.protocolVersion
-        if report.rooms.contains(where: { $0.roomID == revoked.rawValue }) {
+        if report.rooms.contains(where: { $0.roomID == revoked.wireBytes }) {
             response.error = .init(); response.error.code = "FORBIDDEN"; response.error.retryable = false
         } else {
             response.deviceRoomProgressRecorded = .init(); response.deviceRoomProgressRecorded.rooms = report.rooms
-            for room in report.rooms { continuation.yield(try RoomID(room.roomID)) }
+            for room in report.rooms { continuation.yield(try RoomID(wireBytes: room.roomID)) }
         }
         return try ProtobufFrameCodec.encode(response, frameVersion: frame.version)
     }
@@ -528,7 +528,7 @@ private actor DeviceProgressWorkerWire: AuthenticatedFrameTransport {
     func request(_ frame: Frame) async throws -> Frame {
         let request = try ProtobufFrameCodec.decode(frame)
         guard case .deviceRoomProgressReport(let report)? = request.body else { throw RealtimeTransportError.unexpectedResponse }
-        let values = try Dictionary(uniqueKeysWithValues: report.rooms.map { (try RoomID($0.roomID), $0.appliedThrough) })
+        let values = try Dictionary(uniqueKeysWithValues: report.rooms.map { (try RoomID(wireBytes: $0.roomID), $0.appliedThrough) })
         continuation.yield(values)
         if first {
             first = false
@@ -599,11 +599,11 @@ private actor ScriptedSyncWire: AuthenticatedFrameTransport {
             key: key,
             sourceEventID: .init("00000000-0000-0000-0000-000000000303"),
             sequence: 1,
-            payload: JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "relationship", [
                 "target_user_id": key.entityKey,
                 "state": "accepted",
                 "updated_at_ms": 1_750_000_000_000,
-            ], options: [.sortedKeys])
+            ])
         )
         let page = try! SnapshotProjectionV3Page(items: [item])
         pagePayload = try! SnapshotProjectionV3Codec.encode(page)
@@ -629,10 +629,10 @@ private actor ScriptedSyncWire: AuthenticatedFrameTransport {
         switch request.body {
         case .syncSnapshot:
             response.snapshotManifest = .init()
-            response.snapshotManifest.snapshotID = reset.snapshotID.rawValue
+            response.snapshotManifest.snapshotID = try reset.snapshotID.requireWireBytes()
             response.snapshotManifest.generation = reset.generation
             response.snapshotManifest.baseUserSyncSequence = reset.baseSequence
-            response.snapshotManifest.rootDigest = rootDigest
+            response.snapshotManifest.rootDigest = try SnapshotV3Digest.hexToWireBytes(rootDigest)
             response.snapshotManifest.schemaVersion = schemaVersion
             response.snapshotManifest.capabilityProfile = "base"
             response.snapshotManifest.pageCount = 1
@@ -643,14 +643,14 @@ private actor ScriptedSyncWire: AuthenticatedFrameTransport {
             response.snapshotManifest.expiresAtMs = Int64(Date.distantFuture.timeIntervalSince1970 * 1_000)
         case .snapshotPagePull:
             response.snapshotPage = .init()
-            response.snapshotPage.snapshotID = reset.snapshotID.rawValue
+            response.snapshotPage.snapshotID = try reset.snapshotID.requireWireBytes()
             response.snapshotPage.generation = reset.generation
-            response.snapshotPage.rootDigest = rootDigest
+            response.snapshotPage.rootDigest = try SnapshotV3Digest.hexToWireBytes(rootDigest)
             response.snapshotPage.pageIndex = 0
-            response.snapshotPage.pageDigest = pageDigest
-            response.snapshotPage.firstProjectionKind = firstKey.projectionKind
+            response.snapshotPage.pageDigest = try SnapshotV3Digest.hexToWireBytes(pageDigest)
+            response.snapshotPage.firstProjectionKind = try RealtimeWirePrimitivesCodec.encode(snapshotProjectionKind: firstKey.projectionKind)
             response.snapshotPage.firstEntityKey = firstKey.entityKey
-            response.snapshotPage.lastProjectionKind = lastKey.projectionKind
+            response.snapshotPage.lastProjectionKind = try RealtimeWirePrimitivesCodec.encode(snapshotProjectionKind: lastKey.projectionKind)
             response.snapshotPage.lastEntityKey = lastKey.entityKey
             response.snapshotPage.itemCount = responseItemCount
             response.snapshotPage.payload = pagePayload
@@ -686,7 +686,7 @@ private actor SnapshotRebuildWire: AuthenticatedFrameTransport {
         response.requestID = request.requestID
         response.protocolVersion = request.protocolVersion
         response.resetRequired = .init()
-        response.resetRequired.snapshotID = "00000000-0000-0000-0000-000000009006"
+        response.resetRequired.snapshotID = testUUIDWireBytes("00000000-0000-0000-0000-000000009006")
         response.resetRequired.generation = 2
         response.resetRequired.baseUserSyncSequence = 10
         response.resetRequired.expiresAtMs = 2_000_000_000_000
@@ -708,9 +708,15 @@ private struct ScannedRoomCursorWire: AuthenticatedFrameTransport {
         response.groupEventPage.hasMore_p = scenario == "emptyMore" || scenario == "stalled"
         if scenario == "payload" || scenario == "badBound" {
             var event = IMGroupEvent()
-            event.sourceEventID = UUID().uuidString
+            event.sourceEventID = UUID().wireBytes
             event.roomSequence = scenario == "badBound" ? 6 : 3
-            event.projectionKind = "message"; event.payload = Data("{}".utf8)
+            event.payload = try testRoomEventPayload([
+                "event_type": "message.accepted",
+                "room_id": pull.roomID,
+                "message_id": UUID().wireBytes,
+                "room_sequence": event.roomSequence,
+                "sender_user_id": UUID().wireBytes,
+            ])
             response.groupEventPage.events = [event]
         }
         return try ProtobufFrameCodec.encode(response, frameVersion: UInt8(request.protocolVersion))
@@ -751,7 +757,7 @@ actor RoomProgressHeartbeatWire: AuthenticatedFrameTransport, RoomProgressConnec
     func roomProgressScope() -> RealtimeCoverageState? {
         var coverage = IMRealtimeCoverage()
         coverage.scope = .room
-        coverage.scopeID = room.rawValue
+        coverage.scopeID = room.wireBytes ?? Data()
         coverage.scopeGeneration = 2
         coverage.highWatermark = 4
         coverage.revision = 1
@@ -771,12 +777,12 @@ actor RoomProgressHeartbeatWire: AuthenticatedFrameTransport, RoomProgressConnec
         guard case .heartbeat(let heartbeat)? = request.body else { throw RealtimeTransportError.unexpectedResponse }
         #expect(heartbeat.roomProgress.count <= 1)
         if let progress = heartbeat.roomProgress.first {
-            #expect(progress.roomID == room.rawValue)
+            #expect(progress.roomID == room.wireBytes)
             #expect(progress.scopeGeneration == 2)
             reportedApplied = progress.appliedRoomSequence
         }
         var state = IMGroupEventProgressState()
-        state.roomID = room.rawValue
+        state.roomID = try room.requireWireBytes()
         state.scopeGeneration = 2
         state.highWatermark = 7
         state.appliedRoomSequence = serverAccepted ?? reportedApplied ?? 0

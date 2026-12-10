@@ -16,7 +16,7 @@ struct PersonalProjectionBoundaryTests {
         do {
             let valid = try fixture.aliasRecord(sequence: 1)
             let invalid = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()),
-                projectionKind: kind, payload: Data("{}".utf8))
+                projectionKind: kind, payload: Data([0x08, 0x01]))
             let before = try await fixture.store.cursor()
             await #expect(throws: ClientSyncError.unexpectedPersonalProjection(kind)) {
                 _ = try await fixture.store.apply(fixture.batch([valid, invalid]))
@@ -42,7 +42,7 @@ struct PersonalProjectionBoundaryTests {
                 key: .init(projectionKind: valid.projectionKind, entityKey: fixture.target.rawValue),
                 sourceEventID: valid.sourceEventID, sequence: 1, payload: valid.payload)
             let invalidItem = try SnapshotProjectionItem(key: .init(projectionKind: kind, entityKey: "public"),
-                sourceEventID: .init(uuid: UUID()), sequence: 2, payload: Data("{}".utf8))
+                sourceEventID: .init(uuid: UUID()), sequence: 2, payload: Data([0x08, 0x01]))
             let reset = try ClientResetRequired(snapshotID: .init(uuid: UUID()), generation: 2,
                 baseSequence: 2, expiresAt: .distantFuture)
             // contact_alias sorts before every rejected kind: a partial shadow
@@ -96,7 +96,7 @@ struct PersonalProjectionBoundaryTests {
         }
         func aliasRecord(sequence: UInt64) throws -> ClientSyncRecord {
             try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias",
-                payload: JSONSerialization.data(withJSONObject: ["target_user_id": target.rawValue, "revision": 1]))
+                payload: testPersonalSyncPayloadData(projectionKind: "contact_alias", ["target_user_id": target.rawValue, "revision": 1]))
         }
         func batch(_ records: [ClientSyncRecord]) throws -> ClientSyncBatch {
             try .init(generation: 1, records: records, nextSyncToken: .init("next"), receipt: .init("receipt"),

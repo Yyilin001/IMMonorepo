@@ -17,7 +17,7 @@ struct RoomRecoveryTransportTests {
                 return .init()
             }
             var response = IMEnvelope()
-            response.accountRoomChangesReady.connectionEpoch = invalid ? "invalid" : epoch.uuidString
+            response.accountRoomChangesReady.connectionEpoch = invalid ? Data([0x01]) : epoch.wireBytes
             return response
         }
         if invalid {
@@ -69,10 +69,11 @@ struct RoomRecoveryTransportTests {
     @Test("a missing, duplicated or uncorrelated result cannot imply catch-up", arguments: [0, 1, 2])
     func invalidBatch(mode: Int) async throws {
         let room = RoomID(uuid: UUID())
+        let roomBytes = try room.requireWireBytes()
         let transport = makeTransport { _ in
             var response = IMEnvelope()
             var item = IMRoomSyncStateResult()
-            item.roomID = mode == 2 ? UUID().uuidString : room.rawValue
+            item.roomID = mode == 2 ? UUID().wireBytes : roomBytes
             item.unavailable = .init()
             response.roomSyncStateBatchResult.rooms = mode == 0 ? [] : mode == 1 ? [item, item] : [item]
             return response
@@ -85,12 +86,13 @@ struct RoomRecoveryTransportTests {
     @Test("unread is validated against the same head and personal counters", arguments: [false, true])
     func unreadValidation(corrupt: Bool) async throws {
         let room = RoomID(uuid: UUID())
+        let roomBytes = try room.requireWireBytes()
         let transport = makeTransport { request in
-            #expect(request.roomSyncStateBatch.roomIds == [room.rawValue])
+            #expect(request.roomSyncStateBatch.roomIds == [roomBytes])
             var response = IMEnvelope()
             var item = IMRoomSyncStateResult()
-            item.roomID = room.rawValue
-            item.state.roomID = room.rawValue
+            item.roomID = roomBytes
+            item.state.roomID = roomBytes
             item.state.viewerMembershipRevision = 1
             item.state.head = 10
             item.state.readThrough = 8
@@ -113,11 +115,12 @@ struct RoomRecoveryTransportTests {
     @Test(arguments: [false, true])
     func latestVisibleRoundTripAndMissingResult(missing: Bool) async throws {
         let room = RoomID(uuid: UUID())
+        let roomBytes = try room.requireWireBytes()
         let transport = makeTransport { request in
-            #expect(request.roomLatestVisibleBatch.roomIds == [room.rawValue])
+            #expect(request.roomLatestVisibleBatch.roomIds == [roomBytes])
             var response = IMEnvelope()
             var item = IMRoomLatestVisibleResult()
-            item.roomID = room.rawValue
+            item.roomID = roomBytes
             item.snapshot.ownerEpoch = 1
             item.snapshot.viewerMembershipRevision = 2
             item.snapshot.head = 7

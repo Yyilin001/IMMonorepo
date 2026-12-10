@@ -14,7 +14,7 @@ extension PresentationAuthorityVersion {
         let room: RoomID?
         switch key.context {
         case .relationship: room = nil
-        case .directConversation: room = try! RoomID("fixture-direct-room")
+        case .directConversation: room = try! RoomID("00000000-0000-4000-8000-00000000d1ec")
         case .room(let value), .groupJoinReview(let value): room = value
         }
         return try! .init(controlSequence: controlSequence, roomID: room,

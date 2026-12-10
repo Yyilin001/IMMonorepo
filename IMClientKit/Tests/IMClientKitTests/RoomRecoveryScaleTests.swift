@@ -61,8 +61,12 @@ struct RoomRecoveryScaleTests {
         let changed = Array(wire.rooms.prefix(3))
         for room in changed { await wire.advance(room) }
         let records = try changed.enumerated().map { index, room in
-            try ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()), projectionKind: "room_head",
-                payload: JSONEncoder().encode(AccountRoomHead(roomID: room, roomSequence: 2, membershipRevision: 1)))
+            var headPayload = IMPersonalSyncPayload()
+            headPayload.roomHead.roomID = try room.requireWireBytes()
+            headPayload.roomHead.roomSequence = 2
+            headPayload.roomHead.membershipRevision = 1
+            return try ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()), projectionKind: "room_head",
+                payload: headPayload.serializedDeterministicData())
         }
         _ = try await reopened.apply(.init(generation: 1, records: records, nextSyncToken: .init("changed"),
             receipt: .init("changed-receipt"), hasMore: false, capabilityProfile: "base"))
@@ -137,14 +141,16 @@ private actor ScaleRecoveryWire: ClientRoomRecoveryTransport, ClientGroupEventTr
         let target = head(roomID)
         let events = try (afterRoomSequence < target ? Array((afterRoomSequence + 1)...target) : []).map { sequence in
             let id = message(roomID, sequence)
-            let payload = try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted", "room_id": roomID.rawValue,
-                "room_sequence": sequence, "message_id": id.rawValue, "message_revision": 1,
-                "sender_user_id": sender.rawValue, "text": sequence == 1 ? "scale-message" : "incremental-message",
-                "server_created_at_ms": 1_750_000_000_000
-            ])
+            var payload = IMRoomEventPayload()
+            payload.messageAccepted.roomID = try roomID.requireWireBytes()
+            payload.messageAccepted.roomSequence = sequence
+            payload.messageAccepted.messageID = try id.requireWireBytes()
+            payload.messageAccepted.messageRevision = 1
+            payload.messageAccepted.senderUserID = try sender.requireWireBytes()
+            payload.messageAccepted.text = sequence == 1 ? "scale-message" : "incremental-message"
+            payload.messageAccepted.serverCreatedAtMs = 1_750_000_000_000
             return try ClientGroupEvent(sourceEventID: .init(id.rawValue),
-                roomSequence: sequence, projectionKind: "message", payload: payload)
+                roomSequence: sequence, projectionKind: "message", payload: payload.serializedDeterministicData())
         }
         return try .init(roomID: roomID, events: events, nextRoomSequence: target, hasMore: false)
     }

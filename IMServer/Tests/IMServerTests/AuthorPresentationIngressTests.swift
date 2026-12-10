@@ -2,6 +2,7 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import Synchronization
 @testable import IMServerInfrastructure
 import Testing
@@ -12,27 +13,30 @@ struct AuthorPresentationIngressTests {
     func completeEditAuthor(mode: Int) throws {
         let room = RoomID(uuid: UUID()), author = UserID(uuid: UUID())
         let bytes = try AuthorPresentationMessageFixtures.edited(room: room, author: author)
-        var object = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        var replacement = try #require(object["replacement"] as? [String: Any])
-        var state = try #require(replacement["state"] as? [String: Any])
+        var wire = try IMRoomEventPayload(serializedBytes: bytes)
         switch mode {
-        case 1: object["sender_user_id"] = UUID().uuidString
-        case 2: object["sender_user_id"] = UUID().uuidString
-        case 3: state.removeValue(forKey: "reply_to_message_id")
-        case 4: object["room_id"] = UUID().uuidString
-        case 5: object["room_sequence"] = 3
-        case 6: object["message_revision"] = 3
-        case 7: object["text"] = "different"
-        case 8: replacement["schema_version"] = 2
-        case 9: state["sender_user_id"] = "invalid"
-        case 10: object["message_id"] = UUID().uuidString
-        case 11: object["room_sequence"] = 1
-        case 12: object["event_type"] = "message.withdrawn"
+        case 1: wire.messageEdited.actorUserID = UUID().wireBytes
+        case 2: wire.messageEdited.clearReplacement()
+        case 3: wire.messageEdited.replacement.state.roomSequence = 0
+        case 4: wire.messageEdited.roomID = UUID().wireBytes
+        case 5: wire.messageEdited.roomSequence = 3
+        case 6: wire.messageEdited.messageRevision = 3
+        case 7: wire.messageEdited.text = "different"
+        case 8: wire.messageEdited.replacement.schemaVersion = 2
+        case 9: wire.messageEdited.replacement.state.senderUserID = Data("invalid".utf8)
+        case 10: wire.messageEdited.messageID = UUID().wireBytes
+        case 11: wire.messageEdited.roomSequence = 1
+        case 12:
+            wire = TestWirePayloads.roomTombstone(
+                kind: .withdrawn,
+                roomID: room.uuidValue!,
+                roomSequence: 2,
+                messageID: UUID(),
+                messageRevision: 2
+            )
         default: break
         }
-        replacement["state"] = state; object["replacement"] = replacement
-        if mode == 2 { object.removeValue(forKey: "replacement") }
-        let payload = try JSONSerialization.data(withJSONObject: object)
+        let payload = try wire.serializedDeterministicData()
         let expected: [UserID]? = mode <= 1 ? [author] : nil
         for direct in [false, true] {
             let event = DirectRoomLiveEvent(roomID: room, highWatermark: 2, sourceEventID: .init(uuid: UUID()),
@@ -136,10 +140,28 @@ struct AuthorPresentationIngressTests {
         let room = RoomID(uuid: UUID()), users = (0..<20).map { _ in UserID(uuid: UUID()) }
         func entry(_ index: Int, payloadRoom: RoomID? = nil, sequence: UInt64? = nil,
                    kind: String = "message", type: String = "message.accepted", padding: Int = 0) throws -> GroupEventLogEntry {
-            try .init(sourceEventID: EventID(uuid: UUID()), roomSequence: UInt64(index + 1), projectionKind: kind,
-                payload: JSONSerialization.data(withJSONObject: ["event_type": type, "room_id": (payloadRoom ?? room).rawValue,
-                    "room_sequence": sequence ?? UInt64(index + 1), "sender_user_id": users[index].rawValue,
-                    "text": String(repeating: "x", count: padding), "media_ids": [UUID().uuidString]]))
+            let targetRoomUUID = (payloadRoom ?? room).uuidValue!
+            let seq = sequence ?? UInt64(index + 1)
+            let payloadBytes: Data
+            if type == "message.edited" {
+                payloadBytes = try TestWirePayloads.roomEditedData(
+                    roomID: targetRoomUUID,
+                    roomSequence: seq,
+                    messageID: UUID(),
+                    messageRevision: 2,
+                    text: String(repeating: "x", count: padding)
+                )
+            } else {
+                payloadBytes = try TestWirePayloads.roomAcceptedData(
+                    roomID: targetRoomUUID,
+                    roomSequence: seq,
+                    senderUserID: users[index].uuidValue!,
+                    text: String(repeating: "x", count: padding),
+                    mediaIDs: [UUID()]
+                )
+            }
+            return try .init(sourceEventID: EventID(uuid: UUID()), roomSequence: UInt64(index + 1), projectionKind: kind,
+                payload: payloadBytes)
         }
         let sample = try #require(AuthorPresentationPageSample(roomID: room, events: (0..<20).map { try entry($0) }))
         #expect(sample.events.count == 16)
@@ -274,8 +296,17 @@ struct AuthorPresentationIngressTests {
         let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID())
         func event(kind: String = "message", payloadRoom: RoomID? = nil, sequence: UInt64 = 1,
                    eventType: String = "message.accepted", group: Bool = true) throws -> DirectRoomLiveEvent {
-            let payload = try JSONSerialization.data(withJSONObject: ["event_type": eventType,
-                "room_id": (payloadRoom ?? room).rawValue, "room_sequence": sequence, "sender_user_id": user.rawValue])
+            let targetRoomUUID = (payloadRoom ?? room).uuidValue!
+            let payload: Data
+            if eventType == "message.accepted" {
+                payload = try TestWirePayloads.roomAcceptedData(
+                    roomID: targetRoomUUID,
+                    roomSequence: sequence,
+                    senderUserID: user.uuidValue!
+                )
+            } else {
+                payload = try TestWirePayloads.roomCreatedData(roomID: targetRoomUUID, ownerUserID: user.uuidValue!)
+            }
             return .init(roomID: room, highWatermark: 1, sourceEventID: EventID(uuid: UUID()), roomSequence: 1,
                 projectionKind: kind, payload: payload, recipientUserIDs: [], groupMembershipRevision: group ? 1 : nil)
         }

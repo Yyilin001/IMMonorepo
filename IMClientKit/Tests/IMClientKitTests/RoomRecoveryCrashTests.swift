@@ -76,7 +76,8 @@ struct RoomRecoveryCrashTests {
                 try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'snapshot_retired_*' ORDER BY name")
             }
             #expect(retired.isEmpty == (stage == "after"))
-            #expect(try await store.messages(in: Self.room).map(\.text) == ["snapshot-body"])
+            #expect(try await store.messages(in: Self.room).map(\.text) == ["crash-boundary"])
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == "snapshot-room")
             let cursor = try #require(await store.cursor())
             #expect(cursor.state == .ready && cursor.appliedSequence == 10 && cursor.serverAcknowledgedSequence == 10)
             try await store.cleanupRetiredSnapshotTables()
@@ -85,7 +86,8 @@ struct RoomRecoveryCrashTests {
                 try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name GLOB 'snapshot_retired_*'")
             }
             #expect(remaining == 0)
-            #expect(try await store.messages(in: Self.room).map(\.text) == ["snapshot-body"])
+            #expect(try await store.messages(in: Self.room).map(\.text) == ["crash-boundary"])
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == "snapshot-room")
             #expect(try await store.cursor() == cursor)
             try await store.databasePool.close()
             return
@@ -385,7 +387,8 @@ struct RoomRecoveryCrashTests {
             // Repeating an already committed setup stage must be safe too.
             try await store.prepareSnapshotActivation(fixture.manifest)
             try await store.activateAcknowledgedSnapshot(fixture.manifest)
-            #expect(try await store.messages(in: Self.room).map(\.text) == ["snapshot-body"])
+            #expect(try await store.messages(in: Self.room).map(\.text) == ["crash-boundary"])
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == "snapshot-room")
             #expect(try await store.cursor()?.appliedSequence == 10)
             try await store.cleanupRetiredSnapshotTables()
             try await store.databasePool.close()
@@ -396,6 +399,7 @@ struct RoomRecoveryCrashTests {
             let cursor = try #require(await store.cursor())
             #expect(cursor.state == .resetPending && cursor.appliedSequence == 0)
             #expect(try await store.messages(in: Self.room).map(\.text) == ["crash-boundary"])
+            #expect(try await store.roomProfile(roomID: Self.room) == nil)
             #expect(try await store.nextSnapshotPageIndex(for: fixture.manifest) == (stage == "before" ? 0 : 1))
             let progress = try await store.databasePool.read { db in
                 let row = try #require(try Row.fetchOne(db, sql: "SELECT rolling_digest, applied_items, applied_bytes FROM snapshot_import"))
@@ -409,7 +413,8 @@ struct RoomRecoveryCrashTests {
             }
             try await store.prepareSnapshotActivation(fixture.manifest)
             try await store.activateAcknowledgedSnapshot(fixture.manifest)
-            #expect(try await store.messages(in: Self.room).map(\.text) == ["snapshot-body"])
+            #expect(try await store.messages(in: Self.room).map(\.text) == ["crash-boundary"])
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == "snapshot-room")
             #expect(try await store.cursor()?.appliedSequence == 10)
             try await store.cleanupRetiredSnapshotTables()
             try await store.databasePool.close()
@@ -421,14 +426,16 @@ struct RoomRecoveryCrashTests {
             #expect(cursor.state == (stage == "before" ? .resetPending : .ready))
             #expect(cursor.appliedSequence == (stage == "before" ? 0 : 10))
             let messages = try await store.messages(in: Self.room)
-            #expect(messages.map(\.text) == (stage == "before" ? ["crash-boundary"] : (transaction == "snapshotNonempty" ? ["snapshot-body"] : [])))
+            #expect(messages.map(\.text) == (stage == "before" ? ["crash-boundary"] : (transaction == "snapshotNonempty" ? ["crash-boundary"] : [])))
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == (stage == "after" && transaction == "snapshotNonempty" ? "snapshot-room" : nil))
             if stage == "before" {
                 try await store.activateAcknowledgedSnapshot(Self.snapshot(nonempty: transaction == "snapshotNonempty").manifest)
             }
             let recovered = try #require(await store.cursor())
             #expect(recovered.state == .ready && recovered.generation == 2)
             #expect(recovered.appliedSequence == 10 && recovered.serverAcknowledgedSequence == 10)
-            #expect(try await store.messages(in: Self.room).map(\.text) == (transaction == "snapshotNonempty" ? ["snapshot-body"] : []))
+            #expect(try await store.messages(in: Self.room).map(\.text) == (transaction == "snapshotNonempty" ? ["crash-boundary"] : []))
+            #expect(try await store.roomProfile(roomID: Self.room)?.title == (transaction == "snapshotNonempty" ? "snapshot-room" : nil))
             let scope = try await store.beginRoomRecoveryScan(userID: Self.user)
             #expect(try await store.roomLatestVisible(roomID: Self.room, scope: scope) == nil)
             try await store.cleanupRetiredSnapshotTables()
@@ -798,17 +805,17 @@ struct RoomRecoveryCrashTests {
         var root = initial
         var page: ClientSnapshotPage?
         if nonempty {
-            let messageID = "00000000-0000-0000-0000-000000000019"
-            let payload = try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted", "room_id": room.rawValue,
-                "message_id": messageID, "room_sequence": 7, "timeline_sequence": 7,
-                "message_revision": 1, "sender_user_id": user.rawValue, "text": "snapshot-body",
-                "media_ids": [], "media_presentations": [], "mention_user_ids": [],
-                "mentions_everyone": false, "entities": [], "is_withdrawn": false,
-                "server_created_at_ms": 1_750_000_000_000
-            ], options: [.sortedKeys])
+            let payload = try testPersonalSyncPayloadData(projectionKind: "room", [
+                "event_type": "room.created",
+                "room_id": room.rawValue,
+                "owner_user_id": user.rawValue,
+                "title": "snapshot-room",
+                "capacity_class": "standard",
+                "membership_revision": 1,
+                "created_at_ms": 1_750_000_000_000
+            ])
             let projection = try SnapshotProjectionV3Page(items: [.init(
-                key: .init(projectionKind: "message", entityKey: messageID),
+                key: .init(projectionKind: "room", entityKey: room.rawValue),
                 sourceEventID: .init("00000000-0000-0000-0000-000000000020"), sequence: 10, payload: payload)])
             let encoded = try SnapshotProjectionV3Codec.encode(projection)
             let digest = SnapshotV3Digest.page(encoded)
@@ -826,38 +833,59 @@ struct RoomRecoveryCrashTests {
         return (manifest, page)
     }
     private static func memberPage(removing: Bool) throws -> ClientGroupEventPage {
-        var payload: [String: Any] = ["room_id": room.rawValue,
-            "target_user_id": "00000000-0000-0000-0000-000000000041", "membership_revision": removing ? 3 : 2]
+        var wire = IMRoomEventPayload()
         if removing {
-            payload["event_type"] = "membership_changed"; payload["action"] = "remove"
-            payload["title"] = "Member crash"; payload["owner_user_id"] = user.rawValue
-            payload["capacity_class"] = "standard"; payload["created_at_ms"] = 1000
-            payload["server_created_at_ms"] = 3000
+            var m = IMGroupMembershipChangedPayload()
+            m.roomID = try room.requireWireBytes()
+            m.targetUserID = testUUIDWireBytes("00000000-0000-0000-0000-000000000041")
+            m.membershipRevision = 3
+            m.action = .remove
+            m.title = "Member crash"
+            m.ownerUserID = try user.requireWireBytes()
+            m.capacityClass = .standard
+            m.createdAtMs = 1000
+            m.serverCreatedAtMs = 3000
+            wire.membershipChanged = m
         } else {
-            payload["event_type"] = "group.member_role_changed"; payload["role"] = "admin"
+            var r = IMRoomMemberRoleChangedPayload()
+            r.roomID = try room.requireWireBytes()
+            r.targetUserID = testUUIDWireBytes("00000000-0000-0000-0000-000000000041")
+            r.membershipRevision = 2
+            r.role = .admin
+            wire.memberRoleChanged = r
         }
         let event = try ClientGroupEvent(sourceEventID: .init(removing
             ? "00000000-0000-0000-0000-000000000043" : "00000000-0000-0000-0000-000000000042"),
             roomSequence: removing ? 2 : 1, projectionKind: removing ? "membership" : "group_capability",
-            payload: JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]))
+            payload: wire.serializedDeterministicData())
         return try .init(roomID: room, events: [event], nextRoomSequence: removing ? 2 : 1, hasMore: false)
     }
     private static func grant() throws -> ClientSyncBatch {
+        var wire = IMPersonalSyncPayload()
+        wire.membershipChanged.roomID = try room.requireWireBytes()
+        wire.membershipChanged.membershipRevision = 2
+        wire.membershipChanged.targetUserID = try user.requireWireBytes()
+        wire.membershipChanged.action = .add
+        wire.membershipChanged.title = "Granted room"
+        wire.membershipChanged.ownerUserID = try user.requireWireBytes()
+        wire.membershipChanged.capacityClass = .standard
+        wire.membershipChanged.createdAtMs = 1000
+        wire.membershipChanged.serverCreatedAtMs = 2000
         let record = try ClientSyncRecord(sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000035"), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed",
-                "room_id": room.rawValue, "membership_revision": 2, "target_user_id": user.rawValue,
-                "action": "add", "title": "Granted room", "owner_user_id": user.rawValue,
-                "capacity_class": "standard", "created_at_ms": 1000, "server_created_at_ms": 2000], options: [.sortedKeys]))
+            payload: wire.serializedDeterministicData())
         return try .init(generation: 1, records: [record], nextSyncToken: .init("granted"),
             receipt: .init("grant-receipt"), hasMore: false, capabilityProfile: "base")
     }
     private static func removal() throws -> ClientSyncBatch {
+        var wire = IMPersonalSyncPayload()
+        wire.membershipChanged.roomID = try room.requireWireBytes()
+        wire.membershipChanged.membershipRevision = 2
+        wire.membershipChanged.targetUserID = try user.requireWireBytes()
+        wire.membershipChanged.action = .remove
         let record = try ClientSyncRecord(sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000017"), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed",
-                "room_id": room.rawValue, "membership_revision": 2, "target_user_id": user.rawValue,
-                "action": "remove"]))
+            payload: wire.serializedDeterministicData())
         return try .init(generation: 1, records: [record], nextSyncToken: .init("removed"),
             receipt: .init("receipt"), hasMore: false, capabilityProfile: "base")
     }
@@ -879,12 +907,12 @@ struct RoomRecoveryCrashTests {
             UUID(uuidString: "00000000-0000-0000-0000-000000000012")!), userID: user)
     }
     private static func page() throws -> ClientGroupEventPage {
-        let payload = try JSONSerialization.data(withJSONObject: [
+        let payload = try testRoomEventPayloadData([
             "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": 1,
             "message_id": "00000000-0000-0000-0000-000000000013", "message_revision": 1,
             "sender_user_id": "00000000-0000-0000-0000-000000000014", "text": "crash-boundary",
             "server_created_at_ms": 1_750_000_000_000
-        ], options: [.sortedKeys])
+        ])
         return try .init(roomID: room, events: [.init(sourceEventID:
             .init("00000000-0000-0000-0000-000000000015"), roomSequence: 1,
             projectionKind: "message", payload: payload)], nextRoomSequence: 1, hasMore: false)

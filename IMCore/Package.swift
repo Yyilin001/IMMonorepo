@@ -21,6 +21,6 @@ let package = Package(
             dependencies: [.product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(name: "IMRealtimeProtocol", dependencies: ["IMCore", .product(name: "SwiftProtobuf", package: "swift-protobuf")]),
-        .testTarget(name: "IMCoreTests", dependencies: ["IMCore"]),
+        .testTarget(name: "IMCoreTests", dependencies: ["IMCore", "IMRealtimeProtocol", .product(name: "SwiftProtobuf", package: "swift-protobuf")]),
     ]
 )

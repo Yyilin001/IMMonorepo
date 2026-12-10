@@ -182,7 +182,7 @@ struct OfflineStartupTests {
         let scope = try #require(try await initialBootstrap.storageScope(for: local))
         let peer = try PublicIdentity(userID: .init(UUID().uuidString), handle: .init("offline_peer"), displayName: "Cached name requires lease", accountKind: .regular)
         try await local.cacheDirectRoomIdentity(roomID: room, publicIdentity: peer, roomCreatedAt: Date(timeIntervalSince1970: 1))
-        let record = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 1, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: [
+        let record = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 1, projectionKind: "message", payload: testRoomEventPayloadData([
             "event_type": "message.accepted", "message_id": UUID().uuidString, "room_id": room.rawValue, "room_sequence": 1, "message_revision": 1,
             "sender_user_id": user.rawValue, "text": "saved text", "server_created_at_ms": 1_750_000_000_000
         ]))

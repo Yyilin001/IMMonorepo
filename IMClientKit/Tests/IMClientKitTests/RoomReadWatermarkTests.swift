@@ -23,7 +23,7 @@ struct RoomReadWatermarkTests {
             let item = try SnapshotProjectionItem(
                 key: .init(projectionKind: "own_read_watermark", entityKey: room.rawValue.lowercased()),
                 sourceEventID: .init(uuid: UUID()), sequence: 3,
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "own_read_watermark", [
                     "room_id": lowercasePayload ? room.rawValue.lowercased() : room.rawValue.uppercased(),
                     "read_through_room_sequence": 42, "recorded_at_ms": 1_750_000_000_000]))
             let fixture = try makeSnapshotFixture(reset: reset, pages: [.init(items: [item])])
@@ -92,7 +92,7 @@ struct RoomReadWatermarkTests {
                     sequence: 1,
                     sourceEventID: .init(uuid: UUID()),
                     projectionKind: "own_read_watermark",
-                    payload: try JSONSerialization.data(withJSONObject: [
+                    payload: try testPersonalSyncPayloadData(projectionKind: "own_read_watermark", [
                         "room_id": room.rawValue,
                         "read_through_room_sequence": 0,
                         "recorded_at_ms": 1_750_000_000_000
@@ -167,7 +167,7 @@ private func watermarkRecord(
         sequence: sequence,
         sourceEventID: .init(uuid: UUID()),
         projectionKind: "own_read_watermark",
-        payload: try JSONSerialization.data(withJSONObject: [
+        payload: try testPersonalSyncPayloadData(projectionKind: "own_read_watermark", [
             "room_id": room.rawValue,
             "read_through_room_sequence": watermark,
             "recorded_at_ms": recordedAtMilliseconds

@@ -9,15 +9,15 @@ public struct UserSyncProjectionMirror: Sendable {
     public let sequence: UInt64
     public let sourceEventID: EventID
     public let projectionKind: String
-    public let payloadJSON: String
+    public let payload: Data
     public let createdAt: Date
 
-    public init(userID: UserID, sequence: UInt64, sourceEventID: EventID, projectionKind: String, payloadJSON: String, createdAt: Date) {
+    public init(userID: UserID, sequence: UInt64, sourceEventID: EventID, projectionKind: String, payload: Data, createdAt: Date) {
         self.userID = userID
         self.sequence = sequence
         self.sourceEventID = sourceEventID
         self.projectionKind = projectionKind
-        self.payloadJSON = payloadJSON
+        self.payload = payload
         self.createdAt = createdAt
     }
 }
@@ -54,17 +54,18 @@ public struct PostgresUserProjectionStore: Sendable {
     ) async throws -> UInt64 {
         guard let userID = UUID(uuidString: record.userID.rawValue),
               let sourceEventID = UUID(uuidString: record.sourceEventID.rawValue),
-              let sequence = Int64(exactly: record.sequence), sequence > 0
+              let sequence = Int64(exactly: record.sequence), sequence > 0,
+              !record.payload.isEmpty
         else { throw RoomWriteStoreError.corruptPersistenceState }
         return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
             if let existing = try await sql.raw("""
-                SELECT user_sync_sequence, payload::text AS payload_json
+                SELECT user_sync_sequence, payload
                 FROM \(unsafeRaw: table("user_projection_effects"))
                 WHERE user_id = \(bind: userID) AND source_event_id = \(bind: sourceEventID)
                   AND projection_kind = \(bind: record.projectionKind)
                 """).first(decoding: CrossStoreMirroredRecordRow.self) {
-                guard existing.userSyncSequence == sequence, existing.payloadJSON == record.payloadJSON else {
+                guard existing.userSyncSequence == sequence, existing.payload == record.payload else {
                     throw RoomWriteStoreError.corruptPersistenceState
                 }
                 return try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
@@ -88,18 +89,18 @@ public struct PostgresUserProjectionStore: Sendable {
                 INSERT INTO \(unsafeRaw: table("user_sync_log"))
                     (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                 VALUES (\(bind: userID), \(bind: sequence), \(bind: sourceEventID), \(bind: record.projectionKind),
-                        \(bind: record.payloadJSON)::jsonb, \(bind: createdAt))
+                        \(bind: record.payload), \(bind: createdAt))
                 ON CONFLICT DO NOTHING
                 """).run()
             // 排序行可能在先前镜像成功后已被压缩。无论如何，
             // 稳定的语义结果才是精确校验重试的持久来源。
             guard let mirrored = try await sql.raw("""
-                SELECT user_sync_sequence, payload::text AS payload_json
+                SELECT user_sync_sequence, payload
                 FROM \(unsafeRaw: table("user_projection_effects"))
                 WHERE user_id = \(bind: userID) AND source_event_id = \(bind: sourceEventID)
                   AND projection_kind = \(bind: record.projectionKind)
                 """).first(decoding: CrossStoreMirroredRecordRow.self),
-                  mirrored.userSyncSequence == sequence, mirrored.payloadJSON == record.payloadJSON
+                  mirrored.userSyncSequence == sequence, mirrored.payload == record.payload
             else { throw RoomWriteStoreError.corruptPersistenceState }
             return try persistenceUnsigned(mirrored.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
         }
@@ -114,7 +115,7 @@ public struct PostgresUserProjectionStore: Sendable {
     ///   - userID: 目标用户。
     ///   - sourceEventID: 源事件标识。
     ///   - projectionKind: 投影类型。
-    ///   - payloadJSON: 投影载荷 JSON。
+    ///   - payload: 确定性二进制投影载荷。
     ///   - createdAt: 投影创建时间。
     /// - Returns: 由目标用户分片新分配的用户同步序号。
     /// - Throws: 标识符非法、时间戳无法编码或持久化状态损坏时抛出。
@@ -122,33 +123,34 @@ public struct PostgresUserProjectionStore: Sendable {
         userID: UserID,
         sourceEventID: EventID,
         projectionKind: String,
-        payloadJSON: String,
+        payload: Data,
         createdAt: Date
     ) async throws -> UInt64 {
         try await projectAllocated(userID: userID, sourceEventID: sourceEventID,
-            projectionKind: projectionKind, payloadJSON: payloadJSON, createdAt: createdAt, persistedCreatedAt: nil)
+            projectionKind: projectionKind, payload: payload, createdAt: createdAt, persistedCreatedAt: nil)
     }
 
     func projectAllocated(
         userID: UserID,
         sourceEventID: EventID,
         projectionKind: String,
-        payloadJSON: String,
+        payload: Data,
         createdAt: Date,
         persistedCreatedAt: PersistenceTimestamp?
     ) async throws -> UInt64 {
         guard let userUUID = UUID(uuidString: userID.rawValue),
-              let eventUUID = UUID(uuidString: sourceEventID.rawValue)
+              let eventUUID = UUID(uuidString: sourceEventID.rawValue),
+              !payload.isEmpty
         else { throw RoomWriteStoreError.corruptPersistenceState }
         return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
             if let existing = try await sql.raw("""
-                SELECT user_sync_sequence, payload::text AS payload_json
+                SELECT user_sync_sequence, payload
                 FROM \(unsafeRaw: table("user_projection_effects"))
                 WHERE user_id = \(bind: userUUID) AND source_event_id = \(bind: eventUUID)
                   AND projection_kind = \(bind: projectionKind)
                 """).first(decoding: CrossStoreMirroredRecordRow.self) {
-                guard existing.payloadJSON == payloadJSON else { throw RoomWriteStoreError.corruptPersistenceState }
+                guard existing.payload == payload else { throw RoomWriteStoreError.corruptPersistenceState }
                 return try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
             }
             let timestamp = try persistedCreatedAt ?? PersistenceTimestamp(date: createdAt)
@@ -165,7 +167,7 @@ public struct PostgresUserProjectionStore: Sendable {
                 INSERT INTO \(unsafeRaw: table("user_sync_log"))
                     (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                 VALUES (\(bind: userUUID), \(bind: sequence.userSyncSequence), \(bind: eventUUID), \(bind: projectionKind),
-                        \(bind: payloadJSON)::jsonb, \(bind: timestamp))
+                        \(bind: payload), \(bind: timestamp))
                 """).run()
             return try persistenceUnsigned(sequence.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
         }
@@ -175,5 +177,5 @@ public struct PostgresUserProjectionStore: Sendable {
 }
 
 private struct CrossStoreSequenceRow: Decodable { let userSyncSequence: Int64; enum CodingKeys: String, CodingKey { case userSyncSequence = "user_sync_sequence" } }
-private struct CrossStoreMirroredRecordRow: Decodable { let userSyncSequence: Int64; let payloadJSON: String; enum CodingKeys: String, CodingKey { case userSyncSequence = "user_sync_sequence", payloadJSON = "payload_json" } }
+private struct CrossStoreMirroredRecordRow: Decodable { let userSyncSequence: Int64; let payload: Data; enum CodingKeys: String, CodingKey { case userSyncSequence = "user_sync_sequence", payload } }
 private struct CrossStoreSequenceOccupantRow: Decodable { let sourceEventID: UUID; let projectionKind: String; enum CodingKeys: String, CodingKey { case sourceEventID = "source_event_id", projectionKind = "projection_kind" } }

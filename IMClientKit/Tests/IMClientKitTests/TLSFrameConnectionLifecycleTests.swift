@@ -407,10 +407,10 @@ struct TLSFrameConnectionLifecycleTests {
         var ready = IMEnvelope()
         ready.protocolVersion = IMProtocolVersion.current
         ready.requestID = 95
-        ready.accountRoomChangesReady.connectionEpoch = epoch.uuidString
+        ready.accountRoomChangesReady.connectionEpoch = epoch.wireBytes
         var notification = IMEnvelope()
         notification.protocolVersion = IMProtocolVersion.current
-        notification.accountRoomResyncRequired.connectionEpoch = epoch.uuidString
+        notification.accountRoomResyncRequired.connectionEpoch = epoch.wireBytes
         func encode(_ envelope: IMEnvelope) throws -> Data {
             try FrameCodec.encode(ProtobufFrameCodec.encode(envelope, frameVersion: UInt8(IMProtocolVersion.current)), limits: limits())
         }
@@ -419,7 +419,7 @@ struct TLSFrameConnectionLifecycleTests {
         await peer.push(bytes)
         _ = try await starting.value
         #expect(try await connection.nextAccountRoomChange() == .resyncRequired(epoch: epoch))
-        notification.accountRoomResyncRequired.connectionEpoch = UUID().uuidString
+        notification.accountRoomResyncRequired.connectionEpoch = UUID().wireBytes
         await peer.push(try encode(notification))
         await #expect(throws: TLSFrameConnectionError.self) { try await connection.nextAccountRoomChange() }
         await connection.disconnect()
@@ -442,7 +442,7 @@ struct TLSFrameConnectionLifecycleTests {
         var ready = IMEnvelope()
         ready.protocolVersion = IMProtocolVersion.current
         ready.requestID = 96
-        ready.accountRoomChangesReady.connectionEpoch = UUID().uuidString
+        ready.accountRoomChangesReady.connectionEpoch = UUID().wireBytes
         await peer.push(try FrameCodec.encode(ProtobufFrameCodec.encode(ready, frameVersion: UInt8(IMProtocolVersion.current)), limits: limits()))
         await peer.waitForCancellation()
         await #expect(throws: TLSFrameConnectionError.notConnected) { try await connection.nextAccountRoomChange() }
@@ -459,7 +459,7 @@ struct TLSFrameConnectionLifecycleTests {
             response.protocolVersion = IMProtocolVersion.current
             response.accountRoomChangesReady.connectionEpoch = starts.withLock { count in
                 count += 1
-                return (count == 1 ? old : next).uuidString
+                return (count == 1 ? old : next).wireBytes
             }
             return response
         })
@@ -473,13 +473,13 @@ struct TLSFrameConnectionLifecycleTests {
         let transport = ProtobufSyncTransport(wire: connection, protocolVersion: UInt8(IMProtocolVersion.current))
         #expect(try await transport.startAccountRoomChanges() == old)
         var reset = IMEnvelope(); reset.protocolVersion = IMProtocolVersion.current
-        reset.accountRoomResyncRequired.connectionEpoch = old.uuidString
+        reset.accountRoomResyncRequired.connectionEpoch = old.wireBytes
         try await peer.push(FrameCodec.encode(ProtobufFrameCodec.encode(reset,
             frameVersion: UInt8(IMProtocolVersion.current)), limits: limits()))
         #expect(try await connection.nextAccountRoomChange() == .resyncRequired(epoch: old))
         #expect(try await transport.startAccountRoomChanges() == next)
         var notification = IMEnvelope(); notification.protocolVersion = IMProtocolVersion.current
-        notification.accountRoomResyncRequired.connectionEpoch = next.uuidString
+        notification.accountRoomResyncRequired.connectionEpoch = next.wireBytes
         try await peer.push(FrameCodec.encode(ProtobufFrameCodec.encode(notification,
             frameVersion: UInt8(IMProtocolVersion.current)), limits: limits()))
         #expect(try await connection.nextAccountRoomChange() == .resyncRequired(epoch: next))
@@ -496,7 +496,7 @@ struct TLSFrameConnectionLifecycleTests {
     }
     @discardableResult
     private func authenticate(_ connection: TLSFrameConnection) async throws -> AuthenticatedClientSession {
-        try await connection.connectAndAuthenticate(accessToken: "fixture-access", deviceID: .init("fixture-device"), supportedCapabilityProfiles: ["base"])
+        try await connection.connectAndAuthenticate(accessToken: "fixture-access", deviceID: .init("00000000-0000-4000-8000-000000000f02"), supportedCapabilityProfiles: ["base"])
     }
 }
 
@@ -571,7 +571,7 @@ actor TLSTestPeer {
             }
             response.protocolVersion = IMProtocolVersion.current
             response.authenticated = .init()
-            response.authenticated.userID = "fixture-user"
+            response.authenticated.userID = testUUIDWireBytes("00000000-0000-4000-8000-000000000f01")
             response.authenticated.deviceID = auth.deviceID
             response.authenticated.selectedCapabilityProfile = "base"
         case .presencePublicationControl(let control):
@@ -628,7 +628,7 @@ actor TLSTestPeer {
         for (revision, generation, state) in transitions {
             var envelope = IMEnvelope(); envelope.protocolVersion = IMProtocolVersion.current
             envelope.realtimeCoverage.scope = scope
-            envelope.realtimeCoverage.scopeID = "00000000-0000-0000-0000-000000000001"
+            envelope.realtimeCoverage.scopeID = testUUIDWireBytes("00000000-0000-0000-0000-000000000001")
             envelope.realtimeCoverage.revision = revision
             envelope.realtimeCoverage.scopeGeneration = generation
             envelope.realtimeCoverage.highWatermark = 7
@@ -642,7 +642,7 @@ actor TLSTestPeer {
 
     func roomProgressReplyAfterReplacement(requestID: UInt64) throws {
         var bytes = Data()
-        let room = "00000000-0000-0000-0000-000000000001"
+        let room = testUUIDWireBytes("00000000-0000-0000-0000-000000000001")
         for (revision, generation, state) in [(UInt64(2), UInt64(1), IMRealtimeCoverage.State.ended), (3, 2, .ready)] {
             var envelope = IMEnvelope(); envelope.protocolVersion = IMProtocolVersion.current
             envelope.realtimeCoverage.scope = .room
@@ -674,12 +674,12 @@ actor TLSTestPeer {
             hint.syncAvailable.highWatermark = 7
         case "group":
             hint.groupEventAvailable = .init()
-            hint.groupEventAvailable.roomID = "fixture-room"
+            hint.groupEventAvailable.roomID = testUUIDWireBytes("00000000-0000-4000-8000-000000000f03")
             hint.groupEventAvailable.highWatermark = 7
         default:
             hint.presenceChanged = .init()
-            hint.presenceChanged.roomID = "fixture-room"
-            hint.presenceChanged.targetUserID = "fixture-user"
+            hint.presenceChanged.roomID = testUUIDWireBytes("00000000-0000-4000-8000-000000000f03")
+            hint.presenceChanged.targetUserID = testUUIDWireBytes("00000000-0000-4000-8000-000000000f01")
         }
         var bytes = try FrameCodec.encode(ProtobufFrameCodec.encode(hint, frameVersion: UInt8(IMProtocolVersion.current)), limits: limits())
         bytes.append(try wireResponse(requestID))

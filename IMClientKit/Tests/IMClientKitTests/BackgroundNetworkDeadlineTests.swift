@@ -16,7 +16,9 @@ struct BackgroundNetworkDeadlineTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: "im-background-deadline-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let server = try DeadlineSocketServer(phase: phase)
+        let userID = try UserID("00000000-0000-4000-8000-000000000d01")
+        let deviceID = try DeviceID("00000000-0000-4000-8000-000000000d02")
+        let server = try DeadlineSocketServer(phase: phase, userID: userID)
         let port = try await server.start()
         let limits = try FrameLimits(maximumPayloadBytes: 65_536, acceptedVersions: [0, UInt8(IMProtocolVersion.current)])
         let wire: TLSFrameConnection
@@ -31,7 +33,7 @@ struct BackgroundNetworkDeadlineTests {
                 NetworkTLSByteConnection(connection: NWConnection(host: "127.0.0.1", port: port, using: .tcp), queue: .global())
             }, frameLimits: limits)
         }
-        let credentials = DeadlineCredentialStore(record: .init(credentials: try .init(userID: .init("deadline-user"), deviceID: .init("deadline-device"), accessToken: "fixture-access", accessTokenExpiresAt: Date().addingTimeInterval(3600), refreshCredential: "fixture-refresh")))
+        let credentials = DeadlineCredentialStore(record: .init(credentials: try .init(userID: userID, deviceID: deviceID, accessToken: "fixture-access", accessTokenExpiresAt: Date().addingTimeInterval(3600), refreshCredential: "fixture-refresh")))
         let auth = AuthSession(credentialStore: credentials, transport: DeadlineUnusedRefresh())
         let coordinator = RealtimeSessionCoordinator(authSession: auth, connection: wire, supportedCapabilityProfiles: ["base"])
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "main.sqlite"), installationBinding: .init(value: UUID()))
@@ -87,8 +89,9 @@ private struct DeadlineUnusedRefresh: AuthTransport {
 private actor DeadlineSocketServer {
     private let listener: NWListener
     private let phase: DeadlinePhase
-    private let payload: Data
-    private let eventID = UUID().uuidString
+    private let userID: UserID
+    private let payload: IMPersonalSyncPayload
+    private let eventID = UUID().wireBytes
     private var stalled = true
     private var stopped = false
     private var connections: [UUID: NetworkTLSByteConnection] = [:]
@@ -96,12 +99,13 @@ private actor DeadlineSocketServer {
     private(set) var observedStall = false
     private(set) var closedConnections = 0
 
-    init(phase: DeadlinePhase) throws {
+    init(phase: DeadlinePhase, userID: UserID) throws {
         self.phase = phase
+        self.userID = userID
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
-        payload = try JSONSerialization.data(withJSONObject: [
+        payload = try testPersonalSyncPayload(projectionKind: "contact_alias", [
             "target_user_id": UUID().uuidString, "revision": 1,
         ])
     }
@@ -173,7 +177,7 @@ private actor DeadlineSocketServer {
         case .authenticate(let authentication):
             current = .authenticate
             response.authenticated = .init()
-            response.authenticated.userID = "deadline-user"
+            response.authenticated.userID = try userID.requireWireBytes()
             response.authenticated.deviceID = authentication.deviceID
             response.authenticated.selectedCapabilityProfile = "base"
         case .presencePublicationControl(let control):
@@ -189,7 +193,6 @@ private actor DeadlineSocketServer {
             response.syncBatch.records = [.init()]
             response.syncBatch.records[0].userSyncSequence = 1
             response.syncBatch.records[0].sourceEventID = eventID
-            response.syncBatch.records[0].projectionKind = "contact_alias"
             response.syncBatch.records[0].payload = payload
         case .syncAck:
             current = .ack

@@ -35,16 +35,21 @@ struct AuthorPresentationInbox: Sendable {
     /// Capture the exact local view at request registration, before any socket
     /// suspension. Arbitrary callers cannot supply a nonce with no causal start.
     func requestedView(_ request: IMAuthorPresentationStart) throws -> AuthorPresentationView {
-        guard let view, view.renewBy > .now, request.streamID == view.streamID.uuidString, request.messageRoomIds == view.messageRoomIDs.map(\.rawValue),
-              UUID(uuidString: request.viewID) == view.viewID else {
+        guard let view, view.renewBy > .now,
+              let decoded = try? AuthorPresentationWireCodec.decode(start: request),
+              decoded.streamID == view.streamID,
+              decoded.viewID == view.viewID,
+              decoded.messageRoomIDs == view.messageRoomIDs else {
             throw TLSFrameConnectionError.unexpectedResponse
         }
         return view
     }
 
     mutating func confirm(_ requested: AuthorPresentationView, response: IMAuthorPresentationStart) throws {
-        guard response.streamID == requested.streamID.uuidString, response.messageRoomIds == requested.messageRoomIDs.map(\.rawValue),
-              UUID(uuidString: response.viewID) == requested.viewID else {
+        guard let decoded = try? AuthorPresentationWireCodec.decode(start: response),
+              decoded.streamID == requested.streamID,
+              decoded.viewID == requested.viewID,
+              decoded.messageRoomIDs == requested.messageRoomIDs else {
             throw TLSFrameConnectionError.unexpectedResponse
         }
         // An older response is correlated but cannot reactivate a departed page.
@@ -52,16 +57,30 @@ struct AuthorPresentationInbox: Sendable {
         subscribed = true
     }
 
+    mutating func accept(_ wire: IMAuthorPresentationDelta, byteCount: Int) throws {
+        let decoded: AuthorPresentationDelta
+        do {
+            decoded = try AuthorPresentationWireCodec.decode(delta: wire)
+        } catch {
+            throw TLSFrameConnectionError.unexpectedResponse
+        }
+        try acceptDecoded(decoded, byteCount: byteCount)
+    }
+
     mutating func accept(_ payload: Data) throws {
         let decoded = try AuthorPresentationDelta.decode(payload)
+        try acceptDecoded(decoded, byteCount: payload.count)
+    }
+
+    private mutating func acceptDecoded(_ decoded: AuthorPresentationDelta, byteCount: Int) throws {
         guard decoded.streamID == streamID, decoded.actorUserID == actorUserID,
               decoded.deviceID == deviceID else { throw TLSFrameConnectionError.unexpectedResponse }
         guard subscribed, let view, decoded.viewID == view.viewID,
               let value = try receiver.receive(decoded, for: view, at: .now), !value.entries.isEmpty else { return }
-        while !queue.isEmpty && (queue.count >= Self.maximumFrames || queuedBytes + payload.count > Self.maximumBytes) {
+        while !queue.isEmpty && (queue.count >= Self.maximumFrames || queuedBytes + byteCount > Self.maximumBytes) {
             queuedBytes -= queue.removeFirst().bytes
         }
-        queue.append((value, payload.count)); queuedBytes += payload.count
+        queue.append((value, byteCount)); queuedBytes += byteCount
     }
 
     mutating func next(for expected: AuthorPresentationView) throws -> ReceivedAuthorPresentationDelta? {

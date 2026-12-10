@@ -12,21 +12,26 @@ struct LocalGroupAvatarEffect {
     let digest: Data
 
     init(record: ClientSyncRecord, expectedRoomSequence: UInt64? = nil, expectedRoomID: RoomID? = nil) throws {
-        struct Wire: Decodable {
-            let event_type: String; let room_id: String; let revision: Int64
-            let room_sequence: Int64; let server_created_at_ms: Int64
-        }
         do {
-            guard let object = try JSONSerialization.jsonObject(with: record.payload) as? [String: Any],
-                  Set(object.keys) == ["event_type", "room_id", "revision", "room_sequence", "server_created_at_ms"]
+            guard record.projectionKind == "group_capability" else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+            guard case .groupAvatarChanged(let wire)? = envelope.kind,
+                  let revSigned = Int64(exactly: wire.revision),
+                  let seqSigned = Int64(exactly: wire.roomSequence),
+                  expectedRoomSequence == nil || expectedRoomSequence == wire.roomSequence
             else { throw ClientProjectionError.invalidMessagePayload }
-            let wire = try JSONDecoder().decode(Wire.self, from: record.payload)
-            guard record.projectionKind == "group_capability", wire.event_type == "group.avatar_changed",
-                  expectedRoomSequence == nil || expectedRoomSequence == UInt64(exactly: wire.room_sequence)
-            else { throw ClientProjectionError.invalidMessagePayload }
-            try self.init(sourceEventID: record.sourceEventID, roomID: .init(wire.room_id), revision: wire.revision,
-                roomSequence: wire.room_sequence, updatedAtMilliseconds: wire.server_created_at_ms)
-            guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
+            try self.init(
+                sourceEventID: record.sourceEventID,
+                roomID: RoomID(wireBytes: wire.roomID),
+                revision: revSigned,
+                roomSequence: seqSigned,
+                updatedAtMilliseconds: wire.serverCreatedAtMs
+            )
+            guard expectedRoomID == nil || expectedRoomID == roomID else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
         } catch { throw ClientProjectionError.invalidMessagePayload }
     }
 

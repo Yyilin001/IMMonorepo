@@ -3,11 +3,13 @@ import FluentKit
 import IMActorContracts
 import IMActorRuntime
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServer
 @testable import IMServerApplication
 @testable import IMServerContracts
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 extension PostgresRoomWriteStoreIntegrationTests {
@@ -263,18 +265,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             WHERE source_room_id=\(bind: rooms[0].uuidValue!) AND user_id=\(bind: memberTwoUUID)
                               AND projection_kind='direct_room_profile'
                             """).first(decoding: WarmMutationCount.self)?.value == initialProfileEvents)
-                        let restoredCapabilityEvents = try await ownerSQL.raw("""
-                            SELECT count(*)::bigint AS value FROM im.user_state_event_outbox
+                        struct OutboxPayloadRow: Decodable { let payload: Data }
+                        let capabilityRows = try await ownerSQL.raw("""
+                            SELECT payload FROM im.user_state_event_outbox
                             WHERE source_room_id=\(bind: rooms[0].uuidValue!) AND user_id=\(bind: senderUUID)
-                              AND projection_kind='direct_sending_capability' AND payload->>'can_send'='true'
-                            """).first(decoding: WarmMutationCount.self)?.value
-                        #expect(restoredCapabilityEvents == 2)
-                        let restrictedCapabilityEvents = try await ownerSQL.raw("""
-                            SELECT count(*)::bigint AS value FROM im.user_state_event_outbox
-                            WHERE source_room_id=\(bind: rooms[0].uuidValue!) AND user_id=\(bind: senderUUID)
-                              AND projection_kind='direct_sending_capability' AND payload->>'can_send'='false'
-                            """).first(decoding: WarmMutationCount.self)?.value
-                        #expect(restrictedCapabilityEvents == 1)
+                              AND projection_kind='direct_sending_capability'
+                            """).all(decoding: OutboxPayloadRow.self)
+                        let capabilityFlags = try capabilityRows.map {
+                            try IMPersonalSyncPayload(serializedBytes: $0.payload).directSendingCapability.canSend
+                        }
+                        #expect(capabilityFlags.filter { $0 }.count == 2)
+                        #expect(capabilityFlags.filter { !$0 }.count == 1)
                         // Restriction hints downgrade the sender's presentation.
                         // A later accepted send publishes the restored capability.
                         for (isOwner, table) in renamed {

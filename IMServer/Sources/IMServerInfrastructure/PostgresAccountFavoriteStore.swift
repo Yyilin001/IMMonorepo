@@ -1,6 +1,7 @@
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import IMServerContracts
 import SQLKit
 
@@ -21,11 +22,12 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
     }
     private func fetch(_ owner: UUID, _ id: UUID, _ sql: any SQLDatabase) async throws -> FavoriteSnapshot? {
         guard let row = try await sql.raw("""
-            SELECT payload::text AS value FROM im.account_favorite_snapshots
+            SELECT payload AS value FROM im.account_favorite_snapshots
             WHERE account_id=\(bind: owner) AND favorite_id=\(bind: id)
-            """).first(decoding: Payload.self) else { return nil }
+            """).first(decoding: BinaryPayload.self) else { return nil }
         guard let data = row.value else { throw FavoriteStoreError.deleted }
-        return try ServerJSON.decode(FavoriteSnapshot.self, from: Data(data.utf8))
+        let wire = try IMFavoriteSnapshotPayload(serializedBytes: data)
+        return try RealtimeWirePrimitivesCodec.decode(favoriteSnapshot: wire)
     }
     public func read(account: UserID, id: UUID) async throws -> FavoriteSnapshot {
         guard let owner = account.uuidValue else { throw FavoriteStoreError.invalid }
@@ -100,10 +102,10 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
             let snapshot = FavoriteSnapshot(id: id, source: source, senderName: body.sender, sourceName: body.title, text: body.text,
                 entities: entities, attachments: attachments, messageTimeMS: Int64((body.sent.timeIntervalSince1970*1000).rounded()),
                 savedAtMS: savedMS.value, mentions: mentions, replyPreview: replyPreview)
-            let json = String(decoding: try ServerJSON.encode(snapshot), as: UTF8.self)
+            let snapshotPayload = try RealtimeWirePrimitivesCodec.encode(favoriteSnapshot: snapshot).serializedDeterministicData()
             try await sql.raw("""
                 INSERT INTO im.account_favorite_snapshots(account_id,favorite_id,saved_at_ms,payload)
-                VALUES(\(bind: owner),\(bind: id),\(bind: snapshot.savedAtMS),\(bind: json)::jsonb)
+                VALUES(\(bind: owner),\(bind: id),\(bind: snapshot.savedAtMS),\(bind: snapshotPayload))
                 """).run()
             for (ordinal, asset) in attachments.enumerated() {
                 guard let media = asset.mediaID.uuidValue else { throw FavoriteStoreError.corrupt }
@@ -151,37 +153,56 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
     public func page(account: UserID, before: FavoriteCursor?, limit: Int) async throws -> FavoritePage {
         guard let owner = account.uuidValue, (1...100).contains(limit) else { throw FavoriteStoreError.invalid }
         let predicate: SQLQueryString = before.map { "AND (saved_at_ms,favorite_id)<(\(bind: $0.savedAtMS),\(bind: $0.id))" } ?? ""
-        guard let result = try await sql(database).raw("""
-            SELECT COALESCE((SELECT next_sequence FROM im.user_sync_sequences WHERE user_id=\(bind: owner)),0) AS watermark,
-                   COALESCE(jsonb_agg(q.payload ORDER BY q.saved_at_ms DESC,q.favorite_id DESC),'[]'::jsonb)::text AS items
-            FROM (SELECT payload,saved_at_ms,favorite_id FROM im.account_favorite_snapshots
-                  WHERE account_id=\(bind: owner) AND payload IS NOT NULL \(predicate)
-                  ORDER BY saved_at_ms DESC,favorite_id DESC LIMIT \(bind: limit + 1)) q
-            """).first(decoding: PageRow.self) else { throw FavoriteStoreError.corrupt }
-        let rows = try ServerJSON.decode([FavoriteSnapshot].self, from: Data(result.items.utf8))
+        let rawRows = try await sql(database).raw("""
+            WITH wm AS MATERIALIZED (
+                SELECT COALESCE((SELECT next_sequence FROM im.user_sync_sequences WHERE user_id=\(bind: owner)),0) AS watermark
+            ), q AS MATERIALIZED (
+                SELECT payload, saved_at_ms, favorite_id
+                FROM im.account_favorite_snapshots
+                WHERE account_id=\(bind: owner) AND payload IS NOT NULL \(predicate)
+                ORDER BY saved_at_ms DESC, favorite_id DESC
+                LIMIT \(bind: limit + 1)
+            )
+            SELECT wm.watermark, q.payload
+            FROM wm LEFT JOIN q ON TRUE
+            ORDER BY q.saved_at_ms DESC NULLS LAST, q.favorite_id DESC NULLS LAST
+            """).all(decoding: PageRow.self)
+        guard let watermark = rawRows.first?.watermark else { throw FavoriteStoreError.corrupt }
+        let rows = try rawRows.compactMap { row -> FavoriteSnapshot? in
+            guard let payload = row.payload else { return nil }
+            let wire = try IMFavoriteSnapshotPayload(serializedBytes: payload)
+            return try RealtimeWirePrimitivesCodec.decode(favoriteSnapshot: wire)
+        }
         let items = Array(rows.prefix(limit))
         let cursor = rows.count > limit ? items.last.map { FavoriteCursor(savedAtMS: $0.savedAtMS, id: $0.id) } : nil
-        return .init(items: items, next: cursor, watermark: result.watermark)
+        return .init(items: items, next: cursor, watermark: watermark)
     }
 
     private func append(_ owner: UUID, _ change: FavoriteSnapshotChange, _ sql: any SQLDatabase) async throws {
-        let json = String(decoding: try ServerJSON.encode(change), as: UTF8.self)
+        var wire = IMPersonalSyncPayload()
+        wire.favoriteSnapshot = try RealtimeWirePrimitivesCodec.encode(favoriteChange: change)
+        let syncPayloadData = try wire.serializedDeterministicData()
+        guard syncPayloadData.count <= SnapshotProjectionV3Codec.maximumItemBytes else {
+            throw FavoriteStoreError.tooLarge
+        }
         let row = try await sql.raw("""
             WITH reserved AS (
                 INSERT INTO im.user_sync_sequences(user_id,next_sequence) VALUES(\(bind: owner),1)
-                ON CONFLICT(user_id) DO UPDATE SET next_sequence=user_sync_sequences.next_sequence+1 RETURNING next_sequence
+                ON CONFLICT(user_id) DO UPDATE SET next_sequence=user_sync_sequences.next_sequence+1
+                WHERE user_sync_sequences.next_sequence < \(bind: Int64.max)
+                RETURNING next_sequence
             ) INSERT INTO im.user_sync_log(user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at)
-            SELECT \(bind: owner),next_sequence,\(bind: UUID()),'favorite_snapshot',\(bind: json)::jsonb,clock_timestamp() FROM reserved
-            WHERE octet_length((\(bind: json)::jsonb)::text)<=\(bind: SnapshotProjectionV3Codec.maximumItemBytes)
+            SELECT \(bind: owner),next_sequence,\(bind: UUID()),'favorite_snapshot',\(bind: syncPayloadData),clock_timestamp() FROM reserved
             RETURNING user_sync_sequence
             """).first()
-        guard row != nil else { throw FavoriteStoreError.tooLarge }
+        guard row != nil else { throw FavoriteStoreError.corrupt }
     }
     private struct Body: Decodable { let revision: Int64; let text, entities, title, sender: String; let sent: Date; let reply: UUID? }
     private struct Mention: Decodable { let target: UUID? }
     private struct Payload: Decodable { let value: String? }
+    private struct BinaryPayload: Decodable { let value: Data? }
     private struct Counter: Decodable { let value: Int64 }
-    private struct PageRow: Decodable { let watermark: Int64; let items: String }
+    private struct PageRow: Decodable { let watermark: Int64; let payload: Data? }
     private struct MediaRef: Decodable { let media: UUID }
     private struct Asset: Decodable { let media: UUID; let name, mime: String; let bytes: Int64 }
 }

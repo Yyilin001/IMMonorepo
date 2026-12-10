@@ -3288,7 +3288,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             hello.clientHello = .init()
             hello.clientHello.supportedProtocolVersions = [benchmarkWireVersion]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
-            hello.clientHello.deviceID = credential.deviceID
+            hello.clientHello.deviceID = try credential.deviceID.requireUUID().wireBytes
             hello.clientHello.supportedFrameCompressions = [.zlib]
             hello.clientHello.supportsMessageSendOperations = true
             try write(hello, frameVersion: 0, context: context)
@@ -3392,8 +3392,10 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 syncRequested = true
                 try startSyncIfNeeded(context: context)
             case .groupEventAvailable(let hint):
+                guard let hintRoomUUID = try? UUID(wireBytes: hint.roomID) else { return }
+                let hintRoomID = RoomID(uuid: hintRoomUUID).rawValue
                 guard roomLogReads, roomLogReadTrigger == .availabilityHint,
-                      hint.roomID == activeRoomLogRoomID
+                      hintRoomID == activeRoomLogRoomID
                 else { return }
                 if roomNotificationLossCanary {
                     // Fault injection drops the actual foreground notification
@@ -3401,30 +3403,34 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                     statistics.recordRoomNotificationDiscarded()
                     return
                 }
-                acceptedRoomHintWitnesses[hint.roomID] = .init(highWatermark: hint.highWatermark,
-                    roomSequence: hint.roomSequence,
+                let hintRoomSequence = hint.hasSingleEvent ? hint.singleEvent.roomSequence : (hint.liveEvents.last?.roomSequence ?? 0)
+                acceptedRoomHintWitnesses[hintRoomID] = .init(highWatermark: hint.highWatermark,
+                    roomSequence: hintRoomSequence,
                     atUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000), monotonicAt: .now())
-                let previous = roomEventAnnouncedHighWatermarks[hint.roomID, default: 0]
-                roomEventAnnouncedHighWatermarks[hint.roomID] = max(previous, hint.highWatermark)
+                let previous = roomEventAnnouncedHighWatermarks[hintRoomID, default: 0]
+                roomEventAnnouncedHighWatermarks[hintRoomID] = max(previous, hint.highWatermark)
                 statistics.recordRoomEventAvailabilityHint()
                 if !hint.liveEvents.isEmpty {
                     for event in hint.liveEvents {
                         guard event.roomSequence > 0, event.roomSequence <= hint.highWatermark,
                               event.roomSequence <= UInt64(Int64.max),
-                              !event.sourceEventID.isEmpty, !event.projectionKind.isEmpty,
-                              !event.payload.isEmpty else { continue }
-                        observeVisibilityBody(event.payload, roomID: hint.roomID, sequence: event.roomSequence, source: .realtimePush)
-                        receiveRoomLiveSequence(event.roomSequence, roomID: hint.roomID)
+                              (try? UUID(wireBytes: event.sourceEventID)) != nil,
+                              event.hasPayload, event.payload.kind != nil else { continue }
+                        observeVisibilityBody(event.payload, roomID: hintRoomID, sequence: event.roomSequence, source: .realtimePush)
+                        receiveRoomLiveSequence(event.roomSequence, roomID: hintRoomID)
                     }
-                } else if hint.roomSequence > 0, hint.roomSequence <= hint.highWatermark,
-                          hint.roomSequence <= UInt64(Int64.max),
-                          !hint.sourceEventID.isEmpty, !hint.projectionKind.isEmpty,
-                          !hint.eventPayload.isEmpty {
-                    observeVisibilityBody(hint.eventPayload, roomID: hint.roomID, sequence: hint.roomSequence, source: .realtimePush)
-                    receiveRoomLiveSequence(hint.roomSequence, roomID: hint.roomID)
+                } else if hint.hasSingleEvent {
+                    let event = hint.singleEvent
+                    if event.roomSequence > 0, event.roomSequence <= hint.highWatermark,
+                       event.roomSequence <= UInt64(Int64.max),
+                       (try? UUID(wireBytes: event.sourceEventID)) != nil,
+                       event.hasPayload, event.payload.kind != nil {
+                        observeVisibilityBody(event.payload, roomID: hintRoomID, sequence: event.roomSequence, source: .realtimePush)
+                        receiveRoomLiveSequence(event.roomSequence, roomID: hintRoomID)
+                    }
                 }
-                cancelRoomEventRecoveryGraceIfCaughtUp(roomID: hint.roomID)
-                try acceptRoomRecoveryTarget(roomID: hint.roomID, highWatermark: hint.highWatermark,
+                cancelRoomEventRecoveryGraceIfCaughtUp(roomID: hintRoomID)
+                try acceptRoomRecoveryTarget(roomID: hintRoomID, highWatermark: hint.highWatermark,
                     context: context, recordMetadataGap: true)
             default:
                 break
@@ -3461,7 +3467,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             authenticate.protocolVersion = benchmarkWireVersion
             authenticate.authenticate = .init()
             authenticate.authenticate.accessToken = credential.accessToken
-            authenticate.authenticate.deviceID = credential.deviceID
+            authenticate.authenticate.deviceID = try credential.deviceID.requireUUID().wireBytes
             try write(authenticate, frameVersion: UInt8(benchmarkWireVersion), context: context)
 
         case .awaitingAuthentication:
@@ -3483,7 +3489,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 }
                 throw LoadError.unexpectedResponse
             }
-            guard response.deviceID == credential.deviceID else {
+            guard (try? UUID(wireBytes: response.deviceID)) == UUID(uuidString: credential.deviceID) else {
                 FileHandle.standardError.write(Data(
                     "authentication response device mismatch\n".utf8
                 ))
@@ -3563,9 +3569,8 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             case .readReceipt(let sent, let roomID, let requestedSequence):
                 readReceiptInFlightRooms.remove(roomID)
                 guard case .readReceiptRecorded(let response)? = envelope.body,
-                      response.roomID == roomID,
-                      UUID(uuidString: response.userID)
-                        == UUID(uuidString: credential.userID),
+                      (try? UUID(wireBytes: response.roomID)) == UUID(uuidString: roomID),
+                      (try? UUID(wireBytes: response.userID)) == UUID(uuidString: credential.userID),
                       response.readThroughRoomSequence >= requestedSequence
                 else { throw LoadError.unexpectedResponse }
                 readReceiptAcknowledgedSequences[roomID] = max(
@@ -3639,7 +3644,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                 roomEventPullRooms.remove(roomID)
                 roomEventPullRetryCounts.removeValue(forKey: roomID)
                 guard case .groupEventPage(let page)? = envelope.body,
-                      page.roomID == roomID,
+                      (try? UUID(wireBytes: page.roomID)) == UUID(uuidString: roomID),
                       page.nextRoomSequence >= requestedAfterRoomSequence,
                       page.events.count <= 100,
                       page.events.first.map({ $0.roomSequence > requestedAfterRoomSequence }) ?? true,
@@ -3647,7 +3652,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                       (page.events.last?.roomSequence ?? requestedAfterRoomSequence) == page.nextRoomSequence
                 else { throw LoadError.unexpectedResponse }
                 let currentCursor = roomEventCursors[roomID, default: 0]
-                for event in page.events {
+                for event in page.events where event.hasPayload {
                     observeVisibilityBody(event.payload, roomID: roomID, sequence: event.roomSequence, source: .recoveryPage)
                 }
                 if page.nextRoomSequence <= currentCursor {
@@ -3672,12 +3677,13 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                     ))
                     throw LoadError.unexpectedResponse
                 }
-                guard subscription.roomID == roomID,
+                let subscribedRoomID = (try? RoomID(wireBytes: subscription.roomID))?.rawValue
+                guard subscribedRoomID == roomID,
                       roomEventCursorSubscriptionInFlightRoom == roomID,
                       requestedRoomCoverageID == roomID
                 else {
                     FileHandle.standardError.write(Data(
-                        "protocol mismatch expected=group_event_subscribed room_match=\(subscription.roomID == roomID) pending_match=\(roomEventCursorSubscriptionInFlightRoom == roomID)\n".utf8
+                        "protocol mismatch expected=group_event_subscribed room_match=\(subscribedRoomID == roomID) pending_match=\(roomEventCursorSubscriptionInFlightRoom == roomID)\n".utf8
                     ))
                     throw LoadError.unexpectedResponse
                 }
@@ -3884,11 +3890,12 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
     }
 
     private func observeCoverage(_ value: IMRealtimeCoverage) {
+        let decodedScopeUUID = try? UUID(wireBytes: value.scopeID)
         func reject(_ reason: String) {
             ignoredCoverageFrames += 1
             ignoredCoverageReasons[reason, default: 0] += 1
             lastIgnoredCoverageFrame = .init(rejection: reason, scope: value.scope.rawValue,
-                scopeID: value.scopeID, generation: value.scopeGeneration, revision: value.revision,
+                scopeID: decodedScopeUUID?.uuidString ?? value.scopeID.base64EncodedString(), generation: value.scopeGeneration, revision: value.revision,
                 state: value.state.rawValue, reason: value.reason.rawValue,
                 observedAtUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000))
         }
@@ -3903,8 +3910,8 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             scope = "room"; expectedID = requestedRoomCoverageID
         default: reject("scope_not_requested"); return
         }
-        guard UUID(uuidString: value.scopeID) != nil,
-              UUID(uuidString: value.scopeID) == UUID(uuidString: expectedID) else { reject("scope_id_mismatch"); return }
+        guard let decodedScopeUUID,
+              decodedScopeUUID == UUID(uuidString: expectedID) else { reject("scope_id_mismatch"); return }
         guard value.revision > (coverageRevisions[scope] ?? 0) else { reject("stale_revision"); return }
         guard value.scopeGeneration >= (observedCoverage[scope]?.generation ?? 0) else { reject("stale_generation"); return }
         let state: String
@@ -3991,8 +3998,9 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             statistics.recordRoomProgressState(accepted: false, recovery: false); return
         }
         for value in values {
+            let progressRoomUUID = try? UUID(wireBytes: value.roomID)
             if let room = activeRoomLogRoomID, requestedRoomCoverageID == room,
-               UUID(uuidString: value.roomID) == UUID(uuidString: room) {
+               progressRoomUUID == UUID(uuidString: room) {
                 // Observe the server's claim before the existing acceptance checks.
                 // In particular, Ready here cannot replace a missing coverage frame.
                 lastServerRoomProgress = .init(ready: value.ready, generation: value.scopeGeneration,
@@ -4003,7 +4011,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
                   let room = activeRoomLogRoomID, requestedRoomCoverageID == room,
                   let coverage = observedCoverage["room"], coverage.state == "ready",
                   value.ready, value.scopeGeneration == coverage.generation,
-                  UUID(uuidString: value.roomID) == UUID(uuidString: room),
+                  progressRoomUUID == UUID(uuidString: room),
                   value.highWatermark <= UInt64(Int64.max), value.appliedRoomSequence <= value.highWatermark else {
                 statistics.recordRoomProgressState(accepted: false, recovery: false); continue
             }
@@ -4027,12 +4035,16 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         else { roomEventLiveSequences[roomID] = live }
         roomEventCursors[roomID] = drainAcceptedRoomSequences(roomID: roomID, through: through)
     }
-    private func observeVisibilityBody(_ data: Data, roomID: String, sequence: UInt64,
+    private func observeVisibilityBody(_ payload: IMRoomEventPayload, roomID: String, sequence: UInt64,
                                       source: LoadVisibilityObservation.BodySource) {
         BenchmarkDeliveryTrace.record(source == .realtimePush ? "live" : "pull", roomID, sequence, credential.userID)
         guard let domain = statistics.visibilityClockDomain, let runID = statistics.visibilityRunID,
-              let stamp = LoadVisibilityStamp.fromMessagePayload(data, roomID: roomID,
-                  sequence: sequence, excludingSender: credential.userID) else { return }
+              case .messageAccepted(let accepted)? = payload.kind,
+              accepted.roomSequence == sequence,
+              let room = UUID(uuidString: roomID), (try? UUID(wireBytes: accepted.roomID)) == room,
+              let sender = try? UUID(wireBytes: accepted.senderUserID),
+              let own = UUID(uuidString: credential.userID), sender != own,
+              let stamp = LoadVisibilityStamp(text: accepted.text) else { return }
         var observed = visibilityObservations[roomID] ?? .init(clockDomain: domain, runID: runID)
         let result = observed.remember(stamp, sequence: sequence,
             after: roomEventCursors[roomID, default: 0], at: NIODeadline.now().uptimeNanoseconds, source: source)
@@ -4100,7 +4112,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         if roomLogReads, let room = activeRoomLogRoomID, requestedRoomCoverageID == room,
            let coverage = observedCoverage["room"], coverage.state == "ready" {
             // This is the loader's simulated applied cursor, not GRDB evidence.
-            var report = IMGroupEventProgress(); report.roomID = room
+            var report = IMGroupEventProgress(); report.roomID = try room.requireUUID().wireBytes
             report.scopeGeneration = coverage.generation
             report.appliedRoomSequence = roomEventCursors[room, default: 0]
             heartbeat.heartbeat.roomProgress = [report]
@@ -4269,7 +4281,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         request.requestID = requestID
         request.protocolVersion = benchmarkWireVersion
         request.groupEventSubscribe = .init()
-        request.groupEventSubscribe.roomID = roomID
+        request.groupEventSubscribe.roomID = try roomID.requireUUID().wireBytes
         pendingRequests[requestID] = .roomEventSubscribe(roomID: roomID)
         try write(request, frameVersion: UInt8(benchmarkWireVersion), context: context)
         if requestedRoomCoverageID != roomID {
@@ -4363,7 +4375,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         if actualAction != .submit {
             let query = try MessageSendOperationRecoveryRequest(identity: operation.identity,
                 fingerprint: operation.fingerprint, domainFingerprint: operation.command.command.fingerprint)
-            request.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery: query)
+            request.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery: query)
         } else { request.messageSendOperation = try MessageSendOperationWireCodec.encode(command: operation.command) }
         if operation.retryTiming.pending != nil { operation.retryTiming.finishWait(at: .now()) }
         operation.attempts += 1; operation.wireRequestID = requestID; operation.lastWireAction = actualAction
@@ -4588,8 +4600,8 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         request.requestID = requestID
         request.protocolVersion = benchmarkWireVersion
         request.recordReadReceipt = .init()
-        request.recordReadReceipt.roomID = roomID
-        request.recordReadReceipt.operationID = UUID().uuidString
+        request.recordReadReceipt.roomID = try roomID.requireUUID().wireBytes
+        request.recordReadReceipt.operationID = UUID().wireBytes
         request.recordReadReceipt.readThroughRoomSequence = roomSequence
         pendingRequests[requestID] = .readReceipt(
             sent: .now(), roomID: roomID, roomSequence: roomSequence
@@ -4798,7 +4810,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         request.requestID = requestID
         request.protocolVersion = benchmarkWireVersion
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = roomID
+        request.groupEventPull.roomID = try roomID.requireUUID().wireBytes
         request.groupEventPull.afterRoomSequence = afterRoomSequence
         request.groupEventPull.pageSize = 100
         pendingRequests[requestID] = .roomEventPull(
@@ -4859,6 +4871,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             return
         }
         let roomIDs = Array(directRoomIDs.prefix(32))
+        let wireRoomIDs = try roomIDs.map { try $0.requireUUID().wireBytes }
         let requestID = takeRequestID()
         var request = IMEnvelope()
         request.requestID = requestID
@@ -4866,10 +4879,10 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         switch kind {
         case .roomSyncState:
             request.roomSyncStateBatch = .init()
-            request.roomSyncStateBatch.roomIds = roomIDs
+            request.roomSyncStateBatch.roomIds = wireRoomIDs
         case .roomLatestVisible:
             request.roomLatestVisibleBatch = .init()
-            request.roomLatestVisibleBatch.roomIds = roomIDs
+            request.roomLatestVisibleBatch.roomIds = wireRoomIDs
         }
         pendingRequests[requestID] = .recovery(kind: kind, sent: .now(), roomIDs: roomIDs)
         recoveryInFlightRequestID = requestID
@@ -4914,11 +4927,11 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             guard case .roomSyncStateBatchResult(let response)? = body,
                   response.rooms.count == roomIDs.count else { throw LoadError.unexpectedResponse }
             for item in response.rooms {
-                guard let room = UUID(uuidString: item.roomID), expected.contains(room),
+                guard let room = try? UUID(wireBytes: item.roomID), expected.contains(room),
                       seen.insert(room).inserted else { throw LoadError.unexpectedResponse }
                 switch item.result {
                 case .state(let state)?:
-                    guard UUID(uuidString: state.roomID) == room else {
+                    guard (try? UUID(wireBytes: state.roomID)) == room else {
                         throw LoadError.unexpectedResponse
                     }
                     successful += 1
@@ -4933,7 +4946,7 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
             guard case .roomLatestVisibleBatchResult(let response)? = body,
                   response.rooms.count == roomIDs.count else { throw LoadError.unexpectedResponse }
             for item in response.rooms {
-                guard let room = UUID(uuidString: item.roomID), expected.contains(room),
+                guard let room = try? UUID(wireBytes: item.roomID), expected.contains(room),
                       seen.insert(room).inserted else { throw LoadError.unexpectedResponse }
                 switch item.result {
                 case .snapshot?:

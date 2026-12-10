@@ -16,18 +16,18 @@ struct RoomLatestVisibleCommandServiceTests {
                     revision: 1, preview: String(repeating: "😀", count: 128), mediaCount: 0, createdAt: .now))))
         })
         let service = try RoomLatestVisibleCommandService(reader: LatestCommandFixture(values: values), maximumResponseBytes: 8192)
-        var request = IMRoomLatestVisibleBatch(); request.roomIds = ids.map(\.rawValue)
+        var request = IMRoomLatestVisibleBatch(); request.roomIds = try ids.map { try $0.requireWireBytes() }
         let response = try await service.batch(request, actorUserID: .init(uuid: UUID()))
         #expect(try response.serializedData().count <= 8192)
         let rooms = response.roomLatestVisibleBatchResult.rooms
-        #expect(rooms.map(\.roomID) == ids.map(\.rawValue))
+        #expect(rooms.map(\.roomID) == (try ids.map { try $0.requireWireBytes() }))
         #expect(rooms.contains { if case .snapshot? = $0.result { true } else { false } })
         #expect(rooms.contains { if case .retry? = $0.result { true } else { false } })
     }
 
     @Test func incompleteResultsFailBeforeEncoding() async throws {
         let service = try RoomLatestVisibleCommandService(reader: LatestCommandFixture(values: [:]))
-        var request = IMRoomLatestVisibleBatch(); request.roomIds = [UUID().uuidString]
+        var request = IMRoomLatestVisibleBatch(); request.roomIds = [UUID().wireBytes]
         let captured = request
         await #expect(throws: RoomRecoveryReadError.corruptPersistence) {
             try await service.batch(captured, actorUserID: .init(uuid: UUID()))

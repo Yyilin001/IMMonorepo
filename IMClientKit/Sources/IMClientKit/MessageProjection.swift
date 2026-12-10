@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 
 /// 不可变消息接受事件的本地可查询表示。
 ///
@@ -27,7 +28,24 @@ public struct ClientMessageProjection: Equatable, Sendable {
     public let createdAt: Date
     public let isWithdrawn: Bool
 
-    public init(sourceEventID: EventID, messageID: MessageID, roomID: RoomID, roomSequence: UInt64, timelineSequence: UInt64? = nil, messageRevision: UInt64 = 1, senderUserID: UserID, text: String, media: [MediaReference] = [], mediaPresentations: [MediaPresentation] = [], mentions: [MentionTarget] = [], entities: [MessageEntity] = [], replyTo: MessageReplyReference? = nil, forwardedFrom: ForwardedMessageAttribution? = nil, createdAt: Date, isWithdrawn: Bool = false) {
+    public init(
+        sourceEventID: EventID,
+        messageID: MessageID,
+        roomID: RoomID,
+        roomSequence: UInt64,
+        timelineSequence: UInt64? = nil,
+        messageRevision: UInt64 = 1,
+        senderUserID: UserID,
+        text: String,
+        media: [MediaReference] = [],
+        mediaPresentations: [MediaPresentation] = [],
+        mentions: [MentionTarget] = [],
+        entities: [MessageEntity] = [],
+        replyTo: MessageReplyReference? = nil,
+        forwardedFrom: ForwardedMessageAttribution? = nil,
+        createdAt: Date,
+        isWithdrawn: Bool = false
+    ) {
         self.sourceEventID = sourceEventID
         self.messageID = messageID
         self.roomID = roomID
@@ -53,57 +71,77 @@ public struct ClientMessageProjection: Equatable, Sendable {
 
     init(record: ClientSyncRecord) throws {
         guard record.projectionKind == "message" else { throw ClientProjectionError.invalidMessagePayload }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        try self.init(sourceEventID: record.sourceEventID, payload: payload)
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard case .messageAccepted(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        try self.init(sourceEventID: record.sourceEventID, wire: wire, isReplacementState: false)
     }
 
-    private init(sourceEventID: EventID, payload: Wire) throws {
-        guard payload.eventType == "message.accepted", payload.roomSequence > 0, (payload.timelineSequence ?? payload.roomSequence) > 0, payload.messageRevision > 0,
-              payload.serverCreatedAtMilliseconds >= 0,
-              (!payload.text.isEmpty || !(payload.mediaIDs ?? []).isEmpty)
+    init(sourceEventID: EventID, wire: IMRoomMessageAcceptedPayload, isReplacementState: Bool) throws {
+        let resolvedTimelineSequence = wire.timelineSequence == 0
+            ? (isReplacementState ? 0 : wire.roomSequence)
+            : wire.timelineSequence
+        guard !wire.isWithdrawn,
+              wire.roomSequence > 0, wire.roomSequence <= UInt64(Int64.max),
+              resolvedTimelineSequence > 0, resolvedTimelineSequence <= UInt64(Int64.max),
+              wire.messageRevision > 0, wire.messageRevision <= UInt64(Int64.max),
+              wire.serverCreatedAtMs >= 0,
+              (!wire.text.isEmpty || !wire.mediaIds.isEmpty)
         else { throw ClientProjectionError.invalidMessagePayload }
         do {
-            let resourceRoom = try RoomID(payload.roomID)
-            let media = try (payload.mediaIDs ?? []).map { try MediaReference(mediaID: .init($0)) }
-            let mediaPresentations = try (payload.mediaPresentations ?? []).map { try $0.presentation() }
-            let mentions = try (payload.mentionedUserIDs ?? []).map { try MentionTarget.user(.init($0)) }
-                + ((payload.mentionsEveryone ?? false) ? [.everyone] : [])
-            let entities = payload.entities ?? []
-            let replyTo = try payload.replyToMessageID.map { MessageReplyReference(messageID: try .init($0)) }
+            let roomID = try RoomID(wireBytes: wire.roomID)
+            let messageID = try MessageID(wireBytes: wire.messageID)
+            let senderUserID = try UserID(wireBytes: wire.senderUserID)
+            let media = try wire.mediaIds.map { try MediaReference(mediaID: MediaID(wireBytes: $0)) }
+            let mediaPresentations = try wire.mediaPresentations.map { item -> MediaPresentation in
+                guard item.hasResourceDescriptor else { throw ClientProjectionError.invalidMessagePayload }
+                return try RealtimeWirePrimitivesCodec.decode(mediaPresentation: item)
+            }
+            let mentions = try wire.mentionUserIds.map { try MentionTarget.user(UserID(wireBytes: $0)) }
+                + (wire.mentionsEveryone ? [.everyone] : [])
+            let entities = try wire.entities.map(RealtimeWirePrimitivesCodec.decode(entity:))
+            let replyTo = wire.hasReplyToMessageID
+                ? MessageReplyReference(messageID: try MessageID(wireBytes: wire.replyToMessageID))
+                : nil
             let forwardedFrom: ForwardedMessageAttribution?
-            switch (payload.forwardedFromMessageID, payload.forwardedFromUserID) {
-            case (nil, nil):
+            switch (wire.hasForwardedFromMessageID, wire.hasForwardedFromUserID) {
+            case (false, false):
                 forwardedFrom = nil
-            case let (.some(messageID), .some(userID)) where !messageID.isEmpty && !userID.isEmpty:
-                forwardedFrom = try .init(messageID: .init(messageID), senderUserID: .init(userID))
+            case (true, true):
+                forwardedFrom = try .init(
+                    messageID: MessageID(wireBytes: wire.forwardedFromMessageID),
+                    senderUserID: UserID(wireBytes: wire.forwardedFromUserID)
+                )
             default:
                 throw ClientProjectionError.invalidMessagePayload
             }
             guard Set(media).count == media.count, media.count <= MessageCommandLimits.maxMediaAttachments,
                   mediaPresentations.map(\.mediaID) == media.map(\.mediaID),
-                  mediaPresentations.allSatisfy({ $0.resourceDescriptor?.key.home == .room(resourceRoom) }),
+                  mediaPresentations.allSatisfy({ $0.resourceDescriptor?.key.home == .room(roomID) }),
                   Set(mentions).count == mentions.count, mentions.count <= MessageCommandLimits.maxMentions
             else { throw ClientProjectionError.invalidMessagePayload }
-            try RichMessageContent.validate(text: payload.text, entities: entities)
-            self.init(sourceEventID: sourceEventID, messageID: try .init(payload.messageID), roomID: try .init(payload.roomID), roomSequence: payload.roomSequence, timelineSequence: payload.timelineSequence, messageRevision: payload.messageRevision, senderUserID: try .init(payload.senderUserID), text: payload.text, media: media, mediaPresentations: mediaPresentations, mentions: mentions, entities: entities, replyTo: replyTo, forwardedFrom: forwardedFrom, createdAt: Date(timeIntervalSince1970: TimeInterval(payload.serverCreatedAtMilliseconds) / 1_000))
-        } catch { throw ClientProjectionError.invalidMessagePayload }
-    }
-
-    // A replacement must explicitly supply every content field, including
-    // null references. Legacy acceptance defaults cannot prove completeness.
-    fileprivate init(replacementState decoder: any Decoder, sourceEventID: EventID) throws {
-        let fields = try decoder.container(keyedBy: Wire.CodingKeys.self)
-        for key in Wire.CodingKeys.allCases {
-            guard fields.contains(key) else { throw ClientProjectionError.invalidMessagePayload }
-            if ![Wire.CodingKeys.replyToMessageID, .forwardedFromMessageID, .forwardedFromUserID].contains(key) {
-                guard try !fields.decodeNil(forKey: key) else { throw ClientProjectionError.invalidMessagePayload }
-            }
+            try RichMessageContent.validate(text: wire.text, entities: entities)
+            self.init(
+                sourceEventID: sourceEventID,
+                messageID: messageID,
+                roomID: roomID,
+                roomSequence: wire.roomSequence,
+                timelineSequence: resolvedTimelineSequence,
+                messageRevision: wire.messageRevision,
+                senderUserID: senderUserID,
+                text: wire.text,
+                media: media,
+                mediaPresentations: mediaPresentations,
+                mentions: mentions,
+                entities: entities,
+                replyTo: replyTo,
+                forwardedFrom: forwardedFrom,
+                createdAt: Date(timeIntervalSince1970: TimeInterval(wire.serverCreatedAtMs) / 1_000)
+            )
+        } catch {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        struct Removal: Decodable { let is_withdrawn: Bool? }
-        guard try Removal(from: decoder).is_withdrawn != true else { throw ClientProjectionError.invalidMessagePayload }
-        try self.init(sourceEventID: sourceEventID, payload: Wire(from: decoder))
     }
 
     func hasSameAcceptance(as other: Self) -> Bool {
@@ -111,90 +149,17 @@ public struct ClientMessageProjection: Equatable, Sendable {
             && roomSequence == other.roomSequence && timelineSequence == other.timelineSequence
             && senderUserID == other.senderUserID && createdAt == other.createdAt
     }
-
-    private struct Wire: Decodable {
-        let eventType: String
-        let messageID: String
-        let roomID: String
-        let roomSequence: UInt64
-        let timelineSequence: UInt64?
-        let messageRevision: UInt64
-        let senderUserID: String
-        let text: String
-        let mediaIDs: [String]?
-        let mediaPresentations: [MediaPresentationWire]?
-        let mentionedUserIDs: [String]?
-        let mentionsEveryone: Bool?
-        let entities: [MessageEntity]?
-        let replyToMessageID: String?
-        let forwardedFromMessageID: String?
-        let forwardedFromUserID: String?
-        let serverCreatedAtMilliseconds: Int64
-        enum CodingKeys: String, CodingKey, CaseIterable {
-            case eventType = "event_type"
-            case messageID = "message_id"
-            case roomID = "room_id"
-            case roomSequence = "room_sequence"
-            case timelineSequence = "timeline_sequence"
-            case messageRevision = "message_revision"
-            case senderUserID = "sender_user_id"
-            case text
-            case mediaIDs = "media_ids"
-            case mediaPresentations = "media_presentations"
-            case mentionedUserIDs = "mention_user_ids"
-            case mentionsEveryone = "mentions_everyone"
-            case entities
-            case replyToMessageID = "reply_to_message_id"
-            case forwardedFromMessageID = "forwarded_from_message_id"
-            case forwardedFromUserID = "forwarded_from_user_id"
-            case serverCreatedAtMilliseconds = "server_created_at_ms"
-        }
-
-        struct MediaPresentationWire: Decodable {
-            let mediaID: String
-            let kind: MediaPresentation.Kind
-            let contentType: String
-            let byteCount: Int64
-            let resourceDescriptor: ResourceDescriptor
-
-            func presentation() throws -> MediaPresentation {
-                try .init(mediaID: .init(mediaID), kind: kind, contentType: contentType, byteCount: byteCount, resourceDescriptor: resourceDescriptor)
-            }
-
-            enum CodingKeys: String, CodingKey {
-                case mediaID = "media_id"
-                case kind
-                case contentType = "content_type"
-                case byteCount = "byte_count"
-                case resourceDescriptor = "resource_descriptor"
-            }
-        }
-    }
 }
 
 /// 统一房间时间线中的条目种类。
 public enum ClientTimelineItemKind: Int, Equatable, Sendable { case message, activity }
 
 /// 统一房间时间线的稳定键集游标。
-///
-/// 序号是权威顺序，不透明的条目标识则是消息与私有活动投影共用的确定性并列裁决键。
 public struct ClientTimelineCursor: Equatable, Sendable {
-    /// 时间线序号。
     public let timelineSequence: UInt64
-    /// 条目标识。
     public let itemID: String
-
-    /// 条目种类。
     public let kind: ClientTimelineItemKind
 
-    /// 保存时间线游标。
-    ///
-    /// - Parameters:
-    ///   - timelineSequence: 时间线序号，需大于零。
-    ///   - itemID: 条目标识，需非空。
-    ///   - kind: 条目种类，默认消息。
-    ///
-    /// 序号非正或标识为空时直接失败，避免产生无效游标。
     public init(timelineSequence: UInt64, itemID: String, kind: ClientTimelineItemKind = .message) {
         precondition(timelineSequence > 0 && !itemID.isEmpty)
         self.kind = kind
@@ -204,31 +169,14 @@ public struct ClientTimelineCursor: Equatable, Sendable {
 }
 
 /// 有界房间时间线窗口的单次不可变 SQLite 快照。
-///
-/// 把装饰数据放在同一读事务中，可避免消息分页与来自另一代次的表情、收藏、置顶或回执配对。
 public struct ClientConversationTimelinePage: Equatable, Sendable {
-    /// 本页消息投影。
     public let messages: [ClientMessageProjection]
-    /// Receipt-proven local identity for outgoing bubbles in this window.
     public let localSendIntentIDs: [MessageID: UUID]
-    /// 本页时间线活动条目。
     public let activities: [ClientTimelineActivityProjection]
-    /// 本页涉及的置顶消息标识。
     public let pinnedMessageIDs: Set<MessageID>
-    /// 本页涉及的收藏消息标识。
-    /// 私聊已读回执投影。
     public let directReadReceipt: DirectReadReceiptProjection?
-    /// 更早页面的游标。
     public let olderCursor: ClientTimelineCursor?
 
-    /// 保存时间线分页。
-    ///
-    /// - Parameters:
-    ///   - messages: 消息投影。
-    ///   - activities: 时间线活动条目。
-    ///   - pinnedMessageIDs: 置顶消息标识。
-    ///   - directReadReceipt: 私聊已读回执投影。
-    ///   - olderCursor: 更早页面游标。
     public init(
         messages: [ClientMessageProjection],
         activities: [ClientTimelineActivityProjection],
@@ -247,26 +195,15 @@ public struct ClientConversationTimelinePage: Equatable, Sendable {
 }
 
 /// 房间时间线窗口。
-///
-/// 两个边界与目标条目及装饰数据都属于同一快照。`newerBoundary` 是首个被排除的更新条目，
-/// 即使该条目之后被删除，也仍适合作为本窗口的严格 `before` 游标刷新点。
 public struct ClientConversationTimelineWindow: Equatable, Sendable {
-    /// 窗口内的时间线分页。
     public let page: ClientConversationTimelinePage
-    /// 首个被排除的更新条目游标。
     public let newerBoundary: ClientTimelineCursor?
 }
 
 /// 时间线定位结果。
 public enum ClientTimelineLocation: Equatable, Sendable {
-    /// 已定位到目标窗口。
     case found(ClientConversationTimelineWindow)
-    /// 目标消息已被撤回。
     case withdrawn
-    /// 不可用。
-    ///
-    /// 表示目标不存在、不属于该房间，或不属于绑定的本地账号；
-    /// 它刻意不披露其他账号的消息是否存在。
     case unavailable
 }
 
@@ -283,43 +220,60 @@ struct ClientMessageEditProjection: Equatable, Sendable {
     var text: String { replacement.projection.text }
 
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String; let roomID: String; let messageID: String
-            let text: String; let messageRevision: UInt64
-            let roomSequence: UInt64; let entities: [MessageEntity]?
-            let replacement: ClientMessageReplacement
-            enum CodingKeys: String, CodingKey { case eventType = "event_type", roomID = "room_id", messageID = "message_id", text, messageRevision = "message_revision", roomSequence = "room_sequence", entities, replacement }
+        guard record.projectionKind == "message" else { throw ClientProjectionError.invalidMessagePayload }
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard case .messageEdited(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
         }
+        try self.init(wire: wire)
+    }
+
+    init(wire: IMRoomMessageEditedPayload) throws {
         do {
-            let payload = try JSONDecoder().decode(Wire.self, from: record.payload)
-            guard record.projectionKind == "message", payload.eventType == "message.edited",
-                  payload.messageRevision > 1, !payload.text.isEmpty else { throw ClientProjectionError.invalidMessagePayload }
-            roomID = try .init(payload.roomID); messageID = try .init(payload.messageID)
-            messageRevision = payload.messageRevision
-            let state = payload.replacement.projection
+            guard wire.messageRevision > 1, wire.messageRevision <= UInt64(Int64.max),
+                  wire.roomSequence > 0, wire.roomSequence <= UInt64(Int64.max),
+                  !wire.text.isEmpty, wire.hasReplacement else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            if wire.hasActorUserID { _ = try UserID(wireBytes: wire.actorUserID) }
+            if wire.hasServerCreatedAtMs, wire.serverCreatedAtMs < 0 {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            let roomID = try RoomID(wireBytes: wire.roomID)
+            let messageID = try MessageID(wireBytes: wire.messageID)
+            let entities = try wire.entities.map(RealtimeWirePrimitivesCodec.decode(entity:))
+            let decodedReplacement = try ClientMessageReplacement(wire: wire.replacement)
+            let state = decodedReplacement.projection
             guard state.roomID == roomID, state.messageID == messageID,
-                  state.messageRevision == messageRevision, state.text == payload.text,
-                  state.entities == payload.entities,
-                  payload.roomSequence > state.roomSequence
+                  state.messageRevision == wire.messageRevision, state.text == wire.text,
+                  state.entities == entities,
+                  wire.roomSequence > state.roomSequence
             else { throw ClientProjectionError.invalidMessagePayload }
-            replacement = payload.replacement.withMutationSequence(payload.roomSequence)
-        } catch { throw ClientProjectionError.invalidMessagePayload }
+            self.roomID = roomID
+            self.messageID = messageID
+            self.messageRevision = wire.messageRevision
+            self.replacement = decodedReplacement.withMutationSequence(wire.roomSequence)
+        } catch {
+            throw ClientProjectionError.invalidMessagePayload
+        }
     }
 }
 
-struct ClientMessageReplacement: Decodable, Equatable, Sendable {
+struct ClientMessageReplacement: Equatable, Sendable {
     let projection: ClientMessageProjection
     let acceptedMembershipRevision: UInt64
     private(set) var mutationRoomSequence: UInt64 = 0
-    enum CodingKeys: String, CodingKey { case schemaVersion = "schema_version", acceptedEventID = "accepted_event_id", acceptedMembershipRevision = "accepted_membership_revision", state }
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard try c.decode(Int.self, forKey: .schemaVersion) == 1 else { throw ClientProjectionError.invalidMessagePayload }
-        let origin = try EventID(c.decode(String.self, forKey: .acceptedEventID))
-        guard origin.uuidValue != nil else { throw ClientProjectionError.invalidMessagePayload }
-        acceptedMembershipRevision = try c.decode(UInt64.self, forKey: .acceptedMembershipRevision)
-        projection = try .init(replacementState: c.superDecoder(forKey: .state), sourceEventID: origin)
+
+    init(wire: IMRoomMessageEditReplacement) throws {
+        guard wire.schemaVersion == 1,
+              wire.hasState,
+              wire.acceptedMembershipRevision <= UInt64(Int64.max)
+        else { throw ClientProjectionError.invalidMessagePayload }
+        let origin = try EventID(wireBytes: wire.acceptedEventID)
+        acceptedMembershipRevision = wire.acceptedMembershipRevision
+        projection = try .init(sourceEventID: origin, wire: wire.state, isReplacementState: true)
     }
+
     func withMutationSequence(_ value: UInt64) -> Self {
         var result = self; result.mutationRoomSequence = value; return result
     }
@@ -339,18 +293,32 @@ struct ClientMessageTombstone: Equatable, Sendable {
     }
 
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String
-            let roomID: String
-            let messageID: String
-            let messageRevision: UInt64
-            enum CodingKeys: String, CodingKey { case eventType = "event_type"; case roomID = "room_id"; case messageID = "message_id"; case messageRevision = "message_revision" }
+        guard record.projectionKind == "message" else { throw ClientProjectionError.invalidMessagePayload }
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard case .messageTombstone(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        guard record.projectionKind == "message", (payload.eventType == "message.withdrawn" || payload.eventType == "message.redacted"), payload.messageRevision > 1 else { throw ClientProjectionError.invalidMessagePayload }
-        do { self.init(sourceEventID: record.sourceEventID, roomID: try .init(payload.roomID), messageID: try .init(payload.messageID), messageRevision: payload.messageRevision) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
+        try self.init(sourceEventID: record.sourceEventID, wire: wire)
+    }
+
+    init(sourceEventID: EventID, wire: IMRoomMessageTombstonePayload) throws {
+        guard (wire.kind == .withdrawn || wire.kind == .redacted),
+              wire.messageRevision > 1, wire.messageRevision <= UInt64(Int64.max),
+              wire.roomSequence <= UInt64(Int64.max)
+        else { throw ClientProjectionError.invalidMessagePayload }
+        do {
+            if wire.hasActorUserID { _ = try UserID(wireBytes: wire.actorUserID) }
+            if wire.hasServerCreatedAtMs, wire.serverCreatedAtMs < 0 {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            self.init(
+                sourceEventID: sourceEventID,
+                roomID: try RoomID(wireBytes: wire.roomID),
+                messageID: try MessageID(wireBytes: wire.messageID),
+                messageRevision: wire.messageRevision
+            )
+        } catch {
+            throw ClientProjectionError.invalidMessagePayload
+        }
     }
 }

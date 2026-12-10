@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import IMClientKit
 import IMCore
+import IMRealtimeProtocol
 import SwiftUI
 import UIKit
 
@@ -214,10 +215,17 @@ struct ResourceCenterUITestView: View {
             }
             var conversations: ConversationListStore?
             if ProcessInfo.processInfo.arguments.contains("ui-testing-resource-center-chat") {
+                var createdWire = IMGroupCreatedPayload()
+                createdWire.roomID = try room.requireWireBytes()
+                createdWire.ownerUserID = try user.requireWireBytes()
+                createdWire.title = "文件测试会话"
+                createdWire.capacityClass = .standard
+                createdWire.membershipRevision = 1
+                createdWire.createdAtMs = 1_750_000_000_000
+                var personalPayload = IMPersonalSyncPayload()
+                personalPayload.groupCreated = createdWire
                 let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "room",
-                    payload: JSONSerialization.data(withJSONObject: ["event_type": "room.created", "room_id": room.rawValue,
-                        "title": "文件测试会话", "owner_user_id": user.rawValue, "membership_revision": 1,
-                        "capacity_class": "standard", "created_at_ms": 1_750_000_000_000]))
+                    payload: try personalPayload.serializedDeterministicData())
                 _ = try await local.apply(.init(generation: 1, records: [record], nextSyncToken: .init("chat-files"),
                     receipt: .init("chat-files"), hasMore: false, capabilityProfile: "base"))
                 conversations = .init(environment: .init(userID: user.rawValue,

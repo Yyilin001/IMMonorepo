@@ -5,6 +5,7 @@ import Crypto
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 // 仅在 Store 借用的事务中运行。事务仍由 Store 开启；
@@ -328,7 +329,17 @@ extension RoomWriteScalarAcceptancePath {
         let milliseconds = try gatewayMilliseconds(roomWritePersistedDate(createdAt))
         try await sql.raw("UPDATE im.rooms SET timeline_sequence = \(bind: timelineSequence) WHERE room_id = \(bind: roomUUID)").run()
         try await sql.raw("INSERT INTO im.room_timeline_activities (source_event_id, room_id, timeline_sequence, activity_type, recipient_user_id, created_at) VALUES (\(bind: sourceEventID), \(bind: roomUUID), \(bind: timelineSequence), \(bind: activityType), \(bind: senderID), \(bind: createdAt))").run()
-        let payload = try JSONSerialization.data(withJSONObject: ["event_type": activityType, "room_id": roomUUID.uuidString, "timeline_sequence": timelineSequence, "server_created_at_ms": milliseconds])
+        var activityWire = IMPersonalTimelineActivityPayload()
+        activityWire.kind = switch reason {
+        case .generic: .directMessageRestricted
+        case .systemAccountReadOnly: .systemAccountReadOnly
+        }
+        activityWire.roomID = roomUUID.wireBytes
+        activityWire.timelineSequence = nextTimelineSequence
+        activityWire.serverCreatedAtMs = milliseconds
+        var activityEnvelope = IMPersonalSyncPayload()
+        activityEnvelope.timelineActivity = activityWire
+        let payload = try activityEnvelope.serializedDeterministicData()
         try await enqueuePrivateStateEvent(sourceRoomID: roomUUID, userID: senderID, sourceEventID: sourceEventID, projectionKind: "timeline_activity", payload: payload, createdAt: createdAt, sql: sql)
         try await appendDirectSendingCapabilityIfChanged(roomID: roomUUID,
             recipientID: senderID, sourceEventID: sourceEventID, canSend: false,
@@ -363,15 +374,21 @@ extension RoomWriteScalarAcceptancePath {
         sql: any SQLDatabase
     ) async throws {
         guard currentCanSend != canSend else { return }
+        let stateVersion = try persistenceUnsigned(timelineSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
+        var capabilityWire = IMPersonalDirectSendingCapabilityPayload()
+        capabilityWire.roomID = roomID.wireBytes
+        capabilityWire.canSend = canSend
+        capabilityWire.stateVersion = stateVersion
+        capabilityWire.updatedAtMs = createdAtMilliseconds
+        var capabilityEnvelope = IMPersonalSyncPayload()
+        capabilityEnvelope.directSendingCapability = capabilityWire
+        let payloadBytes = try capabilityEnvelope.serializedDeterministicData()
         guard let mutation = try await sql.raw("""
             WITH event_insert AS (
                 INSERT INTO im.user_state_event_outbox
                     (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
                 VALUES (\(bind: recipientID), \(bind: sourceEventID), 'direct_sending_capability',
-                        jsonb_build_object('room_id', \(bind: roomID.uuidString),
-                                           'can_send', \(bind: canSend),
-                                           'state_version', \(bind: timelineSequence),
-                                           'updated_at_ms', \(bind: createdAtMilliseconds)),
+                        \(bind: payloadBytes),
                         \(bind: createdAt), \(bind: createdAt), \(bind: roomID))
                 RETURNING user_id
             ), pair_update AS (

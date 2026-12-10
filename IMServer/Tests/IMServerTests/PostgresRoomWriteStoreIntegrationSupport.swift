@@ -96,19 +96,22 @@ func insertSummaryFixtureRoomEvent(
     sender: UUID = UUID(),
     createdAt: Date
 ) async throws {
+    let payload = try TestWirePayloads.roomAcceptedData(
+        roomID: room,
+        messageID: message,
+        roomSequence: UInt64(sequence),
+        timelineSequence: UInt64(sequence),
+        messageRevision: 1,
+        senderUserID: sender,
+        text: "fixture",
+        serverCreatedAtMs: Int64(createdAt.timeIntervalSince1970 * 1_000)
+    )
     try await sql.raw("""
         INSERT INTO im.room_events
-            (event_id, room_id, room_sequence, event_type, actor_user_id, payload,
-             committed_membership_revision, created_at)
+            (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision,
+             payload, committed_membership_revision, created_at)
         VALUES (\(bind: event), \(bind: room), \(bind: sequence), 'message.accepted', \(bind: sender),
-                jsonb_build_object('event_type', 'message.accepted',
-                    'message_id', \(bind: message.uuidString), 'room_id', \(bind: room.uuidString),
-                    'room_sequence', \(bind: sequence), 'timeline_sequence', \(bind: sequence),
-                    'message_revision', 1, 'sender_user_id', \(bind: sender.uuidString), 'text', 'fixture',
-                    'media_ids', '[]'::jsonb, 'media_presentations', '[]'::jsonb, 'mention_user_ids', '[]'::jsonb,
-                    'mentions_everyone', false, 'entities', '[]'::jsonb,
-                    'server_created_at_ms', \(bind: Int64(createdAt.timeIntervalSince1970 * 1_000))),
-                \(bind: revision), \(bind: createdAt))
+                \(bind: message), 1, \(bind: payload), \(bind: revision), \(bind: createdAt))
         """).run()
 }
 

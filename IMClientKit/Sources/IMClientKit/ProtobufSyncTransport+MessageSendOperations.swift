@@ -31,7 +31,7 @@ public struct ProtobufMessageSendOperationClient: MessageSendRealtimeClient {
 
     public func recover(_ request: MessageSendOperationRecoveryRequest) async throws -> MessageSendOperationRecoveryResult {
         var envelope = IMEnvelope()
-        envelope.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery: request)
+        envelope.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery: request)
         return try await send(envelope, accountID: request.identity.accountID,
                               identity: request.identity, fingerprint: request.fingerprint)
     }

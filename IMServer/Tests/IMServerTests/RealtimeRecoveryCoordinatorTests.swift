@@ -690,12 +690,12 @@ struct RealtimeRecoveryCoordinatorTests {
         do {
             try #require(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
                 scopedNotificationWriter: writer))
-            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
         } catch {
             await stream.closeForAccountRecovery()

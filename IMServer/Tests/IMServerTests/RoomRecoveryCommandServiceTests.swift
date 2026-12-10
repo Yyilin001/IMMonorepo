@@ -16,10 +16,10 @@ struct RoomRecoveryCommandServiceTests {
             readThrough: 3, latestOwnMessageSequence: 5)
         let reader = CommandStateFixture(values: [ids[0]: .state(state), ids[1]: .unavailable, ids[2]: .retry])
         var request = IMRoomSyncStateBatch()
-        request.roomIds = ids.map(\.rawValue)
+        request.roomIds = try ids.map { try $0.requireWireBytes() }
         let response = try await makeService(reader).batch(request, actorUserID: .init(uuid: UUID()))
         let rooms = response.roomSyncStateBatchResult.rooms
-        #expect(rooms.map(\.roomID) == ids.map(\.rawValue))
+        #expect(rooms.map(\.roomID) == (try ids.map { try $0.requireWireBytes() }))
         #expect(rooms[0].state.unreadCount == 5)
         #expect(rooms[0].state.head == 10)
         #expect(rooms[1].result == .unavailable(.init()))
@@ -34,7 +34,7 @@ struct RoomRecoveryCommandServiceTests {
     func invalidRequest(count: Int) async throws {
         let reader = CommandStateFixture(values: [:])
         var request = IMRoomSyncStateBatch()
-        request.roomIds = Array(repeating: UUID().uuidString, count: count)
+        request.roomIds = Array(repeating: UUID().wireBytes, count: count)
         let service = try makeService(reader)
         await #expect(throws: RoomRecoveryReadError.invalidRequest) {
             try await service.batch(request, actorUserID: .init(uuid: UUID()))
@@ -46,7 +46,7 @@ struct RoomRecoveryCommandServiceTests {
     func incompleteBatch() async throws {
         let service = try makeService(CommandStateFixture(values: [:]))
         var request = IMRoomSyncStateBatch()
-        request.roomIds = [UUID().uuidString]
+        request.roomIds = [UUID().wireBytes]
         await #expect(throws: RoomRecoveryReadError.corruptPersistence) {
             try await service.batch(request, actorUserID: .init(uuid: UUID()))
         }

@@ -21,9 +21,9 @@ struct PostgresRoomSummaryIndexCostTests {
             if storage == "room_event" {
                 statements.append(("events", """
                     INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                        (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                     SELECT gen_random_uuid(),\(bind: room),n,'message.accepted',
-                        jsonb_build_object('message_id',('00000000-0000-0000-0000-' || lpad(n::text,12,'0'))),1,now()
+                        ('00000000-0000-0000-0000-' || lpad(n::text,12,'0'))::uuid,1,'\\x01'::bytea,1,now()
                     FROM generate_series(1,10000) AS n
                     """))
             }

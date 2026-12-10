@@ -68,7 +68,7 @@ struct RoomRecoveryEngineTests {
         let room = wire.rooms[0], message = MessageID(uuid: UUID())
         await wire.setRoomHead(1, room: room)
         await wire.setEvents([try .init(sourceEventID: .init(uuid: UUID()), roomSequence: 1, projectionKind: "message",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "room_id": room.rawValue,
+            payload: testRoomEventPayloadData(["event_type": "message.accepted", "room_id": room.rawValue,
                 "room_sequence": 1, "message_id": message.rawValue, "message_revision": 1,
                 "sender_user_id": user.rawValue, "text": "recovered unopened room", "server_created_at_ms": 1_750_000_000_000]))], room: room)
         let reopened = try GRDBLocalSyncStore(databaseURL: path, installationBinding: binding, userID: user)
@@ -168,7 +168,7 @@ struct RoomRecoveryEngineTests {
         let oldMessage = MessageID(uuid: UUID()), newMessage = MessageID(uuid: UUID())
         func event(message: MessageID, sequence: UInt64, text: String) throws -> ClientGroupEvent {
             try .init(sourceEventID: .init(uuid: UUID()), roomSequence: sequence, projectionKind: "message",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "room_id": room.rawValue,
+                payload: testRoomEventPayloadData(["event_type": "message.accepted", "room_id": room.rawValue,
                     "room_sequence": sequence, "message_id": message.rawValue, "message_revision": 1,
                     "sender_user_id": user.rawValue, "text": text, "server_created_at_ms": 1_750_000_000_000]))
         }
@@ -178,12 +178,19 @@ struct RoomRecoveryEngineTests {
         let newRequest = Mutex<String?>(nil)
         await wire.interceptResponse(at: stage) {
             let old = try await store.databasePool.read { try String.fetchOne($0, sql: "SELECT request_revision FROM room_recovery_work WHERE room_id = ?", arguments: [room.rawValue]) }
-            let records = try [(UInt64(1), 2, "remove"), (UInt64(2), 3, "add")].map { sequence, revision, action in
-                try ClientSyncRecord(sequence: sequence, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
-                    payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                        "membership_revision": revision, "target_user_id": user.rawValue, "action": action,
-                        "title": "Rejoined", "owner_user_id": user.rawValue, "capacity_class": "standard",
-                        "created_at_ms": 1000, "server_created_at_ms": 2000]))
+            let records = try [(UInt64(1), UInt64(2), IMMembershipChangeAction.remove), (UInt64(2), UInt64(3), .add)].map { sequence, revision, action in
+                var wirePayload = IMPersonalSyncPayload()
+                wirePayload.membershipChanged.roomID = try room.requireWireBytes()
+                wirePayload.membershipChanged.membershipRevision = revision
+                wirePayload.membershipChanged.targetUserID = try user.requireWireBytes()
+                wirePayload.membershipChanged.action = action
+                wirePayload.membershipChanged.title = "Rejoined"
+                wirePayload.membershipChanged.ownerUserID = try user.requireWireBytes()
+                wirePayload.membershipChanged.capacityClass = .standard
+                wirePayload.membershipChanged.createdAtMs = 1000
+                wirePayload.membershipChanged.serverCreatedAtMs = 2000
+                return try ClientSyncRecord(sequence: sequence, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
+                    payload: wirePayload.serializedDeterministicData())
             }
             _ = try await store.apply(.init(generation: 1, records: records, nextSyncToken: .init("rejoined"),
                 receipt: .init("receipt"), hasMore: false, capabilityProfile: "base"))
@@ -229,9 +236,13 @@ struct RoomRecoveryEngineTests {
         let (store, wire, engine, user) = try await fixture()
         let room = wire.rooms[0]
         await wire.interceptResponse(at: stage) {
+            var removalPayload = IMPersonalSyncPayload()
+            removalPayload.membershipChanged.roomID = try room.requireWireBytes()
+            removalPayload.membershipChanged.membershipRevision = 2
+            removalPayload.membershipChanged.targetUserID = try user.requireWireBytes()
+            removalPayload.membershipChanged.action = .remove
             let removal = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                    "membership_revision": 2, "target_user_id": user.rawValue, "action": "remove"]))
+                payload: removalPayload.serializedDeterministicData())
             _ = try await store.apply(.init(generation: 1, records: [removal], nextSyncToken: .init("removed"),
                 receipt: .init("receipt"), hasMore: false, capabilityProfile: "base"))
         }

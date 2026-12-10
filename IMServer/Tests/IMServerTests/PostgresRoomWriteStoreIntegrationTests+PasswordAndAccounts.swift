@@ -9,11 +9,13 @@ import HTTPTypes
 import Darwin
 #endif
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -56,7 +58,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             let membership = try #require(try await sql.raw("SELECT left_revision FROM im.room_memberships WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: memberTwoUUID)").first(decoding: RemovedMembershipAssertionRow.self))
             let audit = try #require(try await sql.raw("SELECT action, reason_code FROM im.moderation_audit_entries WHERE actor_user_id = \(bind: senderUUID)").first(decoding: ModerationAuditAssertionRow.self))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'action' AS action, payload->>'target_user_id' AS target_user_id FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: eventID.rawValue)!)").first(decoding: ModeratedRemovalEventAssertionRow.self))
+            let event = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: eventID.rawValue)!)").first(decoding: ModeratedRemovalEventAssertionRow.self))
+            let changedWire = try IMRoomEventPayload(serializedBytes: event.payload).membershipChanged
             let delivery = try await UserStateEventWorker(
                 outbox: PostgresUserStateEventOutbox(database: resources.database(.psql)),
                 projector: PostgresUserStateEventProjector(database: resources.database(.psql)),
@@ -68,8 +71,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(audit.action == "remove_member")
             #expect(audit.reasonCode == "abuse_spam")
             #expect(event.eventType == "membership_changed")
-            #expect(event.action == "remove")
-            #expect(event.targetUserID == memberTwoUUID.uuidString)
+            #expect(changedWire.action == .remove)
+            #expect(changedWire.targetUserID == memberTwoUUID.wireBytes)
             #expect(delivery == 1)
             #expect(targetDelivery.value == 1)
         }
@@ -256,13 +259,22 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await insertSummaryFixtureRoom(on: sql, room: room, kind: "group", sequence: 10,
                                                revision: 1, lastEventAt: base, createdAt: base)
             for sequence in 1 ... 10 {
+                let msgID = UUID()
+                let sender = UUID()
+                let payload = try TestWirePayloads.roomAcceptedData(
+                    roomID: room,
+                    messageID: msgID,
+                    roomSequence: UInt64(sequence),
+                    timelineSequence: UInt64(sequence),
+                    senderUserID: sender
+                )
                 try await sql.raw("""
                     INSERT INTO im.room_events
-                        (event_id, room_id, room_sequence, event_type, actor_user_id, payload,
+                        (event_id, room_id, room_sequence, event_type, actor_user_id,
+                         message_id, message_revision, payload,
                          committed_membership_revision, created_at)
                     VALUES (\(bind: UUID()), \(bind: room), \(bind: Int64(sequence)), 'message.accepted',
-                            \(bind: UUID()), jsonb_build_object('event_type', 'message.accepted',
-                                'message_id', \(bind: UUID().uuidString)), 1,
+                            \(bind: sender), \(bind: msgID), 1, \(bind: payload), 1,
                             \(bind: base.addingTimeInterval(Double(sequence))))
                     """).run()
             }
@@ -911,15 +923,19 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 INSERT INTO im.user_sync_sequences (user_id, next_sequence)
                 VALUES (\(bind: poisonUser), 1), (\(bind: healthyUser), 1)
                 """).run()
+            let poisonPayload = Data([0xff])
+            let healthyRelationshipPayload = try TestWirePayloads.personalRelationshipData(
+                targetUserID: target, state: .accepted, updatedAtMs: 1_750_000_000_000
+            )
             try await sql.raw("""
                 INSERT INTO im.user_sync_log
                     (user_id, user_sync_sequence, source_event_id, projection_kind,
                      payload, created_at)
                 VALUES
                     (\(bind: poisonUser), 1, \(bind: poisonEvent), 'relationship',
-                     '[]'::jsonb, \(bind: now.addingTimeInterval(-1))),
+                     \(bind: poisonPayload), \(bind: now.addingTimeInterval(-1))),
                     (\(bind: healthyUser), 1, \(bind: healthyEvent), 'relationship',
-                     \(bind: "{\"target_user_id\":\"\(target.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}")::jsonb,
+                     \(bind: healthyRelationshipPayload),
                      \(bind: now))
                 """).run()
             #expect(try await count("im.user_projection_ready", on: sql) == 2)
@@ -962,7 +978,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // checkpoint and applies the formerly poison record once.
             try await sql.raw("""
                 UPDATE im.user_sync_log
-                SET payload = \(bind: "{\"target_user_id\":\"\(target.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}")::jsonb
+                SET payload = \(bind: healthyRelationshipPayload)
                 WHERE user_id = \(bind: poisonUser) AND source_event_id = \(bind: poisonEvent)
                 """).run()
             #expect(try await verifyDurableReplayClockRecovery(.init(
@@ -1019,19 +1035,28 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (\(bind: user), \(bind: newDevice), \(bind: old), \(bind: now))
                 """).run()
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: user), 3)").run()
+            let relOne = try TestWirePayloads.personalRelationshipData(
+                targetUserID: UUID(uuidString: "00000000-0000-0000-0000-000000000c31")!, state: .accepted, updatedAtMs: 1
+            )
+            let relTwo = try TestWirePayloads.personalRelationshipData(
+                targetUserID: UUID(uuidString: "00000000-0000-0000-0000-000000000c32")!, state: .accepted, updatedAtMs: 2
+            )
+            let relThree = try TestWirePayloads.personalRelationshipData(
+                targetUserID: UUID(uuidString: "00000000-0000-0000-0000-000000000c33")!, state: .accepted, updatedAtMs: 3
+            )
             try await sql.raw("""
                 INSERT INTO im.user_sync_log
                     (user_id, user_sync_sequence, source_event_id, projection_kind,
                      payload, created_at)
                 VALUES
                     (\(bind: user), 1, \(bind: events[0]), 'relationship',
-                     '{"target_user_id":"00000000-0000-0000-0000-000000000c31","state":"accepted","updated_at_ms":1}'::jsonb,
+                     \(bind: relOne),
                      \(bind: old)),
                     (\(bind: user), 2, \(bind: events[1]), 'relationship',
-                     '{"target_user_id":"00000000-0000-0000-0000-000000000c32","state":"accepted","updated_at_ms":2}'::jsonb,
+                     \(bind: relTwo),
                      \(bind: old)),
                     (\(bind: user), 3, \(bind: events[2]), 'relationship',
-                     '{"target_user_id":"00000000-0000-0000-0000-000000000c33","state":"accepted","updated_at_ms":3}'::jsonb,
+                     \(bind: relThree),
                      \(bind: old))
                 """).run()
 
@@ -1112,13 +1137,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 return
             }
             let catchupEvent = UUID(uuidString: "00000000-0000-0000-0000-000000000c24")!
+            let relFour = try TestWirePayloads.personalRelationshipData(
+                targetUserID: UUID(uuidString: "00000000-0000-0000-0000-000000000c34")!, state: .accepted, updatedAtMs: 4
+            )
             try await sql.raw("UPDATE im.user_sync_sequences SET next_sequence = 4 WHERE user_id = \(bind: user)").run()
             try await sql.raw("""
                 INSERT INTO im.user_sync_log
                     (user_id, user_sync_sequence, source_event_id, projection_kind,
                      payload, created_at)
                 VALUES (\(bind: user), 4, \(bind: catchupEvent), 'relationship',
-                        '{"target_user_id":"00000000-0000-0000-0000-000000000c34","state":"accepted","updated_at_ms":4}'::jsonb,
+                        \(bind: relFour),
                         \(bind: now.addingTimeInterval(2)))
                 """).run()
             #expect(try await projector.runOnce(now: now.addingTimeInterval(2)).appliedRecordCount == 1)
@@ -1343,24 +1371,34 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: user), \(bind: device), \(bind: now), \(bind: now))").run()
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: user), 3)").run()
             try await sql.raw("INSERT INTO im.user_projection_checkpoints (user_id, projected_sequence, updated_at) VALUES (\(bind: user), 3, \(bind: now))").run()
+            let versionOnePayload = try TestWirePayloads.personalRelationshipData(
+                targetUserID: targetOne, state: .pending, requestedByUserID: user, updatedAtMs: 1_749_999_999_000
+            )
+            let versionTwoPayload = try TestWirePayloads.personalRelationshipData(
+                targetUserID: targetOne, state: .accepted, updatedAtMs: 1_750_000_000_000
+            )
+            let versionThreePayload = try TestWirePayloads.personalRelationshipData(
+                targetUserID: targetTwo, state: .accepted, updatedAtMs: 1_750_000_000_000
+            )
+            let snapshotSchemaVersion = Int32(SnapshotProjectionV3Codec.schemaVersion)
             try await sql.raw("""
                 INSERT INTO im.user_projection_versions
                     (user_id, projection_kind, entity_key, valid_from_sequence,
                      valid_to_sequence, source_event_id, payload, created_at)
                 VALUES
                     (\(bind: user), 'relationship', \(bind: targetOne.uuidString.lowercased()), 1, 2,
-                     \(bind: eventOne), \(bind: "{\"target_user_id\":\"\(targetOne.uuidString.lowercased())\",\"state\":\"pending\",\"requested_by_user_id\":\"\(user.uuidString.lowercased())\",\"updated_at_ms\":1749999999000}")::jsonb, \(bind: now.addingTimeInterval(-1))),
+                     \(bind: eventOne), \(bind: versionOnePayload), \(bind: now.addingTimeInterval(-1))),
                     (\(bind: user), 'relationship', \(bind: targetOne.uuidString.lowercased()), 2, NULL,
-                     \(bind: eventTwo), \(bind: "{\"target_user_id\":\"\(targetOne.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}")::jsonb, \(bind: now)),
+                     \(bind: eventTwo), \(bind: versionTwoPayload), \(bind: now)),
                     (\(bind: user), 'relationship', \(bind: targetTwo.uuidString.lowercased()), 3, NULL,
-                     \(bind: eventThree), \(bind: "{\"target_user_id\":\"\(targetTwo.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}")::jsonb, \(bind: now))
+                     \(bind: eventThree), \(bind: versionThreePayload), \(bind: now))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.sync_snapshot_artifacts
                     (snapshot_id, user_id, base_user_sync_sequence, source_projected_sequence,
                      schema_version, capability_profile, state, rolling_digest,
                      expires_at, created_at)
-                VALUES (\(bind: protectedSnapshot), \(bind: user), 1, 3, 30, \(bind: profile),
+                VALUES (\(bind: protectedSnapshot), \(bind: user), 1, 3, \(bind: snapshotSchemaVersion), \(bind: profile),
                         'building', \(bind: protectedDigest), \(bind: now.addingTimeInterval(600)),
                         \(bind: now.addingTimeInterval(-10)))
                 """).run()
@@ -1375,7 +1413,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (snapshot_id, user_id, base_user_sync_sequence, source_projected_sequence,
                      schema_version, capability_profile, state, rolling_digest,
                      expires_at, created_at)
-                VALUES (\(bind: snapshot), \(bind: user), 3, 3, 30, \(bind: profile),
+                VALUES (\(bind: snapshot), \(bind: user), 3, 3, \(bind: snapshotSchemaVersion), \(bind: profile),
                         'building', \(bind: initialDigest), \(bind: now.addingTimeInterval(600)), \(bind: now))
                 """).run()
             try await sql.raw("""
@@ -1478,7 +1516,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                      schema_version, capability_profile, state, rolling_digest,
                      expires_at, created_at)
                 VALUES (
-                    \(bind: nextSnapshot), \(bind: user), 3, 3, 30, \(bind: profile),
+                    \(bind: nextSnapshot), \(bind: user), 3, 3, \(bind: snapshotSchemaVersion), \(bind: profile),
                     'building', \(bind: initialDigest), \(bind: now.addingTimeInterval(600)), \(bind: now)
                 )
                 """).run()
@@ -1571,28 +1609,22 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // Seed one projection that violates the V3 per-item contract.
             // Persistence can contain corrupt data; the builder must fail
             // closed without stranding the device on an unpublished generation.
-            let oversizedJSONData = try JSONSerialization.data(withJSONObject: [
-                "target_user_id": userUUID.uuidString.lowercased(),
-                "state": "accepted",
-                "padding": String(repeating: "x", count: SnapshotProjectionV3Codec.maximumItemBytes)
-            ])
-            guard let oversizedJSON = String(
-                data: oversizedJSONData, encoding: .utf8
-            ) else { throw RoomWriteStoreError.corruptPersistenceState }
+            let normalRelationshipPayload = try TestWirePayloads.personalRelationshipData(targetUserID: userUUID)
+            let oversizedPayload = Data(repeating: 0x58, count: SnapshotProjectionV3Codec.maximumItemBytes + 64)
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 1)").run()
             try await sql.raw("""
                 INSERT INTO im.user_sync_log
                     (user_id, user_sync_sequence, source_event_id, projection_kind,
                      payload, created_at)
                 VALUES (\(bind: userUUID), 1, \(bind: sourceEvent), 'relationship',
-                        '{}'::jsonb, \(bind: now))
+                        \(bind: normalRelationshipPayload), \(bind: now))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.user_projection_versions
                     (user_id, projection_kind, entity_key, valid_from_sequence,
                      source_event_id, payload, created_at)
                 VALUES (\(bind: userUUID), 'relationship', 'oversized', 1,
-                        \(bind: sourceEvent), \(bind: oversizedJSON)::jsonb, \(bind: now))
+                        \(bind: sourceEvent), \(bind: oversizedPayload), \(bind: now))
                 """).run()
             try await sql.raw("""
                 UPDATE im.user_projection_checkpoints
@@ -1787,12 +1819,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 "im", "user_sync_log", user: senderUUID, on: secondarySQL
             ) == targetRows.count)
             #expect(try await secondarySQL.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE user_id = \(bind: senderUUID) AND source_event_id = \(bind: profileEventID) AND projection_kind = 'direct_room_profile'").first(decoding: CountRow.self)?.value == 0)
-            #expect(try await secondarySQL.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE user_id = \(bind: senderUUID) AND source_event_id = \(bind: profileEventID) AND projection_kind = 'profile_invalidation' AND payload->>'profile_state' = 'hidden'").first(decoding: CountRow.self)?.value == 1)
+            struct InvalidationPayloadRow: Decodable { let payload: Data }
+            let invalidationRows = try await secondarySQL.raw("SELECT payload FROM im.user_sync_log WHERE user_id = \(bind: senderUUID) AND source_event_id = \(bind: profileEventID) AND projection_kind = 'profile_invalidation'").all(decoding: InvalidationPayloadRow.self)
+            #expect(invalidationRows.count == 1)
+            #expect(try invalidationRows.allSatisfy { try IMPersonalSyncPayload(serializedBytes: $0.payload).profileInvalidation.profileState == .hidden })
 
             // A target-owned personal effect consumes the next sequence.
             _ = try await PostgresUserProjectionStore(database: resources.database(secondaryID), schema: "im")
                 .projectAllocated(userID: senderID, sourceEventID: .init("00000000-0000-0000-0000-000000000f16"),
-                    projectionKind: "stranger_permission", payloadJSON: "{}", createdAt: now.addingTimeInterval(4))
+                    projectionKind: "stranger_message_permission", payload: try TestWirePayloads.personalStrangerPermissionData(), createdAt: now.addingTimeInterval(4))
             _ = try await preferences.executePreferenceFixture(owner: senderID,
                 operation: .strangerMessagePreference(.init("00000000-0000-0000-0000-000000000f15")),
                 value: .strangerMessage(.allow), now: Date())
@@ -1891,7 +1926,7 @@ private struct ShadowIdentityRow: Decodable {
     }
 }
 private struct RemovedMembershipAssertionRow: Decodable { let leftRevision: Int64; enum CodingKeys: String, CodingKey { case leftRevision = "left_revision" } }
-private struct ModeratedRemovalEventAssertionRow: Decodable { let eventType: String; let action: String; let targetUserID: String; enum CodingKeys: String, CodingKey { case eventType = "event_type", action, targetUserID = "target_user_id" } }
+private struct ModeratedRemovalEventAssertionRow: Decodable { let eventType: String; let payload: Data; enum CodingKeys: String, CodingKey { case eventType = "event_type", payload } }
 private struct StaticUserShardRouteFence: UserShardRouteFencing {
     let route: UserShardRoute
     let database: any Database

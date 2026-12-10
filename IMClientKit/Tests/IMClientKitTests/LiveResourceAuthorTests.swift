@@ -6,6 +6,7 @@ import ImageIO
 import IMCore
 import Network
 import Security
+import SwiftProtobuf
 import Testing
 import UniformTypeIdentifiers
 @testable import IMClientKit
@@ -334,10 +335,10 @@ struct LiveResourceAuthorTests {
             #expect(page.nextRoomSequence == 2)
             let nicknameEvent = try #require(page.events.first)
             #expect(nicknameEvent.projectionKind == "group_capability")
-            let nicknamePayload = try #require(JSONSerialization.jsonObject(with: nicknameEvent.payload) as? [String: Any])
-            #expect(nicknamePayload["event_type"] as? String == "group.nickname_changed")
-            #expect(nicknamePayload["target_user_id"] as? String == author.userID.rawValue)
-            #expect(nicknamePayload["nickname"] == nil)
+            let nicknamePayload = try IMRoomEventPayload(serializedBytes: nicknameEvent.payload)
+            #expect(nicknamePayload.eventType == "group.nickname_changed")
+            #expect(try UserID(wireBytes: nicknamePayload.groupNicknameChanged.targetUserID) == author.userID)
+            #expect(nicknamePayload.unknownFields.data.isEmpty && nicknamePayload.groupNicknameChanged.unknownFields.data.isEmpty)
             _ = try await local.applyGroupEventPage(page)
             var received = try await bounded { try await viewerConnection.nextAuthorPresentationDelta(for: view) }
             // A raw history reader, like the app scheduler, must honor an
@@ -401,7 +402,7 @@ struct LiveResourceAuthorTests {
             let roster = try await viewerTransport.listRoomMembers(roomID: room, cursor: nil, pageSize: 100)
             #expect(Set(roster.members.map(\.userID)) == [author.userID, viewer.userID])
             var rosterRequest = IMEnvelope(); rosterRequest.listRoomMembers = .init()
-            rosterRequest.listRoomMembers.roomID = room.rawValue; rosterRequest.listRoomMembers.pageSize = 100
+            rosterRequest.listRoomMembers.roomID = try room.requireWireBytes(); rosterRequest.listRoomMembers.pageSize = 100
             let rawRoster = try await viewerTransport.requestEnvelope(rosterRequest)
             try #require(rawRoster.roomMembersPage.members.count == 2)
             for member in rawRoster.roomMembersPage.members {
@@ -413,8 +414,8 @@ struct LiveResourceAuthorTests {
             let readers = try await authorTransport.listReadReceiptReaders(roomID: room, messageID: sent.messageID, cursor: nil, pageSize: 50)
             #expect(readers.readers.map(\.userID) == [viewer.userID])
             var receiptRequest = IMEnvelope(); receiptRequest.listReadReceiptReaders = .init()
-            receiptRequest.listReadReceiptReaders.roomID = room.rawValue
-            receiptRequest.listReadReceiptReaders.messageID = sent.messageID.rawValue
+            receiptRequest.listReadReceiptReaders.roomID = try room.requireWireBytes()
+            receiptRequest.listReadReceiptReaders.messageID = try sent.messageID.requireWireBytes()
             receiptRequest.listReadReceiptReaders.pageSize = 50
             let rawReaders = try await authorTransport.requestEnvelope(receiptRequest)
             let rawReader = try #require(rawReaders.readReceiptReadersPage.readers.first)
@@ -1240,8 +1241,8 @@ extension LiveResourceAuthorTests {
             #expect(isPinned)
             let history = try await viewerTransport.pullGroupEvents(roomID: room, afterRoomSequence: 0, pageSize: 100)
             #expect(history.events.contains { $0.roomSequence == editCommit.roomSequence })
-            let editedPayloads = history.events.compactMap { try? JSONSerialization.jsonObject(with: $0.payload) as? [String: Any] }
-            #expect(editedPayloads.contains { $0["text"] as? String == "Acceptance edited" })
+            let editedPayloads = history.events.compactMap { try? IMRoomEventPayload(serializedBytes: $0.payload) }
+            #expect(editedPayloads.contains { $0.eventType == "message.edited" && $0.messageEdited.text == "Acceptance edited" })
             let searchDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: searchDirectory, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: searchDirectory) }
@@ -1270,12 +1271,12 @@ extension LiveResourceAuthorTests {
             #expect(summary.succeededItemCount == 1 && summary.rejectedItemCount == 0)
             #expect(try await forwarding.recover(forward, action: .query) == forwarded)
             let copied = try await viewerTransport.pullGroupEvents(roomID: targetRoom, afterRoomSequence: 0, pageSize: 100)
-            let copiedPayloads = copied.events.compactMap { try? JSONSerialization.jsonObject(with: $0.payload) as? [String: Any] }
-            #expect(copiedPayloads.contains { $0["text"] as? String == "Acceptance edited" })
+            let copiedPayloads = copied.events.compactMap { try? IMRoomEventPayload(serializedBytes: $0.payload) }
+            #expect(copiedPayloads.contains { $0.eventType == "message.accepted" && $0.messageAccepted.text == "Acceptance edited" })
             try await resourceWithdraw(fixture, account: author, roomID: room, messageID: sent.messageID, expectedMessageRevision: 2)
             let after = try await viewerTransport.pullGroupEvents(roomID: room, afterRoomSequence: history.nextRoomSequence, pageSize: 100)
-            let withdrawalPayloads = after.events.compactMap { try? JSONSerialization.jsonObject(with: $0.payload) as? [String: Any] }
-            #expect(withdrawalPayloads.contains { $0["event_type"] as? String == "message.withdrawn" })
+            let withdrawalPayloads = after.events.compactMap { try? IMRoomEventPayload(serializedBytes: $0.payload) }
+            #expect(withdrawalPayloads.contains { $0.eventType == "message.withdrawn" })
             _ = try await searchStore.applyGroupEventPage(after)
             while try await searchStore.messageSearch.processPendingMessageSearchIndexJobs() > 0 { try Task.checkCancellation() }
             #expect(try await searchStore.messageSearch.searchMessages(.init(query: "Acceptance edited", scope: .room(room))).hits.isEmpty)

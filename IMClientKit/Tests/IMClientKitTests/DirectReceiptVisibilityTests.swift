@@ -15,7 +15,7 @@ struct DirectReceiptVisibilityTests {
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
         func apply(_ sequence: UInt64, revision: Int, allowed: Bool, to target: GRDBLocalSyncStore) async throws {
             let record = try ClientSyncRecord(sequence: sequence, sourceEventID: .init(uuid: UUID()),
-                projectionKind: "read_receipt_preferences", payload: JSONSerialization.data(withJSONObject: [
+                projectionKind: "read_receipt_preferences", payload: testPersonalSyncPayloadData(projectionKind: "read_receipt_preferences", [
                     "preference_revision": revision, "allows_direct_read_receipts": allowed,
                     "allows_group_read_receipts": true, "updated_at_ms": 1750000000000,
                 ]))
@@ -45,7 +45,7 @@ struct DirectReceiptVisibilityTests {
         let room = RoomID(uuid: UUID()), reader = UserID(uuid: UUID())
         func event(_ sequence: UInt64, _ readerRevision: UInt64, _ viewerRevision: UInt64, visible: Bool, read: UInt64) throws -> ClientSyncRecord {
             try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "direct_read_receipt",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "direct_read_receipt", [
                     "room_id": room.rawValue, "reader_user_id": reader.rawValue,
                     "reader_preference_revision": readerRevision, "viewer_preference_revision": viewerRevision,
                     "is_visible": visible, "read_through_room_sequence": read, "recorded_at_ms": milliseconds,

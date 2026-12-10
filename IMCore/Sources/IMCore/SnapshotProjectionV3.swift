@@ -99,19 +99,16 @@ public struct SnapshotProjectionV3Page: Equatable, Sendable {
     public var lastKey: SnapshotProjectionKey { items[items.count - 1].key }
 }
 
-/// 快照 V3 的有界 JSON 页面编解码器。
+/// 快照 V3 的有界确定性二进制页面编解码器。
 ///
-/// 使用蛇形字段名、Base64 载荷、排序 JSON 键和不转义斜杠的输出格式。
+/// 采用定长魔数头部、大端序整数、16 字节二进制事件 UUID 与原始二进制投影载荷，彻底消除页面 JSON 与 Base64 膨胀。
 /// 整份快照的页数、条目数及总字节限制在此声明，由上层累计执行。
 public enum SnapshotProjectionV3Codec {
-    /// 页面线格式版本号 31，与产品名 V3 分开维护。
-    public static let schemaVersion: UInt32 = 31
+    /// 页面二进制线格式版本号 32，与产品名 V3 分开维护。
+    public static let schemaVersion: UInt32 = 32
     /// 单页最多 500 项。
     public static let maximumPageItems = 500
-    // Item bytes are JSON-embedded as base64 inside a page. Keeping the raw
-    // payload below 44 KiB guarantees one valid item can always fit in the
-    // 60 KiB page/frame budget with its ordering and identity metadata.
-    /// 单条原始载荷最多 44 KiB，为 Base64 和元数据保留页面空间。
+    /// 单条原始二进制载荷最多 44 KiB，保证单条最大投影加上头部元数据始终可放入 60 KiB 页面预算。
     public static let maximumItemBytes = 44 * 1_024
     // Leaves headroom for the protobuf envelope inside the protocol's current
     // 64 KiB frame limit.
@@ -124,87 +121,156 @@ public enum SnapshotProjectionV3Codec {
     /// 整份快照最多 256 MiB；由构建器和导入器累计检查。
     public static let maximumTotalBytes: UInt64 = 256 * 1_024 * 1_024
 
-    /// 编码页面并检查最终 JSON 字节预算。
+    private static let magic: [UInt8] = [0x49, 0x4D, 0x53, 0x33] // "IMS3"
+
+    /// 编码页面并检查最终二进制字节预算。
     ///
     /// - Parameter page: 已构造的有序页面。
-    /// - Returns: 使用固定编码选项的 JSON 字节。
-    /// - Throws: JSON 编码错误原样传播；超过 60 KiB 抛出 ``SnapshotProjectionV3Error/pageTooLarge``。
-    /// - Note: 不重新构造各条目或排序键；页面内的原始载荷不作为 JSON 解析。
+    /// - Returns: 确定性二进制页面字节。
+    /// - Throws: 事件标识非 UUID 时抛出 `invalidPage`；超过 60 KiB 抛出 ``SnapshotProjectionV3Error/pageTooLarge``。
     public static func encode(_ page: SnapshotProjectionV3Page) throws -> Data {
-        let wire = Page(
-            schemaVersion: schemaVersion,
-            items: page.items.map(Item.init)
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(wire)
-        guard data.count <= maximumPageBytes else { throw SnapshotProjectionV3Error.pageTooLarge }
-        return data
+        var estimated = 10
+        for item in page.items {
+            estimated += 31 + item.key.projectionKind.utf8.count + item.key.entityKey.utf8.count + item.payload.count
+        }
+        guard estimated <= maximumPageBytes else { throw SnapshotProjectionV3Error.pageTooLarge }
+        var output = Data()
+        output.reserveCapacity(estimated)
+        output.append(contentsOf: magic)
+        appendUInt32(&output, schemaVersion)
+        appendUInt16(&output, UInt16(page.items.count))
+        for item in page.items {
+            let kindBytes = Data(item.key.projectionKind.utf8)
+            let entityBytes = Data(item.key.entityKey.utf8)
+            guard let eventBytes = item.sourceEventID.wireBytes,
+                  let kindLength = UInt8(exactly: kindBytes.count),
+                  let entityLength = UInt16(exactly: entityBytes.count),
+                  let payloadLength = UInt32(exactly: item.payload.count)
+            else {
+                throw SnapshotProjectionV3Error.invalidPage
+            }
+            output.append(kindLength)
+            output.append(kindBytes)
+            appendUInt16(&output, entityLength)
+            output.append(entityBytes)
+            output.append(eventBytes)
+            appendUInt64(&output, item.sequence)
+            appendUInt32(&output, payloadLength)
+            output.append(item.payload)
+        }
+        guard output.count <= maximumPageBytes else { throw SnapshotProjectionV3Error.pageTooLarge }
+        return output
     }
 
-    /// 从线格式解码，并通过领域初始化器重新校验键、条目与页面。
+    /// 从二进制线格式解码，并通过领域初始化器重新校验键、条目与页面。
     ///
-    /// - Parameter payload: 非空且不超过 60 KiB 的页面 JSON。
+    /// - Parameter payload: 非空且不超过 60 KiB 的页面二进制字节。
     /// - Returns: 已通过页内校验的快照页面。
-    /// - Throws: 空输入或超预算抛出 `pageTooLarge`；JSON 结构错误抛出 `invalidPage`；版本不符抛出 `unsupportedSchemaVersion`。领域校验错误保持原值，其他条目转换错误归为 `invalidPage`。
-    /// - Note: 不验证跨页顺序、摘要链及载荷内部的业务字段。
+    /// - Throws: 空输入或超预算抛出 `pageTooLarge`；二进制结构损坏抛出 `invalidPage`；版本不符抛出 `unsupportedSchemaVersion`。
     public static func decode(_ payload: Data) throws -> SnapshotProjectionV3Page {
         guard !payload.isEmpty, payload.count <= maximumPageBytes else {
             throw SnapshotProjectionV3Error.pageTooLarge
         }
-        let wire: Page
-        do { wire = try JSONDecoder().decode(Page.self, from: payload) }
-        catch { throw SnapshotProjectionV3Error.invalidPage }
-        guard wire.schemaVersion == schemaVersion else {
+        var cursor = payload.startIndex
+        let end = payload.endIndex
+        guard end - cursor >= 10 else { throw SnapshotProjectionV3Error.invalidPage }
+        guard payload[cursor] == magic[0],
+              payload[cursor + 1] == magic[1],
+              payload[cursor + 2] == magic[2],
+              payload[cursor + 3] == magic[3]
+        else {
+            throw SnapshotProjectionV3Error.invalidPage
+        }
+        cursor += 4
+        let version = readUInt32(payload, at: &cursor)
+        guard version == schemaVersion else {
             throw SnapshotProjectionV3Error.unsupportedSchemaVersion
         }
-        do { return try .init(items: wire.items.map { try $0.value() }) }
-        catch let error as SnapshotProjectionV3Error { throw error }
-        catch { throw SnapshotProjectionV3Error.invalidPage }
+        let itemCount = Int(readUInt16(payload, at: &cursor))
+        guard itemCount > 0, itemCount <= maximumPageItems else {
+            throw SnapshotProjectionV3Error.invalidPage
+        }
+        var items: [SnapshotProjectionItem] = []
+        items.reserveCapacity(itemCount)
+        for _ in 0..<itemCount {
+            guard end - cursor >= 1 else { throw SnapshotProjectionV3Error.invalidPage }
+            let kindLength = Int(payload[cursor])
+            cursor += 1
+            guard kindLength > 0, end - cursor >= kindLength else { throw SnapshotProjectionV3Error.invalidPage }
+            guard let kind = String(data: payload[cursor..<(cursor + kindLength)], encoding: .utf8) else {
+                throw SnapshotProjectionV3Error.invalidPage
+            }
+            cursor += kindLength
+
+            guard end - cursor >= 2 else { throw SnapshotProjectionV3Error.invalidPage }
+            let entityLength = Int(readUInt16(payload, at: &cursor))
+            guard entityLength > 0, end - cursor >= entityLength else { throw SnapshotProjectionV3Error.invalidPage }
+            guard let entityKey = String(data: payload[cursor..<(cursor + entityLength)], encoding: .utf8) else {
+                throw SnapshotProjectionV3Error.invalidPage
+            }
+            cursor += entityLength
+
+            guard end - cursor >= 16 + 8 + 4 else { throw SnapshotProjectionV3Error.invalidPage }
+            let eventID: EventID
+            do {
+                eventID = try EventID(wireBytes: Data(payload[cursor..<(cursor + 16)]))
+            } catch {
+                throw SnapshotProjectionV3Error.invalidPage
+            }
+            cursor += 16
+
+            let sequence = readUInt64(payload, at: &cursor)
+            let payloadLength = Int(readUInt32(payload, at: &cursor))
+            guard end - cursor >= payloadLength else { throw SnapshotProjectionV3Error.invalidPage }
+            let itemPayload = Data(payload[cursor..<(cursor + payloadLength)])
+            cursor += payloadLength
+
+            let key = try SnapshotProjectionKey(projectionKind: kind, entityKey: entityKey)
+            let item = try SnapshotProjectionItem(key: key, sourceEventID: eventID, sequence: sequence, payload: itemPayload)
+            items.append(item)
+        }
+        guard cursor == end else { throw SnapshotProjectionV3Error.invalidPage }
+        return try SnapshotProjectionV3Page(items: items)
     }
 
-    /// 页面内部 JSON 结构，仅供编解码使用。
-    private struct Page: Codable {
-        let schemaVersion: UInt32
-        let items: [Item]
-        enum CodingKeys: String, CodingKey {
-            case schemaVersion = "schema_version"
-            case items
-        }
+    private static func appendUInt16(_ data: inout Data, _ value: UInt16) {
+        var big = value.bigEndian
+        withUnsafeBytes(of: &big) { data.append(contentsOf: $0) }
     }
 
-    /// 投影条目的内部 JSON 结构；解码后须调用转换方法执行领域校验。
-    private struct Item: Codable {
-        let projectionKind: String
-        let entityKey: String
-        let sourceEventID: String
-        let sequence: UInt64
-        let payload: Data
+    private static func appendUInt32(_ data: inout Data, _ value: UInt32) {
+        var big = value.bigEndian
+        withUnsafeBytes(of: &big) { data.append(contentsOf: $0) }
+    }
 
-        init(_ value: SnapshotProjectionItem) {
-            projectionKind = value.key.projectionKind
-            entityKey = value.key.entityKey
-            sourceEventID = value.sourceEventID.rawValue
-            sequence = value.sequence
-            payload = value.payload
-        }
+    private static func appendUInt64(_ data: inout Data, _ value: UInt64) {
+        var big = value.bigEndian
+        withUnsafeBytes(of: &big) { data.append(contentsOf: $0) }
+    }
 
-        func value() throws -> SnapshotProjectionItem {
-            try .init(
-                key: .init(projectionKind: projectionKind, entityKey: entityKey),
-                sourceEventID: .init(sourceEventID),
-                sequence: sequence,
-                payload: payload
-            )
-        }
+    private static func readUInt16(_ data: Data, at cursor: inout Data.Index) -> UInt16 {
+        let b0 = UInt16(data[cursor])
+        let b1 = UInt16(data[cursor + 1])
+        cursor += 2
+        return (b0 << 8) | b1
+    }
 
-        enum CodingKeys: String, CodingKey {
-            case projectionKind = "projection_kind"
-            case entityKey = "entity_key"
-            case sourceEventID = "source_event_id"
-            case sequence
-            case payload
+    private static func readUInt32(_ data: Data, at cursor: inout Data.Index) -> UInt32 {
+        var result: UInt32 = 0
+        for index in 0..<4 {
+            result = (result << 8) | UInt32(data[cursor + index])
         }
+        cursor += 4
+        return result
+    }
+
+    private static func readUInt64(_ data: Data, at cursor: inout Data.Index) -> UInt64 {
+        var result: UInt64 = 0
+        for index in 0..<8 {
+            result = (result << 8) | UInt64(data[cursor + index])
+        }
+        cursor += 8
+        return result
     }
 }
 
@@ -264,11 +330,21 @@ public enum SnapshotV3Digest {
         ].joined(separator: "\u{0}").utf8))
     }
 
-    /// 计算页面原始字节的摘要，不解码或重新规范化 JSON。
+    /// 计算页面原始字节的摘要，不解码页面结构。
     ///
     /// - Parameter payload: 实际传输或保存的页面字节。
     /// - Returns: 小写十六进制 SHA-256 摘要。
     public static func page(_ payload: Data) -> String { sha256(payload) }
+
+    /// 将 64 字符小写十六进制 SHA-256 摘要转换为 32 字节线协议二进制。
+    public static func hexToWireBytes(_ hex: String) throws -> Data {
+        try BinaryDigestWireCodec.decodeHex(hex, expectedByteCount: 32)
+    }
+
+    /// 将 32 字节线协议二进制 SHA-256 摘要转换为 64 字符小写十六进制文本。
+    public static func wireBytesToHex(_ bytes: Data) throws -> String {
+        try BinaryDigestWireCodec.encodeLowercaseHex(bytes, expectedByteCount: 32)
+    }
 
     /// 统一将 SHA-256 的每个字节格式化为两位小写十六进制。
     private static func sha256(_ data: Data) -> String {

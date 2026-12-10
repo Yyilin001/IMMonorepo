@@ -24,7 +24,7 @@ struct ConversationWindowTests {
         await store.refresh()
         #expect(store.items.count == 4_000)
         #expect(store.items.contains { $0.id == anchor.id })
-        let removal = try ClientSyncRecord(sequence: 4_001, sourceEventID: .init(UUID().uuidString), projectionKind: "conversation_state", payload: JSONSerialization.data(withJSONObject: [
+        let removal = try ClientSyncRecord(sequence: 4_001, sourceEventID: .init(UUID().uuidString), projectionKind: "conversation_state", payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
             "room_id": anchor.id, "is_pinned": false, "is_archived": true, "mute_until_ms": 0, "updated_at_ms": 1_750_010_000_000, "revision": 1
         ]))
         _ = try await local.apply(.init(generation: 1, records: [removal], nextSyncToken: .init("removed"), receipt: .init("removed-receipt"), hasMore: false, capabilityProfile: "base"))
@@ -215,7 +215,7 @@ struct ConversationWindowTests {
         for start in stride(from: range.lowerBound, through: range.upperBound, by: 100) {
             let end = min(start + 99, range.upperBound)
             let records = try (start...end).map { value in
-                try ClientSyncRecord(sequence: UInt64(value), sourceEventID: .init(UUID().uuidString), projectionKind: "room", payload: JSONSerialization.data(withJSONObject: [
+                try ClientSyncRecord(sequence: UInt64(value), sourceEventID: .init(UUID().uuidString), projectionKind: "room", payload: testPersonalSyncPayloadData(projectionKind: "room", [
                     "event_type": "room.created", "room_id": Self.identifier(value), "title": "Room \(value)",
                     "owner_user_id": Self.identifier(99_999), "membership_revision": 1,
                     "capacity_class": "standard",

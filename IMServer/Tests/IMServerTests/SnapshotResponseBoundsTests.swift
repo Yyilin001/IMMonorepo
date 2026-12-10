@@ -121,13 +121,13 @@ private struct SnapshotResponseBoundsStore: SyncStore {
         }
         let totals = counts ?? derived
         return try .init(snapshotID: field == "manifestID" ? .init("other") : snapshotID, generation: field == "manifestGeneration" || field == "manifestGenerationMismatch" ? value : generation,
-                  baseSequence: field == "base" ? value : 0, rootDigest: "root", schemaVersion: 31,
+                  baseSequence: field == "base" ? value : 0, rootDigest: "root", schemaVersion: SnapshotProjectionV3Codec.schemaVersion,
                   capabilityProfile: "test", pageCount: totals.0,
                   totalItems: totals.1, totalBytes: totals.2,
                   nextSyncToken: .init("token"), receipt: .init("receipt"), expiresAt: now.addingTimeInterval(60))
     }
     func fetchSnapshotPage(userID: UserID, deviceID: DeviceID, snapshotID: SnapshotID, generation: UInt64, rootDigest: String, index: UInt32, now: Date) async throws -> SnapshotPage {
-        let key = try SnapshotProjectionKey(projectionKind: "message", entityKey: "message")
+        let key = try SnapshotProjectionKey(projectionKind: "relationship", entityKey: "target")
         return try .init(snapshotID: field == "pageID" ? .init("other") : snapshotID,
                      generation: field == "pageGeneration" || field == "pageGenerationMismatch" ? value : generation,
                      rootDigest: field == "pageRoot" ? "other" : rootDigest, index: field == "pageIndex" ? 1 : index,

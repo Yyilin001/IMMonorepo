@@ -9,11 +9,13 @@ import HTTPTypes
 import Darwin
 #endif
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -65,17 +67,19 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .ready(_, let records, _, _, _) = pull,
                   let roomRecord = records.first(where: { $0.projectionKind == "room" })
             else { Issue.record("expected delivered room profile"); return }
-            let payload = try #require(try JSONSerialization.jsonObject(with: Data(roomRecord.payloadJSON.utf8)) as? [String: Any])
+            let wire = try IMPersonalSyncPayload(serializedBytes: roomRecord.payload)
+            guard case .groupCreated(let groupCreated) = wire.kind else {
+                Issue.record("expected groupCreated payload")
+                return
+            }
             try await drainV3Projection(database: resources.database(.psql))
             let profiles = try await currentV3ProjectionItems(sql: sql, userID: invitedUser, kind: "room")
 
             #expect(created.title == "项目群")
             #expect(delivery == 2)
             #expect(roomRecord.sourceEventID.rawValue.lowercased() == source.lowercased())
-            #expect(payload["event_type"] as? String == "room.created")
-            #expect(payload["room_id"] as? String == created.roomID.rawValue)
-            #expect(payload["title"] as? String == "项目群")
-            #expect(payload["member_user_ids"] == nil)
+            #expect(try RoomID(wireBytes: groupCreated.roomID) == created.roomID)
+            #expect(groupCreated.title == "项目群")
             #expect(profiles.count == 1)
             #expect(profiles.first?.entityKey == created.roomID.rawValue)
             #expect(profiles.first?.string("title") == "项目群")
@@ -293,7 +297,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .receipt(let receipt) = first, case .changed(let change) = receipt.outcome else { Issue.record("expected authorized removal"); return }
             let replay = try await submit()
             let membership = try #require(try await sql.raw("SELECT left_revision FROM im.room_memberships WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: UUID(uuidString: target.rawValue)!)").first(decoding: LeftRevisionRow.self))
-            let auditMembershipEvent = try #require(try await sql.raw("SELECT event_type, payload->>'action' AS action FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: change.eventID.rawValue)!)").first(decoding: MembershipEventRow.self))
+            let auditMembershipEvent = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: change.eventID.rawValue)!)").first(decoding: MembershipEventRow.self))
 
             let recovery = try MembershipRecoveryRequest(identity: request.identity, fingerprint: request.fingerprint, action: .query)
             let recovered = try await withRoomActivation(database: database, roomID: roomID) { token in
@@ -306,7 +310,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(change.membershipRevision == 1)
             #expect(membership.leftRevision == 1)
             #expect(auditMembershipEvent.eventType == "membership_changed")
-            #expect(auditMembershipEvent.action == "remove")
+            #expect(try IMRoomEventPayload(serializedBytes: auditMembershipEvent.payload).membershipChanged.action == .remove)
             try await sql.raw("DROP SCHEMA im CASCADE").run(); try await resources.shutdown()
         } catch {
             if let sql = resources.database(.psql) as? any SQLDatabase { try? await sql.raw("DROP SCHEMA IF EXISTS im CASCADE").run() }
@@ -330,13 +334,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .withdrawn(let result) = first else { Issue.record("expected withdrawn result"); return }
             let replay = try await withdrawal.withdraw(request)
             let tombstone = try #require(try await sql.raw("SELECT content_revision, withdrawn_by_user_id FROM im.messages WHERE message_id = \(bind: UUID(uuidString: accepted.messageID.rawValue)!)").first(decoding: WithdrawalMessageStateRow.self))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'message_id' AS message_id, payload->>'is_withdrawn' AS withdrawn FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: WithdrawalEventRow.self))
+            let event = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: WithdrawalEventRow.self))
+            let eventTombstone = try IMRoomEventPayload(serializedBytes: event.payload).messageTombstone
             #expect(replay == .idempotent(result))
             #expect(tombstone.contentRevision == 2)
             #expect(tombstone.withdrawnByUserID == senderUUID)
             #expect(event.eventType == "message.withdrawn")
-            #expect(event.messageID == accepted.messageID.rawValue)
-            #expect(event.withdrawn == "true")
+            #expect(try MessageID(wireBytes: eventTombstone.messageID) == accepted.messageID)
+            #expect(eventTombstone.kind == .withdrawn)
             #expect(try await count("im.message_mutation_receipts WHERE kind = 'withdrawMessage' AND receipt->'outcome' ? 'committed'", on: sql) == 1)
         }
     }
@@ -349,8 +354,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let user = UserID(uuid: userUUID); let device = DeviceID(uuid: deviceUUID)
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: now), \(bind: now))").run()
             if !empty {
+                let permissionPayload = try TestWirePayloads.personalStrangerPermissionData(
+                    allowsStrangerMessages: true, revision: 1, updatedAtMs: 1_750_000_000_000
+                )
                 try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 1)").run()
-                try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission', '{\"allows_stranger_messages\":true,\"revision\":1,\"updated_at_ms\":1750000000000}'::jsonb, \(bind: now))").run()
+                try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission', \(bind: permissionPayload), \(bind: now))").run()
                 try await drainV3Projection(database: resources.database(.psql))
             }
             let store = PostgresSyncStore(database: resources.database(.psql))
@@ -460,22 +468,31 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await service.setAnnouncement(actorUserID: senderID, command: stale) == .revisionConflict)
 
             struct Source: Decodable {
-                let eventID: UUID; let roomSequence: Int64; let payloadJSON: String
-                enum CodingKeys: String, CodingKey { case eventID = "event_id", roomSequence = "room_sequence", payloadJSON = "payload_json" }
+                let eventID: UUID; let roomSequence: Int64; let payload: Data
+                enum CodingKeys: String, CodingKey { case eventID = "event_id", roomSequence = "room_sequence", payload }
             }
-            struct Version: Decodable { let roomSequence: Int64; enum CodingKeys: String, CodingKey { case roomSequence = "room_sequence" } }
-            let sources = try await sql.raw("SELECT event_id, room_sequence, payload::text AS payload_json FROM im.room_events WHERE room_id = \(bind: roomUUID) AND event_type IN ('message.pinned_changed', 'group.announcement_changed', 'group.role_permissions_changed', 'group.member_role_changed') ORDER BY room_sequence").all(decoding: Source.self)
+            func capabilityRoomSequence(_ data: Data) throws -> Int64 {
+                let wire = try IMRoomEventPayload(serializedBytes: data)
+                switch wire.kind {
+                case .pinnedMessageChanged(let inner): return Int64(inner.roomSequence)
+                case .announcementChanged(let inner): return Int64(inner.roomSequence)
+                case .rolePermissionsChanged(let inner): return Int64(inner.roomSequence)
+                case .memberRoleChanged(let inner): return Int64(inner.roomSequence)
+                default: throw GroupCapabilitiesStoreError.corruptPersistenceState
+                }
+            }
+            let sources = try await sql.raw("SELECT event_id, room_sequence, payload FROM im.room_events WHERE room_id = \(bind: roomUUID) AND event_type IN ('message.pinned_changed', 'group.announcement_changed', 'group.role_permissions_changed', 'group.member_role_changed') ORDER BY room_sequence").all(decoding: Source.self)
             #expect(sources.map(\.roomSequence) == [2, 3, 4, 5, 6, 7])
             for source in sources {
-                #expect(try JSONDecoder().decode(Version.self, from: Data(source.payloadJSON.utf8)).roomSequence == source.roomSequence)
+                #expect(try capabilityRoomSequence(source.payload) == source.roomSequence)
             }
             let page = try await PostgresGroupEventLogStore(database: resources.database(.psql)).pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 1, pageSize: 20)
             #expect(page.events.count == sources.count && page.nextRoomSequence == 7 && !page.hasMore)
             for entry in page.events {
                 let source = try #require(sources.first { $0.eventID == entry.sourceEventID.uuidValue })
                 #expect(entry.projectionKind == "group_capability" && entry.roomSequence == UInt64(source.roomSequence))
-                #expect(try JSONDecoder().decode(Version.self, from: entry.payload).roomSequence == source.roomSequence)
-                #expect(try (JSONSerialization.jsonObject(with: entry.payload) as? NSDictionary) == (JSONSerialization.jsonObject(with: Data(source.payloadJSON.utf8)) as? NSDictionary))
+                #expect(try capabilityRoomSequence(entry.payload) == source.roomSequence)
+                #expect(entry.payload == source.payload)
             }
             #expect(try await count("im.user_sync_log", on: sql) == 0)
             #expect(try await count("im.room_operation_receipts WHERE domain = 'groupCapability' AND kind = 'pinnedMessage'", on: sql) == 2)
@@ -528,7 +545,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .edited(let result) = first else { Issue.record("expected edit result"); return }
             let replay = try await edit.edit(request)
             let persisted = try #require(try await sql.raw("SELECT text_body, content_revision FROM im.messages WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!)").first(decoding: EditMessageStateRow.self))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'text' AS text, payload->>'message_revision' AS revision FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: EditEventRow.self))
+            let event = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: EditEventRow.self))
+            let editedPayload = try IMRoomEventPayload(serializedBytes: event.payload).messageEdited
             let delivered = try #require(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE source_event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: CountRow.self))
             #expect(replay == .idempotent(result))
             #expect(result.messageRevision == 2)
@@ -536,8 +554,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(persisted.text == "after")
             #expect(persisted.revision == 2)
             #expect(event.eventType == "message.edited")
-            #expect(event.text == "after")
-            #expect(event.revision == "2")
+            #expect(editedPayload.text == "after")
+            #expect(editedPayload.messageRevision == 2)
             #expect(delivered.value == 0)
             #expect(try await count("im.message_mutation_receipts WHERE kind = 'editMessage' AND receipt->'outcome' ? 'committed'", on: sql) == 1)
         }
@@ -899,8 +917,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.read_receipt_operations", on: sql) == 1)
             #expect(try await count("im.room_events", on: sql) == 1)
             // 已读回执只把读者自己的水位写回该账号的同步流，绝不产生任何投递投影。
+            struct SyncPayloadRow: Decodable { let payload: Data }
             #expect(try await count("im.user_sync_log WHERE projection_kind <> 'own_read_watermark'", on: sql) == 0)
-            #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im.user_sync_log WHERE projection_kind = 'own_read_watermark' AND (payload->>'room_id')::uuid = \(bind: roomUUID)").first(decoding: CountRow.self)?.value == 0)
+            let earlyWatermarks = try await sql.raw("SELECT payload FROM im.user_sync_log WHERE projection_kind = 'own_read_watermark'").all(decoding: SyncPayloadRow.self)
+            #expect(try !earlyWatermarks.contains { try IMPersonalSyncPayload(serializedBytes: $0.payload).ownReadWatermark.roomID == roomUUID.wireBytes })
             #expect(try await count("im.user_state_event_outbox WHERE projection_kind = 'own_read_watermark'", on: sql) == 1)
             guard case .accepted(let secondMessage) = try await send.send(.init(
                 roomID: roomID,
@@ -1204,7 +1224,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let repeated = try await readerStore.recordGroups(coalescedRequests)
             #expect(repeated.allSatisfy { if case .success(.handled(.idempotent)) = $0 { return true }; return false })
             #expect(try await count("im.user_state_event_outbox WHERE projection_kind = 'own_read_watermark'", on: sql) == 4)
-            #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im.user_sync_log WHERE projection_kind = 'own_read_watermark' AND (payload->>'room_id')::uuid = \(bind: roomUUID)").first(decoding: CountRow.self)?.value == 0)
+            let coalescedWatermarks = try await sql.raw("SELECT payload FROM im.user_sync_log WHERE projection_kind = 'own_read_watermark'").all(decoding: SyncPayloadRow.self)
+            #expect(try !coalescedWatermarks.contains { try IMPersonalSyncPayload(serializedBytes: $0.payload).ownReadWatermark.roomID == roomUUID.wireBytes })
             if let targetURL = ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_SECONDARY_DATABASE_URL"] {
                 #expect(targetURL != databaseURL)
                 try await withUserEventDatabase(databaseURL: targetURL) { targetDatabase, targetSQL, targetSchema in
@@ -1228,13 +1249,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_sync_log
                         WHERE projection_kind = 'own_read_watermark'
                         """).first(decoding: CountRow.self)?.value == 4)
-                    #expect(try await targetSQL.raw("""
-                        SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_sync_log
+                    let directReceiptRows = try await targetSQL.raw("""
+                        SELECT payload FROM \(unsafeRaw: targetSchema).user_sync_log
                         WHERE projection_kind = 'direct_read_receipt' AND user_id = \(bind: memberTwoUUID)
                             AND source_event_id = \(bind: directReceiptRequest.operationID.uuidValue!)
-                            AND (payload->>'is_visible')::boolean
-                            AND (payload->>'read_through_room_sequence')::bigint = \(bind: Int64(directMessage.roomSequence))
-                        """).first(decoding: CountRow.self)?.value == 1)
+                        """).all(decoding: SyncPayloadRow.self)
+                    let matchingDirectReceipts = try directReceiptRows.filter {
+                        let receipt = try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt
+                        return receipt.isVisible && receipt.readThroughRoomSequence == directMessage.roomSequence
+                    }
+                    #expect(matchingDirectReceipts.count == 1)
                 }
             }
             try await sql.raw("DROP SCHEMA im CASCADE").run(); try await resources.shutdown()
@@ -1298,11 +1322,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .accepted(let message) = accepted else { Issue.record("expected media message acceptance"); return }
             let persistedReference = try #require(try await sql.raw("SELECT message_id, media_id, ordinal FROM im.message_media_references").first(decoding: MediaReferenceAssertionRow.self))
             let mention = try #require(try await sql.raw("SELECT mentioned_user_id FROM im.message_mentions WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!)").first(decoding: MentionAssertionRow.self))
-            let event = try #require(try await sql.raw("SELECT payload @> jsonb_build_object('media_ids', jsonb_build_array(\(bind: availableID.rawValue)) ) AS contains FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: "00000000-0000-0000-0000-000000000095")!)").first(decoding: MediaEventContainsRow.self))
+            let eventRow = try #require(try await sql.raw("SELECT payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: "00000000-0000-0000-0000-000000000095")!)").first(decoding: MediaEventPayloadRow.self))
+            let acceptedWire = try IMRoomEventPayload(serializedBytes: eventRow.payload).messageAccepted
             #expect(persistedReference.messageID.uuidString == message.messageID.rawValue)
             #expect(persistedReference.mediaID.uuidString == availableID.rawValue)
             #expect(persistedReference.ordinal == 0)
-            #expect(event.contains)
+            #expect(acceptedWire.mediaIds.contains(availableID.uuidValue!.wireBytes))
             #expect(mention.userID.uuidString == mentionedUser.rawValue)
 
             // Download authorization requires an accessible canonical message
@@ -1398,7 +1423,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(proof.validates(intent: command.intent) && redactedMessage == message.messageID && revision == 2)
             let replay = try await submitMessageModerationFixture(database: resources.database(.psql), command: command,
                 profile: profile, eventID: .init("00000000-0000-0000-0000-000000000100"), now: now.addingTimeInterval(2))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'message_id' AS message_id FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: eventID.rawValue)!)").first(decoding: ModerationEventAssertionRow.self))
+            let event = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: eventID.rawValue)!)").first(decoding: ModerationEventAssertionRow.self))
+            let redactedWire = try IMRoomEventPayload(serializedBytes: event.payload).messageTombstone
             let audit = try #require(try await sql.raw("SELECT action, reason_code FROM im.moderation_audit_entries WHERE actor_user_id = \(bind: senderUUID)").first(decoding: ModerationAuditAssertionRow.self))
             let state = try #require(try await sql.raw("SELECT withdrawn_at IS NOT NULL AS withdrawn, content_revision FROM im.messages WHERE message_id = \(bind: UUID(uuidString: message.messageID.rawValue)!)").first(decoding: ModerationMessageAssertionRow.self))
             let mediaReference = try #require(try await sql.raw("""
@@ -1408,7 +1434,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).first(decoding: ExistsRow.self))
             #expect(replay == first)
             #expect(event.eventType == "message.redacted")
-            #expect(event.messageID == message.messageID.rawValue)
+            #expect(try MessageID(wireBytes: redactedWire.messageID) == message.messageID)
             #expect(audit.action == "redact_message")
             #expect(audit.reasonCode == "abuse_spam")
             #expect(state.withdrawn)
@@ -1513,7 +1539,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let replay = try await applyAdmittedMemberFixture(database:resources.database(.psql),command:domain,profile:profile,eventID:.init(uuid:UUID()),now:now)
             let mute = try #require(try await sql.raw("SELECT mute_until, actor_user_id FROM im.room_member_mutes WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: memberTwoUUID)").first(decoding: MuteAssertionRow.self))
             let audit = try #require(try await sql.raw("SELECT action, reason_code FROM im.moderation_audit_entries WHERE actor_user_id = \(bind: senderUUID)").first(decoding: ModerationAuditAssertionRow.self))
-            let event = try #require(try await sql.raw("SELECT event_type, payload->>'target_user_id' AS target_user_id FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: MuteEventAssertionRow.self))
+            let event = try #require(try await sql.raw("SELECT event_type, payload FROM im.room_events WHERE event_id = \(bind: UUID(uuidString: result.eventID.rawValue)!)").first(decoding: MuteEventAssertionRow.self))
+            let mutedWire = try IMRoomEventPayload(serializedBytes: event.payload).memberMuted
             let messages = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: resources.database(.psql), controlDatabase: resources.database(.psql),
                 store: PostgresRoomWriteStore(database: resources.database(.psql)), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: try .init(maxUTF8Bytes: 64), now: { now })
             await #expect(throws: RoomWriteStoreError.actorMuted) {
@@ -1525,7 +1552,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(audit.action == "mute_member")
             #expect(audit.reasonCode == "abuse_spam")
             #expect(event.eventType == "member.muted")
-            #expect(event.targetUserID == memberTwoUUID.uuidString)
+            #expect(mutedWire.targetUserID == memberTwoUUID.wireBytes)
             #expect(try await count("im.user_sync_log", on: sql) == 0)
             #expect(try await count("im.room_operation_receipts WHERE domain = 'memberAdministration'", on: sql) == 1)
             #expect(try await count("im.messages", on: sql) == 0)
@@ -1578,8 +1605,8 @@ private struct LeftRevisionRow: Decodable {
 }
 private struct MembershipEventRow: Decodable {
     let eventType: String
-    let action: String
-    enum CodingKeys: String, CodingKey { case eventType = "event_type", action }
+    let payload: Data
+    enum CodingKeys: String, CodingKey { case eventType = "event_type", payload }
 }
 private struct WithdrawalMessageStateRow: Decodable {
     let contentRevision: Int64
@@ -1588,29 +1615,28 @@ private struct WithdrawalMessageStateRow: Decodable {
 }
 private struct WithdrawalEventRow: Decodable {
     let eventType: String
-    let messageID: String
-    let withdrawn: String
-    enum CodingKeys: String, CodingKey { case eventType = "event_type", messageID = "message_id", withdrawn }
+    let payload: Data
+    enum CodingKeys: String, CodingKey { case eventType = "event_type", payload }
 }
 private struct TombstonedEditStateRow: Decodable {
     let text: String; let revision: Int64; let isWithdrawn: Bool
     enum CodingKeys: String, CodingKey { case text = "text_body", revision = "content_revision", isWithdrawn = "is_withdrawn" }
 }
 private struct EditEventRow: Decodable {
-    let eventType: String; let text: String; let revision: String
-    enum CodingKeys: String, CodingKey { case eventType = "event_type", text, revision }
+    let eventType: String; let payload: Data
+    enum CodingKeys: String, CodingKey { case eventType = "event_type", payload }
 }
 private struct ReceiptStateAssertionRow: Decodable {
     let sequence: Int64
     enum CodingKeys: String, CodingKey { case sequence = "read_through_room_sequence" }
 }
 
-private struct MediaEventContainsRow: Decodable { let contains: Bool }
+private struct MediaEventPayloadRow: Decodable { let payload: Data }
 private struct MentionAssertionRow: Decodable { let userID: UUID; enum CodingKeys: String, CodingKey { case userID = "mentioned_user_id" } }
-private struct ModerationEventAssertionRow: Decodable { let eventType: String; let messageID: String; enum CodingKeys: String, CodingKey { case eventType = "event_type", messageID = "message_id" } }
+private struct ModerationEventAssertionRow: Decodable { let eventType: String; let payload: Data; enum CodingKeys: String, CodingKey { case eventType = "event_type", payload } }
 private struct ModerationMessageAssertionRow: Decodable { let withdrawn: Bool; let revision: Int64; enum CodingKeys: String, CodingKey { case withdrawn; case revision = "content_revision" } }
 private struct MuteAssertionRow: Decodable { let muteUntil: Date; let actorUserID: UUID; enum CodingKeys: String, CodingKey { case muteUntil = "mute_until", actorUserID = "actor_user_id" } }
-private struct MuteEventAssertionRow: Decodable { let eventType: String; let targetUserID: String; enum CodingKeys: String, CodingKey { case eventType = "event_type", targetUserID = "target_user_id" } }
+private struct MuteEventAssertionRow: Decodable { let eventType: String; let payload: Data; enum CodingKeys: String, CodingKey { case eventType = "event_type", payload } }
 private struct FrozenRoomAssertionRow: Decodable { let frozenAt: Date?; let frozenByUserID: UUID?; enum CodingKeys: String, CodingKey { case frozenAt = "frozen_at", frozenByUserID = "frozen_by_user_id" } }
 private struct PublicationAdmissionSnapshot: Decodable, Equatable {
     let room: Int64

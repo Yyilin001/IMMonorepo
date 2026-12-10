@@ -109,7 +109,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
         var liveSequence: UInt64?
         for kind in projectionKinds.sorted() {
             guard let row = try await sql.raw("""
-                SELECT user_sync_sequence, projection_kind, payload::text AS payload_json, created_at
+                SELECT user_sync_sequence, projection_kind, payload, created_at
                 FROM im.user_projection_effects
                 WHERE user_id = \(bind: userUUID) AND source_event_id = \(bind: eventUUID)
                   AND projection_kind = \(bind: kind)
@@ -118,7 +118,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
             let currentProjector = try PostgresUserProjectionStore(database: current.database, schema: current.schema)
             let sequence = try await currentProjector.projectAllocated(
                 userID: userID, sourceEventID: sourceEventID, projectionKind: row.projectionKind,
-                payloadJSON: row.payloadJSON, createdAt: row.createdAt.date, persistedCreatedAt: row.createdAt
+                payload: row.payload, createdAt: row.createdAt.date, persistedCreatedAt: row.createdAt
             )
             // 单条源事件可能同时携带资料投影和失效通知。
             // 唤醒提示必须覆盖最后已投递的序号，
@@ -170,21 +170,24 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
             repeating: [], count: requests.count
         )
         if !flattened.isEmpty {
-            let inputJSON = try deliveryJSON(flattened)
+            let ordinals = flattened.map { Int32($0.ordinal) }
+            let userIDs = flattened.map(\.userID)
+            let sourceEventIDs = flattened.map(\.sourceEventID)
+            let projectionKinds = flattened.map(\.projectionKind)
             let sourceRows = try await sql.raw("""
                 WITH input AS MATERIALIZED (
-                    SELECT input.ordinal, input.user_id,
+                    SELECT input.ordinal::integer AS ordinal, input.user_id,
                            input.source_event_id, input.projection_kind
-                    FROM jsonb_to_recordset(\(bind: inputJSON)::jsonb) AS input(
-                        ordinal integer,
-                        user_id uuid,
-                        source_event_id uuid,
-                        projection_kind text
-                    )
+                    FROM unnest(
+                        \(bind: ordinals)::integer[],
+                        \(bind: userIDs)::uuid[],
+                        \(bind: sourceEventIDs)::uuid[],
+                        \(bind: projectionKinds)::text[]
+                    ) AS input(ordinal, user_id, source_event_id, projection_kind)
                 )
                 SELECT input.ordinal, effect.user_sync_sequence,
                        effect.projection_kind,
-                       effect.payload::text AS payload_json,
+                       effect.payload,
                        effect.created_at
                 FROM input
                 JOIN im.user_projection_effects AS effect
@@ -233,7 +236,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                         userID: request.userID,
                         sourceEventID: request.sourceEventID,
                         projectionKind: row.projectionKind,
-                        payloadJSON: row.payloadJSON,
+                        payload: row.payload,
                         createdAt: row.createdAt.date,
                         persistedCreatedAt: row.createdAt
                     )
@@ -250,40 +253,34 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
 private struct ProjectionSourceRow: Decodable {
     let sequence: Int64
     let projectionKind: String
-    let payloadJSON: String
+    let payload: Data
     // 在分配与投递两个阶段都保留源数据库的原始值。
     let createdAt: PersistenceTimestamp
     enum CodingKeys: String, CodingKey {
         case sequence = "user_sync_sequence"
         case projectionKind = "projection_kind"
-        case payloadJSON = "payload_json"
+        case payload
         case createdAt = "created_at"
     }
 }
-private struct ProjectionBatchInput: Encodable {
+private struct ProjectionBatchInput {
     let ordinal: Int
     let userID: UUID
     let sourceEventID: UUID
     let projectionKind: String
-    enum CodingKeys: String, CodingKey {
-        case ordinal
-        case userID = "user_id"
-        case sourceEventID = "source_event_id"
-        case projectionKind = "projection_kind"
-    }
 }
 
 private struct ProjectionBatchSourceRow: Decodable {
     let ordinal: Int
     let sequence: Int64
     let projectionKind: String
-    let payloadJSON: String
+    let payload: Data
     let createdAt: PersistenceTimestamp
     var record: ProjectionSourceRow {
         .init(
             sequence: sequence,
             projectionKind: projectionKind,
-            payloadJSON: payloadJSON,
+            payload: payload,
             createdAt: createdAt
         )
     }
@@ -291,17 +288,9 @@ private struct ProjectionBatchSourceRow: Decodable {
         case ordinal
         case sequence = "user_sync_sequence"
         case projectionKind = "projection_kind"
-        case payloadJSON = "payload_json"
+        case payload
         case createdAt = "created_at"
     }
-}
-
-private func deliveryJSON<T: Encodable>(_ value: T) throws -> String {
-    let data = try ServerJSON.encode(value)
-    guard let json = String(data: data, encoding: .utf8) else {
-        throw RoomWriteStoreError.corruptPersistenceState
-    }
-    return json
 }
 
 private func deliveryUnsigned(_ value: Int64) throws -> UInt64 {

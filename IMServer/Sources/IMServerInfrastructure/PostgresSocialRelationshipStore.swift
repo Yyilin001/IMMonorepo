@@ -4,6 +4,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// Social operation entrypoint. Policy mutations always execute through the bound Owner.
@@ -218,13 +219,34 @@ package struct PostgresSocialRelationshipPersistence: Sendable {
     }
 
     private func appendRelationshipProjection(userID: UUID, sequence: Int64, targetID: UUID, requestedBy: UUID?, state: RelationshipState, sourceEventID: UUID, updatedAtMilliseconds: Int64, now: Date, sql: any SQLDatabase) async throws {
-        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userID), \(bind: sequence), \(bind: sourceEventID), 'relationship', jsonb_build_object('target_user_id', \(bind: targetID)::text, 'state', \(bind: state.rawValue), 'requested_by_user_id', \(bind: requestedBy)::text, 'updated_at_ms', \(bind: updatedAtMilliseconds)), \(bind: now))").run()
+        var item = IMPersonalRelationshipPayload()
+        item.targetUserID = targetID.wireBytes
+        item.state = RealtimeWirePrimitivesCodec.encode(relationshipState: state)
+        if let requestedBy {
+            item.requestedByUserID = requestedBy.wireBytes
+        }
+        item.updatedAtMs = updatedAtMilliseconds
+        var wire = IMPersonalSyncPayload()
+        wire.relationship = item
+        let payloadData = try wire.serializedDeterministicData()
+        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userID), \(bind: sequence), \(bind: sourceEventID), 'relationship', \(bind: payloadData), \(bind: now))").run()
     }
 
     // This identifier belongs only to the blocker's own durable record. It is
     // not a profile grant and is never published to the blocked user.
     private func appendBlockProjection(userID: UUID, sequence: Int64, targetID: UUID, isBlocked: Bool, sourceEventID: UUID, updatedAtMilliseconds: Int64, now: Date, sql: any SQLDatabase) async throws {
-        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userID), \(bind: sequence), \(bind: sourceEventID), 'user_block', jsonb_build_object('target_user_id', \(bind: targetID)::text, 'target_handle', (SELECT public_handle FROM im.public_user_profiles WHERE user_id=\(bind: targetID)), 'is_blocked', \(bind: isBlocked), 'updated_at_ms', \(bind: updatedAtMilliseconds)), \(bind: now))").run()
+        let targetHandle = try await sql.raw("SELECT public_handle FROM im.public_user_profiles WHERE user_id=\(bind: targetID)").first(decoding: SocialTargetHandleRow.self)?.publicHandle
+        var item = IMPersonalUserBlockPayload()
+        item.targetUserID = targetID.wireBytes
+        if let targetHandle {
+            item.targetHandle = targetHandle
+        }
+        item.isBlocked = isBlocked
+        item.updatedAtMs = updatedAtMilliseconds
+        var wire = IMPersonalSyncPayload()
+        wire.userBlock = item
+        let payloadData = try wire.serializedDeterministicData()
+        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userID), \(bind: sequence), \(bind: sourceEventID), 'user_block', \(bind: payloadData), \(bind: now))").run()
     }
 
     /// 按 UUID 顺序预留每个用户的序号区间。
@@ -244,17 +266,15 @@ package struct PostgresSocialRelationshipPersistence: Sendable {
             throw SocialRelationshipStoreError.corruptPersistenceState
         }
         let inputs = counts.map {
-            SocialSequenceReservationInput(userID: $0.key, sequenceCount: $0.value)
+            SocialSequenceReservationInput(userID: $0.key, sequenceCount: Int64($0.value))
         }.sorted { $0.userID.uuidString < $1.userID.uuidString }
-        let data = try ServerJSON.encode(inputs)
-        guard let json = String(data: data, encoding: .utf8) else {
-            throw SocialRelationshipStoreError.corruptPersistenceState
-        }
+        let userIDs = inputs.map(\.userID)
+        let sequenceCounts = inputs.map(\.sequenceCount)
         let rows = try await sql.raw("""
             WITH requested AS (
                 SELECT user_id, sequence_count
-                FROM jsonb_to_recordset(\(bind: json)::jsonb)
-                     AS value(user_id uuid, sequence_count bigint)
+                FROM unnest(\(bind: userIDs)::uuid[], \(bind: sequenceCounts)::bigint[])
+                     AS value(user_id, sequence_count)
             ), reserved AS (
                 INSERT INTO im.user_sync_sequences AS sequence (user_id, next_sequence)
                 SELECT user_id, sequence_count
@@ -289,13 +309,13 @@ private struct RelationshipRow: Decodable { let state: String; let requestedByUs
 
 private struct DeletedRelationshipRow: Decodable { let lowerUserID: UUID; enum CodingKeys: String, CodingKey { case lowerUserID = "lower_user_id" } }
 private struct SocialBooleanRow: Decodable { let value: Bool }
-private struct SocialSequenceReservationInput: Encodable {
+private struct SocialTargetHandleRow: Decodable {
+    let publicHandle: String?
+    enum CodingKeys: String, CodingKey { case publicHandle = "public_handle" }
+}
+private struct SocialSequenceReservationInput {
     let userID: UUID
-    let sequenceCount: Int
-    enum CodingKeys: String, CodingKey {
-        case userID = "user_id"
-        case sequenceCount = "sequence_count"
-    }
+    let sequenceCount: Int64
 }
 private struct SocialSequenceReservationRow: Decodable {
     let userID: UUID

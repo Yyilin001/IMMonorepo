@@ -112,11 +112,15 @@ let package = Package(
         .target(
             name: "IMServerContracts",
             dependencies: ["IMCore", "IMActorContracts",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "Crypto", package: "swift-crypto")]
         ),
         .target(
             name: "IMServerApplication",
             dependencies: ["IMServerContracts", "IMCore", "IMActorContracts",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "HashTreeCollections", package: "swift-collections"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Logging", package: "swift-log")]
@@ -128,6 +132,7 @@ let package = Package(
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 "IMServerContracts", "IMServerApplication",
                 "IMActorContracts", "IMActorRuntime", "IMActorCluster", "IMCore", "CIMArgon2", "CLibPQ",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
                 .product(name: "FluentKit", package: "fluent-kit"),
                 .product(name: "SQLKit", package: "sql-kit"),
                 .product(name: "PostgresNIO", package: "postgres-nio"),
@@ -165,6 +170,8 @@ let package = Package(
                 "IMActorContracts",
                 "IMActorRuntime",
                 "IMCore",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 "IMCompression",
                 .product(name: "FluentKit", package: "fluent-kit"),
                 .product(name: "Logging", package: "swift-log"),
@@ -185,6 +192,8 @@ let package = Package(
         .testTarget(
             name: "IMActorApplicationTests",
             dependencies: ["IMServerInfrastructure", "IMActorApplication", "IMServerApplication", "IMServer", "IMServerContracts", "IMActorCluster", "IMActorContracts",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
                 .product(name: "SQLKit", package: "sql-kit"),
@@ -292,6 +301,8 @@ let package = Package(
             ]
         ),
         .testTarget(name: "IMAdminTests", dependencies: ["IMCore",
+            .product(name: "IMRealtimeProtocol", package: "IMCore"),
+            .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             "IMServerApplication", "IMServerContracts", "IMServerInfrastructure", "IMServerHTTP", "IMServer", "IMActorContracts",
             .product(name: "Vapor", package: "vapor"), .product(name: "VaporTesting", package: "vapor"),
             .product(name: "HTTPTypes", package: "swift-http-types"), .product(name: "SQLKit", package: "sql-kit"),
@@ -367,6 +378,8 @@ let package = Package(
                 "IMServerGateway",
                 "CIMArgon2",
                 "IMServerHTTP",
+                .product(name: "IMRealtimeProtocol", package: "IMCore"),
+                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
                 .product(name: "Vapor", package: "vapor"),

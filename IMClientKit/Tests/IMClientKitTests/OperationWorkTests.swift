@@ -63,7 +63,7 @@ struct OperationWorkTests {
     private func fixture() throws -> (GRDBLocalSyncStore, URL, LocalInstallationBinding, UserID) {
         let url = FileManager.default.temporaryDirectory.appending(path: "work-\(UUID()).sqlite")
         let binding = LocalInstallationBinding(value: UUID())
-        let user = try UserID("work-user")
+        let user = try UserID("00000000-0000-4000-8000-000000000001")
         return (try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: user), url, binding, user)
     }
     private func input(_ user: UserID, key: String = "profile", dependencies: [UUID] = [], deadline: Date? = nil) throws -> NewOperationWork {

@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 消息撤回的 PostgreSQL 实现。
@@ -129,15 +130,22 @@ package struct PostgresMessageWithdrawalPersistence: Sendable {
             WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
               AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageWithdrawalStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageWithdrawalStoreError.corruptPersistenceState))
             """).run()
+        var withdrawnPayload = IMRoomEventPayload()
+        withdrawnPayload.messageTombstone = .with {
+            $0.kind = .withdrawn
+            $0.roomID = roomID.wireBytes
+            $0.roomSequence = UInt64(nextRoomSequence)
+            $0.messageID = messageID.wireBytes
+            $0.messageRevision = UInt64(nextMessageRevision)
+            $0.actorUserID = actorID.wireBytes
+            $0.serverCreatedAtMs = createdAtMilliseconds
+        }
+        let withdrawnPayloadBytes = try withdrawnPayload.serializedDeterministicData()
         try await sql.raw("""
             INSERT INTO im.room_events
-                (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
+                (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at, message_id, message_revision)
             VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: nextRoomSequence), 'message.withdrawn', \(bind: actorID),
-                    jsonb_build_object('event_type', 'message.withdrawn', 'room_id', \(bind: roomID.uuidString),
-                                       'room_sequence', \(bind: nextRoomSequence), 'message_id', \(bind: messageID.uuidString),
-                                       'message_revision', \(bind: nextMessageRevision), 'actor_user_id', \(bind: actorID.uuidString),
-                                       'server_created_at_ms', \(bind: createdAtMilliseconds),
-                                       'is_withdrawn', true), \(bind: room.membershipRevision), \(bind: now))
+                    \(bind: withdrawnPayloadBytes), \(bind: room.membershipRevision), \(bind: now), \(bind: messageID), \(bind: nextMessageRevision))
             """).run()
         try await PostgresMessageProjectionStateRepository().persist(
             try .init(

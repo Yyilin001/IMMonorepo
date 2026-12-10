@@ -1,26 +1,15 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 
 /// 群公告的只读本地投影。
-///
-/// 它与命令与结果类型分开，使界面层无需解码事件 JSON。
 public struct ClientGroupAnnouncement: Equatable, Sendable {
-    /// 目标房间。
     public let roomID: RoomID
-    /// 公告正文。
     public let body: String
-    /// 公告修订。
     public let revision: UInt64
-    /// 公告更新时刻。
     public let updatedAt: Date
 
-    /// 保存公告投影。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - body: 公告正文。
-    ///   - revision: 公告修订。
-    ///   - updatedAt: 更新时刻。
     public init(roomID: RoomID, body: String, revision: UInt64, updatedAt: Date) {
         self.roomID = roomID
         self.body = body
@@ -31,22 +20,11 @@ public struct ClientGroupAnnouncement: Equatable, Sendable {
 
 /// 群角色策略的只读本地投影。
 public struct ClientGroupRolePolicy: Equatable, Sendable {
-    /// 目标房间。
     public let roomID: RoomID
-    /// 目标角色。
     public let role: RoomMembershipRole
-    /// 该角色当前拥有的权限集合。
     public let permissions: Set<GroupPermission>
-    /// 策略修订。
     public let revision: UInt64
 
-    /// 保存角色策略投影。
-    ///
-    /// - Parameters:
-    ///   - roomID: 目标房间。
-    ///   - role: 目标角色。
-    ///   - permissions: 权限集合。
-    ///   - revision: 策略修订。
     public init(roomID: RoomID, role: RoomMembershipRole, permissions: Set<GroupPermission>, revision: UInt64) {
         self.roomID = roomID
         self.role = role
@@ -55,17 +33,57 @@ public struct ClientGroupRolePolicy: Equatable, Sendable {
     }
 }
 
-/// 群控制类事件载荷的解析器。
-///
-/// 与界面模型分开，供房间日志消费和快照导入复用。
-enum ClientGroupCapabilityProjection {
-    /// 仅解读事件类型的事件头。
-    struct Header: Decodable { let eventType: String; enum CodingKeys: String, CodingKey { case eventType = "event_type" } }
-    /// 解析事件头。
-    ///
-    /// - Parameter data: 事件载荷。
-    /// - Returns: 解析出的事件头。
-    /// - Throws: 载荷无法解码时抛出
-    ///   ``ClientProjectionError/invalidMessagePayload``。
-    static func header(_ data: Data) throws -> Header { do { return try JSONDecoder().decode(Header.self, from: data) } catch { throw ClientProjectionError.invalidMessagePayload } }
+/// 客户端房间事件流与个人同步流的确定性二进制 Protobuf 解码入口。
+enum ClientWirePayloadDecoder {
+    static func decodeRoomPayload(_ data: Data) throws -> IMRoomEventPayload {
+        guard !data.isEmpty,
+              let wire = try? IMRoomEventPayload(serializedBytes: data),
+              wire.kind != nil,
+              wire.unknownFields.data.isEmpty
+        else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        return wire
+    }
+
+    static func decodePersonalPayload(_ data: Data) throws -> IMPersonalSyncPayload {
+        guard !data.isEmpty,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: data),
+              wire.kind != nil,
+              !wire.isOutboxOnlyCandidate,
+              wire.unknownFields.data.isEmpty
+        else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        return wire
+    }
+
+    enum GroupLifecycleVariant {
+        case groupCreated(IMGroupCreatedPayload)
+        case membershipChanged(IMGroupMembershipChangedPayload)
+        case ownershipTransferred(IMGroupOwnershipTransferredPayload)
+        case groupDissolved(IMGroupDissolvedPayload)
+    }
+
+    static func decodeGroupLifecycle(_ data: Data, isRoomEvent: Bool) throws -> GroupLifecycleVariant {
+        if isRoomEvent {
+            let roomWire = try decodeRoomPayload(data)
+            switch roomWire.kind {
+            case .groupCreated(let v)?: return .groupCreated(v)
+            case .membershipChanged(let v)?: return .membershipChanged(v)
+            case .ownershipTransferred(let v)?: return .ownershipTransferred(v)
+            case .groupDissolved(let v)?: return .groupDissolved(v)
+            default: throw ClientProjectionError.invalidMessagePayload
+            }
+        } else {
+            let personalWire = try decodePersonalPayload(data)
+            switch personalWire.kind {
+            case .groupCreated(let v)?: return .groupCreated(v)
+            case .membershipChanged(let v)?: return .membershipChanged(v)
+            case .ownershipTransferred(let v)?: return .ownershipTransferred(v)
+            case .groupDissolved(let v)?: return .groupDissolved(v)
+            default: throw ClientProjectionError.invalidMessagePayload
+            }
+        }
+    }
 }

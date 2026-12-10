@@ -1,9 +1,16 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerInfrastructure
 import Testing
 @testable import IMServerGateway
+
+private let sessionUserA = try! UserID("00000000-0000-0000-0000-000000000a01")
+private let sessionDeviceA2Bytes = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
+private let sessionDeviceB2Bytes = UUID(uuidString: "00000000-0000-0000-0000-000000000B02")!.wireBytes
+private let sessionRoomA3Bytes = UUID(uuidString: "00000000-0000-0000-0000-000000000A03")!.wireBytes
+private let sessionCompressionRoomUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000c01")!
 
 struct GatewaySessionTests {
     private let protocolVersion = UInt8(IMProtocolVersion.current)
@@ -16,9 +23,9 @@ struct GatewaySessionTests {
         let clock = SessionClock(Date(timeIntervalSince1970: 10))
         let expiry = Date(timeIntervalSince1970: 20)
         let session = GatewaySession(limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a"), expiresAt: expiry),
+            authenticator: GatewayAuthFake(userID: sessionUserA, expiresAt: expiry),
             capabilityProfile: "base", commandAdmission: AllowingGatewayCommandAdmission(), now: { clock.now })
-        let deviceID = UUID().uuidString
+        let deviceID = UUID().wireBytes
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello.deviceID = deviceID
@@ -59,7 +66,7 @@ struct GatewaySessionTests {
         let auth = CountingSessionAuthenticator()
         let session = GatewaySession(limits: try .init(maximumInFlightRequests: 2),
             authenticator: auth, capabilityProfile: "base", commandAdmission: AllowingGatewayCommandAdmission())
-        let device = UUID().uuidString
+        let device = UUID().wireBytes
         var hello = IMEnvelope(); hello.requestID = 1
         hello.clientHello.deviceID = device
         hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
@@ -73,7 +80,7 @@ struct GatewaySessionTests {
             var request = IMEnvelope(); request.requestID = UInt64(id)
             request.protocolVersion = UInt32(protocolVersion)
             if id.isMultiple(of: 2) { request.heartbeat = .init() }
-            else { request.groupEventPull.roomID = UUID().uuidString }
+            else { request.groupEventPull.roomID = UUID().wireBytes }
             _ = try await session.receiveAuthenticated(ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion),
                 handler: GroupPageCommandFake())
         }
@@ -92,7 +99,7 @@ struct GatewaySessionTests {
     func negotiatesBoundedGroupPageCompression(batch: Bool) async throws {
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")),
+            authenticator: GatewayAuthFake(userID: sessionUserA),
             capabilityProfile: "base",
             supportedFrameCompression: .zlib,
             compressionThresholdBytes: 1,
@@ -103,7 +110,7 @@ struct GatewaySessionTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         hello.clientHello.supportedFrameCompressions = [.zlib]
         let helloResponse = try await session.receiveBootstrap(
@@ -120,7 +127,7 @@ struct GatewaySessionTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         let authenticated = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion)
         )
@@ -134,7 +141,7 @@ struct GatewaySessionTests {
         request.requestID = 3
         request.protocolVersion = UInt32(protocolVersion)
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = "group-compression-test"
+        request.groupEventPull.roomID = sessionCompressionRoomUUID.wireBytes
         if batch { request.groupEventPullBatch.rooms = [request.groupEventPull] }
         let response = try await session.receiveAuthenticated(
             try ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion),
@@ -154,7 +161,7 @@ struct GatewaySessionTests {
         ))
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")),
+            authenticator: GatewayAuthFake(userID: sessionUserA),
             capabilityProfile: "base",
             preparedGroupEventPageCache: cache,
             commandAdmission: AllowingGatewayCommandAdmission(),
@@ -163,7 +170,7 @@ struct GatewaySessionTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(hello, frameVersion: 0)
@@ -173,7 +180,7 @@ struct GatewaySessionTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion)
         )
@@ -183,7 +190,7 @@ struct GatewaySessionTests {
             request.requestID = requestID
             request.protocolVersion = UInt32(protocolVersion)
             request.groupEventPull = .init()
-            request.groupEventPull.roomID = "group-compression-test"
+            request.groupEventPull.roomID = sessionCompressionRoomUUID.wireBytes
             return try await session.receiveAuthenticated(
                 try ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion),
                 handler: GroupPageCommandFake()
@@ -203,7 +210,7 @@ struct GatewaySessionTests {
 
     @Test("hello then authenticated device identity is the only session identity")
     func bootstrapAuthentication() async throws {
-        let auth = GatewayAuthFake(userID: try .init("user-a"))
+        let auth = GatewayAuthFake(userID: sessionUserA)
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
             authenticator: auth,
@@ -211,22 +218,22 @@ struct GatewaySessionTests {
             commandAdmission: AllowingGatewayCommandAdmission(),
             now: { Date(timeIntervalSince1970: 0) }
         )
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         let helloResponse = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(hello, frameVersion: 0))
         #expect(try ServerProtobufFrameCodec.decode(helloResponse).serverHello.selectedProtocolVersion == UInt32(protocolVersion))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion))
-        #expect(await session.authenticatedIdentity() == .init(userID: try .init("user-a"), deviceID: try .init("00000000-0000-0000-0000-000000000A02"), capabilityProfile: "base"))
+        #expect(await session.authenticatedIdentity() == .init(userID: sessionUserA, deviceID: try .init("00000000-0000-0000-0000-000000000A02"), capabilityProfile: "base"))
 
         var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = UInt32(protocolVersion); request.syncPull = .init()
         let response = try await session.receiveAuthenticated(try ServerProtobufFrameCodec.encode(request, frameVersion: protocolVersion), handler: GatewayCommandFake())
         #expect(try ServerProtobufFrameCodec.decode(response).error.code == "UNAVAILABLE")
     }
 
-    @Test("hello rejects missing or non-UUID device identity", arguments: ["", "device-a"])
-    func rejectsInvalidHelloDeviceIdentity(raw: String) async throws {
+    @Test("hello rejects missing or non-UUID device identity", arguments: [Data(), Data("device-a".utf8)])
+    func rejectsInvalidHelloDeviceIdentity(raw: Data) async throws {
         let session = GatewaySession(limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")), capabilityProfile: "base",
+            authenticator: GatewayAuthFake(userID: sessionUserA), capabilityProfile: "base",
             commandAdmission: AllowingGatewayCommandAdmission())
         var hello = IMEnvelope(); hello.requestID = 1
         hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
@@ -242,16 +249,15 @@ struct GatewaySessionTests {
     func rejectsHelloAuthenticationDeviceMismatch() async throws {
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")),
+            authenticator: GatewayAuthFake(userID: sessionUserA),
             capabilityProfile: "base",
             commandAdmission: AllowingGatewayCommandAdmission()
         )
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
         _ = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(hello, frameVersion: 0)
         )
@@ -261,7 +267,7 @@ struct GatewaySessionTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000B02"
+        authenticate.authenticate.deviceID = sessionDeviceB2Bytes
         await #expect(throws: GatewaySessionError.invalidAuthenticatePayload) {
             _ = try await session.receiveBootstrap(
                 try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion)
@@ -274,7 +280,7 @@ struct GatewaySessionTests {
         let admission = RecordingGatewayCommandAdmission()
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")),
+            authenticator: GatewayAuthFake(userID: sessionUserA),
             capabilityProfile: "base",
             commandAdmission: admission,
             now: { Date(timeIntervalSince1970: 0) }
@@ -283,9 +289,8 @@ struct GatewaySessionTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
         _ = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(hello, frameVersion: 0)
         )
@@ -295,7 +300,7 @@ struct GatewaySessionTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(
             try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion)
         )
@@ -331,12 +336,12 @@ struct GatewaySessionTests {
         members.requestID = 6
         members.protocolVersion = UInt32(protocolVersion)
         members.listRoomMembers = .init()
-        members.listRoomMembers.roomID = "00000000-0000-0000-0000-000000000A03"
+        members.listRoomMembers.roomID = sessionRoomA3Bytes
         members.listRoomMembers.pageSize = 400
         try await send(members)
 
         var baseline = IMEnvelope(); baseline.requestID = 8; baseline.protocolVersion = UInt32(protocolVersion)
-        baseline.getGroupRolePolicyBaseline.roomID = "00000000-0000-0000-0000-000000000A03"
+        baseline.getGroupRolePolicyBaseline.roomID = sessionRoomA3Bytes
         try await send(baseline)
         #expect(await admission.recordedCosts() == [0, 6, 6, 5, 2])
     }
@@ -345,7 +350,7 @@ struct GatewaySessionTests {
     func productionReceiveReturnsValidatedRequest() async throws {
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
-            authenticator: GatewayAuthFake(userID: try .init("user-a")),
+            authenticator: GatewayAuthFake(userID: sessionUserA),
             capabilityProfile: "base",
             commandAdmission: AllowingGatewayCommandAdmission(),
             now: { Date(timeIntervalSince1970: 0) }
@@ -353,7 +358,7 @@ struct GatewaySessionTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         let helloExchange = try await session.receive(
             try ServerProtobufFrameCodec.encode(hello, frameVersion: 0),
@@ -370,7 +375,7 @@ struct GatewaySessionTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         let authenticationExchange = try await session.receive(
             try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion),
             handler: GatewayCommandFake()
@@ -400,9 +405,9 @@ struct GatewaySessionTests {
             commandAdmission: AllowingGatewayCommandAdmission(),
             now: { Date(timeIntervalSince1970: 10) }
         )
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(hello, frameVersion: 0))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion))
 
         #expect(await auth.readCount == 1)
@@ -410,7 +415,7 @@ struct GatewaySessionTests {
 
     @Test("gateway session enforces its configured protobuf nesting limit")
     func enforcesConfiguredProtobufNestingLimit() async throws {
-        let auth = GatewayAuthFake(userID: try .init("user-a"))
+        let auth = GatewayAuthFake(userID: sessionUserA)
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
             authenticator: auth,
@@ -419,9 +424,9 @@ struct GatewaySessionTests {
             commandAdmission: AllowingGatewayCommandAdmission(),
             now: { Date(timeIntervalSince1970: 0) }
         )
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(hello, frameVersion: 0))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion))
 
         var nested = IMEnvelope(); nested.requestID = 3; nested.protocolVersion = UInt32(protocolVersion); nested.syncBatch = .init(); nested.syncBatch.records = [.init()]
@@ -434,7 +439,7 @@ struct GatewaySessionTests {
     @Test("an access-token lease expires an otherwise active session")
     func expiresAuthenticatedSessionLease() async throws {
         let clock = SessionClock(Date(timeIntervalSince1970: 10))
-        let auth = GatewayAuthFake(userID: try .init("user-a"), expiresAt: Date(timeIntervalSince1970: 11))
+        let auth = GatewayAuthFake(userID: sessionUserA, expiresAt: Date(timeIntervalSince1970: 11))
         let session = GatewaySession(
             limits: try .init(maximumInFlightRequests: 2),
             authenticator: auth,
@@ -442,9 +447,9 @@ struct GatewaySessionTests {
             commandAdmission: AllowingGatewayCommandAdmission(),
             now: { clock.now }
         )
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = sessionDeviceA2Bytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(hello, frameVersion: 0))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = sessionDeviceA2Bytes
         _ = try await session.receiveBootstrap(try ServerProtobufFrameCodec.encode(authenticate, frameVersion: protocolVersion))
         #expect(session.connectionIsActive)
         let actualWriteCheck = try #require(await session.authenticatedForegroundSessionCheck())
@@ -476,8 +481,8 @@ private actor CombinedGatewayAuthFake: GatewayAuthenticator {
 
     func authenticateSession(accessToken _: String, deviceID _: DeviceID) throws -> GatewayAuthentication {
         readCount += 1
-        return try .init(
-            userID: .init("combined-user"),
+        return .init(
+            userID: .init(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000c05")!),
             expiresAt: Date(timeIntervalSince1970: 20)
         )
     }
@@ -511,12 +516,16 @@ private struct GroupPageCommandFake: GatewayCommandHandler {
     func handle(envelope _: IMEnvelope, identity _: AuthenticatedConnection) async throws -> IMEnvelope {
         var response = IMEnvelope()
         response.groupEventPage = .init()
-        response.groupEventPage.roomID = "group-compression-test"
+        response.groupEventPage.roomID = sessionCompressionRoomUUID.wireBytes
         var event = IMGroupEvent()
-        event.sourceEventID = "00000000-0000-0000-0000-000000000003"
+        event.sourceEventID = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!.wireBytes
         event.roomSequence = 1
-        event.projectionKind = "message"
-        event.payload = Data(repeating: 0x63, count: 8_192)
+        event.payload = TestWirePayloads.roomAccepted(
+            roomID: sessionCompressionRoomUUID,
+            messageID: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!,
+            senderUserID: UUID(uuidString: "00000000-0000-0000-0000-000000000005")!,
+            text: String(repeating: "c", count: 8_192)
+        )
         response.groupEventPage.events = [event]
         if batch {
             var item = IMGroupEventPageResult(); item.roomID = response.groupEventPage.roomID; item.page = response.groupEventPage
@@ -535,17 +544,17 @@ extension GatewaySessionTests {
         let session = GatewaySession(limits: try .init(maximumInFlightRequests: 2), authenticator: GatewayAuthFake(userID: user), capabilityProfile: "base", commandAdmission: AllowingGatewayCommandAdmission(), now: { .init(timeIntervalSince1970: 0) })
         let handler = PolicyBaselineSessionHandler()
         var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = IMProtocolVersion.current
-        request.getGroupRolePolicyBaseline.roomID = "00000000-0000-0000-0000-000000000A03"
+        request.getGroupRolePolicyBaseline.roomID = sessionRoomA3Bytes
         let frame = try ServerProtobufFrameCodec.encode(request, frameVersion: version)
         await #expect(throws: GatewaySessionError.unsupportedCommand) { try await session.receiveAuthenticated(frame, handler: handler) }
         #expect(await handler.identities().isEmpty)
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(version)]
+        hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
-        hello.clientHello.deviceID = device.rawValue
+        hello.clientHello.deviceID = try device.requireWireBytes()
         _ = try await session.receiveBootstrap(ServerProtobufFrameCodec.encode(hello, frameVersion: 0))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-        auth.authenticate.accessToken = "test-token"; auth.authenticate.deviceID = device.rawValue
+        auth.authenticate.accessToken = "test-token"; auth.authenticate.deviceID = try device.requireWireBytes()
         _ = try await session.receiveBootstrap(ServerProtobufFrameCodec.encode(auth, frameVersion: version))
         let responseFrame = try await session.receiveAuthenticated(frame, handler: handler)
         #expect(responseFrame.command == .groupRolePolicyBaseline)
@@ -567,8 +576,8 @@ private actor PolicyBaselineSessionHandler: GatewayCommandHandler {
         var response = IMEnvelope()
         response.groupRolePolicyBaseline.roomID = request.roomID
         response.groupRolePolicyBaseline.permissionRevision = 1
-        var admin = IMGroupRolePolicy(); admin.role = "admin"
-        var member = IMGroupRolePolicy(); member.role = "member"
+        var admin = IMGroupRolePolicy(); admin.role = .admin
+        var member = IMGroupRolePolicy(); member.role = .member
         response.groupRolePolicyBaseline.policies = [admin, member]
         return response
     }

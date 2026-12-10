@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 public struct UserProjectionWorkerReport: Equatable, Sendable {
@@ -71,7 +72,7 @@ public struct PostgresUserProjectionWorker: Sendable {
             }
             let rows = try await sql.raw("""
                 SELECT log.user_sync_sequence, log.source_event_id, log.projection_kind,
-                       log.payload::text AS payload_json, log.created_at
+                       log.payload, log.created_at
                 FROM \(unsafeRaw: table("user_sync_log")) AS log
                 WHERE log.user_id = \(bind: checkpoint.userID)
                   AND log.user_sync_sequence > \(bind: checkpoint.projectedSequence)
@@ -103,8 +104,8 @@ public struct PostgresUserProjectionWorker: Sendable {
                         expectedCheckpoint: checkpoint.projectedSequence, failedSequence: row.sequence,
                         sourceEventID: row.sourceEventID, code: "public_content_in_personal_stream")
                 }
-                guard let payloadJSON = row.payloadJSON,
-                      let payload = payloadJSON.data(using: .utf8)
+                guard let payload = row.payload,
+                      !payload.isEmpty
                 else {
                     throw ProjectionApplyFailure(
                         userID: checkpoint.userID,
@@ -257,57 +258,112 @@ public struct PostgresUserProjectionWorker: Sendable {
         createdAt: PersistenceTimestamp,
         sql: any SQLDatabase
     ) async throws {
-        let payload: Any
+        guard !record.payload.isEmpty,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: record.payload),
+              wire.unknownFields.data.isEmpty,
+              !wire.isOutboxOnlyCandidate,
+              wire.projectionKind == record.projectionKind
+        else {
+            throw UserProjectionWorkerError.invalidPayload
+        }
+        let scopeRoom: UUID?
         do {
-            payload = try JSONSerialization.jsonObject(with: record.payload)
+            scopeRoom = try wire.scopeRoomUUID()
         } catch {
             throw UserProjectionWorkerError.invalidPayload
         }
-        guard let object = payload as? [String: Any] else { throw UserProjectionWorkerError.invalidPayload }
         if record.projectionKind != "room", record.projectionKind != "membership",
-           let room = (object["room_id"] as? String).flatMap(UUID.init(uuidString:)),
+           let room = scopeRoom,
            try await sql.raw("""
                SELECT TRUE AS revoked FROM \(unsafeRaw: table("user_projection_versions"))
                WHERE user_id = \(bind: userID) AND projection_kind = 'room' AND scope_room_id = \(bind: room)
-                 AND valid_to_sequence IS NULL AND payload->>'viewer_is_member' = 'false'
+                 AND valid_to_sequence IS NULL AND viewer_is_member = FALSE
                """).first(decoding: ProjectionRoomRevocationRow.self) != nil { return }
-        let eventType = object["event_type"] as? String
-        let key: SnapshotProjectionKey
-        switch record.projectionKind {
-        case "room", "membership":
-            try await applyMembership(record: record, object: object, userID: userID, createdAt: createdAt, sql: sql)
+
+        switch wire.kind {
+        case .groupCreated?, .membershipChanged?, .ownershipTransferred?, .groupDissolved?:
+            try await applyMembership(record: record, wire: wire, userID: userID, createdAt: createdAt, sql: sql)
             return
-        case "relationship": key = try projectionKey("relationship", string("target_user_id", object))
-        case "user_block": key = try projectionKey("user_block", string("target_user_id", object))
-        case "stranger_message_permission", "user_add_permission", "live_activity_preferences":
-            key = try projectionKey(record.projectionKind, "singleton")
-            let incoming = try personalPreferenceRevision(record.payload)
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try personalPreferenceRevision(jsonData(prior.object))
-                if incoming < current { return }
-                if incoming == current {
-                    guard NSDictionary(dictionary: object).isEqual(to: prior.object) else {
-                        throw UserProjectionWorkerError.invalidPayload
-                    }
-                    return
-                }
+
+        case .relationship(let incoming)?:
+            _ = try decodeUUID(incoming.targetUserID)
+            guard RealtimeWirePrimitivesCodec.decode(relationshipState: incoming.state) != nil else {
+                throw UserProjectionWorkerError.invalidPayload
             }
-        case "read_receipt_preferences":
-            key = try projectionKey(record.projectionKind, "singleton")
-            let incoming = try receiptPreferences(record.payload)
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try receiptPreferences(jsonData(prior.object))
-                if incoming.revision < current.revision { return }
-                if incoming.revision == current.revision {
+            if incoming.hasRequestedByUserID {
+                _ = try decodeUUID(incoming.requestedByUserID)
+            }
+
+        case .userBlock(let incoming)?:
+            _ = try decodeUUID(incoming.targetUserID)
+
+        case .strangerMessagePermission(let incoming)?:
+            let revision = try positiveRevision(incoming.revision)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .strangerMessagePermission(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                let currentRevision = try positiveRevision(current.revision)
+                if revision < currentRevision { return }
+                if revision == currentRevision {
                     guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
                     return
                 }
             }
-        case "room_head":
-            let incoming = try ServerJSON.decode(AccountRoomHead.self, from: record.payload)
-            key = try projectionKey(record.projectionKind, incoming.roomID.rawValue)
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try ServerJSON.decode(AccountRoomHead.self, from: jsonData(prior.object))
+
+        case .userAddPermission(let incoming)?:
+            let revision = try positiveRevision(incoming.revision)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .userAddPermission(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                let currentRevision = try positiveRevision(current.revision)
+                if revision < currentRevision { return }
+                if revision == currentRevision {
+                    guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
+                    return
+                }
+            }
+
+        case .liveActivityPreferences(let incoming)?:
+            let revision = try positiveRevision(incoming.revision)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .liveActivityPreferences(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                let currentRevision = try positiveRevision(current.revision)
+                if revision < currentRevision { return }
+                if revision == currentRevision {
+                    guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
+                    return
+                }
+            }
+
+        case .readReceiptPreferences(let incoming)?:
+            _ = try positiveRevision(incoming.preferenceRevision)
+            guard incoming.updatedAtMs >= 0 else { throw UserProjectionWorkerError.invalidPayload }
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .readReceiptPreferences(let current)? = prior.wire.kind,
+                      current.updatedAtMs >= 0 else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                _ = try positiveRevision(current.preferenceRevision)
+                if incoming.preferenceRevision < current.preferenceRevision { return }
+                if incoming.preferenceRevision == current.preferenceRevision {
+                    guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
+                    return
+                }
+            }
+
+        case .roomHead?:
+            let (incoming, _) = try decodeAccountRoomHead(record.payload)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                let (current, _) = try decodeAccountRoomHead(try serializePayload(prior.wire))
                 if incoming.roomSequence < current.roomSequence { return }
                 if incoming.roomSequence == current.roomSequence {
                     guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
@@ -317,45 +373,93 @@ public struct PostgresUserProjectionWorker: Sendable {
                     throw UserProjectionWorkerError.invalidPayload
                 }
             }
-        case "own_read_watermark":
-            let incoming = try ownReadWatermark(record.payload)
-            key = try projectionKey(record.projectionKind, incoming.roomID.uuidString.lowercased())
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try ownReadWatermark(jsonData(prior.object))
+
+        case .ownReadWatermark(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            _ = try positiveRevision(incoming.readThroughRoomSequence)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .ownReadWatermark(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                _ = try positiveRevision(current.readThroughRoomSequence)
                 guard incoming.readThroughRoomSequence > current.readThroughRoomSequence ||
                     (incoming.readThroughRoomSequence == current.readThroughRoomSequence &&
-                     incoming.recordedAtMilliseconds > current.recordedAtMilliseconds) else { return }
+                     incoming.recordedAtMs > current.recordedAtMs) else { return }
             }
-        case "direct_sending_capability":
-            key = try projectionKey(record.projectionKind, string("room_id", object))
-            let incoming = try sendingCapability(record.payload)
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try sendingCapability(jsonData(prior.object))
+
+        case .directSendingCapability(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            _ = try positiveRevision(incoming.stateVersion)
+            guard incoming.updatedAtMs >= 0 else { throw UserProjectionWorkerError.invalidPayload }
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .directSendingCapability(let current)? = prior.wire.kind,
+                      current.updatedAtMs >= 0 else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                _ = try positiveRevision(current.stateVersion)
                 if incoming.stateVersion < current.stateVersion { return }
                 if incoming.stateVersion == current.stateVersion {
                     guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
                     return
                 }
             }
-        case "direct_room_profile":
-            key = try projectionKey(record.projectionKind, string("room_id", object))
-            let incoming = try directProfile(record.payload)
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try directProfile(jsonData(prior.object))
-                guard incoming.targetUserID == current.targetUserID,
-                      incoming.roomCreatedAtMilliseconds == current.roomCreatedAtMilliseconds else { throw UserProjectionWorkerError.invalidPayload }
+
+        case .directRoomProfile(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            let targetUserID = try decodeUUID(incoming.targetUserID)
+            _ = try positiveRevision(incoming.revision)
+            guard RealtimeWirePrimitivesCodec.decode(accountKind: incoming.accountKind) != nil,
+                  incoming.updatedAtMs >= 0,
+                  incoming.roomCreatedAtMs >= 0
+            else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .directRoomProfile(let current)? = prior.wire.kind,
+                      let currentTarget = try? decodeUUID(current.targetUserID),
+                      RealtimeWirePrimitivesCodec.decode(accountKind: current.accountKind) != nil,
+                      current.updatedAtMs >= 0,
+                      current.roomCreatedAtMs >= 0
+                else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                _ = try positiveRevision(current.revision)
+                guard targetUserID == currentTarget,
+                      incoming.roomCreatedAtMs == current.roomCreatedAtMs else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
                 if incoming.revision < current.revision { return }
                 if incoming.revision == current.revision {
                     guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
                     return
                 }
             }
-        case "direct_read_receipt":
-            let incoming = try directReceipt(record.payload)
-            key = try projectionKey(record.projectionKind, incoming.roomID.uuidString.lowercased())
-            if let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql) {
-                let current = try directReceipt(jsonData(prior.object))
-                guard incoming.readerUserID == current.readerUserID else {
+
+        case .directReadReceipt(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            let readerUserID = try decodeUUID(incoming.readerUserID)
+            guard incoming.readThroughRoomSequence <= UInt64(Int64.max),
+                  incoming.readerPreferenceRevision <= UInt64(Int64.max),
+                  incoming.viewerPreferenceRevision <= UInt64(Int64.max),
+                  incoming.isVisible || incoming.readThroughRoomSequence == 0
+            else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .directReadReceipt(let current)? = prior.wire.kind,
+                      let currentReader = try? decodeUUID(current.readerUserID),
+                      current.readThroughRoomSequence <= UInt64(Int64.max),
+                      current.readerPreferenceRevision <= UInt64(Int64.max),
+                      current.viewerPreferenceRevision <= UInt64(Int64.max),
+                      current.isVisible || current.readThroughRoomSequence == 0
+                else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                guard readerUserID == currentReader else {
                     throw UserProjectionWorkerError.invalidPayload
                 }
                 let older = incoming.readerPreferenceRevision < current.readerPreferenceRevision ||
@@ -371,243 +475,248 @@ public struct PostgresUserProjectionWorker: Sendable {
                     if !incoming.isVisible { return }
                     if incoming.readThroughRoomSequence < current.readThroughRoomSequence { return }
                     if incoming.readThroughRoomSequence == current.readThroughRoomSequence,
-                       incoming.recordedAtMilliseconds <= current.recordedAtMilliseconds { return }
+                       incoming.recordedAtMs <= current.recordedAtMs { return }
                 }
             }
-        case "favorite_snapshot":
-            let change = try ServerJSON.decode(FavoriteSnapshotChange.self, from: record.payload)
-            key = try projectionKey(record.projectionKind, change.id.uuidString)
-            if let item = change.snapshot {
-                guard item.id == change.id else { throw UserProjectionWorkerError.invalidPayload }
-            } else {
+
+        case .favoriteSnapshot(let incoming)?:
+            guard let change = try? RealtimeWirePrimitivesCodec.decode(favoriteChange: incoming) else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if change.snapshot == nil {
                 try await remove(key: key, at: record.sequence, userID: userID, sql: sql)
                 return
             }
-        case "conversation_state", "contact_alias":
-            let entity = record.projectionKind == "contact_alias" ? "target_user_id" : "room_id"
-            key = try projectionKey(record.projectionKind, string(entity, object))
-            let incoming = try personalPreferenceRevision(record.payload)
-            if let prior = try await currentObjectIfPresent(key:key,userID:userID,sql:sql) {
-                let current = try personalPreferenceRevision(jsonData(prior.object))
-                if incoming < current { return }
-                if incoming == current {
-                    guard try jsonData(object) == jsonData(prior.object) else { throw UserProjectionWorkerError.invalidPayload }
+
+        case .conversationState(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            let revision = try positiveRevision(incoming.revision)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .conversationState(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                let currentRevision = try positiveRevision(current.revision)
+                if revision < currentRevision { return }
+                if revision == currentRevision {
+                    guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
                     return
                 }
             }
-        case "timeline_activity": key = try projectionKey(record.projectionKind, record.sourceEventID.rawValue)
-        case "profile_invalidation": key = try projectionKey(record.projectionKind, string("user_id", object))
-        default: throw UserProjectionWorkerError.invalidPayload
+
+        case .contactAlias(let incoming)?:
+            _ = try decodeUUID(incoming.targetUserID)
+            let revision = try positiveRevision(incoming.revision)
+            let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+            if let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql) {
+                guard case .contactAlias(let current)? = prior.wire.kind else {
+                    throw UserProjectionWorkerError.invalidPayload
+                }
+                let currentRevision = try positiveRevision(current.revision)
+                if revision < currentRevision { return }
+                if revision == currentRevision {
+                    guard incoming == current else { throw UserProjectionWorkerError.invalidPayload }
+                    return
+                }
+            }
+
+        case .timelineActivity(let incoming)?:
+            _ = try decodeUUID(incoming.roomID)
+            switch incoming.kind {
+            case .directMessageRestricted, .systemAccountReadOnly:
+                break
+            case .unspecified, .UNRECOGNIZED:
+                throw UserProjectionWorkerError.invalidPayload
+            }
+
+        case .profileInvalidation(let incoming)?:
+            _ = try decodeUUID(incoming.userID)
+            guard RealtimeWirePrimitivesCodec.decode(profileState: incoming.profileState) != nil else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+
+        case .directReadReceiptCandidate?, nil:
+            throw UserProjectionWorkerError.invalidPayload
         }
-        if try representsAbsence(record: record, object: object, eventType: eventType) {
+
+        let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+        if wire.representsSnapshotAbsence {
             try await remove(key: key, at: record.sequence, userID: userID, sql: sql)
             return
         }
-        try await replace(key: key, record: record, payload: record.payload, userID: userID, createdAt: createdAt, sql: sql)
-    }
-
-    private struct PersonalPreferenceRevisionPayload:Decodable { let revision:UInt64 }
-    private func personalPreferenceRevision(_ data:Data) throws -> UInt64 {
-        guard let value=try? ServerJSON.decode(PersonalPreferenceRevisionPayload.self,from:data),
-              value.revision>0,value.revision<=UInt64(Int64.max) else { throw UserProjectionWorkerError.invalidPayload }
-        return value.revision
-    }
-
-    private struct ReceiptPreferencesPayload: Decodable, Equatable {
-        let revision: UInt64
-        let allowsDirect: Bool
-        let allowsGroup: Bool
-        let updatedAt: Int64
-        enum CodingKeys: String, CodingKey {
-            case revision = "preference_revision", updatedAt = "updated_at_ms"
-            case allowsDirect = "allows_direct_read_receipts", allowsGroup = "allows_group_read_receipts"
-        }
-    }
-
-    private func receiptPreferences(_ data: Data) throws -> ReceiptPreferencesPayload {
-        guard let value = try? ServerJSON.decode(ReceiptPreferencesPayload.self, from: data),
-              value.revision > 0, value.revision <= UInt64(Int64.max), value.updatedAt >= 0 else {
-            throw UserProjectionWorkerError.invalidPayload
-        }
-        return value
-    }
-
-    private struct DirectReceiptPayload: Decodable {
-        let roomID: UUID
-        let readerUserID: UUID
-        let readThroughRoomSequence: UInt64
-        let recordedAtMilliseconds: Int64
-        let isVisible: Bool
-        let readerPreferenceRevision: UInt64
-        let viewerPreferenceRevision: UInt64
-        enum CodingKeys: String, CodingKey {
-            case roomID = "room_id", readerUserID = "reader_user_id"
-            case readThroughRoomSequence = "read_through_room_sequence"
-            case recordedAtMilliseconds = "recorded_at_ms", isVisible = "is_visible"
-            case readerPreferenceRevision = "reader_preference_revision"
-            case viewerPreferenceRevision = "viewer_preference_revision"
-        }
-    }
-
-    private func directReceipt(_ data: Data) throws -> DirectReceiptPayload {
-        guard let value = try? ServerJSON.decode(DirectReceiptPayload.self, from: data),
-              value.readThroughRoomSequence <= UInt64(Int64.max),
-              value.readerPreferenceRevision <= UInt64(Int64.max),
-              value.viewerPreferenceRevision <= UInt64(Int64.max),
-              value.isVisible || value.readThroughRoomSequence == 0
-        else { throw UserProjectionWorkerError.invalidPayload }
-        return value
-    }
-
-    private struct DirectProfilePayload: Decodable, Equatable {
-        let targetUserID: UserID
-        let publicHandle: String
-        let displayName: String
-        let accountKind: String
-        let revision: UInt64
-        let updatedAtMilliseconds: Int64
-        let roomCreatedAtMilliseconds: Int64
-        enum CodingKeys: String, CodingKey {
-            case targetUserID = "target_user_id"
-            case publicHandle = "public_handle"
-            case displayName = "display_name"
-            case accountKind = "account_kind"
-            case revision
-            case updatedAtMilliseconds = "updated_at_ms"
-            case roomCreatedAtMilliseconds = "room_created_at_ms"
-        }
-        init(from decoder: any Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            targetUserID = try UserID(values.decode(String.self, forKey: .targetUserID))
-            publicHandle = try values.decode(String.self, forKey: .publicHandle)
-            displayName = try values.decode(String.self, forKey: .displayName)
-            accountKind = try values.decode(String.self, forKey: .accountKind)
-            revision = try values.decode(UInt64.self, forKey: .revision)
-            updatedAtMilliseconds = try values.decode(Int64.self, forKey: .updatedAtMilliseconds)
-            roomCreatedAtMilliseconds = try values.decode(Int64.self, forKey: .roomCreatedAtMilliseconds)
-        }
-    }
-
-    private func directProfile(_ data: Data) throws -> DirectProfilePayload {
-        guard let value = try? ServerJSON.decode(DirectProfilePayload.self, from: data),
-              value.revision > 0, value.revision <= UInt64(Int64.max),
-              value.updatedAtMilliseconds >= 0, value.roomCreatedAtMilliseconds >= 0
-        else { throw UserProjectionWorkerError.invalidPayload }
-        return value
-    }
-
-    private struct SendingCapabilityPayload: Decodable, Equatable {
-        let stateVersion: UInt64
-        let canSend: Bool
-        let updatedAtMilliseconds: Int64
-        enum CodingKeys: String, CodingKey {
-            case stateVersion = "state_version"
-            case canSend = "can_send"
-            case updatedAtMilliseconds = "updated_at_ms"
-        }
-    }
-
-    private func sendingCapability(_ data: Data) throws -> SendingCapabilityPayload {
-        guard let value = try? ServerJSON.decode(SendingCapabilityPayload.self, from: data),
-              value.stateVersion > 0, value.stateVersion <= UInt64(Int64.max),
-              value.updatedAtMilliseconds >= 0
-        else { throw UserProjectionWorkerError.invalidPayload }
-        return value
-    }
-
-    private func ownReadWatermark(_ data: Data) throws -> OwnReadWatermarkPayload {
-        guard let value = try? ServerJSON.decode(OwnReadWatermarkPayload.self, from: data),
-              value.readThroughRoomSequence > 0,
-              value.readThroughRoomSequence <= UInt64(Int64.max) else { throw UserProjectionWorkerError.invalidPayload }
-        return value
+        let deterministic = try serializePayload(wire)
+        try await replace(
+            key: key,
+            record: record,
+            payload: deterministic,
+            scopeRoomID: scopeRoom,
+            viewerIsMember: nil,
+            userID: userID,
+            createdAt: createdAt,
+            sql: sql
+        )
     }
 
     private func applyMembership(
         record: ClientLikeRecord,
-        object: [String: Any],
+        wire: IMPersonalSyncPayload,
         userID: UUID,
         createdAt: PersistenceTimestamp,
         sql: any SQLDatabase
     ) async throws {
-        let isCreation = record.projectionKind == "room"
-        let eventType = object["event_type"] as? String
-        let isTransfer = eventType == "group.ownership_transferred", isDissolved = eventType == "group.dissolved"
-        let isLifecycle = isTransfer || isDissolved
-        guard eventType == (isCreation ? "room.created" : "membership_changed") || (!isCreation && isLifecycle) else {
+        let info = try extractMembershipInfo(from: wire, viewerUserID: userID)
+        let key = try snapshotKey(for: wire, sourceEventID: record.sourceEventID)
+        let prior = try await currentPayloadIfPresent(key: key, userID: userID, sql: sql)
+
+        let priorInfo: MembershipInfo?
+        if let prior {
+            priorInfo = try extractMembershipInfo(from: prior.wire, viewerUserID: userID)
+        } else {
+            priorInfo = nil
+        }
+
+        let priorWasOwn = priorInfo?.targetUserID == userID
+        var ownRevision: Int64
+        var ownSourceUUID: UUID?
+        var isMember: Bool
+        if let viewer = prior?.wire.snapshotViewerMembership {
+            guard let rev = Int64(exactly: viewer.viewerMembershipRevision), rev >= 0 else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            ownRevision = rev
+            ownSourceUUID = viewer.viewerMembershipSourceEventID.isEmpty
+                ? prior?.sourceEventID
+                : try decodeUUID(viewer.viewerMembershipSourceEventID)
+            isMember = viewer.viewerIsMember
+        } else {
+            ownRevision = priorWasOwn ? (priorInfo?.revision ?? 0) : 0
+            ownSourceUUID = prior?.sourceEventID
+            isMember = !(priorWasOwn && priorInfo?.actionIsAdd == false)
+        }
+
+        guard let recordSourceUUID = record.sourceEventID.uuidValue else {
             throw UserProjectionWorkerError.invalidPayload
         }
-        let roomValue = try string("room_id", object)
-        guard let roomID = UUID(uuidString: roomValue) else { throw UserProjectionWorkerError.invalidPayload }
-        // A transfer changes roles, not a recipient's membership grant.
-        let targetUserID = (isCreation || isDissolved) ? userID : isTransfer ? nil : UUID(uuidString: try string("target_user_id", object))
-        let action = isDissolved ? "remove" : (isCreation || isTransfer) ? "add" : try string("action", object)
-        guard targetUserID != nil || isTransfer, action == "add" || action == "remove" else { throw UserProjectionWorkerError.invalidPayload }
-        struct Revision: Decodable {
-            let value: Int64
-            enum CodingKeys: String, CodingKey { case value = "membership_revision" }
-        }
-        let revision: Int64
-        do { revision = try ServerJSON.decode(Revision.self, from: record.payload).value }
-        catch { throw UserProjectionWorkerError.invalidPayload }
-        guard revision > 0 else { throw UserProjectionWorkerError.invalidPayload }
-        let key = try projectionKey("room", roomValue)
-        let prior = try await currentObjectIfPresent(key: key, userID: userID, sql: sql)
-        let priorWasOwn = prior.map {
-            ["room.created", "group.dissolved"].contains($0.object["event_type"] as? String ?? "") ||
-                ($0.object["target_user_id"] as? String).flatMap(UUID.init(uuidString:)) == userID
-        } ?? false
-        var ownRevision = (prior?.object["viewer_membership_revision"] as? NSNumber)?.int64Value ??
-            (priorWasOwn ? (prior?.object["membership_revision"] as? NSNumber)?.int64Value ?? 0 : 0)
-        var ownSource = (prior?.object["viewer_membership_source_event_id"] as? String) ?? prior?.sourceEventID.uuidString
-        var isMember = (prior?.object["viewer_is_member"] as? Bool) ??
-            !(priorWasOwn && ["remove", "dissolve"].contains(prior?.object["action"] as? String ?? ""))
-        if targetUserID == userID {
-            if revision < ownRevision { return }
-            if revision == ownRevision {
-                guard ownSource.flatMap(UUID.init(uuidString:)) == record.sourceEventID.uuidValue,
-                      isMember == (action == "add") else { throw UserProjectionWorkerError.invalidPayload }
+        if info.targetUserID == userID {
+            if info.revision < ownRevision { return }
+            if info.revision == ownRevision {
+                guard ownSourceUUID == recordSourceUUID,
+                      isMember == info.actionIsAdd else { throw UserProjectionWorkerError.invalidPayload }
                 return
             }
-            ownRevision = revision
-            ownSource = record.sourceEventID.rawValue
-            isMember = action == "add"
+            ownRevision = info.revision
+            ownSourceUUID = recordSourceUUID
+            isMember = info.actionIsAdd
         } else {
             // 其他成员的变更不能恢复此用户已撤销的成员资格。
             guard isMember else { return }
-            if let previousRevision = (prior?.object["membership_revision"] as? NSNumber)?.int64Value,
-               revision <= previousRevision { return }
+            if let previousRevision = priorInfo?.revision,
+               info.revision <= previousRevision { return }
         }
         if !isMember {
-            try await removeRoomScope(roomID: roomID, at: record.sequence, userID: userID, sql: sql)
+            try await removeRoomScope(roomID: info.roomID, at: record.sequence, userID: userID, sql: sql)
         }
         // 在快照中保留房间身份的否定记录；上方已关闭其作用域的内容。
-        var state = object
-        if ownRevision > 0, let ownSource {
-            state["viewer_membership_revision"] = ownRevision
-            state["viewer_membership_source_event_id"] = ownSource
-            state["viewer_is_member"] = isMember
+        var updatedWire = wire
+        if ownRevision > 0, let ownSourceUUID {
+            var viewer = IMSnapshotViewerMembership()
+            viewer.viewerMembershipRevision = UInt64(ownRevision)
+            viewer.viewerMembershipSourceEventID = ownSourceUUID.wireBytes
+            viewer.viewerIsMember = isMember
+            updatedWire = wire.withSnapshotViewerMembership(viewer)
+        } else {
+            updatedWire = wire.withSnapshotViewerMembership(nil)
         }
-        try await replace(key: key, record: record, payload: jsonData(state), userID: userID, createdAt: createdAt, sql: sql)
+        let stateData = try serializePayload(updatedWire)
+        try await replace(
+            key: key,
+            record: record,
+            payload: stateData,
+            scopeRoomID: info.roomID,
+            viewerIsMember: isMember,
+            userID: userID,
+            createdAt: createdAt,
+            sql: sql
+        )
     }
 
-    private func representsAbsence(
-        record: ClientLikeRecord,
-        object: [String: Any],
-        eventType: String?
-    ) throws -> Bool {
-        switch record.projectionKind {
-        case "relationship": return try string("state", object) == "none"
-        case "user_block": return try boolean("is_blocked", object) == false
-        case "conversation_state": return false // Keep the revision even for cleared state.
-        default: return false
-        }
+    private struct MembershipInfo {
+        let roomID: UUID
+        let targetUserID: UUID?
+        let actionIsAdd: Bool
+        let revision: Int64
     }
 
-    private func replace(key: SnapshotProjectionKey, record: ClientLikeRecord, payload: Data, sourceEventID: UUID? = nil, userID: UUID, createdAt: PersistenceTimestamp, sql: any SQLDatabase) async throws {
-        guard let sequence = Int64(exactly: record.sequence), let payloadJSON = String(data: payload, encoding: .utf8), let source = sourceEventID ?? UUID(uuidString: record.sourceEventID.rawValue) else {
+    private func extractMembershipInfo(from wire: IMPersonalSyncPayload, viewerUserID: UUID) throws -> MembershipInfo {
+        switch wire.kind {
+        case .groupCreated(let v)?:
+            let roomID = try decodeUUID(v.roomID)
+            _ = try decodeUUID(v.ownerUserID)
+            guard RealtimeWirePrimitivesCodec.decode(capacityClass: v.capacityClass) != nil else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let revision = Int64(try positiveRevision(v.membershipRevision))
+            return MembershipInfo(roomID: roomID, targetUserID: viewerUserID, actionIsAdd: true, revision: revision)
+
+        case .membershipChanged(let v)?:
+            let roomID = try decodeUUID(v.roomID)
+            let targetUserID = try decodeUUID(v.targetUserID)
+            _ = try decodeUUID(v.ownerUserID)
+            if v.hasActorUserID { _ = try decodeUUID(v.actorUserID) }
+            guard RealtimeWirePrimitivesCodec.decode(capacityClass: v.capacityClass) != nil,
+                  let action = RealtimeWirePrimitivesCodec.decode(membershipAction: v.action)
+            else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let revision = Int64(try positiveRevision(v.membershipRevision))
+            return MembershipInfo(roomID: roomID, targetUserID: targetUserID, actionIsAdd: action == .add, revision: revision)
+
+        case .ownershipTransferred(let v)?:
+            let roomID = try decodeUUID(v.roomID)
+            _ = try decodeUUID(v.actorUserID)
+            _ = try decodeUUID(v.previousOwnerUserID)
+            _ = try decodeUUID(v.ownerUserID)
+            guard RealtimeWirePrimitivesCodec.decode(capacityClass: v.capacityClass) != nil else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let revision = Int64(try positiveRevision(v.membershipRevision))
+            // A transfer changes roles, not a recipient's membership grant.
+            return MembershipInfo(roomID: roomID, targetUserID: nil, actionIsAdd: true, revision: revision)
+
+        case .groupDissolved(let v)?:
+            let roomID = try decodeUUID(v.roomID)
+            if v.hasActorUserID { _ = try decodeUUID(v.actorUserID) }
+            if v.hasPreviousOwnerUserID { _ = try decodeUUID(v.previousOwnerUserID) }
+            _ = try decodeUUID(v.ownerUserID)
+            guard RealtimeWirePrimitivesCodec.decode(capacityClass: v.capacityClass) != nil else {
+                throw UserProjectionWorkerError.invalidPayload
+            }
+            let revision = Int64(try positiveRevision(v.membershipRevision))
+            return MembershipInfo(roomID: roomID, targetUserID: viewerUserID, actionIsAdd: false, revision: revision)
+
+        default:
             throw UserProjectionWorkerError.invalidPayload
         }
-        let roomID = try scopeRoomID(payload)
+    }
+
+    private func replace(
+        key: SnapshotProjectionKey,
+        record: ClientLikeRecord,
+        payload: Data,
+        scopeRoomID: UUID?,
+        viewerIsMember: Bool?,
+        sourceEventID: UUID? = nil,
+        userID: UUID,
+        createdAt: PersistenceTimestamp,
+        sql: any SQLDatabase
+    ) async throws {
+        guard let sequence = Int64(exactly: record.sequence),
+              !payload.isEmpty,
+              let source = sourceEventID ?? UUID(uuidString: record.sourceEventID.rawValue)
+        else {
+            throw UserProjectionWorkerError.invalidPayload
+        }
         try await sql.raw("""
             UPDATE \(unsafeRaw: table("user_projection_versions"))
             SET valid_to_sequence = \(bind: sequence)
@@ -617,10 +726,10 @@ public struct PostgresUserProjectionWorker: Sendable {
         try await sql.raw("""
             INSERT INTO \(unsafeRaw: table("user_projection_versions"))
                 (user_id, projection_kind, entity_key, scope_room_id, valid_from_sequence,
-                 valid_to_sequence, source_event_id, payload, created_at)
-            VALUES (\(bind: userID), \(bind: key.projectionKind), \(bind: key.entityKey), \(bind: roomID),
+                 valid_to_sequence, source_event_id, payload, created_at, viewer_is_member)
+            VALUES (\(bind: userID), \(bind: key.projectionKind), \(bind: key.entityKey), \(bind: scopeRoomID),
                     \(bind: sequence), NULL, \(bind: source),
-                    \(bind: payloadJSON)::jsonb, \(bind: createdAt))
+                    \(bind: payload), \(bind: createdAt), \(bind: viewerIsMember))
             """).run()
     }
 
@@ -658,9 +767,13 @@ public struct PostgresUserProjectionWorker: Sendable {
             """).run()
     }
 
-    private func currentObjectIfPresent(key: SnapshotProjectionKey, userID: UUID, sql: any SQLDatabase) async throws -> (object: [String: Any], sourceEventID: UUID)? {
+    private func currentPayloadIfPresent(
+        key: SnapshotProjectionKey,
+        userID: UUID,
+        sql: any SQLDatabase
+    ) async throws -> (wire: IMPersonalSyncPayload, sourceEventID: UUID)? {
         guard let row = try await sql.raw("""
-            SELECT version.payload::text AS payload_json,
+            SELECT version.payload,
                    version.source_event_id
             FROM \(unsafeRaw: table("user_projection_versions")) AS version
             WHERE version.user_id = \(bind: userID)
@@ -668,59 +781,67 @@ public struct PostgresUserProjectionWorker: Sendable {
               AND version.entity_key = \(bind: key.entityKey)
               AND version.valid_to_sequence IS NULL
             """).first(decoding: ProjectionPayloadRow.self) else { return nil }
-        guard let data = row.payloadJSON.data(using: .utf8) else { throw UserProjectionWorkerError.invalidPayload }
-        let object: [String: Any]
-        do {
-            guard let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw UserProjectionWorkerError.invalidPayload
-            }
-            object = decoded
-        } catch {
+        guard !row.payload.isEmpty,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: row.payload),
+              wire.unknownFields.data.isEmpty,
+              !wire.isOutboxOnlyCandidate
+        else {
             throw UserProjectionWorkerError.invalidPayload
         }
-        return (object, row.sourceEventID)
+        return (wire, row.sourceEventID)
     }
 
-    private func projectionKey(_ kind: String, _ key: @autoclosure () throws -> String) throws -> SnapshotProjectionKey {
-        try .init(projectionKind: kind, entityKey: key())
-    }
-    private func string(_ key: String, _ object: [String: Any]) throws -> String {
-        guard let value = object[key] as? String, !value.isEmpty else { throw UserProjectionWorkerError.invalidPayload }
-        return value
-    }
-    private func boolean(_ key: String, _ object: [String: Any]) throws -> Bool {
-        guard let value = object[key] as? Bool else { throw UserProjectionWorkerError.invalidPayload }
-        return value
-    }
-    private func uuid(_ key: String, _ object: [String: Any]) throws -> UUID {
-        guard let value = UUID(uuidString: try string(key, object)) else {
+    fileprivate func decodeAccountRoomHead(_ data: Data) throws -> (head: AccountRoomHead, deterministic: Data) {
+        guard !data.isEmpty,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: data),
+              wire.unknownFields.data.isEmpty,
+              case .roomHead(let v)? = wire.kind,
+              let roomID = try? RoomID(wireBytes: v.roomID),
+              (!v.hasMessageID || (try? UUID(wireBytes: v.messageID)) != nil),
+              (!v.hasSenderUserID || (try? UUID(wireBytes: v.senderUserID)) != nil),
+              let head = try? AccountRoomHead(
+                  roomID: roomID,
+                  roomSequence: v.roomSequence,
+                  membershipRevision: v.membershipRevision
+              ),
+              let deterministic = try? wire.serializedDeterministicData()
+        else {
             throw UserProjectionWorkerError.invalidPayload
         }
-        return value
+        return (head, deterministic)
     }
-    private func scopeRoomID(_ payload: Data) throws -> UUID? {
-        let object: [String: Any]
+
+    private func snapshotKey(for wire: IMPersonalSyncPayload, sourceEventID: EventID) throws -> SnapshotProjectionKey {
         do {
-            guard let decoded = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
-                throw UserProjectionWorkerError.invalidPayload
-            }
-            object = decoded
-        } catch {
-            throw UserProjectionWorkerError.invalidPayload
-        }
-        guard let value = object["room_id"] else { return nil }
-        guard let raw = value as? String, let roomID = UUID(uuidString: raw) else {
-            throw UserProjectionWorkerError.invalidPayload
-        }
-        return roomID
-    }
-    private func jsonData(_ object: [String: Any]) throws -> Data {
-        do {
-            return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+            return try wire.snapshotProjectionKey(sourceEventID: sourceEventID)
+        } catch let error as SnapshotProjectionV3Error {
+            throw error
         } catch {
             throw UserProjectionWorkerError.invalidPayload
         }
     }
+
+    private func decodeUUID(_ bytes: Data) throws -> UUID {
+        guard let value = try? UUID(wireBytes: bytes) else {
+            throw UserProjectionWorkerError.invalidPayload
+        }
+        return value
+    }
+
+    private func positiveRevision(_ value: UInt64) throws -> UInt64 {
+        guard value > 0, value <= UInt64(Int64.max) else {
+            throw UserProjectionWorkerError.invalidPayload
+        }
+        return value
+    }
+
+    private func serializePayload(_ wire: IMPersonalSyncPayload) throws -> Data {
+        guard let data = try? wire.serializedDeterministicData(), !data.isEmpty else {
+            throw UserProjectionWorkerError.invalidPayload
+        }
+        return data
+    }
+
     private func table(_ name: String) -> String { "\(schema).\(name)" }
 }
 
@@ -745,35 +866,24 @@ private struct ProjectionSyncRow: Decodable {
     let sequence: Int64
     let sourceEventID: UUID
     let projectionKind: String
-    let payloadJSON: String?
+    let payload: Data?
     let createdAt: PersistenceTimestamp
 
     enum CodingKeys: String, CodingKey {
         case sequence = "user_sync_sequence"
         case sourceEventID = "source_event_id"
         case projectionKind = "projection_kind"
-        case payloadJSON = "payload_json"
+        case payload
         case createdAt = "created_at"
     }
 }
 
 private struct ProjectionPayloadRow: Decodable {
-    let payloadJSON: String; let sourceEventID: UUID
-    enum CodingKeys: String, CodingKey { case payloadJSON = "payload_json", sourceEventID = "source_event_id" }
+    let payload: Data; let sourceEventID: UUID
+    enum CodingKeys: String, CodingKey { case payload, sourceEventID = "source_event_id" }
 }
 
 private struct ProjectionRoomRevocationRow: Decodable { let revoked: Bool }
-
-private struct OwnReadWatermarkPayload: Decodable {
-    let roomID: UUID
-    let readThroughRoomSequence: UInt64
-    let recordedAtMilliseconds: Int64
-    enum CodingKeys: String, CodingKey {
-        case roomID = "room_id"
-        case readThroughRoomSequence = "read_through_room_sequence"
-        case recordedAtMilliseconds = "recorded_at_ms"
-    }
-}
 
 extension PostgresUserProjectionWorker {
     /// Control records split runs. Every accepted intermediate version remains
@@ -783,14 +893,15 @@ extension PostgresUserProjectionWorker {
             let row: ProjectionSyncRow
             let value: AccountRoomHead
             let key: String
+            let payload: Data
         }
         var heads: [Head] = []
         for row in rows {
             do {
-                guard let json = row.payloadJSON else { throw UserProjectionWorkerError.invalidPayload }
-                let value = try ServerJSON.decode(AccountRoomHead.self, from: Data(json.utf8))
+                guard let rawPayload = row.payload else { throw UserProjectionWorkerError.invalidPayload }
+                let (value, deterministic) = try decodeAccountRoomHead(rawPayload)
                 let key = try SnapshotProjectionKey(projectionKind: "room_head", entityKey: value.roomID.rawValue)
-                heads.append(.init(row: row, value: value, key: key.entityKey))
+                heads.append(.init(row: row, value: value, key: key.entityKey, payload: deterministic))
             } catch {
                 throw ProjectionApplyFailure(userID: checkpoint.userID, expectedCheckpoint: checkpoint.projectedSequence,
                     failedSequence: row.sequence, sourceEventID: row.sourceEventID, code: "invalid_payload")
@@ -803,11 +914,11 @@ extension PostgresUserProjectionWorker {
         }
         let states = try await sql.raw("""
             WITH requested(entity_key,room_id) AS (VALUES \(requested))
-            SELECT DISTINCT requested.entity_key,version.payload::text AS payload_json,
+            SELECT DISTINCT requested.entity_key,version.payload,
                 EXISTS(SELECT 1 FROM \(unsafeRaw: table("user_projection_versions")) membership
                     WHERE membership.user_id=\(bind: checkpoint.userID) AND membership.projection_kind='room'
                       AND membership.scope_room_id=requested.room_id AND membership.valid_to_sequence IS NULL
-                      AND membership.payload->>'viewer_is_member'='false') AS revoked
+                      AND membership.viewer_is_member=FALSE) AS revoked
             FROM requested LEFT JOIN \(unsafeRaw: table("user_projection_versions")) version
               ON version.user_id=\(bind: checkpoint.userID) AND version.projection_kind='room_head'
              AND version.entity_key=requested.entity_key AND version.valid_to_sequence IS NULL
@@ -815,8 +926,8 @@ extension PostgresUserProjectionWorker {
         var current: [String: AccountRoomHead] = [:]
         let revoked = Set(states.filter(\.revoked).map(\.entity_key))
         for state in states {
-            if let json = state.payload_json {
-                current[state.entity_key] = try ServerJSON.decode(AccountRoomHead.self, from: Data(json.utf8))
+            if let data = state.payload {
+                current[state.entity_key] = try decodeAccountRoomHead(data).head
             }
         }
         struct Version {
@@ -860,14 +971,14 @@ extension PostgresUserProjectionWorker {
             inserted += """
                 (\(bind: checkpoint.userID),'room_head',\(bind: head.key),\(bind: try head.value.roomID.requireUUID()),
                  \(bind: head.row.sequence),\(bind: version.through),\(bind: head.row.sourceEventID),
-                 \(bind: head.row.payloadJSON!)::jsonb,\(bind: head.row.createdAt))
+                 \(bind: head.payload),\(bind: head.row.createdAt),NULL)
                 """
         }
         try await sql.raw("""
             INSERT INTO \(unsafeRaw: table("user_projection_versions"))
-                (user_id,projection_kind,entity_key,scope_room_id,valid_from_sequence,valid_to_sequence,source_event_id,payload,created_at)
+                (user_id,projection_kind,entity_key,scope_room_id,valid_from_sequence,valid_to_sequence,source_event_id,payload,created_at,viewer_is_member)
             VALUES \(inserted)
             """).run()
     }
 }
-private struct SnapshotHeadState: Decodable { let entity_key: String; let payload_json: String?; let revoked: Bool }
+private struct SnapshotHeadState: Decodable { let entity_key: String; let payload: Data?; let revoked: Bool }

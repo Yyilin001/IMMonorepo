@@ -3,6 +3,7 @@
 import Foundation
 import Synchronization
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerInfrastructure
 import Testing
 @testable import IMServerGateway
@@ -17,7 +18,7 @@ struct AccountRoomGatewayTests {
         await registry.configureAccountRoomChanges(service)
         // Deliberately no room Owner coordinator. Account readiness must be
         // available while every room host is unavailable; detail reads remain separate.
-        var previousEpoch: String?
+        var previousEpoch: Data?
         for _ in 0..<3 {
             let stream = makeStream(registry: registry, user: user, connection: UUID(), rooms: rooms)
             try #require(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
@@ -27,7 +28,7 @@ struct AccountRoomGatewayTests {
             start.accountRoomChangesStart = .init()
             let ready = try await exchange(start, stream: stream)
             let epoch = ready.accountRoomChangesReady.connectionEpoch
-            #expect(UUID(uuidString: epoch) != nil && epoch != previousEpoch)
+            #expect((try? UUID(wireBytes: epoch)) != nil && epoch != previousEpoch)
             let metrics = await service.initializationMetricsSnapshot()
             #expect(metrics.accounts == 1 && metrics.readyAccounts == 1 && metrics.active == 0 && metrics.queued == 0)
             var directory = IMEnvelope(); directory.requestID = 4; directory.protocolVersion = UInt32(version)
@@ -111,7 +112,7 @@ struct AccountRoomGatewayTests {
             handler: GatewayCoverageCommands(registry: registry, rooms: rooms), connectionID: connection, registry: registry)
     }
     private func authenticate(_ stream: GatewayByteStream) async throws {
-        let device = UUID().uuidString
+        let device = UUID().wireBytes
         var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await exchange(hello, stream: stream, version: 0)
@@ -146,7 +147,8 @@ private struct GatewayCoverageCommands: GatewayCommandHandler {
         case .accountRoomChangesStart:
             let connection = try #require(originatingConnectionID)
             do {
-                response.accountRoomChangesReady.connectionEpoch = try await registry.startAccountRoomChanges(connectionID: connection, userID: identity.userID)
+                let epoch = try await registry.startAccountRoomChanges(connectionID: connection, userID: identity.userID)
+                response.accountRoomChangesReady.connectionEpoch = try #require(UUID(uuidString: epoch)).wireBytes
             } catch AccountRoomChangeService.Failure.closed, AccountRoomChangeService.Failure.staleConnection {
                 response.error.code = "UNAVAILABLE"; response.error.retryable = true
             } catch RealtimePublicationBackpressure.receiverQueue {
@@ -154,27 +156,31 @@ private struct GatewayCoverageCommands: GatewayCommandHandler {
             }
         case .snapshotPagePull:
             let room = RoomID(uuid: UUID())
-            let payload = try JSONSerialization.data(withJSONObject: [
-                "event_type": "membership_changed", "room_id": room.rawValue,
-                "target_user_id": identity.userID.rawValue, "action": "add", "membership_revision": 1
-            ])
+            let payload = try TestWirePayloads.personalMembershipChangedData(
+                roomID: room.uuidValue!,
+                action: .add,
+                targetUserID: identity.userID.uuidValue!,
+                membershipRevision: 1
+            )
             let item = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: room.rawValue),
                 sourceEventID: .init(uuid: UUID()), sequence: 1, payload: payload)
             response.snapshotPage.payload = try SnapshotProjectionV3Codec.encode(.init(items: [item]))
         case .syncPull:
             var record = IMSyncRecord()
-            record.projectionKind = "membership"
-            record.payload = try JSONSerialization.data(withJSONObject: [
-                "event_type": "membership_changed", "room_id": UUID().uuidString,
-                "target_user_id": identity.userID.rawValue, "action": "add", "membership_revision": 1
-            ])
+            record.sourceEventID = UUID().wireBytes
+            record.payload = TestWirePayloads.personalMembershipChanged(
+                roomID: UUID(),
+                action: .add,
+                targetUserID: identity.userID.uuidValue!,
+                membershipRevision: 1
+            )
             response.syncBatch.records = [record]
         case .userRoomDirectoryList(let request):
             let offset = Int(request.cursor) ?? 0
             let end = min(rooms.count, offset + 100)
-            response.userRoomDirectoryPage.rooms = rooms[offset..<end].map { id in
+            response.userRoomDirectoryPage.rooms = try rooms[offset..<end].map { id in
                 var room = IMUserRoomDirectoryEntry()
-                room.roomID = id.rawValue; room.roomKind = "group"
+                room.roomID = try id.requireWireBytes(); room.roomKind = .group
                 room.ownerEpoch = 1; room.viewerMembershipRevision = 1
                 return room
             }

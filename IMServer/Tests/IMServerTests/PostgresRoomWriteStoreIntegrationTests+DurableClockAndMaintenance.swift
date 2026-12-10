@@ -10,10 +10,12 @@ import Darwin
 #endif
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -29,7 +31,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let outbox = try PostgresUserStateEventOutbox(database: database)
             for _ in 0..<3 {
                 let event = try UserStateEvent(sourceEventID: source, userID: .init(uuid: UUID()),
-                    kind: .membership, payload: Data("{}".utf8), createdAt: now)
+                    kind: .membership, payload: TestWirePayloads.personalMembershipChangedData(), createdAt: now)
                 try await outbox.enqueue(event, in: sql)
             }
             let leases = try await outbox.claim(now: now, leaseDuration: 30, limit: 10)
@@ -1404,14 +1406,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     if path == "receipt" {
                         struct Candidate: Decodable {
                             let userID: UUID
-                            let payload: String
+                            let payload: Data
                             let createdAt: PersistenceTimestamp
                         }
-                        let candidates = try await sql.raw("SELECT user_id AS \"userID\", payload::text AS payload, created_at AS \"createdAt\" FROM im.user_state_event_outbox WHERE source_event_id = \(bind: event)").all(decoding: Candidate.self)
+                        let candidates = try await sql.raw("SELECT user_id AS \"userID\", payload, created_at AS \"createdAt\" FROM im.user_state_event_outbox WHERE source_event_id = \(bind: event)").all(decoding: Candidate.self)
                         #expect(candidates.count == 2)
                         for candidate in candidates {
                             #expect(candidate.createdAt == timestamp)
-                            let personal = try UserStateEvent(sourceEventID: .init(uuid: event), userID: .init(uuid: candidate.userID), kind: .directReadReceipt, payload: Data(candidate.payload.utf8), createdAt: candidate.createdAt)
+                            let personal = try UserStateEvent(sourceEventID: .init(uuid: event), userID: .init(uuid: candidate.userID), kind: .directReadReceipt, payload: candidate.payload, createdAt: candidate.createdAt)
                             let sequence = try await projector.project(personal)
                             #expect(try await projector.project(personal) == sequence)
                         }
@@ -1424,10 +1426,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         current.append(rows.value)
                     }
                     if let original { #expect(current == original) } else { original = current }
+                    struct SyncPayloadRow: Decodable { let payload: Data }
                     if path == "profile" {
-                        #expect(try await projectionSQL.raw("SELECT COUNT(*) = 1 AND bool_and(payload->>'profile_state' = 'hidden') AS exists FROM im.user_sync_log WHERE source_event_id = \(bind: event) AND projection_kind = 'profile_invalidation'").first(decoding: ExistsRow.self)?.exists == true)
+                        let rows = try await projectionSQL.raw("SELECT payload FROM im.user_sync_log WHERE source_event_id = \(bind: event) AND projection_kind = 'profile_invalidation'").all(decoding: SyncPayloadRow.self)
+                        #expect(rows.count == 1)
+                        #expect(try rows.allSatisfy { try IMPersonalSyncPayload(serializedBytes: $0.payload).profileInvalidation.profileState == .hidden })
                     } else {
-                        #expect(try await projectionSQL.raw("SELECT bool_and((payload->>'recorded_at_ms')::bigint = \(bind: try gatewayMilliseconds(timestamp.date))) AS exists FROM im.user_sync_log WHERE source_event_id = \(bind: event) AND projection_kind = 'direct_read_receipt'").first(decoding: ExistsRow.self)?.exists == true)
+                        let rows = try await projectionSQL.raw("SELECT payload FROM im.user_sync_log WHERE source_event_id = \(bind: event) AND projection_kind = 'direct_read_receipt'").all(decoding: SyncPayloadRow.self)
+                        let expectedMs = try gatewayMilliseconds(timestamp.date)
+                        #expect(!rows.isEmpty)
+                        #expect(try rows.allSatisfy { try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt.recordedAtMs == expectedMs })
                     }
                 }
             }
@@ -1703,10 +1711,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     for item in 0..<2 {
                         let event = UUID()
                         let sequence = Int64(index * 2 + item + 1)
+                        let permissionPayload = try TestWirePayloads.personalStrangerPermissionData(
+                            allowsStrangerMessages: true, revision: 1, updatedAtMs: 1000
+                        )
                         try await controlSQL.raw("""
                             INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                             VALUES (\(bind: user), \(bind: sequence), \(bind: event), 'stranger_message_permission',
-                                '{"permission":"allow","updated_at_ms":1000}'::jsonb, \(bind: timestamp))
+                                \(bind: permissionPayload), \(bind: timestamp))
                             """).run()
                         requests.append(.init(userID: userID, sourceEventID: .init(uuid: event), projectionKinds: ["stranger_message_permission"]))
                     }
@@ -1744,12 +1755,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UserID(uuid: UUID()), event = EventID(uuid: UUID()), nextEvent = EventID(uuid: UUID())
             let projector = try PostgresUserProjectionStore(database: database, schema: "im")
+            let permissionPayload = try TestWirePayloads.personalStrangerPermissionData()
             func write(_ source: EventID, at date: Date) async throws -> UInt64 {
                 switch path {
                 case "mirror":
-                    return try await projector.mirror(.init(userID: user, sequence: source == event ? 1 : 2, sourceEventID: source, projectionKind: "stranger_permission", payloadJSON: "{}", createdAt: date))
+                    return try await projector.mirror(.init(userID: user, sequence: source == event ? 1 : 2, sourceEventID: source, projectionKind: "stranger_message_permission", payload: permissionPayload, createdAt: date))
                 default:
-                    return try await projector.projectAllocated(userID: user, sourceEventID: source, projectionKind: "stranger_permission", payloadJSON: "{}", createdAt: date)
+                    return try await projector.projectAllocated(userID: user, sourceEventID: source, projectionKind: "stranger_message_permission", payload: permissionPayload, createdAt: date)
                 }
             }
             let invalidDates = [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e14, -1e14, -1e12].map { Date(timeIntervalSince1970: $0) }

@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 审核功能的第一条纵向实现：审核员显式屏蔽消息。
@@ -144,10 +145,18 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             try await sql.raw("""
                 UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
                 """).run()
+            var freezeWire = IMRoomFreezeChangedPayload()
+            freezeWire.roomID = roomID.wireBytes
+            freezeWire.roomSequence = try persistenceUnsigned(roomSequence, invalid: ModerationStoreError.corruptPersistenceState)
+            freezeWire.isFrozen = command.action == .freezeRoom
+            freezeWire.actorUserID = actorID.wireBytes
+            freezeWire.serverCreatedAtMs = createdAtMilliseconds
+            var roomEventPayload = IMRoomEventPayload()
+            roomEventPayload.roomFreezeChanged = freezeWire
+            let payloadBytes = try roomEventPayload.serializedDeterministicData()
             try await sql.raw("""
                 INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), \(bind: eventType), \(bind: actorID),
-                        jsonb_build_object('event_type', \(bind: eventType), 'room_id', \(bind: roomID.uuidString), 'room_sequence', \(bind: roomSequence), 'actor_user_id', \(bind: actorID.uuidString), 'server_created_at_ms', \(bind: createdAtMilliseconds)), \(bind: room.membershipRevision), \(bind: now))
+                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), \(bind: eventType), \(bind: actorID), \(bind: payloadBytes), \(bind: room.membershipRevision), \(bind: now))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.moderation_operations (actor_user_id, operation_id, room_id, action, target_user_id, message_id, resulting_message_revision, mute_until, reason_code, room_sequence, event_id, created_at) VALUES (\(bind: actorID), \(bind: operationID), \(bind: roomID), \(bind: command.action == .freezeRoom ? "freeze_room" : "unfreeze_room"), NULL, NULL, NULL, NULL, \(bind: command.reasonCode.rawValue), \(bind: roomSequence), \(bind: eventUUID), \(bind: now))
@@ -264,10 +273,20 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             try await sql.raw("""
                 UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
                 """).run()
+            var tombstoneWire = IMRoomMessageTombstonePayload()
+            tombstoneWire.kind = .redacted
+            tombstoneWire.roomID = roomID.wireBytes
+            tombstoneWire.roomSequence = try persistenceUnsigned(roomSequence, invalid: ModerationStoreError.corruptPersistenceState)
+            tombstoneWire.messageID = messageID.wireBytes
+            tombstoneWire.messageRevision = try persistenceUnsigned(messageRevision, invalid: ModerationStoreError.corruptPersistenceState)
+            tombstoneWire.actorUserID = actorID.wireBytes
+            tombstoneWire.serverCreatedAtMs = createdAtMilliseconds
+            var roomEventPayload = IMRoomEventPayload()
+            roomEventPayload.messageTombstone = tombstoneWire
+            let payloadBytes = try roomEventPayload.serializedDeterministicData()
             try await sql.raw("""
-                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'message.redacted', \(bind: actorID),
-                        jsonb_build_object('event_type', 'message.redacted', 'room_id', \(bind: roomID.uuidString), 'room_sequence', \(bind: roomSequence), 'message_id', \(bind: messageID.uuidString), 'message_revision', \(bind: messageRevision), 'actor_user_id', \(bind: actorID.uuidString), 'server_created_at_ms', \(bind: createdAtMilliseconds), 'is_withdrawn', true), \(bind: room.membershipRevision), \(bind: now))
+                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at, message_id, message_revision)
+                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'message.redacted', \(bind: actorID), \(bind: payloadBytes), \(bind: room.membershipRevision), \(bind: now), \(bind: messageID), \(bind: messageRevision))
                 """).run()
             try await PostgresMessageProjectionStateRepository().persist(
                 try .init(
@@ -381,16 +400,33 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
                 UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
                 """).run()
             try await sql.raw("UPDATE im.room_memberships SET left_revision = \(bind: membershipRevision) WHERE room_id = \(bind: roomID) AND user_id = \(bind: targetID) AND left_revision IS NULL").run()
+            var membershipWire = IMGroupMembershipChangedPayload()
+            membershipWire.roomID = roomID.wireBytes
+            membershipWire.action = .remove
+            membershipWire.targetUserID = targetID.wireBytes
+            membershipWire.membershipRevision = try persistenceUnsigned(membershipRevision, invalid: ModerationStoreError.corruptPersistenceState)
+            membershipWire.ownerUserID = group.ownerUserID.wireBytes
+            membershipWire.title = group.title
+            membershipWire.capacityClass = RealtimeWirePrimitivesCodec.encode(capacityClass: room.capacityClass)
+            membershipWire.createdAtMs = groupCreatedAtMilliseconds
+            membershipWire.roomSequence = try persistenceUnsigned(roomSequence, invalid: ModerationStoreError.corruptPersistenceState)
+            membershipWire.actorUserID = actorID.wireBytes
+            membershipWire.serverCreatedAtMs = createdAtMilliseconds
+            membershipWire.moderationReasonCode = command.reasonCode.rawValue
+            var roomEventPayload = IMRoomEventPayload()
+            roomEventPayload.membershipChanged = membershipWire
+            let roomPayloadBytes = try roomEventPayload.serializedDeterministicData()
+            var personalEventPayload = IMPersonalSyncPayload()
+            personalEventPayload.membershipChanged = membershipWire
+            let personalPayloadBytes = try personalEventPayload.serializedDeterministicData()
             try await sql.raw("""
                 INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'membership_changed', \(bind: actorID),
-                        jsonb_build_object('event_type', 'membership_changed', 'room_id', \(bind: roomID.uuidString), 'room_sequence', \(bind: roomSequence), 'actor_user_id', \(bind: actorID.uuidString), 'target_user_id', \(bind: targetID.uuidString), 'action', 'remove', 'membership_revision', \(bind: membershipRevision), 'capacity_class', \(bind: room.capacityClass.rawValue),  'owner_user_id', \(bind: group.ownerUserID.uuidString), 'title', \(bind: group.title),
-                                           'created_at_ms', \(bind: groupCreatedAtMilliseconds), 'moderation_reason_code', \(bind: command.reasonCode.rawValue), 'server_created_at_ms', \(bind: createdAtMilliseconds)), \(bind: membershipRevision), \(bind: now))
+                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'membership_changed', \(bind: actorID), \(bind: roomPayloadBytes), \(bind: membershipRevision), \(bind: now))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.user_state_event_outbox
                     (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
-                SELECT event_id, \(bind: targetID), 'membership', payload, created_at, created_at, room_id
+                SELECT event_id, \(bind: targetID), 'membership', \(bind: personalPayloadBytes), created_at, created_at, room_id
                 FROM im.room_events WHERE event_id = \(bind: eventUUID)
                 """).run()
 
@@ -492,10 +528,19 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             try await sql.raw("""
                 UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
                 """).run()
+            var mutedWire = IMRoomMemberMutedPayload()
+            mutedWire.roomID = roomID.wireBytes
+            mutedWire.roomSequence = try persistenceUnsigned(roomSequence, invalid: ModerationStoreError.corruptPersistenceState)
+            mutedWire.actorUserID = actorID.wireBytes
+            mutedWire.targetUserID = targetID.wireBytes
+            mutedWire.muteUntilMs = muteUntilMilliseconds
+            mutedWire.serverCreatedAtMs = createdAtMilliseconds
+            var roomEventPayload = IMRoomEventPayload()
+            roomEventPayload.memberMuted = mutedWire
+            let payloadBytes = try roomEventPayload.serializedDeterministicData()
             try await sql.raw("""
                 INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'member.muted', \(bind: actorID),
-                        jsonb_build_object('event_type', 'member.muted', 'room_id', \(bind: roomID.uuidString), 'room_sequence', \(bind: roomSequence), 'actor_user_id', \(bind: actorID.uuidString), 'target_user_id', \(bind: targetID.uuidString), 'mute_until_ms', \(bind: muteUntilMilliseconds), 'server_created_at_ms', \(bind: createdAtMilliseconds)), \(bind: room.membershipRevision), \(bind: now))
+                VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: roomSequence), 'member.muted', \(bind: actorID), \(bind: payloadBytes), \(bind: room.membershipRevision), \(bind: now))
                 """).run()
 
             try await sql.raw("""

@@ -76,11 +76,20 @@ struct PostgresRoomSubscriptionSourceTests {
                     'history',now(),gen_random_uuid(),'message_row',0
                 FROM generate_series(1,10000) n
                 """).run()
+            let mutedPayload = try TestWirePayloads.roomMemberMutedData(roomID: room, roomSequence: 10001)
+            let acceptedMessageID = UUID()
+            let acceptedPayload = try TestWirePayloads.roomAcceptedData(
+                roomID: room,
+                messageID: acceptedMessageID,
+                roomSequence: 10002,
+                timelineSequence: 10002,
+                senderUserID: user
+            )
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_events
-                    (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                VALUES (gen_random_uuid(),\(bind: room),10001,'member.muted','{}'::jsonb,0,now()),
-                       (gen_random_uuid(),\(bind: room),10002,'message.accepted','{}'::jsonb,0,now())
+                    (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
+                VALUES (gen_random_uuid(),\(bind: room),10001,'member.muted',NULL,NULL,\(bind: mutedPayload),0,now()),
+                       (gen_random_uuid(),\(bind: room),10002,'message.accepted',\(bind: acceptedMessageID),1,\(bind: acceptedPayload),0,now())
                 """).run()
             try await sql.raw("ANALYZE \(unsafeRaw: schema).messages").run()
             try await sql.raw("ANALYZE \(unsafeRaw: schema).room_events").run()
@@ -206,10 +215,11 @@ struct PostgresRoomSubscriptionSourceTests {
             let room = UUID(), users = (0..<32).map { _ in UUID() }
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).rooms(room_id,room_shard_id,capacity_profile_id,room_sequence) VALUES(\(bind: room),'source','standard',32)").run()
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision) SELECT \(bind: room),user_id,0 FROM unnest(\(bind: users)::uuid[]) users(user_id)").run()
+            let samplePayload = try TestWirePayloads.roomAcceptedData(roomID: room, roomSequence: 1, timelineSequence: 1)
             try await sql.raw("""
-                INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                 SELECT gen_random_uuid(),\(bind: room),sequence,'message.accepted',
-                    jsonb_build_object('event_type','message.accepted','room_id',\(bind: room.uuidString),'room_sequence',sequence),0,now()
+                    gen_random_uuid(),1,\(bind: samplePayload),0,now()
                 FROM generate_series(1,32) sequence
                 """).run()
             let (activation, lifetime) = try await activations.activate(RoomID(uuid: room))
@@ -254,13 +264,17 @@ struct PostgresRoomSubscriptionSourceTests {
                 let tx = try #require(transaction as? any SQLDatabase)
                 try await tx.raw("UPDATE \(unsafeRaw: schema).room_memberships SET left_revision=1 WHERE room_id=\(bind: room) AND user_id=\(bind: user)").run()
                 try await tx.raw("INSERT INTO \(unsafeRaw: schema).room_memberships(room_id,user_id,joined_revision,left_revision) VALUES(\(bind: room),\(bind: user),2,3),(\(bind: room),\(bind: user),3,NULL)").run()
+                let mutedPayload = try TestWirePayloads.roomMemberMutedData(roomID: room, roomSequence: 1, actorUserID: other, targetUserID: user)
+                let removePayload = try TestWirePayloads.roomMembershipChangedData(roomID: room, action: .remove, targetUserID: user, membershipRevision: 1, ownerUserID: other, roomSequence: 2)
+                let addPayload = try TestWirePayloads.roomMembershipChangedData(roomID: room, action: .add, targetUserID: user, membershipRevision: 2, ownerUserID: other, roomSequence: 3)
+                let rolePayload = try TestWirePayloads.roomMemberRoleChangedData(roomID: room, targetUserID: user, role: .admin, membershipRevision: 3, roomSequence: 4)
                 try await tx.raw("""
                     INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
                     VALUES
-                      (\(bind: UUID()),\(bind: room),1,'member.muted',jsonb_build_object('event_type','member.muted'),0,now()),
-                      (\(bind: UUID()),\(bind: room),2,'membership_changed',jsonb_build_object('event_type','membership_changed','room_id',\(bind: room.uuidString),'target_user_id',\(bind: user.uuidString),'action','remove','membership_revision',1),1,now()),
-                      (\(bind: UUID()),\(bind: room),3,'membership_changed',jsonb_build_object('event_type','membership_changed','room_id',\(bind: room.uuidString),'target_user_id',\(bind: user.uuidString),'action','add','membership_revision',2),2,now()),
-                      (\(bind: UUID()),\(bind: room),4,'group.member_role_changed',jsonb_build_object('event_type','group.member_role_changed','room_id',\(bind: room.uuidString),'target_user_id',\(bind: user.uuidString),'membership_revision',3),2,now())
+                      (\(bind: UUID()),\(bind: room),1,'member.muted',\(bind: mutedPayload),0,now()),
+                      (\(bind: UUID()),\(bind: room),2,'membership_changed',\(bind: removePayload),1,now()),
+                      (\(bind: UUID()),\(bind: room),3,'membership_changed',\(bind: addPayload),2,now()),
+                      (\(bind: UUID()),\(bind: room),4,'group.member_role_changed',\(bind: rolePayload),2,now())
                     """).run()
                 try await tx.raw("""
                     INSERT INTO \(unsafeRaw: schema).messages(message_id,room_id,room_sequence,timeline_sequence,sender_user_id,client_message_id,text_body,created_at,accepted_event_id,accepted_event_storage,accepted_membership_revision)
@@ -310,7 +324,7 @@ struct PostgresRoomSubscriptionSourceTests {
             await #expect(throws: RoomSubscriptionSourceError.snapshotRequired) {
                 try await source.read(roomID: roomID, owner: owner, afterRoomSequence: 0, trackedUserIDs: tracked, limit: 64)
             }
-            try await sql.raw("INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at) VALUES(\(bind: UUID()),\(bind: room),6,'unknown.control','{}'::jsonb,3,now())").run()
+            try await sql.raw("INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at) VALUES(\(bind: UUID()),\(bind: room),6,'unknown.control','\\x01'::bytea,3,now())").run()
             try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=6 WHERE room_id=\(bind: room)").run()
             await #expect(throws: RoomSubscriptionSourceError.corruptPersistence) {
                 try await source.read(roomID: roomID, owner: owner, afterRoomSequence: 5, trackedUserIDs: tracked, limit: 64)

@@ -9,10 +9,12 @@ import HTTPTypes
 import Darwin
 #endif
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -751,12 +753,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await sql.raw("SELECT next_sequence AS value FROM im.user_sync_sequences WHERE user_id = \(bind: senderUUID)").first(decoding: CountRow.self)?.value == nil)
                 #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_room_profile'", on: sql) == 0)
                 #expect(try await count("im.user_state_event_outbox WHERE projection_kind = 'direct_room_profile'", on: sql) == 1)
-                #expect(try await sql.raw("""
-                    SELECT COUNT(*) AS value FROM im.user_state_event_outbox event
-                    JOIN im.rooms room ON room.room_id = (event.payload->>'room_id')::uuid
-                    WHERE event.projection_kind = 'direct_room_profile'
-                      AND (event.payload->>'room_created_at_ms')::bigint = floor(extract(epoch FROM room.created_at) * 1000)::bigint
-                    """).first(decoding: CountRow.self)?.value == 1)
+                struct OutboxProfileCheckRow: Decodable { let payload: Data }
+                let outboxProfileRow = try #require(try await sql.raw("""
+                    SELECT payload FROM im.user_state_event_outbox WHERE projection_kind = 'direct_room_profile'
+                    """).first(decoding: OutboxProfileCheckRow.self))
+                let outboxProfile = try IMPersonalSyncPayload(serializedBytes: outboxProfileRow.payload).directRoomProfile
+                let roomFloorRow = try #require(try await sql.raw("""
+                    SELECT floor(extract(epoch FROM created_at) * 1000)::bigint AS value
+                    FROM im.rooms WHERE room_id = \(bind: try UUID(wireBytes: outboxProfile.roomID))
+                    """).first(decoding: CountRow.self))
+                #expect(outboxProfile.roomCreatedAtMs == roomFloorRow.value)
                 func snapshot() async throws -> [String] {
                     var values: [String] = []
                     for table in ["rooms", "direct_room_pairs", "account_operation_receipts", "room_memberships", "room_admission", "user_direct_send_policy_versions", "user_sync_sequences", "user_sync_log", "user_state_event_outbox"] {
@@ -1218,12 +1224,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let leases = try await deliverUserStateEvents(outbox, projector: projector, now: deliveryTime, leaseDuration: 1, limit: 100)
             #expect(leases.count == 6)
             for lease in leases where lease.event.kind == .directRoomProfile {
-                let object = try #require(JSONSerialization.jsonObject(with: Data(lease.event.payloadJSON.utf8)) as? [String: Any])
-                let rawRoom = try #require(object["room_id"] as? String)
-                let projectedRoomID = try #require(UUID(uuidString: rawRoom))
+                let wire = try IMPersonalSyncPayload(serializedBytes: lease.event.payload).directRoomProfile
+                let projectedRoomID = try UUID(wireBytes: wire.roomID)
                 let committed = try #require(try await sql.raw("SELECT floor(extract(epoch FROM created_at)*1000)::bigint AS value FROM im.rooms WHERE room_id = \(bind: projectedRoomID)").first(decoding: CountRow.self))
-                #expect((object["room_created_at_ms"] as? NSNumber)?.int64Value == committed.value)
+                #expect(wire.roomCreatedAtMs == committed.value)
             }
+            struct PrecisionPayloadRow: Decodable { let user_id: UUID; let projection_kind: String; let payload: Data }
             for (index, outcome) in outcomes.enumerated() {
                 guard case .accepted(let message) = outcome else { throw CancellationError() }
                 let source = try #require(message.sourceEventID).uuidValue!
@@ -1231,18 +1237,19 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let storedTime = try #require(stored).value
                 let expectedProfile = try await sql.raw("SELECT updated_at AS value FROM im.public_user_profiles WHERE user_id = \(bind: senderUUID)").first(decoding: RevocationClockDateRow.self)
                 let profileMS = try gatewayMilliseconds(#require(expectedProfile).value)
-                let opening = try await targetSQL.raw("SELECT (payload->>'updated_at_ms')::bigint AS value FROM im.user_sync_log WHERE source_event_id = \(bind: openingIDs[index]) AND projection_kind = 'direct_room_profile'").first(decoding: CountRow.self)
-                #expect(opening?.value == profileMS)
-                let projections = try await targetSQL.raw("""
-                    SELECT COUNT(*) AS value FROM im.user_sync_log l
-                    WHERE l.source_event_id = \(bind: source) AND l.created_at = \(bind: now) AND (
-                        (l.projection_kind = 'direct_sending_capability' AND l.user_id = \(bind: senderUUID)
-                         AND (l.payload->>'updated_at_ms')::bigint = \(bind: try gatewayMilliseconds(storedTime)))
-                        OR (l.projection_kind = 'direct_room_profile' AND l.user_id = \(bind: index == 0 ? memberTwoUUID : memberThreeUUID)
-                            AND (l.payload->>'updated_at_ms')::bigint = \(bind: profileMS))
-                    )
-                    """).first(decoding: CountRow.self)
-                #expect(projections?.value == 2)
+                let openingRow = try #require(try await targetSQL.raw("SELECT user_id, projection_kind, payload FROM im.user_sync_log WHERE source_event_id = \(bind: openingIDs[index]) AND projection_kind = 'direct_room_profile'").first(decoding: PrecisionPayloadRow.self))
+                #expect(try IMPersonalSyncPayload(serializedBytes: openingRow.payload).directRoomProfile.updatedAtMs == profileMS)
+                let projectionRows = try await targetSQL.raw("""
+                    SELECT user_id, projection_kind, payload FROM im.user_sync_log
+                    WHERE source_event_id = \(bind: source) AND created_at = \(bind: now)
+                    """).all(decoding: PrecisionPayloadRow.self)
+                let storedTimeMS = try gatewayMilliseconds(storedTime)
+                let matchingProjections = try projectionRows.filter { row in
+                    let wire = try IMPersonalSyncPayload(serializedBytes: row.payload)
+                    return (row.projection_kind == "direct_sending_capability" && row.user_id == senderUUID && wire.directSendingCapability.updatedAtMs == storedTimeMS)
+                        || (row.projection_kind == "direct_room_profile" && row.user_id == (index == 0 ? memberTwoUUID : memberThreeUUID) && wire.directRoomProfile.updatedAtMs == profileMS)
+                }.count
+                #expect(matchingProjections == 2)
                 let before = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.user_state_event_outbox r").first(decoding: StringValueRow.self)
                 let request = requests[index]
                 #expect(try await writer.accept(command: request.command, capacityProfile: profile, identifiers: request.identifiers, now: base) == .idempotent(message.receipt))
@@ -1283,16 +1290,19 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let committed = try #require(try await sql.raw("SELECT created_at FROM im.rooms WHERE room_id = \(bind: room)").first(decoding: Committed.self))
                 let milliseconds = try gatewayMilliseconds(committed.createdAt)
                 #expect(created.receipt.resolvedAtMilliseconds == UInt64(milliseconds))
+                struct RoomEventPayloadOnlyRow: Decodable { let payload: Data }
                 let exact = try await sql.raw("""
-                    SELECT COUNT(*) AS value FROM im.rooms r JOIN im.group_rooms g USING (room_id)
+                    SELECT e.payload FROM im.rooms r JOIN im.group_rooms g USING (room_id)
                     JOIN im.room_events e USING (room_id)
                     JOIN im.user_state_event_outbox b ON b.source_event_id = e.event_id
                     WHERE r.room_id = \(bind: room) AND g.created_at = r.created_at
                         AND e.created_at = r.created_at AND b.created_at = r.created_at
                         AND r.created_at = \(bind: now)
-                        AND (e.payload->>'created_at_ms')::bigint = \(bind: milliseconds)
-                    """).first(decoding: CountRow.self)
-                #expect(exact?.value == Int64(members.count + 1))
+                    """).all(decoding: RoomEventPayloadOnlyRow.self)
+                let matchingCreatedCount = try exact.filter {
+                    try IMRoomEventPayload(serializedBytes: $0.payload).groupCreated.createdAtMs == milliseconds
+                }.count
+                #expect(matchingCreatedCount == members.count + 1)
                 #expect(try await fixture.store.recover(.init(intent: intent, action: .query), now: now.addingTimeInterval(700))
                     == .receipt(created.receipt))
                 #expect(try await count("im.group_creation_pages", on: sql) == 0)
@@ -1372,25 +1382,32 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     struct Candidate: Decodable {
                         let userID: UUID
                         let kind: String
-                        let payload: String
+                        let payload: Data
                         let createdAt: PersistenceTimestamp
                     }
-                    let candidates = try await sql.raw("SELECT user_id AS \"userID\", projection_kind AS kind, payload::text AS payload, created_at AS \"createdAt\" FROM im.user_state_event_outbox WHERE source_event_id = \(bind: operation)").all(decoding: Candidate.self)
+                    let candidates = try await sql.raw("SELECT user_id AS \"userID\", projection_kind AS kind, payload, created_at AS \"createdAt\" FROM im.user_state_event_outbox WHERE source_event_id = \(bind: operation)").all(decoding: Candidate.self)
                     #expect(candidates.count == (advancing ? 2 : 0))
                     for candidate in candidates {
-                        let personal = try UserStateEvent(sourceEventID: .init(uuid: operation), userID: .init(uuid: candidate.userID), kind: try #require(UserStateEventKind(rawValue: candidate.kind)), payload: Data(candidate.payload.utf8), createdAt: candidate.createdAt)
+                        let personal = try UserStateEvent(sourceEventID: .init(uuid: operation), userID: .init(uuid: candidate.userID), kind: try #require(UserStateEventKind(rawValue: candidate.kind)), payload: candidate.payload, createdAt: candidate.createdAt)
                         let sequence = try await projector.project(personal)
                         #expect(try await projector.project(personal) == sequence)
                         #expect(try await userSQL.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE source_event_id = \(bind: operation) AND user_id = \(bind: candidate.userID) AND created_at = \(bind: candidate.createdAt)").first(decoding: CountRow.self)?.value == 1)
                     }
-                    #expect(try await userSQL.raw("""
-                        SELECT COUNT(*) AS value FROM im.user_sync_log
+                    struct DirectReceiptLogRow: Decodable { let payload: Data }
+                    let opLogs = try await userSQL.raw("""
+                        SELECT payload FROM im.user_sync_log
                         WHERE source_event_id = \(bind: operation) AND projection_kind = 'direct_read_receipt'
                             AND user_id = \(bind: memberTwoUUID)
-                            AND (payload->>'is_visible')::boolean = \(bind: !hidden)
-                            AND (payload->>'read_through_room_sequence')::bigint = \(bind: hidden ? Int64(0) : Int64(message.roomSequence))
-                            AND (payload->>'recorded_at_ms')::bigint = \(bind: try gatewayMilliseconds(stored))
-                        """).first(decoding: CountRow.self)?.value == (advancing ? 1 : 0))
+                        """).all(decoding: DirectReceiptLogRow.self)
+                    let expectedSequence: UInt64 = hidden ? 0 : message.roomSequence
+                    let expectedRecordedMS = try gatewayMilliseconds(stored)
+                    let matchingOpLogs = try opLogs.filter {
+                        let wire = try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt
+                        return wire.isVisible == !hidden
+                            && wire.readThroughRoomSequence == expectedSequence
+                            && wire.recordedAtMs == expectedRecordedMS
+                    }.count
+                    #expect(matchingOpLogs == (advancing ? 1 : 0))
                     let before = try await snapshot()
                     #expect(try await record(command, at: base) == .idempotent(first))
                     #expect(try await snapshot() == before)
@@ -1399,7 +1416,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.read_receipt_operations", on: sql) == 12)
             #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_read_receipt'", on: sql) == 0)
             #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_read_receipt'", on: userSQL) == 6)
-            #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_read_receipt' AND (payload->>'is_visible')::boolean", on: userSQL) == (hidden ? 0 : 6))
+            struct VisibleReceiptRow: Decodable { let payload: Data }
+            let allReceiptRows = try await userSQL.raw("SELECT payload FROM im.user_sync_log WHERE projection_kind = 'direct_read_receipt'").all(decoding: VisibleReceiptRow.self)
+            let visibleReceiptCount = try allReceiptRows.filter {
+                try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt.isVisible
+            }.count
+            #expect(visibleReceiptCount == (hidden ? 0 : 6))
         }
     }
 
@@ -1440,15 +1462,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let row = try await sql.raw("SELECT created_at AS value FROM im.room_events WHERE event_id=\(bind: event)").first(decoding: RevocationClockDateRow.self)
                     let stored = try #require(row).value
                     #expect(try Int64(proof.resolvedAtMilliseconds) == gatewayMilliseconds(stored))
+                    struct EventPayloadRow: Decodable { let payload: Data }
                     let exact = try await sql.raw("""
-                        SELECT COUNT(*) AS value FROM im.room_events e
+                        SELECT e.payload FROM im.room_events e
                         JOIN im.user_state_event_outbox p ON p.source_event_id=e.event_id
                         WHERE e.event_id=\(bind: event) AND e.created_at=\(bind: now) AND p.created_at=e.created_at
                           AND e.committed_membership_revision=\(bind: Int64(first.membershipRevision))
                           AND e.room_sequence=\(bind: Int64(first.roomSequence))
-                          AND (e.payload->>'server_created_at_ms')::bigint=\(bind: Int64(proof.resolvedAtMilliseconds))
-                        """).first(decoding: CountRow.self)
-                    #expect(exact?.value == 1)
+                        """).first(decoding: EventPayloadRow.self)
+                    let membershipWire = try IMRoomEventPayload(serializedBytes: #require(exact).payload).membershipChanged
+                    #expect(membershipWire.serverCreatedAtMs == Int64(proof.resolvedAtMilliseconds))
                     let before = try await snapshot()
                     let replay = PostgresMembershipOperationStore(database: database, clock: { Date(timeIntervalSince1970: .nan) })
                     #expect(try await replay.submit(command, token: token, capacityProfile: profile, eventID: .init(uuid: UUID()), identitySnapshot: identity) == result)
@@ -1509,15 +1532,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     guard case .receipt(let proof) = result,
                           case .redacted(let id, let revision, let sequence, let event) = proof.outcome else { throw CancellationError() }
                     #expect(proof.validates(intent: command.intent) && id == message.messageID && revision == 2)
+                    struct ModerationPayloadRow: Decodable { let payload: Data }
                     let exact = try await sql.raw("""
-                        SELECT COUNT(*) AS value FROM im.room_events e
+                        SELECT e.payload FROM im.room_events e
                         JOIN im.moderation_audit_entries a ON a.actor_user_id=\(bind: senderUUID) AND a.operation_id=\(bind: operation.uuidValue!)
                         WHERE e.event_id=\(bind: event.uuidValue!) AND e.created_at=\(bind: now) AND a.occurred_at=e.created_at
                           AND a.retain_until=\(bind: now.addingTimeInterval(180 * 86_400))
                           AND e.room_sequence=\(bind: Int64(sequence))
-                          AND (e.payload->>'server_created_at_ms')::bigint=\(bind: Int64(proof.resolvedAtMilliseconds))
-                        """).first(decoding: CountRow.self)
-                    #expect(exact?.value == 1)
+                        """).first(decoding: ModerationPayloadRow.self)
+                    #expect(try IMRoomEventPayload(serializedBytes: #require(exact).payload).messageTombstone.serverCreatedAtMs == Int64(proof.resolvedAtMilliseconds))
                     let before = try await snapshot()
                     #expect(try await submitMessageModerationFixture(database: database, command: command, profile: profile,
                         eventID: .init(uuid: UUID()), now: .init(timeIntervalSince1970: .nan), ownerRoute: owner ? route : nil) == result)
@@ -1538,16 +1561,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     }
                     guard case .applied(let first) = try await invoke(at: now) else { throw CancellationError() }
                     #expect(first.action == command.action && first.operationID == operation)
+                    struct FreezePayloadRow: Decodable { let payload: Data }
                     let exact = try await sql.raw("""
-                        SELECT COUNT(*) AS value FROM im.moderation_operations o
+                        SELECT e.payload FROM im.moderation_operations o
                         JOIN im.room_events e ON e.event_id=o.event_id
                         JOIN im.moderation_audit_entries a ON a.actor_user_id=o.actor_user_id AND a.operation_id=o.operation_id
                         WHERE o.operation_id=\(bind: operation.uuidValue!) AND o.created_at=\(bind: now) AND e.created_at=o.created_at
                           AND a.occurred_at=o.created_at AND a.retain_until=\(bind: now.addingTimeInterval(180 * 86_400))
                           AND e.room_sequence=o.room_sequence
-                          AND (e.payload->>'server_created_at_ms')::bigint=\(bind: try gatewayMilliseconds(first.createdAt))
-                        """).first(decoding: CountRow.self)
-                    #expect(exact?.value == 1)
+                        """).first(decoding: FreezePayloadRow.self)
+                    #expect(try IMRoomEventPayload(serializedBytes: #require(exact).payload).roomFreezeChanged.serverCreatedAtMs == (try gatewayMilliseconds(first.createdAt)))
                     let before = try await snapshot()
                     #expect(try await invoke(at: base) == .idempotent(first))
                     #expect(try await snapshot() == before)
@@ -1622,19 +1645,27 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 guard case .accepted(let message) = outcome else { throw CancellationError() }
                 #expect(message.roomSequence == UInt64(hybrid ? index + 4 : 3))
                 #expect(message.timelineSequence == UInt64(hybrid ? index + 3 : 2))
-                let stored = try await sql.raw("""
-                    SELECT COUNT(*) AS value FROM im.messages m
+                struct StoredAppendRow: Decodable {
+                    let room_sequence: Int64
+                    let timeline_sequence: Int64
+                    let text_body: String
+                    let payload: Data
+                }
+                let storedRow = try #require(try await sql.raw("""
+                    SELECT m.room_sequence, m.timeline_sequence, m.text_body, e.payload
+                    FROM im.messages m
                     JOIN im.message_send_completions c ON c.message_id = m.message_id
                     JOIN im.room_events e ON e.event_id = c.event_id
                     WHERE m.message_id = \(bind: message.messageID.uuidValue!)
                         AND m.accepted_event_storage = 'room_event' AND m.accepted_event_id IS NULL
                         AND m.accepted_membership_revision IS NULL
                         AND e.room_sequence = m.room_sequence AND e.committed_membership_revision = c.accepted_membership_revision
-                        AND (e.payload->>'room_sequence')::bigint = m.room_sequence
-                        AND (e.payload->>'timeline_sequence')::bigint = m.timeline_sequence
-                        AND e.payload->>'text' = m.text_body AND e.payload->>'message_id' = \(bind: message.messageID.rawValue)
-                    """).first(decoding: CountRow.self)
-                #expect(stored?.value == 1)
+                    """).first(decoding: StoredAppendRow.self))
+                let acceptedWire = try IMRoomEventPayload(serializedBytes: storedRow.payload).messageAccepted
+                #expect(Int64(acceptedWire.roomSequence) == storedRow.room_sequence)
+                #expect(Int64(acceptedWire.timelineSequence) == storedRow.timeline_sequence)
+                #expect(acceptedWire.text == storedRow.text_body)
+                #expect(acceptedWire.messageID == message.messageID.uuidValue!.wireBytes)
                 let original = requests[index]
                 guard case .idempotent(let replay) = try await active.accept(command: original.command, capacityProfile: profile, identifiers: original.identifiers, now: base) else { throw CancellationError() }
                 #expect(replay == message.receipt)

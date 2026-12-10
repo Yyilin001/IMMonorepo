@@ -18,14 +18,22 @@ struct RoomEventEnvelopeTests {
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: .init(value: UUID()), userID: user)
         let room = RoomID(uuid: UUID())
         if removed {
-            let membership = try JSONSerialization.data(withJSONObject: ["event_type": "membership_changed",
-                "room_id": room.rawValue, "target_user_id": user.rawValue, "action": "remove", "membership_revision": 1])
+            var membershipPayload = IMPersonalSyncPayload()
+            membershipPayload.membershipChanged.roomID = try room.requireWireBytes()
+            membershipPayload.membershipChanged.targetUserID = try user.requireWireBytes()
+            membershipPayload.membershipChanged.action = .remove
+            membershipPayload.membershipChanged.membershipRevision = 1
+            let membership = try membershipPayload.serializedDeterministicData()
             _ = try await store.apply(.init(generation: 1, records: [.init(sequence: 1, sourceEventID: .init(uuid: UUID()),
                 projectionKind: "membership", payload: membership)], nextSyncToken: .init("removed"),
                 receipt: .init("removed"), hasMore: false, capabilityProfile: "base"))
         }
-        let payload = try JSONSerialization.data(withJSONObject: ["event_type": "direct_message_restricted",
-            "room_id": room.rawValue, "timeline_sequence": 7, "server_created_at_ms": 1000])
+        var timelinePayload = IMPersonalSyncPayload()
+        timelinePayload.timelineActivity.kind = .directMessageRestricted
+        timelinePayload.timelineActivity.roomID = try room.requireWireBytes()
+        timelinePayload.timelineActivity.timelineSequence = 7
+        timelinePayload.timelineActivity.serverCreatedAtMs = 1000
+        let payload = try timelinePayload.serializedDeterministicData()
         let source = EventID(uuid: UUID())
         let page = try ClientGroupEventPage(roomID: room, events: [.init(sourceEventID: source,
             roomSequence: 1, projectionKind: "timeline_activity", payload: payload)], nextRoomSequence: 1, hasMore: false)
@@ -61,7 +69,7 @@ struct RoomEventEnvelopeTests {
                 fields["actor_user_id"] = actor.rawValue
                 if type == "member.muted" { fields["target_user_id"] = actor.rawValue; fields["mute_until_ms"] = 2000 }
             }
-            return try JSONSerialization.data(withJSONObject: fields)
+            return try testRoomEventPayloadData(fields)
         }
         do {
             let first = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,

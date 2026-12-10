@@ -1,6 +1,7 @@
 #if canImport(Network) && canImport(Security)
 import Foundation
 import IMCore
+import SwiftProtobuf
 import Synchronization
 @testable import IMClientKit
 @testable import IMClientRuntime
@@ -26,7 +27,8 @@ struct AuthorPresentationWireTests {
         let clearing = try AuthorPresentationInterests(streamID: view.streamID, viewID: view.viewID,
             roomID: view.roomID, sequence: 2, userIDs: [])
         try await transport.replaceAuthorPresentationInterests(clearing)
-        #expect(await peer.interests.map { $0.keys.map(\.userID) } == [[peer.author.rawValue, peer.author.rawValue], []])
+        let authorBytes = try peer.author.requireWireBytes()
+        #expect(await peer.interests.map { $0.keys.map(\.userID) } == [[authorBytes, authorBytes], []])
         await connection.endAuthorPresentationView(view)
         await #expect(throws: TLSFrameConnectionError.unexpectedResponse) {
             try await transport.replaceAuthorPresentationInterests(interest)
@@ -50,7 +52,8 @@ struct AuthorPresentationWireTests {
         try await transport.acknowledgeAuthorPresentation(receipt)
         #expect(await peer.receipts.count == 1)
         #expect(await peer.receipts.first?.sequence == 7)
-        #expect(await peer.receipts.first?.keys.map(\.userID) == [peer.author.rawValue, peer.author.rawValue])
+        let authorBytes = try peer.author.requireWireBytes()
+        #expect(await peer.receipts.first?.keys.map(\.userID) == [authorBytes, authorBytes])
         #expect(await peer.receipts.first?.hasMinimumRemainingMilliseconds == true)
         #expect(await peer.receipts.first?.minimumRemainingMilliseconds == 120_000)
         await connection.endAuthorPresentationView(view)
@@ -76,9 +79,9 @@ struct AuthorPresentationWireTests {
         #expect(page.roomID == peer.room && page.nextRoomSequence == 8 && page.events.count == 1)
         #expect(page.events.first?.roomSequence == 8 && page.events.first?.projectionKind == "message")
         let body = try #require(page.events.first?.payload)
-        let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect((fields["media_ids"] as? [String])?.count == 1)
-        #expect(fields["authorPresentationDelta"] == nil)
+        let decodedPayload = try IMRoomEventPayload(serializedBytes: body)
+        #expect(decodedPayload.messageAccepted.mediaIds.count == 1)
+        #expect(decodedPayload.unknownFields.data.isEmpty)
         #expect(delta.view == view && delta.entries.count == 1)
         guard case .unavailable(let key, _) = delta.entries.first else { throw RealtimeTransportError.unexpectedResponse }
         #expect(key.key.userID == peer.author && key.key.context == .room(peer.room))
@@ -138,7 +141,7 @@ struct AuthorPresentationWireTests {
         try await peer.replySubscription(1)
         try await cleanup.value
         #expect(await peer.events == ["subscribe", "end"])
-        #expect(await peer.stops.first?.viewID == view.viewID.uuidString)
+        #expect(await peer.stops.first?.viewID == view.viewID.wireBytes)
         await #expect(throws: ProfilePresentationError.inactive) {
             _ = try await connection.nextAuthorPresentationDelta(for: view)
         }
@@ -255,13 +258,13 @@ struct AuthorPresentationWireTests {
         for (index, room) in [RoomID(uuid: UUID()), peer.room].enumerated() {
             let requestID = UInt64(index + 4)
             var envelope = IMEnvelope(); envelope.requestID = requestID; envelope.protocolVersion = IMProtocolVersion.current
-            envelope.groupEventSubscribe.roomID = room.rawValue.lowercased()
+            envelope.groupEventSubscribe.roomID = try room.requireWireBytes()
             let frame = try ProtobufFrameCodec.encode(envelope, frameVersion: UInt8(IMProtocolVersion.current))
             let ordinary = Task { try await connection.request(frame) }
             await peer.waitForSubscription(requestID)
             try await peer.replySubscription(requestID, includeDelta: false)
             _ = try await ordinary.value
-            try await peer.pushPayload(payload(peer: peer, view: view.viewID, sequence: UInt64(index + 1)))
+            try await peer.pushDelta(wireDelta(peer: peer, view: view.viewID, sequence: UInt64(index + 1)))
             #expect(try await connection.nextAuthorPresentationDelta(for: view).view == view)
         }
         await connection.disconnect()
@@ -288,7 +291,9 @@ struct AuthorPresentationWireTests {
         try await peer.replySubscription(3, includeDelta: false)
         _ = try await pending.value
         let waiter = Task { try await connection.nextAuthorPresentationDelta(for: view) }
-        try await peer.pushPayload(Data(repeating: 32, count: 32_769))
+        var oversized = IMAuthorPresentationDelta()
+        oversized.streamID = Data(repeating: 32, count: 34_000)
+        try await peer.pushDelta(oversized)
         await #expect(throws: (any Error).self) { _ = try await waiter.value }
         await connection.disconnect()
     }
@@ -298,13 +303,13 @@ struct AuthorPresentationWireTests {
         let peer = AuthorWirePeer()
         var inbox = AuthorPresentationInbox(streamID: peer.streamID, actorUserID: peer.user, deviceID: peer.device)
         let view = try inbox.begin(messageRoomIDs: [])
-        var start = IMAuthorPresentationStart(); start.streamID = view.streamID.uuidString; start.viewID = view.viewID.uuidString
+        var start = IMAuthorPresentationStart(); start.streamID = view.streamID.wireBytes; start.viewID = view.viewID.wireBytes
         #expect(try inbox.requestedView(start) == view)
         for field in 0..<3 {
             var invalid = start
-            if field == 0 { invalid.streamID = UUID().uuidString }
-            if field == 1 { invalid.viewID = UUID().uuidString }
-            if field == 2 { invalid.messageRoomIds = [peer.room.rawValue] }
+            if field == 0 { invalid.streamID = UUID().wireBytes }
+            if field == 1 { invalid.viewID = UUID().wireBytes }
+            if field == 2 { invalid.messageRoomIds = [try peer.room.requireWireBytes()] }
             #expect(throws: TLSFrameConnectionError.unexpectedResponse) { try inbox.confirm(view, response: invalid) }
         }
         try inbox.confirm(view, response: start)
@@ -313,7 +318,8 @@ struct AuthorPresentationWireTests {
         let delta = try AuthorPresentationDelta(streamID: view.streamID, viewID: view.viewID, sequence: 1,
             actorUserID: peer.user, deviceID: peer.device, serverViewAgeMilliseconds: 0,
             batch: .init(serverNowUnixMilliseconds: Int64(Date().timeIntervalSince1970 * 1_000), results: keys.map { .unavailable($0) }))
-        try inbox.accept(delta.encoded())
+        let wire = try AuthorPresentationWireCodec.encode(delta: delta)
+        try inbox.accept(wire, byteCount: wire.serializedData().count)
         let next = try inbox.next(for: view)
         let received = try #require(next)
         let actual = received.entries.compactMap { entry -> ProfileViewLookupKey? in
@@ -327,20 +333,19 @@ struct AuthorPresentationWireTests {
         let peer = AuthorWirePeer()
         var inbox = AuthorPresentationInbox(streamID: peer.streamID, actorUserID: peer.user, deviceID: peer.device)
         let view = try inbox.begin(messageRoomIDs: [peer.room])
-        var response = IMAuthorPresentationStart(); response.messageRoomIds = [peer.room.rawValue]
-        response.streamID = view.streamID.uuidString; response.viewID = view.viewID.uuidString
+        var response = IMAuthorPresentationStart(); response.messageRoomIds = [try peer.room.requireWireBytes()]
+        response.streamID = view.streamID.wireBytes; response.viewID = view.viewID.wireBytes
         try inbox.confirm(view, response: response)
         for sequence in 1...50 {
-            let raw = try payload(peer: peer, view: view.viewID, sequence: UInt64(sequence))
-            var json = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
-            json["padding"] = String(repeating: "x", count: 24_000)
-            try inbox.accept(JSONSerialization.data(withJSONObject: json))
+            let wire = try wireDelta(peer: peer, view: view.viewID, sequence: UInt64(sequence))
+            try inbox.accept(wire, byteCount: 24_500)
             #expect(inbox.queuedBytes <= AuthorPresentationInbox.maximumBytes)
         }
         var count = 0
         while try inbox.next(for: view) != nil { count += 1 }
         #expect(count == 2)
-        try inbox.accept(payload(peer: peer, view: view.viewID, sequence: 51))
+        let tail = try wireDelta(peer: peer, view: view.viewID, sequence: 51)
+        try inbox.accept(tail, byteCount: tail.serializedData().count)
         let next = try inbox.begin(messageRoomIDs: [peer.room])
         #expect(inbox.queuedBytes == 0)
         #expect(try inbox.next(for: next) == nil)
@@ -360,15 +365,15 @@ private func limits() throws -> FrameLimits {
 }
 private func subscribe(_ view: AuthorPresentationView, requestID: UInt64) throws -> Frame {
     var envelope = IMEnvelope(); envelope.requestID = requestID; envelope.protocolVersion = IMProtocolVersion.current
-    envelope.authorPresentationStart.messageRoomIds = view.messageRoomIDs.map(\.rawValue)
-    envelope.authorPresentationStart.streamID = view.streamID.uuidString
-    envelope.authorPresentationStart.viewID = view.viewID.uuidString
+    envelope.authorPresentationStart.messageRoomIds = try view.messageRoomIDs.map { try $0.requireWireBytes() }
+    envelope.authorPresentationStart.streamID = view.streamID.wireBytes
+    envelope.authorPresentationStart.viewID = view.viewID.wireBytes
     return try ProtobufFrameCodec.encode(envelope, frameVersion: UInt8(IMProtocolVersion.current))
 }
-private func payload(peer: AuthorWirePeer, view: UUID, sequence: UInt64 = 1) throws -> Data {
-    try AuthorPresentationDelta(streamID: peer.streamID, viewID: view, sequence: sequence,
+private func wireDelta(peer: AuthorWirePeer, view: UUID, sequence: UInt64 = 1) throws -> IMAuthorPresentationDelta {
+    try AuthorPresentationWireCodec.encode(delta: AuthorPresentationDelta(streamID: peer.streamID, viewID: view, sequence: sequence,
         actorUserID: peer.user, deviceID: peer.device, roomID: peer.room,
-        batch: .init(serverNowUnixMilliseconds: 1, results: [.unavailable(.init(userID: peer.author, context: .room(peer.room)))])).encoded()
+        batch: .init(serverNowUnixMilliseconds: 1, results: [.unavailable(.init(userID: peer.author, context: .room(peer.room)))])))
 }
 private struct AuthorWireBytes: TLSByteConnection {
     let peer: AuthorWirePeer
@@ -412,11 +417,11 @@ private actor AuthorWirePeer {
             response.serverHello.serverTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
             response.serverHello.selectedProtocolVersion = IMProtocolVersion.current
             response.serverHello.selectedCapabilityProfile = "base"
-            response.serverHello.authorPresentationStreamID = select ? streamID.uuidString : ""
+            response.serverHello.authorPresentationStreamID = select ? streamID.wireBytes : Data()
         case .authenticate:
-            response.authenticated.userID = user.rawValue; response.authenticated.deviceID = device.rawValue
+            response.authenticated.userID = try user.requireWireBytes(); response.authenticated.deviceID = try device.requireWireBytes()
             response.authenticated.selectedCapabilityProfile = "base"
-            response.authenticated.authorPresentationStreamID = select ? (mismatch ? UUID().uuidString : streamID.uuidString) : ""
+            response.authenticated.authorPresentationStreamID = select ? (mismatch ? UUID().wireBytes : streamID.wireBytes) : Data()
         case .presencePublicationControl(let control):
             response.presencePublicationControlled.mode = control.mode
         case .authorPresentationStart:
@@ -440,23 +445,23 @@ private actor AuthorWirePeer {
         case .authorPresentationEnd(let end):
             events.append("end")
             stops.append(end)
-            response.authorPresentationEnded.streamID = stopMismatch == 0 ? UUID().uuidString : end.streamID
-            response.authorPresentationEnded.viewID = stopMismatch == 1 ? UUID().uuidString : end.viewID
+            response.authorPresentationEnded.streamID = stopMismatch == 0 ? UUID().wireBytes : end.streamID
+            response.authorPresentationEnded.viewID = stopMismatch == 1 ? UUID().wireBytes : end.viewID
         case .groupEventUnsubscribe:
             unsubscribes += 1; response.acknowledged = .init()
         case .groupEventPull(let pull) where supplementOnPull:
             response.groupEventPage.roomID = pull.roomID
             response.groupEventPage.nextRoomSequence = pull.afterRoomSequence + 1
-            var event = IMGroupEvent(); event.sourceEventID = UUID().uuidString
-            event.roomSequence = pull.afterRoomSequence + 1; event.projectionKind = "message"
-            event.payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                "room_id": pull.roomID, "room_sequence": event.roomSequence, "sender_user_id": author.rawValue,
-                "media_ids": [UUID().uuidString]])
+            var event = IMGroupEvent(); event.sourceEventID = UUID().wireBytes
+            event.roomSequence = pull.afterRoomSequence + 1
+            event.payload = try testRoomEventPayload(["event_type": "message.accepted",
+                "room_id": pull.roomID, "message_id": UUID().wireBytes, "room_sequence": event.roomSequence,
+                "sender_user_id": try author.requireWireBytes(), "media_ids": [UUID().wireBytes]])
             response.groupEventPage.events = [event]
             let subscribed = try #require(subscriptions.values.first { if case .authorPresentationStart = $0.body { true } else { false } })
             var delta = IMEnvelope(); delta.protocolVersion = IMProtocolVersion.current
-            delta.authorPresentationDelta.payload = try payload(peer: self,
-                view: #require(UUID(uuidString: subscribed.authorPresentationStart.viewID)))
+            delta.authorPresentationDelta = try wireDelta(peer: self,
+                view: UUID(wireBytes: subscribed.authorPresentationStart.viewID))
             var bytes = try encode(response); bytes.append(try encode(delta)); push(bytes); return
         default: response.acknowledged = .init()
         }
@@ -474,14 +479,14 @@ private actor AuthorWirePeer {
         var bytes = try encode(response)
         if includeDelta {
             var delta = IMEnvelope(); delta.protocolVersion = IMProtocolVersion.current
-            delta.authorPresentationDelta.payload = try payload(peer: self, view: #require(UUID(uuidString: request.authorPresentationStart.viewID)))
+            delta.authorPresentationDelta = try wireDelta(peer: self, view: UUID(wireBytes: request.authorPresentationStart.viewID))
             bytes.append(try encode(delta))
         }
         push(bytes)
     }
-    func pushPayload(_ bytes: Data) throws {
+    func pushDelta(_ delta: IMAuthorPresentationDelta) throws {
         var envelope = IMEnvelope(); envelope.protocolVersion = IMProtocolVersion.current
-        envelope.authorPresentationDelta.payload = bytes; push(try encode(envelope))
+        envelope.authorPresentationDelta = delta; push(try encode(envelope))
     }
     func encode(_ envelope: IMEnvelope) throws -> Data {
         try FrameCodec.encode(ProtobufFrameCodec.encode(envelope, frameVersion: UInt8(IMProtocolVersion.current)), limits: limits())

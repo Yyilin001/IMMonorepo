@@ -78,7 +78,7 @@ struct GatewayIngressLaneTests {
         try await f.write(f.bootstrap())
         _ = try await f.responses(until: 2)
         var subscription = f.pull()
-        subscription.groupEventSubscribe.roomID = "00000000-0000-0000-0000-000000000b03"
+        subscription.groupEventSubscribe.roomID = UUID(uuidString: "00000000-0000-0000-0000-000000000b03")!.wireBytes
         try await f.write([subscription, f.heartbeat()])
         #expect(await f.wait { await f.command.pullStarted })
         #expect(try await f.channel.readOutbound(as: ByteBuffer.self) == nil)
@@ -98,7 +98,7 @@ private struct IngressFixture: Sendable {
     let budget: GatewaySendCapacity
     let drained: GatewayConnectionDrainCompletion
     private var version: UInt8 { UInt8(IMProtocolVersion.current) }
-    private var device: String { "00000000-0000-0000-0000-000000000b01" }
+    private var device: Data { UUID(uuidString: "00000000-0000-0000-0000-000000000b01")!.wireBytes }
 
     static func make(bytes: Int = 16_384, batches: Int = 4) async throws -> Self {
         let channel = NIOAsyncTestingChannel()

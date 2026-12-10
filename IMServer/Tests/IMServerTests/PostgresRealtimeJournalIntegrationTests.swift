@@ -63,7 +63,7 @@ struct PostgresRealtimeJournalIntegrationTests {
             _ = try await store.publishPending(lease: lease, limit: 128)
             try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=10 WHERE room_id=\(bind: room)").run()
             let postgres = try #require(database as? any PostgresDatabase)
-            let rows = (1...10).map { "\(UUID().uuidString)\t\(room.uuidString)\t\($0)\ttest.copy\t{}\t0\t2026-01-01 00:00:00+00\n" }.joined()
+            let rows = (1...10).map { "\(UUID().uuidString)\t\(room.uuidString)\t\($0)\ttest.copy\t\\\\x01\t0\t2026-01-01 00:00:00+00\n" }.joined()
             try await postgres.withConnection { connection in
                 connection.eventLoop.makeFutureWithTask {
                     try await connection.withTransaction(logger: sql.logger) { transaction in
@@ -150,7 +150,7 @@ struct PostgresRealtimeJournalIntegrationTests {
             try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=20 WHERE room_id=\(bind: room)").run()
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                SELECT gen_random_uuid(),\(bind: room),h,'test.batch','{}'::jsonb,0,clock_timestamp()
+                SELECT gen_random_uuid(),\(bind: room),h,'test.batch','\\x01'::bytea,0,clock_timestamp()
                 FROM generate_series(1,20) h
                 """).run()
             #expect(try await store.pendingPartitions(partitionIDs: [partition], limit: 256).isEmpty)
@@ -215,7 +215,7 @@ struct PostgresRealtimeJournalIntegrationTests {
             try await sql.raw("UPDATE \(unsafeRaw: schema).room_memberships SET left_revision=400 WHERE room_id=\(bind: room) AND user_id=\(bind: user)").run()
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                VALUES(\(bind: UUID()),\(bind: room),15,'test.head','{}'::jsonb,400,clock_timestamp())
+                VALUES(\(bind: UUID()),\(bind: room),15,'test.head','\\x01'::bytea,400,clock_timestamp())
                 """).run()
             let revoked = try await store.projectionSnapshot(roomIDs: [room], viewerKeys: keys,
                 partitionIDs: [partition], minimumPublishedThrough: [:])
@@ -385,6 +385,6 @@ private func insertHeadEvent(_ sql: any SQLDatabase, schema: String, room: UUID,
     try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=greatest(room_sequence,\(bind: sequence)) WHERE room_id=\(bind: room)").run()
     try await sql.raw("""
         INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-        VALUES(\(bind: UUID()),\(bind: room),\(bind: sequence),\(bind: kind),'{}'::jsonb,0,clock_timestamp())
+        VALUES(\(bind: UUID()),\(bind: room),\(bind: sequence),\(bind: kind),'\\x01'::bytea,0,clock_timestamp())
         """).run()
 }

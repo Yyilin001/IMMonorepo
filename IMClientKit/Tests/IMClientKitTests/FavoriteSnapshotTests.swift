@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
 @testable import IMClientRuntime
@@ -36,13 +37,15 @@ struct FavoriteSnapshotTests {
   private func apply(
     _ change: FavoriteSnapshotChange, seq: UInt64, to store: GRDBLocalSyncStore
   ) async throws {
+    var wire = IMPersonalSyncPayload()
+    wire.favoriteSnapshot = try RealtimeWirePrimitivesCodec.encode(favoriteChange: change)
     _ = try await store.apply(
       .init(
         generation: 1,
         records: [
           .init(
             sequence: seq, sourceEventID: .init(uuid: UUID()), projectionKind: "favorite_snapshot",
-            payload: JSONEncoder().encode(change))
+            payload: wire.serializedDeterministicData())
         ],
         nextSyncToken: .init("t-\(seq)"), receipt: .init("r-\(seq)"), hasMore: false,
         capabilityProfile: "base"))

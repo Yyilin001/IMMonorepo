@@ -5,9 +5,11 @@ import FluentPostgresDriver
 import PostgresNIO
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 @Suite("Independent user state events", .serialized)
@@ -24,12 +26,13 @@ struct PostgresUserStateEventTests {
                     """).run()
             }
             for source in [room, healthy, missing, nil] as [UUID?] {
+                let payload = try TestWirePayloads.personalMembershipChangedData(roomID: source ?? room)
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).user_state_event_outbox
                         (source_event_id, user_id, projection_kind, payload, source_room_id,
                          created_at, next_attempt_at, state, delivered_at, user_sync_sequence)
                     VALUES (\(bind: UUID()), \(bind: UUID()), 'membership',
-                        jsonb_build_object('room_id', \(bind: (source ?? room).uuidString)), \(bind: source),
+                        \(bind: payload), \(bind: source),
                         \(bind: now), \(bind: now), 'delivered', \(bind: now), 1)
                     """).run()
             }
@@ -53,11 +56,12 @@ struct PostgresUserStateEventTests {
     @Test("source ownership distinguishes room events from control events with the same room payload")
     func sourceRoomOwnership() async throws {
         try await withUserEventDatabase { database, sql, schema in
-            let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID())
+            let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID()), reader = UUID()
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             func event() throws -> UserStateEvent {
                 try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .directReadReceipt,
-                    payload: JSONSerialization.data(withJSONObject: ["room_id": room.rawValue]), createdAt: now)
+                    payload: TestWirePayloads.personalDirectReadReceiptCandidateData(
+                        roomID: room.uuidValue!, readerUserID: reader, readThroughRoomSequence: 1), createdAt: now)
             }
             let outbox = try PostgresUserStateEventOutbox(database: database, schema: schema)
             let owner = try event(), control = try event()
@@ -89,20 +93,23 @@ struct PostgresUserStateEventTests {
     func preservesFirstResolvedPayload() async throws {
         try await withUserEventDatabase { database, sql, schema in
             let event = try userStateFixture()
-            let visible = Data("{\"is_visible\":true,\"revision\":0}".utf8)
-            let hidden = Data("{\"is_visible\":false,\"revision\":1}".utf8)
+            let room = UUID(), reader = UUID()
+            let visible = try TestWirePayloads.personalDirectReadReceiptData(
+                roomID: room, readerUserID: reader, readThroughRoomSequence: 3,
+                isVisible: true, readerPreferenceRevision: 0)
+            let hidden = try TestWirePayloads.personalDirectReadReceiptData(
+                roomID: room, readerUserID: reader, readThroughRoomSequence: 0,
+                isVisible: false, readerPreferenceRevision: 1)
             let source = try PostgresUserStateEventProjector(database: database, schema: schema)
             let first = try await source.projectResolved(event, projectionPayload: visible)
             let retried = try await source.projectResolved(event, projectionPayload: hidden)
             #expect(first.sequence == retried.sequence)
-            #expect(try JSONSerialization.jsonObject(with: Data(retried.payloadJSON.utf8)) as? NSDictionary ==
-                JSONSerialization.jsonObject(with: visible) as? NSDictionary)
+            #expect(retried.payload == visible)
             try await sql.raw("DELETE FROM \(unsafeRaw: schema).user_sync_log").run()
             let restored = try PostgresUserStateEventProjector(database: database, schema: schema)
             let replay = try await restored.projectResolved(event, projectionPayload: hidden)
             #expect(replay.sequence == first.sequence)
-            #expect(try JSONSerialization.jsonObject(with: Data(replay.payloadJSON.utf8)) as? NSDictionary ==
-                JSONSerialization.jsonObject(with: visible) as? NSDictionary)
+            #expect(replay.payload == visible)
             #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_sync_log").first(decoding: UserStateCountRow.self)?.value == 0)
         }
     }
@@ -115,10 +122,10 @@ struct PostgresUserStateEventTests {
                 let viewer = UUID(), reader = UUID(), room = UUID()
                 func candidate(_ watermark: Int) throws -> UserStateEvent {
                     try .init(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: viewer), kind: .directReadReceipt,
-                        payload: JSONSerialization.data(withJSONObject: [
-                            "room_id": room.uuidString, "reader_user_id": reader.uuidString,
-                            "read_through_room_sequence": watermark, "recorded_at_ms": 1750000000000,
-                        ]), createdAt: Date())
+                        payload: TestWirePayloads.personalDirectReadReceiptCandidateData(
+                            roomID: room, readerUserID: reader,
+                            readThroughRoomSequence: UInt64(watermark), recordedAtMs: 1_750_000_000_000),
+                        createdAt: Date())
                 }
                 let registry = try StaticUserShardStorageRegistry(locations: [
                     .init(bucket: "target", database: target, schema: targetSchema),
@@ -138,18 +145,17 @@ struct PostgresUserStateEventTests {
                 // A lost acknowledgement must return the first committed payload,
                 // while a fresh event sees the new authoritative policy.
                 #expect(try await routed.project(first) == 1)
-                let revisionKey = viewerDisables ? "viewer_preference_revision" : "reader_preference_revision"
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_sync_log
-                    WHERE user_sync_sequence = 2 AND payload->>'is_visible' = 'false'
-                      AND payload->>'read_through_room_sequence' = '0'
-                      AND payload->>\(bind: revisionKey) = '1'
-                    """).first(decoding: UserStateCountRow.self)?.value == 1)
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_sync_log
-                    WHERE user_sync_sequence = 1 AND payload->>'is_visible' = 'true'
-                      AND payload->>'read_through_room_sequence' = '3'
-                    """).first(decoding: UserStateCountRow.self)?.value == 1)
+                let logTwo = try #require(try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_sync_log WHERE user_sync_sequence = 2
+                    """).first(decoding: UserStatePayloadRow.self))
+                let wireTwo = try IMPersonalSyncPayload(serializedBytes: logTwo.payload).directReadReceipt
+                #expect(!wireTwo.isVisible && wireTwo.readThroughRoomSequence == 0)
+                #expect((viewerDisables ? wireTwo.viewerPreferenceRevision : wireTwo.readerPreferenceRevision) == 1)
+                let logOne = try #require(try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_sync_log WHERE user_sync_sequence = 1
+                    """).first(decoding: UserStatePayloadRow.self))
+                let wireOne = try IMPersonalSyncPayload(serializedBytes: logOne.payload).directReadReceipt
+                #expect(wireOne.isVisible && wireOne.readThroughRoomSequence == 3)
                 try await controlSQL.raw("""
                     UPDATE \(unsafeRaw: controlSchema).user_read_receipt_preferences
                     SET allows_direct_read_receipts = true, preference_revision = 2
@@ -158,12 +164,13 @@ struct PostgresUserStateEventTests {
                 #expect(try await routed.project(candidate(40)) == 3)
                 let worker = PostgresUserProjectionWorker(database: target, schema: targetSchema)
                 #expect(try await worker.runOnce().appliedRecordCount == 3)
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_projection_versions
+                let versionRow = try #require(try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_projection_versions
                     WHERE projection_kind = 'direct_read_receipt' AND valid_to_sequence IS NULL
-                      AND payload->>'is_visible' = 'true' AND payload->>'read_through_room_sequence' = '40'
-                      AND payload->>\(bind: revisionKey) = '2'
-                    """).first(decoding: UserStateCountRow.self)?.value == 1)
+                    """).first(decoding: UserStatePayloadRow.self))
+                let versionWire = try IMPersonalSyncPayload(serializedBytes: versionRow.payload).directReadReceipt
+                #expect(versionWire.isVisible && versionWire.readThroughRoomSequence == 40)
+                #expect((viewerDisables ? versionWire.viewerPreferenceRevision : versionWire.readerPreferenceRevision) == 2)
                 #expect(try await targetSQL.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: targetSchema).user_read_receipt_preferences").first(decoding: UserStateCountRow.self)?.value == 0)
             }
         }
@@ -175,10 +182,10 @@ struct PostgresUserStateEventTests {
             let user = UserID(uuid: UUID())
             func event(_ revision: Int, _ allowed: Bool) throws -> UserStateEvent {
                 try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .readReceiptPreferences,
-                    payload: JSONSerialization.data(withJSONObject: [
-                        "preference_revision": revision, "allows_direct_read_receipts": allowed,
-                        "allows_group_read_receipts": true, "updated_at_ms": 1750000000000,
-                    ]), createdAt: Date())
+                    payload: TestWirePayloads.personalReadReceiptPreferencesData(
+                        preferenceRevision: UInt64(revision), allowsDirectReadReceipts: allowed,
+                        allowsGroupReadReceipts: true, updatedAtMs: 1_750_000_000_000),
+                    createdAt: Date())
             }
             let delivery = try PostgresUserStateEventProjector(database: database, schema: schema)
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
@@ -188,11 +195,12 @@ struct PostgresUserStateEventTests {
             #expect(try await worker.runOnce().appliedRecordCount == 4)
             _ = try await delivery.project(event(3, false))
             #expect(try await worker.runOnce().failedRecordCount == 1)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let prefRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'read_receipt_preferences' AND valid_to_sequence IS NULL
-                  AND payload->>'preference_revision' = '3' AND payload->>'allows_direct_read_receipts' = 'true'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let prefWire = try IMPersonalSyncPayload(serializedBytes: prefRow.payload).readReceiptPreferences
+            #expect(prefWire.preferenceRevision == 3 && prefWire.allowsDirectReadReceipts)
         }
     }
 
@@ -222,7 +230,7 @@ struct PostgresUserStateEventTests {
                 INSERT INTO \(unsafeRaw: schema).user_state_event_outbox
                     (source_event_id, user_id, projection_kind, payload, created_at, state,
                      next_attempt_at, claim_token, lease_until, user_sync_sequence, delivered_at)
-                SELECT gen_random_uuid(), gen_random_uuid(), 'membership', '{}'::jsonb,
+                SELECT gen_random_uuid(), gen_random_uuid(), 'membership', '\\x01'::bytea,
                     CURRENT_TIMESTAMP - CASE WHEN n = 6 THEN interval '1 day' ELSE interval '10 minutes' END,
                     CASE WHEN n IN (1, 2) THEN 'pending' WHEN n IN (3, 4) THEN 'leased'
                          WHEN n = 5 THEN 'paused' ELSE 'delivered' END,
@@ -271,7 +279,7 @@ struct PostgresUserStateEventTests {
     func historicalSourceDate() async throws {
         try await withUserEventDatabase { database, sql, schema in
             let event = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: UUID()),
-                kind: .membership, payload: Data("{}".utf8), createdAt: Date(timeIntervalSince1970: -1))
+                kind: .membership, payload: TestWirePayloads.personalMembershipChangedData(), createdAt: Date(timeIntervalSince1970: -1))
             let outbox = try PostgresUserStateEventOutbox(database: database, schema: schema)
             try await outbox.enqueue(event, in: sql)
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -289,12 +297,14 @@ struct PostgresUserStateEventTests {
             let outbox = try PostgresUserStateEventOutbox(database: database, schema: schema)
             let user = UserID(uuid: UUID()), otherUser = UserID(uuid: UUID())
             let base = Date(timeIntervalSince1970: 1_750_000_000)
+            let room = UUID()
+            let roomPayload = try TestWirePayloads.personalGroupCreatedData(roomID: room)
             let first = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: user,
-                kind: .room, payload: Data("{\"room_id\":\"test-room\"}".utf8), createdAt: base)
+                kind: .room, payload: roomPayload, createdAt: base)
             let second = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: user,
-                kind: .room, payload: Data("{\"room_id\":\"test-room\"}".utf8), createdAt: base.addingTimeInterval(1))
+                kind: .room, payload: roomPayload, createdAt: base.addingTimeInterval(1))
             let other = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: otherUser,
-                kind: .room, payload: Data("{\"room_id\":\"test-room\"}".utf8), createdAt: base)
+                kind: .room, payload: roomPayload, createdAt: base)
             for event in [first, second, other] { try await outbox.enqueue(event, in: sql) }
 
             let now = base.addingTimeInterval(10)
@@ -322,13 +332,13 @@ struct PostgresUserStateEventTests {
             let projector = try PostgresUserStateEventProjector(database: database, schema: schema)
             #expect(try await projector.project(event) == 1)
             #expect(try await projector.project(event) == 1)
-            let rows = try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_sync_log WHERE payload = \(bind: event.payloadJSON)::jsonb").first(decoding: UserStateCountRow.self)
+            let rows = try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_sync_log WHERE payload = \(bind: event.payload)").first(decoding: UserStateCountRow.self)
             #expect(rows?.value == 1)
             try await sql.raw("DELETE FROM \(unsafeRaw: schema).user_sync_log").run()
             #expect(try await projector.project(event) == 1)
             #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_sync_log").first(decoding: UserStateCountRow.self)?.value == 0)
             let changed = try UserStateEvent(sourceEventID: event.sourceEventID, userID: event.userID, kind: event.kind,
-                payload: Data("{\"room_id\":\"different\"}".utf8), createdAt: event.createdAt)
+                payload: TestWirePayloads.personalGroupCreatedData(roomID: UUID()), createdAt: event.createdAt)
             await #expect(throws: UserStateEventError.identityConflict) { _ = try await projector.project(changed) }
             #expect(try await projector.project(userStateFixture(user: event.userID)) == 2)
         }
@@ -354,7 +364,7 @@ struct PostgresUserStateEventTests {
                 INSERT INTO \(unsafeRaw: schema).user_state_event_outbox
                     (source_event_id, user_id, projection_kind, payload, created_at, state, next_attempt_at,
                      claim_token, lease_until, user_sync_sequence, delivered_at)
-                SELECT gen_random_uuid(), gen_random_uuid(), 'room', '{}'::jsonb, \(bind: first.createdAt),
+                SELECT gen_random_uuid(), gen_random_uuid(), 'room', '\\x01'::bytea, \(bind: first.createdAt),
                     CASE n WHEN 1 THEN 'pending' WHEN 2 THEN 'leased' WHEN 3 THEN 'paused' ELSE 'delivered' END,
                     \(bind: first.createdAt), CASE WHEN n = 2 THEN gen_random_uuid() END,
                     CASE WHEN n = 2 THEN \(bind: now.addingTimeInterval(60))::timestamptz END,
@@ -400,7 +410,7 @@ struct PostgresUserStateEventTests {
             try await outbox.enqueue(event, in: sql)
             try await outbox.enqueue(event, in: sql)
             let changed = try UserStateEvent(sourceEventID: event.sourceEventID, userID: event.userID, kind: event.kind,
-                payload: Data("{\"room_id\":\"different\"}".utf8), createdAt: event.createdAt)
+                payload: TestWirePayloads.personalGroupCreatedData(roomID: UUID()), createdAt: event.createdAt)
             await #expect(throws: UserStateEventError.identityConflict) { try await outbox.enqueue(changed, in: sql) }
             #expect(try await outbox.claim(now: event.createdAt, leaseDuration: 30, limit: 10).count == 1)
         }
@@ -475,12 +485,12 @@ struct PostgresUserStateEventTests {
             func event(_ readerVersion: Int, _ viewerVersion: Int, _ visible: Bool,
                        _ watermark: Int, readerID: UUID? = nil) throws -> UserStateEvent {
                 try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .directReadReceipt,
-                    payload: JSONSerialization.data(withJSONObject: [
-                        "room_id": room.uuidString, "reader_user_id": (readerID ?? reader).uuidString,
-                        "reader_preference_revision": readerVersion, "viewer_preference_revision": viewerVersion,
-                        "is_visible": visible, "read_through_room_sequence": watermark,
-                        "recorded_at_ms": milliseconds,
-                    ]), createdAt: Date())
+                    payload: TestWirePayloads.personalDirectReadReceiptData(
+                        roomID: room, readerUserID: readerID ?? reader,
+                        readThroughRoomSequence: UInt64(watermark), recordedAtMs: milliseconds,
+                        isVisible: visible, readerPreferenceRevision: UInt64(readerVersion),
+                        viewerPreferenceRevision: UInt64(viewerVersion)),
+                    createdAt: Date())
             }
             let delivery = try PostgresUserStateEventProjector(database: database, schema: schema)
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
@@ -488,24 +498,24 @@ struct PostgresUserStateEventTests {
                 _ = try await delivery.project(value)
             }
             #expect(try await worker.runOnce().appliedRecordCount == 3)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let snapOneRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_read_receipt' AND valid_to_sequence IS NULL
-                  AND payload->>'is_visible' = 'false' AND payload->>'reader_preference_revision' = '1'
-                  AND payload->>'read_through_room_sequence' = '0'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let snapOne = try IMPersonalSyncPayload(serializedBytes: snapOneRow.payload).directReadReceipt
+            #expect(!snapOne.isVisible && snapOne.readerPreferenceRevision == 1 && snapOne.readThroughRoomSequence == 0)
             for value in try [event(2, 0, true, 101), event(1, 0, false, 0), event(2, 0, true, 4)] {
                 _ = try await delivery.project(value)
             }
             // A new worker must recover the retained version from the database.
             let restarted = PostgresUserProjectionWorker(database: database, schema: schema)
             #expect(try await restarted.runOnce().appliedRecordCount == 3)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let snapTwoRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_read_receipt' AND valid_to_sequence IS NULL
-                  AND payload->>'is_visible' = 'true' AND payload->>'reader_preference_revision' = '2'
-                  AND payload->>'read_through_room_sequence' = '101'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let snapTwo = try IMPersonalSyncPayload(serializedBytes: snapTwoRow.payload).directReadReceipt
+            #expect(snapTwo.isVisible && snapTwo.readerPreferenceRevision == 2 && snapTwo.readThroughRoomSequence == 101)
             _ = try await delivery.project(event(2, 1, false, 0))
             #expect(try await restarted.runOnce().appliedRecordCount == 1)
             let invalid: UserStateEvent
@@ -516,12 +526,12 @@ struct PostgresUserStateEventTests {
             }
             _ = try await delivery.project(invalid)
             #expect(try await restarted.runOnce().failedRecordCount == 1)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let snapThreeRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_read_receipt' AND valid_to_sequence IS NULL
-                  AND payload->>'is_visible' = 'false' AND payload->>'reader_preference_revision' = '2'
-                  AND payload->>'viewer_preference_revision' = '1'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let snapThree = try IMPersonalSyncPayload(serializedBytes: snapThreeRow.payload).directReadReceipt
+            #expect(!snapThree.isVisible && snapThree.readerPreferenceRevision == 2 && snapThree.viewerPreferenceRevision == 1)
         }
     }
 
@@ -530,15 +540,13 @@ struct PostgresUserStateEventTests {
     func directProfileSnapshotOrdering(conflict: String) async throws {
         try await withUserEventDatabase { database, sql, schema in
             let user = UserID(uuid: UUID()), room = UUID(), peer = UUID()
-            func event(_ revision: Int, _ name: String, created: Int64? = 1750000000000) throws -> UserStateEvent {
-                var payload: [String: Any] = [
-                    "room_id": room.uuidString, "target_user_id": peer.uuidString,
-                    "public_handle": "profile_user", "display_name": name, "account_kind": "regular",
-                    "revision": revision, "updated_at_ms": 1750000000000,
-                ]
-                if let created { payload["room_created_at_ms"] = created }
-                return try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .directRoomProfile,
-                    payload: JSONSerialization.data(withJSONObject: payload), createdAt: Date())
+            func event(_ revision: Int, _ name: String, created: Int64 = 1_750_000_000_000) throws -> UserStateEvent {
+                try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .directRoomProfile,
+                    payload: TestWirePayloads.personalDirectRoomProfileData(
+                        roomID: room, targetUserID: peer, publicHandle: "profile_user",
+                        displayName: name, accountKind: .regular, revision: UInt64(revision),
+                        roomCreatedAtMs: created, updatedAtMs: 1_750_000_000_000),
+                    createdAt: Date())
             }
             let delivery = try PostgresUserStateEventProjector(database: database, schema: schema)
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
@@ -546,28 +554,30 @@ struct PostgresUserStateEventTests {
                 _ = try await delivery.project(event)
             }
             #expect(try await worker.runOnce().appliedRecordCount == 3)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let firstProfileRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_room_profile' AND valid_to_sequence IS NULL
-                  AND payload->>'revision' = '4' AND payload->>'display_name' = 'current'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let firstProfile = try IMPersonalSyncPayload(serializedBytes: firstProfileRow.payload).directRoomProfile
+            #expect(firstProfile.revision == 4 && firstProfile.displayName == "current")
             let invalid: UserStateEvent
             switch conflict {
-            case "olderCreation": invalid = try event(3, "old", created: 1750000000001)
-            case "sameCreation": invalid = try event(4, "current", created: 1750000000001)
-            case "newerCreation": invalid = try event(5, "new", created: 1750000000001)
-            case "missingCreation": invalid = try event(5, "new", created: nil)
+            case "olderCreation": invalid = try event(3, "old", created: 1_750_000_000_001)
+            case "sameCreation": invalid = try event(4, "current", created: 1_750_000_000_001)
+            case "newerCreation": invalid = try event(5, "new", created: 1_750_000_000_001)
+            case "missingCreation": invalid = try event(5, "new", created: 0)
             case "negativeCreation": invalid = try event(5, "new", created: -1)
             default: invalid = try event(4, "conflict")
             }
             _ = try await delivery.project(invalid)
             #expect(try await worker.runOnce().failedRecordCount == 1)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let retainedProfileRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_room_profile' AND valid_to_sequence IS NULL
-                  AND payload->>'revision' = '4' AND payload->>'display_name' = 'current'
-                  AND payload->>'room_created_at_ms' = '1750000000000'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let retainedProfile = try IMPersonalSyncPayload(serializedBytes: retainedProfileRow.payload).directRoomProfile
+            #expect(retainedProfile.revision == 4 && retainedProfile.displayName == "current"
+                && retainedProfile.roomCreatedAtMs == 1_750_000_000_000)
         }
     }
 
@@ -577,10 +587,11 @@ struct PostgresUserStateEventTests {
             let user = UserID(uuid: UUID()), room = UUID()
             func event(_ version: Int, _ canSend: Bool) throws -> UserStateEvent {
                 try .init(sourceEventID: .init(uuid: UUID()), userID: user,
-                    kind: .directSendingCapability, payload: JSONSerialization.data(withJSONObject: [
-                        "room_id": room.uuidString, "state_version": version,
-                        "can_send": canSend, "updated_at_ms": 1750000000000,
-                    ]), createdAt: Date())
+                    kind: .directSendingCapability,
+                    payload: TestWirePayloads.personalDirectSendingCapabilityData(
+                        roomID: room, canSend: canSend, stateVersion: UInt64(version),
+                        updatedAtMs: 1_750_000_000_000),
+                    createdAt: Date())
             }
             let delivery = try PostgresUserStateEventProjector(database: database, schema: schema)
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
@@ -588,20 +599,20 @@ struct PostgresUserStateEventTests {
                 _ = try await delivery.project(event)
             }
             #expect(try await worker.runOnce().appliedRecordCount == 4)
-            let current = try await sql.raw("""
-                SELECT (payload->>'state_version')::bigint AS value
-                FROM \(unsafeRaw: schema).user_projection_versions
+            let currentRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_sending_capability' AND valid_to_sequence IS NULL
-                  AND payload->>'can_send' = 'false'
-                """).first(decoding: UserStateCountRow.self)
-            #expect(current?.value == 5)
+                """).first(decoding: UserStatePayloadRow.self))
+            let current = try IMPersonalSyncPayload(serializedBytes: currentRow.payload).directSendingCapability
+            #expect(!current.canSend && current.stateVersion == 5)
             _ = try await delivery.project(event(5, true))
             #expect(try await worker.runOnce().failedRecordCount == 1)
-            #expect(try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions
+            let retainedRow = try #require(try await sql.raw("""
+                SELECT payload FROM \(unsafeRaw: schema).user_projection_versions
                 WHERE projection_kind = 'direct_sending_capability' AND valid_to_sequence IS NULL
-                  AND payload->>'can_send' = 'false' AND payload->>'state_version' = '5'
-                """).first(decoding: UserStateCountRow.self)?.value == 1)
+                """).first(decoding: UserStatePayloadRow.self))
+            let retained = try IMPersonalSyncPayload(serializedBytes: retainedRow.payload).directSendingCapability
+            #expect(!retained.canSend && retained.stateVersion == 5)
         }
     }
 
@@ -610,12 +621,22 @@ struct PostgresUserStateEventTests {
         try await withUserEventDatabase { database, sql, schema in
             let user = UserID(uuid: UUID()), room = UUID(), owner = UUID()
             func event(_ revision: Int, action: String? = nil, other: Bool = false) throws -> UserStateEvent {
-                var payload: [String: Any] = ["event_type": action == nil ? "room.created" : "membership_changed",
-                    "room_id": room.uuidString, "membership_revision": revision, "title": "Membership",
-                    "owner_user_id": owner.uuidString, "capacity_class": "standard", "created_at_ms": 1750000000000]
-                if let action { payload["action"] = action; payload["target_user_id"] = other ? UUID().uuidString : user.rawValue }
-                return try .init(sourceEventID: .init(uuid: UUID()), userID: user,
-                    kind: action == nil ? .room : .membership, payload: JSONSerialization.data(withJSONObject: payload), createdAt: Date())
+                if let action {
+                    let target = other ? UUID() : user.uuidValue!
+                    return try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .membership,
+                        payload: TestWirePayloads.personalMembershipChangedData(
+                            roomID: room, action: action == "remove" ? .remove : .add,
+                            targetUserID: target, membershipRevision: UInt64(revision),
+                            ownerUserID: owner, title: "Membership", capacityClass: .standard,
+                            createdAtMs: 1_750_000_000_000),
+                        createdAt: Date())
+                }
+                return try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .room,
+                    payload: TestWirePayloads.personalGroupCreatedData(
+                        roomID: room, ownerUserID: owner, title: "Membership",
+                        capacityClass: .standard, membershipRevision: UInt64(revision),
+                        createdAtMs: 1_750_000_000_000),
+                    createdAt: Date())
             }
             let delivery = try PostgresUserStateEventProjector(database: database, schema: schema)
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
@@ -623,21 +644,19 @@ struct PostgresUserStateEventTests {
                               event(3, action: "remove"), event(1), event(11, action: "add", other: true)]
             for event in events { _ = try await delivery.project(event) }
             #expect(try await worker.runOnce().appliedRecordCount == 5)
-            let negative = try await sql.raw("""
-                SELECT (payload->>'viewer_is_member')::boolean AS member,
-                       (payload->>'viewer_membership_revision')::bigint AS revision
-                FROM \(unsafeRaw: schema).user_projection_versions WHERE projection_kind = 'room' AND valid_to_sequence IS NULL
-                """).first(decoding: UserStateMembershipRow.self)
-            #expect(negative?.member == false && negative?.revision == 3)
+            let negativeRow = try #require(try await sql.raw("""
+                SELECT payload, viewer_is_member FROM \(unsafeRaw: schema).user_projection_versions WHERE projection_kind = 'room' AND valid_to_sequence IS NULL
+                """).first(decoding: UserStateMembershipVersionRow.self))
+            let negativeViewer = try IMPersonalSyncPayload(serializedBytes: negativeRow.payload).membershipChanged.snapshotViewer
+            #expect(negativeRow.viewer_is_member == false && !negativeViewer.viewerIsMember && negativeViewer.viewerMembershipRevision == 3)
             _ = try await delivery.project(event(12, action: "add"))
             _ = try await delivery.project(event(4, action: "remove"))
             #expect(try await worker.runOnce().appliedRecordCount == 2)
-            let rejoined = try await sql.raw("""
-                SELECT (payload->>'viewer_is_member')::boolean AS member,
-                       (payload->>'viewer_membership_revision')::bigint AS revision
-                FROM \(unsafeRaw: schema).user_projection_versions WHERE projection_kind = 'room' AND valid_to_sequence IS NULL
-                """).first(decoding: UserStateMembershipRow.self)
-            #expect(rejoined?.member == true && rejoined?.revision == 12)
+            let rejoinedRow = try #require(try await sql.raw("""
+                SELECT payload, viewer_is_member FROM \(unsafeRaw: schema).user_projection_versions WHERE projection_kind = 'room' AND valid_to_sequence IS NULL
+                """).first(decoding: UserStateMembershipVersionRow.self))
+            let rejoinedViewer = try IMPersonalSyncPayload(serializedBytes: rejoinedRow.payload).membershipChanged.snapshotViewer
+            #expect(rejoinedRow.viewer_is_member == true && rejoinedViewer.viewerIsMember && rejoinedViewer.viewerMembershipRevision == 12)
         }
     }
 
@@ -649,7 +668,7 @@ struct PostgresUserStateEventTests {
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).user_sync_log
                     (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
-                VALUES (\(bind: user), 1, \(bind: source), \(bind: kind), '{}'::jsonb, \(bind: now))
+                VALUES (\(bind: user), 1, \(bind: source), \(bind: kind), '\\x01'::bytea, \(bind: now))
                 """).run()
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
             let result = try await worker.runOnce(now: now)
@@ -667,13 +686,16 @@ struct PostgresUserStateEventTests {
             let worker = PostgresUserProjectionWorker(database: database, schema: schema)
             for (position, timestamp) in [(42, 1000), (7, 2000), (42, 900), (42, 1100), (100, 800)] {
                 let event = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: user), kind: .ownReadWatermark,
-                    payload: JSONSerialization.data(withJSONObject: ["room_id": room.uuidString,
-                        "read_through_room_sequence": position, "recorded_at_ms": timestamp + timeOffset]), createdAt: now)
+                    payload: TestWirePayloads.personalOwnReadWatermarkData(
+                        roomID: room, readThroughRoomSequence: UInt64(position),
+                        recordedAtMs: Int64(timestamp + timeOffset)),
+                    createdAt: now)
                 _ = try await projector.project(event)
                 let result = try await worker.runOnce(now: now)
                 #expect(result.appliedRecordCount == 1 && result.failedRecordCount == 0)
-                let expected = position == 100 ? 100 : 42
-                #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions WHERE user_id = \(bind: user) AND projection_kind = 'own_read_watermark' AND scope_room_id = \(bind: room) AND valid_to_sequence IS NULL AND (payload->>'read_through_room_sequence')::bigint = \(bind: expected)").first(decoding: UserStateCountRow.self)?.value == 1)
+                let expected: UInt64 = position == 100 ? 100 : 42
+                let currentRow = try #require(try await sql.raw("SELECT payload FROM \(unsafeRaw: schema).user_projection_versions WHERE user_id = \(bind: user) AND projection_kind = 'own_read_watermark' AND scope_room_id = \(bind: room) AND valid_to_sequence IS NULL").first(decoding: UserStatePayloadRow.self))
+                #expect(try IMPersonalSyncPayload(serializedBytes: currentRow.payload).ownReadWatermark.readThroughRoomSequence == expected)
             }
             // Stale arrivals advance the log checkpoint but create no replacement versions.
             #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM \(unsafeRaw: schema).user_projection_versions WHERE user_id = \(bind: user) AND projection_kind = 'own_read_watermark'").first(decoding: UserStateCountRow.self)?.value == 3)
@@ -682,18 +704,28 @@ struct PostgresUserStateEventTests {
     }
 
     @Test("invalid personal watermark payloads do not advance snapshot checkpoints", arguments: [
-        "{\"read_timeline_sequence\":7}",
-        "{\"read_through_room_sequence\":0,\"recorded_at_ms\":1}",
-        "{\"read_through_room_sequence\":true,\"recorded_at_ms\":1}",
-        "{\"read_through_room_sequence\":1,\"recorded_at_ms\":9223372036854775808}"
+        "missing-room",
+        "invalid-room",
+        "zero-sequence",
+        "sequence-overflow"
     ])
     func rejectsInvalidReadWatermark(fields: String) async throws {
         try await withUserEventDatabase { database, sql, schema in
             let user = UUID(), room = UUID(), now = Date()
-            var object = try #require(JSONSerialization.jsonObject(with: Data(fields.utf8)) as? [String: Any])
-            object["room_id"] = room.uuidString
+            var watermark = IMPersonalOwnReadWatermarkPayload()
+            watermark.roomID = room.wireBytes
+            watermark.readThroughRoomSequence = 7
+            watermark.recordedAtMs = 1
+            switch fields {
+            case "missing-room": watermark.roomID = Data()
+            case "invalid-room": watermark.roomID = Data([1, 2, 3])
+            case "zero-sequence": watermark.readThroughRoomSequence = 0
+            default: watermark.readThroughRoomSequence = UInt64(Int64.max) + 1
+            }
+            var wire = IMPersonalSyncPayload()
+            wire.ownReadWatermark = watermark
             let event = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: user), kind: .ownReadWatermark,
-                payload: JSONSerialization.data(withJSONObject: object), createdAt: now)
+                wirePayload: wire, createdAt: now)
             _ = try await PostgresUserStateEventProjector(database: database, schema: schema).project(event)
             let result = try await PostgresUserProjectionWorker(database: database, schema: schema).runOnce(now: now)
             #expect(result.appliedRecordCount == 0 && result.failedRecordCount == 1)
@@ -705,7 +737,7 @@ struct PostgresUserStateEventTests {
 
 private func userStateFixture(user: UserID = .init(uuid: UUID())) throws -> UserStateEvent {
     try .init(sourceEventID: .init(uuid: UUID()), userID: user, kind: .room,
-              payload: Data("{\"room_id\":\"test-room\"}".utf8), createdAt: Date(timeIntervalSince1970: 1_750_000_000))
+              payload: TestWirePayloads.personalGroupCreatedData(), createdAt: Date(timeIntervalSince1970: 1_750_000_000))
 }
 private enum UserStateTestFailure: Error { case rollback }
 
@@ -775,3 +807,5 @@ private func withUserStateRouteConnection(_ operation: @escaping @Sendable (any 
 }
 
 private struct UserStateMembershipRow: Decodable { let member: Bool; let revision: Int64 }
+private struct UserStatePayloadRow: Decodable { let payload: Data }
+private struct UserStateMembershipVersionRow: Decodable { let payload: Data; let viewer_is_member: Bool? }

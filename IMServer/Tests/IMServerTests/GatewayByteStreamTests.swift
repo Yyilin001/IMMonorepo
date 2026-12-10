@@ -3,6 +3,7 @@
 import Foundation
 import IMCompression
 import IMCore
+import IMRealtimeProtocol
 import IMActorContracts
 import NIOCore
 import NIOEmbedded
@@ -11,6 +12,10 @@ import Synchronization
 @testable import IMServerInfrastructure
 import Testing
 @testable import IMServerGateway
+
+private let byteStreamUserA = try! UserID("00000000-0000-0000-0000-000000000a01")
+private let byteStreamUserB = try! UserID("00000000-0000-0000-0000-000000000b02")
+private let byteStreamDeviceBytes = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
 
 struct GatewayByteStreamTests {
     @Test("small concurrent requests share a process count budget and rejected calls own no bytes", arguments: [1, 64])
@@ -50,7 +55,7 @@ struct GatewayByteStreamTests {
         let slow = SlowMessageSendCommandHandler()
         defer { Task { await slow.release() } }
         let room = try RoomID("00000000-0000-0000-0000-000000000A03")
-        let user = try UserID("user-a")
+        let user = byteStreamUserA
         let operation = try MessageSendOperationCommand(
             command: .init(roomID: room, senderUserID: user,
                            clientMessageID: .init(uuid: UUID()), text: "slow",
@@ -74,7 +79,7 @@ struct GatewayByteStreamTests {
         let recorder = ConcurrentGatewayResponseRecorder()
         var hello = IMEnvelope()
         hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
+        hello.clientHello.deviceID = byteStreamDeviceBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         hello.clientHello.supportsMessageSendOperations = true
@@ -165,7 +170,7 @@ struct GatewayByteStreamTests {
         let writes = HeldMessageACKWriter()
         defer { Task { await writes.release() } }
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = UUID().uuidString
+        hello.clientHello.deviceID = UUID().wireBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         hello.clientHello.supportsMessageSendOperations = true
@@ -174,7 +179,7 @@ struct GatewayByteStreamTests {
         auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = hello.clientHello.deviceID
         _ = try await stream.receive(encoded(auth, version: version))
         let command = try MessageSendOperationCommand(command: .init(
-            roomID: .init("00000000-0000-0000-0000-000000000A03"), senderUserID: .init("user-a"),
+            roomID: .init("00000000-0000-0000-0000-000000000A03"), senderUserID: byteStreamUserA,
             clientMessageID: .init(uuid: UUID()), text: "held ACK", limits: .init(maxUTF8Bytes: 64)),
             firstSubmissionDeadlineMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000) + 60_000)
         var send = IMEnvelope(); send.protocolVersion = UInt32(version)
@@ -247,11 +252,11 @@ struct GatewayByteStreamTests {
         }
         #expect(ready)
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
-        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(auth, version: protocolVersion))
         if mode == 1 { channel.isWritable = false }
         if mode == 2 {
@@ -323,17 +328,17 @@ struct GatewayByteStreamTests {
         #expect(!(await stream.sendAccountRoomNotification(notification)))
         #expect(await recorder.all().isEmpty)
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
-        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(auth, version: protocolVersion))
         #expect(await stream.sendAccountRoomNotification(notification) == written)
         let frames = await recorder.all()
         let envelope = try decode(#require(frames.first))
         #expect(envelope.requestID == 0)
-        #expect(envelope.accountRoomResyncRequired.connectionEpoch == epoch.uuidString.lowercased())
+        #expect(envelope.accountRoomResyncRequired.connectionEpoch == epoch.wireBytes)
         try await stream.finish()
         #expect(!(await stream.supportsRequiredNotifications()))
         #expect(!(await stream.sendAccountRoomNotification(notification)))
@@ -342,11 +347,12 @@ struct GatewayByteStreamTests {
         #expect(await recorder.all().count == 1)
     }
 
-    @Test("subscription responses match canonical UUID identity and preserve opaque spelling", arguments: ["group", "presence"])
+    @Test("subscription responses match canonical UUID identity", arguments: ["group", "presence"])
     func canonicalSubscriptionIdentity(kind: String) async throws {
-        for spelling in ["00000000-0000-0000-0000-abcdef123456", "00000000-0000-0000-0000-ABCDEF123456", "Room-A"] {
+        for spelling in ["00000000-0000-0000-0000-abcdef123456", "00000000-0000-0000-0000-ABCDEF123456"] {
             let registry = DeviceConnectionRegistry(foregroundFrameLimits: fixtureForegroundFrameLimits)
             let room = try RoomID(spelling), subject = UserID(uuid: UUID()), connectionID = UUID()
+            let roomBytes = try room.requireWireBytes()
             let stream = GatewayByteStream(
                 frameLimits: try .init(maximumPayloadBytes: 4_096, acceptedVersions: [0, protocolVersion]),
                 session: .init(limits: try .init(maximumInFlightRequests: 1), authenticator: ByteStreamAuthFake(),
@@ -355,19 +361,19 @@ struct GatewayByteStreamTests {
             let recorder = OutboundFrameRecorder()
             await stream.setOutboundWriter { await recorder.append($0) }
             var hello = IMEnvelope(); hello.requestID = 1
-            hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+            hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(encoded(hello, version: 0))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
-            auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+            auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = byteStreamDeviceBytes
             _ = try await stream.receive(encoded(auth, version: protocolVersion))
             var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = UInt32(protocolVersion)
-            if kind == "group" { request.groupEventSubscribe.roomID = spelling }
-            else { request.subscribePresence.roomID = spelling }
+            if kind == "group" { request.groupEventSubscribe.roomID = roomBytes }
+            else { request.subscribePresence.roomID = roomBytes }
             let responses = try await stream.receive(encoded(request, version: protocolVersion))
             let response = try decode(#require(responses.first))
             #expect(response.requestID == 3)
-            #expect((kind == "group" ? response.groupEventSubscribed.roomID : response.presenceSubscribed.roomID) == room.rawValue)
+            #expect((kind == "group" ? response.groupEventSubscribed.roomID : response.presenceSubscribed.roomID) == roomBytes)
             if kind == "group" {
                 await #expect(throws: ResourceProviderError.configurationInvalid) {
                     try await registry.subscribeForegroundRoom(stream, connectionID: connectionID, roomID: room)
@@ -381,7 +387,7 @@ struct GatewayByteStreamTests {
                 let notifications = await recorder.all()
                 #expect(notifications.count == 1)
                 let notification = try decode(#require(notifications.first))
-                #expect(notification.presenceChanged.roomID == room.rawValue)
+                #expect(notification.presenceChanged.roomID == roomBytes)
             }
             #expect(await stream.isAuthenticated())
             try await stream.finish()
@@ -401,11 +407,11 @@ struct GatewayByteStreamTests {
             let recorder = OutboundFrameRecorder()
             await stream.setOutboundWriter { await recorder.append($0) }
             var hello = IMEnvelope(); hello.requestID = 1
-            hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+            hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(encoded(hello, version: 0))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
-            auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+            auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = byteStreamDeviceBytes
             _ = try await stream.receive(encoded(auth, version: protocolVersion))
             let oldRoom = RoomID(uuid: UUID()), newRoom = RoomID(uuid: UUID()), subject = UserID(uuid: UUID())
             if hasPriorSubscription {
@@ -425,12 +431,12 @@ struct GatewayByteStreamTests {
             }
             var command = IMEnvelope(); command.requestID = 3; command.protocolVersion = UInt32(protocolVersion)
             switch kind {
-            case "subscribe-typing": command.subscribeTyping.roomID = newRoom.rawValue
-            case "unsubscribe-typing": command.unsubscribeTyping.roomID = oldRoom.rawValue
-            case "unsubscribe-presence": command.unsubscribePresence.roomID = oldRoom.rawValue
+            case "subscribe-typing": command.subscribeTyping.roomID = try newRoom.requireWireBytes()
+            case "unsubscribe-typing": command.unsubscribeTyping.roomID = try oldRoom.requireWireBytes()
+            case "unsubscribe-presence": command.unsubscribePresence.roomID = try oldRoom.requireWireBytes()
             default: Issue.record("Unknown fixture command"); return
             }
-            var expectedRooms: [String] = []
+            var expectedRooms: [Data] = []
             for failure in ["UNAVAILABLE", "RATE_LIMITED", "unexpected-response"] {
                 await handler.setFailure(failure)
                 let responses = try await stream.receive(encoded(command, version: protocolVersion))
@@ -439,8 +445,8 @@ struct GatewayByteStreamTests {
                 #expect(response.requestID == command.requestID)
                 if failure != "unexpected-response" { #expect(response.error.code == failure); #expect(response.error.retryable) }
                 await publish()
-                if hasPriorSubscription { expectedRooms.append(oldRoom.rawValue) }
-                let rooms = try await recorder.all().map { bytes -> String in
+                if hasPriorSubscription { expectedRooms.append(try oldRoom.requireWireBytes()) }
+                let rooms = try await recorder.all().map { bytes -> Data in
                     let envelope = try decode(bytes)
                     switch kind {
                     case "unsubscribe-presence": return envelope.presenceChanged.roomID
@@ -456,11 +462,11 @@ struct GatewayByteStreamTests {
             let response = try decode(#require(responses.first))
             guard case .acknowledged? = response.body else { Issue.record("Expected command acknowledgement"); try await stream.finish(); return }
             await publish()
-            if kind == "subscribe-typing" { expectedRooms.append(newRoom.rawValue) }
+            if kind == "subscribe-typing" { expectedRooms.append(try newRoom.requireWireBytes()) }
             #expect(await recorder.count() == expectedRooms.count)
             if kind == "subscribe-typing" {
                 let latest = try decode(#require(await recorder.all().last))
-                #expect(latest.typingStateChanged.roomID == newRoom.rawValue)
+                #expect(latest.typingStateChanged.roomID == newRoom.wireBytes)
             }
             try await stream.finish()
         }
@@ -476,11 +482,11 @@ struct GatewayByteStreamTests {
         let recorder = OutboundFrameRecorder()
         await stream.setOutboundWriter { await recorder.append($0) }
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
-        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(auth, version: protocolVersion))
         let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID())
         for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, Double(Int64.max) / 1_000] {
@@ -521,7 +527,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var authenticate = IMEnvelope()
@@ -529,7 +535,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "rejected-opaque-token"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         let bytes = try encoded(authenticate, version: protocolVersion)
         var responses: [Data] = []
         do {
@@ -645,7 +651,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var authenticate = IMEnvelope()
@@ -653,7 +659,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
 
         let head = try #require(PreparedGatewayGroupEventAvailable(roomID: roomID,
@@ -670,15 +676,15 @@ struct GatewayByteStreamTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000cf2"),
             roomSequence: 43,
             projectionKind: "message",
-            payload: Data(#"{"kind":"message"}"#.utf8),
-            recipientUserIDs: [try .init("user-a")]
+            payload: try TestWirePayloads.roomAcceptedData(roomID: roomID.uuidValue!, roomSequence: 43),
+            recipientUserIDs: [byteStreamUserA]
         )
         let body = try #require(PreparedGatewayGroupEventAvailable(roomID: roomID,
             highWatermark: 43, directEvent: direct, frameLimits: limits, protocolVersion: protocolVersion))
         #expect(stream.submitGroupEventAvailable(body))
         transport.drain()
         let directFrame = try #require(fastRecorder.element(at: 1))
-        #expect(try decode(directFrame).groupEventAvailable.eventPayload == direct.payload)
+        #expect(try decode(directFrame).groupEventAvailable.singleEvent.payload.serializedDeterministicData() == direct.payload)
         #expect(await fallbackRecorder.count() == 0)
 
         try await stream.finish()
@@ -732,7 +738,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var authenticate = IMEnvelope()
@@ -740,7 +746,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
 
         let direct = try DirectRoomLiveEvent(
@@ -749,8 +755,8 @@ struct GatewayByteStreamTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000cf4"),
             roomSequence: 2,
             projectionKind: "message",
-            payload: Data(#"{"kind":"message"}"#.utf8),
-            recipientUserIDs: [try .init("user-a")]
+            payload: try TestWirePayloads.roomAcceptedData(roomID: roomID.uuidValue!, roomSequence: 2),
+            recipientUserIDs: [byteStreamUserA]
         )
         let body = try #require(PreparedGatewayGroupEventAvailable(roomID: roomID,
             highWatermark: 2, directEvent: direct, frameLimits: limits, protocolVersion: protocolVersion))
@@ -761,7 +767,7 @@ struct GatewayByteStreamTests {
         let outbound = try #require(outboundCandidate)
         #expect(
             try decode(Data(outbound.readableBytesView))
-                .groupEventAvailable.roomSequence == 2
+                .groupEventAvailable.singleEvent.roomSequence == 2
         )
 
         try await stream.finish()
@@ -784,7 +790,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         let helloBytes = try FrameCodec.encode(try ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: try .init(maximumPayloadBytes: 4_096, acceptedVersions: [0, protocolVersion]))
         #expect(try await stream.receive(Data(helloBytes.prefix(5))).isEmpty)
@@ -797,7 +803,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         let authResponses = try await stream.receive(encoded(authenticate, version: protocolVersion))
         #expect(try decode(authResponses[0]).authenticated.selectedCapabilityProfile == "base")
 
@@ -846,7 +852,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
 
@@ -855,7 +861,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
 
         var command = IMEnvelope()
@@ -864,9 +870,9 @@ struct GatewayByteStreamTests {
         if roomUnsubscribe {
             _ = try await registry.subscribeForegroundRoom(stream, connectionID: connectionID, roomID: room)
             #expect(await registry.activeForegroundGroupMetrics().viewers == 1)
-            command.groupEventUnsubscribe.roomID = room.rawValue
+            command.groupEventUnsubscribe.roomID = try room.requireWireBytes()
         } else {
-            command.unsubscribeTyping.roomID = room.rawValue
+            command.unsubscribeTyping.roomID = try room.requireWireBytes()
         }
         _ = try await stream.receive(encoded(command, version: protocolVersion))
 
@@ -891,7 +897,7 @@ struct GatewayByteStreamTests {
         await #expect(throws: FrameCodecError.invalidMagic) {
             try await stream.receive(Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
         }
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         await #expect(throws: ConnectionStateError.unexpectedCommand) {
             try await stream.receive(encoded(hello, version: 0))
         }
@@ -947,7 +953,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var authenticate = IMEnvelope()
@@ -955,7 +961,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
 
         var denseWire = Data()
@@ -992,13 +998,13 @@ struct GatewayByteStreamTests {
         await stream.setOutboundWriter { bytes in
             await recorder.append(bytes)
         }
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
         #expect(await registry.connectionMetricsSnapshot() == .init(activeDevices: 1, activeConnections: 1))
 
-        await registry.notifySyncAvailable(userID: try .init("user-a"), eventID: 12, highWatermark: 48)
+        await registry.notifySyncAvailable(userID: byteStreamUserA, eventID: 12, highWatermark: 48)
         let bytes = try #require(await recorder.waitForFirst())
         let hint = try decode(bytes)
         #expect(hint.requestID == 0)
@@ -1033,7 +1039,7 @@ struct GatewayByteStreamTests {
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello = .init()
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+        hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var authenticate = IMEnvelope()
@@ -1041,7 +1047,7 @@ struct GatewayByteStreamTests {
         authenticate.protocolVersion = UInt32(protocolVersion)
         authenticate.authenticate = .init()
         authenticate.authenticate.accessToken = "opaque"
-        authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
         #expect(await registry.connectionMetricsSnapshot().activeConnections == 1)
 
@@ -1090,16 +1096,17 @@ struct GatewayByteStreamTests {
         let transport = try await GatewayForegroundChannelFixture(record: { bytes in
                 if let frame = try? FrameCodec.decodeExactlyOne(bytes, limits: limits),
                    let envelope = try? ServerProtobufFrameCodec.decode(frame),
-                   case .groupEventAvailable(let available) = envelope.body, available.roomSequence > 0 {
+                   case .groupEventAvailable(let available) = envelope.body,
+                   available.hasSingleEvent, available.singleEvent.roomSequence > 0 {
                     recorder.append(bytes)
                 }
             })
         defer { transport.finish() }
         #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
             foregroundWriter: transport.writer))
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello = .init(); hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
-        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+        var authenticate = IMEnvelope(); authenticate.requestID = 2; authenticate.protocolVersion = UInt32(protocolVersion); authenticate.authenticate = .init(); authenticate.authenticate.accessToken = "opaque"; authenticate.authenticate.deviceID = byteStreamDeviceBytes
         _ = try await stream.receive(encoded(authenticate, version: protocolVersion))
 
         let roomID = try RoomID("00000000-0000-0000-0000-000000000c02")
@@ -1108,7 +1115,7 @@ struct GatewayByteStreamTests {
             host: .init(hostID: try .init("byte-stream-owner"), incarnationID: UUID())),
             subscriptionID: UUID(), generation: 1, baselineSequence: 0)
         try #require(await owner.installTestSession(fence: fence, sourceShardID: "rooms", serviceID: "owner"))
-        let member = RoomSubscriptionMember(userID: try .init("user-a"), memberRevision: 0)
+        let member = RoomSubscriptionMember(userID: byteStreamUserA, memberRevision: 0)
         #expect(await owner.applyRoomSubscription(.init(fence: fence, deliverySequence: 1,
             authorizationSequence: 1, payload: .baseline(members: [member])),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(1))
@@ -1118,8 +1125,8 @@ struct GatewayByteStreamTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000e01"),
             roomSequence: 42,
             projectionKind: "message",
-            payload: Data(#"{"kind":"message"}"#.utf8),
-            recipientUserIDs: [try .init("user-a")]
+            payload: try TestWirePayloads.roomAcceptedData(roomID: roomID.uuidValue!, roomSequence: 42),
+            recipientUserIDs: [byteStreamUserA]
         )
         #expect(await owner.applyRoomSubscription(.init(fence: fence, deliverySequence: 2,
             authorizationSequence: 1, payload: .event(RealtimeRoomEvent(direct), members: [member])),
@@ -1127,12 +1134,12 @@ struct GatewayByteStreamTests {
         transport.drain()
         let frame = try #require(recorder.first)
         let wake = try decode(frame)
-        #expect(wake.groupEventAvailable.roomID == roomID.rawValue)
+        #expect(wake.groupEventAvailable.roomID == roomID.wireBytes)
         #expect(wake.groupEventAvailable.highWatermark == 42)
-        #expect(wake.groupEventAvailable.sourceEventID == direct.sourceEventID.rawValue)
-        #expect(wake.groupEventAvailable.roomSequence == 42)
-        #expect(wake.groupEventAvailable.projectionKind == "message")
-        #expect(wake.groupEventAvailable.eventPayload == direct.payload)
+        #expect(wake.groupEventAvailable.singleEvent.sourceEventID == direct.sourceEventID.wireBytes)
+        #expect(wake.groupEventAvailable.singleEvent.roomSequence == 42)
+        #expect(wake.groupEventAvailable.singleEvent.payload.projectionKind == "message")
+        #expect(try wake.groupEventAvailable.singleEvent.payload.serializedDeterministicData() == direct.payload)
 
         let otherRecipient = try DirectRoomLiveEvent(
             roomID: roomID,
@@ -1140,8 +1147,8 @@ struct GatewayByteStreamTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000e02"),
             roomSequence: 43,
             projectionKind: "message",
-            payload: Data(#"{"kind":"message"}"#.utf8),
-            recipientUserIDs: [try .init("user-b")]
+            payload: try TestWirePayloads.roomAcceptedData(roomID: roomID.uuidValue!, roomSequence: 43),
+            recipientUserIDs: [byteStreamUserB]
         )
         #expect(await owner.applyRoomSubscription(.init(fence: fence, deliverySequence: 3,
             authorizationSequence: 1, payload: .event(RealtimeRoomEvent(otherRecipient), members: [member])),
@@ -1156,40 +1163,41 @@ struct GatewayByteStreamTests {
         let room = try RoomID("00000000-0000-0000-0000-000000000c12")
         let f = try await ownerSockets(roomID: room, memberRevision: 7)
         defer { f.transports.forEach { $0.finish() } }
-        let user = try UserID("user-a")
-        func event(_ delivery: UInt64, authorization: UInt64, sequence: UInt64, member: UInt64) async {
+        let user = byteStreamUserA
+        func event(_ delivery: UInt64, authorization: UInt64, sequence: UInt64, member: UInt64) async throws {
             let body = RealtimeRoomEvent(roomID: room, highWatermark: sequence,
                 sourceEventID: EventID(uuid: UUID()), roomSequence: sequence, projectionKind: "message",
-                payload: Data(#"{"kind":"message"}"#.utf8), recipientUserIDs: [], groupMembershipRevision: member)
+                payload: try TestWirePayloads.roomAcceptedData(roomID: room.uuidValue!, roomSequence: sequence),
+                recipientUserIDs: [], groupMembershipRevision: member)
             #expect(await f.ingress.applyRoomSubscription(.init(fence: f.fence, deliverySequence: delivery,
                 authorizationSequence: authorization, payload: .event(body,
                     members: [.init(userID: user, memberRevision: member)])),
                 authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(delivery))
         }
-        await event(2, authorization: 1, sequence: 52, member: 6)
+        try await event(2, authorization: 1, sequence: 52, member: 6)
         f.transports.forEach { $0.drain() }
         #expect(f.recorders.allSatisfy { $0.count == 0 })
-        await event(3, authorization: 1, sequence: 53, member: 7)
+        try await event(3, authorization: 1, sequence: 53, member: 7)
         f.transports.forEach { $0.drain() }
         #expect(f.recorders.allSatisfy { $0.count == 1 })
         #expect(await f.ingress.applyRoomSubscription(.init(fence: f.fence, deliverySequence: 4,
             authorizationSequence: 2, payload: .revoke(userID: user, memberRevision: 7)),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(4))
-        await event(5, authorization: 2, sequence: 54, member: 7)
+        try await event(5, authorization: 2, sequence: 54, member: 7)
         f.transports.forEach { $0.drain() }
         #expect(f.recorders.allSatisfy { $0.count == 1 })
         #expect(await f.ingress.applyRoomSubscription(.init(fence: f.fence, deliverySequence: 6,
             authorizationSequence: 3, payload: .grant(member: .init(userID: user, memberRevision: 8), baselineSequence: 54)),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(6))
-        await event(7, authorization: 3, sequence: 55, member: 7)
+        try await event(7, authorization: 3, sequence: 55, member: 7)
         f.transports.forEach { $0.drain() }
         #expect(f.recorders.allSatisfy { $0.count == 1 })
-        await event(8, authorization: 3, sequence: 56, member: 8)
+        try await event(8, authorization: 3, sequence: 56, member: 8)
         f.transports.forEach { $0.drain() }
         for recorder in f.recorders {
             #expect(recorder.count == 2)
-            #expect(try decode(#require(recorder.first)).groupEventAvailable.roomSequence == 53)
-            #expect(try decode(#require(recorder.element(at: 1))).groupEventAvailable.roomSequence == 56)
+            #expect(try decode(#require(recorder.first)).groupEventAvailable.singleEvent.roomSequence == 53)
+            #expect(try decode(#require(recorder.element(at: 1))).groupEventAvailable.singleEvent.roomSequence == 56)
         }
         for stream in f.streams { try await stream.finish() }
         await f.registry.shutdownRealtimeRecovery()
@@ -1231,7 +1239,7 @@ struct GatewayByteStreamTests {
             var hello = IMEnvelope()
             hello.requestID = 1
             hello.clientHello = .init()
-            hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
+            hello.clientHello.deviceID = byteStreamDeviceBytes; hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             if index == 0 { hello.clientHello.supportedFrameCompressions = [.zlib] }
             _ = try await stream.receive(encoded(hello, version: 0))
@@ -1240,9 +1248,9 @@ struct GatewayByteStreamTests {
             authenticate.protocolVersion = UInt32(protocolVersion)
             authenticate.authenticate = .init()
             authenticate.authenticate.accessToken = "opaque"
-            authenticate.authenticate.deviceID = "00000000-0000-0000-0000-000000000A02"
+            authenticate.authenticate.deviceID = byteStreamDeviceBytes
             let authentication = try await stream.receive(encoded(authenticate, version: protocolVersion))
-            #expect(try decode(#require(authentication.first)).authenticated.userID == "user-a")
+            #expect(try decode(#require(authentication.first)).authenticated.userID == byteStreamUserA.wireBytes)
             streams.append(stream)
         }
 
@@ -1252,7 +1260,11 @@ struct GatewayByteStreamTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000e22"),
             roomSequence: 61,
             projectionKind: "message",
-            payload: Data(repeating: 0x61, count: 1_500),
+            payload: try TestWirePayloads.roomAcceptedData(
+                roomID: roomID.uuidValue!,
+                roomSequence: 61,
+                text: String(repeating: "a", count: 1_500)
+            ),
             recipientUserIDs: [],
             groupMembershipRevision: 9,
             acceptedMembershipRevision: 9
@@ -1275,9 +1287,9 @@ struct GatewayByteStreamTests {
         #expect(try ServerProtobufFrameCodec.decode(
             compressedFrame,
             compression: .zlib
-        ).groupEventAvailable.roomSequence == 61)
+        ).groupEventAvailable.singleEvent.roomSequence == 61)
         #expect(try ServerProtobufFrameCodec.decode(plainFrame)
-            .groupEventAvailable.roomSequence == 61)
+            .groupEventAvailable.singleEvent.roomSequence == 61)
         for stream in streams { try await stream.finish() }
     }
 
@@ -1287,10 +1299,11 @@ struct GatewayByteStreamTests {
         let f = try await ownerSockets(roomID: room, memberRevision: 0)
         defer { f.transports.forEach { $0.finish() } }
         let body = RealtimeRoomEvent(roomID: room, highWatermark: 44, sourceEventID: EventID(uuid: UUID()),
-            roomSequence: 44, projectionKind: "message", payload: Data(#"{"kind":"message"}"#.utf8),
-            recipientUserIDs: [try UserID("user-a")], excludedConnectionID: excludeOrigin ? f.connections[0] : nil)
+            roomSequence: 44, projectionKind: "message",
+            payload: try TestWirePayloads.roomAcceptedData(roomID: room.uuidValue!, roomSequence: 44),
+            recipientUserIDs: [byteStreamUserA], excludedConnectionID: excludeOrigin ? f.connections[0] : nil)
         #expect(await f.ingress.applyRoomSubscription(.init(fence: f.fence, deliverySequence: 2,
-            authorizationSequence: 1, payload: .event(body, members: [.init(userID: try UserID("user-a"), memberRevision: 0)])),
+            authorizationSequence: 1, payload: .event(body, members: [.init(userID: byteStreamUserA, memberRevision: 0)])),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(2))
         f.transports.forEach { $0.drain() }
         #expect(f.recorders[0].count == (excludeOrigin ? 0 : 1))
@@ -1298,8 +1311,8 @@ struct GatewayByteStreamTests {
         #expect(f.recorders[1].count == 1)
         let peer = try #require(f.recorders[1].first)
         let available = try decode(peer).groupEventAvailable
-        #expect(available.sourceEventID == body.sourceEventID.rawValue)
-        #expect(available.roomSequence == 44 && available.eventPayload == body.payload)
+        #expect(available.singleEvent.sourceEventID == body.sourceEventID.wireBytes)
+        #expect(try available.singleEvent.roomSequence == 44 && available.singleEvent.payload.serializedDeterministicData() == body.payload)
         if !excludeOrigin { #expect(f.recorders[0].first == peer) }
         for stream in f.streams { try await stream.finish() }
         await f.registry.shutdownRealtimeRecovery()
@@ -1315,7 +1328,7 @@ struct GatewayByteStreamTests {
         var streams: [GatewayByteStream] = [], recorders: [SynchronousFrameRecorder] = [], connections: [UUID] = []
         var transports: [GatewayForegroundChannelFixture] = []
         for _ in 0..<2 {
-            let connection = UUID(), recorder = SynchronousFrameRecorder(), device = UUID().uuidString
+            let connection = UUID(), recorder = SynchronousFrameRecorder(), device = UUID().wireBytes
             let stream = GatewayByteStream(frameLimits: limits,
                 session: .init(limits: try .init(maximumInFlightRequests: 1), authenticator: ByteStreamAuthFake(),
                     capabilityProfile: "base", commandAdmission: AllowingGatewayCommandAdmission()),
@@ -1323,7 +1336,8 @@ struct GatewayByteStreamTests {
             let transport = try await GatewayForegroundChannelFixture(record: { bytes in
                     if let frame = try? FrameCodec.decodeExactlyOne(bytes, limits: limits),
                        let envelope = try? ServerProtobufFrameCodec.decode(frame),
-                       case .groupEventAvailable(let available) = envelope.body, available.roomSequence > 0 {
+                       case .groupEventAvailable(let available) = envelope.body,
+                       available.hasSingleEvent, available.singleEvent.roomSequence > 0 {
                         recorder.append(bytes)
                     }
                 })
@@ -1336,7 +1350,7 @@ struct GatewayByteStreamTests {
             _ = try await stream.receive(encoded(hello, version: 0))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion); auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = device
             let response = try await stream.receive(encoded(auth, version: protocolVersion))
-            #expect(try decode(#require(response.first)).authenticated.userID == "user-a")
+            #expect(try decode(#require(response.first)).authenticated.userID == byteStreamUserA.wireBytes)
             streams.append(stream); recorders.append(recorder); connections.append(connection)
         }
         let fence = RoomSubscriptionFence(activation: .init(roomID: roomID,
@@ -1345,7 +1359,7 @@ struct GatewayByteStreamTests {
             subscriptionID: UUID(), generation: 1, baselineSequence: 0)
         try #require(await ingress.installTestSession(fence: fence, sourceShardID: "rooms", serviceID: "owner"))
         #expect(await ingress.applyRoomSubscription(.init(fence: fence, deliverySequence: 1, authorizationSequence: 1,
-            payload: .baseline(members: [.init(userID: try UserID("user-a"), memberRevision: memberRevision)])),
+            payload: .baseline(members: [.init(userID: byteStreamUserA, memberRevision: memberRevision)])),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(1))
         return (registry, ingress, fence, streams, recorders, connections, transports)
     }
@@ -1361,14 +1375,14 @@ struct GatewayByteStreamTests {
         let recorder = OutboundFrameRecorder()
         await stream.setOutboundWriter { await recorder.append($0) }
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
+        hello.clientHello.deviceID = byteStreamDeviceBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(protocolVersion)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(encoded(hello, version: 0))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(protocolVersion)
         auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = hello.clientHello.deviceID
         auth.authenticate.presencePublicationSuppressed = true
-        let user = try UserID("user-a")
+        let user = byteStreamUserA
         _ = try await stream.receive(encoded(auth, version: protocolVersion)) { bytes in
             await registry.notifySyncAvailable(userID: user, eventID: 12, highWatermark: 48)
             #expect(await recorder.count() == 0)
@@ -1495,7 +1509,7 @@ private actor CountingByteStreamAuthenticator: GatewayAuthenticator {
     private(set) var calls = 0
     func authenticateSession(accessToken: String, deviceID: DeviceID) async throws -> GatewayAuthentication {
         calls += 1
-        return try .init(userID: .init("user-a"), expiresAt: Date().addingTimeInterval(60))
+        return .init(userID: byteStreamUserA, expiresAt: Date().addingTimeInterval(60))
     }
 }
 
@@ -1553,7 +1567,7 @@ private actor RejectingByteStreamRenewalLeases: LivePresenceLeaseManaging {
 
 private struct ByteStreamAuthFake: GatewayAuthenticator {
     func authenticateSession(accessToken _: String, deviceID _: DeviceID) async throws -> GatewayAuthentication {
-        try .init(userID: .init("user-a"), expiresAt: nil)
+        .init(userID: byteStreamUserA, expiresAt: nil)
     }
 }
 
@@ -1584,11 +1598,11 @@ private struct CanonicalSubscriptionCommandFake: GatewayCommandHandler {
         var response = IMEnvelope()
         switch envelope.body {
         case .groupEventSubscribe(let request):
-            response.groupEventSubscribed.roomID = try RoomID(request.roomID).rawValue
+            response.groupEventSubscribed.roomID = try RoomID(wireBytes: request.roomID).requireWireBytes()
             response.groupEventSubscribed.membershipRevision = 1
         case .subscribePresence(let request):
-            response.presenceSubscribed.roomID = try RoomID(request.roomID).rawValue
-            response.presenceSubscribed.targetUserID = subject.rawValue
+            response.presenceSubscribed.roomID = try RoomID(wireBytes: request.roomID).requireWireBytes()
+            response.presenceSubscribed.targetUserID = try subject.requireWireBytes()
         default: Issue.record("Unexpected command in subscription fixture")
         }
         return response

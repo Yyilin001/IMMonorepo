@@ -1,4 +1,5 @@
 import Foundation
+import IMCore
 import IMServerContracts
 
 /// Only aggregates authorized reads; the injected single-room handler owns
@@ -8,9 +9,9 @@ struct GroupEventBatchReader {
         pull: @escaping @Sendable (IMGroupEventPull) async throws -> IMEnvelope
     ) async throws -> IMEnvelope {
         guard (1...16).contains(request.rooms.count),
-              request.rooms.allSatisfy({ UUID(uuidString: $0.roomID) != nil && (1...32).contains($0.pageSize)
+              request.rooms.allSatisfy({ (try? UUID(wireBytes: $0.roomID)) != nil && (1...32).contains($0.pageSize)
                   && $0.afterRoomSequence <= UInt64(Int64.max) }),
-              Set(request.rooms.compactMap { UUID(uuidString: $0.roomID) }).count == request.rooms.count
+              Set(request.rooms.compactMap { try? UUID(wireBytes: $0.roomID) }).count == request.rooms.count
         else { return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false) }
         // Include envelope/result overhead in the fixed total page budget.
         let pageBudget = max(0, maximumPayloadBytes / request.rooms.count - 256)

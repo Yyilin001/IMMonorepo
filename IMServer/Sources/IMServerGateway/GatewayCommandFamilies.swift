@@ -55,7 +55,7 @@ struct GatewayMessageCommands: Sendable {
             throw failure
         }
         var response = IMEnvelope()
-        response.messageSendOperationResult = MessageSendOperationWireCodec.encode(result: result)
+        response.messageSendOperationResult = try MessageSendOperationWireCodec.encode(result: result)
         return response
     }
 
@@ -73,19 +73,26 @@ struct GatewayMessageCommands: Sendable {
             throw failure
         }
         var response = IMEnvelope()
-        response.messageSendOperationResult = MessageSendOperationWireCodec.encode(result: result)
+        response.messageSendOperationResult = try MessageSendOperationWireCodec.encode(result: result)
         return response
     }
     func handleConversationState(_ request: IMSetConversationState, identity: AuthenticatedConnection) async throws -> IMEnvelope {
         guard let revision=PersonalPreferenceRevision(rawValue:request.expectedRevision) else { return gatewayErrorEnvelope(code:"INVALID_ARGUMENT",retryable:false) }
-        let command=try ConversationStateCommand(operationID:.init(request.operationID),roomID:.init(request.roomID),isPinned:request.isPinned,isArchived:request.isArchived,muteUntil:request.muteUntilMs==0 ? nil:Date(timeIntervalSince1970:Double(request.muteUntilMs)/1000),expectedRevision:revision,firstSubmissionDeadlineMilliseconds:request.firstSubmissionDeadlineMs)
+        let command=try ConversationStateCommand(operationID:.init(wireBytes: request.operationID),roomID:.init(wireBytes: request.roomID),isPinned:request.isPinned,isArchived:request.isArchived,muteUntil:request.muteUntilMs==0 ? nil:Date(timeIntervalSince1970:Double(request.muteUntilMs)/1000),expectedRevision:revision,firstSubmissionDeadlineMilliseconds:request.firstSubmissionDeadlineMs)
         var response=IMEnvelope();response.personalPreferenceReceipt=try personalPreferenceWire(await conversationCapabilities.setConversationState(actorUserID:identity.userID,command:command));return response
     }
 
 
     func personalPreferenceWire(_ receipt:PersonalPreferenceReceipt) throws -> IMPersonalPreferenceReceipt {
-        var wire=IMPersonalPreferenceReceipt();wire.actorUserID=receipt.identity.accountID.rawValue;wire.operationID=receipt.identity.operation.rawOperationID
-        switch receipt.identity.scope { case .room(let room):wire.roomID=room.rawValue;wire.kind = .conversationState
+        guard let actorBytes = receipt.identity.accountID.wireBytes,
+              let operationUUID = UUID(uuidString: receipt.identity.operation.rawOperationID) else {
+            throw ConversationCapabilitiesStoreError.corruptPersistenceState
+        }
+        var wire=IMPersonalPreferenceReceipt();wire.actorUserID=actorBytes;wire.operationID=operationUUID.wireBytes
+        switch receipt.identity.scope {
+        case .room(let room):
+            guard let roomBytes = room.wireBytes else { throw ConversationCapabilitiesStoreError.corruptPersistenceState }
+            wire.roomID=roomBytes;wire.kind = .conversationState
         default:throw ConversationCapabilitiesStoreError.corruptPersistenceState }
         wire.fingerprintVersion=UInt32(receipt.fingerprint.version);wire.fingerprint=receipt.fingerprint.digest;wire.resolvedAtMs=receipt.resolvedAtMilliseconds
         switch receipt.outcome {
@@ -96,7 +103,8 @@ struct GatewayMessageCommands: Sendable {
             case .permissionDenied:value.reason = .permissionDenied;case .notFound:value.reason = .notFound;case .expiredUnsubmitted:value.reason = .expiredUnsubmitted}
             wire.rejected=value
         case .committed(.conversationState(let value)):
-            var result=IMConversationStateSet();result.roomID=value.roomID.rawValue;result.isPinned=value.isPinned;result.isArchived=value.isArchived
+            guard let valueRoomBytes = value.roomID.wireBytes else { throw ConversationCapabilitiesStoreError.corruptPersistenceState }
+            var result=IMConversationStateSet();result.roomID=valueRoomBytes;result.isPinned=value.isPinned;result.isArchived=value.isArchived
             result.muteUntilMs=try value.muteUntil.map(gatewayMilliseconds) ?? 0;result.updatedAtMs=try gatewayMilliseconds(value.updatedAt);result.revision=value.revision.rawValue;wire.conversationState=result
         }
         return wire
@@ -108,15 +116,18 @@ struct GatewayReceiptCommands: Sendable {
     func handleReadReceipt(_ request: IMRecordReadReceipt, identity: AuthenticatedConnection) async throws -> IMEnvelope {
         let outcome: ReadReceiptOutcome
         do {
-            outcome = try await readReceipt.record(.init(roomID: try .init(request.roomID), actorUserID: identity.userID, operationID: try .init(request.operationID), readThroughRoomSequence: request.readThroughRoomSequence))
+            outcome = try await readReceipt.record(.init(roomID: try .init(wireBytes: request.roomID), actorUserID: identity.userID, operationID: try .init(wireBytes: request.operationID), readThroughRoomSequence: request.readThroughRoomSequence))
         } catch RoomReceiptAdmissionError.serverBusy {
             return gatewayErrorEnvelope(code: "SERVER_BUSY", retryable: true)
         }
         switch outcome {
         case .recorded(let result), .idempotent(let result):
+            guard let roomBytes = result.roomID.wireBytes, let userBytes = result.userID.wireBytes else {
+                throw ReadReceiptStoreError.corruptPersistenceState
+            }
             var response = IMEnvelope(); response.readReceiptRecorded = .init()
-            response.readReceiptRecorded.roomID = result.roomID.rawValue
-            response.readReceiptRecorded.userID = result.userID.rawValue
+            response.readReceiptRecorded.roomID = roomBytes
+            response.readReceiptRecorded.userID = userBytes
             response.readReceiptRecorded.readThroughRoomSequence = result.readThroughRoomSequence
             response.readReceiptRecorded.recordedAtMs = try gatewayMilliseconds(result.recordedAt)
             return response
@@ -129,18 +140,24 @@ struct GatewayReceiptCommands: Sendable {
             return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
         }
         let page = try await readReceipt.readers(
-            roomID: try .init(request.roomID),
-            messageID: try .init(request.messageID),
+            roomID: try .init(wireBytes: request.roomID),
+            messageID: try .init(wireBytes: request.messageID),
             actorUserID: identity.userID,
             cursor: request.cursor.isEmpty ? nil : request.cursor,
             pageSize: Int(request.pageSize)
         )
+        guard let roomBytes = page.roomID.wireBytes, let messageBytes = page.messageID.wireBytes else {
+            throw ReadReceiptStoreError.corruptPersistenceState
+        }
         var response = IMEnvelope(); response.readReceiptReadersPage = .init()
-        response.readReceiptReadersPage.roomID = page.roomID.rawValue
-        response.readReceiptReadersPage.messageID = page.messageID.rawValue
+        response.readReceiptReadersPage.roomID = roomBytes
+        response.readReceiptReadersPage.messageID = messageBytes
         response.readReceiptReadersPage.nextCursor = page.nextCursor ?? ""
-        response.readReceiptReadersPage.readers = page.readers.map { reader in
-            var wire = IMReadReceiptReader(); wire.userID = reader.userID.rawValue
+        response.readReceiptReadersPage.readers = try page.readers.map { reader in
+            guard let userBytes = reader.userID.wireBytes else {
+                throw ReadReceiptStoreError.corruptPersistenceState
+            }
+            var wire = IMReadReceiptReader(); wire.userID = userBytes
             return wire
         }
         return response
@@ -151,7 +168,7 @@ struct GatewayRoomQueryCommands: Sendable {
     let groupRolePolicyBaseline: any GroupRolePolicyBaselineReading
     let membershipDirectory: any GatewayRoomMembershipDirectoryHandling
     func handleGroupRolePolicyBaseline(_ request: IMGetGroupRolePolicyBaseline, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        guard let roomUUID = UUID(uuidString: request.roomID) else { return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false) }
+        guard let roomUUID = try? UUID(wireBytes: request.roomID) else { return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false) }
         let value: GroupRolePolicyBaseline
         do {
             value = try await groupRolePolicyBaseline.readRolePolicyBaseline(roomID: .init(uuid: roomUUID), actorUserID: identity.userID)
@@ -164,18 +181,18 @@ struct GatewayRoomQueryCommands: Sendable {
         } catch GroupRolePolicyBaselineError.corruptPersistenceState, RoomShardRouteError.corruptPersistenceState, RoomShardStorageRegistryError.unknownShardID {
             return gatewayErrorEnvelope(code: "UNAVAILABLE", retryable: true, retryAfter: 1)
         }
-        guard value.roomID == RoomID(uuid: roomUUID) else { return gatewayErrorEnvelope(code: "UNAVAILABLE", retryable: true, retryAfter: 1) }
+        guard value.roomID == RoomID(uuid: roomUUID), let roomBytes = value.roomID.wireBytes else {
+            return gatewayErrorEnvelope(code: "UNAVAILABLE", retryable: true, retryAfter: 1)
+        }
         var response = IMEnvelope()
-        response.groupRolePolicyBaseline.roomID = value.roomID.rawValue
+        response.groupRolePolicyBaseline.roomID = roomBytes
         response.groupRolePolicyBaseline.permissionRevision = value.permissionRevision
         response.groupRolePolicyBaseline.membershipRevision = value.membershipRevision
         response.groupRolePolicyBaseline.roomSequence = value.roomSequence
         response.groupRolePolicyBaseline.policies = [(RoomMembershipRole.admin, value.adminPermissions), (.member, value.memberPermissions)].map { role, permissions in
             var policy = IMGroupRolePolicy()
-            policy.role = role.rawValue
-            policy.permissions = permissions.sorted { $0.rawValue < $1.rawValue }.map { permission in
-                var entry = IMGroupRolePermission(); entry.permission = permission.rawValue; return entry
-            }
+            policy.role = RealtimeWirePrimitivesCodec.encode(role: role)
+            policy.permissions = permissions.sorted { $0.rawValue < $1.rawValue }.map(RealtimeWirePrimitivesCodec.encode(permission:))
             return policy
         }
         return response
@@ -183,28 +200,26 @@ struct GatewayRoomQueryCommands: Sendable {
 
     func handleListRoomMembers(_ request: IMListRoomMembers, identity: AuthenticatedConnection) async throws -> IMEnvelope {
         let page = try await membershipDirectory.list(.init(
-            roomID: try .init(request.roomID),
+            roomID: try .init(wireBytes: request.roomID),
             actorUserID: identity.userID,
             cursor: request.cursor.isEmpty ? nil : request.cursor,
             pageSize: Int(request.pageSize)
         ))
+        guard let roomBytes = page.roomID.wireBytes else {
+            throw RoomMembershipDirectoryError.corruptPersistenceState
+        }
         var response = IMEnvelope(); response.roomMembersPage = .init()
-        response.roomMembersPage.roomID = page.roomID.rawValue
+        response.roomMembersPage.roomID = roomBytes
         response.roomMembersPage.membershipRevision = page.membershipRevision
         response.roomMembersPage.nextCursor = page.nextCursor ?? ""
-        switch page.actorRole {
-        case .owner: response.roomMembersPage.actorRole = .owner
-        case .admin: response.roomMembersPage.actorRole = .admin
-        case .member: response.roomMembersPage.actorRole = .member
-        }
-        response.roomMembersPage.members = page.entries.map { entry in
-            var member = IMRoomMember()
-            member.userID = entry.userID.rawValue
-            switch entry.role {
-            case .owner: member.role = .owner
-            case .admin: member.role = .admin
-            case .member: member.role = .member
+        response.roomMembersPage.actorRole = RealtimeWirePrimitivesCodec.encode(role: page.actorRole)
+        response.roomMembersPage.members = try page.entries.map { entry in
+            guard let userBytes = entry.userID.wireBytes else {
+                throw RoomMembershipDirectoryError.corruptPersistenceState
             }
+            var member = IMRoomMember()
+            member.userID = userBytes
+            member.role = RealtimeWirePrimitivesCodec.encode(role: entry.role)
             return member
         }
         return response
@@ -224,22 +239,25 @@ struct GatewayLiveActivityCommands: Sendable {
     }
 
     func handleSubscribePresence(_ request: IMSubscribePresence, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        let presence = try await liveActivity.presence(roomID: .init(request.roomID), viewerUserID: identity.userID, now: now())
+        let presence = try await liveActivity.presence(roomID: .init(wireBytes: request.roomID), viewerUserID: identity.userID, now: now())
+        guard let roomBytes = presence.roomID.wireBytes, let targetBytes = presence.targetUserID.wireBytes else {
+            throw LiveActivityStoreError.corruptPersistenceState
+        }
         var response = IMEnvelope(); response.presenceSubscribed = .init()
-        response.presenceSubscribed.roomID = presence.roomID.rawValue
-        response.presenceSubscribed.targetUserID = presence.targetUserID.rawValue
+        response.presenceSubscribed.roomID = roomBytes
+        response.presenceSubscribed.targetUserID = targetBytes
         response.presenceSubscribed.isOnline = presence.isOnline
         response.presenceSubscribed.expiresAtMs = try gatewayMilliseconds(presence.expiresAt)
         return response
     }
 
     func handleSubscribeTyping(_ request: IMSubscribeTyping, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        try await liveActivity.authorizeTyping(roomID: .init(request.roomID), actorUserID: identity.userID, now: now())
+        try await liveActivity.authorizeTyping(roomID: .init(wireBytes: request.roomID), actorUserID: identity.userID, now: now())
         return gatewaySuccessEnvelope()
     }
 
     func handleTypingState(_ request: IMSetTypingState, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        try await liveActivity.authorizeTyping(roomID: .init(request.roomID), actorUserID: identity.userID, now: now())
+        try await liveActivity.authorizeTyping(roomID: .init(wireBytes: request.roomID), actorUserID: identity.userID, now: now())
         return gatewaySuccessEnvelope()
     }
 }
@@ -251,11 +269,27 @@ struct GatewaySyncCommands: Sendable {
         switch try await sync.pull(userID: identity.userID, deviceID: identity.deviceID, syncToken: token, requestedMaxRecords: Int(request.maxRecords), requireSnapshot: request.requireSnapshot) {
         case .ready(let generation, let records, let nextToken, let receipt, let hasMore):
             var response = IMEnvelope(); response.syncBatch = .init(); response.syncBatch.generation = generation
-            response.syncBatch.records = records.map { record in var value = IMSyncRecord(); value.userSyncSequence = record.sequence; value.sourceEventID = record.sourceEventID.rawValue; value.projectionKind = record.projectionKind; value.payload = Data(record.payloadJSON.utf8); return value }
+            response.syncBatch.records = try records.map { record in
+                guard let eventBytes = record.sourceEventID.wireBytes,
+                      let wirePayload = try? IMPersonalSyncPayload(serializedBytes: record.payload),
+                      !wirePayload.isOutboxOnlyCandidate,
+                      wirePayload.kind != nil
+                else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                var value = IMSyncRecord()
+                value.userSyncSequence = record.sequence
+                value.sourceEventID = eventBytes
+                value.payload = wirePayload
+                return value
+            }
             response.syncBatch.nextSyncToken = nextToken.rawValue; response.syncBatch.syncReceipt = receipt.rawValue; response.syncBatch.hasMore_p = hasMore; response.syncBatch.capabilityProfile = identity.capabilityProfile
             return response
         case .resetRequired(let snapshotID, let generation, let base, let expiry):
-            var response = IMEnvelope(); response.resetRequired = .init(); response.resetRequired.snapshotID = snapshotID.rawValue; response.resetRequired.generation = generation; response.resetRequired.baseUserSyncSequence = base; response.resetRequired.expiresAtMs = try gatewayMilliseconds(expiry)
+            guard let snapshotBytes = snapshotID.wireBytes else {
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            var response = IMEnvelope(); response.resetRequired = .init(); response.resetRequired.snapshotID = snapshotBytes; response.resetRequired.generation = generation; response.resetRequired.baseUserSyncSequence = base; response.resetRequired.expiresAtMs = try gatewayMilliseconds(expiry)
             return response
         case .resetPreparing(_, _, let retryAfter):
             // 线路协议只传输整秒数；向上取整，避免客户端在存储要求的间隔结束前重试。
@@ -268,16 +302,21 @@ struct GatewaySyncCommands: Sendable {
     }
 
     func handleSnapshotManifest(_ request: IMSyncSnapshot, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        let manifest = try await sync.fetchSnapshotManifest(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(request.snapshotID), generation: request.generation)
+        let manifest = try await sync.fetchSnapshotManifest(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(wireBytes: request.snapshotID), generation: request.generation)
         guard manifest.capabilityProfile == identity.capabilityProfile else {
             return gatewayErrorEnvelope(code: "UPGRADE_REQUIRED", retryable: false)
         }
+        guard let snapshotBytes = manifest.snapshotID.wireBytes,
+              let rootDigestBytes = try? SnapshotV3Digest.hexToWireBytes(manifest.rootDigest)
+        else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
         var response = IMEnvelope()
         response.snapshotManifest = .init()
-        response.snapshotManifest.snapshotID = manifest.snapshotID.rawValue
+        response.snapshotManifest.snapshotID = snapshotBytes
         response.snapshotManifest.generation = manifest.generation
         response.snapshotManifest.baseUserSyncSequence = manifest.baseSequence
-        response.snapshotManifest.rootDigest = manifest.rootDigest
+        response.snapshotManifest.rootDigest = rootDigestBytes
         response.snapshotManifest.schemaVersion = manifest.schemaVersion
         response.snapshotManifest.capabilityProfile = manifest.capabilityProfile
         response.snapshotManifest.pageCount = manifest.pageCount
@@ -290,19 +329,28 @@ struct GatewaySyncCommands: Sendable {
     }
 
     func handleSnapshotPage(_ request: IMSnapshotPagePull, identity: AuthenticatedConnection) async throws -> IMEnvelope {
-        let page = try await sync.fetchSnapshotPage(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(request.snapshotID), generation: request.generation, rootDigest: request.rootDigest, index: request.pageIndex)
+        let requestedRootDigest = try SnapshotV3Digest.wireBytesToHex(request.rootDigest)
+        let page = try await sync.fetchSnapshotPage(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(wireBytes: request.snapshotID), generation: request.generation, rootDigest: requestedRootDigest, index: request.pageIndex)
+        guard let snapshotBytes = page.snapshotID.wireBytes,
+              let rootDigestBytes = try? SnapshotV3Digest.hexToWireBytes(page.rootDigest),
+              let pageDigestBytes = try? SnapshotV3Digest.hexToWireBytes(page.digest),
+              let firstKind = try? RealtimeWirePrimitivesCodec.encode(snapshotProjectionKind: page.firstKey.projectionKind),
+              let lastKind = try? RealtimeWirePrimitivesCodec.encode(snapshotProjectionKind: page.lastKey.projectionKind)
+        else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
         var response = IMEnvelope()
         response.snapshotPage = .init()
-        response.snapshotPage.snapshotID = page.snapshotID.rawValue
+        response.snapshotPage.snapshotID = snapshotBytes
         response.snapshotPage.generation = page.generation
-        response.snapshotPage.rootDigest = page.rootDigest
+        response.snapshotPage.rootDigest = rootDigestBytes
         response.snapshotPage.pageIndex = page.index
-        response.snapshotPage.firstProjectionKind = page.firstKey.projectionKind
+        response.snapshotPage.firstProjectionKind = firstKind
         response.snapshotPage.firstEntityKey = page.firstKey.entityKey
-        response.snapshotPage.lastProjectionKind = page.lastKey.projectionKind
+        response.snapshotPage.lastProjectionKind = lastKind
         response.snapshotPage.lastEntityKey = page.lastKey.entityKey
         response.snapshotPage.itemCount = page.itemCount
-        response.snapshotPage.pageDigest = page.digest
+        response.snapshotPage.pageDigest = pageDigestBytes
         response.snapshotPage.payload = page.payload
         return response
     }
@@ -315,26 +363,29 @@ struct GatewayGroupEventCommands: Sendable {
 
     func handleGroupEventPull(_ request: IMGroupEventPull, identity: AuthenticatedConnection) async throws -> IMEnvelope {
         let page = try await groupEventLog.pull(
-            roomID: try .init(request.roomID),
+            roomID: try .init(wireBytes: request.roomID),
             actorUserID: identity.userID,
             afterRoomSequence: request.afterRoomSequence,
             pageSize: Int(request.pageSize)
         )
-        return groupEventPageEnvelope(page)
+        return try groupEventPageEnvelope(page)
     }
 
     func handleGroupEventTailPull(_ request: IMGroupEventTailPull, identity: AuthenticatedConnection) async throws -> IMEnvelope {
         let page = try await groupEventLog.pullTail(
-            roomID: try .init(request.roomID),
+            roomID: try .init(wireBytes: request.roomID),
             actorUserID: identity.userID,
             beforeRoomSequence: request.beforeRoomSequence,
             pageSize: Int(request.pageSize)
         )
+        guard let roomBytes = page.roomID.wireBytes else {
+            throw GroupEventLogError.corruptPersistenceState
+        }
         var response = IMEnvelope()
         response.requestID = .max
         response.protocolVersion = IMProtocolVersion.current
         response.groupEventTailPage = .init()
-        response.groupEventTailPage.roomID = page.roomID.rawValue
+        response.groupEventTailPage.roomID = roomBytes
         response.groupEventTailPage.headRoomSequence = page.headRoomSequence
         response.groupEventTailPage.logTrimmedThroughRoomSequence = page.logTrimmedThroughRoomSequence
 
@@ -344,16 +395,27 @@ struct GatewayGroupEventCommands: Sendable {
         var eventFieldBytes = 0
         var truncatedOlder = false
         for entry in page.events.reversed() {
-            let candidateBytes = eventFieldBytes + groupEventRepeatedFieldBytes(entry)
+            let estimatedBytes = eventFieldBytes + groupEventRepeatedFieldBytes(roomSequence: entry.roomSequence, payloadByteCount: entry.payload.count)
+            if !selected.isEmpty && estimatedBytes > maximumGroupEventPagePayloadBytes - 256 {
+                truncatedOlder = true
+                break
+            }
+            guard let sourceBytes = entry.sourceEventID.wireBytes,
+                  let wirePayload = try? IMRoomEventPayload(serializedBytes: entry.payload),
+                  wirePayload.kind != nil,
+                  let payloadByteCount = try? wirePayload.serializedData().count
+            else {
+                throw GroupEventLogError.corruptPersistenceState
+            }
+            let candidateBytes = eventFieldBytes + groupEventRepeatedFieldBytes(roomSequence: entry.roomSequence, payloadByteCount: payloadByteCount)
             if !selected.isEmpty && candidateBytes > maximumGroupEventPagePayloadBytes - 256 {
                 truncatedOlder = true
                 break
             }
             var event = IMGroupEvent()
-            event.sourceEventID = entry.sourceEventID.rawValue
+            event.sourceEventID = sourceBytes
             event.roomSequence = entry.roomSequence
-            event.projectionKind = entry.projectionKind
-            event.payload = entry.payload
+            event.payload = wirePayload
             selected.append(event)
             eventFieldBytes = candidateBytes
         }
@@ -365,36 +427,56 @@ struct GatewayGroupEventCommands: Sendable {
         return response
     }
 
-    func groupEventPageEnvelope(_ page: GroupEventLogPage) -> IMEnvelope {
+    func groupEventPageEnvelope(_ page: GroupEventLogPage) throws -> IMEnvelope {
+        guard let roomBytes = page.roomID.wireBytes else {
+            throw GroupEventLogError.corruptPersistenceState
+        }
         var response = IMEnvelope()
         // 使用可能的最大请求 ID，让此处估算成为上界。
         // `GatewaySession` 会在最终 protobuf 编码前替换为实际请求 ID。
         response.requestID = .max
         response.protocolVersion = IMProtocolVersion.current
         response.groupEventPage = .init()
-        response.groupEventPage.roomID = page.roomID.rawValue
+        response.groupEventPage.roomID = roomBytes
         var eventFieldBytes = 0
         var wireEvents: [IMGroupEvent] = []
         wireEvents.reserveCapacity(page.events.count)
         var nextRoomSequence = page.nextRoomSequence
         var hasMore = page.hasMore
         for (index, entry) in page.events.enumerated() {
-            let candidateEventFieldBytes = eventFieldBytes + groupEventRepeatedFieldBytes(entry)
             let candidateHasMore = page.hasMore || index < page.events.endIndex - 1
+            let preliminaryEventFieldBytes = eventFieldBytes + groupEventRepeatedFieldBytes(roomSequence: entry.roomSequence, payloadByteCount: entry.payload.count)
             guard groupEventPageEnvelopeBytes(
-                roomID: page.roomID.rawValue,
+                roomIDBytesCount: roomBytes.count,
+                eventFieldBytes: preliminaryEventFieldBytes,
+                nextRoomSequence: entry.roomSequence,
+                hasMore: candidateHasMore,
+                logTrimmedThroughRoomSequence: page.logTrimmedThroughRoomSequence
+            ) <= maximumGroupEventPagePayloadBytes else {
+                break
+            }
+            guard let sourceBytes = entry.sourceEventID.wireBytes,
+                  let wirePayload = try? IMRoomEventPayload(serializedBytes: entry.payload),
+                  wirePayload.kind != nil,
+                  let payloadByteCount = try? wirePayload.serializedData().count
+            else {
+                throw GroupEventLogError.corruptPersistenceState
+            }
+            let candidateEventFieldBytes = eventFieldBytes + groupEventRepeatedFieldBytes(roomSequence: entry.roomSequence, payloadByteCount: payloadByteCount)
+            guard groupEventPageEnvelopeBytes(
+                roomIDBytesCount: roomBytes.count,
                 eventFieldBytes: candidateEventFieldBytes,
                 nextRoomSequence: entry.roomSequence,
-                hasMore: candidateHasMore
+                hasMore: candidateHasMore,
+                logTrimmedThroughRoomSequence: page.logTrimmedThroughRoomSequence
             ) <= maximumGroupEventPagePayloadBytes else {
                 break
             }
 
             var event = IMGroupEvent()
-            event.sourceEventID = entry.sourceEventID.rawValue
+            event.sourceEventID = sourceBytes
             event.roomSequence = entry.roomSequence
-            event.projectionKind = entry.projectionKind
-            event.payload = entry.payload
+            event.payload = wirePayload
             wireEvents.append(event)
             nextRoomSequence = entry.roomSequence
             hasMore = candidateHasMore

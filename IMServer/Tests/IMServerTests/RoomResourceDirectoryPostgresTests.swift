@@ -38,15 +38,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let first = try await service.list(roomID: roomID, actorUserID: actor, query: .init(category: .image, limit: 1))
                 #expect(first.items.map(\.descriptor.key.mediaID) == [secondMedia])
                 let acceptedPayload = try #require(try await sql.raw("""
-                    SELECT payload::text AS value FROM im.room_events
+                    SELECT payload AS value FROM im.room_events
                     WHERE room_id=\(bind: roomUUID) AND event_type='message.accepted'
                     ORDER BY room_sequence DESC LIMIT 1
                     """).first(decoding: DirectoryAcceptedPayload.self))
-                let accepted = try MessageProjectionState(payloadJSON: acceptedPayload.value)
+                let accepted = try MessageProjectionState(payloadData: acceptedPayload.value)
                 let synchronizedDescriptor = try #require(accepted.mediaPresentations.first?.resourceDescriptor)
                 #expect(synchronizedDescriptor == first.items.first?.descriptor)
                 #expect(synchronizedDescriptor.pixelWidth == 300 && synchronizedDescriptor.pixelHeight == 160)
-                #expect(try MessageProjectionState(payloadJSON: accepted.encodedPayloadJSON()) == accepted)
+                #expect(try MessageProjectionState(payloadData: accepted.encodedPayloadData()) == accepted)
                 let cursor = try #require(first.nextCursor)
                 // A later message is outside this scan's fixed upper bound.
                 try await prepareDownloadableResource(mediaID: thirdMedia, device: deviceID, database: database)
@@ -71,11 +71,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(descriptor.key.mediaID == timed && descriptor.durationMilliseconds == 2000)
                     #expect(descriptor.pixelWidth == (video ? 64 : nil) && descriptor.pixelHeight == (video ? 48 : nil))
                     let payload = try #require(try await sql.raw("""
-                        SELECT payload::text AS value FROM im.room_events
+                        SELECT payload AS value FROM im.room_events
                         WHERE room_id=\(bind: roomUUID) AND event_type='message.accepted'
                         ORDER BY room_sequence DESC LIMIT 1
                         """).first(decoding: DirectoryAcceptedPayload.self))
-                    #expect(try MessageProjectionState(payloadJSON: payload.value).mediaPresentations.first?.resourceDescriptor == descriptor)
+                    #expect(try MessageProjectionState(payloadData: payload.value).mediaPresentations.first?.resourceDescriptor == descriptor)
                 }
                 // The position trigger derives indexed facts from the message.
                 let mismatch = UUID()
@@ -102,4 +102,4 @@ extension PostgresRoomWriteStoreIntegrationTests {
 }
 private struct DirectorySchemaExists: Decodable { let value: Bool }
 
-private struct DirectoryAcceptedPayload: Decodable { let value: String }
+private struct DirectoryAcceptedPayload: Decodable { let value: Data }

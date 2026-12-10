@@ -297,12 +297,12 @@ struct DeviceConnectionRegistryReentrancyTests {
             #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { await recorder.record($0) },
                 scopedNotificationWriter: { await recorder.recordScoped($0) }))
             var hello = IMEnvelope(); hello.requestID = 1
-            hello.clientHello.deviceID = identity.deviceID.rawValue
+            hello.clientHello.deviceID = try identity.deviceID.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = identity.deviceID.rawValue
+            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try identity.deviceID.requireWireBytes()
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
             await registry.subscribePresence(stream, connectionID: connection, roomID: room, targetUserID: target)
             connections.append(connection)
@@ -367,12 +367,12 @@ struct DeviceConnectionRegistryReentrancyTests {
                 session: session, handler: RegistryReentrancyCommandHandler(), connectionID: connection, registry: registry)
             #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
                 scopedNotificationWriter: { await recorder.record($0) }))
-            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0),
                 limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version),
                 limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
             await registry.subscribePresence(stream, connectionID: connection, roomID: room, targetUserID: target)
@@ -546,12 +546,12 @@ struct DeviceConnectionRegistryReentrancyTests {
                 session: session, handler: RegistryReentrancyCommandHandler(), connectionID: connection, registry: registry)
            #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
                 scopedNotificationWriter: { await recorder.record($0) }))
-            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0),
                 limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version),
                 limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
             await registry.subscribePresence(stream, connectionID: connection, roomID: room, targetUserID: target)
@@ -1122,12 +1122,12 @@ private func makeScopedRegistryTestStream(registry: DeviceConnectionRegistry,
         session: session, handler: RegistryReentrancyCommandHandler(), connectionID: connection, registry: registry)
     #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
         scopedNotificationWriter: { await recorder.record($0) }))
-    var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+    var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
     hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
     _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0),
         limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
     var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-    auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+    auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
     _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version),
         limits: .init(maximumPayloadBytes: 4096, acceptedVersions: [0, version])))
     return (connection, stream)

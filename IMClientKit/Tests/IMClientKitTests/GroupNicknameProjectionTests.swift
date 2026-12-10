@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 import Testing
 @testable import IMClientKit
 @testable import IMClientRuntime
@@ -27,11 +28,7 @@ struct GroupNicknameProjectionTests {
         ]
         let revisions = try await store.groupNicknameRevisions(keys: keys)
         #expect(revisions.count == 4 && revisions.values.filter { $0 == 2 }.count == 1)
-        let first = try fact(sequence: 2, revision: 1, roomSequence: 11, source: "other-member")
-        var payload = try #require(JSONSerialization.jsonObject(with: first.payload) as? [String: Any])
-        payload["target_user_id"] = other.rawValue
-        let otherFact = try ClientSyncRecord(sequence: 2, sourceEventID: first.sourceEventID,
-            projectionKind: first.projectionKind, payload: JSONSerialization.data(withJSONObject: payload))
+        let otherFact = try fact(sequence: 2, revision: 1, roomSequence: 11, targetUser: other, source: "other-member")
         try await store.applyGroupEventPage(page(otherFact, sequence: 11))
         let current = try await store.groupNicknameRevisions(keys: keys)
         #expect(current[.init(userID: other, context: .room(room))] == 1)
@@ -78,18 +75,38 @@ struct GroupNicknameProjectionTests {
     func invalidPayload(kind: String) async throws {
         let store = try makeStore(temporaryURL())
         let valid = try fact(sequence: 1, revision: 1, roomSequence: 10)
-        var payload = try #require(JSONSerialization.jsonObject(with: valid.payload) as? [String: Any])
+        var wire = IMRoomEventPayload()
+        wire.groupNicknameChanged.roomID = try room.requireWireBytes()
+        wire.groupNicknameChanged.targetUserID = try user.requireWireBytes()
+        wire.groupNicknameChanged.revision = 1
+        wire.groupNicknameChanged.roomSequence = 10
+        wire.groupNicknameChanged.serverCreatedAtMs = 1000
+        let payload: Data
         switch kind {
-        case "room": payload["room_id"] = UUID().uuidString
-        case "sequence": payload["room_sequence"] = 11
-        case "zero": payload["revision"] = 0
-        case "fraction": payload["revision"] = 1.5
-        case "nickname": payload["nickname"] = "Private name must not be broadcast"
-        case "user": payload["target_user_id"] = "not-a-uuid"
-        default: payload["url"] = "https://provider.invalid/capability"
+        case "room":
+            wire.groupNicknameChanged.roomID = UUID().wireBytes
+            payload = try wire.serializedDeterministicData()
+        case "sequence":
+            wire.groupNicknameChanged.roomSequence = 11
+            payload = try wire.serializedDeterministicData()
+        case "zero":
+            wire.groupNicknameChanged.revision = 0
+            payload = try wire.serializedDeterministicData()
+        case "fraction":
+            wire.groupNicknameChanged.revision = UInt64(Int64.max) + 1
+            payload = try wire.serializedDeterministicData()
+        case "nickname":
+            let extra = Data("Private name must not be broadcast".utf8)
+            payload = try wire.serializedDeterministicData() + Data([0x9A, 0x06, UInt8(extra.count)]) + extra
+        case "user":
+            wire.groupNicknameChanged.targetUserID = Data("not-a-uuid".utf8)
+            payload = try wire.serializedDeterministicData()
+        default:
+            let url = Data("https://provider.invalid/capability".utf8)
+            payload = try wire.serializedDeterministicData() + Data([0x9A, 0x06, UInt8(url.count)]) + url
         }
         let malformed = try ClientSyncRecord(sequence: 1, sourceEventID: valid.sourceEventID,
-            projectionKind: valid.projectionKind, payload: JSONSerialization.data(withJSONObject: payload))
+            projectionKind: valid.projectionKind, payload: payload)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { _ = try await store.applyGroupEventPage(page(malformed, sequence: 10)) }
         #expect(try await store.groupEventCursor(roomID: room) == 0)
         #expect(try await revision(store) == 0)
@@ -160,10 +177,29 @@ struct GroupNicknameProjectionTests {
     private func temporaryURL() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("group-nickname-\(UUID()).sqlite")
     }
-    private func fact(sequence: UInt64, revision: Int, roomSequence: Int, source: String? = nil) throws -> ClientSyncRecord {
-        try .init(sequence: sequence, sourceEventID: .init(source ?? "nickname-\(revision)"), projectionKind: "group_capability",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "group.nickname_changed", "room_id": room.rawValue, "target_user_id": user.rawValue,
-                "revision": revision, "room_sequence": roomSequence, "server_created_at_ms": revision * 1000]))
+    private func sourceEventID(tag: UInt16, index: Int, label: String? = nil) throws -> EventID {
+        switch label {
+        case nil:
+            return try .init(String(format: "00000000-0000-4000-%04x-%012x", tag, index))
+        case "other-member":
+            return try .init("00000000-0000-4000-81ff-000000000001")
+        case "different-source":
+            return try .init("00000000-0000-4000-81ff-000000000002")
+        case "regressing-revision":
+            return try .init("00000000-0000-4000-81ff-000000000003")
+        default:
+            return .init(uuid: UUID())
+        }
+    }
+    private func fact(sequence: UInt64, revision: Int, roomSequence: Int, targetUser: UserID? = nil, source: String? = nil) throws -> ClientSyncRecord {
+        var wire = IMRoomEventPayload()
+        wire.groupNicknameChanged.roomID = try room.requireWireBytes()
+        wire.groupNicknameChanged.targetUserID = try (targetUser ?? user).requireWireBytes()
+        wire.groupNicknameChanged.revision = UInt64(revision)
+        wire.groupNicknameChanged.roomSequence = UInt64(roomSequence)
+        wire.groupNicknameChanged.serverCreatedAtMs = Int64(revision * 1000)
+        return try .init(sequence: sequence, sourceEventID: sourceEventID(tag: 0x8101, index: revision, label: source),
+            projectionKind: "group_capability", payload: wire.serializedDeterministicData())
     }
     private func page(_ record: ClientSyncRecord, sequence: UInt64) throws -> ClientGroupEventPage {
         try .init(roomID: room, events: [.init(sourceEventID: record.sourceEventID, roomSequence: sequence,
@@ -173,9 +209,17 @@ struct GroupNicknameProjectionTests {
         try .init(generation: 1, records: records, nextSyncToken: .init("nickname-token"), receipt: .init("nickname-receipt"), hasMore: false, capabilityProfile: "base")
     }
     private func membership(sequence: UInt64, revision: Int, action: String = "add") throws -> ClientSyncRecord {
-        try .init(sequence: sequence, sourceEventID: .init("membership-\(revision)"), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                "title": "Nickname", "owner_user_id": user.rawValue, "target_user_id": user.rawValue, "action": action,
-                "membership_revision": revision, "capacity_class": "standard", "created_at_ms": 1000, "server_created_at_ms": revision * 1000]))
+        var wire = IMPersonalSyncPayload()
+        wire.membershipChanged.roomID = try room.requireWireBytes()
+        wire.membershipChanged.title = "Nickname"
+        wire.membershipChanged.ownerUserID = try user.requireWireBytes()
+        wire.membershipChanged.targetUserID = try user.requireWireBytes()
+        wire.membershipChanged.action = action == "add" ? .add : (action == "remove" ? .remove : .UNRECOGNIZED(999))
+        wire.membershipChanged.membershipRevision = UInt64(revision)
+        wire.membershipChanged.capacityClass = .standard
+        wire.membershipChanged.createdAtMs = 1000
+        wire.membershipChanged.serverCreatedAtMs = Int64(revision * 1000)
+        return try .init(sequence: sequence, sourceEventID: sourceEventID(tag: 0x8102, index: revision),
+            projectionKind: "membership", payload: wire.serializedDeterministicData())
     }
 }

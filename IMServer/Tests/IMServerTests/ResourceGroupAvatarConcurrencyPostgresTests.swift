@@ -121,10 +121,11 @@ extension ResourceGroupAvatarPostgresTests {
             let holder = Task {
                 try await avatarHeldTransaction(f.database, gate: gate, rollbackAfterRelease: commits) { transaction in
                     let sql = try #require(transaction as? any SQLDatabase)
+                    let avatarPayload = try TestWirePayloads.roomGroupAvatarChangedData(roomID: other.room.uuidValue!)
                     try await sql.raw("""
                         INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)
                         VALUES(\(bind:eventID),\(bind:other.room.uuidValue!),1,'group.avatar_changed',\(bind:other.owner.uuidValue!),
-                            '{}'::jsonb,0,clock_timestamp())
+                            \(bind:avatarPayload),0,clock_timestamp())
                         """).run()
                 }
             }

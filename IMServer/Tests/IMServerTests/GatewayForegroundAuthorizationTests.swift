@@ -162,7 +162,7 @@ struct GatewayForegroundAuthorizationTests {
     }
 
     private func authenticate(_ stream: GatewayByteStream, limits: FrameLimits) async throws {
-        let device = "00000000-0000-0000-0000-000000000A02"
+        let device = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello.deviceID = device
@@ -195,7 +195,7 @@ private final class AuthorizationWriteCount: Sendable {
 }
 
 private struct ExpiringAuthorizationAuthenticator: GatewayAuthenticator {
-    var userID = "user-a"
+    var userID = "00000000-0000-0000-0000-000000000a01"
     func authenticateSession(accessToken _: String, deviceID _: DeviceID) async throws -> GatewayAuthentication {
         try .init(userID: .init(userID), expiresAt: Date(timeIntervalSince1970: 11))
     }

@@ -37,10 +37,7 @@ struct GroupEventAvailabilityHintTests {
         hint.highWatermark = sequence
         let value = event(sequence: sequence, idSuffix: 601)
         if direct {
-            hint.sourceEventID = value.sourceEventID
-            hint.roomSequence = sequence
-            hint.projectionKind = value.projectionKind
-            hint.eventPayload = value.payload
+            hint.singleEvent = value
         } else { hint.liveEvents = [value] }
         let decoded = TLSFrameConnection.liveGroupEvents(from: hint)
         #expect(decoded.map(\.roomSequence) == (sequence > 0 && sequence <= UInt64(Int64.max) ? [sequence] : []))
@@ -49,7 +46,7 @@ struct GroupEventAvailabilityHintTests {
     @Test("an ordered protobuf live batch maps to domain events")
     func decodesOrderedLiveBatch() throws {
         var hint = IMGroupEventAvailable()
-        hint.roomID = "00000000-0000-0000-0000-000000000601"
+        hint.roomID = testUUIDWireBytes("00000000-0000-0000-0000-000000000601")
         hint.highWatermark = 12
         hint.liveEvents = [
             event(sequence: 10, idSuffix: 610),
@@ -66,7 +63,7 @@ struct GroupEventAvailabilityHintTests {
     @Test("a malformed optional batch degrades to a metadata-only wake")
     func rejectsNoncontiguousLiveBatch() {
         var hint = IMGroupEventAvailable()
-        hint.roomID = "00000000-0000-0000-0000-000000000602"
+        hint.roomID = testUUIDWireBytes("00000000-0000-0000-0000-000000000602")
         hint.highWatermark = 13
         hint.liveEvents = [
             event(sequence: 10, idSuffix: 620),
@@ -130,8 +127,7 @@ struct GroupEventAvailabilityHintTests {
         hint.highWatermark = 10
         let value = event(sequence: 8, idSuffix: 8)
         if direct {
-            hint.roomSequence = value.roomSequence; hint.sourceEventID = value.sourceEventID
-            hint.projectionKind = value.projectionKind; hint.eventPayload = value.payload
+            hint.singleEvent = value
         } else { hint.liveEvents = [value] }
         #expect(TLSFrameConnection.liveGroupEvents(from: hint).map(\.roomSequence) == [8])
         hint.highWatermark = 7
@@ -182,21 +178,34 @@ struct GroupEventAvailabilityHintTests {
 
     private func event(sequence: UInt64, idSuffix: Int) -> IMGroupEvent {
         var value = IMGroupEvent()
-        value.sourceEventID = String(format: "00000000-0000-0000-0000-%012d", idSuffix)
+        value.sourceEventID = testUUIDWireBytes(String(format: "00000000-0000-0000-0000-%012d", idSuffix))
         value.roomSequence = sequence
-        value.projectionKind = "message"
-        value.payload = Data("payload-\(sequence)".utf8)
+        value.payload = try! testRoomEventPayload([
+            "event_type": "message.accepted",
+            "room_id": "00000000-0000-0000-0000-000000000601",
+            "message_id": String(format: "00000000-0000-4000-8000-%012d", idSuffix),
+            "room_sequence": sequence,
+            "sender_user_id": "00000000-0000-4000-8000-000000000001",
+            "text": "payload-\(sequence)",
+        ])
         return value
     }
 
     private func clientEvent(sequence: UInt64, idSuffix: Int) throws -> ClientGroupEvent {
         try .init(
-            sourceEventID: try! EventID(
+            sourceEventID: try EventID(
                 String(format: "00000000-0000-0000-0000-%012d", idSuffix)
             ),
             roomSequence: sequence,
             projectionKind: "message",
-            payload: Data("payload-\(sequence)".utf8)
+            payload: testRoomEventPayloadData([
+                "event_type": "message.accepted",
+                "room_id": "00000000-0000-0000-0000-000000000601",
+                "message_id": String(format: "00000000-0000-4000-8000-%012d", idSuffix),
+                "room_sequence": sequence,
+                "sender_user_id": "00000000-0000-4000-8000-000000000001",
+                "text": "payload-\(sequence)",
+            ])
         )
     }
 }

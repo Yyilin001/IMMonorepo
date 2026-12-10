@@ -9,7 +9,7 @@ extension ProtobufSyncTransport {
         else { throw RealtimeTransportError.unexpectedResponse }
         var envelope = IMEnvelope()
         envelope.groupEventPullBatch.rooms = requests.map { request in
-            var wire = IMGroupEventPull(); wire.roomID = request.roomID.rawValue
+            var wire = IMGroupEventPull(); wire.roomID = request.roomID.wireBytes ?? Data()
             wire.afterRoomSequence = request.afterRoomSequence; wire.pageSize = UInt32(request.pageSize)
             return wire
         }
@@ -21,7 +21,7 @@ extension ProtobufSyncTransport {
         let byRoom = Dictionary(uniqueKeysWithValues: requests.map { ($0.roomID, $0) })
         var result: [RoomID: ClientGroupEventPageResult] = [:]
         for item in batch.rooms {
-            let room = try RoomID(item.roomID)
+            guard let room = try? RoomID(wireBytes: item.roomID) else { throw RealtimeTransportError.unexpectedResponse }
             guard let request = byRoom[room], result[room] == nil else { throw RealtimeTransportError.unexpectedResponse }
             switch item.result {
             case .page(let page):

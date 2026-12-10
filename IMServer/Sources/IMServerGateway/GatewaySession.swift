@@ -299,7 +299,7 @@ public actor GatewaySession {
             let profiles = Set(hello.supportedCapabilityProfiles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
             guard profiles.contains(capabilityProfile) else { throw GatewaySessionError.unsupportedCapabilityProfile }
             let clock = try currentServerTime()
-            guard let deviceID = try? DeviceID(hello.deviceID), deviceID.uuidValue != nil else {
+            guard let deviceID = try? DeviceID(wireBytes: hello.deviceID) else {
                 throw GatewaySessionError.invalidClientHello
             }
             helloDeviceID = deviceID
@@ -324,8 +324,8 @@ public actor GatewaySession {
             if supportsAuthorPresentationDelta, hello.supportsAuthorPresentationDelta,
                helloDeviceID?.uuidValue != nil {
                 authorPresentationStreamID = UUID()
-                response.serverHello.authorPresentationStreamID = authorPresentationStreamID!.uuidString
             }
+            response.serverHello.authorPresentationStreamID = RealtimeWirePrimitivesCodec.encodeOptionalUUID(authorPresentationStreamID)
             return try .init(
                 envelope: response,
                 frame: ServerProtobufFrameCodec.encodeBuffered(response, frameVersion: selected)
@@ -335,9 +335,9 @@ public actor GatewaySession {
             // 预留握手状态或启动异步适配器操作前，先拒绝不可用的时钟。
             _ = try currentServerTime()
             try state.receiveAuthenticate(frame.header)
-            guard !request.accessToken.isEmpty else { throw GatewaySessionError.invalidAuthenticatePayload }
-            let deviceID = try DeviceID(request.deviceID)
-            guard helloDeviceID == deviceID else {
+            guard !request.accessToken.isEmpty,
+                  let deviceID = try? DeviceID(wireBytes: request.deviceID),
+                  helloDeviceID == deviceID else {
                 throw GatewaySessionError.invalidAuthenticatePayload
             }
             let authentication: GatewayAuthentication
@@ -367,7 +367,11 @@ public actor GatewaySession {
             guard terminalGate.isActive() else { throw GatewaySessionError.unsupportedCommand }
             let expiresAt = authentication.expiresAt
             let clock = try currentServerTime()
-            guard authentication.credentialControlVersion >= 0 else { throw GatewayAuthenticationError.corruptPersistenceState }
+            guard authentication.credentialControlVersion >= 0,
+                  let userBytes = userID.wireBytes,
+                  let deviceBytes = deviceID.wireBytes else {
+                throw GatewayAuthenticationError.corruptPersistenceState
+            }
             guard expiresAt.map({ $0 > clock.date }) ?? true else { throw GatewaySessionError.sessionExpired }
             try state.completeAuthentication(.init(userID: userID, deviceID: deviceID, capabilityProfile: capabilityProfile,
                 credentialControlVersion: authentication.credentialControlVersion))
@@ -378,13 +382,13 @@ public actor GatewaySession {
             response.requestID = envelope.requestID
             response.protocolVersion = UInt32(version)
             response.authenticated = .init()
-            response.authenticated.userID = userID.rawValue
-            response.authenticated.deviceID = deviceID.rawValue
+            response.authenticated.userID = userBytes
+            response.authenticated.deviceID = deviceBytes
             response.authenticated.selectedCapabilityProfile = capabilityProfile
             response.authenticated.selectedFrameCompression = negotiatedFrameCompression == .zlib ? .zlib : .unspecified
             response.authenticated.supportsMessageSendOperations = negotiatedMessageSendOperations
             response.authenticated.maximumMessageSendPayloadBytes = negotiatedMessageSendOperations ? UInt32(maximumMessageSendPayloadBytes) : 0
-            response.authenticated.authorPresentationStreamID = authorPresentationStreamID?.uuidString ?? ""
+            response.authenticated.authorPresentationStreamID = RealtimeWirePrimitivesCodec.encodeOptionalUUID(authorPresentationStreamID)
             return try .init(
                 envelope: response,
                 frame: ServerProtobufFrameCodec.encodeBuffered(response, frameVersion: version)
@@ -498,8 +502,7 @@ public actor GatewaySession {
               delta.deviceID == connection.identity.deviceID else { throw GatewaySessionError.unsupportedCommand }
         var envelope = IMEnvelope()
         envelope.protocolVersion = UInt32(connection.version)
-        envelope.authorPresentationDelta = .init()
-        envelope.authorPresentationDelta.payload = payload
+        envelope.authorPresentationDelta = try AuthorPresentationWireCodec.encode(delta: delta)
         return try ServerProtobufFrameCodec.encode(envelope, frameVersion: connection.version,
             maximumUncompressedPayloadBytes: min(maximumUncompressedPayloadBytes,
                 AuthorPresentationDelta.maximumFrameBytes - Frame.headerLength))
@@ -580,19 +583,20 @@ public actor GatewaySession {
             }
         }
         if case .authorPresentationEnd(let request) = envelope.body {
-            guard let streamID = authorPresentationStreamID, UUID(uuidString: request.streamID) == streamID,
-                  UUID(uuidString: request.viewID) != nil else {
+            guard let streamID = authorPresentationStreamID,
+                  (try? UUID(wireBytes: request.streamID)) == streamID,
+                  (try? UUID(wireBytes: request.viewID)) != nil else {
                 throw GatewaySessionError.unsupportedCommand
             }
         }
         if case .authorPresentationReceipt(let request) = envelope.body {
             guard let streamID = authorPresentationStreamID,
-                  UUID(uuidString: request.streamID) == streamID else { throw GatewaySessionError.unsupportedCommand }
+                  (try? UUID(wireBytes: request.streamID)) == streamID else { throw GatewaySessionError.unsupportedCommand }
             _ = try request.domain()
         }
         if case .authorPresentationInterests(let request) = envelope.body {
             guard let streamID = authorPresentationStreamID,
-                  UUID(uuidString: request.streamID) == streamID else { throw GatewaySessionError.unsupportedCommand }
+                  (try? UUID(wireBytes: request.streamID)) == streamID else { throw GatewaySessionError.unsupportedCommand }
             _ = try request.domain()
         }
         if case .authorPresentationStart(let request) = envelope.body {
@@ -623,7 +627,7 @@ public actor GatewaySession {
                 guard terminalGate.isActive() else { throw GatewaySessionError.unsupportedCommand }
                 let milliseconds = try currentServerTime().milliseconds
                 guard heartbeat.roomProgress.count <= 1, heartbeat.roomProgress.allSatisfy({
-                    UUID(uuidString: $0.roomID) != nil && $0.scopeGeneration > 0
+                    (try? UUID(wireBytes: $0.roomID)) != nil && $0.scopeGeneration > 0
                         && $0.appliedRoomSequence <= UInt64(Int64.max)
                 }) else { throw GatewaySessionError.unsupportedCommand }
                 frame.heartbeatProbe?.mark(.progressSubmitted)
@@ -721,8 +725,8 @@ public actor GatewaySession {
         var authorSample: AuthorPresentationPageSample?
         if case .groupEventSubscribe(let request) = envelope.body,
            case .groupEventSubscribed(let subscribed) = response.body {
-            guard let requestedRoom = try? RoomID(request.roomID),
-                  let subscribedRoom = try? RoomID(subscribed.roomID), requestedRoom == subscribedRoom else {
+            guard let requestedRoom = try? RoomID(wireBytes: request.roomID),
+                  let subscribedRoom = try? RoomID(wireBytes: subscribed.roomID), requestedRoom == subscribedRoom else {
                 throw GatewaySessionError.unsupportedCommand
             }
             response.groupEventSubscribed = subscribed

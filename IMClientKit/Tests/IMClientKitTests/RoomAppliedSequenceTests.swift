@@ -89,42 +89,39 @@ private func appliedSequenceMessagePayload(room: RoomID, roomSequence: UInt64) -
 }
 
 private func appliedSequenceEditPayload(room: RoomID, roomSequence: UInt64) -> Data {
-    let state: [String: Any] = [
-        "event_type": "message.accepted",
-        "room_id": room.rawValue,
-        "room_sequence": 7,
-        "timeline_sequence": 7,
-        "message_id": "00000000-0000-0000-0000-000000000007",
-        "message_revision": 2,
-        "sender_user_id": "00000000-0000-0000-0000-0000000004ff",
-        "text": "编辑后的文本",
-        "media_ids": [String](),
-        "media_presentations": [[String: Any]](),
-        "mention_user_ids": [String](),
-        "mentions_everyone": false,
-        "entities": [[String: Any]](),
-        "reply_to_message_id": NSNull(),
-        "forwarded_from_message_id": NSNull(),
-        "forwarded_from_user_id": NSNull(),
-        "server_created_at_ms": 1_750_000_000_000
-    ]
-    return appliedSequencePayload([
-        "event_type": "message.edited",
-        "room_id": room.rawValue,
-        "room_sequence": roomSequence,
-        "message_id": "00000000-0000-0000-0000-000000000007",
-        "message_revision": 2,
-        "text": "编辑后的文本",
-        "entities": [[String: Any]](),
-        "replacement": [
-            "schema_version": 1,
-            "accepted_event_id": "00000000-0000-0000-0000-0000000004a1",
-            "accepted_membership_revision": 0,
-            "state": state
+        let state: [String: Any] = [
+            "event_type": "message.accepted",
+            "room_id": room.rawValue,
+            "room_sequence": 7,
+            "timeline_sequence": 7,
+            "message_id": "00000000-0000-0000-0000-000000000007",
+            "message_revision": 2,
+            "sender_user_id": "00000000-0000-0000-0000-0000000004ff",
+            "text": "编辑后的文本",
+            "media_ids": [String](),
+            "media_presentations": [[String: Any]](),
+            "mention_user_ids": [String](),
+            "mentions_everyone": false,
+            "entities": [[String: Any]](),
+            "server_created_at_ms": 1_750_000_000_000
         ]
-    ])
+        return appliedSequencePayload([
+            "event_type": "message.edited",
+            "room_id": room.rawValue,
+            "room_sequence": roomSequence,
+            "message_id": "00000000-0000-0000-0000-000000000007",
+            "message_revision": 2,
+            "text": "编辑后的文本",
+            "entities": [[String: Any]](),
+            "replacement": [
+                "schema_version": 1,
+                "accepted_event_id": "00000000-0000-0000-0000-0000000004a1",
+                "accepted_membership_revision": 0,
+                "state": state
+            ]
+        ])
 }
 
 private func appliedSequencePayload(_ object: [String: Any]) -> Data {
-    try! JSONSerialization.data(withJSONObject: object)
+    try! testRoomEventPayloadData(object)
 }

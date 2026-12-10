@@ -866,10 +866,12 @@ struct GatewayRoomSubscriptionRegistryTests {
         #expect(await ingress.applyRoomSubscription(f.delivery(1, .baseline(members: [f.member])),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(1))
         _ = try await f.registry.subscribeForegroundRoom(requested.stream, connectionID: requested.connectionID, roomID: f.room)
-        let deliveries = (11...13).map { sequence in
+        let deliveries = try (11...13).map { sequence in
             let value = UInt64(sequence)
             let event = RealtimeRoomEvent(roomID: f.room, highWatermark: value, sourceEventID: EventID(uuid: UUID()),
-                roomSequence: value, projectionKind: "message", payload: Data([1]), recipientUserIDs: [],
+                roomSequence: value, projectionKind: "message",
+                payload: try TestWirePayloads.roomAcceptedData(roomID: f.room.uuidValue!, roomSequence: value),
+                recipientUserIDs: [],
                 groupMembershipRevision: 0, excludedConnectionID: sequence == 13 ? requested.connectionID : nil)
             return f.delivery(value - 9, .broadcast(event))
         }
@@ -882,7 +884,9 @@ struct GatewayRoomSubscriptionRegistryTests {
         #expect(await ingress.applyRoomSubscription(f.delivery(5, authorization: 2, .revoke(userID: f.user, memberRevision: 0)),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(5))
         let after = RealtimeRoomEvent(roomID: f.room, highWatermark: 14, sourceEventID: EventID(uuid: UUID()),
-            roomSequence: 14, projectionKind: "message", payload: Data([1]), recipientUserIDs: [], groupMembershipRevision: 1)
+            roomSequence: 14, projectionKind: "message",
+            payload: try TestWirePayloads.roomAcceptedData(roomID: f.room.uuidValue!, roomSequence: 14),
+            recipientUserIDs: [], groupMembershipRevision: 1)
         #expect(await ingress.applyRoomSubscription(f.delivery(6, authorization: 2, .broadcast(after)),
             authenticatedServiceID: "owner", sourceShardID: "rooms") == .appliedThrough(6))
         #expect(requested.writer.bodyFrames == [[11, 12]])
@@ -1179,7 +1183,7 @@ struct GatewayRoomSubscriptionRegistryTests {
     @Test("heartbeat progress cannot query multiple or malformed room scopes")
     func heartbeatRejectsUnboundedProgress() async throws {
         let f = try RegistryFixture(), socket = try await f.socket()
-        var progress = IMGroupEventProgress(); progress.roomID = f.room.rawValue
+        var progress = IMGroupEventProgress(); progress.roomID = try f.room.requireWireBytes()
         progress.scopeGeneration = 1
         var request = IMEnvelope(); request.requestID = 3
         request.protocolVersion = IMProtocolVersion.current
@@ -1258,7 +1262,9 @@ private struct RegistryFixture: Sendable {
     }
     func event(_ sequence: UInt64) -> RealtimeRoomEvent {
         .init(roomID: room, highWatermark: sequence, sourceEventID: EventID(uuid: UUID()), roomSequence: sequence,
-            projectionKind: "message", payload: Data([1]), recipientUserIDs: [user])
+            projectionKind: "message",
+            payload: try! TestWirePayloads.roomAcceptedData(roomID: room.uuidValue!, roomSequence: sequence),
+            recipientUserIDs: [user])
     }
     func socket(holdReady: Bool = false, refuseFirstRecovering: Bool = false) async throws -> RegistrySocket {
         let device = DeviceID(uuid: UUID()), connection = UUID()
@@ -1275,11 +1281,11 @@ private struct RegistryFixture: Sendable {
             foregroundWriter: transport.writer)
         try #require(attached)
         let version = UInt8(IMProtocolVersion.current)
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-        auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+        auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
         return .init(stream: stream, connectionID: connection, writer: writer)
     }
@@ -1355,7 +1361,7 @@ private actor RegistrySocketWriter {
                 value.ready.append(state.highWatermark)
             case .groupEventAvailable(let event):
                 if !event.liveEvents.isEmpty { value.bodyFrames.append(event.liveEvents.map(\.roomSequence)) }
-                else if !event.eventPayload.isEmpty { value.bodyFrames.append([event.roomSequence]) }
+                else if event.hasSingleEvent { value.bodyFrames.append([event.singleEvent.roomSequence]) }
                 else { value.hints.append(event.highWatermark) }
             default: break
             }

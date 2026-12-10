@@ -59,7 +59,7 @@ struct GatewaySlowTLSTests {
             }
             // Authentication is a local fixture; notification bytes traverse the
             // actual production NIO handler, TLS encryption and loopback sockets.
-            let handshakeDeviceID = UUID().uuidString
+            let handshakeDeviceID = UUID().wireBytes
             var hello = IMEnvelope(); hello.requestID = 1
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
@@ -133,7 +133,7 @@ private final class PauseAfterTLSHandshake: ChannelInboundHandler {
 
 private struct SlowTLSAuthenticator: GatewayAuthenticator {
     func authenticateSession(accessToken: String, deviceID: DeviceID) async throws -> GatewayAuthentication {
-        try .init(userID: .init("slow-tls-user"), expiresAt: nil)
+        try .init(userID: .init("00000000-0000-0000-0000-000000000a01"), expiresAt: nil)
     }
 }
 private struct SlowTLSCommands: GatewayCommandHandler {

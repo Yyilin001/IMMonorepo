@@ -18,8 +18,7 @@ struct RoomSubscriptionCoordinatorTests {
         let run = Task { try await owner.run(connectionID: UUID()) }
         let room = RoomID(uuid: UUID())
         for sequence in outOfOrder ? [8, 10, 9] : [8, 9, 10] {
-            let event = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString),
-                roomSequence: UInt64(sequence), projectionKind: "message", payload: Data([1]))
+            let event = try makeSubscriptionGroupEvent(room: room, sequence: UInt64(sequence))
             await wire.emitGroup(room: room, watermark: 10, events: [event])
         }
         try await Task.sleep(for: .milliseconds(180))
@@ -37,8 +36,7 @@ struct RoomSubscriptionCoordinatorTests {
         let run = Task { try await owner.run(connectionID: UUID()) }
         let room = RoomID(uuid: UUID())
         for sequence in [10, 12] {
-            let event = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString),
-                roomSequence: UInt64(sequence), projectionKind: "message", payload: Data([1]))
+            let event = try makeSubscriptionGroupEvent(room: room, sequence: UInt64(sequence))
             await wire.emitGroup(room: room, watermark: 12, events: [event])
         }
         try await Task.sleep(for: .milliseconds(160))
@@ -78,14 +76,12 @@ struct RoomSubscriptionCoordinatorTests {
             receiveAccountEvent: { await consumer.apply($0) }, recoverAccountEvent: { await consumer.recover($0) })
         let room = RoomID(uuid: UUID())
         let first = Task { try await owner.run(connectionID: UUID()) }
-        let future = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString),
-            roomSequence: 10, projectionKind: "message", payload: Data([1]))
+        let future = try makeSubscriptionGroupEvent(room: room, sequence: 10)
         await wire.emitGroup(room: room, watermark: 10, events: [future])
         while await consumer.receivedCount == 0 { await Task.yield() }
         first.cancel(); _ = await first.result
         let second = Task { try await owner.run(connectionID: UUID()) }
-        let next = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString),
-            roomSequence: 8, projectionKind: "message", payload: Data([1]))
+        let next = try makeSubscriptionGroupEvent(room: room, sequence: 8)
         await wire.emitGroup(room: room, watermark: 8, events: [next])
         try await Task.sleep(for: .milliseconds(160))
         #expect(await consumer.cursor == 8)
@@ -128,7 +124,7 @@ struct RoomSubscriptionCoordinatorTests {
     @Test("installation has a fixed baseline and later hints do not reinstall it")
     func installedBaselineSurvivesHints() async throws {
         let wire = SubscriptionWire()
-        let room = try RoomID("baseline-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000101")
         let cursor = SubscriptionCommittedCursor()
         let owner = RoomSubscriptionCoordinator(subscriptions: wire, activity: wire,
             groupEvents: wire, activityEvents: wire, isAuthorized: { _ in true },
@@ -160,7 +156,7 @@ struct RoomSubscriptionCoordinatorTests {
 
     @Test("periodic activity refresh preserves the installed room recovery identity")
     func activityRefreshDoesNotScheduleHistoryPull() async throws {
-        let wire = SubscriptionWire(), room = try RoomID("activity-refresh-room")
+        let wire = SubscriptionWire(), room = try RoomID("00000000-0000-4000-8000-000000000102")
         let ticks = SubscriptionRefreshCounter()
         let owner = RoomSubscriptionCoordinator(subscriptions: wire, activity: wire,
             groupEvents: wire, activityEvents: wire, isAuthorized: { _ in await ticks.advance(); return true },
@@ -190,7 +186,7 @@ struct RoomSubscriptionCoordinatorTests {
     @Test("two scenes share subscriptions and only the final token unsubscribes")
     func scenesShareWireSubscriptions() async throws {
         let wire = SubscriptionWire()
-        let room = try RoomID("shared-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000103")
         let owner = makeOwner(wire)
         let first = try await owner.acquire(roomID: room, channels: [.roomEvents, .typing, .presence])
         let second = try await owner.acquire(roomID: room, channels: [.roomEvents, .typing, .presence])
@@ -216,7 +212,7 @@ struct RoomSubscriptionCoordinatorTests {
     @Test("reconnect retains the room intent and resets transient leases", arguments: [false, true])
     func reconnectReconcilesWithoutClosingScene(overlap: Bool) async throws {
         let wire = SubscriptionWire()
-        let room = try RoomID("open-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000104")
         let owner = makeOwner(wire)
         let lease = try await owner.acquire(roomID: room, channels: [.roomEvents, .typing, .presence])
         let oldGeneration = UUID()
@@ -250,7 +246,7 @@ struct RoomSubscriptionCoordinatorTests {
     func failedSubscribeKeepsIntent() async throws {
         let wire = SubscriptionWire(failFirstRoomSubscription: true)
         let owner = makeOwner(wire)
-        let lease = try await owner.acquire(roomID: .init("retry-room"), channels: [.roomEvents])
+        let lease = try await owner.acquire(roomID: .init("00000000-0000-4000-8000-000000000105"), channels: [.roomEvents])
         let run = Task { try await owner.run(connectionID: UUID()) }
         var snapshots = lease.updates.makeAsyncIterator()
         _ = try await next(&snapshots) { $0.state == .subscribed }
@@ -265,7 +261,7 @@ struct RoomSubscriptionCoordinatorTests {
         let authority = SubscriptionAuthority()
         let wire = SubscriptionWire()
         let owner = makeOwner(wire, authority: authority)
-        let lease = try await owner.acquire(roomID: .init("revoked-room"), channels: [.roomEvents, .typing])
+        let lease = try await owner.acquire(roomID: .init("00000000-0000-4000-8000-000000000106"), channels: [.roomEvents, .typing])
         let run = Task { try await owner.run(connectionID: UUID()) }
         var snapshots = lease.updates.makeAsyncIterator()
         _ = try await next(&snapshots) { $0.state == .subscribed }
@@ -288,7 +284,7 @@ struct RoomSubscriptionCoordinatorTests {
     func oldTokenDoesNotRemoveReplacement() async throws {
         let wire = SubscriptionWire()
         let owner = makeOwner(wire)
-        let room = try RoomID("replacement-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000107")
         let old = try await owner.acquire(roomID: room, channels: [.roomEvents])
         let run = Task { try await owner.run(connectionID: UUID()) }
         var oldSnapshots = old.updates.makeAsyncIterator()
@@ -309,7 +305,7 @@ struct RoomSubscriptionCoordinatorTests {
     func typingRenewalsAreConnectionScoped() async throws {
         let wire = SubscriptionWire()
         let owner = makeOwner(wire)
-        let room = try RoomID("outgoing-typing")
+        let room = try RoomID("00000000-0000-4000-8000-000000000108")
         let lease = try await owner.acquire(roomID: room, channels: [.typing])
         let oldID = UUID()
         let firstRun = Task { try await owner.run(connectionID: oldID) }
@@ -339,18 +335,18 @@ struct RoomSubscriptionCoordinatorTests {
     func retainedMetadataPreservesFuturePayload() async throws {
         let wire = SubscriptionWire()
         let owner = makeOwner(wire)
-        let room = try RoomID("payload-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000109")
         let lease = try await owner.acquire(roomID: room, channels: [.roomEvents])
         let run = Task { try await owner.run(connectionID: UUID()) }
         var snapshots = lease.updates.makeAsyncIterator()
         _ = try await next(&snapshots) { $0.state == .subscribed }
-        let event = try ClientGroupEvent(sourceEventID: try .init(UUID().uuidString), roomSequence: 8, projectionKind: "message", payload: Data([1]))
+        let event = try makeSubscriptionGroupEvent(room: room, sequence: 8, text: "live-8")
         await wire.emitGroup(room: room, watermark: 8, events: [event])
         let payload = try await next(&snapshots) { $0.wake?.highWatermark == 8 }
         #expect(payload.wake?.liveEvents == [event])
         await wire.emitGroup(room: room, watermark: 9)
         _ = try await next(&snapshots) { $0.wake?.highWatermark == 9 }
-        let later = try ClientGroupEvent(sourceEventID: try .init(UUID().uuidString), roomSequence: 10, projectionKind: "message", payload: Data([2]))
+        let later = try makeSubscriptionGroupEvent(room: room, sequence: 10, text: "live-10")
         await wire.emitGroup(room: room, watermark: 10, events: [later])
         let resumed = try await next(&snapshots) { $0.wake?.highWatermark == 10 }
         #expect(resumed.wake?.liveEvents == [event, later])
@@ -363,7 +359,7 @@ struct RoomSubscriptionCoordinatorTests {
     func lateAcknowledgementDuringReplacement() async throws {
         let wire = SubscriptionWire(blockFirstRoomSubscription: true)
         let owner = makeOwner(wire)
-        let room = try RoomID("delayed-room")
+        let room = try RoomID("00000000-0000-4000-8000-000000000110")
         let old = try await owner.acquire(roomID: room, channels: [.roomEvents])
         let firstRun = Task { try await owner.run(connectionID: UUID()) }
         await wire.waitFor("subscribe-room", count: 1)
@@ -395,6 +391,18 @@ struct RoomSubscriptionCoordinatorTests {
     private func next(_ iterator: inout AsyncStream<RoomSubscriptionSnapshot>.Iterator, matching: (RoomSubscriptionSnapshot) -> Bool) async throws -> RoomSubscriptionSnapshot {
         while let snapshot = await iterator.next() { if matching(snapshot) { return snapshot } }
         throw CancellationError()
+    }
+    private func makeSubscriptionGroupEvent(room: RoomID, sequence: UInt64, text: String = "live") throws -> ClientGroupEvent {
+        var payload = IMRoomEventPayload()
+        payload.messageAccepted.roomID = try room.requireWireBytes()
+        payload.messageAccepted.roomSequence = sequence
+        payload.messageAccepted.messageID = UUID().wireBytes
+        payload.messageAccepted.messageRevision = 1
+        payload.messageAccepted.senderUserID = UUID().wireBytes
+        payload.messageAccepted.text = text
+        payload.messageAccepted.serverCreatedAtMs = 1_750_000_000_000
+        return try ClientGroupEvent(sourceEventID: .init(uuid: UUID()),
+            roomSequence: sequence, projectionKind: "message", payload: payload.serializedDeterministicData())
     }
 }
 
@@ -451,7 +459,7 @@ private actor SubscriptionWire: ClientGroupEventSubscriptionTransport, ClientLiv
     func setTyping(roomID: RoomID, isTyping: Bool) { record("set-typing") }
     func subscribePresence(roomID: RoomID) throws -> PresenceState {
         record("subscribe-presence")
-        return .init(roomID: roomID, targetUserID: try .init("peer"), isOnline: true, expiresAt: Date().addingTimeInterval(60))
+        return .init(roomID: roomID, targetUserID: try .init("00000000-0000-4000-8000-000000000111"), isOnline: true, expiresAt: Date().addingTimeInterval(60))
     }
     func unsubscribePresence(roomID: RoomID) { record("unsubscribe-presence") }
     func liveActivityPreferences() throws -> LiveActivityPreferences { throw CancellationError() }
@@ -488,7 +496,7 @@ private actor SubscriptionWire: ClientGroupEventSubscriptionTransport, ClientLiv
         else { pendingGroups.append(hint) }
     }
     func emitTyping(room: RoomID) throws {
-        let event = LiveActivityEvent.typing(.init(roomID: room, userID: try .init("peer"), isTyping: true, expiresAt: Date().addingTimeInterval(60)))
+        let event = LiveActivityEvent.typing(.init(roomID: room, userID: try .init("00000000-0000-4000-8000-000000000111"), isTyping: true, expiresAt: Date().addingTimeInterval(60)))
         if let waiter = activityWaiter { activityWaiter = nil; waiter.1.resume(returning: event) }
         else { pendingActivities.append(event) }
     }

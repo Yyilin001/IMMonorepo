@@ -1,39 +1,68 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
 @Suite("Complete edit replacement contract")
 struct MessageEditReplacementTests {
-    @Test("complete state and acceptance identity round trip while malformed envelopes fail", arguments: ["valid", "missing", "schema", "origin", "membership", "fractional", "sequence", "text", "media", "nullable", "withdrawn", "null", "room"])
+    @Test("complete state and acceptance identity round trip while malformed envelopes fail", arguments: ["valid", "missing", "schema", "origin", "membership", "revision_mismatch", "sequence", "text", "media", "entity", "withdrawn", "null", "room"])
     func validatesReplacement(_ defect: String) throws {
-        let message = UUID().uuidString, room = UUID().uuidString
-        var state: [String: Any] = ["event_type":"message.accepted", "message_id":message, "room_id":room, "room_sequence":1, "timeline_sequence":1, "sender_user_id":UUID().uuidString, "server_created_at_ms":1_750_000_000_000, "message_revision":3, "text":"current", "media_ids":[String](), "media_presentations":[String](), "mention_user_ids":[String](), "mentions_everyone":false, "entities":[String](), "reply_to_message_id":NSNull(), "forwarded_from_message_id":NSNull(), "forwarded_from_user_id":NSNull()]
-        var replacement: [String: Any] = ["schema_version":1, "accepted_event_id":UUID().uuidString, "accepted_membership_revision":0]
-        var event: [String: Any] = ["message_id":message, "room_id":room, "room_sequence":3, "message_revision":3, "text":"current", "entities":[String]()]
+        let message = UUID().wireBytes, room = UUID().wireBytes
+        var state = IMRoomMessageAcceptedPayload()
+        state.messageID = message
+        state.roomID = room
+        state.roomSequence = 1
+        state.timelineSequence = 1
+        state.senderUserID = UUID().wireBytes
+        state.serverCreatedAtMs = 1_750_000_000_000
+        state.messageRevision = 3
+        state.text = "current"
+
+        var replacement = IMRoomMessageEditReplacement()
+        replacement.schemaVersion = 1
+        replacement.acceptedEventID = UUID().wireBytes
+        replacement.acceptedMembershipRevision = 0
+
+        var edited = IMRoomMessageEditedPayload()
+        edited.messageID = message
+        edited.roomID = room
+        edited.roomSequence = 3
+        edited.messageRevision = 3
+        edited.text = "current"
+
         switch defect {
-        case "schema": replacement["schema_version"] = 2
-        case "origin": replacement["accepted_event_id"] = ""
-        case "membership": replacement["accepted_membership_revision"] = -1
-        case "fractional": event["message_revision"] = 3.5
-        case "sequence": event["room_sequence"] = 1
-        case "text": state["text"] = "other"
-        case "media": state.removeValue(forKey: "media_presentations")
-        case "nullable": state.removeValue(forKey: "reply_to_message_id")
-        case "withdrawn": state["is_withdrawn"] = true
-        case "room": state["room_id"] = UUID().uuidString
+        case "schema": replacement.schemaVersion = 2
+        case "origin": replacement.acceptedEventID = Data()
+        case "membership": replacement.acceptedMembershipRevision = UInt64(Int64.max) + 1
+        case "revision_mismatch": edited.messageRevision = 4
+        case "sequence": edited.roomSequence = 1
+        case "text": state.text = "other"
+        case "media": state.mediaIds = [UUID().wireBytes]
+        case "entity":
+            var invalidEntity = IMMessageEntity()
+            invalidEntity.offsetUtf16 = 0
+            invalidEntity.lengthUtf16 = 3
+            invalidEntity.kind = .unspecified
+            edited.entities = [invalidEntity]
+        case "withdrawn": state.isWithdrawn = true
+        case "room": state.roomID = UUID().wireBytes
         default: break
         }
-        replacement["state"] = state
+        if defect != "null" {
+            replacement.state = state
+        }
         if defect != "missing" {
-            event["replacement"] = defect == "null" ? NSNull() : replacement
+            edited.replacement = replacement
         }
         if defect == "valid" {
-            let parsed = try MessageEditReplacement.decode(in: event)
+            let parsed = try MessageEditReplacement.decode(from: edited)
             #expect(parsed.state.messageRevision == 3 && parsed.state.acceptedRoomSequence == 1)
-            #expect(try JSONDecoder().decode(MessageEditReplacement.self, from: Data(parsed.encodedJSON().utf8)) == parsed)
+            var reencoded = edited
+            reencoded.replacement = try parsed.toWirePayload()
+            #expect(try MessageEditReplacement.decode(from: reencoded) == parsed)
         } else {
-            #expect(throws: MessageProjectionStateError.invalidPayload) { _ = try MessageEditReplacement.decode(in: event) }
+            #expect(throws: MessageProjectionStateError.invalidPayload) { _ = try MessageEditReplacement.decode(from: edited) }
         }
     }
 }

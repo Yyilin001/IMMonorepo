@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 消息编辑的 PostgreSQL 实现。
@@ -97,7 +98,7 @@ package struct PostgresMessageEditPersistence: Sendable {
             entities: []
         )
         guard previousProjectionState.originEventID == acceptance.eventID else { throw MessageEditStoreError.corruptPersistenceState }
-        let replacementJSON = try MessageEditReplacement(state: editedProjectionState, acceptance: acceptance).encodedJSON()
+        let replacementWire = try MessageEditReplacement(state: editedProjectionState, acceptance: acceptance).toWirePayload()
         // 新响应和事件载荷使用 PostgreSQL 解码后的时间戳；
         // 所有存储绑定仍使用原始时钟值。
         guard let timestamp = try await sql.raw("UPDATE im.rooms SET room_sequence = \(bind: nextSequence) WHERE room_id = \(bind: roomID) RETURNING \(bind: now)::timestamptz AS created_at").first(decoding: EditCommittedTimestampRow.self) else { throw MessageEditStoreError.corruptPersistenceState }
@@ -119,7 +120,20 @@ package struct PostgresMessageEditPersistence: Sendable {
         }
         try await sql.raw("UPDATE im.room_admission SET command_window_used = \(bind: nextRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageEditStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageEditStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)").run()
         try await sql.raw("UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageEditStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageEditStoreError.corruptPersistenceState))").run()
-        try await sql.raw("INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at) VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: nextSequence), 'message.edited', \(bind: actorID), jsonb_build_object('event_type', 'message.edited', 'room_id', \(bind: roomID.uuidString), 'room_sequence', \(bind: nextSequence), 'message_id', \(bind: messageID.uuidString), 'message_revision', \(bind: nextRevision), 'text', \(bind: command.text), 'entities', '[]'::jsonb, 'replacement', \(bind: replacementJSON)::jsonb, 'actor_user_id', \(bind: actorID.uuidString), 'server_created_at_ms', \(bind: createdAtMilliseconds)), \(bind: room.membershipRevision), \(bind: now))").run()
+        var editEventPayload = IMRoomEventPayload()
+        editEventPayload.messageEdited = .with {
+            $0.roomID = roomID.wireBytes
+            $0.roomSequence = UInt64(nextSequence)
+            $0.messageID = messageID.wireBytes
+            $0.messageRevision = UInt64(nextRevision)
+            $0.text = command.text
+            $0.entities = []
+            $0.actorUserID = actorID.wireBytes
+            $0.serverCreatedAtMs = createdAtMilliseconds
+            $0.replacement = replacementWire
+        }
+        let editPayloadBytes = try editEventPayload.serializedDeterministicData()
+        try await sql.raw("INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at, message_id, message_revision) VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: nextSequence), 'message.edited', \(bind: actorID), \(bind: editPayloadBytes), \(bind: room.membershipRevision), \(bind: now), \(bind: messageID), \(bind: nextRevision))").run()
         try await PostgresMessageProjectionStateRepository().persist(
             try .init(
                 state: editedProjectionState,

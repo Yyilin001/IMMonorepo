@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// PostgreSQL 群引导事务。
@@ -246,16 +247,26 @@ public struct PostgresGroupMessagingStore: Sendable {
                 roomID: createdRoomID, now: now, sql: sql
             )
 
+            var createdWire = IMGroupCreatedPayload()
+            createdWire.roomID = createdRoomID.wireBytes
+            createdWire.ownerUserID = input.actorID.wireBytes
+            createdWire.title = input.title
+            createdWire.capacityClass = RealtimeWirePrimitivesCodec.encode(capacityClass: input.capacityClass)
+            createdWire.membershipRevision = 1
+            createdWire.createdAtMs = createdAtMilliseconds
+            var roomEventPayload = IMRoomEventPayload()
+            roomEventPayload.groupCreated = createdWire
+            let roomPayloadBytes = try roomEventPayload.serializedDeterministicData()
+            var personalEventPayload = IMPersonalSyncPayload()
+            personalEventPayload.groupCreated = createdWire
+            let personalPayloadBytes = try personalEventPayload.serializedDeterministicData()
+
             try await sql.raw("""
                 INSERT INTO im.room_events
                     (event_id, room_id, room_sequence, event_type, actor_user_id, payload,
                      committed_membership_revision, created_at)
                 VALUES (\(bind: createdEventID), \(bind: createdRoomID), 1, 'room.created', \(bind: input.actorID),
-                        jsonb_build_object('event_type', 'room.created', 'room_id', \(bind: createdRoomID.uuidString),
-                                           'owner_user_id', \(bind: input.actorID.uuidString), 'title', \(bind: input.title),
-                                           'capacity_class', \(bind: input.capacityClass.rawValue),
-                                           'membership_revision', 1,
-                                           'created_at_ms', \(bind: createdAtMilliseconds)),
+                        \(bind: roomPayloadBytes),
                         1, \(bind: now))
                 """).run()
             // 会话发现属于每个初始成员的个人状态，不再借用公共消息扇出计划。
@@ -263,7 +274,7 @@ public struct PostgresGroupMessagingStore: Sendable {
             try await sql.raw("""
                 INSERT INTO im.user_state_event_outbox
                     (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
-                SELECT event.event_id, member.user_id, 'room', event.payload, event.created_at, event.created_at, event.room_id
+                SELECT event.event_id, member.user_id, 'room', \(bind: personalPayloadBytes), event.created_at, event.created_at, event.room_id
                 FROM im.room_events AS event
                 JOIN im.room_memberships AS member ON member.room_id = event.room_id
                 WHERE event.event_id = \(bind: createdEventID) AND member.left_revision IS NULL

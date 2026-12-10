@@ -19,27 +19,18 @@ struct ClientProfileInvalidation: Equatable, Sendable {
     /// - Throws: 投影类型不符、载荷无法解码、修订或状态取值未知、用户标识非法时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let userID: String
-            let minimumRevision: UInt64
-            let profileState: String
-            enum CodingKeys: String, CodingKey {
-                case userID = "user_id"
-                case minimumRevision = "minimum_profile_revision"
-                case profileState = "profile_state"
-            }
-        }
-        guard record.projectionKind == "profile_invalidation",
-              let wire = try? JSONDecoder().decode(Wire.self, from: record.payload),
-              let revision = ProfileRevision(rawValue: wire.minimumRevision),
-              let state = ProfileState(rawValue: wire.profileState), state != .active
-        else { throw ClientProjectionError.invalidMessagePayload }
-        do {
-            userID = try .init(wire.userID)
-            minimumRevision = revision
-            self.state = state
-        } catch {
+        guard record.projectionKind == "profile_invalidation" else {
             throw ClientProjectionError.invalidMessagePayload
         }
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .profileInvalidation(let wire)? = envelope.kind,
+              let revision = ProfileRevision(rawValue: wire.minimumProfileRevision),
+              let parsedState = RealtimeWirePrimitivesCodec.decode(profileState: wire.profileState),
+              parsedState != .active,
+              let parsedUserID = try? UserID(wireBytes: wire.userID)
+        else { throw ClientProjectionError.invalidMessagePayload }
+        userID = parsedUserID
+        minimumRevision = revision
+        state = parsedState
     }
 }

@@ -18,10 +18,11 @@ struct ActorRoomQueryExecutorIntegrationTests {
         try await withActorQueryDatabase { database, sql in
             let room = UUID(), actor = UUID()
             try await seedRoom(sql: sql, room: room, actor: actor, sequence: 2)
+            let createdPayload = try TestWirePayloads.roomCreatedData(roomID: room, ownerUserID: actor)
             for sequence in 1...2 {
                 try await sql.raw("""
                     INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    VALUES (\(bind: UUID()),\(bind: room),\(bind: sequence),'room.created','{}'::jsonb,1,now())
+                    VALUES (\(bind: UUID()),\(bind: room),\(bind: sequence),'room.created',\(bind: createdPayload),1,now())
                     """).run()
             }
             try await withRoomActivation(database: database, roomID: .init(uuid: room),
@@ -67,10 +68,14 @@ struct ActorRoomQueryExecutorIntegrationTests {
             var inputs: [GroupEventPullBatchInput] = []
             for (ordinal, room) in [roomA, roomB].enumerated() {
                 try await seedRoom(sql: sql, room: room, actor: actor, sequence: 1)
-                let payload = "{\"text\":\"" + String(repeating: "x", count: 1000) + "\"}"
+                let payload = try TestWirePayloads.roomCreatedData(
+                    roomID: room,
+                    ownerUserID: actor,
+                    title: String(repeating: "x", count: 950)
+                )
                 try await sql.raw("""
                     INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                    VALUES (\(bind: UUID()),\(bind: room),1,'room.created',\(bind: payload)::jsonb,1,now())
+                    VALUES (\(bind: UUID()),\(bind: room),1,'room.created',\(bind: payload),1,now())
                     """).run()
                 inputs.append(try .init(ordinal: ordinal, query: .init(roomID: .init(uuid: room),
                     actorUserID: .init(uuid: actor), afterRoomSequence: 0, pageSize: 10)))
@@ -113,11 +118,25 @@ struct ActorRoomQueryExecutorIntegrationTests {
                        (\(bind: room), \(bind: rejoinedMember), 3, NULL)
                 """).run()
             let restricted = UUID(), shared = UUID(), next = UUID()
+            let restrictedPayload = try TestWirePayloads.roomCreatedData(roomID: room, ownerUserID: originalMember)
+            let sharedPayload = try TestWirePayloads.roomMembershipChangedData(
+                roomID: room,
+                targetUserID: newMember,
+                membershipRevision: 2,
+                ownerUserID: originalMember,
+                roomSequence: 2
+            )
+            let nextPayload = try TestWirePayloads.roomMemberMutedData(
+                roomID: room,
+                roomSequence: 3,
+                actorUserID: originalMember,
+                targetUserID: newMember
+            )
             try await sql.raw("""
                 INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                VALUES (\(bind: restricted),\(bind: room),1,'room.created','{"fixture":1}',1,now()),
-                       (\(bind: shared),\(bind: room),2,'membership_changed','{"fixture":2}',2,now()),
-                       (\(bind: next),\(bind: room),3,'member.muted','{"fixture":3}',3,now())
+                VALUES (\(bind: restricted),\(bind: room),1,'room.created',\(bind: restrictedPayload),1,now()),
+                       (\(bind: shared),\(bind: room),2,'membership_changed',\(bind: sharedPayload),2,now()),
+                       (\(bind: next),\(bind: room),3,'member.muted',\(bind: nextPayload),3,now())
                 """).run()
             let roomID = RoomID(uuid: room)
             try await withRoomActivation(database: database, roomID: roomID, shardID: "owner-a") { token in
@@ -141,7 +160,8 @@ struct ActorRoomQueryExecutorIntegrationTests {
                     tokens: [roomID: token], maximumBytes: 4096, sql: sql)
                 for ordinal in [0, 1, 2, 4] {
                     #expect(sameWindow.rows[ordinal]?.compactMap(\.eventID) == packed.rows[ordinal]?.compactMap(\.eventID))
-                    #expect(sameWindow.rows[ordinal]?.compactMap(\.payloadJSON) == packed.rows[ordinal]?.compactMap(\.payloadJSON))
+                    #expect(sameWindow.rows[ordinal]?.compactMap { $0.eventID == nil ? nil : try? $0.resolvePayloadData() }
+                        == packed.rows[ordinal]?.compactMap { $0.eventID == nil ? nil : try? $0.resolvePayloadData() })
                     #expect(sameWindow.metadata[ordinal]?.payloadBytes == packed.metadata[ordinal]?.payloadBytes)
                 }
             }

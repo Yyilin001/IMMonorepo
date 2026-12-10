@@ -47,11 +47,11 @@ struct GatewayJournalUserBaselineTests {
             requiredNotificationWriter: { _ in true }, scopedNotificationWriter: { await writer.write($0) },
             requiredNotificationClose: { transportClosed.withLock { $0 = true } })
         try #require(attached)
-        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+        var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-        auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+        auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
         let room = RoomID(uuid: UUID()), subject = UserID(uuid: UUID())
         let presence = PresenceState(roomID: room, targetUserID: subject, isOnline: true, expiresAt: Date().addingTimeInterval(30))

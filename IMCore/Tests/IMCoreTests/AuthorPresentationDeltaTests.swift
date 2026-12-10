@@ -1,20 +1,30 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
-@Suite("Ephemeral author delta recipient and payload contracts")
+@Suite("Ephemeral author delta recipient and binary payload contracts")
 struct AuthorPresentationDeltaTests {
     @Test("round trip preserves stream ordering and recipient-specific room proof")
     func roundTrip() throws {
         let value = try fixture()
         #expect(try AuthorPresentationDelta.decode(value.encoded()) == value)
-        for field in ["actorUserID", "deviceID"] {
-            var object = try #require(JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
-            object[field] = ["rawValue": UUID().uuidString]
-            #expect(throws: ResourceValidationError.invalidPresentationLease) {
-                try AuthorPresentationDelta.decode(JSONSerialization.data(withJSONObject: object))
-            }
+
+        let protoWire = try AuthorPresentationWireCodec.encode(delta: value)
+        #expect(try AuthorPresentationWireCodec.decode(delta: protoWire) == value)
+
+        var badActorWire = protoWire
+        badActorWire.actorUserID = UUID().wireBytes
+        #expect(throws: ResourceValidationError.invalidPresentationLease) {
+            _ = try AuthorPresentationWireCodec.decode(delta: badActorWire)
         }
+
+        var badDeviceWire = protoWire
+        badDeviceWire.deviceID = UUID().wireBytes
+        #expect(throws: ResourceValidationError.invalidPresentationLease) {
+            _ = try AuthorPresentationWireCodec.decode(delta: badDeviceWire)
+        }
+
         #expect(throws: ResourceValidationError.invalidPresentationLease) {
             try AuthorPresentationDelta(streamID: value.streamID, viewID: value.viewID, sequence: 0, actorUserID: value.actorUserID,
                 deviceID: value.deviceID, serverViewAgeMilliseconds: 0, batch: value.batch)
@@ -35,6 +45,8 @@ struct AuthorPresentationDeltaTests {
         let pending = try AuthorPresentationDelta(streamID: value.streamID, viewID: value.viewID, sequence: 1, actorUserID: value.actorUserID,
             deviceID: value.deviceID, serverViewAgeMilliseconds: 0, batch: batch, retryAfterMilliseconds: 1_000)
         #expect(try AuthorPresentationDelta.decode(pending.encoded()) == pending)
+        #expect(try AuthorPresentationWireCodec.decode(delta: AuthorPresentationWireCodec.encode(delta: pending)) == pending)
+
         let other = try ProfilePresentationBatchResponse(serverNowUnixMilliseconds: batch.serverNowUnixMilliseconds,
             results: [.unavailable(.init(userID: key.userID, context: .relationship))])
         let mixed = try ProfilePresentationBatchResponse(serverNowUnixMilliseconds: batch.serverNowUnixMilliseconds,
@@ -42,30 +54,35 @@ struct AuthorPresentationDeltaTests {
         let delta = try AuthorPresentationDelta(streamID: value.streamID, viewID: value.viewID, sequence: 1,
             actorUserID: value.actorUserID, deviceID: value.deviceID, serverViewAgeMilliseconds: 0, batch: mixed)
         #expect(try AuthorPresentationDelta.decode(delta.encoded()) == delta)
+        #expect(try AuthorPresentationWireCodec.decode(delta: AuthorPresentationWireCodec.encode(delta: delta)) == delta)
         #expect(Set(delta.batch.results.map(\.key)).count == 2)
     }
 
-    @Test("wire key order and caller byte mutations do not change an immutable delta")
+    @Test("caller byte mutations do not change an immutable delta")
     func encodedValueSemantics() throws {
         let value = try fixture(), original = try value.encoded()
         var callerBytes = original
         callerBytes[0] ^= 1
         #expect(try value.encoded() == original && callerBytes != original)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        let reordered = try AuthorPresentationDelta.decode(encoder.encode(value))
-        #expect(reordered == value)
-        #expect(try AuthorPresentationDelta.decode(reordered.encoded()) == value)
-        let fields = try #require(JSONSerialization.jsonObject(with: original) as? [String: Any])
-        #expect(fields["encodedPayload"] == nil)
+        #expect(throws: ResourceValidationError.invalidPresentationLease) {
+            _ = try AuthorPresentationDelta.decode(callerBytes)
+        }
+        let roundTripped = try AuthorPresentationDelta.decode(original)
+        #expect(roundTripped == value)
+        #expect(try roundTripped.encoded() == original)
     }
 
-    @Test("raw and decoded item budgets both reject oversized deltas")
+    @Test("raw and decoded item budgets both reject oversized or trailing deltas")
     func limits() throws {
         let value = try fixture()
-        var object = try #require(JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
-        object["unknownField"] = String(repeating: "x", count: AuthorPresentationDelta.maximumEncodedBytes)
+        var trailing = try value.encoded()
+        trailing.append(0xFF)
         #expect(throws: ResourceValidationError.invalidPresentationLease) {
-            try AuthorPresentationDelta.decode(JSONSerialization.data(withJSONObject: object))
+            _ = try AuthorPresentationDelta.decode(trailing)
+        }
+        let oversized = Data(repeating: 0x41, count: AuthorPresentationDelta.maximumEncodedBytes + 1)
+        #expect(throws: ResourceValidationError.invalidPresentationLease) {
+            _ = try AuthorPresentationDelta.decode(oversized)
         }
         let entries = (0..<17).map { _ in ProfilePresentationBatchEntry.unavailable(
             .init(userID: .init(uuid: UUID()), context: .relationship)) }
@@ -85,11 +102,11 @@ struct AuthorPresentationDeltaTests {
                     actorUserID: value.actorUserID, deviceID: value.deviceID,
                     serverViewAgeMilliseconds: age, batch: value.batch)
             }
-        }
-        var fields = try #require(JSONSerialization.jsonObject(with: value.encoded()) as? [String: Any])
-        fields.removeValue(forKey: "serverViewAgeMilliseconds")
-        #expect(throws: (any Error).self) {
-            try AuthorPresentationDelta.decode(JSONSerialization.data(withJSONObject: fields))
+            var wire = try AuthorPresentationWireCodec.encode(delta: value)
+            wire.serverViewAgeMs = age
+            #expect(throws: ResourceValidationError.invalidPresentationLease) {
+                _ = try AuthorPresentationWireCodec.decode(delta: wire)
+            }
         }
     }
 

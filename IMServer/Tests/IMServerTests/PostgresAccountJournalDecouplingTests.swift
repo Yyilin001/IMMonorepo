@@ -4,7 +4,9 @@
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 extension PostgresRoomWriteStoreIntegrationTests {
@@ -57,8 +59,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.user_projection_ready", on: sql) == 1)
             #expect(try await worker.runOnce().appliedRecordCount == 1)
             #expect(try await count("im.user_projection_ready", on: sql) == 0)
-            let heads = try await sql.raw("SELECT (payload->>'room_sequence')::bigint AS value FROM im.user_projection_versions WHERE projection_kind='room_head' AND valid_to_sequence IS NULL").all(decoding: JournalCount.self)
-            #expect(heads.map(\.value) == [2])
+            let heads = try await sql.raw("SELECT payload FROM im.user_projection_versions WHERE projection_kind='room_head' AND valid_to_sequence IS NULL").all(decoding: JournalPayloadRow.self)
+            #expect(try heads.map { Int64(try IMPersonalSyncPayload(serializedBytes: $0.payload).roomHead.roomSequence) } == [2])
         }
     }
 
@@ -129,13 +131,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let worker = PostgresUserProjectionWorker(database: database)
             #expect(try await worker.runOnce().appliedRecordCount == 12)
             #expect(try await worker.runOnce().appliedRecordCount == 12)
-            let versions = try await sql.raw("""
-                SELECT count(*)::bigint AS value FROM im.user_projection_versions
+            let versionRows = try await sql.raw("""
+                SELECT valid_from_sequence, valid_to_sequence, payload FROM im.user_projection_versions
                 WHERE projection_kind='room_head'
-                  AND valid_from_sequence=(payload->>'room_sequence')::bigint
-                  AND (valid_to_sequence=valid_from_sequence+1 OR (valid_from_sequence=12 AND valid_to_sequence IS NULL))
-                """).first(decoding: JournalCount.self)
-            #expect(versions?.value == 24)
+                """).all(decoding: JournalVersionRow.self)
+            let validVersionCount = try versionRows.filter { row in
+                let seq = Int64(try IMPersonalSyncPayload(serializedBytes: row.payload).roomHead.roomSequence)
+                return row.valid_from_sequence == seq
+                    && (row.valid_to_sequence == row.valid_from_sequence + 1
+                        || (row.valid_from_sequence == 12 && row.valid_to_sequence == nil))
+            }.count
+            #expect(validVersionCount == 24)
             #expect(try await count("im.user_projection_effects WHERE projection_kind='room_head'", on: sql) == 0)
             try await sql.raw("""
                 DELETE FROM im.user_sync_log
@@ -152,21 +158,27 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
             let resolvedFact = try journalTestFact(sequence: 14, room: room)
             let event = try accountRoomChangeEvent(resolvedFact, userID: user)
-            var alternate = try #require(JSONSerialization.jsonObject(with: Data(event.payloadJSON.utf8)) as? [String: Any])
-            alternate["is_mention"] = true
+            var alternate = try IMPersonalSyncPayload(serializedBytes: event.payload)
+            alternate.roomHead.isMention = true
             let projection = try await projector.projectResolved(event,
-                projectionPayload: JSONSerialization.data(withJSONObject: alternate))
+                projectionPayload: try alternate.serializedDeterministicData())
             let replayed = try await projector.projectResolved(event)
             #expect(projection.sequence == 14 && replayed.sequence == 14)
-            let applied = try #require(JSONSerialization.jsonObject(with: Data(projection.payloadJSON.utf8)) as? NSDictionary)
-            let recovered = try #require(JSONSerialization.jsonObject(with: Data(replayed.payloadJSON.utf8)) as? NSDictionary)
-            #expect(applied.isEqual(to: alternate))
+            let applied = try IMPersonalSyncPayload(serializedBytes: projection.payload)
+            let recovered = try IMPersonalSyncPayload(serializedBytes: replayed.payload)
+            #expect(applied == alternate)
             #expect(recovered == applied)
             #expect(try await count("im.user_state_event_receipts WHERE projection_payload IS NOT NULL", on: sql) == 1)
         }
     }
 }
 private struct JournalCount: Decodable { let value: Int64 }
+private struct JournalPayloadRow: Decodable { let payload: Data }
+private struct JournalVersionRow: Decodable {
+    let valid_from_sequence: Int64
+    let valid_to_sequence: Int64?
+    let payload: Data
+}
 private struct JournalScanCount: Decodable {
     let relname: String
     let seq_scan: Int64

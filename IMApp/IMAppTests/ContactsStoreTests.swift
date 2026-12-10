@@ -357,7 +357,7 @@ struct ContactsStoreTests {
             await reader.waitForRequest()
             #expect(store.friends.count == 1)
             let record = try ClientSyncRecord(sequence: 2, sourceEventID: .init(UUID().uuidString), projectionKind: "relationship",
-                payload: JSONSerialization.data(withJSONObject: ["target_user_id": target.rawValue, "state": "none", "updated_at_ms": 1_750_100_000_000]))
+                payload: testPersonalSyncPayloadData(projectionKind: "relationship", ["target_user_id": target.rawValue, "state": "none", "updated_at_ms": 1_750_100_000_000]))
             _ = try await local.apply(.init(generation: 1, records: [record], nextSyncToken: .init("revoked"), receipt: .init("revoked-receipt"), hasMore: false, capabilityProfile: "base"))
             await reader.waitForCancellation()
             try await waitForContactLayout { store.state == .loaded && store.friends.isEmpty }
@@ -458,7 +458,7 @@ struct ContactsStoreTests {
                 var payload: [String: Any] = ["target_user_id": identity.userID.rawValue, "state": group == 0 ? "accepted" : "pending", "updated_at_ms": 1_750_000_000_000 + index * 1_000]
                 if group != 0 { payload["requested_by_user_id"] = group == 1 ? identity.userID.rawValue : current.rawValue }
                 next += 1
-                records.append(try .init(sequence: next, sourceEventID: .init(UUID().uuidString), projectionKind: "relationship", payload: JSONSerialization.data(withJSONObject: payload)))
+                records.append(try .init(sequence: next, sourceEventID: .init(UUID().uuidString), projectionKind: "relationship", payload: testPersonalSyncPayloadData(projectionKind: "relationship", payload)))
                 profiles.append(.profile(key: .init(userID: identity.userID, context: .relationship), view: try .init(userID: identity.userID, publicIdentity: identity, avatar: nil, state: .active, revision: revision, visibilityRevision: revision)))
             }
             _ = try await local.apply(.init(generation: 1, records: records, nextSyncToken: .init("seed-\(next)"), receipt: .init("receipt-\(next)"), hasMore: false, capabilityProfile: "base"))

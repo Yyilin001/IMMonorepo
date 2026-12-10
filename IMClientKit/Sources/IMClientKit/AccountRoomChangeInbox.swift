@@ -27,8 +27,8 @@ struct AccountRoomChangeInbox: Sendable {
         }
     }
 
-    mutating func begin(epoch raw: String) throws {
-        guard let parsed = UUID(uuidString: raw) else {
+    mutating func begin(epoch raw: Data) throws {
+        guard let parsed = try? UUID(wireBytes: raw) else {
             throw AccountRoomChangeError.invalidNotification
         }
         switch state {
@@ -41,7 +41,7 @@ struct AccountRoomChangeInbox: Sendable {
 
     mutating func accept(_ reset: IMAccountRoomResyncRequired) throws {
         guard let epoch else { throw AccountRoomChangeError.notStarted }
-        guard UUID(uuidString: reset.connectionEpoch) == epoch else { throw AccountRoomChangeError.wrongEpoch }
+        guard (try? UUID(wireBytes: reset.connectionEpoch)) == epoch else { throw AccountRoomChangeError.wrongEpoch }
         guard case .active = state else { return }
         state = .pending(epoch)
     }

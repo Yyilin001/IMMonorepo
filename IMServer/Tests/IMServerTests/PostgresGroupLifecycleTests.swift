@@ -3,7 +3,9 @@
 @testable import IMServerInfrastructure
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 extension PostgresRoomWriteStoreIntegrationTests {
@@ -33,11 +35,18 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let delivery = UserStateEventWorker(outbox: outbox, projector: projector, now: { now.addingTimeInterval(1) })
                 let snapshots = PostgresUserProjectionWorker(database: database)
                 for user in [senderUUID, memberTwoUUID, memberThreeUUID] {
+                    let grantPayload = try TestWirePayloads.personalMembershipChangedData(
+                        roomID: roomUUID,
+                        action: .add,
+                        targetUserID: user,
+                        membershipRevision: 1,
+                        ownerUserID: senderUUID,
+                        title: "集成测试群",
+                        capacityClass: mode == .large ? .large : .standard,
+                        createdAtMs: 1_750_000_000_000
+                    )
                     let grant = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: user), kind: .membership,
-                        payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": roomUUID.uuidString,
-                            "target_user_id": user.uuidString, "action": "add", "membership_revision": 1,
-                            "title": "集成测试群", "owner_user_id": senderUUID.uuidString,
-                            "capacity_class": mode.rawValue, "created_at_ms": 1_750_000_000_000]), createdAt: now)
+                        payload: grantPayload, createdAt: now)
                     _ = try await projector.project(grant)
                 }
 
@@ -54,7 +63,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let report = try await snapshots.runOnce(now: Date())
                     #expect(report.appliedRecordCount == 2 && report.failedRecordCount == 0)
                 }
-                #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_projection_versions WHERE valid_to_sequence IS NULL AND projection_kind='room' AND payload->>'viewer_membership_revision'='1' AND payload->>'owner_user_id'=\(bind: memberTwoUUID.uuidString)").first(decoding: CountRow.self)?.value == 3)
+                struct RoomVersionRow: Decodable { let payload: Data; let viewer_is_member: Bool? }
+                let transferredVersions = try await sql.raw("SELECT payload, viewer_is_member FROM im.user_projection_versions WHERE valid_to_sequence IS NULL AND projection_kind='room'").all(decoding: RoomVersionRow.self)
+                #expect(try transferredVersions.filter { row in
+                    let wire = try IMPersonalSyncPayload(serializedBytes: row.payload)
+                    return wire.ownershipTransferred.snapshotViewer.viewerMembershipRevision == 1
+                        && wire.ownershipTransferred.ownerUserID == memberTwoUUID.wireBytes
+                        && row.viewer_is_member == true
+                }.count == 3)
                 #expect(try await store.admit(intent(actor: senderID, action: .dissolve(expectedMembershipRevision: 2)), token: token) == .currentUnavailable(.current(.permissionDenied)))
                 #expect(try await store.admit(intent(actor: target, action: .dissolve(expectedMembershipRevision: 1)), token: token) == .currentUnavailable(.current(.revisionChanged(currentRevision: 2))))
                 let dissolveIntent = try intent(actor: target, action: .dissolve(expectedMembershipRevision: 2))
@@ -83,7 +99,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     applied += report.appliedRecordCount
                 }
                 #expect(applied == 3)
-                #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_projection_versions WHERE valid_to_sequence IS NULL AND projection_kind='room' AND payload->>'viewer_is_member'='false'").first(decoding: CountRow.self)?.value == 3)
+                let dissolvedVersions = try await sql.raw("SELECT payload, viewer_is_member FROM im.user_projection_versions WHERE valid_to_sequence IS NULL AND projection_kind='room'").all(decoding: RoomVersionRow.self)
+                #expect(try dissolvedVersions.filter { row in
+                    let wire = try IMPersonalSyncPayload(serializedBytes: row.payload)
+                    return !wire.groupDissolved.snapshotViewer.viewerIsMember && row.viewer_is_member == false
+                }.count == 3)
                 await #expect(throws: (any Error).self) { try await sql.raw("UPDATE im.rooms SET dissolved_at=NULL").run() }
                 await #expect(throws: (any Error).self) { try await sql.raw("UPDATE im.rooms SET frozen_at=NULL,frozen_by_user_id=NULL").run() }
                 let lateSend = try MessageSendOperationCommand(command: .init(roomID: roomID, senderUserID: target, clientMessageID: .init(uuid: UUID()), text: "after dissolution", limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)

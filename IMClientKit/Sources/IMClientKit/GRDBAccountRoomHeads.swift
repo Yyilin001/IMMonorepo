@@ -26,7 +26,26 @@ extension GRDBLocalSyncStore {
     /// in the caller's one SQLite transaction. This never grants room access.
     static func applyAccountRoomHead(_ record: ClientSyncRecord,
                                     target: ProjectionTableTarget = .live, db: Database) throws {
-        let head = try JSONDecoder().decode(AccountRoomHead.self, from: record.payload)
+        guard record.projectionKind == "room_head" else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .roomHead(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        let head: AccountRoomHead
+        do {
+            let roomID = try RoomID(wireBytes: wire.roomID)
+            if wire.hasMessageID { _ = try MessageID(wireBytes: wire.messageID) }
+            if wire.hasSenderUserID { _ = try UserID(wireBytes: wire.senderUserID) }
+            head = try AccountRoomHead(
+                roomID: roomID,
+                roomSequence: wire.roomSequence,
+                membershipRevision: wire.membershipRevision
+            )
+        } catch {
+            throw ClientProjectionError.invalidMessagePayload
+        }
         let table = target.table("account_room_heads")
         if let prior = try Row.fetchOne(try db.cachedStatement(sql: "SELECT room_sequence, membership_revision FROM \(table) WHERE room_id = ?"),
                                        arguments: [head.roomID.rawValue]) {

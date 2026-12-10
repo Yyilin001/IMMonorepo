@@ -10,11 +10,13 @@ import Darwin
 #endif
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -548,21 +550,22 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).first(decoding: ProfilePropagationCompletedRow.self))
             #expect(completed.state == "completed")
             #expect(completed.completed)
-            let projections = try await sql.raw("""
-                SELECT user_id, payload->>'room_id' AS room_id, payload->>'display_name' AS display_name,
-                       (payload->>'revision')::bigint AS revision
-                FROM im.user_sync_log
-                WHERE source_event_id = \(bind: profileEventID) AND projection_kind = 'direct_room_profile'
-                ORDER BY user_id
-                """).all(decoding: ProfilePropagationProjectionRow.self)
-            #expect(projections.isEmpty)
-            let invalidations = try await sql.raw("""
-                SELECT user_id, payload->>'user_id' AS user_id_payload,
-                       (payload->>'minimum_profile_revision')::bigint AS minimum_profile_revision
+            let directProfileCount = try await count(
+                "im.user_sync_log WHERE source_event_id = '\(profileEventID.uuidString)' AND projection_kind = 'direct_room_profile'",
+                on: sql
+            )
+            #expect(directProfileCount == 0)
+            struct RawInvalidationRow: Decodable { let user_id: UUID; let payload: Data }
+            let rawInvalidations = try await sql.raw("""
+                SELECT user_id, payload
                 FROM im.user_sync_log
                 WHERE source_event_id = \(bind: profileEventID) AND projection_kind = 'profile_invalidation'
                 ORDER BY user_id
-                """).all(decoding: ProfileInvalidationAssertionRow.self)
+                """).all(decoding: RawInvalidationRow.self)
+            let invalidations = try rawInvalidations.map { row -> (recipientUserID: UUID, invalidatedUserID: UUID, minimumProfileRevision: UInt64) in
+                let wire = try IMPersonalSyncPayload(serializedBytes: row.payload).profileInvalidation
+                return (row.user_id, try UUID(wireBytes: wire.userID), wire.minimumProfileRevision)
+            }
             #expect(invalidations.map(\.recipientUserID) == [firstPeerUUID, secondPeerUUID])
             #expect(invalidations.allSatisfy {
                 $0.invalidatedUserID == sourceUUID && $0.minimumProfileRevision == 3

@@ -59,52 +59,30 @@ public struct ClientDirectRoomProfileProjection: Equatable, Sendable {
     /// 要求修订号大于零，Unix 毫秒时间非负；源事件身份来自记录，房间及目标身份来自负载。
     /// 不检查修订号是否连续、记录是否重复或时间是否晚于当前时钟，这些决策由应用投影层负责。
     public init(record: ClientSyncRecord) throws {
-        guard record.projectionKind == "direct_room_profile" else { throw ClientProjectionError.invalidMessagePayload }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        guard payload.revision > 0, payload.updatedAtMilliseconds >= 0, payload.roomCreatedAtMilliseconds >= 0 else { throw ClientProjectionError.invalidMessagePayload }
-        sourceEventID = record.sourceEventID
-        roomID = try .init(payload.roomID)
-        publicIdentity = try .init(
-            userID: .init(payload.targetUserID),
-            handle: .init(payload.publicHandle),
-            displayName: payload.displayName,
-            accountKind: payload.accountKind
-        )
-        roomCreatedAt = Date(timeIntervalSince1970: TimeInterval(payload.roomCreatedAtMilliseconds) / 1_000)
-        revision = payload.revision
-        updatedAt = Date(timeIntervalSince1970: TimeInterval(payload.updatedAtMilliseconds) / 1_000)
-    }
-
-    /// 私聊资料负载的 JSON 格式，使用下划线字段名及 Unix 毫秒时间。
-    private struct Wire: Decodable {
-        /// 负载声明的房间标识。
-        let roomID: String
-        /// 目标用户标识。
-        let targetUserID: String
-        /// 目标公开账号标识。
-        let publicHandle: String
-        /// 目标显示名。
-        let displayName: String
-        /// 目标账户类别。
-        let accountKind: AccountKind
-        /// 必须为正数的资料修订号。
-        let revision: UInt64
-        /// 必须非负的 Unix 毫秒更新时间。
-        let updatedAtMilliseconds: Int64
-        let roomCreatedAtMilliseconds: Int64
-
-        /// 将 Swift 字段映射为协议约定的下划线 JSON 键。
-        enum CodingKeys: String, CodingKey {
-            case roomID = "room_id"
-            case targetUserID = "target_user_id"
-            case publicHandle = "public_handle"
-            case displayName = "display_name"
-            case accountKind = "account_kind"
-            case revision
-            case updatedAtMilliseconds = "updated_at_ms"
-            case roomCreatedAtMilliseconds = "room_created_at_ms"
+        guard record.projectionKind == "direct_room_profile" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .directRoomProfile(let wire)? = envelope.kind,
+              wire.revision > 0, wire.revision <= UInt64(Int64.max),
+              wire.updatedAtMs >= 0, wire.roomCreatedAtMs >= 0,
+              let accountKind = RealtimeWirePrimitivesCodec.decode(accountKind: wire.accountKind)
+        else { throw ClientProjectionError.invalidMessagePayload }
+        sourceEventID = record.sourceEventID
+        do {
+            roomID = try RoomID(wireBytes: wire.roomID)
+            let userID = try UserID(wireBytes: wire.targetUserID)
+            publicIdentity = try .init(
+                userID: userID,
+                handle: .init(wire.publicHandle),
+                displayName: wire.displayName,
+                accountKind: accountKind
+            )
+        } catch is RealtimeWireCodecError {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        roomCreatedAt = Date(timeIntervalSince1970: TimeInterval(wire.roomCreatedAtMs) / 1_000)
+        revision = wire.revision
+        updatedAt = Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000)
     }
 }

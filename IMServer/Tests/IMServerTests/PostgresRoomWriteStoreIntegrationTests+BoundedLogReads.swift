@@ -53,7 +53,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             // Inject corrupt persisted data explicitly; current writes reject this payload.
             try await sql.raw("ALTER TABLE im.room_events DISABLE TRIGGER room_events_capture_message_edit_visibility").run()
-            try await sql.raw("INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at) VALUES(gen_random_uuid(),\(bind: roomUUID),26,'message.edited',jsonb_build_object('message_id',gen_random_uuid()::text),2,clock_timestamp())").run()
+            try await sql.raw("INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at) VALUES(gen_random_uuid(),\(bind: roomUUID),26,'message.edited',gen_random_uuid(),2,'\\x01'::bytea,2,clock_timestamp())").run()
             try await sql.raw("ALTER TABLE im.room_events ENABLE TRIGGER room_events_capture_message_edit_visibility").run()
             try await sql.raw("UPDATE im.rooms SET room_sequence=26 WHERE room_id=\(bind: roomUUID)").run()
             let beforeCorruption = try await reader.pull(roomID: roomID, actorUserID: senderID, afterRoomSequence: 19, pageSize: 1)
@@ -207,10 +207,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 CASE WHEN n % \(bind: messageEvery)=0 THEN CASE WHEN n BETWEEN 6 AND 15 THEN 1 ELSE 2 END END
             FROM generate_series(1,\(bind: count)) n
             """).run()
+        let nicknamePayload = try TestWirePayloads.roomGroupNicknameChangedData(
+            roomID: roomUUID,
+            targetUserID: senderUUID,
+            revision: 1,
+            roomSequence: 1
+        )
         try await sql.raw("""
             INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
             SELECT gen_random_uuid(),\(bind: roomUUID),n,'group.nickname_changed',
-                jsonb_build_object('event_type','group.nickname_changed','room_sequence',n),
+                \(bind: nicknamePayload),
                 CASE WHEN n BETWEEN 6 AND 15 THEN 1 ELSE 2 END,clock_timestamp()
             FROM generate_series(1,\(bind: count)) n WHERE n % \(bind: messageEvery) <> 0
             """).run()

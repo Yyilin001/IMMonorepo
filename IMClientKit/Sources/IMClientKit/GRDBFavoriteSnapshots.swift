@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 
 public enum FavoriteSyncState: String, Sendable { case pending, saved, failed }
 public struct LocalFavorite: Sendable {
@@ -72,12 +74,35 @@ extension GRDBLocalSyncStore {
     }
   }
 
+  private static func encodeStoredFavorite(_ snapshot: FavoriteSnapshot) throws -> Data {
+    do {
+      return try RealtimeWirePrimitivesCodec.encode(favoriteSnapshot: snapshot).serializedDeterministicData()
+    } catch {
+      throw ClientProjectionError.invalidMessagePayload
+    }
+  }
+
+  private static func decodeStoredFavorite(_ data: Data) throws -> FavoriteSnapshot {
+    guard !data.isEmpty,
+          let wire = try? IMFavoriteSnapshotPayload(serializedBytes: data),
+          wire.unknownFields.data.isEmpty
+    else {
+      throw ClientProjectionError.invalidMessagePayload
+    }
+    do {
+      return try RealtimeWirePrimitivesCodec.decode(favoriteSnapshot: wire)
+    } catch {
+      throw ClientProjectionError.invalidMessagePayload
+    }
+  }
+
   private static func decodeFavorite(_ row: Row) throws -> LocalFavorite {
-    guard let state = FavoriteSyncState(rawValue: row["state"]) else {
+    guard let state = FavoriteSyncState(rawValue: row["state"]),
+          let payload: Data = row["payload"] else {
       throw ClientProjectionError.invalidMessagePayload
     }
     return try .init(
-      snapshot: JSONDecoder().decode(FavoriteSnapshot.self, from: row["payload"]), state: state)
+      snapshot: decodeStoredFavorite(payload), state: state)
   }
 
   public func favoriteChanges() -> AsyncThrowingStream<Void, any Error> {
@@ -146,7 +171,7 @@ extension GRDBLocalSyncStore {
         mentions: message.mentions, replyPreview: replyPreview)
       try db.execute(
         sql: "INSERT INTO favorite_pending(id,action,saved_ms,preview) VALUES(?,'create',?,?)",
-        arguments: [id.uuidString, saved, try JSONEncoder().encode(preview)])
+        arguments: [id.uuidString, saved, try Self.encodeStoredFavorite(preview)])
       return id
     }
   }
@@ -191,7 +216,7 @@ extension GRDBLocalSyncStore {
         throw ClientProjectionError.invalidMessagePayload
       }
       let source = try (row["preview"] as Data?).map {
-        try JSONDecoder().decode(FavoriteSnapshot.self, from: $0).source
+        try Self.decodeStoredFavorite($0).source
       }
       try db.execute(
         sql: "UPDATE favorite_pending SET attempted=1 WHERE id=?", arguments: [id.uuidString])
@@ -234,7 +259,19 @@ extension GRDBLocalSyncStore {
   static func applyFavoriteSnapshot(
     _ record: ClientSyncRecord, target: ProjectionTableTarget, db: Database
   ) throws {
-    let event = try JSONDecoder().decode(FavoriteSnapshotChange.self, from: record.payload)
+    guard record.projectionKind == "favorite_snapshot" else {
+      throw ClientProjectionError.invalidMessagePayload
+    }
+    let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+    guard case .favoriteSnapshot(let wire)? = envelope.kind else {
+      throw ClientProjectionError.invalidMessagePayload
+    }
+    let event: FavoriteSnapshotChange
+    do {
+      event = try RealtimeWirePrimitivesCodec.decode(favoriteChange: wire)
+    } catch {
+      throw ClientProjectionError.invalidMessagePayload
+    }
     try writeFavorite(id: event.id, snapshot: event.snapshot, target: target, db: db)
     if case .live = target {
       if event.snapshot == nil {
@@ -261,7 +298,7 @@ extension GRDBLocalSyncStore {
         db, sql: "SELECT payload FROM \(table) WHERE id=?", arguments: [id.uuidString])
       {
         if let data: Data = row["payload"],
-          try JSONDecoder().decode(FavoriteSnapshot.self, from: data) != snapshot
+          try decodeStoredFavorite(data) != snapshot
         {
           throw ClientProjectionError.invalidMessagePayload
         }
@@ -269,7 +306,7 @@ extension GRDBLocalSyncStore {
       }
       try db.execute(
         sql: "INSERT INTO \(table)(id,saved_ms,payload) VALUES(?,?,?)",
-        arguments: [id.uuidString, snapshot.savedAtMS, try JSONEncoder().encode(snapshot)])
+        arguments: [id.uuidString, snapshot.savedAtMS, try encodeStoredFavorite(snapshot)])
     } else {
       try db.execute(
         sql:

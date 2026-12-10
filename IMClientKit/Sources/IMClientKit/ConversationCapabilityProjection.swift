@@ -28,8 +28,21 @@ public struct ClientConversationState: Equatable, Sendable {
     /// - Parameter record: 投影类型为 `conversation_state` 的同步记录。
     /// - Throws: 投影类型不符、载荷非法或时间字段为负时抛出 `invalidMessagePayload`。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable { let roomID: String; let isPinned: Bool; let isArchived: Bool; let muteUntilMs: Int64; let updatedAtMs: Int64; let revision: PersonalPreferenceRevision; enum CodingKeys: String, CodingKey { case roomID = "room_id", isPinned = "is_pinned", isArchived = "is_archived", muteUntilMs = "mute_until_ms", updatedAtMs = "updated_at_ms", revision } }
-        guard record.projectionKind == "conversation_state", let wire = try? JSONDecoder().decode(Wire.self, from: record.payload), wire.muteUntilMs >= 0, wire.updatedAtMs >= 0, wire.revision.rawValue > 0 else { throw ClientProjectionError.invalidMessagePayload }
-        roomID = try .init(wire.roomID); isPinned = wire.isPinned; isArchived = wire.isArchived; muteUntil = wire.muteUntilMs == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(wire.muteUntilMs) / 1_000); updatedAt = Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000); revision = wire.revision
+        guard record.projectionKind == "conversation_state" else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .conversationState(let wire)? = envelope.kind,
+              wire.muteUntilMs >= 0, wire.updatedAtMs >= 0,
+              let parsedRevision = PersonalPreferenceRevision(rawValue: wire.revision),
+              parsedRevision.rawValue > 0,
+              let parsedRoomID = try? RoomID(wireBytes: wire.roomID)
+        else { throw ClientProjectionError.invalidMessagePayload }
+        roomID = parsedRoomID
+        isPinned = wire.isPinned
+        isArchived = wire.isArchived
+        muteUntil = wire.muteUntilMs == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(wire.muteUntilMs) / 1_000)
+        updatedAt = Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000)
+        revision = parsedRevision
     }
 }

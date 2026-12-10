@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerContracts
 
 enum AuthorPresentationMessageFixtures {
@@ -17,11 +18,21 @@ enum AuthorPresentationMessageFixtures {
             forwardedFromUserID: nil).applyingEdit(revision: 2, text: "edited", entities: [])
         let replacement = try MessageEditReplacement(state: state,
             acceptance: .init(eventID: sourceID, membershipRevision: 1, roomSequence: 1))
-        return try JSONSerialization.data(withJSONObject: [
-            "event_type": "message.edited", "room_id": room.rawValue, "room_sequence": 2,
-            "message_id": draft.messageID.rawValue, "message_revision": 2,
-            "text": "edited", "entities": [], "actor_user_id": UUID().uuidString,
-            "replacement": JSONSerialization.jsonObject(with: Data(replacement.encodedJSON().utf8))
-        ])
+        return try TestWirePayloads.roomEditedData(
+            roomID: try requireUuid(room),
+            roomSequence: 2,
+            messageID: try requireUuid(draft.messageID),
+            messageRevision: 2,
+            text: "edited",
+            actorUserID: UUID(),
+            replacement: try replacement.toWirePayload()
+        )
+    }
+
+    private static func requireUuid<Tag>(_ id: Identifier<Tag>) throws -> UUID {
+        guard let uuid = id.uuidValue else {
+            throw MessageProjectionStateError.invalidPayload
+        }
+        return uuid
     }
 }

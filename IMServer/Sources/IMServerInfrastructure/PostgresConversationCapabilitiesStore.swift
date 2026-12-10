@@ -2,6 +2,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// Room-owner facts, revision tombstones and immutable operation receipts share one transaction.
@@ -194,8 +195,31 @@ public struct PostgresConversationCapabilitiesStore: ConversationCapabilitiesSto
     private func appendStateProjection(
         actor: UUID, source: UUID, value: ConversationState, now: Date, sql: any SQLDatabase
     ) async throws {
+        let roomUUID = try persistenceUUID(value.roomID, invalid: ConversationCapabilitiesStoreError.corruptPersistenceState)
+        let muteUntilMs: Int64
+        if let muteUntil = value.muteUntil {
+            guard let ms = Int64(exactly: (muteUntil.timeIntervalSince1970 * 1_000).rounded(.towardZero)) else {
+                throw ConversationCapabilitiesStoreError.invalidTimestamp
+            }
+            muteUntilMs = ms
+        } else {
+            muteUntilMs = 0
+        }
+        guard let updatedAtMs = Int64(exactly: (value.updatedAt.timeIntervalSince1970 * 1_000).rounded(.towardZero)) else {
+            throw ConversationCapabilitiesStoreError.corruptPersistenceState
+        }
+        var item = IMPersonalConversationStatePayload()
+        item.roomID = roomUUID.wireBytes
+        item.isPinned = value.isPinned
+        item.isArchived = value.isArchived
+        item.muteUntilMs = muteUntilMs
+        item.revision = value.revision.rawValue
+        item.updatedAtMs = updatedAtMs
+        var wire = IMPersonalSyncPayload()
+        wire.conversationState = item
+        let payloadData = try wire.serializedDeterministicData()
         try await sql.raw(
-            "INSERT INTO im.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: actor), \(bind: source), 'conversation_state', jsonb_build_object('room_id', \(bind: value.roomID.rawValue), 'is_pinned', \(bind: value.isPinned), 'is_archived', \(bind: value.isArchived), 'mute_until_ms', \(bind: value.muteUntil.map { Int64($0.timeIntervalSince1970 * 1_000) } ?? 0), 'revision', \(bind: value.revision.signedValue), 'updated_at_ms', \(bind: Int64(value.updatedAt.timeIntervalSince1970 * 1_000))), \(bind: now), \(bind: now), \(bind: persistenceUUID(value.roomID, invalid: ConversationCapabilitiesStoreError.corruptPersistenceState)))"
+            "INSERT INTO im.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: actor), \(bind: source), 'conversation_state', \(bind: payloadData), \(bind: now), \(bind: now), \(bind: roomUUID))"
         ).run()
     }
 

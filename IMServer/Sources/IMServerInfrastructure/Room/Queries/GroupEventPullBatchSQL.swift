@@ -11,8 +11,9 @@ private func groupEventPullCandidates(room: SQLQueryString, cursor: SQLQueryStri
     """
             WITH event_candidates AS MATERIALIZED (
                 SELECT event.event_id, event.room_id, event.room_sequence, event.event_type,
-                       event.payload, event.committed_membership_revision,
-                       NULL::uuid AS message_id, FALSE AS is_message_row
+                       event.payload, event.payload_storage, event.committed_membership_revision,
+                       event.message_id, event.message_revision, event.created_at,
+                       FALSE AS is_message_row
                 FROM im.room_events AS event
                 WHERE event.room_id = \(room)
                   AND event.room_sequence > \(cursor)
@@ -20,9 +21,11 @@ private func groupEventPullCandidates(room: SQLQueryString, cursor: SQLQueryStri
                 LIMIT \(candidateLimit)
             ), message_candidates AS MATERIALIZED (
                 SELECT message.accepted_event_id AS event_id, message.room_id, message.room_sequence,
-                       'message.accepted' AS event_type, NULL::jsonb AS payload,
+                       'message.accepted' AS event_type, NULL::bytea AS payload,
+                       'message_row'::text AS payload_storage,
                        message.accepted_membership_revision AS committed_membership_revision,
-                       message.message_id, TRUE AS is_message_row
+                       message.message_id, 1::bigint AS message_revision,
+                       NULL::timestamptz AS created_at, TRUE AS is_message_row
                 FROM im.room_log_message_page(\(room), \(cursor), \(candidateLimit)) AS message
             )
             SELECT * FROM event_candidates
@@ -61,7 +64,7 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
     let candidates: SQLQueryString = usesSharedCandidates ? "SELECT * FROM room_candidates" :
         groupEventPullCandidates(room: room, cursor: cursor, candidateLimit: candidateLimit)
     let acceptance = messageAcceptanceFactQuery(
-        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN event.message_id ELSE NULL END",
         roomID: "event.room_id"
     )
     let activeMember = groupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
@@ -99,7 +102,8 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                        (SELECT max(room_sequence) FROM scan_window) AS scanned_through
             ), visible_events AS MATERIALIZED (
                 SELECT event.event_id, event.room_sequence, event.event_type,
-                       event.payload, event.message_id, event.is_message_row,
+                       event.payload, event.payload_storage, event.message_id,
+                       event.message_revision, event.created_at, event.is_message_row,
                        (event.event_type NOT IN ('message.edited', 'message.withdrawn')
                         OR accepted.message_id IS NOT NULL) AS authority_complete
                 FROM room
@@ -132,62 +136,40 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                    event.event_id, event.room_sequence, event.event_type,
                    CASE
                        WHEN event.is_message_row
-                       THEN jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', message.message_id::text,
-                           'room_id', message.room_id::text,
-                           'room_sequence', event.room_sequence,
-                           'timeline_sequence', message.timeline_sequence,
-                           'sender_user_id', message.sender_user_id::text,
-                           'text', COALESCE(snapshot.text_body, message.text_body),
-                           'media_ids', '[]'::jsonb,
-                           'media_presentations', '[]'::jsonb,
-                           'mention_user_ids', '[]'::jsonb,
-                           'mentions_everyone', FALSE,
-                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
-                           'reply_to_message_id', message.reply_to_message_id::text,
-                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
-                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
-                           'message_revision', 1,
-                           'server_created_at_ms',
-                               floor(extract(epoch FROM message.created_at) * 1000)::bigint
-                       )
-                       WHEN event.event_type = 'message.accepted'
-                        AND event.payload->>'payload_storage' = 'message_reference_v1'
-                       THEN jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', message.message_id::text,
-                           'room_id', message.room_id::text,
-                           'room_sequence', event.room_sequence,
-                           'timeline_sequence', message.timeline_sequence,
-                           'sender_user_id', message.sender_user_id::text,
-                           'text', COALESCE(snapshot.text_body, message.text_body),
-                           'media_ids', '[]'::jsonb,
-                           'media_presentations', '[]'::jsonb,
-                           'mention_user_ids', '[]'::jsonb,
-                           'mentions_everyone', FALSE,
-                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
-                           'reply_to_message_id', message.reply_to_message_id::text,
-                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
-                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
-                           'message_revision', (event.payload->>'message_revision')::bigint,
-                           'server_created_at_ms',
-                               (event.payload->>'server_created_at_ms')::bigint
-                       )
+                         OR (event.event_type = 'message.accepted'
+                             AND event.payload_storage = 'message_reference_v1')
+                       THEN NULL::bytea
                        ELSE event.payload
-                   END::text AS payload_json,
+                   END AS payload,
+                   message.message_id AS hydrated_message_id,
+                   message.room_id AS hydrated_room_id,
+                   message.timeline_sequence AS hydrated_timeline_sequence,
+                   message.sender_user_id AS hydrated_sender_user_id,
+                   COALESCE(snapshot.text_body, message.text_body) AS hydrated_text,
+                   COALESCE(snapshot.rich_entities, message.rich_entities)::text AS hydrated_entities_json,
+                   message.reply_to_message_id AS hydrated_reply_to_message_id,
+                   message.forwarded_from_message_id AS hydrated_forwarded_from_message_id,
+                   message.forwarded_from_user_id AS hydrated_forwarded_from_user_id,
+                   CASE WHEN message.message_id IS NOT NULL
+                        THEN COALESCE(event.message_revision, 1)
+                        ELSE NULL END AS hydrated_message_revision,
+                   CASE WHEN message.message_id IS NOT NULL
+                        THEN floor(extract(epoch FROM COALESCE(event.created_at, message.created_at)) * 1000)::bigint
+                        ELSE NULL END AS hydrated_created_at_ms,
                    (CASE
                        WHEN event.is_message_row
                        THEN message.message_id IS NOT NULL
                             AND (snapshot.message_id IS NOT NULL
                                  OR message.content_revision = 1)
                        WHEN event.event_type = 'message.accepted'
-                        AND event.payload->>'payload_storage' = 'message_reference_v1'
+                        AND event.payload_storage = 'message_reference_v1'
                        THEN message.message_id IS NOT NULL
                             AND (
                                 snapshot.message_id IS NOT NULL
-                                OR message.content_revision = (event.payload->>'message_revision')::bigint
+                                OR message.content_revision = event.message_revision
                             )
+                       WHEN event.event_id IS NOT NULL
+                       THEN event.payload IS NOT NULL
                        ELSE TRUE
                    END) AND COALESCE(event.authority_complete, TRUE) AS payload_is_complete
             FROM room
@@ -199,8 +181,8 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
                        forwarded_from_user_id, created_at, content_revision
                 FROM im.messages
                 WHERE (event.is_message_row OR (event.event_type = 'message.accepted'
-                       AND event.payload->>'payload_storage' = 'message_reference_v1'))
-                  AND message_id = COALESCE(event.message_id, (event.payload->>'message_id')::uuid)
+                       AND event.payload_storage = 'message_reference_v1'))
+                  AND message_id = event.message_id
                   AND room_id = \(room)
                   AND room_sequence = event.room_sequence
                 LIMIT 1
@@ -209,7 +191,7 @@ func groupEventPullQuery(room: SQLQueryString, viewer: SQLQueryString,
               ON snapshot.message_id = message.message_id
              AND snapshot.message_revision = CASE
                  WHEN event.is_message_row THEN 1
-                 ELSE (event.payload->>'message_revision')::bigint
+                 ELSE event.message_revision
              END
             ORDER BY event.room_sequence NULLS LAST
         """
@@ -225,7 +207,7 @@ func groupEventTailPullQuery(
     candidateLimit: SQLQueryString
 ) -> SQLQueryString {
     let acceptance = messageAcceptanceFactQuery(
-        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN (event.payload->>'message_id')::uuid ELSE NULL END",
+        messageID: "CASE WHEN event.event_type IN ('message.edited', 'message.withdrawn') THEN event.message_id ELSE NULL END",
         roomID: "event.room_id"
     )
     let activeMember = groupEventMembershipCheck(room: "rooms.room_id", viewer: viewer,
@@ -252,8 +234,9 @@ func groupEventTailPullQuery(
                 WHERE rooms.room_id = \(room)
             ), event_candidates AS MATERIALIZED (
                 SELECT event.event_id, event.room_id, event.room_sequence, event.event_type,
-                       event.payload, event.committed_membership_revision,
-                       NULL::uuid AS message_id, FALSE AS is_message_row
+                       event.payload, event.payload_storage, event.committed_membership_revision,
+                       event.message_id, event.message_revision, event.created_at,
+                       FALSE AS is_message_row
                 FROM im.room_events AS event
                 WHERE event.room_id = \(room)
                   AND (\(beforeSequence) = 0 OR event.room_sequence < \(beforeSequence))
@@ -261,9 +244,11 @@ func groupEventTailPullQuery(
                 LIMIT \(candidateLimit)
             ), message_candidates AS MATERIALIZED (
                 SELECT message.accepted_event_id AS event_id, message.room_id, message.room_sequence,
-                       'message.accepted' AS event_type, NULL::jsonb AS payload,
+                       'message.accepted' AS event_type, NULL::bytea AS payload,
+                       'message_row'::text AS payload_storage,
                        message.accepted_membership_revision AS committed_membership_revision,
-                       message.message_id, TRUE AS is_message_row
+                       message.message_id, 1::bigint AS message_revision,
+                       NULL::timestamptz AS created_at, TRUE AS is_message_row
                 FROM im.messages AS message
                 WHERE message.room_id = \(room)
                   AND message.accepted_event_id IS NOT NULL
@@ -284,7 +269,8 @@ func groupEventTailPullQuery(
                        COALESCE((SELECT max(room_sequence) FROM scan_window), 0) AS newest_scanned
             ), visible_events AS MATERIALIZED (
                 SELECT event.event_id, event.room_sequence, event.event_type,
-                       event.payload, event.message_id, event.is_message_row,
+                       event.payload, event.payload_storage, event.message_id,
+                       event.message_revision, event.created_at, event.is_message_row,
                        (event.event_type NOT IN ('message.edited', 'message.withdrawn')
                         OR accepted.message_id IS NOT NULL) AS authority_complete
                 FROM room
@@ -315,62 +301,40 @@ func groupEventTailPullQuery(
                    event.event_id, event.room_sequence, event.event_type,
                    CASE
                        WHEN event.is_message_row
-                       THEN jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', message.message_id::text,
-                           'room_id', message.room_id::text,
-                           'room_sequence', event.room_sequence,
-                           'timeline_sequence', message.timeline_sequence,
-                           'sender_user_id', message.sender_user_id::text,
-                           'text', COALESCE(snapshot.text_body, message.text_body),
-                           'media_ids', '[]'::jsonb,
-                           'media_presentations', '[]'::jsonb,
-                           'mention_user_ids', '[]'::jsonb,
-                           'mentions_everyone', FALSE,
-                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
-                           'reply_to_message_id', message.reply_to_message_id::text,
-                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
-                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
-                           'message_revision', 1,
-                           'server_created_at_ms',
-                               floor(extract(epoch FROM message.created_at) * 1000)::bigint
-                       )
-                       WHEN event.event_type = 'message.accepted'
-                        AND event.payload->>'payload_storage' = 'message_reference_v1'
-                       THEN jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', message.message_id::text,
-                           'room_id', message.room_id::text,
-                           'room_sequence', event.room_sequence,
-                           'timeline_sequence', message.timeline_sequence,
-                           'sender_user_id', message.sender_user_id::text,
-                           'text', COALESCE(snapshot.text_body, message.text_body),
-                           'media_ids', '[]'::jsonb,
-                           'media_presentations', '[]'::jsonb,
-                           'mention_user_ids', '[]'::jsonb,
-                           'mentions_everyone', FALSE,
-                           'entities', COALESCE(snapshot.rich_entities, message.rich_entities),
-                           'reply_to_message_id', message.reply_to_message_id::text,
-                           'forwarded_from_message_id', message.forwarded_from_message_id::text,
-                           'forwarded_from_user_id', message.forwarded_from_user_id::text,
-                           'message_revision', (event.payload->>'message_revision')::bigint,
-                           'server_created_at_ms',
-                               (event.payload->>'server_created_at_ms')::bigint
-                       )
+                         OR (event.event_type = 'message.accepted'
+                             AND event.payload_storage = 'message_reference_v1')
+                       THEN NULL::bytea
                        ELSE event.payload
-                   END::text AS payload_json,
+                   END AS payload,
+                   message.message_id AS hydrated_message_id,
+                   message.room_id AS hydrated_room_id,
+                   message.timeline_sequence AS hydrated_timeline_sequence,
+                   message.sender_user_id AS hydrated_sender_user_id,
+                   COALESCE(snapshot.text_body, message.text_body) AS hydrated_text,
+                   COALESCE(snapshot.rich_entities, message.rich_entities)::text AS hydrated_entities_json,
+                   message.reply_to_message_id AS hydrated_reply_to_message_id,
+                   message.forwarded_from_message_id AS hydrated_forwarded_from_message_id,
+                   message.forwarded_from_user_id AS hydrated_forwarded_from_user_id,
+                   CASE WHEN message.message_id IS NOT NULL
+                        THEN COALESCE(event.message_revision, 1)
+                        ELSE NULL END AS hydrated_message_revision,
+                   CASE WHEN message.message_id IS NOT NULL
+                        THEN floor(extract(epoch FROM COALESCE(event.created_at, message.created_at)) * 1000)::bigint
+                        ELSE NULL END AS hydrated_created_at_ms,
                    (CASE
                        WHEN event.is_message_row
                        THEN message.message_id IS NOT NULL
                             AND (snapshot.message_id IS NOT NULL
                                  OR message.content_revision = 1)
                        WHEN event.event_type = 'message.accepted'
-                        AND event.payload->>'payload_storage' = 'message_reference_v1'
+                        AND event.payload_storage = 'message_reference_v1'
                        THEN message.message_id IS NOT NULL
                             AND (
                                 snapshot.message_id IS NOT NULL
-                                OR message.content_revision = (event.payload->>'message_revision')::bigint
+                                OR message.content_revision = event.message_revision
                             )
+                       WHEN event.event_id IS NOT NULL
+                       THEN event.payload IS NOT NULL
                        ELSE TRUE
                    END) AND COALESCE(event.authority_complete, TRUE) AS payload_is_complete
             FROM room
@@ -382,8 +346,8 @@ func groupEventTailPullQuery(
                        forwarded_from_user_id, created_at, content_revision
                 FROM im.messages
                 WHERE (event.is_message_row OR (event.event_type = 'message.accepted'
-                       AND event.payload->>'payload_storage' = 'message_reference_v1'))
-                  AND message_id = COALESCE(event.message_id, (event.payload->>'message_id')::uuid)
+                       AND event.payload_storage = 'message_reference_v1'))
+                  AND message_id = event.message_id
                   AND room_id = \(room)
                   AND room_sequence = event.room_sequence
                 LIMIT 1
@@ -392,7 +356,7 @@ func groupEventTailPullQuery(
               ON snapshot.message_id = message.message_id
              AND snapshot.message_revision = CASE
                  WHEN event.is_message_row THEN 1
-                 ELSE (event.payload->>'message_revision')::bigint
+                 ELSE event.message_revision
              END
             ORDER BY event.room_sequence ASC NULLS LAST
         """
@@ -436,7 +400,6 @@ struct GroupEventPullMetadata: Decodable, Sendable {
     }
 }
 
-
 struct PackedRoomPull {
     let metadata: [Int: GroupEventPullMetadata]
     let failures: [Int: any Error]
@@ -478,7 +441,6 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
     }
     let payload = String(decoding: try ServerJSON.encode(values), as: UTF8.self)
     let distinctWindows = Set(inputs.map { Window(roomID: $0.roomID, cursor: $0.cursor, pageSize: $0.pageSize) })
-    // Grouping pays for itself when it can remove a substantial share of scans.
     let sharesWindow = distinctWindows.count <= inputs.count / 2
     let page = groupEventPullQuery(room: "valid.room_id", viewer: "valid.viewer_id", cursor: "valid.cursor",
         pageLimit: "valid.page_size", candidateLimit: "valid.page_size + 1", usesSharedCandidates: sharesWindow)
@@ -499,17 +461,39 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
     } else {
         pages = "SELECT valid.ordinal, page.* FROM valid CROSS JOIN LATERAL (\(page)) page"
     }
-    // Only one repeated window makes the saved payloads worth grouping.
-    // The window function runs after visibility and page budget selection.
     let sharesBodies = sharesWindow && distinctWindows.count == 1
     let payloadColumns: SQLQueryString
     if sharesBodies {
         payloadColumns = """
             CASE WHEN page.event_id IS NOT NULL THEN min(packed.ordinal) OVER repeated_body END AS body_ordinal,
-            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.payload_json END AS payload_json
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.payload END AS payload,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_message_id END AS hydrated_message_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_room_id END AS hydrated_room_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_timeline_sequence END AS hydrated_timeline_sequence,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_sender_user_id END AS hydrated_sender_user_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_text END AS hydrated_text,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_entities_json END AS hydrated_entities_json,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_reply_to_message_id END AS hydrated_reply_to_message_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_forwarded_from_message_id END AS hydrated_forwarded_from_message_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_forwarded_from_user_id END AS hydrated_forwarded_from_user_id,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_message_revision END AS hydrated_message_revision,
+            CASE WHEN packed.ordinal = min(packed.ordinal) OVER repeated_body THEN page.hydrated_created_at_ms END AS hydrated_created_at_ms
             """
     } else {
-        payloadColumns = "page.payload_json"
+        payloadColumns = """
+            page.payload,
+            page.hydrated_message_id,
+            page.hydrated_room_id,
+            page.hydrated_timeline_sequence,
+            page.hydrated_sender_user_id,
+            page.hydrated_text,
+            page.hydrated_entities_json,
+            page.hydrated_reply_to_message_id,
+            page.hydrated_forwarded_from_message_id,
+            page.hydrated_forwarded_from_user_id,
+            page.hydrated_message_revision,
+            page.hydrated_created_at_ms
+            """
     }
     let bodyWindow: SQLQueryString = sharesBodies
         ? "WINDOW repeated_body AS (PARTITION BY page.event_id,page.room_sequence,page.event_type)" : ""
@@ -537,8 +521,13 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
                 COALESCE(bool_or(pages.actor_is_active_member),false) AS active,
                 COALESCE(bool_and(pages.payload_is_complete),true) AS complete,
                 count(pages.event_id)::bigint AS event_count,
-                COALESCE(sum(CASE WHEN pages.event_id IS NULL THEN 0 ELSE
-                    octet_length(pages.payload_json)::bigint END),0)::bigint AS payload_bytes,
+                COALESCE(sum(CASE
+                    WHEN pages.event_id IS NULL THEN 0
+                    WHEN pages.payload IS NOT NULL THEN octet_length(pages.payload)::bigint
+                    ELSE (COALESCE(octet_length(pages.hydrated_text), 0)
+                          + COALESCE(octet_length(pages.hydrated_entities_json), 0)
+                          + 128)::bigint
+                END),0)::bigint AS payload_bytes,
                 max(pages.scanned_through_room_sequence) AS scanned_through,
                 max(pages.trimmed_through_room_sequence) AS trimmed_through,
                 bool_or(pages.has_more_candidates) AS has_more
@@ -567,7 +556,7 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
     let expectedOrdinals = Set(inputs.map(\.ordinal))
     var metadata: [Int: GroupEventPullMetadata] = [:], failures: [Int: any Error] = [:]
     var selected = Set<Int>(), hydrated: [Int: [GroupEventLogRow]] = [:], hints: [Int: Int] = [:]
-    var bodies: [BodyReference: String?] = [:]
+    var bodies: [BodyReference: Data] = [:]
     for row in rows {
         let ordinal = try row.decode(column: "ordinal", as: Int.self)
         guard expectedOrdinals.contains(ordinal) else { throw GroupEventLogError.corruptPersistenceState }
@@ -592,12 +581,16 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
                 }
                 let key = BodyReference(ordinal: owner, eventID: eventID, sequence: sequence, eventType: eventType)
                 if owner == ordinal {
-                    bodies.updateValue(event.payloadJSON, forKey: key)
-                } else {
-                    guard owner < ordinal, event.payloadJSON == nil, let payload = bodies[key] else {
+                    if event.payloadIsComplete {
+                        let resolved = try event.resolvePayloadData()
+                        event.resolvedPayload = resolved
+                        bodies[key] = resolved
+                    }
+                } else if event.payloadIsComplete {
+                    guard owner < ordinal, event.payload == nil, let shared = bodies[key] else {
                         throw GroupEventLogError.corruptPersistenceState
                     }
-                    event.payloadJSON = payload
+                    event.resolvedPayload = shared
                 }
             }
             hydrated[ordinal, default: []].append(event)
@@ -608,8 +601,5 @@ func packedGroupEventPulls(_ inputs: [GroupEventPullBatchInput],
 }
 
 private enum PullSizeModel {
-    // Field tags, UUID, maximum sequence and longest SQL projection kind;
-    // 22 accounts for payload length and repeated-entry length varints (10 each).
-    // Payload bytes are bounded separately before returning any page rows.
     static let recordOverhead: Int = 38 + 11 + 18 + 22
 }

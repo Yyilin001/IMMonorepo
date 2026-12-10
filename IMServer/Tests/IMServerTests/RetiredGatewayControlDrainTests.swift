@@ -34,7 +34,7 @@ struct RetiredGatewayControlDrainTests {
             })
         #expect(attached)
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = DeviceID(uuid: UUID()).rawValue
+        hello.clientHello.deviceID = UUID().wireBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))

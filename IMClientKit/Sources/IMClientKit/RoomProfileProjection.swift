@@ -54,46 +54,50 @@ public struct ClientRoomProfileProjection: Equatable, Sendable {
     /// - Parameter record: 房间或成员类同步记录。
     /// - Throws: 载荷无法解码、事件类型不符或字段越界时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
-    init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String
-            let roomID: String
-            let title: String
-            let ownerUserID: String
-            let membershipRevision: UInt64
-            let capacityClass: String
-            // 权威副本形态是服务端宣告的必需字段：项目未上线，不保留"缺字段就按投递模式
-            // 推断"的静默回退，缺失或未知值一律按不可解码处理。
-
-            let createdAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case eventType = "event_type"; case roomID = "room_id"; case title
-                case ownerUserID = "owner_user_id"; case membershipRevision = "membership_revision"; case capacityClass = "capacity_class"; case createdAtMilliseconds = "created_at_ms"
-            }
+    init(record: ClientSyncRecord, isRoomEvent: Bool) throws {
+        let variant = try ClientWirePayloadDecoder.decodeGroupLifecycle(record.payload, isRoomEvent: isRoomEvent)
+        let roomBytes: Data
+        let rawTitle: String
+        let ownerBytes: Data
+        let capacityWire: IMGroupCapacityClass
+        let revision: UInt64
+        let createdAtMs: Int64
+        switch variant {
+        case .groupCreated(let wire):
+            guard record.projectionKind == "room" else { throw ClientProjectionError.invalidMessagePayload }
+            roomBytes = wire.roomID; rawTitle = wire.title; ownerBytes = wire.ownerUserID
+            capacityWire = wire.capacityClass; revision = wire.membershipRevision; createdAtMs = wire.createdAtMs
+        case .membershipChanged(let wire):
+            guard record.projectionKind == "membership" else { throw ClientProjectionError.invalidMessagePayload }
+            roomBytes = wire.roomID; rawTitle = wire.title; ownerBytes = wire.ownerUserID
+            capacityWire = wire.capacityClass; revision = wire.membershipRevision; createdAtMs = wire.createdAtMs
+        case .ownershipTransferred(let wire):
+            guard record.projectionKind == "membership" else { throw ClientProjectionError.invalidMessagePayload }
+            roomBytes = wire.roomID; rawTitle = wire.title; ownerBytes = wire.ownerUserID
+            capacityWire = wire.capacityClass; revision = wire.membershipRevision; createdAtMs = wire.createdAtMs
+        case .groupDissolved(let wire):
+            guard record.projectionKind == "membership" else { throw ClientProjectionError.invalidMessagePayload }
+            roomBytes = wire.roomID; rawTitle = wire.title; ownerBytes = wire.ownerUserID
+            capacityWire = wire.capacityClass; revision = wire.membershipRevision; createdAtMs = wire.createdAtMs
         }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        let normalizedTitle = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (record.projectionKind == "room" && payload.eventType == "room.created")
-                || (record.projectionKind == "membership" && ["membership_changed", "group.ownership_transferred", "group.dissolved"].contains(payload.eventType)),
-              !normalizedTitle.isEmpty,
+        let normalizedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedTitle.isEmpty,
               normalizedTitle.utf8.count <= GroupCreationIntent.maximumTitleUTF8Bytes,
               !normalizedTitle.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              payload.membershipRevision > 0,
-              payload.createdAtMilliseconds >= 0
+              revision > 0, revision <= UInt64(Int64.max),
+              createdAtMs >= 0,
+              let mode = RealtimeWirePrimitivesCodec.decode(capacityClass: capacityWire)
         else { throw ClientProjectionError.invalidMessagePayload }
         do {
             sourceEventID = record.sourceEventID
-            roomID = try .init(payload.roomID)
+            roomID = try RoomID(wireBytes: roomBytes)
             title = normalizedTitle
-            ownerUserID = try .init(payload.ownerUserID)
-            guard let mode = GroupCapacityClass(rawValue: payload.capacityClass) else {
-                throw ClientProjectionError.invalidMessagePayload
-            }
+            ownerUserID = try UserID(wireBytes: ownerBytes)
             capacityClass = mode
-            membershipRevision = payload.membershipRevision
-            createdAt = Date(timeIntervalSince1970: TimeInterval(payload.createdAtMilliseconds) / 1_000)
-        } catch { throw ClientProjectionError.invalidMessagePayload }
+            membershipRevision = revision
+            createdAt = Date(timeIntervalSince1970: TimeInterval(createdAtMs) / 1_000)
+        } catch {
+            throw ClientProjectionError.invalidMessagePayload
+        }
     }
 }

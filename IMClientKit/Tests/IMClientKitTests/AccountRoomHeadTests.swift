@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -24,7 +25,7 @@ struct AccountRoomHeadTests {
                 _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1,
                     viewerMembershipRevision: 1, head: sequence, trimmedThrough: 0, readThrough: 0,
                     latestOwnMessageSequence: 0), work: work, now: .now)
-                let payload = try JSONSerialization.data(withJSONObject: [
+                let payload = try testRoomEventPayloadData([
                     "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": sequence,
                     "message_id": MessageID(uuid: UUID()).rawValue, "message_revision": 1,
                     "sender_user_id": sender.rawValue, "text": "hello", "server_created_at_ms": 1_750_000_000_000
@@ -49,7 +50,9 @@ struct AccountRoomHeadTests {
             let scope = try await store.beginRoomRecoveryScan(userID: user)
             let newer = try record(1, room, 9, 2)
             let invalid = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()),
-                projectionKind: "room_head", payload: Data("{\"room_id\":\"invalid\",\"room_sequence\":0,\"membership_revision\":0}".utf8))
+                projectionKind: "room_head", payload: testPersonalSyncPayloadData(projectionKind: "room_head", [
+                    "room_id": "invalid", "room_sequence": 0, "membership_revision": 0
+                ]))
             await #expect(throws: (any Error).self) { _ = try await store.apply(batch([newer, invalid])) }
             #expect(try await store.cursor() == nil)
             #expect(try await store.roomRecoveryWork(scope: scope, limit: 5, oldestFirst: true, now: .now).isEmpty)
@@ -65,10 +68,18 @@ struct AccountRoomHeadTests {
                 _ = try await store.apply(batch([record(3, room, 9, 3)]))
             }
             #expect(try await store.cursor()?.appliedSequence == 2)
+            var revokeWire = IMPersonalSyncPayload()
+            revokeWire.membershipChanged.roomID = try room.requireWireBytes()
+            revokeWire.membershipChanged.membershipRevision = 3
+            revokeWire.membershipChanged.targetUserID = try user.requireWireBytes()
+            revokeWire.membershipChanged.action = .remove
+            revokeWire.membershipChanged.title = "Removed"
+            revokeWire.membershipChanged.ownerUserID = try user.requireWireBytes()
+            revokeWire.membershipChanged.capacityClass = .standard
+            revokeWire.membershipChanged.createdAtMs = 1000
+            revokeWire.membershipChanged.serverCreatedAtMs = 2000
             let revoke = try ClientSyncRecord(sequence: 3, sourceEventID: .init(uuid: UUID()), projectionKind: "membership",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                    "membership_revision": 3, "target_user_id": user.rawValue, "action": "remove", "title": "Removed",
-                    "owner_user_id": user.rawValue, "capacity_class": "standard", "created_at_ms": 1000, "server_created_at_ms": 2000]))
+                payload: revokeWire.serializedDeterministicData())
             _ = try await store.apply(batch([revoke, record(4, room, 10, 2)]))
             #expect(try await store.roomRecoveryWork(scope: scope, limit: 5, oldestFirst: true, now: .now).isEmpty)
             #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM account_room_heads") } == 0)
@@ -85,7 +96,9 @@ struct AccountRoomHeadTests {
             let reset = try ClientResetRequired(snapshotID: .init(uuid: UUID()), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
             let item = try SnapshotProjectionItem(key: .init(projectionKind: "room_head", entityKey: room.rawValue),
                 sourceEventID: .init(uuid: UUID()), sequence: 10,
-                payload: JSONEncoder().encode(AccountRoomHead(roomID: room, roomSequence: 40, membershipRevision: 2)))
+                payload: testPersonalSyncPayloadData(projectionKind: "room_head", [
+                    "room_id": room.rawValue, "room_sequence": 40, "membership_revision": 2
+                ]))
             let fixture = try makeSnapshotFixture(reset: reset, pages: [.init(items: [item])])
             try await store.beginReset(reset)
             try await store.beginSnapshotImport(fixture.manifest, initialDigest: SnapshotV3Digest.initial(baseSequence: 10, capabilityProfile: "base"))
@@ -118,7 +131,9 @@ struct AccountRoomHeadTests {
 
     private func record(_ sequence: UInt64, _ room: RoomID, _ head: UInt64, _ revision: UInt64) throws -> ClientSyncRecord {
         try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "room_head",
-            payload: JSONEncoder().encode(AccountRoomHead(roomID: room, roomSequence: head, membershipRevision: revision)))
+            payload: testPersonalSyncPayloadData(projectionKind: "room_head", [
+                "room_id": room.rawValue, "room_sequence": head, "membership_revision": revision
+            ]))
     }
     private func batch(_ records: [ClientSyncRecord]) throws -> ClientSyncBatch {
         try .init(generation: 1, records: records, nextSyncToken: .init("next"), receipt: .init("receipt"), hasMore: false, capabilityProfile: "base")

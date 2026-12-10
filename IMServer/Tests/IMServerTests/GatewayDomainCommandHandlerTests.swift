@@ -4,6 +4,7 @@ import AsyncKit
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 @testable import IMServer
 @testable import IMServerInfrastructure
@@ -39,7 +40,7 @@ struct GatewayDomainCommandHandlerTests {
                     sync: fixture.syncService(), telemetry: metrics)
                 var envelope = IMEnvelope()
                 if recovering {
-                    envelope.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery:
+                    envelope.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
                         try .init(identity: operation.identity, fingerprint: operation.fingerprint,
                             domainFingerprint: operation.command.fingerprint))
                 } else {
@@ -93,7 +94,7 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(messageSendOperations: client,
             sync: fixture.syncService(), databaseWorkAdmission: admission, roomCommandsHostAdmitted: true)
         var query = IMEnvelope()
-        query.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery:
+        query.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
             try .init(identity: operation.identity, fingerprint: operation.fingerprint,
                 domainFingerprint: operation.command.fingerprint, action: action))
         let response = try await handler.handle(envelope: query, identity: fixture.identity)
@@ -128,7 +129,7 @@ struct GatewayDomainCommandHandlerTests {
         let receipt = try MessageSendOperationWireCodec.decode(result: submitted.messageSendOperationResult)
         guard case .receipt = receipt else { Issue.record("TCP submission must produce the durable receipt"); return }
         var recover = IMEnvelope()
-        recover.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery:
+        recover.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
             try .init(identity: operation.identity, fingerprint: operation.fingerprint,
                       domainFingerprint: operation.command.fingerprint))
         let recovered = try await handler.handle(envelope: recover, identity: fixture.identity)
@@ -178,7 +179,7 @@ struct GatewayDomainCommandHandlerTests {
             identity: operation.identity, fingerprint: operation.fingerprint,
             domainFingerprint: operation.command.fingerprint)
         var query = IMEnvelope()
-        query.messageSendOperationRecover = MessageSendOperationWireCodec.encode(recovery: recovery)
+        query.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery: recovery)
         let recovered = try await handler.handle(envelope: query, identity: fixture.identity)
         #expect(try MessageSendOperationWireCodec.decode(result: recovered.messageSendOperationResult) == .unresolved)
         #expect(await messages.recovered == recovery)
@@ -227,7 +228,7 @@ struct GatewayDomainCommandHandlerTests {
         let response = try await handler.handle(envelope: request, identity: fixture.identity,
             originatingConnectionID: hasOrigin ? connection : nil)
         if hasOrigin {
-            #expect(response.accountRoomChangesReady.connectionEpoch == probe.epoch.uuidString)
+            #expect(response.accountRoomChangesReady.connectionEpoch == probe.epoch.wireBytes)
             #expect(await probe.connectionID == connection)
             #expect(await probe.userID == fixture.userID)
         } else {
@@ -243,8 +244,8 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             roomRecovery: recovery, sync: fixture.syncService())
         var request = IMEnvelope()
-        if batch == 2 { request.roomLatestVisibleBatch.roomIds = [fixture.roomID.rawValue] }
-        else if batch == 1 { request.roomSyncStateBatch.roomIds = [fixture.roomID.rawValue] }
+        if batch == 2 { request.roomLatestVisibleBatch.roomIds = [try fixture.roomID.requireWireBytes()] }
+        else if batch == 1 { request.roomSyncStateBatch.roomIds = [try fixture.roomID.requireWireBytes()] }
         else { request.userRoomDirectoryList.pageSize = 10 }
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         #expect(await recovery.actor == fixture.userID)
@@ -307,7 +308,7 @@ struct GatewayDomainCommandHandlerTests {
             sync: .init(store: store, now: { fixture.now }))
         var request = IMEnvelope()
         if manifest {
-            request.syncSnapshot.snapshotID = store.snapshotID.rawValue
+            request.syncSnapshot.snapshotID = try store.snapshotID.requireWireBytes()
             request.syncSnapshot.generation = 1
         } else {
             request.syncPull.requireSnapshot = true
@@ -321,12 +322,12 @@ struct GatewayDomainCommandHandlerTests {
             let response = try await handler.handle(envelope: request, identity: fixture.identity)
             #expect(response.error.code.isEmpty)
             if manifest {
-                #expect(response.snapshotManifest.snapshotID == store.snapshotID.rawValue)
+                #expect(response.snapshotManifest.snapshotID == store.snapshotID.wireBytes)
                 #expect(response.snapshotManifest.expiresAtMs == expectedMilliseconds)
                 #expect(response.snapshotManifest.generation == 1)
                 #expect(response.snapshotManifest.baseUserSyncSequence == 7)
             } else {
-                #expect(response.resetRequired.snapshotID == store.snapshotID.rawValue)
+                #expect(response.resetRequired.snapshotID == store.snapshotID.wireBytes)
                 #expect(response.resetRequired.expiresAtMs == expectedMilliseconds)
                 #expect(response.resetRequired.generation == 1)
                 #expect(response.resetRequired.baseUserSyncSequence == 7)
@@ -343,8 +344,8 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             readReceipt: .init(store: store, now: { fixture.now }), sync: fixture.syncService())
         var request = IMEnvelope()
-        request.recordReadReceipt.roomID = fixture.roomID.rawValue
-        request.recordReadReceipt.operationID = UUID().uuidString
+        request.recordReadReceipt.roomID = try fixture.roomID.requireWireBytes()
+        request.recordReadReceipt.operationID = UUID().wireBytes
         for expectedCalls in 0...1 {
             request.recordReadReceipt.readThroughRoomSequence = invalid
             let rejected = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -362,19 +363,19 @@ struct GatewayDomainCommandHandlerTests {
           arguments: [false, true], ["receipt", "live-get", "presence", "conversation", "conversation-mute"])
     func remainingResponseTimestampBoundaries(replay: Bool, path: String) async throws {
         let fixture = try GatewayDomainFixture()
-        let profile = try CapacityProfile(id: "standard", limits: fixture.profile)
-        let target = UUID().uuidString, operation = UUID().uuidString
+        let _ = try CapacityProfile(id: "standard", limits: fixture.profile)
+        let operation = UUID().wireBytes
         let valid = Date(timeIntervalSince1970: 1_750_000_000.125)
         var request = IMEnvelope()
         switch path {
         case "conversation", "conversation-mute":
-            request.setConversationState.roomID = fixture.roomID.rawValue
+            request.setConversationState.roomID = try fixture.roomID.requireWireBytes()
             request.setConversationState.firstSubmissionDeadlineMs=UInt64(Int64.max)
             request.setConversationState.operationID = operation
         case "receipt":
-            request.recordReadReceipt.operationID = operation; request.recordReadReceipt.roomID = fixture.roomID.rawValue; request.recordReadReceipt.readThroughRoomSequence = 3
+            request.recordReadReceipt.operationID = operation; request.recordReadReceipt.roomID = try fixture.roomID.requireWireBytes(); request.recordReadReceipt.readThroughRoomSequence = 3
         case "live-get": request.getLiveActivityPreferences = .init()
-        default: request.subscribePresence.roomID = fixture.roomID.rawValue
+        default: request.subscribePresence.roomID = try fixture.roomID.requireWireBytes()
         }
         for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, Double(Int64.max) / 1_000, -Double(Int64.max) / 500] {
             let store = GatewayResponseClockStore(date: Date(timeIntervalSince1970: seconds), replay: replay,
@@ -427,10 +428,10 @@ struct GatewayDomainCommandHandlerTests {
         var hello = IMEnvelope(); hello.requestID = 1
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
-        hello.clientHello.deviceID = fixture.deviceID.rawValue
+        hello.clientHello.deviceID = try fixture.deviceID.requireWireBytes()
         _ = try await exchange(hello, version: 0)
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-        auth.authenticate.accessToken = "local-fixture"; auth.authenticate.deviceID = fixture.deviceID.rawValue
+        auth.authenticate.accessToken = "local-fixture"; auth.authenticate.deviceID = try fixture.deviceID.requireWireBytes()
         _ = try await exchange(auth, version: version)
         let delivered = Mutex<[Data]>([])
         await stream.setOutboundWriter { data in delivered.withLock { $0.append(data) } }
@@ -448,7 +449,7 @@ struct GatewayDomainCommandHandlerTests {
             default: await registry.receiveTyping(.init(roomID: room, userID: subject, isTyping: true, expiresAt: expiry))
             }
         }
-        func request(roomID: String) -> IMEnvelope {
+        func request(roomID: Data) -> IMEnvelope {
             var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = UInt32(version)
             switch kind {
             case "group": request.groupEventUnsubscribe.roomID = roomID
@@ -458,7 +459,7 @@ struct GatewayDomainCommandHandlerTests {
             return request
         }
         var expectedNotifications = 0
-        for invalidRoom in ["", " ", "room/invalid", String(repeating: "a", count: 129)] {
+        for invalidRoom in [Data(), Data([0x20]), Data("room/invalid".utf8), Data(repeating: 0x61, count: 17)] {
             let rejected = try await exchange(request(roomID: invalidRoom), version: version)
             #expect(rejected.requestID == 3)
             #expect(rejected.error.code == "INVALID_ARGUMENT" && !rejected.error.retryable)
@@ -473,7 +474,7 @@ struct GatewayDomainCommandHandlerTests {
         // Reusing the completed request ID also verifies the in-flight slot
         // was released after each argument error. Repeated cleanup is harmless.
         for _ in 0..<2 {
-            let accepted = try await exchange(request(roomID: room.rawValue), version: version)
+            let accepted = try await exchange(request(roomID: try room.requireWireBytes()), version: version)
             guard case .acknowledged? = accepted.body else {
                 Issue.record("Expected successful unsubscribe acknowledgement")
                 return
@@ -496,9 +497,9 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             conversationCapabilities: .init(store: GatewayPersonalTimestampFailure(error: error)), sync: fixture.syncService())
         var request = IMEnvelope()
-        request.setConversationState.roomID = fixture.roomID.rawValue
+        request.setConversationState.roomID = try fixture.roomID.requireWireBytes()
         request.setConversationState.firstSubmissionDeadlineMs=UInt64(Int64.max)
-            request.setConversationState.operationID = UUID().uuidString
+            request.setConversationState.operationID = UUID().wireBytes
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         #expect(response.error.code == (error == .invalidTimestamp ? "INVALID_ARGUMENT" : "UNAVAILABLE"))
         #expect(response.error.retryable == (error == .corruptPersistenceState))
@@ -529,14 +530,14 @@ struct GatewayDomainCommandHandlerTests {
             databaseWorkAdmission: admission
         )
         var request = IMEnvelope()
-        request.getGroupRolePolicyBaseline.roomID = fixture.roomID.rawValue
+        request.getGroupRolePolicyBaseline.roomID = try fixture.roomID.requireWireBytes()
 
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         #expect(response.error.code == "SERVER_BUSY")
         #expect(response.error.retryable)
-        var baseline = IMEnvelope(); baseline.getGroupRolePolicyBaseline.roomID = fixture.roomID.rawValue
+        var baseline = IMEnvelope(); baseline.getGroupRolePolicyBaseline.roomID = try fixture.roomID.requireWireBytes()
         #expect(try await handler.handle(envelope: baseline, identity: fixture.identity).error.code == "SERVER_BUSY")
-        var latest = IMEnvelope(); latest.roomLatestVisibleBatch.roomIds = [fixture.roomID.rawValue]
+        var latest = IMEnvelope(); latest.roomLatestVisibleBatch.roomIds = [try fixture.roomID.requireWireBytes()]
         let latestBusy = try await handler.handle(envelope: latest, identity: fixture.identity)
         #expect(latestBusy.error.code == "SERVER_BUSY" && latestBusy.error.retryable)
         guard case .gatewayCommand(_, .getGroupRolePolicyBaseline, .rejected, .serverBusy, _) =
@@ -564,7 +565,7 @@ struct GatewayDomainCommandHandlerTests {
             let handler = makeGatewayDomainCommandHandler(groupEventLog: .init(store: store),
                 sync: fixture.syncService(), telemetry: telemetry, roomCommandsHostAdmitted: true)
             var request = IMEnvelope()
-            request.groupEventPull.roomID = fixture.roomID.rawValue
+            request.groupEventPull.roomID = try fixture.roomID.requireWireBytes()
             request.groupEventPull.pageSize = 100
             let ordinary = try await handler.handle(envelope: request, identity: fixture.identity)
             #expect(ordinary.error.code == (isOverload ? "SERVER_BUSY" : "UNAVAILABLE"))
@@ -608,7 +609,7 @@ struct GatewayDomainCommandHandlerTests {
         )
         var request = IMEnvelope()
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = fixture.roomID.rawValue
+        request.groupEventPull.roomID = try fixture.roomID.requireWireBytes()
         request.groupEventPull.pageSize = 100
 
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -655,7 +656,7 @@ struct GatewayDomainCommandHandlerTests {
             databaseWorkAdmission: admission
         )
         var request = IMEnvelope()
-        request.getGroupRolePolicyBaseline.roomID = fixture.roomID.rawValue
+        request.getGroupRolePolicyBaseline.roomID = try fixture.roomID.requireWireBytes()
 
         let waiting = Task {
             try await handler.handle(envelope: request, identity: fixture.identity)
@@ -691,9 +692,9 @@ struct GatewayDomainCommandHandlerTests {
         )
         var request = IMEnvelope()
         switch kind {
-        case "group": request.groupEventUnsubscribe.roomID = fixture.roomID.rawValue
-        case "presence": request.unsubscribePresence.roomID = fixture.roomID.rawValue
-        default: request.unsubscribeTyping.roomID = fixture.roomID.rawValue
+        case "group": request.groupEventUnsubscribe.roomID = try fixture.roomID.requireWireBytes()
+        case "presence": request.unsubscribePresence.roomID = try fixture.roomID.requireWireBytes()
+        default: request.unsubscribeTyping.roomID = try fixture.roomID.requireWireBytes()
         }
 
         let response = try await handler.handle(
@@ -759,7 +760,7 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             sync: .init(store: store, now: { fixture.now }))
         let sequencePath = path.hasSuffix("sequence")
-        func request(_ value: UInt64) -> IMEnvelope {
+        func request(_ value: UInt64) throws -> IMEnvelope {
             let generation: UInt64 = sequencePath ? 1 : value
             let sequence: UInt64 = sequencePath ? value : 0
             var result = IMEnvelope()
@@ -770,15 +771,15 @@ struct GatewayDomainCommandHandlerTests {
                 result.syncAck.syncReceipt = "boundary-receipt"
             case "manifest":
                 result.syncSnapshot.generation = generation
-                result.syncSnapshot.snapshotID = store.snapshotID.rawValue
+                result.syncSnapshot.snapshotID = try store.snapshotID.requireWireBytes()
             case "page":
                 result.snapshotPagePull.generation = generation
-                result.snapshotPagePull.snapshotID = store.snapshotID.rawValue
-                result.snapshotPagePull.rootDigest = "boundary-root"
+                result.snapshotPagePull.snapshotID = try store.snapshotID.requireWireBytes()
+                result.snapshotPagePull.rootDigest = try SnapshotV3Digest.hexToWireBytes(TestWirePayloads.validHexDigest)
             default:
                 result.snapshotAck.generation = generation
                 result.snapshotAck.baseUserSyncSequence = sequence
-                result.snapshotAck.snapshotID = store.snapshotID.rawValue
+                result.snapshotAck.snapshotID = try store.snapshotID.requireWireBytes()
                 result.snapshotAck.snapshotReceipt = "boundary-receipt"
             }
             return result
@@ -790,11 +791,11 @@ struct GatewayDomainCommandHandlerTests {
             // Repeat invalid inputs before each valid boundary to cover the
             // same service instance both before and after successful calls.
             for bad in invalid {
-                let response = try await handler.handle(envelope: request(bad), identity: fixture.identity)
+                let response = try await handler.handle(envelope: try request(bad), identity: fixture.identity)
                 #expect(response.error.code == "INVALID_ARGUMENT" && !response.error.retryable)
                 #expect(await store.calls == expectedCalls)
             }
-            let response = try await handler.handle(envelope: request(value), identity: fixture.identity)
+            let response = try await handler.handle(envelope: try request(value), identity: fixture.identity)
             #expect(response.error.code.isEmpty)
             expectedCalls += 1
             #expect(await store.calls == expectedCalls)
@@ -842,8 +843,12 @@ struct GatewayDomainCommandHandlerTests {
             try GroupEventLogEntry(
                 sourceEventID: try .init(String(format: "00000000-0000-0000-0000-%012d", sequence)),
                 roomSequence: UInt64(sequence),
-                projectionKind: "message.accepted",
-                payload: Data(repeating: 0x78, count: 700)
+                projectionKind: "message",
+                payload: try TestWirePayloads.roomAcceptedData(
+                    roomID: roomID.uuidValue!,
+                    roomSequence: UInt64(sequence),
+                    text: String(repeating: "x", count: 700)
+                )
             )
         }
         let handler = makeGatewayDomainCommandHandler(
@@ -855,7 +860,7 @@ struct GatewayDomainCommandHandlerTests {
         )
         var request = IMEnvelope()
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = roomID.rawValue
+        request.groupEventPull.roomID = try roomID.requireWireBytes()
         request.groupEventPull.pageSize = 8
 
         var response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -879,8 +884,12 @@ struct GatewayDomainCommandHandlerTests {
         let oversizedEvent = try GroupEventLogEntry(
             sourceEventID: try .init("00000000-0000-0000-0000-000000000001"),
             roomSequence: 1,
-            projectionKind: "message.accepted",
-            payload: Data(repeating: 0x78, count: 2_500)
+            projectionKind: "message",
+            payload: try TestWirePayloads.roomAcceptedData(
+                roomID: fixture.roomID.uuidValue!,
+                roomSequence: 1,
+                text: String(repeating: "x", count: 2_500)
+            )
         )
         let handler = makeGatewayDomainCommandHandler(
             groupEventLog: .init(store: GatewaySizedGroupEventLogStore(
@@ -891,7 +900,7 @@ struct GatewayDomainCommandHandlerTests {
         )
         var request = IMEnvelope()
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = fixture.roomID.rawValue
+        request.groupEventPull.roomID = try fixture.roomID.requireWireBytes()
         request.groupEventPull.pageSize = 1
 
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -908,7 +917,7 @@ struct GatewayDomainCommandHandlerTests {
             sync: fixture.syncService()
         )
         var request = IMEnvelope(); request.groupEventSubscribe = .init()
-        request.groupEventSubscribe.roomID = fixture.roomID.rawValue
+        request.groupEventSubscribe.roomID = try fixture.roomID.requireWireBytes()
         request.groupEventSubscribe.afterRoomSequence = 77
 
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -924,7 +933,7 @@ struct GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             membershipDirectory: .init(store: GatewayMovedMembershipDirectory()), sync: fixture.syncService())
         var request = IMEnvelope(); request.listRoomMembers = .init()
-        request.listRoomMembers.roomID = fixture.roomID.rawValue
+        request.listRoomMembers.roomID = try fixture.roomID.requireWireBytes()
         request.listRoomMembers.pageSize = 100
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         #expect(response.error.code == "REVISION_CONFLICT")
@@ -940,15 +949,15 @@ struct GatewayDomainCommandHandlerTests {
             sync: fixture.syncService()
         )
         var request = IMEnvelope(); request.listRoomMembers = .init()
-        request.listRoomMembers.roomID = fixture.roomID.rawValue
+        request.listRoomMembers.roomID = try fixture.roomID.requireWireBytes()
         request.listRoomMembers.pageSize = 100
 
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
 
-        #expect(response.roomMembersPage.roomID == fixture.roomID.rawValue)
+        #expect(response.roomMembersPage.roomID == fixture.roomID.wireBytes)
         #expect(response.roomMembersPage.actorRole == .owner)
         #expect(response.roomMembersPage.members.count == 1)
-        #expect(response.roomMembersPage.members.first?.userID == fixture.userID.rawValue)
+        #expect(response.roomMembersPage.members.first?.userID == fixture.userID.wireBytes)
         let member = try #require(response.roomMembersPage.members.first)
         let serialized = try #require(JSONSerialization.jsonObject(with: member.jsonUTF8Data()) as? [String: Any])
         #expect(Set(serialized.keys) == ["userId", "role"])
@@ -969,12 +978,12 @@ struct GatewayDomainCommandHandlerTests {
             readReceipt: .init(store: store), sync: fixture.syncService())
         var request = IMEnvelope()
         if kind == "record" {
-            request.recordReadReceipt.roomID = fixture.roomID.rawValue
-            request.recordReadReceipt.operationID = "00000000-0000-0000-0000-000000000027"
+            request.recordReadReceipt.roomID = try fixture.roomID.requireWireBytes()
+            request.recordReadReceipt.operationID = UUID(uuidString: "00000000-0000-0000-0000-000000000027")!.wireBytes
             request.recordReadReceipt.readThroughRoomSequence = 1
         } else {
-            request.listReadReceiptReaders.roomID = fixture.roomID.rawValue
-            request.listReadReceiptReaders.messageID = "00000000-0000-0000-0000-000000000028"
+            request.listReadReceiptReaders.roomID = try fixture.roomID.requireWireBytes()
+            request.listReadReceiptReaders.messageID = UUID(uuidString: "00000000-0000-0000-0000-000000000028")!.wireBytes
             request.listReadReceiptReaders.pageSize = 10
         }
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
@@ -1043,8 +1052,8 @@ extension GatewayDomainCommandHandlerTests {
         let handler = makeGatewayDomainCommandHandler(
             readReceipt: .init(store: source), sync: fixture.syncService())
         var request = IMEnvelope(); request.listReadReceiptReaders = .init()
-        request.listReadReceiptReaders.roomID = fixture.roomID.rawValue
-        request.listReadReceiptReaders.messageID = UUID().uuidString
+        request.listReadReceiptReaders.roomID = try fixture.roomID.requireWireBytes()
+        request.listReadReceiptReaders.messageID = UUID().wireBytes
         request.listReadReceiptReaders.pageSize = 50
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         let reader = try #require(response.readReceiptReadersPage.readers.first)
@@ -1165,7 +1174,7 @@ private actor GatewaySnapshotClockStore: SyncStore {
     func fetchSnapshotManifest(userID _: UserID, deviceID _: DeviceID, snapshotID: SnapshotID, generation: UInt64, now _: Date) throws -> SnapshotManifest {
         calls += 1
         return try .init(snapshotID: snapshotID, generation: generation, baseSequence: 7,
-            rootDigest: "fixture-digest", schemaVersion: 1, capabilityProfile: "base",
+            rootDigest: TestWirePayloads.validHexDigest, schemaVersion: SnapshotProjectionV3Codec.schemaVersion, capabilityProfile: "base",
             pageCount: 0, totalItems: 0, totalBytes: 0,
             nextSyncToken: .init("fixture-sync-token"), receipt: .init("fixture-sync-receipt"), expiresAt: expiresAt)
     }
@@ -1226,7 +1235,7 @@ private actor GatewaySyncBoundaryStore: SyncStore {
     }
     func fetchSnapshotManifest(userID _: UserID, deviceID _: DeviceID, snapshotID: SnapshotID, generation: UInt64, now: Date) throws -> SnapshotManifest {
         try record(generation: generation)
-        return try .init(snapshotID: snapshotID, generation: generation, baseSequence: 0, rootDigest: "boundary-root",
+        return try .init(snapshotID: snapshotID, generation: generation, baseSequence: 0, rootDigest: TestWirePayloads.validHexDigest,
             schemaVersion: SnapshotProjectionV3Codec.schemaVersion, capabilityProfile: "base", pageCount: 1,
             totalItems: 1, totalBytes: 4, nextSyncToken: .init("boundary-token"), receipt: .init("boundary-receipt"),
             expiresAt: now.addingTimeInterval(60))
@@ -1235,7 +1244,7 @@ private actor GatewaySyncBoundaryStore: SyncStore {
         try record(generation: generation)
         let key = try SnapshotProjectionKey(projectionKind: "relationship", entityKey: "boundary-peer")
         return .init(snapshotID: snapshotID, generation: generation, rootDigest: rootDigest, index: index,
-            firstKey: key, lastKey: key, itemCount: 1, digest: "page-digest", payload: Data("page".utf8))
+            firstKey: key, lastKey: key, itemCount: 1, digest: TestWirePayloads.alternateHexDigest, payload: Data("page".utf8))
     }
     func acknowledgeSnapshot(userID _: UserID, deviceID _: DeviceID, snapshotID _: SnapshotID, generation: UInt64, baseSequence: UInt64, receipt _: SyncReceipt, now _: Date) throws {
         try record(generation: generation, sequence: baseSequence)
@@ -1358,9 +1367,9 @@ extension GatewayDomainCommandHandlerTests {
             groupRolePolicyBaseline: reader, sync: fixture.syncService(),
             databaseWorkAdmission: admission, roomCommandsHostAdmitted: true)
         var request = IMEnvelope()
-        request.getGroupRolePolicyBaseline.roomID = fixture.roomID.rawValue
+        request.getGroupRolePolicyBaseline.roomID = try fixture.roomID.requireWireBytes()
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
-        #expect(response.groupRolePolicyBaseline.roomID == fixture.roomID.rawValue)
+        #expect(response.groupRolePolicyBaseline.roomID == fixture.roomID.wireBytes)
         #expect(await reader.calls == 1)
         let snapshot = await admission.snapshot()
         #expect(snapshot.interactiveRead.admittedRequests == 1)
@@ -1395,14 +1404,14 @@ extension GatewayDomainCommandHandlerTests {
         let reader = GatewayPolicyBaselineReader(scenario: "valid")
         let handler = makeGatewayDomainCommandHandler( groupRolePolicyBaseline: reader, sync: fixture.syncService())
         var request = IMEnvelope(); request.requestID = 10; request.protocolVersion = IMProtocolVersion.current
-        request.getGroupRolePolicyBaseline.roomID = fixture.roomID.rawValue
+        request.getGroupRolePolicyBaseline.roomID = try fixture.roomID.requireWireBytes()
         let decoded = try ServerProtobufFrameCodec.decode(ServerProtobufFrameCodec.encode(request, frameVersion: UInt8(IMProtocolVersion.current)))
         let response = try await handler.handle(envelope: decoded, identity: fixture.identity)
-        #expect(response.groupRolePolicyBaseline.roomID == fixture.roomID.rawValue)
+        #expect(response.groupRolePolicyBaseline.roomID == fixture.roomID.wireBytes)
         #expect(response.groupRolePolicyBaseline.permissionRevision == 4)
         #expect(response.groupRolePolicyBaseline.membershipRevision == 0)
-        #expect(response.groupRolePolicyBaseline.policies.map(\.role) == ["admin", "member"])
-        #expect(response.groupRolePolicyBaseline.policies[0].permissions.map(\.permission) == ["invite_members"])
+        #expect(response.groupRolePolicyBaseline.policies.map(\.role) == [.admin, .member])
+        #expect(response.groupRolePolicyBaseline.policies[0].permissions == [.inviteMembers])
         #expect(response.groupRolePolicyBaseline.policies[1].permissions.isEmpty)
         #expect(await reader.calls() == [.init(room: fixture.roomID, actor: fixture.userID)])
     }
@@ -1412,7 +1421,7 @@ extension GatewayDomainCommandHandlerTests {
         let fixture = try GatewayDomainFixture()
         let reader = GatewayPolicyBaselineReader(scenario: scenario)
         let handler = makeGatewayDomainCommandHandler( groupRolePolicyBaseline: reader, sync: fixture.syncService())
-        var request = IMEnvelope(); request.getGroupRolePolicyBaseline.roomID = scenario == "invalid" ? "invalid" : fixture.roomID.rawValue
+        var request = IMEnvelope(); request.getGroupRolePolicyBaseline.roomID = scenario == "invalid" ? Data("invalid".utf8) : try fixture.roomID.requireWireBytes()
         let response = try await handler.handle(envelope: request, identity: fixture.identity)
         let code = switch scenario { case "forbidden": "FORBIDDEN"; case "notFound": "NOT_FOUND"; case "ownerChanged": "ROOM_OWNER_CHANGED"; case "invalid": "INVALID_ARGUMENT"; default: "UNAVAILABLE" }
         #expect(response.error.code == code)

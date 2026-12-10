@@ -23,7 +23,7 @@ struct ServerClockBoundaryTests {
             let session = GatewaySession(limits: try .init(maximumInFlightRequests: 1),
                 authenticator: adapter, capabilityProfile: "base",
                 commandAdmission: AllowingGatewayCommandAdmission(), now: { clock.value })
-            let handshakeDeviceID = UUID().uuidString
+            let handshakeDeviceID = UUID().wireBytes
             var hello = IMEnvelope(); hello.requestID = 1
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
@@ -110,7 +110,7 @@ struct ServerClockBoundaryTests {
         let version = UInt8(IMProtocolVersion.current)
         let session = GatewaySession(limits: try .init(maximumInFlightRequests: 1), authenticator: BoundaryAuthenticator(),
             capabilityProfile: "base", commandAdmission: admission, now: { clock.value })
-        let handshakeDeviceID = UUID().uuidString
+        let handshakeDeviceID = UUID().wireBytes
         var hello = IMEnvelope(); hello.requestID = 1
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]

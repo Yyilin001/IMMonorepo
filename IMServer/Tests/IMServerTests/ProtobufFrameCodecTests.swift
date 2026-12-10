@@ -1,6 +1,7 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerInfrastructure
 import SwiftProtobuf
 import Testing
@@ -33,7 +34,7 @@ struct ProtobufFrameCodecTests {
     }
     @Test("heartbeat progress and authoritative scope state survive protobuf framing")
     func heartbeatProgressRoundTrip() throws {
-        let room = UUID().uuidString
+        let room = UUID().wireBytes
         var progress = IMGroupEventProgress(); progress.roomID = room
         progress.scopeGeneration = 7; progress.appliedRoomSequence = 12
         var request = IMEnvelope(); request.requestID = 3
@@ -63,24 +64,27 @@ struct ProtobufFrameCodecTests {
         let batch = try ProfilePresentationBatchResponse(serverNowUnixMilliseconds:lease.observedAtUnixMilliseconds,results:[.presentation(presentation,avatar:nil)])
         let delta = try AuthorPresentationDelta(streamID:UUID(),viewID:UUID(),sequence:1,actorUserID:actor,deviceID:device,roomID:room,batch:batch)
         var envelope = IMEnvelope();envelope.protocolVersion = IMProtocolVersion.current
-        envelope.authorPresentationDelta = .init();envelope.authorPresentationDelta.payload = try delta.encoded()
+        envelope.authorPresentationDelta = try AuthorPresentationWireCodec.encode(delta: delta)
         let decoded = try ServerProtobufFrameCodec.decode(ServerProtobufFrameCodec.encode(envelope,frameVersion:UInt8(IMProtocolVersion.current)))
-        #expect(try AuthorPresentationDelta.decode(decoded.authorPresentationDelta.payload) == delta)
+        #expect(try AuthorPresentationWireCodec.decode(delta: decoded.authorPresentationDelta) == delta)
     }
 
     @Test("sync record byte budgeting matches the protobuf repeated field")
     func sizesSyncBatchRecordExactly() throws {
+        let personal = TestWirePayloads.personalDirectRoomProfile(
+            displayName: String(repeating: "x", count: 700)
+        )
+        let payloadData = try personal.serializedDeterministicData()
         let record = try SyncRecord(
             sequence: 16_384,
             sourceEventID: try .init("00000000-0000-0000-0000-000000000123"),
-            projectionKind: "message",
-            payloadJSON: String(repeating: "x", count: 700)
+            projectionKind: "direct_room_profile",
+            payload: payloadData
         )
         var protobuf = IMSyncRecord()
         protobuf.userSyncSequence = record.sequence
-        protobuf.sourceEventID = record.sourceEventID.rawValue
-        protobuf.projectionKind = record.projectionKind
-        protobuf.payload = Data(record.payloadJSON.utf8)
+        protobuf.sourceEventID = try record.sourceEventID.requireWireBytes()
+        protobuf.payload = personal
         let encodedRecordBytes = try protobuf.serializedData().count
         let repeatedFieldBytes = 1 + protobufVarintBytes(encodedRecordBytes) + encodedRecordBytes
 
@@ -122,16 +126,19 @@ struct ProtobufFrameCodecTests {
 
     @Test("server codec compresses only after negotiation and preserves envelope validation")
     func negotiatedCompressionRoundTrip() throws {
+        let roomUUID = UUID()
         var envelope = IMEnvelope()
         envelope.requestID = 14
         envelope.protocolVersion = IMProtocolVersion.current
         envelope.groupEventPage = .init()
-        envelope.groupEventPage.roomID = "group-compression-test"
+        envelope.groupEventPage.roomID = roomUUID.wireBytes
         var event = IMGroupEvent()
-        event.sourceEventID = "00000000-0000-0000-0000-000000000014"
+        event.sourceEventID = UUID(uuidString: "00000000-0000-0000-0000-000000000014")!.wireBytes
         event.roomSequence = 1
-        event.projectionKind = "message"
-        event.payload = Data(repeating: 0x61, count: 8_192)
+        event.payload = TestWirePayloads.roomAccepted(
+            roomID: roomUUID,
+            text: String(repeating: "a", count: 8_192)
+        )
         envelope.groupEventPage.events = [event]
 
         let frame = try ServerProtobufFrameCodec.encode(
@@ -159,7 +166,7 @@ struct ProtobufFrameCodecTests {
         envelope.requestID = 77
         envelope.protocolVersion = IMProtocolVersion.current
         envelope.groupEventPage = .init()
-        envelope.groupEventPage.roomID = "group-header-bound-test"
+        envelope.groupEventPage.roomID = UUID().wireBytes
 
         let frame = try ServerProtobufFrameCodec.encode(
             envelope,

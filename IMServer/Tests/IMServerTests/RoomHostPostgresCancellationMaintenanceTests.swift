@@ -124,16 +124,21 @@ struct RoomHostPostgresCancellationMaintenanceTests {
                 """).run()
             try await sql.raw("UPDATE im.room_memberships SET joined_revision = 1").run()
             for sequence in 1...3 {
+                let messageID = UUID()
+                let payload = try TestWirePayloads.roomAcceptedData(
+                    roomID: roomUUID,
+                    messageID: messageID,
+                    roomSequence: UInt64(sequence),
+                    timelineSequence: UInt64(sequence),
+                    senderUserID: senderUUID
+                )
                 try await sql.raw("""
                     INSERT INTO im.room_events
                         (event_id, room_id, room_sequence, event_type, actor_user_id,
-                         payload, committed_membership_revision, created_at)
+                         message_id, message_revision, payload, committed_membership_revision, created_at)
                     VALUES (\(bind: UUID()), \(bind: roomUUID), \(bind: Int64(sequence)),
                         'message.accepted', \(bind: senderUUID),
-                        jsonb_build_object('event_type', 'message.accepted',
-                            'room_id', \(bind: roomUUID.uuidString.lowercased()),
-                            'message_id', \(bind: UUID().uuidString.lowercased()),
-                            'message_revision', 1, 'is_withdrawn', false),
+                        \(bind: messageID), 1, \(bind: payload),
                         1, \(bind: oldDate))
                     """).run()
             }

@@ -33,12 +33,18 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     UPDATE im.messages SET text_body=\(bind: text),content_revision=\(bind: revision)
                     WHERE message_id=\(bind: message)
                     """
+                let payload = try TestWirePayloads.roomEditedData(
+                    roomID: room,
+                    roomSequence: UInt64(revision),
+                    messageID: message,
+                    messageRevision: UInt64(revision),
+                    text: text
+                )
                 let insert: SQLQueryString = """
                     INSERT INTO im.room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                        (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                     VALUES (\(bind: UUID()),\(bind: room),\(bind: revision),'message.edited',
-                        jsonb_build_object('message_id',\(bind: message.uuidString)::text,
-                            'room_id',\(bind: room.uuidString)::text,'message_revision',\(bind: revision)),
+                        \(bind: message),\(bind: revision),\(bind: payload),
                         \(bind: revision == 3 && hiddenLatest ? 2 : 1),\(bind: now))
                     """
                 // Producer ordering does not change the immutable grant facts:

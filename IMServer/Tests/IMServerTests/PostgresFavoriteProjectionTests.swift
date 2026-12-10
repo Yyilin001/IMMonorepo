@@ -1,7 +1,9 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 struct PostgresFavoriteProjectionTests {
@@ -19,11 +21,13 @@ struct PostgresFavoriteProjectionTests {
                 + [FavoriteSnapshotChange(id: first, snapshot: nil)]
             try await sql.raw("INSERT INTO \(unsafeRaw: schema).user_sync_sequences VALUES (\(bind: owner),3)").run()
             for (i, change) in changes.enumerated() {
-                let payload = String(decoding: try JSONEncoder().encode(change), as: UTF8.self)
+                var wire = IMPersonalSyncPayload()
+                wire.favoriteSnapshot = try RealtimeWirePrimitivesCodec.encode(favoriteChange: change)
+                let payload = try wire.serializedDeterministicData()
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).user_sync_log
                       (user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at)
-                    VALUES(\(bind: owner),\(bind: i + 1),\(bind: UUID()),'favorite_snapshot',\(bind: payload)::jsonb,now())
+                    VALUES(\(bind: owner),\(bind: i + 1),\(bind: UUID()),'favorite_snapshot',\(bind: payload),now())
                     """).run()
             }
             let report = try await PostgresUserProjectionWorker(database: database, schema: schema).runOnce()
@@ -41,7 +45,7 @@ struct PostgresFavoriteProjectionTests {
                     INSERT INTO \(unsafeRaw: schema).sync_snapshot_artifacts
                       (snapshot_id,user_id,base_user_sync_sequence,source_projected_sequence,schema_version,
                        capability_profile,state,rolling_digest,expires_at,created_at)
-                    VALUES(\(bind: artifact),\(bind: owner),\(bind: base),3,30,'base','building',
+                    VALUES(\(bind: artifact),\(bind: owner),\(bind: base),3,\(bind: Int32(SnapshotProjectionV3Codec.schemaVersion)),'base','building',
                            \(bind: SnapshotV3Digest.initial(baseSequence: UInt64(base), capabilityProfile: "base")),
                            \(bind: now.addingTimeInterval(600)),\(bind: now))
                     """).run()
@@ -53,8 +57,9 @@ struct PostgresFavoriteProjectionTests {
                     """).first(decoding: Page.self)).payload
                 let items = try SnapshotProjectionV3Codec.decode(bytes).items
                 let recovered = try items.map { item in
-                    let change = try JSONDecoder().decode(FavoriteSnapshotChange.self, from: item.payload)
-                    #expect(item.key.entityKey == change.id.uuidString)
+                    let wire = try IMPersonalSyncPayload(serializedBytes: item.payload)
+                    let change = try RealtimeWirePrimitivesCodec.decode(favoriteChange: wire.favoriteSnapshot)
+                    #expect(UUID(uuidString: item.key.entityKey) == change.id)
                     return try #require(change.snapshot)
                 }
                 #expect(Set(recovered) == (base == 2 ? Set(snapshots) : [snapshots[1]]))

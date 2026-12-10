@@ -37,8 +37,19 @@ struct RoomProjectionStorageTests {
         }
         payload[column] = 1
         func batch(_ sequence: UInt64, _ source: EventID, _ payload: [String: Any]) throws -> ClientSyncBatch {
-            try .init(generation: 1, records: [.init(sequence: sequence, sourceEventID: source,
-                projectionKind: kind, payload: JSONSerialization.data(withJSONObject: payload))],
+            let payloadData: Data
+            if kind == "timeline_activity" {
+                var wire = IMPersonalSyncPayload()
+                wire.timelineActivity.kind = .directMessageRestricted
+                wire.timelineActivity.roomID = testUUIDWireBytes(payload["room_id"])
+                wire.timelineActivity.timelineSequence = UInt64(payload["timeline_sequence"] as! Int)
+                wire.timelineActivity.serverCreatedAtMs = Int64(payload["server_created_at_ms"] as! Int)
+                payloadData = try wire.serializedDeterministicData()
+            } else {
+                payloadData = try testPersonalSyncPayloadData(projectionKind: kind, payload)
+            }
+            return try .init(generation: 1, records: [.init(sequence: sequence, sourceEventID: source,
+                projectionKind: kind, payload: payloadData)],
                 nextSyncToken: .init("room-storage"), receipt: .init("room-storage"), hasMore: false, capabilityProfile: "base")
         }
         _ = try await store.apply(batch(1, source, payload))
@@ -86,7 +97,7 @@ struct RoomProjectionStorageTests {
                 "event_type": control ? "room.frozen" : "member.muted"]
             if !control { payload["target_user_id"] = actor.rawValue; payload["mute_until_ms"] = 2000 }
             return try .init(sourceEventID: sequence == 1 ? source : .init(uuid: UUID()),
-                roomSequence: sequence, projectionKind: "moderation", payload: JSONSerialization.data(withJSONObject: payload))
+                roomSequence: sequence, projectionKind: "moderation", payload: testRoomEventPayloadData(payload))
         }
         do {
             _ = try await store.applyGroupEventPage(.init(roomID: room, events: [event(1)], nextRoomSequence: 1, hasMore: false))
@@ -104,7 +115,7 @@ struct RoomProjectionStorageTests {
             // Its local activation must validate the independently recovered log.
             let item = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: room.rawValue),
                 sourceEventID: .init(uuid: UUID()), sequence: 1,
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "room.created", "room_id": room.rawValue,
+                payload: testPersonalSyncPayloadData(projectionKind: "room", ["event_type": "room.created", "room_id": room.rawValue,
                     "title": "Retained", "owner_user_id": actor.rawValue, "membership_revision": 1,
                     "capacity_class": "standard", "created_at_ms": 1000]))
             let page = try SnapshotProjectionV3Page(items: [item]), bytes = try SnapshotProjectionV3Codec.encode(page)

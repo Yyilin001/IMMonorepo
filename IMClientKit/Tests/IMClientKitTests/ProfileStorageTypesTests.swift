@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -18,15 +19,16 @@ struct ProfileStorageTypesTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: .init(value: UUID()))
         let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID())
-        func batch(_ sequence: UInt64, kind: String, payload: [String: Any]) throws -> ClientSyncBatch {
+        func batch(_ sequence: UInt64, kind: String, payload: Data) throws -> ClientSyncBatch {
             try .init(generation: 1, records: [.init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: kind,
-                payload: JSONSerialization.data(withJSONObject: payload))], nextSyncToken: .init("profile"),
+                payload: payload)], nextSyncToken: .init("profile"),
                 receipt: .init("profile"), hasMore: false, capabilityProfile: "base")
         }
         func direct(_ sequence: UInt64, revision: Int) throws -> ClientSyncBatch {
-            try batch(sequence, kind: "direct_room_profile", payload: ["room_id": room.rawValue, "target_user_id": user.rawValue,
+            try batch(sequence, kind: "direct_room_profile", payload: testPersonalSyncPayloadData(projectionKind: "direct_room_profile", [
+                "room_id": room.rawValue, "target_user_id": user.rawValue,
                 "public_handle": "profile_user", "display_name": "Original", "account_kind": "regular", "revision": revision,
-                "updated_at_ms": 1000, "room_created_at_ms": 1000])
+                "updated_at_ms": 1000, "room_created_at_ms": 1000]))
         }
         _ = try await store.apply(direct(1, revision: 1))
         // Seed the durable floor independently of its purge effect so this
@@ -41,8 +43,12 @@ struct ProfileStorageTypesTests {
         let revision = try #require(ProfileRevision(rawValue: 3))
         let profile = try ProfileView(userID: user, publicIdentity: .init(userID: user, handle: .init("profile_user"),
             displayName: "Updated", accountKind: .regular), avatar: nil, state: .active, revision: revision, visibilityRevision: revision)
+        var invalidationWire = IMPersonalSyncPayload()
+        invalidationWire.profileInvalidation.userID = try user.requireWireBytes()
+        invalidationWire.profileInvalidation.minimumProfileRevision = 3
+        invalidationWire.profileInvalidation.profileState = .hidden
         let incoming = try path.hasPrefix("invalidate")
-            ? batch(2, kind: "profile_invalidation", payload: ["user_id": user.rawValue, "minimum_profile_revision": 3, "profile_state": "hidden"])
+            ? batch(2, kind: "profile_invalidation", payload: invalidationWire.serializedDeterministicData())
             : direct(2, revision: 3)
         func perform() async throws {
             if path.hasPrefix("save") || path == "clear" { try await store.saveProfileView(profile) }

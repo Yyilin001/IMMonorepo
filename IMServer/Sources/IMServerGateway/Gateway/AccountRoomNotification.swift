@@ -1,4 +1,5 @@
 import Foundation
+import IMCore
 
 /// Account coverage owns only the recovery boundary; room progress is Owner delivery.
 enum AccountRoomNotification: Equatable, Sendable {
@@ -8,7 +9,7 @@ enum AccountRoomNotification: Equatable, Sendable {
         var envelope = IMEnvelope()
         switch self {
         case .resyncRequired(let epoch):
-            envelope.accountRoomResyncRequired.connectionEpoch = epoch.uuidString.lowercased()
+            envelope.accountRoomResyncRequired.connectionEpoch = epoch.wireBytes
         }
         return envelope
     }

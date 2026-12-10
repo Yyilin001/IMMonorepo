@@ -65,7 +65,7 @@ private actor SnapshotBoundsWire: AuthenticatedFrameTransport {
         var response = IMEnvelope()
         response.protocolVersion = 1
         response.requestID = frame.requestID
-        response.resetRequired.snapshotID = snapshotID.rawValue
+        response.resetRequired.snapshotID = try snapshotID.requireWireBytes()
         response.resetRequired.generation = generation
         response.resetRequired.baseUserSyncSequence = base
         response.resetRequired.expiresAtMs = 2_000_000_000_000

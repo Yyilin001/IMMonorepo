@@ -2,8 +2,10 @@
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import IMServerContracts
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 extension PostgresRoomWriteStoreIntegrationTests {
@@ -61,7 +63,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let now = Date(), event = UUID()
             try await sourceSQL.raw("""
                 INSERT INTO im.room_events (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                VALUES (\(bind: event),\(bind: roomID),1,'membership_changed','{}',0,\(bind: now))
+                VALUES (\(bind: event),\(bind: roomID),1,'membership_changed','\\x01'::bytea,0,\(bind: now))
                 """).run()
             try await sourceSQL.raw("""
                 UPDATE im.rooms SET room_sequence=2,log_trimmed_through_room_sequence=2 WHERE room_id=\(bind: roomID)
@@ -152,9 +154,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let mention = try await append(4...4, revision: 0, mention: memberThreeUUID, observed: false)
             let nextRevision = try await append(5...6, revision: 1, observed: false)
             #expect(try await delivery.drainPendingPages(after: nil).completed == 1)
-            let pinnedCount = try await count("im.user_sync_log WHERE (payload->>'room_sequence')::bigint=2", on: sql)
+            struct CDCSyncPayloadRow: Decodable { let user_id: UUID; let payload: Data }
+            let earlyLogs = try await sql.raw("SELECT user_id, payload FROM im.user_sync_log").all(decoding: CDCSyncPayloadRow.self)
+            let pinnedCount = try earlyLogs.filter {
+                try IMPersonalSyncPayload(serializedBytes: $0.payload).roomHead.roomSequence == 2
+            }.count
             #expect(pinnedCount == 130)
-            #expect(try await count("im.user_sync_log WHERE (payload->>'room_sequence')::bigint=1", on: sql) == 0)
+            #expect(try earlyLogs.filter {
+                try IMPersonalSyncPayload(serializedBytes: $0.payload).roomHead.roomSequence == 1
+            }.isEmpty)
             for _ in 0..<2 { #expect(try await delivery.drainPendingPages(after: nil).completed == 1) }
             #expect(try await delivery.drainPendingPages(after: nil).completed == 0)
             #expect(try await count("im.room_dispatch_progress WHERE delivered_through=3 AND pending_through=3", on: sql) == 1)
@@ -163,7 +171,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let control = UUID()
             try await sql.raw("""
                 INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
-                VALUES(\(bind: control),\(bind: roomID),7,'membership_changed','{}',2,\(bind: timestamp))
+                VALUES(\(bind: control),\(bind: roomID),7,'membership_changed','\\x01'::bytea,2,\(bind: timestamp))
                 """).run()
             let controlFact = RoomDispatchFact(eventID: control, messageID: nil, roomID: room, roomSequence: 7, membershipRevision: 2,
                 senderID: nil, directRecipientID: nil, mentionedUserIDs: [], mentionsEveryone: false, createdAtTimestamp: timestamp)
@@ -176,11 +184,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             #expect(try await delivery.drainPendingPages(after: nil).completed == 0)
             #expect(try await count("im.user_sync_log", on: sql) == 6 * 130)
-            let receipts = try await sql.raw("""
-                SELECT user_id,(payload->>'room_sequence')::bigint AS sequence
+            let receiptRows = try await sql.raw("""
+                SELECT user_id, payload
                 FROM im.user_sync_log
                 WHERE user_id IN (\(bind: memberTwoUUID),\(bind: newMember)) ORDER BY user_sync_sequence
-                """).all(decoding: CDCAppliedGroupHead.self)
+                """).all(decoding: CDCSyncPayloadRow.self)
+            let receipts = try receiptRows.map {
+                CDCAppliedGroupHead(user_id: $0.user_id, sequence: Int64(try IMPersonalSyncPayload(serializedBytes: $0.payload).roomHead.roomSequence))
+            }
             #expect(receipts.filter { $0.user_id == memberTwoUUID }.map(\.sequence) == [2, 3, 4, 6])
             #expect(receipts.filter { $0.user_id == newMember }.map(\.sequence) == [7, 9])
             let alerts = try await sql.raw("SELECT user_id,is_mention FROM im.account_notification_outbox").all(decoding: CDCAlertRow.self)

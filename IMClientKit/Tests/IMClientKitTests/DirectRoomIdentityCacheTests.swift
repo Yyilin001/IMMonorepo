@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -14,7 +15,7 @@ struct DirectRoomIdentityCacheTests {
         let room = RoomID(uuid: UUID()), user = UserID(uuid: UUID())
         func record(_ sequence: UInt64, created: Int64 = 1_750_000_000_000) throws -> ClientSyncRecord {
             try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "direct_room_profile",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "direct_room_profile", [
                     "room_id": room.rawValue, "target_user_id": user.rawValue,
                     "public_handle": "creation_user", "display_name": "name-\(sequence)", "account_kind": "regular",
                     "revision": sequence, "room_created_at_ms": created,
@@ -41,7 +42,7 @@ struct DirectRoomIdentityCacheTests {
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
         func record(_ sequence: UInt64, _ revision: UInt64, _ name: String) throws -> ClientSyncRecord {
             try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "direct_room_profile",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "direct_room_profile", [
                     "room_id": room.rawValue, "target_user_id": user.rawValue,
                     "public_handle": "profile_user", "display_name": name, "account_kind": "regular",
                     "revision": revision, "room_created_at_ms":1750000000000,"updated_at_ms": 1750000000000,
@@ -116,7 +117,7 @@ struct DirectRoomIdentityCacheTests {
         #expect(try await store.groupEventAccess(roomID: roomID) == .init(
             isAuthorized: true
         ))
-        let payload = try JSONSerialization.data(withJSONObject: [
+        let payload = try testRoomEventPayloadData([
             "event_type": "message.accepted",
             "message_id": "00000000-0000-0000-0000-000000000d74",
             "room_id": roomID.rawValue,
@@ -165,9 +166,16 @@ struct DirectRoomIdentityCacheTests {
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
         try await store.cacheDirectRoomIdentity(roomID: roomID, publicIdentity: cached, roomCreatedAt: Date(timeIntervalSince1970: 1_750_000_000), updatedAt: Date(timeIntervalSince1970: 1_750_000_000))
         let sourceEventID: EventID = try .init("00000000-0000-0000-0000-000000000d14")
-        let payload = Data("""
-            {"room_id":"\(roomID.rawValue)","target_user_id":"\(userID.rawValue)","public_handle":"\(synced.handle.rawValue)","display_name":"\(synced.displayName)","account_kind":"customer_support","revision":2,"room_created_at_ms":1750000000000,"updated_at_ms":1750000001000}
-            """.utf8)
+        var directWire = IMPersonalSyncPayload()
+        directWire.directRoomProfile.roomID = try roomID.requireWireBytes()
+        directWire.directRoomProfile.targetUserID = try userID.requireWireBytes()
+        directWire.directRoomProfile.publicHandle = synced.handle.rawValue
+        directWire.directRoomProfile.displayName = synced.displayName
+        directWire.directRoomProfile.accountKind = .customerSupport
+        directWire.directRoomProfile.revision = 2
+        directWire.directRoomProfile.roomCreatedAtMs = 1_750_000_000_000
+        directWire.directRoomProfile.updatedAtMs = 1_750_000_001_000
+        let payload = try directWire.serializedDeterministicData()
         _ = try await store.apply(.init(
             generation: 1,
             records: [.init(sequence: 1, sourceEventID: sourceEventID, projectionKind: "direct_room_profile", payload: payload)],
@@ -179,9 +187,7 @@ struct DirectRoomIdentityCacheTests {
         #expect(try await store.directRoomIdentities() == [.init(roomID: roomID, publicIdentity: synced, updatedAt: Date(timeIntervalSince1970: 1_750_000_001), roomCreatedAt: Date(timeIntervalSince1970: 1_750_000_000))])
         #expect(try await store.profileView(userID: userID)?.publicIdentity == synced)
 
-        let snapshotPayload = Data("""
-            {"room_id":"\(roomID.rawValue)","target_user_id":"\(userID.rawValue)","public_handle":"\(synced.handle.rawValue)","display_name":"\(synced.displayName)","account_kind":"customer_support","revision":2,"room_created_at_ms":1750000000000,"updated_at_ms":1750000001000}
-            """.utf8)
+        let snapshotPayload = payload
         let reset = try ClientResetRequired(
             snapshotID: .init("direct-profile-snapshot"),
             generation: 2,
@@ -256,7 +262,7 @@ struct DirectRoomIdentityCacheTests {
             publicIdentity: identity,
             roomCreatedAt: Date(timeIntervalSince1970: 1_750_000_000), updatedAt: Date(timeIntervalSince1970: 1_750_000_000)
         )
-        let roomEventPayload = try JSONSerialization.data(withJSONObject: [
+        let roomEventPayload = try testRoomEventPayloadData([
             "event_type": "message.accepted",
             "message_id": "00000000-0000-0000-0000-000000000d54",
             "room_id": roomID.rawValue,
@@ -327,7 +333,7 @@ struct DirectRoomIdentityCacheTests {
             expiresAt: .distantFuture
         )
         let sourceEventID = try EventID("00000000-0000-0000-0000-000000000d64")
-        let payload = Data("{\"user_id\":\"\(userID.rawValue)\",\"minimum_profile_revision\":2,\"profile_state\":\"suspended\"}".utf8)
+        let payload = try Self.profileInvalidationPayload(userID: userID, minimumRevision: 2, state: .suspended)
         let page = try SnapshotProjectionV3Page(items: [
             .init(
                 key: .init(projectionKind: "profile_invalidation", entityKey: userID.rawValue),
@@ -381,7 +387,7 @@ struct DirectRoomIdentityCacheTests {
         let binding = LocalInstallationBinding(value: UUID(uuidString: "00000000-0000-0000-0000-000000000d31")!)
         let userID: UserID = try .init("00000000-0000-0000-0000-000000000d32")
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
-        let invalidation = Data("{\"user_id\":\"\(userID.rawValue)\",\"minimum_profile_revision\":3,\"profile_state\":\"hidden\"}".utf8)
+        let invalidation = try Self.profileInvalidationPayload(userID: userID, minimumRevision: 3, state: .hidden)
         _ = try await store.apply(.init(
             generation: 1,
             records: [.init(sequence: 1, sourceEventID: try .init("00000000-0000-0000-0000-000000000d33"), projectionKind: "profile_invalidation", payload: invalidation)],
@@ -414,12 +420,17 @@ struct DirectRoomIdentityCacheTests {
         let upperRoomID = lowerRoomID.uppercased()
         let userID = "00000000-0000-0000-0000-000000000d22"
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
-        let directProfile = Data("""
-            {"room_id":"\(lowerRoomID)","target_user_id":"\(userID)","public_handle":"direct_user","display_name":"对方","account_kind":"regular","revision":1,"room_created_at_ms":1750000000000,"updated_at_ms":1750000000000}
-            """.utf8)
-        let acceptedMessage = Data("""
-            {"event_type":"message.accepted","message_id":"00000000-0000-0000-0000-000000000d23","room_id":"\(upperRoomID)","room_sequence":1,"message_revision":1,"sender_user_id":"\(userID)","text":"离线重放","media_ids":[],"mention_user_ids":[],"mentions_everyone":false,"server_created_at_ms":1750000000000}
-            """.utf8)
+        let directProfile = try testPersonalSyncPayloadData(projectionKind: "direct_room_profile", [
+            "room_id": lowerRoomID, "target_user_id": userID, "public_handle": "direct_user",
+            "display_name": "对方", "account_kind": "regular", "revision": 1,
+            "room_created_at_ms": 1_750_000_000_000, "updated_at_ms": 1_750_000_000_000
+        ])
+        let acceptedMessage = try testRoomEventPayloadData([
+            "event_type": "message.accepted", "message_id": "00000000-0000-0000-0000-000000000d23",
+            "room_id": upperRoomID, "room_sequence": 1, "message_revision": 1,
+            "sender_user_id": userID, "text": "离线重放", "media_ids": [],
+            "mention_user_ids": [], "mentions_everyone": false, "server_created_at_ms": 1_750_000_000_000
+        ])
         _ = try await store.apply(.init(
             generation: 1,
             records: [
@@ -449,7 +460,7 @@ struct DirectRoomIdentityCacheTests {
         let identity = try PublicIdentity(userID: userID, handle: .init("disabled_user"), displayName: "停用前", accountKind: .regular)
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding)
         try await store.cacheDirectRoomIdentity(roomID: roomID, publicIdentity: identity, roomCreatedAt: Date(timeIntervalSince1970: 1_750_000_000), updatedAt: Date(timeIntervalSince1970: 1_750_000_000))
-        let invalidation = Data("{\"user_id\":\"\(userID.rawValue)\",\"minimum_profile_revision\":2,\"profile_state\":\"suspended\"}".utf8)
+        let invalidation = try Self.profileInvalidationPayload(userID: userID, minimumRevision: 2, state: .suspended)
 
         _ = try await store.apply(.init(
             generation: 1,
@@ -469,5 +480,13 @@ struct DirectRoomIdentityCacheTests {
         #expect(try await store.pendingProfileInvalidations(limit: 10) == [
             .init(userID: userID, minimumRevision: try #require(ProfileRevision(rawValue: 2)))
         ])
+    }
+
+    private static func profileInvalidationPayload(userID: UserID, minimumRevision: UInt64, state: IMProfileVisibilityState) throws -> Data {
+        var wire = IMPersonalSyncPayload()
+        wire.profileInvalidation.userID = try userID.requireWireBytes()
+        wire.profileInvalidation.minimumProfileRevision = minimumRevision
+        wire.profileInvalidation.profileState = state
+        return try wire.serializedDeterministicData()
     }
 }

@@ -68,6 +68,27 @@ public struct Identifier<Tag: IdentifierTag>: Hashable, Codable, Sendable, Compa
         self.uuidValue = uuid
     }
 
+    /// 由线协议 16 字节大端 RFC 4122 二进制 UUID 构造标识。
+    ///
+    /// - Parameter wireBytes: 恰好 16 字节的原始 UUID。
+    /// - Throws: 字节长度不为 16 时抛出 ``CoreError/invalidIdentifier``。
+    public init(wireBytes: Data) throws {
+        self.init(uuid: try UUID(wireBytes: wireBytes))
+    }
+
+    /// 标识底层为 UUID 时返回其 16 字节线协议表示；非 UUID 不透明标识返回 nil。
+    public var wireBytes: Data? {
+        uuidValue?.wireBytes
+    }
+
+    /// 提取线协议必需的 16 字节二进制 UUID。
+    ///
+    /// - Throws: 底层标识不是 UUID 时抛出 ``CoreError/invalidIdentifier``。
+    public func requireWireBytes() throws -> Data {
+        guard let uuidValue else { throw CoreError.invalidIdentifier }
+        return uuidValue.wireBytes
+    }
+
     /// 标识的规范文本表示；不包含额外类型标签。
     public var description: String { rawValue }
 
@@ -187,6 +208,67 @@ private enum IdentifierUUID {
         switch byte {
         case 48...57: byte - 48
         case 65...70: byte - 55
+        case 97...102: byte - 87
+        default: nil
+        }
+    }
+}
+
+public extension UUID {
+    /// 16 字节大端 RFC 4122 二进制线协议表示。
+    var wireBytes: Data {
+        var tuple = uuid
+        return withUnsafeBytes(of: &tuple) { Data($0) }
+    }
+
+    /// 由恰好 16 字节的大端 RFC 4122 二进制数据还原 UUID。
+    init(wireBytes: Data) throws {
+        guard wireBytes.count == 16 else { throw CoreError.invalidIdentifier }
+        var tuple: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        _ = withUnsafeMutableBytes(of: &tuple) { destination in
+            wireBytes.copyBytes(to: destination)
+        }
+        self.init(uuid: tuple)
+    }
+}
+
+/// 定长十六进制摘要（如 32 字节 SHA-256）与小写十六进制文本之间的零歧义转换。
+public enum BinaryDigestWireCodec {
+    public static func decodeHex(_ hex: String, expectedByteCount: Int = 32) throws -> Data {
+        guard hex.utf8.count == expectedByteCount * 2 else { throw CoreError.invalidIdentifier }
+        var source = hex
+        return try source.withUTF8 { bytes in
+            var output = Data(count: expectedByteCount)
+            for index in 0..<expectedByteCount {
+                guard let high = hexNibble(bytes[index * 2]),
+                      let low = hexNibble(bytes[index * 2 + 1])
+                else {
+                    throw CoreError.invalidIdentifier
+                }
+                output[index] = (high << 4) | low
+            }
+            return output
+        }
+    }
+
+    public static func encodeLowercaseHex(_ data: Data, expectedByteCount: Int = 32) throws -> String {
+        guard data.count == expectedByteCount else { throw CoreError.invalidIdentifier }
+        return String(unsafeUninitializedCapacity: expectedByteCount * 2) { output in
+            var offset = 0
+            for byte in data {
+                let high = byte >> 4
+                let low = byte & 0x0F
+                output[offset] = high < 10 ? high + 48 : high + 87
+                output[offset + 1] = low < 10 ? low + 48 : low + 87
+                offset += 2
+            }
+            return expectedByteCount * 2
+        }
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: byte - 48
         case 97...102: byte - 87
         default: nil
         }

@@ -7,11 +7,13 @@ import Foundation
 import HTTPTypes
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -93,19 +95,19 @@ struct PostgresRoomWriteStoreIntegrationTests {
                     VALUES (\(bind: message), \(bind: media), 0, \(bind: base))
                     """).run()
                 // 刻意伪造一条"已投递"投影：媒体授权不得到此为止，必须再检查历史成员区间。
+                let projectedPayload = try TestWirePayloads.roomAcceptedData(
+                    roomID: room,
+                    messageID: message,
+                    senderUserID: peer,
+                    mediaIDs: [media],
+                    isWithdrawn: false
+                )
                 try await sql.raw("""
                     INSERT INTO im.user_projection_versions
                         (user_id, projection_kind, entity_key, scope_room_id, valid_from_sequence,
                          source_event_id, payload, created_at)
                     VALUES (\(bind: requester), 'message', \(bind: message.uuidString), \(bind: room), 1,
-                            \(bind: UUID()),
-                            jsonb_build_object(
-                                'event_type', 'message.accepted',
-                                'message_id', \(bind: message.uuidString),
-                                'room_id', \(bind: room.uuidString),
-                                'is_withdrawn', false,
-                                'media_ids', jsonb_build_array(\(bind: media.uuidString))),
-                            \(bind: base))
+                            \(bind: UUID()), \(bind: projectedPayload), \(bind: base))
                     """).run()
             }
             let visibleMedia = try #require(mediaByMessage[visibleMessage])
@@ -355,14 +357,15 @@ struct PostgresRoomWriteStoreIntegrationTests {
                 let newRoom = try await createCurrentGroup(database: database, title: "Capacity \(mode.rawValue)", capacity: mode,
                     members: [.init(uuid: memberTwoUUID)], profile: profile, now: base)
                 let room = try #require(newRoom.uuidValue)
-                #expect(try await sql.raw("""
-                    SELECT payload->>'capacity_class' AS value FROM im.room_events
+                struct RoomCreatedPayloadRow: Decodable { let payload: Data }
+                let eventRow = try #require(try await sql.raw("""
+                    SELECT payload FROM im.room_events
                     WHERE room_id = \(bind: room) AND event_type = 'room.created'
-                    """).first(decoding: StringValueRow.self)?.value == mode.rawValue)
-                #expect(try await sql.raw("""
-                    SELECT NOT (payload ? 'delivery_authority') AS exists FROM im.room_events
-                    WHERE room_id = \(bind: room) AND event_type = 'room.created'
-                    """).first(decoding: ExistsRow.self)?.exists == true)
+                    """).first(decoding: RoomCreatedPayloadRow.self))
+                let createdPayload = try IMRoomEventPayload(serializedBytes: eventRow.payload).groupCreated
+                let expectedCapacity: IMGroupCapacityClass = mode == .large ? .large : .standard
+                #expect(createdPayload.capacityClass == expectedCapacity)
+                #expect(createdPayload.unknownFields.data.isEmpty)
             }
         }
     }
@@ -1334,8 +1337,15 @@ struct PostgresRoomWriteStoreIntegrationTests {
                 let leases = try await deliverUserStateEvents(outbox, projector: projector, now: deliveryTime, leaseDuration: 30, limit: 100)
                 let candidates = leases.filter { $0.event.kind == .directReadReceipt }
                 #expect(candidates.count == 4)
-                #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_read_receipt'", on: userSQL) == 4)
-                #expect(try await count("im.user_sync_log WHERE projection_kind = 'direct_read_receipt' AND (payload->>'is_visible')::boolean = false AND (payload->>'read_through_room_sequence')::bigint = 0", on: userSQL) == 4)
+                struct SyncPayloadRow: Decodable { let payload: Data }
+                let receiptRows = try await userSQL.raw("""
+                    SELECT payload FROM im.user_sync_log WHERE projection_kind = 'direct_read_receipt'
+                    """).all(decoding: SyncPayloadRow.self)
+                #expect(receiptRows.count == 4)
+                #expect(try receiptRows.allSatisfy {
+                    let receipt = try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt
+                    return !receipt.isVisible && receipt.readThroughRoomSequence == 0
+                })
                 #expect(try await count("im.user_state_event_outbox WHERE projection_kind = 'direct_read_receipt' AND state = 'delivered'", on: sql) == 4)
             }
         }

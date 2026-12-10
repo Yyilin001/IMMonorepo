@@ -37,7 +37,7 @@ struct CommandDuplicateStorageTests {
         try await store.databasePool.write { try $0.execute(sql:"UPDATE local_installation SET user_id=?",arguments:[user.rawValue]) }
         func batch(_ sequence: UInt64, through: Int) throws -> ClientSyncBatch {
             try .init(generation: 1, records: [.init(sequence: sequence, sourceEventID: .init(uuid: UUID()),
-                projectionKind: "own_read_watermark", payload: JSONSerialization.data(withJSONObject: [
+                projectionKind: "own_read_watermark", payload: testPersonalSyncPayloadData(projectionKind: "own_read_watermark", [
                     "room_id": room.rawValue, "read_through_room_sequence": through, "recorded_at_ms": 1000]))],
                 nextSyncToken: .init("watermark"), receipt: .init("watermark"), hasMore: false, capabilityProfile: "base")
         }

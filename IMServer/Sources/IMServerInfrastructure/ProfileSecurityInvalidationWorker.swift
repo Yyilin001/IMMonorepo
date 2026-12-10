@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 安全失效的有界持久传播。
@@ -179,10 +180,9 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
     private func appendControlProjections(target: DirectProfileTarget, lease: ProfileUpdateLease) async throws -> UInt64 {
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw ProfileSecurityInvalidationError.corruptPersistenceState }
+            let payloadData = try makeProfileInvalidationPayload(lease: lease)
             let existingInvalidation = try await sql.raw("""
-                SELECT user_sync_sequence, payload->>'user_id' AS user_id,
-                       (payload->>'minimum_profile_revision')::bigint AS minimum_profile_revision,
-                       payload->>'profile_state' AS profile_state
+                SELECT user_sync_sequence, payload
                 FROM im.user_projection_effects
                 WHERE user_id = \(bind: target.userID) AND source_event_id = \(bind: lease.sourceEventID)
                   AND projection_kind = 'profile_invalidation'
@@ -194,7 +194,7 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
                 return try directProfileUnsigned(existingInvalidation.sequence)
             }
             let sequence = try await allocateSequence(userID: target.userID, sql: sql)
-            try await appendInvalidation(target: target, lease: lease, sequence: sequence, sql: sql)
+            try await appendInvalidation(target: target, lease: lease, sequence: sequence, payloadData: payloadData, sql: sql)
             return try directProfileUnsigned(sequence)
         }
     }
@@ -213,19 +213,33 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
         return sequence.sequence
     }
 
+    private func makeProfileInvalidationPayload(lease: ProfileUpdateLease) throws -> Data {
+        guard lease.revision > 0,
+              let profileState = ProfileState(rawValue: lease.profileState)
+        else {
+            throw ProfileSecurityInvalidationError.corruptPersistenceState
+        }
+        var item = IMPersonalProfileInvalidationPayload()
+        item.userID = lease.sourceUserID.wireBytes
+        item.minimumProfileRevision = UInt64(lease.revision)
+        item.profileState = RealtimeWirePrimitivesCodec.encode(profileState: profileState)
+        var wire = IMPersonalSyncPayload()
+        wire.profileInvalidation = item
+        return try wire.serializedDeterministicData()
+    }
+
     private func appendInvalidation(
         target: DirectProfileTarget,
         lease: ProfileUpdateLease,
         sequence: Int64,
+        payloadData: Data,
         sql: any SQLDatabase
     ) async throws {
         try await sql.raw("""
             INSERT INTO im.user_sync_log
                 (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
             VALUES (\(bind: target.userID), \(bind: sequence), \(bind: lease.sourceEventID), 'profile_invalidation',
-                    jsonb_build_object('user_id', \(bind: lease.sourceUserID.uuidString),
-                                       'minimum_profile_revision', \(bind: lease.revision),
-                                       'profile_state', \(bind: lease.profileState)),
+                    \(bind: payloadData),
                     \(bind: lease.profileUpdatedAt))
             """).run()
     }
@@ -328,20 +342,26 @@ private struct DirectProfileSequenceRow: Decodable {
 
 private struct ExistingProfileInvalidationRow: Decodable {
     let sequence: Int64
-    let userID: String
-    let minimumProfileRevision: Int64
-    let profileState: String
+    let payload: Data
 
     enum CodingKeys: String, CodingKey {
         case sequence = "user_sync_sequence"
-        case userID = "user_id"
-        case minimumProfileRevision = "minimum_profile_revision"
-        case profileState = "profile_state"
+        case payload
     }
 
     func matches(lease: ProfileUpdateLease) -> Bool {
-        userID == lease.sourceUserID.uuidString && minimumProfileRevision == lease.revision &&
-            profileState == lease.profileState
+        guard !payload.isEmpty,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: payload),
+              wire.unknownFields.data.isEmpty,
+              case .profileInvalidation(let invalidation)? = wire.kind,
+              let userID = try? UUID(wireBytes: invalidation.userID),
+              let state = RealtimeWirePrimitivesCodec.decode(profileState: invalidation.profileState)
+        else {
+            return false
+        }
+        return userID == lease.sourceUserID
+            && invalidation.minimumProfileRevision == UInt64(lease.revision)
+            && state.rawValue == lease.profileState
     }
 }
 

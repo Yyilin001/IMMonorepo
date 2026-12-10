@@ -20,7 +20,7 @@ struct GroupEventBatchTests {
             switch scenario {
             case "missing": response.groupEventPageBatch.rooms.removeLast()
             case "duplicate": response.groupEventPageBatch.rooms[1] = response.groupEventPageBatch.rooms[0]
-            case "wrongRoom": response.groupEventPageBatch.rooms[1].page.roomID = rooms[0].rawValue
+            case "wrongRoom": response.groupEventPageBatch.rooms[1].page.roomID = rooms[0].wireBytes ?? Data()
             case "backward": response.groupEventPageBatch.rooms[1].page.nextRoomSequence = 9
             case "stalled": response.groupEventPageBatch.rooms[1].page.hasMore_p = true
             default: break
@@ -38,7 +38,7 @@ struct GroupEventBatchTests {
         let transport = ProtobufSyncTransport(wire: BatchWire { request in
             var response = IMEnvelope()
             if case .groupEventPullBatch = request.body {
-                var result = IMGroupEventPageResult(); result.roomID = room.rawValue; result.error.code = code
+                var result = IMGroupEventPageResult(); result.roomID = room.wireBytes ?? Data(); result.error.code = code
                 response.groupEventPageBatch.rooms = [result]
             } else {
                 #expect(code == "BATCH_PAGE_REQUIRES_SINGLE_PULL")

@@ -29,7 +29,7 @@ struct ProfileAvatarPipelineTests {
         }
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: f.actor)
         let relationship = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString),
-            projectionKind: "relationship", payload: JSONSerialization.data(withJSONObject: [
+            projectionKind: "relationship", payload: testPersonalSyncPayloadData(projectionKind: "relationship", [
                 "target_user_id": f.key.userID.rawValue, "state": "accepted", "updated_at_ms": 1_750_000_000_000
             ]))
         _ = try await store.apply(.init(generation: 1, records: [relationship], nextSyncToken: .init("friend"),

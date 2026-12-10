@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import Synchronization
 import GRDB
@@ -6,6 +7,7 @@ import GRDB
 @testable import IMClientNetwork
 @testable import IMClientApple
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
 @Suite("client sync")
@@ -14,7 +16,7 @@ struct SyncEngineTests {
     func syncBusyPreservesActionsAndActualDrain(cancelled: Bool) async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()),
-            projectionKind: "contact_alias", payload: JSONSerialization.data(withJSONObject: [
+            projectionKind: "contact_alias", payload: testPersonalSyncPayloadData(projectionKind: "contact_alias", [
                 "target_user_id": UUID().uuidString, "revision": 1]))
         let wire = BusySyncTestWire(record: record)
         let transport = ProtobufSyncTransport(wire: wire, protocolVersion: UInt8(IMProtocolVersion.current))
@@ -70,7 +72,7 @@ struct SyncEngineTests {
             pinFact(sequence: 1, source: UUID().uuidString, pinned: true, roomSequence: 20),
             announcementFact(sequence: 2, revision: 2, body: "announcement", roomSequence: 21),
             rolePolicyFact(sequence: 3, revision: 2, permissions: [], roomSequence: 22),
-            ClientSyncRecord(sequence: 4, sourceEventID: .init(uuid: UUID()), projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: [
+            ClientSyncRecord(sequence: 4, sourceEventID: .init(uuid: UUID()), projectionKind: "group_capability", payload: testRoomEventPayloadData([
                 "event_type": "group.member_role_changed", "room_id": announcementRoom.rawValue,
                 "target_user_id": UUID().uuidString, "role": "admin", "membership_revision": 2, "room_sequence": 23]))
         ]
@@ -705,13 +707,11 @@ struct SyncEngineTests {
         let url = directory.appending(path: "state.sqlite")
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
         let room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID()), origin = EventID(uuid: UUID())
-        var accepted = try #require(JSONSerialization.jsonObject(with: messagePayload(roomID: room.rawValue,
-            messageID: message.rawValue, text: "withdraw this reply")) as? [String: Any])
-        accepted["reply_to_message_id"] = MessageID(uuid: UUID()).rawValue
-        let first = try ClientGroupEvent(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: accepted))
+        let accepted = messagePayload(roomID: room.rawValue, messageID: message.rawValue,
+            text: "withdraw this reply", replyToMessageID: MessageID(uuid: UUID()).rawValue)
+        let first = try ClientGroupEvent(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: accepted)
         let terminal = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 3, projectionKind: "message",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "room_id": room.rawValue,
-                "message_id": message.rawValue, "room_sequence": 3, "message_revision": 3]))
+            payload: tombstonePayload(roomID: room.rawValue, messageID: message.rawValue, revision: 3, roomSequence: 3))
         if split { _ = try await store.applyGroupEventPage(.init(roomID: room, events: [first], nextRoomSequence: 1, hasMore: false)) }
         _ = try await store.applyGroupEventPage(.init(roomID: room, events: split ? [terminal] : [first, terminal], nextRoomSequence: 3, hasMore: false))
         let manifest = try await stagePersonalSnapshot(store, items: [roomMembershipSnapshotItem(roomID: room, sequence: 1)])
@@ -738,12 +738,13 @@ struct SyncEngineTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "state.sqlite"), installationBinding: testInstallationBinding)
-        var original = try #require(JSONSerialization.jsonObject(with: messagePayload(text: "quoted text")) as? [String: Any])
-        original["reply_to_message_id"] = UUID().uuidString
-        let room = try RoomID(#require(original["room_id"] as? String))
-        let removal = try JSONSerialization.data(withJSONObject: ["event_type":"message.withdrawn", "room_id":room.rawValue, "message_id":original["message_id"]!, "message_revision":3])
+        let room = try RoomID("00000000-0000-0000-0000-000000000220")
+        let messageID = "00000000-0000-0000-0000-000000000001"
+        let original = messagePayload(roomID: room.rawValue, roomSequence: 1, messageID: messageID,
+            text: "quoted text", replyToMessageID: UUID().uuidString)
+        let removal = tombstonePayload(roomID: room.rawValue, messageID: messageID, revision: 3, roomSequence: 3)
         _ = try await store.applyGroupEventPage(.init(roomID: room, events: [
-            .init(sourceEventID: .init(uuid: UUID()), roomSequence: 1, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: original)),
+            .init(sourceEventID: .init(uuid: UUID()), roomSequence: 1, projectionKind: "message", payload: original),
             .init(sourceEventID: .init(uuid: UUID()), roomSequence: 3, projectionKind: "message", payload: removal)], nextRoomSequence: 3, hasMore: false))
         #expect(try await store.messages(in: room).first?.replyTo == nil)
         try await store.close()
@@ -760,20 +761,27 @@ struct SyncEngineTests {
         let origin = EventID(uuid: UUID()), eventID = EventID(uuid: UUID())
         let media = UUID().uuidString, mentioned = UUID().uuidString, reply = UUID().uuidString
         let forwardedMessage = UUID().uuidString, forwardedUser = UUID().uuidString
-        var body = try #require(JSONSerialization.jsonObject(with: completeEditPayload(origin: origin.rawValue)) as? [String: Any])
-        var replacement = try #require(body["replacement"] as? [String: Any])
-        var state = try #require(replacement["state"] as? [String: Any])
-        state["media_ids"] = [media]
-        state["media_presentations"] = [try resourcePresentationWireFixture(room: #require(state["room_id"] as? String), media: media, contentType: "image/jpeg", bytes: 256)]
-        state["mention_user_ids"] = [mentioned]
-        state["reply_to_message_id"] = reply
-        state["forwarded_from_message_id"] = forwardedMessage
-        state["forwarded_from_user_id"] = forwardedUser
-        replacement["state"] = state; body["replacement"] = replacement
-        let room = try RoomID(#require(state["room_id"] as? String))
-        var original = state; original["message_revision"] = 1; original["text"] = "original attachment text"
-        _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [.init(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: original))], nextRoomSequence: 1, hasMore: false))
-        let page = try ClientGroupEventPage(roomID: room, events: [try .init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: try JSONSerialization.data(withJSONObject: body))], nextRoomSequence: 3, hasMore: false)
+        var body = try completeEditWire(origin: origin.rawValue)
+        let room = try RoomID(wireBytes: body.messageEdited.replacement.state.roomID)
+        let presentation = try MediaPresentation(
+            mediaID: .init(media),
+            kind: .image,
+            contentType: "image/jpeg",
+            byteCount: 256,
+            resourceDescriptor: resourceDescriptorFixture(room: room.rawValue, media: media, contentType: "image/jpeg", bytes: 256)
+        )
+        body.messageEdited.replacement.state.mediaIds = [try MediaID(media).requireWireBytes()]
+        body.messageEdited.replacement.state.mediaPresentations = [try RealtimeWirePrimitivesCodec.encode(mediaPresentation: presentation)]
+        body.messageEdited.replacement.state.mentionUserIds = [try UserID(mentioned).requireWireBytes()]
+        body.messageEdited.replacement.state.replyToMessageID = try MessageID(reply).requireWireBytes()
+        body.messageEdited.replacement.state.forwardedFromMessageID = try MessageID(forwardedMessage).requireWireBytes()
+        body.messageEdited.replacement.state.forwardedFromUserID = try UserID(forwardedUser).requireWireBytes()
+        var original = IMRoomEventPayload()
+        original.messageAccepted = body.messageEdited.replacement.state
+        original.messageAccepted.messageRevision = 1
+        original.messageAccepted.text = "original attachment text"
+        _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [.init(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: original.serializedDeterministicData())], nextRoomSequence: 1, hasMore: false))
+        let page = try ClientGroupEventPage(roomID: room, events: [try .init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: try body.serializedDeterministicData())], nextRoomSequence: 3, hasMore: false)
         _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(page)
         let value = try #require(await store.messages(in: room).first)
         #expect(value.messageRevision == 3 && value.text == "authorized current")
@@ -788,9 +796,9 @@ struct SyncEngineTests {
         try await pool.write { try $0.execute(sql: "DELETE FROM message_search_jobs") }
         _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(page)
         #expect(try await pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM message_search_jobs") } == 0)
-        state["mention_user_ids"] = [UUID().uuidString]; replacement["state"] = state; body["replacement"] = replacement
+        body.messageEdited.replacement.state.mentionUserIds = [UUID().wireBytes]
         await #expect(throws: ClientSyncError.invalidRecordOrdering) {
-            try await store.applyGroupEventPage(.init(roomID: room, events: [.init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: body))], nextRoomSequence: 3, hasMore: false))
+            try await store.applyGroupEventPage(.init(roomID: room, events: [.init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: body.serializedDeterministicData())], nextRoomSequence: 3, hasMore: false))
         }
         #expect(try await store.messages(in: room).first == value)
         try await pool.close(); try await store.close()
@@ -807,8 +815,7 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: testInstallationBinding)
         let origin = EventID(uuid: UUID())
         let stoneSource = EventID(uuid: UUID())
-        let stone = try JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn",
-            "room_id": "00000000-0000-0000-0000-000000000220", "message_id": "00000000-0000-0000-0000-000000000001", "message_revision": 3])
+        let stone = tombstonePayload(roomID: "00000000-0000-0000-0000-000000000220", messageID: "00000000-0000-0000-0000-000000000001", revision: 3)
         func page(_ sequence: UInt64, _ source: EventID, _ payload: Data) throws -> ClientGroupEventPage {
             try roomMessagePage([.init(sequence: sequence, sourceEventID: source, projectionKind: "message", payload: payload)], through: sequence)
         }
@@ -882,21 +889,21 @@ struct SyncEngineTests {
         let payload = try completeEditPayload(origin: origin.rawValue)
         _ = try await store.applyGroupEventPage(.init(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: 3, projectionKind: "message", payload: payload)], nextRoomSequence: 3, hasMore: false))
         if defect == "terminal" {
-            let stone = try JSONSerialization.data(withJSONObject: ["event_type":"message.withdrawn", "room_id":room.rawValue, "message_id":"00000000-0000-0000-0000-000000000001", "message_revision":4])
+            let stone = tombstonePayload(roomID: room.rawValue, messageID: "00000000-0000-0000-0000-000000000001", revision: 4, roomSequence: 4)
             _ = try await store.applyGroupEventPage(.init(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: 4, projectionKind: "message", payload: stone)], nextRoomSequence: 4, hasMore: false))
         }
         let before = try await store.messages(in: room)
-        var body = try #require(JSONSerialization.jsonObject(with: completeEditPayload(origin: origin.rawValue, revision: defect == "same-revision" ? 3 : 5)) as? [String: Any])
-        var replacement = try #require(body["replacement"] as? [String: Any])
-        var state = try #require(replacement["state"] as? [String: Any])
-        body["room_sequence"] = 5
-        if defect == "origin" { replacement["accepted_event_id"] = UUID().uuidString }
-        if defect == "same-revision" { state["text"] = "conflicting complete body"; body["text"] = state["text"] }
-        replacement["state"] = state; body["replacement"] = replacement
+        var body = try completeEditWire(origin: origin.rawValue, revision: defect == "same-revision" ? 3 : 5)
+        body.messageEdited.roomSequence = 5
+        if defect == "origin" { body.messageEdited.replacement.acceptedEventID = UUID().wireBytes }
+        if defect == "same-revision" {
+            body.messageEdited.text = "conflicting complete body"
+            body.messageEdited.replacement.state.text = "conflicting complete body"
+        }
         let pool = try DatabasePool(path: url.path)
         let countBefore = try await pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM message_effects") }
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
-            try await store.applyGroupEventPage(.init(roomID: defect == "room" ? .init(uuid: UUID()) : room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: defect == "sequence" ? 6 : 5, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: body))], nextRoomSequence: 6, hasMore: false))
+            try await store.applyGroupEventPage(.init(roomID: defect == "room" ? .init(uuid: UUID()) : room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: defect == "sequence" ? 6 : 5, projectionKind: "message", payload: body.serializedDeterministicData())], nextRoomSequence: 6, hasMore: false))
         }
         #expect(try await store.messages(in: room) == before)
         #expect(try await store.groupEventCursor(roomID: room) == (defect == "terminal" ? 4 : 3))
@@ -918,8 +925,8 @@ struct SyncEngineTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "state.sqlite"), installationBinding: testInstallationBinding)
         _ = try await store.applyGroupEventPage(.init(roomID: room, events: [
-            .init(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: accepted)),
-            .init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: edit))], nextRoomSequence: 3, hasMore: false))
+            .init(sourceEventID: origin, roomSequence: 1, projectionKind: "message", payload: testRoomEventPayloadData(accepted)),
+            .init(sourceEventID: eventID, roomSequence: 3, projectionKind: "message", payload: testRoomEventPayloadData(edit))], nextRoomSequence: 3, hasMore: false))
         let value = try #require(await store.messages(in: room).first)
         #expect(value.sourceEventID == origin && value.roomSequence == 1 && value.messageRevision == 3)
         #expect(value.text == "visible after rejoin")
@@ -955,7 +962,7 @@ struct SyncEngineTests {
         await #expect(throws: ClientSyncError.invalidRecordOrdering) {
             try await reopened.applyGroupEventPage(.init(roomID: room, events: [.init(sourceEventID: edit.sourceEventID, roomSequence: 3, projectionKind: "message", payload: conflict)], nextRoomSequence: 3, hasMore: false))
         }
-        let stone = try JSONSerialization.data(withJSONObject: ["event_type":"message.withdrawn", "room_id":room.rawValue, "message_id":value.messageID.rawValue, "message_revision":4])
+        let stone = tombstonePayload(roomID: room.rawValue, messageID: value.messageID.rawValue, revision: 4, roomSequence: 4)
         _ = try await reopened.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: 4, projectionKind: "message", payload: stone)], nextRoomSequence: 4, hasMore: false))
         let late = try completeEditPayload(origin: origin.rawValue, revision: 2)
         _ = try await reopened.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: 2, projectionKind: "message", payload: late)], nextRoomSequence: 2, hasMore: false))
@@ -965,26 +972,22 @@ struct SyncEngineTests {
 
     @Test("complete edit envelopes reject incomplete or mismatched authority", arguments: ["schema", "null", "origin", "member", "sequence", "room", "revision", "text", "media", "timeline", "nullable", "withdrawn"])
     func completeEditReplacementValidation(_ defect: String) throws {
-        var body = try #require(JSONSerialization.jsonObject(with: completeEditPayload(origin: UUID().uuidString)) as? [String: Any])
-        var replacement = try #require(body["replacement"] as? [String: Any])
-        var state = try #require(replacement["state"] as? [String: Any])
+        var wire = try completeEditWire(origin: UUID().uuidString)
         switch defect {
-        case "schema": replacement["schema_version"] = 2
-        case "null": body["replacement"] = NSNull()
-        case "origin": replacement["accepted_event_id"] = ""
-        case "member": replacement["accepted_membership_revision"] = -1
-        case "sequence": body["room_sequence"] = 1
-        case "room": state["room_id"] = UUID().uuidString
-        case "revision": state["message_revision"] = 2
-        case "text": state["text"] = "different"
-        case "media": state.removeValue(forKey: "media_ids")
-        case "timeline": state.removeValue(forKey: "timeline_sequence")
-        case "nullable": state.removeValue(forKey: "reply_to_message_id")
-        default: state["is_withdrawn"] = true
+        case "schema": wire.messageEdited.replacement.schemaVersion = 2
+        case "null": wire.messageEdited.clearReplacement()
+        case "origin": wire.messageEdited.replacement.acceptedEventID = Data()
+        case "member": wire.messageEdited.replacement.acceptedMembershipRevision = UInt64(Int64.max) + 1
+        case "sequence": wire.messageEdited.roomSequence = 1
+        case "room": wire.messageEdited.replacement.state.roomID = UUID().wireBytes
+        case "revision": wire.messageEdited.replacement.state.messageRevision = 2
+        case "text": wire.messageEdited.replacement.state.text = "different"
+        case "media": wire.messageEdited.replacement.state.mediaIds = [UUID().wireBytes]
+        case "timeline": wire.messageEdited.replacement.state.timelineSequence = 0
+        case "nullable": wire.messageEdited.replacement.state.replyToMessageID = Data([0x01])
+        default: wire.messageEdited.replacement.state.isWithdrawn = true
         }
-        replacement["state"] = state
-        if defect != "null" { body["replacement"] = replacement }
-        let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: try JSONSerialization.data(withJSONObject: body))
+        let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: wire.serializedDeterministicData())
         #expect(throws: ClientProjectionError.invalidMessagePayload) { _ = try LocalMessageEffect(record: record) }
     }
 
@@ -1024,7 +1027,7 @@ struct SyncEngineTests {
                 sequence: 1,
                 sourceEventID: .init("00000000-0000-0000-0000-000000000205"),
                 projectionKind: "conversation_state",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
                     "revision": 1,
                     "room_id": firstRoomID.rawValue,
                     "is_pinned": true,
@@ -1037,7 +1040,7 @@ struct SyncEngineTests {
                 sequence: 2,
                 sourceEventID: .init("00000000-0000-0000-0000-000000000206"),
                 projectionKind: "conversation_state",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
                     "revision": 1,
                     "room_id": secondRoomID.rawValue,
                     "is_pinned": false,
@@ -1074,7 +1077,7 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000211"),
             projectionKind: "timeline_activity",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "timeline_activity", [
                 "event_type": "direct_message_restricted",
                 "room_id": roomID,
                 "timeline_sequence": 2,
@@ -1085,7 +1088,7 @@ struct SyncEngineTests {
             sequence: 2,
             sourceEventID: .init("00000000-0000-0000-0000-000000000211"),
             projectionKind: "direct_sending_capability",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "direct_sending_capability", [
                 "room_id": roomID,
                 "can_send": false,
                 "state_version": 2,
@@ -1135,7 +1138,7 @@ struct SyncEngineTests {
         func record(_ sequence: UInt64, version: UInt64, canSend: Bool) throws -> ClientSyncRecord {
             try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()),
                 projectionKind: "direct_sending_capability",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "direct_sending_capability", [
                     "room_id": roomID.rawValue, "state_version": version,
                     "can_send": canSend, "updated_at_ms": 1_750_000_000_000,
                 ]))
@@ -1168,7 +1171,7 @@ struct SyncEngineTests {
                     sequence: UInt64(sequence),
                     sourceEventID: .init(String(format: "00000000-0000-0000-0000-%012d", 220 + sequence)),
                     projectionKind: "timeline_activity",
-                    payload: JSONSerialization.data(withJSONObject: [
+                    payload: testPersonalSyncPayloadData(projectionKind: "timeline_activity", [
                         "event_type": "direct_message_restricted",
                         "room_id": roomID,
                         "timeline_sequence": sequence,
@@ -1220,24 +1223,25 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let roomID = "00000000-0000-0000-0000-000000000218"
         let mediaID = "00000000-0000-0000-0000-000000000219"
+        let presentation = try MediaPresentation(
+            mediaID: .init(mediaID),
+            kind: .image,
+            contentType: "image/jpeg",
+            byteCount: 2_048,
+            resourceDescriptor: resourceDescriptorFixture(room: roomID, media: mediaID, contentType: "image/jpeg", bytes: 2048)
+        )
         let record = try ClientGroupEvent(
             sourceEventID: .init("00000000-0000-0000-0000-00000000021a"),
             roomSequence: 1,
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted",
-                "message_id": "00000000-0000-0000-0000-00000000021b",
-                "room_id": roomID,
-                "room_sequence": 1,
-                "message_revision": 1,
-                "sender_user_id": "00000000-0000-0000-0000-00000000021c",
-                "text": "图片",
-                "media_ids": [mediaID],
-                "media_presentations": [try resourcePresentationWireFixture(room: roomID, media: mediaID, contentType: "image/jpeg", bytes: 2048)],
-                "mention_user_ids": [],
-                "mentions_everyone": false,
-                "server_created_at_ms": 1_750_000_000_000,
-            ])
+            payload: messagePayload(
+                roomID: roomID,
+                roomSequence: 1,
+                messageID: "00000000-0000-0000-0000-00000000021b",
+                senderUserID: "00000000-0000-0000-0000-00000000021c",
+                text: "图片",
+                mediaPresentations: [presentation]
+            )
         )
         _ = try await store.applyGroupEventPage(.init(roomID: .init(roomID), events: [record], nextRoomSequence: 1, hasMore: false))
         #expect(try await store.cursor() == nil)
@@ -1257,18 +1261,15 @@ struct SyncEngineTests {
             sourceEventID: .init("00000000-0000-0000-0000-000000000253"),
             roomSequence: 1,
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted",
-                "message_id": "00000000-0000-0000-0000-000000000254",
-                "room_id": roomID,
-                "room_sequence": 1,
-                "message_revision": 1,
-                "sender_user_id": "00000000-0000-0000-0000-000000000255",
-                "text": "转发内容",
-                "forwarded_from_message_id": sourceMessageID,
-                "forwarded_from_user_id": sourceSenderID,
-                "server_created_at_ms": 1_750_000_000_000,
-            ])
+            payload: messagePayload(
+                roomID: roomID,
+                roomSequence: 1,
+                messageID: "00000000-0000-0000-0000-000000000254",
+                senderUserID: "00000000-0000-0000-0000-000000000255",
+                text: "转发内容",
+                forwardedFromMessageID: sourceMessageID,
+                forwardedFromUserID: sourceSenderID
+            )
         )
 
         _ = try await store.applyGroupEventPage(.init(roomID: .init(roomID), events: [record], nextRoomSequence: 1, hasMore: false))
@@ -1282,7 +1283,7 @@ struct SyncEngineTests {
     @Test("moderation facts are durably projected through the room log")
     func moderationProjectionIsApplied() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let payload = try JSONSerialization.data(withJSONObject: [
+        let payload = try testRoomEventPayloadData([
             "event_type": "member.muted",
             "room_id": "00000000-0000-0000-0000-000000000220",
             "room_sequence": 4,
@@ -1306,8 +1307,8 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let roomID = "00000000-0000-0000-0000-000000000260"
         let actorID = "00000000-0000-0000-0000-000000000261"
-        let frozen = try ClientGroupEvent(sourceEventID: .init("00000000-0000-0000-0000-000000000262"), roomSequence: 5, projectionKind: "moderation", payload: try JSONSerialization.data(withJSONObject: ["event_type": "room.frozen", "room_id": roomID, "room_sequence": 5, "actor_user_id": actorID, "server_created_at_ms": 1_750_000_000_000]))
-        let unfrozen = try ClientGroupEvent(sourceEventID: .init("00000000-0000-0000-0000-000000000263"), roomSequence: 6, projectionKind: "moderation", payload: try JSONSerialization.data(withJSONObject: ["event_type": "room.unfrozen", "room_id": roomID, "room_sequence": 6, "actor_user_id": actorID, "server_created_at_ms": 1_750_000_001_000]))
+        let frozen = try ClientGroupEvent(sourceEventID: .init("00000000-0000-0000-0000-000000000262"), roomSequence: 5, projectionKind: "moderation", payload: testRoomEventPayloadData(["event_type": "room.frozen", "room_id": roomID, "room_sequence": 5, "actor_user_id": actorID, "server_created_at_ms": 1_750_000_000_000]))
+        let unfrozen = try ClientGroupEvent(sourceEventID: .init("00000000-0000-0000-0000-000000000263"), roomSequence: 6, projectionKind: "moderation", payload: testRoomEventPayloadData(["event_type": "room.unfrozen", "room_id": roomID, "room_sequence": 6, "actor_user_id": actorID, "server_created_at_ms": 1_750_000_001_000]))
         _ = try await store.applyGroupEventPage(.init(roomID: .init(roomID), events: [frozen, unfrozen], nextRoomSequence: 6, hasMore: false))
         #expect(try await store.cursor() == nil)
 
@@ -1325,12 +1326,11 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000268"),
             projectionKind: "room",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "room", [
                 "event_type": "room.created", "room_id": roomID, "title": "项目群",
                 "owner_user_id": "00000000-0000-0000-0000-000000000269",
                 "membership_revision": 1,
                 "capacity_class": "standard",
-
                 "created_at_ms": 1_750_000_000_000,
             ])
         )
@@ -1350,13 +1350,12 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000271"),
             projectionKind: "membership",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed", "room_id": roomID, "title": "后加入的群",
                 "owner_user_id": "00000000-0000-0000-0000-000000000272",
                 "target_user_id": "00000000-0000-0000-0000-000000000273",
                 "action": "add", "membership_revision": 2,
                 "capacity_class": "standard",
-
                 "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_001_000,
             ])
         )
@@ -1371,21 +1370,21 @@ struct SyncEngineTests {
     @Test("a room profile without its required delivery mode is rejected")
     func roomProfileRejectsMissingCapacityClass() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
+        var missingModePayload = IMPersonalSyncPayload()
+        missingModePayload.membershipChanged.roomID = try RoomID("00000000-0000-0000-0000-00000000026e").requireWireBytes()
+        missingModePayload.membershipChanged.title = "缺少投递模式"
+        missingModePayload.membershipChanged.ownerUserID = try UserID("00000000-0000-0000-0000-00000000026d").requireWireBytes()
+        missingModePayload.membershipChanged.targetUserID = try UserID("00000000-0000-0000-0000-00000000026c").requireWireBytes()
+        missingModePayload.membershipChanged.action = .add
+        missingModePayload.membershipChanged.membershipRevision = 1
+        missingModePayload.membershipChanged.capacityClass = .unspecified
+        missingModePayload.membershipChanged.createdAtMs = 1_750_000_000_000
+        missingModePayload.membershipChanged.serverCreatedAtMs = 1_750_000_001_000
         let record = try ClientSyncRecord(
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-00000000026f"),
             projectionKind: "membership",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "membership_changed",
-                "room_id": "00000000-0000-0000-0000-00000000026e",
-                "title": "缺少投递模式",
-                "owner_user_id": "00000000-0000-0000-0000-00000000026d",
-                "target_user_id": "00000000-0000-0000-0000-00000000026c",
-                "action": "add",
-                "membership_revision": 1,
-                "created_at_ms": 1_750_000_000_000,
-                "server_created_at_ms": 1_750_000_001_000,
-            ])
+            payload: missingModePayload.serializedDeterministicData()
         )
 
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
@@ -1562,13 +1561,12 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000275"),
             projectionKind: "membership",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed", "room_id": roomID, "title": "大群",
                 "owner_user_id": "00000000-0000-0000-0000-000000000276",
                 "target_user_id": "00000000-0000-0000-0000-000000000277",
                 "action": "add", "membership_revision": 2,
                 "capacity_class": "large",
-
                 "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_001_000,
             ])
         )
@@ -1592,13 +1590,12 @@ struct SyncEngineTests {
             sequence: 2,
             sourceEventID: .init("00000000-0000-0000-0000-000000000273"),
             projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed", "room_id": roomID, "title": "大群",
                 "owner_user_id": "00000000-0000-0000-0000-000000000276",
                 "target_user_id": "00000000-0000-0000-0000-000000000277",
                 "action": "add", "membership_revision": 3,
                 "capacity_class": "large",
-
                 "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_002_000,
             ])
         )
@@ -1642,7 +1639,7 @@ struct SyncEngineTests {
         )
         let roomID = try RoomID("00000000-0000-0000-0000-0000000002b0")
         let membershipEventID = try EventID("00000000-0000-0000-0000-0000000002b1")
-        let membershipPayload = try JSONSerialization.data(withJSONObject: [
+        let membershipPayload = try testPersonalSyncPayloadData(projectionKind: "membership", [
             "event_type": "membership_changed",
             "room_id": roomID.rawValue,
             "title": "重置后仍保留的大群",
@@ -1651,7 +1648,6 @@ struct SyncEngineTests {
             "action": "add",
             "membership_revision": 2,
             "capacity_class": capacity,
-
             "created_at_ms": 1_750_000_000_000,
             "server_created_at_ms": 1_750_000_001_000,
         ])
@@ -1680,12 +1676,12 @@ struct SyncEngineTests {
                 text: "room-log-owned"
             )
         )
-        let announcement = try ClientGroupEvent(sourceEventID: .init("hybrid-announcement"), roomSequence: 9, projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: ["event_type": "group.announcement_changed", "room_id": roomID.rawValue, "revision": 2, "body": "hybrid announcement", "server_created_at_ms": 2_000, "room_sequence": 9]))
+        let announcement = try ClientGroupEvent(sourceEventID: .init(syncTestUUIDString("hybrid-announcement")), roomSequence: 9, projectionKind: "group_capability", payload: testRoomEventPayloadData(["event_type": "group.announcement_changed", "room_id": roomID.rawValue, "revision": 2, "body": "hybrid announcement", "server_created_at_ms": 2_000, "room_sequence": 9]))
         let livePolicy = try rolePolicyFact(sequence: 1, revision: 5, permissions: [], roomSequence: 10, room: roomID)
         let policyEvent = try ClientGroupEvent(sourceEventID: livePolicy.sourceEventID, roomSequence: 10, projectionKind: livePolicy.projectionKind, payload: livePolicy.payload)
         let roomPage = try ClientGroupEventPage(
             roomID: roomID,
-            events: [roomEvent, try .init(sourceEventID: .init("snapshot-room-edit"), roomSequence: 8, projectionKind: "message", payload: editPayload(text: "room-log-edited", revision: 2, roomID: roomID.rawValue, messageID: "00000000-0000-0000-0000-0000000002b5", acceptedRoomSequence: 7, roomSequence: 8, origin: "00000000-0000-0000-0000-0000000002b4")), announcement, policyEvent],
+            events: [roomEvent, try .init(sourceEventID: .init(syncTestUUIDString("snapshot-room-edit")), roomSequence: 8, projectionKind: "message", payload: editPayload(text: "room-log-edited", revision: 2, roomID: roomID.rawValue, messageID: "00000000-0000-0000-0000-0000000002b5", acceptedRoomSequence: 7, roomSequence: 8, origin: "00000000-0000-0000-0000-0000000002b4")), announcement, policyEvent],
             nextRoomSequence: 10,
             hasMore: false
         )
@@ -1731,9 +1727,9 @@ struct SyncEngineTests {
         await #expect(throws: ClientSyncError.invalidRecordOrdering) {
             try await store.applyGroupEventPage(.init(roomID: roomID, events: [changedPolicyEvent], nextRoomSequence: 10, hasMore: false))
         }
-        var altered = try #require(JSONSerialization.jsonObject(with: announcement.payload) as? [String: Any])
-        altered["body"] = "altered receipt"
-        let conflict = try ClientGroupEvent(sourceEventID: announcement.sourceEventID, roomSequence: 9, projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: altered))
+        var altered = try IMRoomEventPayload(serializedBytes: announcement.payload)
+        altered.announcementChanged.body = "altered receipt"
+        let conflict = try ClientGroupEvent(sourceEventID: announcement.sourceEventID, roomSequence: 9, projectionKind: "group_capability", payload: altered.serializedDeterministicData())
         await #expect(throws: ClientSyncError.invalidRecordOrdering) {
             try await store.applyGroupEventPage(.init(roomID: roomID, events: [conflict], nextRoomSequence: 9, hasMore: false))
         }
@@ -1765,13 +1761,12 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-00000000028b"),
             projectionKind: "membership",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed", "room_id": roomID.rawValue, "title": "普通群",
                 "owner_user_id": "00000000-0000-0000-0000-00000000028c",
                 "target_user_id": "00000000-0000-0000-0000-00000000028d",
                 "action": "add", "membership_revision": 2,
                 "capacity_class": "standard",
-
                 "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_001_000,
             ])
         )
@@ -1815,13 +1810,12 @@ struct SyncEngineTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-00000000027f"),
             projectionKind: "membership",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed", "room_id": roomID, "title": "已移出的大群",
                 "owner_user_id": "00000000-0000-0000-0000-000000000280",
                 "target_user_id": "00000000-0000-0000-0000-000000000281",
                 "action": "remove", "membership_revision": 3,
                 "capacity_class": "large",
-
                 "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_001_000,
             ])
         )
@@ -1904,18 +1898,19 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: .init("00000000-0000-0000-0000-000000007777"))
         let rooms = try (1...4).map { try RoomID(String(format: "00000000-0000-0000-0000-%012d", 7700 + $0)) }
         let names = ["Alpha", "alpha", "中文测试群", "撤销授权群"]
+        let directoryOwner = syncTestUUIDString("directory-owner")
         var records: [ClientSyncRecord] = []
         for index in rooms.indices {
-            records.append(try .init(sequence: UInt64(index + 1), sourceEventID: .init("directory-created-\(index)"), projectionKind: "room",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "room.created", "room_id": rooms[index].rawValue,
-                    "title": names[index], "owner_user_id": "directory-owner", "membership_revision": 1,
+            records.append(try .init(sequence: UInt64(index + 1), sourceEventID: .init(syncTestUUIDString("directory-created-\(index)")), projectionKind: "room",
+                payload: testPersonalSyncPayloadData(projectionKind: "room", ["event_type": "room.created", "room_id": rooms[index].rawValue,
+                    "title": names[index], "owner_user_id": directoryOwner, "membership_revision": 1,
                     "capacity_class": "standard", "created_at_ms": 1_750_000_001_500])))
         }
-        records.append(try .init(sequence: 5, sourceEventID: .init("directory-archive"), projectionKind: "conversation_state",
-            payload: JSONSerialization.data(withJSONObject: ["revision": 1, "room_id": rooms[0].rawValue,
+        records.append(try .init(sequence: 5, sourceEventID: .init(syncTestUUIDString("directory-archive")), projectionKind: "conversation_state",
+            payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", ["revision": 1, "room_id": rooms[0].rawValue,
                 "is_pinned": false, "is_archived": true, "mute_until_ms": 0, "updated_at_ms": 1_750_000_004_000])))
-        records.append(try .init(sequence: 6, sourceEventID: .init("directory-direct"), projectionKind: "direct_room_profile",
-            payload: JSONSerialization.data(withJSONObject: ["room_id": "00000000-0000-0000-0000-000000007788",
+        records.append(try .init(sequence: 6, sourceEventID: .init(syncTestUUIDString("directory-direct")), projectionKind: "direct_room_profile",
+            payload: testPersonalSyncPayloadData(projectionKind: "direct_room_profile", ["room_id": "00000000-0000-0000-0000-000000007788",
                 "target_user_id": "00000000-0000-0000-0000-000000007789", "public_handle": "directory_person",
                 "display_name": "Alpha private chat", "account_kind": "regular", "revision": 1,
                 "room_created_at_ms": 1_750_000_001_500, "updated_at_ms": 1_750_000_001_500])))
@@ -1933,9 +1928,9 @@ struct SyncEngineTests {
         #expect(try await store.groupDirectoryPage(matching: "ALPHA").items.count == 2)
         #expect(try await store.groupDirectoryPage(matching: "测试").items.map(\.roomID) == [rooms[2]])
         #expect(try await store.groupDirectoryPage(matching: "%").items.isEmpty)
-        let removal = try ClientSyncRecord(sequence: 7, sourceEventID: .init("directory-removed"), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": rooms[2].rawValue,
-                "title": names[2], "owner_user_id": "directory-owner", "target_user_id": "00000000-0000-0000-0000-000000007777",
+        let removal = try ClientSyncRecord(sequence: 7, sourceEventID: .init(syncTestUUIDString("directory-removed")), projectionKind: "membership",
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", ["event_type": "membership_changed", "room_id": rooms[2].rawValue,
+                "title": names[2], "owner_user_id": directoryOwner, "target_user_id": "00000000-0000-0000-0000-000000007777",
                 "action": "remove", "membership_revision": 2, "capacity_class": "standard",
                 "created_at_ms": 1_750_000_001_500, "server_created_at_ms": 1_750_000_005_000]))
         _ = try await store.apply(.init(generation: 1, records: [removal], nextSyncToken: .init("directory-2"),
@@ -1966,23 +1961,22 @@ struct SyncEngineTests {
                 sequence: 5,
                 sourceEventID: .init("00000000-0000-0000-0000-000000000415"),
                 projectionKind: "room",
-                payload: JSONSerialization.data(withJSONObject: [
+                payload: testPersonalSyncPayloadData(projectionKind: "room", [
                     "event_type": "room.created",
                     "room_id": emptyGroup,
                     "title": "Empty Group",
                     "owner_user_id": "00000000-0000-0000-0000-000000000406",
                     "membership_revision": 1,
                     "capacity_class": "standard",
-
                     "created_at_ms": 1_750_000_001_500,
                 ])
             ),
-            ClientSyncRecord(sequence: 6, sourceEventID: .init("00000000-0000-0000-0000-000000000416"), projectionKind: "conversation_state", payload: JSONSerialization.data(withJSONObject: [
+            ClientSyncRecord(sequence: 6, sourceEventID: .init("00000000-0000-0000-0000-000000000416"), projectionKind: "conversation_state", payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
                     "revision": 1,
                 "room_id": pinned, "is_pinned": true, "is_archived": false,
                 "mute_until_ms": 0, "updated_at_ms": 1_750_000_004_000,
             ])),
-            ClientSyncRecord(sequence: 7, sourceEventID: .init("00000000-0000-0000-0000-000000000417"), projectionKind: "conversation_state", payload: JSONSerialization.data(withJSONObject: [
+            ClientSyncRecord(sequence: 7, sourceEventID: .init("00000000-0000-0000-0000-000000000417"), projectionKind: "conversation_state", payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
                     "revision": 1,
                 "room_id": archived, "is_pinned": false, "is_archived": true,
                 "mute_until_ms": 0, "updated_at_ms": 1_750_000_004_001,
@@ -2011,7 +2005,7 @@ struct SyncEngineTests {
         let archivedPage = try await store.conversationListPage(isArchived: true, limit: 2)
         #expect(archivedPage.entries.map(\.roomID.rawValue) == [archived])
 
-        let archiveTie = try ClientSyncRecord(sequence: 4, sourceEventID: .init("00000000-0000-0000-0000-000000000418"), projectionKind: "conversation_state", payload: JSONSerialization.data(withJSONObject: [
+        let archiveTie = try ClientSyncRecord(sequence: 4, sourceEventID: .init("00000000-0000-0000-0000-000000000418"), projectionKind: "conversation_state", payload: testPersonalSyncPayloadData(projectionKind: "conversation_state", [
                     "revision": 1,
             "room_id": tiedFirst, "is_pinned": false, "is_archived": true,
             "mute_until_ms": 0, "updated_at_ms": 1_750_000_004_002,
@@ -2024,9 +2018,9 @@ struct SyncEngineTests {
     func socialProjectionsConverge() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let target = "00000000-0000-0000-0000-000000000290"
-        let relationship = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000291"), projectionKind: "relationship", payload: socialPayload(["target_user_id": target, "state": "pending", "requested_by_user_id": target, "updated_at_ms": 1_750_000_000_000]))
-        let block = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000292"), projectionKind: "user_block", payload: socialPayload(["target_user_id": target, "target_handle": "blocked_member", "is_blocked": true, "updated_at_ms": 1_750_000_001_000]))
-        let preference = try ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-000000000293"), projectionKind: "stranger_message_permission", payload: socialPayload(["allows_stranger_messages": false, "revision": 1, "updated_at_ms": 1_750_000_002_000]))
+        let relationship = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000291"), projectionKind: "relationship", payload: socialPayload(kind: "relationship", ["target_user_id": target, "state": "pending", "requested_by_user_id": target, "updated_at_ms": 1_750_000_000_000]))
+        let block = try ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000292"), projectionKind: "user_block", payload: socialPayload(kind: "user_block", ["target_user_id": target, "target_handle": "blocked_member", "is_blocked": true, "updated_at_ms": 1_750_000_001_000]))
+        let preference = try ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-000000000293"), projectionKind: "stranger_message_permission", payload: socialPayload(kind: "stranger_message_permission", ["allows_stranger_messages": false, "revision": 1, "updated_at_ms": 1_750_000_002_000]))
         _ = try await store.apply(.init(generation: 1, records: [relationship, block, preference], nextSyncToken: .init("social-token"), receipt: .init("social-receipt"), hasMore: false, capabilityProfile: "base"))
 
         let storedRelationship = try #require(await store.relationships().first)
@@ -2046,10 +2040,10 @@ struct SyncEngineTests {
         let incoming = "00000000-0000-0000-0000-000000000453"
         let outgoing = "00000000-0000-0000-0000-000000000454"
         let records = try [
-            ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000461"), projectionKind: "relationship", payload: socialPayload(["target_user_id": acceptedFirst, "state": "accepted", "updated_at_ms": 1_750_000_003_000])),
-            ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000462"), projectionKind: "relationship", payload: socialPayload(["target_user_id": acceptedSecond, "state": "accepted", "updated_at_ms": 1_750_000_003_000])),
-            ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-000000000463"), projectionKind: "relationship", payload: socialPayload(["target_user_id": incoming, "state": "pending", "requested_by_user_id": incoming, "updated_at_ms": 1_750_000_002_000])),
-            ClientSyncRecord(sequence: 4, sourceEventID: .init("00000000-0000-0000-0000-000000000464"), projectionKind: "relationship", payload: socialPayload(["target_user_id": outgoing, "state": "pending", "requested_by_user_id": currentUserID.rawValue, "updated_at_ms": 1_750_000_001_000])),
+            ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000000461"), projectionKind: "relationship", payload: socialPayload(kind: "relationship", ["target_user_id": acceptedFirst, "state": "accepted", "updated_at_ms": 1_750_000_003_000])),
+            ClientSyncRecord(sequence: 2, sourceEventID: .init("00000000-0000-0000-0000-000000000462"), projectionKind: "relationship", payload: socialPayload(kind: "relationship", ["target_user_id": acceptedSecond, "state": "accepted", "updated_at_ms": 1_750_000_003_000])),
+            ClientSyncRecord(sequence: 3, sourceEventID: .init("00000000-0000-0000-0000-000000000463"), projectionKind: "relationship", payload: socialPayload(kind: "relationship", ["target_user_id": incoming, "state": "pending", "requested_by_user_id": incoming, "updated_at_ms": 1_750_000_002_000])),
+            ClientSyncRecord(sequence: 4, sourceEventID: .init("00000000-0000-0000-0000-000000000464"), projectionKind: "relationship", payload: socialPayload(kind: "relationship", ["target_user_id": outgoing, "state": "pending", "requested_by_user_id": currentUserID.rawValue, "updated_at_ms": 1_750_000_001_000])),
         ]
         _ = try await store.apply(.init(generation: 1, records: records, nextSyncToken: .init("relationship-page"), receipt: .init("relationship-page-receipt"), hasMore: false, capabilityProfile: "base"))
         let firstIdentity = try PublicIdentity(
@@ -2139,7 +2133,7 @@ struct SyncEngineTests {
         let first = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,
             projectionKind: "message", payload: messagePayload(text: "rolled back with the malformed second event"))
         let invalid = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "message", payload: Data("not-json".utf8))
+            projectionKind: "message", payload: Data([0xFF, 0xFF, 0x7F]))
         let page = try ClientGroupEventPage(roomID: room, events: [first, invalid], nextRoomSequence: 2, hasMore: false)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
             try await store.applyGroupEventPage(page)
@@ -2160,8 +2154,8 @@ struct SyncEngineTests {
         let acceptedOrigin = "00000000-0000-0000-0000-0000000002e1"
         let records = try [
             ClientSyncRecord(sequence: 1, sourceEventID: .init(acceptedOrigin), projectionKind: "message", payload: messagePayload(text: "before")),
-            ClientSyncRecord(sequence: 2, sourceEventID: .init("effect-edited"), projectionKind: "message", payload: editPayload(text: "after", revision: 2, origin: acceptedOrigin)),
-            ClientSyncRecord(sequence: 3, sourceEventID: .init("effect-withdrawn"), projectionKind: "message", payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": "00000000-0000-0000-0000-000000000001", "room_id": "00000000-0000-0000-0000-000000000220", "message_revision": 3]))
+            ClientSyncRecord(sequence: 2, sourceEventID: .init(syncTestUUIDString("effect-edited")), projectionKind: "message", payload: editPayload(text: "after", revision: 2, origin: acceptedOrigin)),
+            ClientSyncRecord(sequence: 3, sourceEventID: .init(syncTestUUIDString("effect-withdrawn")), projectionKind: "message", payload: tombstonePayload(roomID: "00000000-0000-0000-0000-000000000220", messageID: "00000000-0000-0000-0000-000000000001", revision: 3, roomSequence: 3))
         ]
         let page = try ClientGroupEventPage(roomID: .init("00000000-0000-0000-0000-000000000220"), events: records.map { try .init(sourceEventID: $0.sourceEventID, roomSequence: $0.sequence, projectionKind: $0.projectionKind, payload: $0.payload) }, nextRoomSequence: 3, hasMore: false)
         if delivery == "split-pages" {
@@ -2181,9 +2175,9 @@ struct SyncEngineTests {
         #expect(try await pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM message_search_jobs") } == 0)
         #expect(try await pool.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM message_effects") } == 3)
 
-        // Persisted room-log envelopes are immutable. Even an altered JSON
-        // spelling at an already stored source position is rejected.
-        let spelling = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: records[1].payload), options: [.prettyPrinted, .sortedKeys])
+        // Persisted room-log envelopes are immutable. Even a non-canonical
+        // binary encoding at an already stored source position is rejected.
+        let spelling = records[1].payload + records[1].payload
         let altered = try ClientGroupEventPage(roomID: page.roomID, events: [.init(sourceEventID: records[1].sourceEventID, roomSequence: 2, projectionKind: "message", payload: spelling)], nextRoomSequence: 3, hasMore: false)
         await #expect(throws: ClientSyncError.invalidRecordOrdering) { try await reopened.applyGroupEventPage(altered) }
         let conflict = try ClientSyncRecord(sequence: 4, sourceEventID: records[1].sourceEventID, projectionKind: "message", payload: editPayload(text: "conflict", revision: 2, roomSequence: 4, origin: acceptedOrigin))
@@ -2202,11 +2196,11 @@ struct SyncEngineTests {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
         let room = try RoomID("00000000-0000-0000-0000-000000000220")
         if hasBaseline {
-            _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [try .init(sourceEventID: .init("late-edit-base"), roomSequence: 1, projectionKind: "message", payload: messagePayload(text: "before"))], nextRoomSequence: 1, hasMore: false))
+            _ = try await store.applyRoomPageOrExpectRejectedOlderCursor(.init(roomID: room, events: [try .init(sourceEventID: .init(syncTestUUIDString("late-edit-base")), roomSequence: 1, projectionKind: "message", payload: messagePayload(text: "before"))], nextRoomSequence: 1, hasMore: false))
         }
-        let stone = try JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": "00000000-0000-0000-0000-000000000001", "room_id": room.rawValue, "message_revision": 3])
-        let records = try [ClientSyncRecord(sequence: 3, sourceEventID: .init("late-edit-stone"), projectionKind: "message", payload: stone),
-            ClientSyncRecord(sequence: 4, sourceEventID: .init("late-edit"), projectionKind: "message", payload: editPayload(text: "must never reappear", revision: 2, roomSequence: 4))]
+        let stone = tombstonePayload(roomID: room.rawValue, messageID: "00000000-0000-0000-0000-000000000001", revision: 3, roomSequence: 3)
+        let records = try [ClientSyncRecord(sequence: 3, sourceEventID: .init(syncTestUUIDString("late-edit-stone")), projectionKind: "message", payload: stone),
+            ClientSyncRecord(sequence: 4, sourceEventID: .init(syncTestUUIDString("late-edit")), projectionKind: "message", payload: editPayload(text: "must never reappear", revision: 2, roomSequence: 4))]
         let cursor = try await store.applyGroupEventPage(roomMessagePage(records, through: 4))
         #expect(cursor == 4)
         #expect(try await store.cursor() == nil)
@@ -2220,7 +2214,7 @@ struct SyncEngineTests {
         let url = temporaryDatabaseURL()
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding)
         let origin = "00000000-0000-0000-0000-0000000002e2"
-        let invalidEdit = try ClientSyncRecord(sequence: 2, sourceEventID: .init("failed-edit"), projectionKind: "message", payload: editPayload(text: "after", revision: 2, roomSequence: 99, origin: origin))
+        let invalidEdit = try ClientSyncRecord(sequence: 2, sourceEventID: .init(syncTestUUIDString("failed-edit")), projectionKind: "message", payload: editPayload(text: "after", revision: 2, roomSequence: 99, origin: origin))
         await #expect(throws: ClientProjectionError.invalidMessagePayload) {
             try await store.applyGroupEventPage(roomMessagePage([invalidEdit], through: 2))
         }
@@ -2248,14 +2242,14 @@ struct SyncEngineTests {
     @Test("withdrawing the newest message moves effective activity back without erasing history")
     func withdrawnLatestFallsBackToPreviousEffectiveActivity() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding)
-        let older = try ClientSyncRecord(sequence: 1, sourceEventID: .init("older-effective"), projectionKind: "message",
+        let older = try ClientSyncRecord(sequence: 1, sourceEventID: .init(syncTestUUIDString("older-effective")), projectionKind: "message",
             payload: messagePayload(roomSequence: 1, messageID: "00000000-0000-0000-0000-000000000002", text: "older", createdAtMilliseconds: 1000))
-        let newer = try ClientSyncRecord(sequence: 2, sourceEventID: .init("newer-effective"), projectionKind: "message",
+        let newer = try ClientSyncRecord(sequence: 2, sourceEventID: .init(syncTestUUIDString("newer-effective")), projectionKind: "message",
             payload: messagePayload(roomSequence: 2, messageID: "00000000-0000-0000-0000-000000000001", text: "newer", createdAtMilliseconds: 2000))
         _ = try await store.applyGroupEventPage(roomMessagePage([older, newer], through: 2))
         let before = try await store.conversationListPage(isArchived: false, before: nil, limit: 10)
         #expect(before.entries.first?.lastMessage?.text == "newer")
-        let withdrawn = try ClientSyncRecord(sequence: 3, sourceEventID: .init("withdraw-effective"), projectionKind: "message", payload: withdrawalPayload())
+        let withdrawn = try ClientSyncRecord(sequence: 3, sourceEventID: .init(syncTestUUIDString("withdraw-effective")), projectionKind: "message", payload: withdrawalPayload())
         _ = try await store.applyGroupEventPage(roomMessagePage([withdrawn], through: 3))
         let after = try await store.conversationListPage(isArchived: false, before: nil, limit: 10)
         #expect(after.entries.first?.lastMessage?.text == "older")
@@ -2346,13 +2340,14 @@ struct SyncEngineTests {
     @Test("explicit personal rebuild survives restart and response loss without deleting the outbox")
     func durablePersonalSnapshotRebuild() async throws {
         let url = temporaryDatabaseURL()
-        var store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: .init("sync-owner"))
+        let syncOwner = try UserID(syncTestUUIDString("sync-owner"))
+        var store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
         let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init("00000000-0000-0000-0000-000000009001"), projectionKind: "contact_alias", payload: personalSnapshotItem(sequence: 1).payload)
         let batch = try ClientSyncBatch(generation: 1, records: [record], nextSyncToken: .init("old-token"), receipt: .init("old-receipt"), hasMore: false, capabilityProfile: "base")
         _ = try await store.apply(batch)
         let pending = try await persistDurableMessage(in: store, roomID: try .init("00000000-0000-0000-0000-000000009002"), clientMessageID: try .init("00000000-0000-0000-0000-000000009003"), text: "keep this outbox")
         try await store.close()
-        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: .init("sync-owner"))
+        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
         #expect(try await !store.requiresSnapshotRebuild())
         #expect(try await store.cursor()?.appliedSequence == 1)
         #expect(try await savedDurableMessages(in: store) == [pending])
@@ -2361,7 +2356,7 @@ struct SyncEngineTests {
         #expect(try await store.requiresSnapshotRebuild())
         await #expect(throws: ClientSyncError.snapshotRebuildRequired) { try await store.apply(batch) }
         try await store.close()
-        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: .init("sync-owner"))
+        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
         let reset = try ClientResetRequired(snapshotID: .init("00000000-0000-0000-0000-000000009004"), generation: 4, baseSequence: 10, expiresAt: .distantFuture)
         let transport = try RebuildSnapshotTransport(reset: reset)
         var engine = SyncEngine(transport: transport, store: store, capabilityProfile: "base")
@@ -2374,7 +2369,7 @@ struct SyncEngineTests {
         // A pending reset resumes its saved generation without issuing another
         // forced request, including after the process restarts.
         try await store.close()
-        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: .init("sync-owner"))
+        store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: syncOwner)
         engine = SyncEngine(transport: transport, store: store, capabilityProfile: "base")
         #expect(try await engine.synchronizeOnce() == .resetPending(reset))
         try await engine.completePendingReset()
@@ -2686,8 +2681,7 @@ struct SyncEngineTests {
             projectionKind: "message", payload: messagePayload(roomID: roomID.rawValue, roomSequence: 1,
                 messageID: messageID.rawValue, text: "private content removed before reset"))
         let withdrawn = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "message", payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn",
-                "room_id": roomID.rawValue, "message_id": messageID.rawValue, "message_revision": 2]))
+            projectionKind: "message", payload: tombstonePayload(roomID: roomID.rawValue, messageID: messageID.rawValue, revision: 2, roomSequence: 2))
         _ = try await store.applyGroupEventPage(.init(roomID: roomID, events: [accepted, withdrawn], nextRoomSequence: 2, hasMore: false))
         let items = [
             try roomMembershipSnapshotItem(roomID: roomID, sequence: 1),
@@ -2695,7 +2689,7 @@ struct SyncEngineTests {
                 key: .init(projectionKind: "relationship", entityKey: relationshipTarget.rawValue),
                 sourceEventID: .init("00000000-0000-0000-0000-000000000248"),
                 sequence: 3,
-                payload: socialPayload([
+                payload: socialPayload(kind: "relationship", [
                     "target_user_id": relationshipTarget.rawValue,
                     "state": "accepted",
                     "updated_at_ms": 1_750_000_010_000,
@@ -2742,7 +2736,7 @@ struct SyncEngineTests {
         let source = FavoriteSource(roomID: RoomID(uuid: UUID()), messageID: MessageID(uuid: UUID()), revision: 1)
         let value = FavoriteSnapshot(id: UUID(), source: source, senderName: "Alice", sourceName: "Room", text: "Frozen",
             entities: [], attachments: [], messageTimeMS: 12, savedAtMS: 101)
-        let payload = try JSONEncoder().encode(FavoriteSnapshotChange(id: value.id, snapshot: value))
+        let payload = try testFavoriteSnapshotPayloadData(FavoriteSnapshotChange(id: value.id, snapshot: value))
         let manifest = try await stagePersonalSnapshot(store, items: [
             .init(key: .init(projectionKind: "favorite_snapshot", entityKey: value.id.uuidString), sourceEventID: .init(uuid: UUID()),
                   sequence: 1, payload: payload)
@@ -3305,7 +3299,7 @@ private actor ResumableSnapshotTransport: ClientSyncTransport {
                     key: .init(projectionKind: "relationship", entityKey: target1),
                     sourceEventID: .init("00000000-0000-0000-0000-000000000213"),
                     sequence: 2,
-                    payload: socialPayload([
+                    payload: socialPayload(kind: "relationship", [
                         "target_user_id": target1,
                         "state": "accepted",
                         "updated_at_ms": 1_750_000_000_000,
@@ -3317,7 +3311,7 @@ private actor ResumableSnapshotTransport: ClientSyncTransport {
                     key: .init(projectionKind: "user_block", entityKey: target2),
                     sourceEventID: .init("00000000-0000-0000-0000-000000000214"),
                     sequence: 3,
-                    payload: socialPayload([
+                    payload: socialPayload(kind: "user_block", [
                         "target_user_id": target2,
                         "target_handle": "snapshot_blocked",
                         "is_blocked": true,
@@ -3468,70 +3462,139 @@ private func stagePersonalSnapshot(_ store: GRDBLocalSyncStore, items: [Snapshot
     return fixture.manifest
 }
 
-private func roomMembershipSnapshotItem(roomID: RoomID, sequence: UInt64) throws -> SnapshotProjectionItem {
-    try .init(key: .init(projectionKind: "room", entityKey: roomID.rawValue), sourceEventID: .init(uuid: UUID()),
-        sequence: sequence, payload: JSONSerialization.data(withJSONObject: ["event_type": "room.created",
-            "room_id": roomID.rawValue, "title": "Retained room", "owner_user_id": UserID(uuid: UUID()).rawValue,
-            "membership_revision": 1, "capacity_class": "standard", "created_at_ms": 1000]))
+private func syncTestUUIDString(_ label: String) -> String {
+    if let uuid = UUID(uuidString: label) {
+        return uuid.uuidString.lowercased()
+    }
+    var bytes = Array(SHA256.hash(data: Data(label.utf8)).prefix(16))
+    bytes[6] = (bytes[6] & 0x0F) | 0x40
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    let tuple = uuid_t(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])
+    return UUID(uuid: tuple).uuidString.lowercased()
+}
+
+private func roomMembershipSnapshotItem(roomID: RoomID, sequence: UInt64, capacityClass: IMGroupCapacityClass = .standard) throws -> SnapshotProjectionItem {
+    var payload = IMPersonalSyncPayload()
+    payload.groupCreated.roomID = try roomID.requireWireBytes()
+    payload.groupCreated.title = "Retained room"
+    payload.groupCreated.ownerUserID = UUID().wireBytes
+    payload.groupCreated.membershipRevision = 1
+    payload.groupCreated.capacityClass = capacityClass
+    payload.groupCreated.createdAtMs = 1_000
+    return try .init(key: .init(projectionKind: "room", entityKey: roomID.rawValue), sourceEventID: .init(uuid: UUID()),
+        sequence: sequence, payload: payload.serializedDeterministicData())
 }
 
 private func personalSnapshotItem(sequence: UInt64) throws -> SnapshotProjectionItem {
     let target = UserID(uuid: UUID())
+    var payload = IMPersonalSyncPayload()
+    payload.contactAlias.targetUserID = try target.requireWireBytes()
+    payload.contactAlias.revision = 1
     return try .init(key: .init(projectionKind: "contact_alias", entityKey: target.rawValue),
         sourceEventID: .init(uuid: UUID()), sequence: sequence,
-        payload: JSONSerialization.data(withJSONObject: ["target_user_id": target.rawValue, "revision": 1]))
+        payload: payload.serializedDeterministicData())
 }
 
-private func messagePayload(roomID: String = "00000000-0000-0000-0000-000000000220", roomSequence: UInt64 = 1, messageID: String? = nil, text: String, mentionedUserIDs: [String] = [], mentionsEveryone: Bool = false, createdAtMilliseconds: Int64 = 1_750_000_000_000) -> Data {
-    try! JSONEncoder().encode(TestMessagePayload(roomID: roomID, roomSequence: roomSequence, messageID: messageID, text: text, mentionedUserIDs: mentionedUserIDs, mentionsEveryone: mentionsEveryone, createdAtMilliseconds: createdAtMilliseconds))
-}
-
-private func socialPayload(_ value: [String: Any]) throws -> Data {
-    try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
-}
-
-private struct TestMessagePayload: Encodable {
-    let eventType = "message.accepted"
-    let messageID: String
-    let roomID: String
-    let roomSequence: UInt64
-    let messageRevision: UInt64 = 1
-    let senderUserID = "00000000-0000-0000-0000-000000000222"
-    let text: String
-    let mentionedUserIDs: [String]
-    let mentionsEveryone: Bool
-    let serverCreatedAtMilliseconds: Int64
-
-    init(roomID: String, roomSequence: UInt64, messageID: String?, text: String, mentionedUserIDs: [String], mentionsEveryone: Bool, createdAtMilliseconds: Int64) {
-        self.messageID = messageID ?? String(format: "00000000-0000-0000-0000-%012llu", roomSequence)
-        self.roomID = roomID
-        self.roomSequence = roomSequence
-        self.text = text
-        self.mentionedUserIDs = mentionedUserIDs
-        self.mentionsEveryone = mentionsEveryone
-        self.serverCreatedAtMilliseconds = createdAtMilliseconds
+private func messageAcceptedWire(
+    roomID: String = "00000000-0000-0000-0000-000000000220",
+    roomSequence: UInt64 = 1,
+    messageID: String? = nil,
+    senderUserID: String = "00000000-0000-0000-0000-000000000222",
+    text: String,
+    mentionedUserIDs: [String] = [],
+    mentionsEveryone: Bool = false,
+    createdAtMilliseconds: Int64 = 1_750_000_000_000,
+    replyToMessageID: String? = nil,
+    forwardedFromMessageID: String? = nil,
+    forwardedFromUserID: String? = nil,
+    mediaPresentations: [MediaPresentation] = []
+) -> IMRoomMessageAcceptedPayload {
+    let resolvedMessageID = messageID ?? String(format: "00000000-0000-0000-0000-%012llu", roomSequence)
+    var accepted = IMRoomMessageAcceptedPayload()
+    accepted.roomID = testUUIDWireBytes(roomID)
+    accepted.roomSequence = roomSequence
+    accepted.messageID = testUUIDWireBytes(resolvedMessageID)
+    accepted.messageRevision = 1
+    accepted.senderUserID = testUUIDWireBytes(senderUserID)
+    accepted.text = text
+    accepted.mentionUserIds = mentionedUserIDs.map { testUUIDWireBytes($0) }
+    accepted.mentionsEveryone = mentionsEveryone
+    accepted.serverCreatedAtMs = createdAtMilliseconds
+    if let replyToMessageID {
+        accepted.replyToMessageID = testUUIDWireBytes(replyToMessageID)
     }
-
-    enum CodingKeys: String, CodingKey {
-        case eventType = "event_type"
-        case messageID = "message_id"
-        case roomID = "room_id"
-        case roomSequence = "room_sequence"
-        case messageRevision = "message_revision"
-        case senderUserID = "sender_user_id"
-        case text
-        case mentionedUserIDs = "mention_user_ids"
-        case mentionsEveryone = "mentions_everyone"
-        case serverCreatedAtMilliseconds = "server_created_at_ms"
+    if let forwardedFromMessageID {
+        accepted.forwardedFromMessageID = testUUIDWireBytes(forwardedFromMessageID)
     }
+    if let forwardedFromUserID {
+        accepted.forwardedFromUserID = testUUIDWireBytes(forwardedFromUserID)
+    }
+    if !mediaPresentations.isEmpty {
+        accepted.mediaIds = mediaPresentations.map { testUUIDWireBytes($0.mediaID.rawValue) }
+        accepted.mediaPresentations = mediaPresentations.map { try! RealtimeWirePrimitivesCodec.encode(mediaPresentation: $0) }
+    }
+    return accepted
+}
+
+private func messagePayload(
+    roomID: String = "00000000-0000-0000-0000-000000000220",
+    roomSequence: UInt64 = 1,
+    messageID: String? = nil,
+    senderUserID: String = "00000000-0000-0000-0000-000000000222",
+    text: String,
+    mentionedUserIDs: [String] = [],
+    mentionsEveryone: Bool = false,
+    createdAtMilliseconds: Int64 = 1_750_000_000_000,
+    replyToMessageID: String? = nil,
+    forwardedFromMessageID: String? = nil,
+    forwardedFromUserID: String? = nil,
+    mediaPresentations: [MediaPresentation] = []
+) -> Data {
+    var wire = IMRoomEventPayload()
+    wire.messageAccepted = messageAcceptedWire(
+        roomID: roomID,
+        roomSequence: roomSequence,
+        messageID: messageID,
+        senderUserID: senderUserID,
+        text: text,
+        mentionedUserIDs: mentionedUserIDs,
+        mentionsEveryone: mentionsEveryone,
+        createdAtMilliseconds: createdAtMilliseconds,
+        replyToMessageID: replyToMessageID,
+        forwardedFromMessageID: forwardedFromMessageID,
+        forwardedFromUserID: forwardedFromUserID,
+        mediaPresentations: mediaPresentations
+    )
+    return try! wire.serializedDeterministicData()
+}
+
+private func socialPayload(kind: String, _ value: [String: Any]) throws -> Data {
+    try testPersonalSyncPayloadData(projectionKind: kind, value)
+}
+
+private func tombstonePayload(
+    kind: IMRoomMessageTombstoneKind = .withdrawn,
+    roomID: String = "00000000-0000-0000-0000-000000000220",
+    messageID: String = "00000000-0000-0000-0000-000000000001",
+    revision: UInt64 = 2,
+    roomSequence: UInt64 = 0
+) -> Data {
+    var wire = IMRoomEventPayload()
+    wire.messageTombstone.kind = kind
+    wire.messageTombstone.roomID = testUUIDWireBytes(roomID)
+    wire.messageTombstone.messageID = testUUIDWireBytes(messageID)
+    wire.messageTombstone.messageRevision = revision
+    wire.messageTombstone.roomSequence = roomSequence
+    return try! wire.serializedDeterministicData()
 }
 
 private func withdrawalPayload() -> Data {
-    try! JSONEncoder().encode(TestWithdrawalPayload(eventType: "message.withdrawn"))
+    tombstonePayload(kind: .withdrawn)
 }
 
 private func redactionPayload() -> Data {
-    try! JSONEncoder().encode(TestWithdrawalPayload(eventType: "message.redacted"))
+    tombstonePayload(kind: .redacted)
 }
 
 private func editPayload(
@@ -3544,45 +3607,25 @@ private func editPayload(
     origin: String = "00000000-0000-0000-0000-000000000230"
 ) -> Data {
     let mutationSequence = roomSequence ?? revision
-    var state = (try! JSONSerialization.jsonObject(with: messagePayload(roomID: roomID, roomSequence: acceptedRoomSequence, messageID: messageID, text: text)) as! [String: Any])
-    state["message_revision"] = revision
-    state["timeline_sequence"] = acceptedRoomSequence
-    state["media_ids"] = [String]()
-    state["media_presentations"] = [[String: Any]]()
-    state["entities"] = [[String: Any]]()
-    state["reply_to_message_id"] = NSNull()
-    state["forwarded_from_message_id"] = NSNull()
-    state["forwarded_from_user_id"] = NSNull()
-    return try! JSONSerialization.data(withJSONObject: [
-        "event_type": "message.edited",
-        "room_id": roomID,
-        "message_id": messageID,
-        "room_sequence": mutationSequence,
-        "message_revision": revision,
-        "text": text,
-        "entities": [[String: Any]](),
-        "replacement": [
-            "schema_version": 1,
-            "accepted_event_id": origin,
-            "accepted_membership_revision": 0,
-            "state": state
-        ]
-    ])
-}
-
-private struct TestWithdrawalPayload: Encodable {
-    let eventType: String
-    let roomID = "00000000-0000-0000-0000-000000000220"
-    let messageID = "00000000-0000-0000-0000-000000000001"
-    let messageRevision: UInt64 = 2
-
-    init(eventType: String) { self.eventType = eventType }
-    enum CodingKeys: String, CodingKey {
-        case eventType = "event_type"
-        case roomID = "room_id"
-        case messageID = "message_id"
-        case messageRevision = "message_revision"
-    }
+    var state = messageAcceptedWire(
+        roomID: roomID,
+        roomSequence: acceptedRoomSequence,
+        messageID: messageID,
+        text: text
+    )
+    state.messageRevision = revision
+    state.timelineSequence = acceptedRoomSequence
+    var wire = IMRoomEventPayload()
+    wire.messageEdited.roomID = state.roomID
+    wire.messageEdited.messageID = state.messageID
+    wire.messageEdited.roomSequence = mutationSequence
+    wire.messageEdited.messageRevision = revision
+    wire.messageEdited.text = text
+    wire.messageEdited.replacement.schemaVersion = 1
+    wire.messageEdited.replacement.acceptedEventID = testUUIDWireBytes(syncTestUUIDString(origin))
+    wire.messageEdited.replacement.acceptedMembershipRevision = 0
+    wire.messageEdited.replacement.state = state
+    return try! wire.serializedDeterministicData()
 }
 
 
@@ -3663,15 +3706,28 @@ extension SyncEngineTests {
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await store.applyGroupEventPage(announcementPage(enriched, sequence: 11)) }
         let wrongRoom = try ClientGroupEventPage(roomID: try .init("00000000-0000-0000-0000-000000009999"), events: try announcementPage(enriched, sequence: 10).events, nextRoomSequence: 10, hasMore: false)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await store.applyGroupEventPage(wrongRoom) }
-        var object = try #require(JSONSerialization.jsonObject(with: enriched.payload) as? [String: Any])
-        let invalidFields: [(String, Any)] = [("revision", 0), ("revision", true), ("revision", UInt64.max), ("room_sequence", 0), ("server_created_at_ms", -1), ("body", String(repeating: "x", count: 4_097)), ("room_id", "invalid"), ("actor_user_id", "invalid")]
-        for (key, value) in invalidFields {
-            var invalid = object; invalid[key] = value
-            let record = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: try JSONSerialization.data(withJSONObject: invalid))
+        let baseWire = try IMRoomEventPayload(serializedBytes: enriched.payload)
+        let mutations: [(inout IMRoomEventPayload) -> Void] = [
+            { $0.announcementChanged.revision = 0 },
+            { $0.announcementChanged.revision = UInt64.max },
+            { $0.announcementChanged.roomSequence = 0 },
+            { $0.announcementChanged.roomSequence = UInt64.max },
+            { $0.announcementChanged.serverCreatedAtMs = -1 },
+            { $0.announcementChanged.body = String(repeating: "x", count: 4_097) },
+            { $0.announcementChanged.roomID = Data([0x01]) },
+            { $0.announcementChanged.actorUserID = Data([0x01]) },
+        ]
+        for mutate in mutations {
+            var invalid = baseWire
+            mutate(&invalid)
+            let record = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: invalid.serializedDeterministicData())
             #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalAnnouncementEffect(record: record) }
         }
-        object["room_id"] = announcementRoom.rawValue.lowercased()
-        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: try JSONSerialization.data(withJSONObject: object))
+        let corruptRecord = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: Data([0xFF, 0xFF, 0x7F]))
+        #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalAnnouncementEffect(record: corruptRecord) }
+        var normalizedWire = baseWire
+        normalizedWire.announcementChanged.roomID = testUUIDWireBytes(announcementRoom.rawValue.lowercased())
+        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: normalizedWire.serializedDeterministicData())
         #expect(try LocalAnnouncementEffect(record: normalized).digest == LocalAnnouncementEffect(record: enriched).digest)
         try db.close()
         try await store.close()
@@ -3703,9 +3759,16 @@ extension SyncEngineTests {
 
 private let announcementRoom = try! RoomID("00000000-0000-0000-0000-000000ABCDEF")
 private func announcementFact(sequence: UInt64, revision: Int, body: String, roomSequence: Int?, source: String? = nil) throws -> ClientSyncRecord {
-    var value: [String: Any] = ["event_type": "group.announcement_changed", "room_id": announcementRoom.rawValue, "actor_user_id": "00000000-0000-0000-0000-000000000123", "revision": revision, "body": body, "server_created_at_ms": revision * 1_000]
-    if let roomSequence { value["room_sequence"] = roomSequence }
-    return try .init(sequence: sequence, sourceEventID: .init(source ?? "announcement-\(revision)"), projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: value))
+    var wire = IMRoomEventPayload()
+    wire.announcementChanged.roomID = try announcementRoom.requireWireBytes()
+    wire.announcementChanged.actorUserID = try UserID("00000000-0000-0000-0000-000000000123").requireWireBytes()
+    wire.announcementChanged.revision = UInt64(revision)
+    wire.announcementChanged.body = body
+    wire.announcementChanged.serverCreatedAtMs = Int64(revision * 1_000)
+    if let roomSequence {
+        wire.announcementChanged.roomSequence = UInt64(roomSequence)
+    }
+    return try .init(sequence: sequence, sourceEventID: .init(syncTestUUIDString(source ?? "announcement-\(revision)")), projectionKind: "group_capability", payload: wire.serializedDeterministicData())
 }
 private func announcementPage(_ record: ClientSyncRecord, sequence: UInt64, through: UInt64? = nil) throws -> ClientGroupEventPage {
     try .init(roomID: announcementRoom, events: [try .init(sourceEventID: record.sourceEventID, roomSequence: sequence, projectionKind: record.projectionKind, payload: record.payload)], nextRoomSequence: through ?? sequence, hasMore: false)
@@ -3776,15 +3839,31 @@ extension SyncEngineTests {
         }
         let wrongRoom = try ClientGroupEventPage(roomID: try .init("00000000-0000-0000-0000-000000009999"), events: try announcementPage(enriched, sequence: 20).events, nextRoomSequence: 20, hasMore: false)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await store.applyGroupEventPage(wrongRoom) }
-        var object = try #require(JSONSerialization.jsonObject(with: enriched.payload) as? [String: Any])
-        let invalidFields: [(String, Any)] = [("revision", 0), ("revision", true), ("revision", UInt64.max), ("room_sequence", 0), ("room_sequence", UInt64.max), ("server_created_at_ms", -1), ("role", "owner"), ("role", "invalid"), ("permissions", ["unknown"]), ("permissions", ["send_messages", "send_messages"]), ("room_id", "invalid"), ("actor_user_id", "invalid")]
-        for (key, value) in invalidFields {
-            var invalid = object; invalid[key] = value
-            let record = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: try JSONSerialization.data(withJSONObject: invalid))
+        let baseWire = try IMRoomEventPayload(serializedBytes: enriched.payload)
+        let mutations: [(inout IMRoomEventPayload) -> Void] = [
+            { $0.rolePermissionsChanged.revision = 0 },
+            { $0.rolePermissionsChanged.revision = UInt64.max },
+            { $0.rolePermissionsChanged.roomSequence = 0 },
+            { $0.rolePermissionsChanged.roomSequence = UInt64.max },
+            { $0.rolePermissionsChanged.serverCreatedAtMs = -1 },
+            { $0.rolePermissionsChanged.role = .owner },
+            { $0.rolePermissionsChanged.role = .unspecified },
+            { $0.rolePermissionsChanged.permissions = [.UNRECOGNIZED(999)] },
+            { $0.rolePermissionsChanged.permissions = [.sendMessages, .sendMessages] },
+            { $0.rolePermissionsChanged.roomID = Data([0x01]) },
+            { $0.rolePermissionsChanged.actorUserID = Data([0x01]) },
+        ]
+        for mutate in mutations {
+            var invalid = baseWire
+            mutate(&invalid)
+            let record = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: invalid.serializedDeterministicData())
             #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalRolePolicyEffect(record: record) }
         }
-        object["room_id"] = announcementRoom.rawValue.lowercased()
-        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: try JSONSerialization.data(withJSONObject: object))
+        let corruptRecord = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: Data([0xFF, 0xFF, 0x7F]))
+        #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalRolePolicyEffect(record: corruptRecord) }
+        var normalizedWire = baseWire
+        normalizedWire.rolePermissionsChanged.roomID = testUUIDWireBytes(announcementRoom.rawValue.lowercased())
+        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: enriched.sourceEventID, projectionKind: "group_capability", payload: normalizedWire.serializedDeterministicData())
         #expect(try LocalRolePolicyEffect(record: normalized).digest == LocalRolePolicyEffect(record: minimal, expectedRoomSequence: 20).digest)
         try db.close()
         try await store.close()
@@ -3933,9 +4012,19 @@ extension SyncEngineTests {
 }
 
 private func rolePolicyFact(sequence: UInt64, revision: Int, role: String = "member", permissions: [String], roomSequence: Int?, source: String? = nil, room: RoomID = announcementRoom) throws -> ClientSyncRecord {
-    var value: [String: Any] = ["event_type": "group.role_permissions_changed", "room_id": room.rawValue, "actor_user_id": "00000000-0000-0000-0000-000000000123", "revision": revision, "role": role, "permissions": permissions, "server_created_at_ms": revision * 1_000]
-    if let roomSequence { value["room_sequence"] = roomSequence }
-    return try .init(sequence: sequence, sourceEventID: .init(source ?? "policy-\(role)-\(revision)"), projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: value))
+    var wire = IMRoomEventPayload()
+    wire.rolePermissionsChanged.roomID = try room.requireWireBytes()
+    wire.rolePermissionsChanged.actorUserID = try UserID("00000000-0000-0000-0000-000000000123").requireWireBytes()
+    wire.rolePermissionsChanged.revision = UInt64(revision)
+    wire.rolePermissionsChanged.role = RoomMembershipRole(rawValue: role).map(RealtimeWirePrimitivesCodec.encode(role:)) ?? .UNRECOGNIZED(999)
+    wire.rolePermissionsChanged.permissions = permissions.map { raw in
+        GroupPermission(rawValue: raw).map(RealtimeWirePrimitivesCodec.encode(permission:)) ?? .UNRECOGNIZED(999)
+    }
+    wire.rolePermissionsChanged.serverCreatedAtMs = Int64(revision * 1_000)
+    if let roomSequence {
+        wire.rolePermissionsChanged.roomSequence = UInt64(roomSequence)
+    }
+    return try .init(sequence: sequence, sourceEventID: .init(syncTestUUIDString(source ?? "policy-\(role)-\(revision)")), projectionKind: "group_capability", payload: wire.serializedDeterministicData())
 }
 
 extension SyncEngineTests {
@@ -4189,11 +4278,34 @@ extension SyncEngineTests {
         let timeline = kind == "timeline"
         let column = timeline ? "timeline_sequence" : "room_sequence"
         let table = timeline ? "timeline_activity_projections" : (kind == "control" ? "room_control_projections" : "moderation_projections")
-        var payload: [String: Any] = ["room_id": announcementRoom.rawValue, "server_created_at_ms": 1000, column: 20]
-        payload["event_type"] = timeline ? "direct_message_restricted" : (kind == "control" ? "room.frozen" : "member.muted")
-        if !timeline { payload["actor_user_id"] = policyRecoveryUser.rawValue }
-        if kind == "moderation" { payload["target_user_id"] = UserID(uuid: UUID()).rawValue; payload["mute_until_ms"] = 2000 }
-        let event = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()), projectionKind: timeline ? "timeline_activity" : "moderation", payload: JSONSerialization.data(withJSONObject: payload))
+        let eventPayload: Data
+        if timeline {
+            eventPayload = try testPersonalSyncPayloadData(projectionKind: "timeline_activity", [
+                "event_type": "direct_message_restricted",
+                "room_id": announcementRoom.rawValue,
+                "timeline_sequence": 20,
+                "server_created_at_ms": 1_000,
+            ])
+        } else if kind == "control" {
+            eventPayload = try testRoomEventPayloadData([
+                "event_type": "room.frozen",
+                "room_id": announcementRoom.rawValue,
+                "room_sequence": 20,
+                "actor_user_id": policyRecoveryUser.rawValue,
+                "server_created_at_ms": 1_000,
+            ])
+        } else {
+            eventPayload = try testRoomEventPayloadData([
+                "event_type": "member.muted",
+                "room_id": announcementRoom.rawValue,
+                "room_sequence": 20,
+                "actor_user_id": policyRecoveryUser.rawValue,
+                "target_user_id": UserID(uuid: UUID()).rawValue,
+                "mute_until_ms": 2_000,
+                "server_created_at_ms": 1_000,
+            ])
+        }
+        let event = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()), projectionKind: timeline ? "timeline_activity" : "moderation", payload: eventPayload)
         if timeline { _ = try await store.apply(announcementBatch([membership, event])) }
         else {
             _ = try await store.apply(announcementBatch([membership]))
@@ -4246,7 +4358,7 @@ extension SyncEngineTests {
         let message = "00000000-0000-0000-0000-000000000001"
         let membership = try policyRecoveryMembership(sequence: 1, revision: 2)
         let accepted = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: messagePayload(roomID: announcementRoom.rawValue, roomSequence: 7, messageID: message, text: "before"))
-        let withdrawn = try ClientSyncRecord(sequence: 3, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: JSONSerialization.data(withJSONObject: ["event_type": "message.withdrawn", "message_id": message, "room_id": announcementRoom.rawValue, "message_revision": 3]))
+        let withdrawn = try ClientSyncRecord(sequence: 3, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: tombstonePayload(roomID: announcementRoom.rawValue, messageID: message, revision: 3, roomSequence: 8))
         _ = try await store.apply(announcementBatch([membership]))
         _ = try await store.applyGroupEventPage(announcementPage(accepted, sequence: 7))
         _ = try await store.applyGroupEventPage(announcementPage(withdrawn, sequence: 8))
@@ -4460,7 +4572,7 @@ extension SyncEngineTests {
         let old = try rolePolicyFact(sequence: 2, revision: 7, permissions: ["send_messages"], roomSequence: 70)
         _ = try await store.applyGroupEventPage(announcementPage(old, sequence: 70))
         let inFlight = try await store.requestRolePolicyBaseline(roomID: announcementRoom)
-        let reset = try ClientResetRequired(snapshotID: .init("policy-recovery-reset"), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+        let reset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("policy-recovery-reset")), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
         let roomItem = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: announcementRoom.rawValue), sourceEventID: membership.sourceEventID, sequence: 1, payload: membership.payload)
         let fixture = try makeSnapshotFixture(reset: reset, pages: removeRoom ? [] : [.init(items: [roomItem])])
         try await store.beginReset(reset)
@@ -4497,7 +4609,7 @@ private func policyRecoveryBaseline(revision: UInt64, membership: UInt64 = 2, ad
 private func policyRecoveryMembership(sequence: UInt64, revision: Int, action: String = "add", lowercased: Bool = false) throws -> ClientSyncRecord {
     let room = lowercased ? announcementRoom.rawValue.lowercased() : announcementRoom.rawValue
     let user = lowercased ? policyRecoveryUser.rawValue.lowercased() : policyRecoveryUser.rawValue
-    return try .init(sequence: sequence, sourceEventID: .init("policy-membership-\(revision)"), projectionKind: "membership", payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room, "title": "Policy recovery", "owner_user_id": policyRecoveryUser.rawValue, "target_user_id": user, "action": action, "membership_revision": revision, "capacity_class": "standard", "created_at_ms": 1_000, "server_created_at_ms": revision * 1_000]))
+    return try .init(sequence: sequence, sourceEventID: .init(syncTestUUIDString("policy-membership-\(revision)")), projectionKind: "membership", payload: testPersonalSyncPayloadData(projectionKind: "membership", ["event_type": "membership_changed", "room_id": room, "title": "Policy recovery", "owner_user_id": policyRecoveryUser.rawValue, "target_user_id": user, "action": action, "membership_revision": revision, "capacity_class": "standard", "created_at_ms": 1_000, "server_created_at_ms": revision * 1_000]))
 }
 
 extension SyncEngineTests {
@@ -4624,8 +4736,9 @@ extension SyncEngineTests {
         var store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: testInstallationBinding, userID: policyRecoveryUser)
         let other = try RoomID("00000000-0000-0000-0000-000000ABC124")
         let first = try policyRecoveryMembership(sequence: 1, revision: 2)
-        var payload = try #require(JSONSerialization.jsonObject(with: first.payload) as? [String: Any]); payload["room_id"] = other.rawValue
-        let second = try ClientSyncRecord(sequence: 2, sourceEventID: .init("second-policy-room"), projectionKind: "membership", payload: JSONSerialization.data(withJSONObject: payload))
+        var secondPayload = try IMPersonalSyncPayload(serializedBytes: first.payload)
+        secondPayload.membershipChanged.roomID = try other.requireWireBytes()
+        let second = try ClientSyncRecord(sequence: 2, sourceEventID: .init(syncTestUUIDString("second-policy-room")), projectionKind: "membership", payload: secondPayload.serializedDeterministicData())
         _ = try await store.apply(announcementBatch([first, second]))
         let date = Date(timeIntervalSince1970: 1_000)
         let transport = PolicyRunnerTransport(failures: [announcementRoom: [.server(code: "ROOM_OWNER_CHANGED", retryable: true, retryAfterSeconds: 30, currentRevision: nil)]])
@@ -4770,7 +4883,7 @@ extension SyncEngineTests {
         let ready = try await store.groupRolePolicyState(roomID: announcementRoom)
         #expect(ready.recovery == .ready && ready.policies.count == 2)
         #expect(ready.policies.allSatisfy { $0.permissions.isEmpty && $0.revision == 8 })
-        let reset = try ClientResetRequired(snapshotID: .init("policy-state-reset"), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+        let reset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("policy-state-reset")), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
         try await store.beginReset(reset)
         #expect(try await store.groupRolePolicyState(roomID: announcementRoom) == .init(policies: ready.policies, recovery: .waitingForSynchronization))
         try await store.cancelReset(reset)
@@ -4813,8 +4926,8 @@ extension SyncEngineTests {
             payload["event_type"] = "group.member_role_changed"
             payload["target_user_id"] = target; payload["role"] = "admin"; payload["membership_revision"] = 2
         }
-        let event = try ClientGroupEvent(sourceEventID: .init("identity-spelling-fact"), roomSequence: 20,
-            projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: payload))
+        let event = try ClientGroupEvent(sourceEventID: .init(syncTestUUIDString("identity-spelling-fact")), roomSequence: 20,
+            projectionKind: "group_capability", payload: testRoomEventPayloadData(payload))
         _ = try await store.applyGroupEventPage(.init(roomID: RoomID(announcementRoom.rawValue.lowercased()), events: [event], nextRoomSequence: 20, hasMore: false))
         let manifest = try await stagePersonalSnapshot(store, items: [roomMembershipSnapshotItem(roomID: announcementRoom, sequence: 1)])
         try await store.prepareSnapshotActivation(manifest)
@@ -4849,8 +4962,8 @@ extension SyncEngineTests {
             payload["role"] = "member"; payload["permissions"] = [String](); payload["revision"] = 2
             key = "permissions:\(announcementRoom.rawValue.lowercased()):admin"
         }
-        let reset = try ClientResetRequired(snapshotID: .init("identity-mismatch"), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
-        let item = try SnapshotProjectionItem(key: .init(projectionKind: "group_capability", entityKey: key), sourceEventID: .init("identity-mismatch-fact"), sequence: 8, payload: JSONSerialization.data(withJSONObject: payload))
+        let reset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("identity-mismatch")), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+        let item = try SnapshotProjectionItem(key: .init(projectionKind: "group_capability", entityKey: key), sourceEventID: .init(syncTestUUIDString("identity-mismatch-fact")), sequence: 8, payload: testRoomEventPayloadData(payload))
         let fixture = try makeSnapshotFixture(reset: reset, pages: [.init(items: [item])])
         try await store.beginReset(reset)
         try await store.beginSnapshotImport(fixture.manifest, initialDigest: SnapshotV3Digest.initial(baseSequence: 10, capabilityProfile: "base"))
@@ -4864,9 +4977,16 @@ extension SyncEngineTests {
 
 private let pinMessage = try! MessageID("ABCDEF00-0000-0000-0000-00000000ABCD")
 private func pinFact(sequence: UInt64, source: String, pinned: Bool, roomSequence: Int?, message: MessageID = pinMessage) throws -> ClientSyncRecord {
-    var value: [String: Any] = ["event_type": "message.pinned_changed", "room_id": announcementRoom.rawValue, "message_id": message.rawValue, "is_pinned": pinned, "actor_user_id": "00000000-0000-0000-0000-000000000123", "server_created_at_ms": 1_000]
-    if let roomSequence { value["room_sequence"] = roomSequence }
-    return try .init(sequence: sequence, sourceEventID: .init(source), projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: value))
+    var wire = IMRoomEventPayload()
+    wire.pinnedMessageChanged.roomID = try announcementRoom.requireWireBytes()
+    wire.pinnedMessageChanged.messageID = try message.requireWireBytes()
+    wire.pinnedMessageChanged.isPinned = pinned
+    wire.pinnedMessageChanged.actorUserID = try UserID("00000000-0000-0000-0000-000000000123").requireWireBytes()
+    wire.pinnedMessageChanged.serverCreatedAtMs = 1_000
+    if let roomSequence {
+        wire.pinnedMessageChanged.roomSequence = UInt64(roomSequence)
+    }
+    return try .init(sequence: sequence, sourceEventID: .init(syncTestUUIDString(source)), projectionKind: "group_capability", payload: wire.serializedDeterministicData())
 }
 
 extension SyncEngineTests {
@@ -4989,20 +5109,33 @@ extension SyncEngineTests {
     @Test("pin source boundaries reject malformed identities, versions and room envelopes")
     func pinSourceBoundaries() async throws {
         let record = try pinFact(sequence: 999, source: "pin-boundary", pinned: false, roomSequence: 20)
-        var object = try #require(JSONSerialization.jsonObject(with: record.payload) as? [String: Any])
-        for (key, value) in [("room_sequence", 0 as Any), ("room_sequence", true), ("room_sequence", UInt64.max), ("server_created_at_ms", -1), ("is_pinned", "false"), ("room_id", "invalid"), ("message_id", "invalid"), ("actor_user_id", "invalid")] {
-            var bad = object; bad[key] = value
-            let invalid = try ClientSyncRecord(sequence: 1, sourceEventID: record.sourceEventID, projectionKind: record.projectionKind, payload: try JSONSerialization.data(withJSONObject: bad))
+        let baseWire = try IMRoomEventPayload(serializedBytes: record.payload)
+        let mutations: [(inout IMRoomEventPayload) -> Void] = [
+            { $0.pinnedMessageChanged.roomSequence = 0 },
+            { $0.pinnedMessageChanged.roomSequence = UInt64.max },
+            { $0.pinnedMessageChanged.serverCreatedAtMs = -1 },
+            { $0.pinnedMessageChanged.roomID = Data([0x01]) },
+            { $0.pinnedMessageChanged.messageID = Data([0x01]) },
+            { $0.pinnedMessageChanged.actorUserID = Data([0x01]) },
+        ]
+        for mutate in mutations {
+            var bad = baseWire
+            mutate(&bad)
+            let invalid = try ClientSyncRecord(sequence: 1, sourceEventID: record.sourceEventID, projectionKind: record.projectionKind, payload: bad.serializedDeterministicData())
             #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: invalid) }
         }
+        let corruptRecord = try ClientSyncRecord(sequence: 1, sourceEventID: record.sourceEventID, projectionKind: record.projectionKind, payload: Data([0xFF, 0xFF, 0x7F]))
+        #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: corruptRecord) }
         #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: record, expectedRoomSequence: 21) }
         #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: record, expectedRoomID: RoomID("00000000-0000-0000-0000-000000000999")) }
         let minimal = try pinFact(sequence: 999, source: "pin-boundary", pinned: false, roomSequence: nil)
         #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: minimal) }
         #expect(try LocalPinnedMessageEffect(record: minimal, expectedRoomSequence: 20).roomSequence == 20)
         #expect(throws: ClientProjectionError.invalidMessagePayload) { try LocalPinnedMessageEffect(record: minimal, expectedRoomSequence: UInt64.max) }
-        object["room_id"] = announcementRoom.rawValue.lowercased(); object["message_id"] = pinMessage.rawValue.lowercased()
-        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: record.sourceEventID, projectionKind: record.projectionKind, payload: try JSONSerialization.data(withJSONObject: object))
+        var normalizedWire = baseWire
+        normalizedWire.pinnedMessageChanged.roomID = testUUIDWireBytes(announcementRoom.rawValue.lowercased())
+        normalizedWire.pinnedMessageChanged.messageID = testUUIDWireBytes(pinMessage.rawValue.lowercased())
+        let normalized = try ClientSyncRecord(sequence: 1, sourceEventID: record.sourceEventID, projectionKind: record.projectionKind, payload: normalizedWire.serializedDeterministicData())
         #expect(try LocalPinnedMessageEffect(record: normalized).digest == LocalPinnedMessageEffect(record: minimal, expectedRoomSequence: 20).digest)
         for kind in [DatabaseEvent.Kind.insert, .update, .delete] {
             #expect(ProjectionTransactionObserver.change(table: "pin_effects", kind: kind) == .none)
@@ -5017,11 +5150,7 @@ extension SyncEngineTests {
         let latest = try pinFact(sequence: 50, source: "snapshot-pin-new", pinned: false, roomSequence: 50)
         _ = try await store.applyGroupEventPage(announcementPage(old, sequence: 20))
         if !duringImport { _ = try await store.applyGroupEventPage(announcementPage(latest, sequence: 50)) }
-        let member = try roomMembershipSnapshotItem(roomID: announcementRoom, sequence: 1)
-        var fields = try #require(JSONSerialization.jsonObject(with: member.payload) as? [String: Any])
-        fields["capacity_class"] = capacity
-        let item = try SnapshotProjectionItem(key: member.key, sourceEventID: member.sourceEventID,
-            sequence: 1, payload: JSONSerialization.data(withJSONObject: fields))
+        let item = try roomMembershipSnapshotItem(roomID: announcementRoom, sequence: 1, capacityClass: capacity == "large" ? .large : .standard)
         let manifest = try await stagePersonalSnapshot(store, items: [item])
         if duringImport { _ = try await store.applyGroupEventPage(announcementPage(latest, sequence: 50)) }
         try await store.prepareSnapshotActivation(manifest)
@@ -5070,7 +5199,7 @@ extension SyncEngineTests {
         #expect(try await db.read { try Int.fetchOne($0, sql: "SELECT room_sequence FROM group_pinned_messages") } == 40)
         _ = try await store.applyGroupEventPage(announcementPage(known, sequence: 40))
         #expect(try await store.pinnedMessageIDs(roomID: announcementRoom).isEmpty)
-        let emptyReset = try ClientResetRequired(snapshotID: .init("pin-removed-reset"), generation: 3, baseSequence: 20, expiresAt: .distantFuture)
+        let emptyReset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("pin-removed-reset")), generation: 3, baseSequence: 20, expiresAt: .distantFuture)
         let emptyEngine = SyncEngine(transport: try ProjectionSnapshotTransport(reset: emptyReset, pages: []), store: store, capabilityProfile: "base")
         _ = try await emptyEngine.synchronizeOnce(); try await emptyEngine.completePendingReset()
         #expect(try await db.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_pinned_messages") } == 0)
@@ -5095,21 +5224,32 @@ extension SyncEngineTests {
     }
 }
 
+private func completeEditWire(origin: String, revision: UInt64 = 3) throws -> IMRoomEventPayload {
+    var state = messageAcceptedWire(text: "authorized current")
+    state.messageRevision = revision
+    state.timelineSequence = 1
+    var wire = IMRoomEventPayload()
+    wire.messageEdited.roomID = state.roomID
+    wire.messageEdited.messageID = state.messageID
+    wire.messageEdited.roomSequence = revision
+    wire.messageEdited.messageRevision = revision
+    wire.messageEdited.text = "authorized current"
+    wire.messageEdited.replacement.schemaVersion = 1
+    wire.messageEdited.replacement.acceptedEventID = testUUIDWireBytes(syncTestUUIDString(origin))
+    wire.messageEdited.replacement.acceptedMembershipRevision = 0
+    wire.messageEdited.replacement.state = state
+    return wire
+}
+
 private func completeEditPayload(origin: String, revision: UInt64 = 3) throws -> Data {
-    var state = try #require(JSONSerialization.jsonObject(with: messagePayload(text: "authorized current")) as? [String: Any])
-    state["message_revision"] = revision
-    state["timeline_sequence"] = 1
-    state["media_ids"] = [String]()
-    state["media_presentations"] = [[String: Any]]()
-    state["entities"] = [[String: Any]]()
-    state["reply_to_message_id"] = NSNull()
-    state["forwarded_from_message_id"] = NSNull()
-    state["forwarded_from_user_id"] = NSNull()
-    return try JSONSerialization.data(withJSONObject: ["event_type":"message.edited", "room_id":state["room_id"]!, "message_id":state["message_id"]!, "room_sequence":revision, "message_revision":revision, "text":"authorized current", "entities":[String](), "replacement":["schema_version":1, "accepted_event_id":origin, "accepted_membership_revision":0, "state":state]])
+    try completeEditWire(origin: origin, revision: revision).serializedDeterministicData()
 }
 
 private func boundedSyncBatch(_ sequence: Int, hasMore: Bool) throws -> ClientSyncBatch {
-    try .init(generation: 1, records: [try .init(sequence: UInt64(sequence), sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias", payload: JSONSerialization.data(withJSONObject: ["target_user_id": UUID().uuidString, "revision": 1]))], nextSyncToken: try .init("bounded-token-\(sequence)"), receipt: try .init("bounded-receipt-\(sequence)"), hasMore: hasMore, capabilityProfile: "base")
+    var payload = IMPersonalSyncPayload()
+    payload.contactAlias.targetUserID = UUID().wireBytes
+    payload.contactAlias.revision = 1
+    return try .init(generation: 1, records: [try .init(sequence: UInt64(sequence), sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias", payload: payload.serializedDeterministicData())], nextSyncToken: try .init("bounded-token-\(sequence)"), receipt: try .init("bounded-receipt-\(sequence)"), hasMore: hasMore, capabilityProfile: "base")
 }
 
 private actor BoundedSyncProbe: ClientSyncTransport {
@@ -5155,7 +5295,7 @@ private actor BoundedSyncConnection: RealtimeSessionConnecting {
     init(onDisconnect: @escaping @Sendable () async -> Void = {}) { self.onDisconnect = onDisconnect }
     func connect() throws -> AuthenticatedClientSession {
         connects += 1
-        return .init(userID: try .init("bounded-user"), deviceID: try .init("bounded-device"), protocolVersion: UInt8(IMProtocolVersion.current), capabilityProfile: "base", connectionID: UUID())
+        return .init(userID: try .init(syncTestUUIDString("bounded-user")), deviceID: try .init(syncTestUUIDString("bounded-device")), protocolVersion: UInt8(IMProtocolVersion.current), capabilityProfile: "base", connectionID: UUID())
     }
     func disconnect() async { disconnects += 1; await onDisconnect() }
 }
@@ -5192,7 +5332,7 @@ private func roomProjectionPayload(
         "created_at_ms": 1_750_000_000_000,
         "server_created_at_ms": 1_750_000_001_000,
     ]
-    return try JSONSerialization.data(withJSONObject: payload)
+    return try testPersonalSyncPayloadData(projectionKind: "membership", payload)
 }
 
 
@@ -5221,7 +5361,7 @@ extension SyncEngineTests {
         _ = try await store.apply(announcementBatch(staleSnapshot ? [joined, removed] : [joined]))
         let fact = staleSnapshot ? joined : removed
         let item = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: announcementRoom.rawValue), sourceEventID: fact.sourceEventID, sequence: fact.sequence, payload: fact.payload)
-        let reset = try ClientResetRequired(snapshotID: .init("membership-negative"), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+        let reset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("membership-negative")), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
         let engine = SyncEngine(transport: try ProjectionSnapshotTransport(reset: reset, pages: [.init(items: [item])]), store: store, capabilityProfile: "base")
         _ = try await engine.synchronizeOnce(); try await engine.completePendingReset()
         #expect(try await store.roomProfile(roomID: announcementRoom) == nil)
@@ -5245,14 +5385,14 @@ extension SyncEngineTests {
     func snapshotViewerMembershipRevision() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding, userID: policyRecoveryUser)
         let ownJoin = try policyRecoveryMembership(sequence: 1, revision: 8)
-        var value = try #require(JSONSerialization.jsonObject(with: ownJoin.payload) as? [String: Any])
-        value["membership_revision"] = 10
-        value["target_user_id"] = UUID().uuidString
-        value["viewer_membership_revision"] = 8
-        value["viewer_membership_source_event_id"] = ownJoin.sourceEventID.rawValue
-        value["viewer_is_member"] = true
-        let item = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: announcementRoom.rawValue), sourceEventID: .init("other-member-10"), sequence: 10, payload: JSONSerialization.data(withJSONObject: value))
-        let reset = try ClientResetRequired(snapshotID: .init("viewer-state"), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+        var wire = try IMPersonalSyncPayload(serializedBytes: ownJoin.payload)
+        wire.membershipChanged.membershipRevision = 10
+        wire.membershipChanged.targetUserID = UUID().wireBytes
+        wire.membershipChanged.snapshotViewer.viewerMembershipRevision = 8
+        wire.membershipChanged.snapshotViewer.viewerMembershipSourceEventID = try ownJoin.sourceEventID.requireWireBytes()
+        wire.membershipChanged.snapshotViewer.viewerIsMember = true
+        let item = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: announcementRoom.rawValue), sourceEventID: .init(syncTestUUIDString("other-member-10")), sequence: 10, payload: wire.serializedDeterministicData())
+        let reset = try ClientResetRequired(snapshotID: .init(syncTestUUIDString("viewer-state")), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
         let engine = SyncEngine(transport: try ProjectionSnapshotTransport(reset: reset, pages: [.init(items: [item])]), store: store, capabilityProfile: "base")
         _ = try await engine.synchronizeOnce(); try await engine.completePendingReset()
         _ = try await store.apply(.init(generation: 2, records: [policyRecoveryMembership(sequence: 11, revision: 7, action: "remove")], nextSyncToken: .init("viewer-old"), receipt: .init("viewer-old"), hasMore: false, capabilityProfile: "base"))
@@ -5266,7 +5406,7 @@ extension SyncEngineTests {
     func revokedMembershipDiscardsLateContent() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding, userID: policyRecoveryUser)
         _ = try await store.apply(announcementBatch([policyRecoveryMembership(sequence: 1, revision: 2), policyRecoveryMembership(sequence: 2, revision: 4, action: "remove")]))
-        let message = try ClientSyncRecord(sequence: 3, sourceEventID: .init("late-room-body"), projectionKind: "message", payload: messagePayload(roomID: announcementRoom.rawValue, text: "late body"))
+        let message = try ClientSyncRecord(sequence: 3, sourceEventID: .init(syncTestUUIDString("late-room-body")), projectionKind: "message", payload: messagePayload(roomID: announcementRoom.rawValue, text: "late body"))
         _ = try await store.applyGroupEventPage(announcementPage(message, sequence: 1))
         #expect(try await store.messages(in: announcementRoom).isEmpty)
         #expect(try await store.roomProfile(roomID: announcementRoom) == nil)
@@ -5282,10 +5422,12 @@ extension SyncEngineTests {
     func minimalMembershipRevocation() async throws {
         let store = try GRDBLocalSyncStore(databaseURL: temporaryDatabaseURL(), installationBinding: testInstallationBinding, userID: policyRecoveryUser)
         _ = try await store.apply(announcementBatch([policyRecoveryMembership(sequence: 1, revision: 2)]))
-        let removal = try ClientSyncRecord(sequence: 2, sourceEventID: .init("minimal-removal"), projectionKind: "membership", payload: JSONSerialization.data(withJSONObject: [
-            "event_type": "membership_changed", "room_id": announcementRoom.rawValue,
-            "target_user_id": policyRecoveryUser.rawValue, "action": "remove", "membership_revision": 3
-        ]))
+        var minimalRemoval = IMPersonalSyncPayload()
+        minimalRemoval.membershipChanged.roomID = try announcementRoom.requireWireBytes()
+        minimalRemoval.membershipChanged.targetUserID = try policyRecoveryUser.requireWireBytes()
+        minimalRemoval.membershipChanged.action = .remove
+        minimalRemoval.membershipChanged.membershipRevision = 3
+        let removal = try ClientSyncRecord(sequence: 2, sourceEventID: .init(syncTestUUIDString("minimal-removal")), projectionKind: "membership", payload: minimalRemoval.serializedDeterministicData())
         _ = try await store.apply(announcementBatch([removal]))
         #expect(try await store.roomProfile(roomID: announcementRoom) == nil)
         #expect(try await store.groupEventAccess(roomID: announcementRoom)?.isAuthorized == false)
@@ -5424,8 +5566,9 @@ private actor BusySyncTestWire: AuthenticatedFrameTransport {
                 response.syncBatch.generation = 1; response.syncBatch.nextSyncToken = "busy-next"
                 response.syncBatch.syncReceipt = "busy-receipt"; response.syncBatch.capabilityProfile = "base"
                 var wireRecord = IMSyncRecord(); wireRecord.userSyncSequence = record.sequence
-                wireRecord.sourceEventID = record.sourceEventID.rawValue; wireRecord.projectionKind = record.projectionKind
-                wireRecord.payload = record.payload; response.syncBatch.records = [wireRecord]
+                wireRecord.sourceEventID = try record.sourceEventID.requireWireBytes()
+                wireRecord.payload = try IMPersonalSyncPayload(serializedBytes: record.payload)
+                response.syncBatch.records = [wireRecord]
             }
         case .syncAck(let value):
             acknowledgements.append(value)

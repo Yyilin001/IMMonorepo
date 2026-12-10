@@ -8,7 +8,7 @@ struct SchemaContractCheck: Sendable {
 }
 
 enum SchemaContractChecks {
-    static let currentSchemaID = "im-current-96"
+    static let currentSchemaID = "im-current-97"
     static let requiredTables: [String] = [
         "schema_contract", "account_disables", "account_edge_client_rate_limits", "account_favorite_assets", "account_favorite_snapshots", "account_notification_outbox",
         "account_operation_receipts", "account_password_authentication_audit", "account_password_credentials", "account_password_login_rate_limits", "account_preference_revisions", "auth_devices",
@@ -266,7 +266,7 @@ enum SchemaContractChecks {
                       AND p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = '{{schema}}')
                       AND p.proname = 'capture_message_edit_visibility' AND p.provolatile = 'v'
                       AND encode(sha256(convert_to(replace(p.prosrc, '{{schema}}.', 'im.'), 'UTF8')), 'hex') =
-                        '42049207b9df8958d2702672ccdb83668b552183e6e220b360dd926886b0c251')
+                        '9a65af68788b14feada5f134995fd383f989c7fb1d19ab26cb98bee55c78a2ef')
                 AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
                     WHERE t.tgrelid = to_regclass('{{schema}}.message_edit_visibility')
                       AND t.tgname = 'message_edit_visibility_immutable' AND t.tgtype = 27
@@ -511,7 +511,7 @@ enum SchemaContractChecks {
                 SELECT NOT EXISTS (
                     SELECT FROM (VALUES
                       ('account_favorite_snapshots','account_id','uuid','NO'), ('account_favorite_snapshots','favorite_id','uuid','NO'),
-                      ('account_favorite_snapshots','saved_at_ms','int8','YES'), ('account_favorite_snapshots','payload','jsonb','YES'),
+                      ('account_favorite_snapshots','saved_at_ms','int8','YES'), ('account_favorite_snapshots','payload','bytea','YES'),
                       ('account_favorite_assets','account_id','uuid','NO'), ('account_favorite_assets','favorite_id','uuid','NO'),
                       ('account_favorite_assets','ordinal','int2','NO'), ('account_favorite_assets','media_id','uuid','NO')
                     ) expected(t,c,typ,nullable)
@@ -869,11 +869,11 @@ enum SchemaContractChecks {
                 """#
         ),
         .init(
-            tag: "schema_contract[im-current-96]",
+            tag: "schema_contract[im-current-97]",
             sqlTemplate: #"""
                 SELECT
                     COALESCE((
-                        SELECT column_default = '''im-current-96''::text'
+                        SELECT column_default = '''im-current-97''::text'
                         FROM information_schema.columns
                         WHERE table_schema = '{{schema}}'
                           AND table_name = 'schema_contract'
@@ -891,7 +891,7 @@ enum SchemaContractChecks {
                           AND relation.relname = 'schema_contract'
                           AND constraint_record.contype = 'c'
                           AND pg_get_constraintdef(constraint_record.oid)
-                              LIKE '%im-current-96%'
+                              LIKE '%im-current-97%'
                     ) AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}' AND table_name = 'auth_devices'
@@ -904,12 +904,12 @@ enum SchemaContractChecks {
                     ) AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}' AND table_name = 'user_state_event_receipts'
-                          AND column_name = 'projection_payload' AND udt_name = 'jsonb' AND is_nullable = 'YES'
+                          AND column_name = 'projection_payload' AND udt_name = 'bytea' AND is_nullable = 'YES'
                     ) AND EXISTS (
                         SELECT 1 FROM pg_constraint
                         WHERE conrelid = to_regclass('{{schema}}.user_state_event_receipts')
                           AND conname = 'user_state_event_receipts_projection_payload_check' AND convalidated
-                          AND pg_get_constraintdef(oid) = 'CHECK ((jsonb_typeof(projection_payload) = ''object''::text))'
+                          AND pg_get_constraintdef(oid) = 'CHECK (((projection_payload IS NULL) OR (octet_length(projection_payload) > 0)))'
                     ) AND EXISTS (
                         SELECT 1 FROM pg_constraint
                         WHERE conrelid = to_regclass('{{schema}}.user_state_event_receipts')
@@ -1630,8 +1630,8 @@ enum SchemaContractChecks {
                       AND i.indrelid = to_regclass('{{schema}}.room_events')
                       AND i.indisunique AND i.indisvalid AND i.indisready AND i.indnkeyatts = 3
                       AND pg_get_indexdef(i.indexrelid, 1, false) = 'room_id'
-                      AND pg_get_indexdef(i.indexrelid, 2, false) = 'lower((payload ->> ''message_id''::text))'
-                      AND pg_get_indexdef(i.indexrelid, 3, false) = '((payload ->> ''message_revision''::text))'
+                      AND pg_get_indexdef(i.indexrelid, 2, false) = 'message_id'
+                      AND pg_get_indexdef(i.indexrelid, 3, false) = 'message_revision'
                       AND pg_get_expr(i.indpred, i.indrelid) = '(event_type = ''message.edited''::text)'
                 ) AS ok
                 """#
@@ -1788,7 +1788,7 @@ enum SchemaContractChecks {
                           AND f.prosrc LIKE '%NEW.room_kind IS DISTINCT FROM OLD.room_kind%')
                     AND EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('{{schema}}' || '.message_projection_states')
                         AND c.conname = 'message_projection_states_inline_payload_check' AND c.convalidated
-                        AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%message_id%room_id%message_revision%room_sequence%timeline_sequence%server_created_at_ms%sender_user_id%media_ids%entities%is_withdrawn%IS TRUE%')
+                        AND pg_get_constraintdef(c.oid) LIKE '%payload_storage <> ''inline''%octet_length(payload) > 0%')
                     AND (SELECT count(*) = 4 FROM pg_trigger t JOIN pg_proc f ON f.oid = t.tgfoid
                         WHERE ((t.tgrelid = to_regclass('{{schema}}' || '.messages')
                                 AND ((t.tgname = 'messages_log_position_insert' AND t.tgtype = 4)

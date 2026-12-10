@@ -32,11 +32,19 @@ struct PostgresRoomLatestVisibleStoreTests {
                         'original visible text',now(),\(bind: storage),\(bind: acceptedID),\(bind: acceptedRevision),\(bind: kind == "direct" && storage == "message_row"))
                 """).run()
             if storage == "room_event" {
+                let acceptedPayload = try TestWirePayloads.roomAcceptedData(
+                    roomID: room,
+                    messageID: message,
+                    roomSequence: 1,
+                    timelineSequence: 1,
+                    senderUserID: sender,
+                    text: "original visible text"
+                )
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                        (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                     VALUES (\(bind: accepted),\(bind: room),1,'message.accepted',
-                        jsonb_build_object('message_id',\(bind: message.uuidString)::text),1,now())
+                        \(bind: message),1,\(bind: acceptedPayload),1,now())
                     """).run()
             }
             if invisibleLatest {
@@ -53,12 +61,18 @@ struct PostgresRoomLatestVisibleStoreTests {
                     UPDATE \(unsafeRaw: schema).messages SET text_body = \(bind: text), content_revision = \(bind: revision)
                     WHERE message_id = \(bind: message)
                     """).run()
+                let editPayload = try TestWirePayloads.roomEditedData(
+                    roomID: room,
+                    roomSequence: UInt64(sequence),
+                    messageID: message,
+                    messageRevision: UInt64(revision),
+                    text: text
+                )
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                        (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                     VALUES (\(bind: UUID()),\(bind: room),\(bind: sequence),'message.edited',
-                        jsonb_build_object('message_id',\(bind: message.uuidString)::text,
-                                           'room_id',\(bind: room.uuidString)::text,'message_revision',\(bind: revision)),
+                        \(bind: message),\(bind: revision),\(bind: editPayload),
                         \(bind: membership),now())
                     """).run()
                 try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence = \(bind: sequence) WHERE room_id = \(bind: room)").run()
@@ -98,10 +112,9 @@ struct PostgresRoomLatestVisibleStoreTests {
                 // the entire room's edit history for each summary in a batch.
                 try await sql.raw("""
                     INSERT INTO \(unsafeRaw: schema).room_events
-                        (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+                        (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
                     SELECT gen_random_uuid(),\(bind: room),n,'message.edited',
-                        jsonb_build_object('message_id',gen_random_uuid()::text,
-                                           'room_id',\(bind: room.uuidString)::text,'message_revision',2),5,now()
+                        gen_random_uuid(),2,'\\x01'::bytea,5,now()
                     FROM generate_series(7,10006) AS n
                     """).run()
                 try await sql.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence = 10006 WHERE room_id = \(bind: room)").run()
@@ -462,11 +475,19 @@ struct PostgresRoomLatestVisibleStoreTests {
                             'preview', now(), \(bind: storage), \(bind: acceptedID), \(bind: acceptedRevision))
                     """).run()
                 if storage == "room_event" {
+                    let acceptedPayload = try TestWirePayloads.roomAcceptedData(
+                        roomID: room,
+                        messageID: message,
+                        roomSequence: UInt64(sequence),
+                        timelineSequence: UInt64(sequence),
+                        senderUserID: user,
+                        text: "preview"
+                    )
                     try await sql.raw("""
                         INSERT INTO \(unsafeRaw: schema).room_events
-                            (event_id, room_id, room_sequence, event_type, payload, committed_membership_revision, created_at)
+                            (event_id, room_id, room_sequence, event_type, message_id, message_revision, payload, committed_membership_revision, created_at)
                         VALUES (\(bind: event), \(bind: room), \(bind: sequence), 'message.accepted',
-                                jsonb_build_object('message_id', \(bind: message.uuidString)::text), 1, now())
+                                \(bind: message), 1, \(bind: acceptedPayload), 1, now())
                         """).run()
                 }
             }
@@ -516,9 +537,9 @@ func useSummaryFixtureRoomEvents(storage: String, schema: String, sql: any SQLDa
             RETURNING original.*
         )
         INSERT INTO \(unsafeRaw: schema).room_events
-            (event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at)
+            (event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at)
         SELECT accepted_event_id,room_id,room_sequence,'message.accepted',
-               jsonb_build_object('message_id',message_id::text),accepted_membership_revision,created_at
+               message_id,1,'\\x01'::bytea,accepted_membership_revision,created_at
         FROM converted
         """).run()
 }

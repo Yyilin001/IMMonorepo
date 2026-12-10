@@ -23,6 +23,17 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
     private let uncompressedBytes: ByteBuffer
     private let compressedBytes: ByteBuffer?
 
+    fileprivate static func makeWireGroupEvent(_ event: DirectRoomLiveEvent) -> IMGroupEvent? {
+        guard let sourceBytes = event.sourceEventID.wireBytes,
+              let wirePayload = try? IMRoomEventPayload(serializedBytes: event.payload),
+              wirePayload.kind != nil else { return nil }
+        var wire = IMGroupEvent()
+        wire.sourceEventID = sourceBytes
+        wire.roomSequence = event.roomSequence
+        wire.payload = wirePayload
+        return wire
+    }
+
     init?(
         roomID: RoomID,
         highWatermark: UInt64,
@@ -36,19 +47,18 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
             .defaultCompressionThresholdBytes,
         maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio
     ) {
+        guard let roomBytes = roomID.wireBytes else { return nil }
         var envelope = IMEnvelope()
         envelope.requestID = 0
         envelope.protocolVersion = UInt32(protocolVersion)
         envelope.groupEventAvailable = .init()
-        envelope.groupEventAvailable.roomID = roomID.rawValue
+        envelope.groupEventAvailable.roomID = roomBytes
         envelope.groupEventAvailable.highWatermark = highWatermark
         if let directEvent,
            directEvent.roomID == roomID,
            directEvent.highWatermark == highWatermark {
-            envelope.groupEventAvailable.sourceEventID = directEvent.sourceEventID.rawValue
-            envelope.groupEventAvailable.roomSequence = directEvent.roomSequence
-            envelope.groupEventAvailable.projectionKind = directEvent.projectionKind
-            envelope.groupEventAvailable.eventPayload = directEvent.payload
+            guard let wireEvent = Self.makeWireGroupEvent(directEvent) else { return nil }
+            envelope.groupEventAvailable.singleEvent = wireEvent
         }
         guard let uncompressedBytes = Self.encodedBytes(
             envelope,
@@ -99,6 +109,7 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
         maximumExpansionRatio: Int = ZlibFrameCompression.defaultMaximumExpansionRatio
     ) {
         guard let first = groupEvents.first,
+              let roomBytes = first.roomID.wireBytes,
               let membershipRevision = first.groupMembershipRevision,
               first.recipientUserIDs.isEmpty,
               first.excludedConnectionID == nil,
@@ -110,20 +121,19 @@ struct PreparedGatewayGroupEventAvailable: Sendable {
               })
         else { return nil }
         let ordered = groupEventsOrderedByRoomSequence(groupEvents)
+        var liveEvents: [IMGroupEvent] = []
+        liveEvents.reserveCapacity(ordered.count)
+        for event in ordered {
+            guard let wireEvent = Self.makeWireGroupEvent(event) else { return nil }
+            liveEvents.append(wireEvent)
+        }
         var envelope = IMEnvelope()
         envelope.requestID = 0
         envelope.protocolVersion = UInt32(protocolVersion)
         envelope.groupEventAvailable = .init()
-        envelope.groupEventAvailable.roomID = first.roomID.rawValue
+        envelope.groupEventAvailable.roomID = roomBytes
         envelope.groupEventAvailable.highWatermark = ordered.reduce(first.highWatermark) { max($0, $1.highWatermark) }
-        envelope.groupEventAvailable.liveEvents = ordered.map { event in
-            var wire = IMGroupEvent()
-            wire.sourceEventID = event.sourceEventID.rawValue
-            wire.roomSequence = event.roomSequence
-            wire.projectionKind = event.projectionKind
-            wire.payload = event.payload
-            return wire
-        }
+        envelope.groupEventAvailable.liveEvents = liveEvents
         guard let uncompressedBytes = Self.encodedBytes(
             envelope,
             frameLimits: frameLimits,
@@ -1064,7 +1074,7 @@ public actor GatewayByteStream {
         scopeGeneration: UInt64, operation: @escaping @Sendable () async -> Bool,
         onSettled: @escaping @Sendable (Bool) async -> Void) async -> Bool {
         guard !transportClosed, !recoveryOutbound.isRevoked, registeredIdentity != nil, authenticatedResponseWritten,
-              scopeGeneration > 0, !scopeID.isEmpty else { return false }
+              scopeGeneration > 0, UUID(uuidString: scopeID) != nil else { return false }
         return await recoveryOutbound.offer(kind: scope.rawValue, operation: operation, onSettled: onSettled)
     }
 
@@ -1161,22 +1171,31 @@ public actor GatewayByteStream {
                                      scopePermit: (@Sendable (@Sendable () -> Void) -> Bool)? = nil,
                                      onReadyAdmitted: (@Sendable () async -> Void)? = nil) -> Bool {
         guard !transportClosed, !recoveryOutbound.isRevoked, registeredIdentity != nil, authenticatedResponseWritten,
-              (1...5).contains(scope.rawValue), scopeGeneration > 0 else { return false }
+              (1...5).contains(scope.rawValue), scopeGeneration > 0,
+              let scopeUUID = UUID(uuidString: scopeID) else { return false }
+        let epochBytes: Data
+        if connectionEpoch.isEmpty {
+            epochBytes = RealtimeWirePrimitivesCodec.encodeOptionalUUID(nil)
+        } else {
+            guard let epochUUID = UUID(uuidString: connectionEpoch) else { return false }
+            epochBytes = RealtimeWirePrimitivesCodec.encodeOptionalUUID(epochUUID)
+        }
         let kind = scope.rawValue
         let prior = coverageGenerations[kind] ?? 0
         guard scopeGeneration >= prior else { return false }
+        let canonicalScopeID = scopeUUID.uuidString
         if ready {
-            guard scopeGeneration == prior, activeCoverageScopes[kind] == scopeID else { return false }
+            guard scopeGeneration == prior, activeCoverageScopes[kind] == canonicalScopeID else { return false }
         } else {
             coverageGenerations[kind] = scopeGeneration
-            activeCoverageScopes[kind] = ended ? nil : scopeID
+            activeCoverageScopes[kind] = ended ? nil : canonicalScopeID
         }
         guard coverageRevision < UInt64.max else { return false }
         coverageRevision += 1
         var state = IMRealtimeCoverage()
-        state.scope = scope; state.scopeID = scopeID; state.revision = coverageRevision
+        state.scope = scope; state.scopeID = scopeUUID.wireBytes; state.revision = coverageRevision
         state.scopeGeneration = scopeGeneration; state.highWatermark = highWatermark
-        state.connectionEpoch = connectionEpoch
+        state.connectionEpoch = epochBytes
         state.state = ended ? .ended : ready ? .ready : .recovering; state.reason = reason
         let transition = PendingCoverageTransition(state: state, confirms: confirms, scopePermit: scopePermit, onReadyAdmitted: onReadyAdmitted)
         if GatewayCoverageDiagnostics.enabled, scope == .account, !ready {
@@ -1339,20 +1358,18 @@ public actor GatewayByteStream {
         directEvent: DirectRoomLiveEvent? = nil,
         enqueueIfCurrent: (@Sendable (@Sendable () -> Void) -> Bool)? = nil
     ) async -> Bool {
-        guard !transportClosed, let version = await session.authenticatedProtocolVersion(), let outboundWriter, !transportClosed else { return false }
+        guard !transportClosed, let roomBytes = roomID.wireBytes, let version = await session.authenticatedProtocolVersion(), let outboundWriter, !transportClosed else { return false }
         var envelope = IMEnvelope()
         envelope.requestID = 0
         envelope.protocolVersion = UInt32(version)
         envelope.groupEventAvailable = .init()
-        envelope.groupEventAvailable.roomID = roomID.rawValue
+        envelope.groupEventAvailable.roomID = roomBytes
         envelope.groupEventAvailable.highWatermark = highWatermark
         if let directEvent,
            directEvent.roomID == roomID,
            directEvent.highWatermark == highWatermark {
-            envelope.groupEventAvailable.sourceEventID = directEvent.sourceEventID.rawValue
-            envelope.groupEventAvailable.roomSequence = directEvent.roomSequence
-            envelope.groupEventAvailable.projectionKind = directEvent.projectionKind
-            envelope.groupEventAvailable.eventPayload = directEvent.payload
+            guard let wireEvent = PreparedGatewayGroupEventAvailable.makeWireGroupEvent(directEvent) else { return false }
+            envelope.groupEventAvailable.singleEvent = wireEvent
         }
         guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version),
               let bytes = try? FrameCodec.encode(frame, limits: frameLimits)
@@ -1370,10 +1387,10 @@ public actor GatewayByteStream {
     public func retainGroupEventAvailable(roomID: RoomID, highWatermark: UInt64,
         enqueueIfCurrent: @escaping @Sendable (@Sendable () -> Void) -> Bool) async -> Bool {
         guard await admitPendingRecovering(kind: IMRealtimeCoverage.Scope.room.rawValue) else { return false }
-        guard !transportClosed, let writer = scopedNotificationWriter,
+        guard !transportClosed, let roomBytes = roomID.wireBytes, let writer = scopedNotificationWriter,
               let version = await session.authenticatedProtocolVersion(), !transportClosed else { return false }
         var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version)
-        envelope.groupEventAvailable.roomID = roomID.rawValue
+        envelope.groupEventAvailable.roomID = roomBytes
         envelope.groupEventAvailable.highWatermark = highWatermark
         guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version),
               let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else { return false }
@@ -1449,14 +1466,15 @@ public actor GatewayByteStream {
         var applied: UInt64 = 0
         if let prior = roomSubscriptionReportedProgress, prior.authorization == authorization { applied = prior.applied }
         if let report = heartbeat.roomProgress.first,
-           (try? RoomID(report.roomID)) == authorization.fence.roomID,
+           (try? RoomID(wireBytes: report.roomID)) == authorization.fence.roomID,
            report.scopeGeneration == authorization.scopeGeneration,
            report.appliedRoomSequence <= snapshot.highWatermark {
             applied = max(applied, report.appliedRoomSequence)
         }
         roomSubscriptionReportedProgress = (authorization, applied)
+        guard let roomBytes = authorization.fence.roomID.wireBytes else { return [] }
         var result = IMGroupEventProgressState()
-        result.roomID = authorization.fence.roomID.rawValue
+        result.roomID = roomBytes
         result.scopeGeneration = authorization.scopeGeneration
         result.highWatermark = snapshot.highWatermark
         result.appliedRoomSequence = applied
@@ -1742,11 +1760,12 @@ public actor GatewayByteStream {
     }
 
     private func presenceNotificationBytes(_ state: PresenceState) async -> Data? {
-        guard !transportClosed, let version = await session.authenticatedProtocolVersion(),
+        guard !transportClosed, let roomBytes = state.roomID.wireBytes, let targetBytes = state.targetUserID.wireBytes,
+              let version = await session.authenticatedProtocolVersion(),
               let milliseconds = try? gatewayMilliseconds(state.expiresAt), !transportClosed else { return nil }
         var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version)
-        envelope.presenceChanged.roomID = state.roomID.rawValue
-        envelope.presenceChanged.targetUserID = state.targetUserID.rawValue
+        envelope.presenceChanged.roomID = roomBytes
+        envelope.presenceChanged.targetUserID = targetBytes
         envelope.presenceChanged.isOnline = state.isOnline
         envelope.presenceChanged.expiresAtMs = milliseconds
         guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version),
@@ -1755,11 +1774,12 @@ public actor GatewayByteStream {
     }
 
     public func sendTypingState(_ state: TypingState) async {
-        guard let version = await session.authenticatedProtocolVersion(), let outboundWriter,
+        guard let roomBytes = state.roomID.wireBytes, let userBytes = state.userID.wireBytes,
+              let version = await session.authenticatedProtocolVersion(), let outboundWriter,
               let milliseconds = try? gatewayMilliseconds(state.expiresAt) else { return }
         var envelope = IMEnvelope(); envelope.requestID = 0; envelope.protocolVersion = UInt32(version); envelope.typingStateChanged = .init()
-        envelope.typingStateChanged.roomID = state.roomID.rawValue
-        envelope.typingStateChanged.userID = state.userID.rawValue
+        envelope.typingStateChanged.roomID = roomBytes
+        envelope.typingStateChanged.userID = userBytes
         envelope.typingStateChanged.isTyping = state.isTyping
         envelope.typingStateChanged.expiresAtMs = milliseconds
         guard let frame = try? ServerProtobufFrameCodec.encode(envelope, frameVersion: version), let bytes = try? FrameCodec.encode(frame, limits: frameLimits) else { return }
@@ -1991,9 +2011,9 @@ public actor GatewayByteStream {
               !view.messageRoomIDs.isEmpty else { return }
         switch (exchange.request.body, exchange.responseEnvelope.body) {
         case (.groupEventPull(let pull), .groupEventPage(let page)):
-            guard let room = try? RoomID(pull.roomID), view.messageRoomIDs.contains(room),
+            guard let room = try? RoomID(wireBytes: pull.roomID), view.messageRoomIDs.contains(room),
                   authorPresentationTransport.selectedView(in: room) == view.viewID,
-                  (try? RoomID(page.roomID)) == room,
+                  (try? RoomID(wireBytes: page.roomID)) == room,
                   let sample = exchange.authorSample, sample.roomID == room,
                   let hints = AuthorPresentationHints(page: sample) else { return }
             ingress.submit(connectionID: connectionID, roomID: room,
@@ -2020,7 +2040,7 @@ public actor GatewayByteStream {
         guard case .authorPresentationEnd(let request) = inbound.body,
               case .authorPresentationEnded = response.body,
               let view = authorPresentationView,
-              UUID(uuidString: request.viewID) == view.viewID else { return }
+              (try? UUID(wireBytes: request.viewID)) == view.viewID else { return }
         await clearAuthorPresentationView()
     }
 
@@ -2049,26 +2069,26 @@ public actor GatewayByteStream {
         switch inbound.body {
         case .subscribePresence(let request):
             guard case .presenceSubscribed(let subscribed)? = response.body,
-                  let roomID = try? RoomID(request.roomID),
-                  let subscribedRoomID = try? RoomID(subscribed.roomID),
+                  let roomID = try? RoomID(wireBytes: request.roomID),
+                  let subscribedRoomID = try? RoomID(wireBytes: subscribed.roomID),
                   subscribedRoomID == roomID,
-                  let targetUserID = try? UserID(subscribed.targetUserID)
+                  let targetUserID = try? UserID(wireBytes: subscribed.targetUserID)
             else { return }
             await registry.subscribePresence(self, connectionID: connectionID, roomID: roomID, targetUserID: targetUserID)
         case .unsubscribePresence(let request):
             guard case .acknowledged? = response.body else { return }
-            await registry.unsubscribePresence(connectionID: connectionID, roomID: try .init(request.roomID))
+            await registry.unsubscribePresence(connectionID: connectionID, roomID: try .init(wireBytes: request.roomID))
         case .subscribeTyping(let request):
             guard case .acknowledged? = response.body else { return }
-            try await registry.subscribeTyping(self, connectionID: connectionID, roomID: try .init(request.roomID))
+            try await registry.subscribeTyping(self, connectionID: connectionID, roomID: try .init(wireBytes: request.roomID))
         case .unsubscribeTyping(let request):
             guard case .acknowledged? = response.body else { return }
-            await registry.unsubscribeTyping(connectionID: connectionID, roomID: try .init(request.roomID))
+            await registry.unsubscribeTyping(connectionID: connectionID, roomID: try .init(wireBytes: request.roomID))
         case .setTypingState(let request):
             guard case .acknowledged? = response.body,
                   let identity = registeredIdentity
             else { return }
-            await registry.notifyTyping(roomID: try .init(request.roomID), actorUserID: identity.userID, isTyping: request.isTyping, expiresAt: request.isTyping ? Date().addingTimeInterval(6) : Date(), sourceConnectionID: connectionID)
+            await registry.notifyTyping(roomID: try .init(wireBytes: request.roomID), actorUserID: identity.userID, isTyping: request.isTyping, expiresAt: request.isTyping ? Date().addingTimeInterval(6) : Date(), sourceConnectionID: connectionID)
         case .heartbeat:
             GatewayHeartbeatDiagnostics.current?.mark(.registrySubmitted)
             guard await registry.refreshLivePresence(connectionID: connectionID)

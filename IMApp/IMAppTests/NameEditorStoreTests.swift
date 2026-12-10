@@ -123,7 +123,7 @@ struct NameEditorStoreTests {
         editor.edit("Keep this draft")
         guard case .contact(let user) = f.target else { Issue.record("expected contact target"); return }
         let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString), projectionKind: "contact_alias",
-            payload: JSONSerialization.data(withJSONObject: ["target_user_id": user.rawValue, "revision": 2]))
+            payload: testPersonalSyncPayloadData(projectionKind: "contact_alias", ["target_user_id": user.rawValue, "revision": 2]))
         _ = try await f.store.apply(.init(generation: 1, records: [record], nextSyncToken: .init("alias-floor"),
             receipt: .init("alias-floor-receipt"), hasMore: false, capabilityProfile: "base"))
         try await waitUntil { editor.baseline == nil }

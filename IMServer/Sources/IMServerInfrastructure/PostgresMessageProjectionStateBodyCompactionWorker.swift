@@ -74,10 +74,9 @@ public struct PostgresMessageProjectionStateBodyCompactionWorker: Sendable {
                       ON event.event_id = state.state_event_id
                      AND event.room_id = state.room_id
                      AND event.event_type = 'message.accepted'
-                     AND lower(event.payload->>'message_id') = state.message_id::text
-                     AND lower(event.payload->>'room_id') = state.room_id::text
-                     AND (event.payload->>'message_revision')::bigint =
-                           state.message_revision
+                     AND event.message_id = state.message_id
+                     AND event.message_revision = state.message_revision
+                     AND event.payload_storage = 'inline'
                      AND event.payload = state.payload
                     WHERE state.payload_storage = 'inline'
                       AND state.message_revision = 1

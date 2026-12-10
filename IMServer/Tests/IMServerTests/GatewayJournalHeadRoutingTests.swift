@@ -44,11 +44,11 @@ struct GatewayJournalHeadRoutingTests {
             requiredNotificationWriter: { _ in true }, scopedNotificationWriter: { await writer.write($0) })
         try #require(attached)
         do {
-            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = device.rawValue
+            var hello = IMEnvelope(); hello.requestID = 1; hello.clientHello.deviceID = try device.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]; hello.clientHello.supportedCapabilityProfiles = ["base"]
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = device.rawValue
+            auth.authenticate.accessToken = "fixture"; auth.authenticate.deviceID = try device.requireWireBytes()
             _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
             _ = try await registry.subscribeForegroundRoom(stream, connectionID: connection, roomID: room)
             await registry.applySharedRealtimeDelivery(.init(topic: .init(kind: .roomEvents, id: room.rawValue, owner: owner),
@@ -137,7 +137,7 @@ private actor JournalHeadWriter {
         } else { ready = nil }
         let hint: UInt64?, body: Bool
         if case .groupEventAvailable(let value)? = envelope.body {
-            hint = value.highWatermark; body = !value.eventPayload.isEmpty || !value.liveEvents.isEmpty
+            hint = value.highWatermark; body = value.hasSingleEvent || !value.liveEvents.isEmpty
         } else { hint = nil; body = false }
         if hint == heldHead, !released { held = true; await withCheckedContinuation { gate = $0 } }
         return write.enqueueIfCurrent {

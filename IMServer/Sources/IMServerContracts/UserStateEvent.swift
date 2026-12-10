@@ -1,5 +1,7 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 
 /// 只属于用户同步流的持久事件类别；公共聊天内容必须使用房间日志。
 public enum UserStateEventKind: String, Codable, CaseIterable, Sendable {
@@ -21,30 +23,68 @@ public struct UserStateEvent: Equatable, Sendable {
     public let sourceEventID: EventID
     public let userID: UserID
     public let kind: UserStateEventKind
-    public let payloadJSON: String
+    public let payload: Data
     package let createdAtTimestamp: PersistenceTimestamp
     public var createdAt: Date { createdAtTimestamp.date }
 
-    /// 在服务端可信边界校验 JSON 对象和持久化范围，不接受聊天正文类别。
+    /// 在服务端可信边界校验二进制 `IMPersonalSyncPayload` 和持久化范围，不接受聊天正文类别。
     public init(sourceEventID: EventID, userID: UserID, kind: UserStateEventKind, payload: Data, createdAt: Date) throws {
         guard postgresTimestampCanEncode(createdAt) else { throw UserStateEventError.invalidEvent }
-        try self.init(sourceEventID: sourceEventID, userID: userID, kind: kind, payload: payload,
-            createdAt: PersistenceTimestamp(date: createdAt))
+        try self.init(
+            sourceEventID: sourceEventID,
+            userID: userID,
+            kind: kind,
+            payload: payload,
+            createdAt: PersistenceTimestamp(date: createdAt)
+        )
+    }
+
+    public init(sourceEventID: EventID, userID: UserID, kind: UserStateEventKind, wirePayload: IMPersonalSyncPayload, createdAt: Date) throws {
+        guard postgresTimestampCanEncode(createdAt) else { throw UserStateEventError.invalidEvent }
+        try self.init(
+            sourceEventID: sourceEventID,
+            userID: userID,
+            kind: kind,
+            wirePayload: wirePayload,
+            createdAt: PersistenceTimestamp(date: createdAt)
+        )
     }
 
     /// 转发已提交的源事件时，保持数据库时间戳不变。
     package init(sourceEventID: EventID, userID: UserID, kind: UserStateEventKind, payload: Data,
-         createdAt: PersistenceTimestamp) throws {
-        guard payload.count <= 256 * 1024,
-              let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+                 createdAt: PersistenceTimestamp) throws {
+        guard !payload.isEmpty, payload.count <= 256 * 1024,
+              let wire = try? IMPersonalSyncPayload(serializedBytes: payload)
+        else {
+            throw UserStateEventError.invalidEvent
+        }
+        try self.init(sourceEventID: sourceEventID, userID: userID, kind: kind, wirePayload: wire, createdAt: createdAt)
+    }
+
+    package init(sourceEventID: EventID, userID: UserID, kind: UserStateEventKind, wirePayload: IMPersonalSyncPayload,
+                 createdAt: PersistenceTimestamp) throws {
+        guard wirePayload.projectionKind == kind.rawValue,
               postgresTimestampMicrosecondsCanEncode(createdAt.microseconds),
-              let json = String(data: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), encoding: .utf8)
-        else { throw UserStateEventError.invalidEvent }
+              let deterministic = try? wirePayload.serializedDeterministicData(),
+              !deterministic.isEmpty,
+              deterministic.count <= 256 * 1024
+        else {
+            throw UserStateEventError.invalidEvent
+        }
         self.sourceEventID = sourceEventID
         self.userID = userID
         self.kind = kind
-        self.payloadJSON = json
+        self.payload = deterministic
         self.createdAtTimestamp = createdAt
+    }
+
+    public func decodedPayload() throws -> IMPersonalSyncPayload {
+        guard let wire = try? IMPersonalSyncPayload(serializedBytes: payload),
+              wire.projectionKind == kind.rawValue
+        else {
+            throw UserStateEventError.corruptPersistenceState
+        }
+        return wire
     }
 }
 

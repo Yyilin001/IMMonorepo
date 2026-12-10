@@ -62,7 +62,7 @@ private struct GatewayHelloProbe: Sendable {
         message.clientHello.supportedProtocolVersions = [IMProtocolVersion.current]
         message.clientHello.supportedCapabilityProfiles = ["base"]
         message.clientHello.supportsMessageSendOperations = true
-        message.clientHello.deviceID = UUID().uuidString
+        message.clientHello.deviceID = UUID().wireBytes
         let frame = try ServerProtobufFrameCodec.encode(message, frameVersion: 0)
         hello = .init(bytes: try FrameCodec.encode(frame, limits: limits))
     }

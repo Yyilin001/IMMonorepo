@@ -1,6 +1,8 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 @testable import IMServerInfrastructure
 import Testing
 
@@ -18,16 +20,15 @@ struct MessageProjectionStateTests {
         let presentation = try MediaPresentation(mediaID: media, kind: .image, contentType: "image/png", byteCount: 42, resourceDescriptor: descriptor)
         let original = try MessageProjectionState(accepted: accepted(presentation), forwardedFromMessageID: nil, forwardedFromUserID: nil)
         let edited = try original.applyingEdit(revision: 2, text: "edited", entities: [])
-        #expect(try MessageProjectionState(payloadJSON: edited.encodedPayloadJSON()).mediaPresentations.first?.resourceDescriptor == descriptor)
+        #expect(try MessageProjectionState(payloadData: edited.encodedPayloadData()).mediaPresentations.first?.resourceDescriptor == descriptor)
         let legacy = try MediaPresentation(mediaID: media, kind: .image, contentType: "image/png", byteCount: 42)
         #expect(throws: MessageProjectionStateError.invalidPayload) {
             try MessageProjectionState(accepted: accepted(legacy), forwardedFromMessageID: nil, forwardedFromUserID: nil)
         }
-        var object = try #require(JSONSerialization.jsonObject(with: Data(original.encodedPayloadJSON().utf8)) as? [String: Any])
-        var items = try #require(object["media_presentations"] as? [[String: Any]])
-        items[0]["resource_descriptor"] = nil; object["media_presentations"] = items
-        let invalid = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
-        #expect(throws: MessageProjectionStateError.invalidPayload) { try MessageProjectionState(payloadJSON: invalid) }
+        var envelope = try IMRoomEventPayload(serializedBytes: original.encodedPayloadData())
+        envelope.messageAccepted.mediaPresentations[0].clearResourceDescriptor()
+        let invalid = try envelope.serializedDeterministicData()
+        #expect(throws: MessageProjectionStateError.invalidPayload) { try MessageProjectionState(payloadData: invalid) }
     }
 
     @Test("accepted timestamps reject rounded Int64 overflow", arguments: [
@@ -68,7 +69,7 @@ struct MessageProjectionStateTests {
     func roundTripAndEdit() throws {
         let original = try makeState()
         let decoded = try MessageProjectionState(
-            payloadJSON: original.encodedPayloadJSON()
+            payloadData: original.encodedPayloadData()
         )
         #expect(decoded == original)
 
@@ -110,7 +111,7 @@ struct MessageProjectionStateTests {
         #expect(removed.forwardedFromMessageID == nil)
         #expect(removed.forwardedFromUserID == nil)
         #expect(
-            try MessageProjectionState(payloadJSON: removed.encodedPayloadJSON())
+            try MessageProjectionState(payloadData: removed.encodedPayloadData())
                 == removed
         )
         #expect(throws: MessageProjectionStateError.invalidTransition) {
@@ -123,17 +124,22 @@ struct MessageProjectionStateTests {
           [UInt64(0), UInt64(Int64.max) - 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max])
     func projectionIntegerDecodeBounds(field: String, value: UInt64) throws {
         let original = try makeState()
-        let prior = field == "room_sequence" ? 7 : field == "timeline_sequence" ? 9 : 1
-        let json = try original.encodedPayloadJSON().replacingOccurrences(of: "\"\(field)\":\(prior)", with: "\"\(field)\":\(value)")
+        var envelope = try IMRoomEventPayload(serializedBytes: original.encodedPayloadData())
+        switch field {
+        case "room_sequence": envelope.messageAccepted.roomSequence = value
+        case "timeline_sequence": envelope.messageAccepted.timelineSequence = value
+        default: envelope.messageAccepted.messageRevision = value
+        }
+        let payloadData = try envelope.serializedDeterministicData()
         if value == 0 || value > UInt64(Int64.max) {
             #expect(throws: MessageProjectionStateError.invalidPayload) {
-                _ = try MessageProjectionState(payloadJSON: json)
+                _ = try MessageProjectionState(payloadData: payloadData)
             }
         } else {
-            let decoded = try MessageProjectionState(payloadJSON: json)
+            let decoded = try MessageProjectionState(payloadData: payloadData)
             let actual = field == "room_sequence" ? decoded.acceptedRoomSequence : field == "timeline_sequence" ? decoded.timelineSequence : decoded.messageRevision
             #expect(actual == value)
-            #expect(try MessageProjectionState(payloadJSON: decoded.encodedPayloadJSON()) == decoded)
+            #expect(try MessageProjectionState(payloadData: decoded.encodedPayloadData()) == decoded)
         }
     }
 
@@ -152,7 +158,7 @@ struct MessageProjectionStateTests {
         let removed = try penultimate.applyingRemoval(revision: UInt64(Int64.max))
         #expect(edited.messageRevision == UInt64(Int64.max) && removed.messageRevision == UInt64(Int64.max))
         #expect(removed.isWithdrawn)
-        #expect(try MessageProjectionState(payloadJSON: edited.encodedPayloadJSON()) == edited)
+        #expect(try MessageProjectionState(payloadData: edited.encodedPayloadData()) == edited)
         #expect(throws: MessageProjectionStateError.invalidTransition) {
             _ = try edited.applyingEdit(revision: UInt64(Int64.max) + 1, text: "overflow", entities: [])
         }
@@ -167,7 +173,7 @@ struct MessageProjectionStateTests {
         let stored = try StoredMessageProjectionState(state: state, originEventID: UUID(), stateEventID: nil, createdAt: .now)
         let corrupt = StoredMessageProjectionState(stateID: stored.stateID, messageID: stored.messageID, roomID: stored.roomID,
             messageRevision: revision, variantKey: stored.variantKey, originEventID: stored.originEventID, stateEventID: stored.stateEventID,
-            isWithdrawn: stored.isWithdrawn, payloadSchemaVersion: stored.payloadSchemaVersion, payloadJSON: stored.payloadJSON, createdAt: stored.createdAt)
+            isWithdrawn: stored.isWithdrawn, payloadSchemaVersion: stored.payloadSchemaVersion, payloadData: stored.payloadData, createdAt: stored.createdAt)
         #expect(throws: MessageProjectionStatePersistenceError.corruptPersistence) { _ = try corrupt.state }
         #expect(try stored.state == state)
     }

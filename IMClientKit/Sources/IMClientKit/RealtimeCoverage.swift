@@ -1,4 +1,5 @@
 import Foundation
+import IMCore
 
 /// Acceleration coverage is distinct from authentication and message authority.
 /// The revision is scoped to one physical connection generation.
@@ -30,15 +31,27 @@ public struct RealtimeCoverageState: Equatable, Sendable {
         guard let scope = Scope(rawValue: wire.scope.rawValue),
               let status = Status(rawValue: wire.state.rawValue),
               let reason = Reason(rawValue: wire.reason.rawValue),
-              UUID(uuidString: wire.scopeID) != nil, wire.revision > 0, wire.scopeGeneration > 0,
+              let parsedScopeID = try? UUID(wireBytes: wire.scopeID),
+              wire.revision > 0, wire.scopeGeneration > 0,
               (status != .ended || reason == .cancelled),
               (status != .recovering || reason == .installing || reason == .coverageLost || reason == .dependencyUnavailable),
-              (scope != .directory || status != .ready || UUID(uuidString: wire.connectionEpoch) != nil),
               (status == .ready) == (reason == .confirmed) else {
             throw TLSFrameConnectionError.unexpectedResponse
         }
-        connectionGeneration = generation; self.scope = scope; scopeID = wire.scopeID
-        scopeGeneration = wire.scopeGeneration; highWatermark = wire.highWatermark; connectionEpoch = wire.connectionEpoch
+        let epochString: String
+        if wire.connectionEpoch.isEmpty {
+            guard scope != .directory || status != .ready else {
+                throw TLSFrameConnectionError.unexpectedResponse
+            }
+            epochString = ""
+        } else {
+            guard let parsedEpoch = try? UUID(wireBytes: wire.connectionEpoch) else {
+                throw TLSFrameConnectionError.unexpectedResponse
+            }
+            epochString = parsedEpoch.uuidString
+        }
+        connectionGeneration = generation; self.scope = scope; scopeID = parsedScopeID.uuidString
+        scopeGeneration = wire.scopeGeneration; highWatermark = wire.highWatermark; connectionEpoch = epochString
         revision = wire.revision; self.status = status; self.reason = reason
     }
 

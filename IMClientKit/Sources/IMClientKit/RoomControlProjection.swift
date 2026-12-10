@@ -47,29 +47,29 @@ public struct ClientRoomControlProjection: Equatable, Sendable {
     /// - Throws: 载荷无法解码、事件类型不受支持或字段越界时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String
-            let roomID: String
-            let roomSequence: UInt64
-            let actorUserID: String
-            let serverCreatedAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case eventType = "event_type"
-                case roomID = "room_id"
-                case roomSequence = "room_sequence"
-                case actorUserID = "actor_user_id"
-                case serverCreatedAtMilliseconds = "server_created_at_ms"
-            }
+        guard record.projectionKind == "moderation" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        guard record.projectionKind == "moderation",
-              payload.eventType == "room.frozen" || payload.eventType == "room.unfrozen",
-              payload.roomSequence > 0, payload.serverCreatedAtMilliseconds >= 0
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard case .roomFreezeChanged(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        try self.init(sourceEventID: record.sourceEventID, wire: wire)
+    }
+
+    init(sourceEventID: EventID, wire: IMRoomFreezeChangedPayload) throws {
+        guard wire.roomSequence > 0, wire.roomSequence <= UInt64(Int64.max),
+              wire.serverCreatedAtMs >= 0
         else { throw ClientProjectionError.invalidMessagePayload }
         do {
-            try self.init(sourceEventID: record.sourceEventID, roomID: .init(payload.roomID), roomSequence: payload.roomSequence, actorUserID: .init(payload.actorUserID), isFrozen: payload.eventType == "room.frozen", createdAt: Date(timeIntervalSince1970: TimeInterval(payload.serverCreatedAtMilliseconds) / 1_000))
+            try self.init(
+                sourceEventID: sourceEventID,
+                roomID: RoomID(wireBytes: wire.roomID),
+                roomSequence: wire.roomSequence,
+                actorUserID: UserID(wireBytes: wire.actorUserID),
+                isFrozen: wire.isFrozen,
+                createdAt: Date(timeIntervalSince1970: TimeInterval(wire.serverCreatedAtMs) / 1_000)
+            )
         } catch {
             throw ClientProjectionError.invalidMessagePayload
         }

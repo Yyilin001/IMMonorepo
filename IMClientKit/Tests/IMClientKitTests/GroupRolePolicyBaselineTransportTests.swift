@@ -49,30 +49,29 @@ private actor PolicyBaselineWire: AuthenticatedFrameTransport {
         let request = try ProtobufFrameCodec.decode(frame)
         guard case .getGroupRolePolicyBaseline(let input)? = request.body else { throw RealtimeTransportError.unexpectedResponse }
         #expect(request.protocolVersion == IMProtocolVersion.current)
-        rooms.append(input.roomID)
+        rooms.append(try RoomID(wireBytes: input.roomID).rawValue)
         var result = IMEnvelope()
         result.requestID = request.requestID
         result.protocolVersion = request.protocolVersion
-        result.groupRolePolicyBaseline.roomID = input.roomID.lowercased()
+        result.groupRolePolicyBaseline.roomID = input.roomID
         result.groupRolePolicyBaseline.permissionRevision = 4
         result.groupRolePolicyBaseline.membershipRevision = 0
         result.groupRolePolicyBaseline.roomSequence = 9
-        var admin = IMGroupRolePolicy(); admin.role = "admin"
-        var permission = IMGroupRolePermission(); permission.permission = "invite_members"
-        admin.permissions = [permission]
-        var member = IMGroupRolePolicy(); member.role = "member"
+        var admin = IMGroupRolePolicy(); admin.role = .admin
+        admin.permissions = [.inviteMembers]
+        var member = IMGroupRolePolicy(); member.role = .member
         result.groupRolePolicyBaseline.policies = [admin, member]
         switch scenario {
         case "missing": result.groupRolePolicyBaseline.policies = [admin]
         case "duplicateRole": result.groupRolePolicyBaseline.policies = [admin, admin]
-        case "owner": result.groupRolePolicyBaseline.policies[1].role = "owner"
-        case "unknownPermission": result.groupRolePolicyBaseline.policies[0].permissions[0].permission = "unknown"
-        case "duplicatePermission": result.groupRolePolicyBaseline.policies[0].permissions = [permission, permission]
+        case "owner": result.groupRolePolicyBaseline.policies[1].role = .owner
+        case "unknownPermission": result.groupRolePolicyBaseline.policies[0].permissions = [.UNRECOGNIZED(999)]
+        case "duplicatePermission": result.groupRolePolicyBaseline.policies[0].permissions = [.inviteMembers, .inviteMembers]
         case "zeroVersion": result.groupRolePolicyBaseline.permissionRevision = 0
         case "overflowVersion": result.groupRolePolicyBaseline.permissionRevision = .max
         case "overflowMembership": result.groupRolePolicyBaseline.membershipRevision = .max
         case "overflowSequence": result.groupRolePolicyBaseline.roomSequence = .max
-        case "wrongRoom": result.groupRolePolicyBaseline.roomID = "00000000-0000-0000-0000-000000000001"
+        case "wrongRoom": result.groupRolePolicyBaseline.roomID = testUUIDWireBytes("00000000-0000-0000-0000-000000000001")
         case "wrongCorrelation": result.requestID += 1
         case "wrongVersion": result.protocolVersion -= 1
         case "wrongBody": result.acknowledged = .init()

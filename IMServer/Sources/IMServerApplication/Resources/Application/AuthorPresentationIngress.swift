@@ -1,6 +1,8 @@
 import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 import Synchronization
 
 /// Synchronous, bounded handoff from committed-message delivery to the optional
@@ -211,11 +213,7 @@ public final class AuthorPresentationIngress: Sendable {
 package struct AuthorPresentationHints: Sendable {
     package let roomID: RoomID
     package let authors: [UserID]
-    private struct Payload: Decodable {
-        let event_type, room_id: String
-        let sender_user_id: String?
-        let room_sequence: UInt64
-    }
+
     package init?(events: [DirectRoomLiveEvent]) {
         guard events.first?.groupMembershipRevision != nil else { return nil }
         self.init(validatedEvents: events)
@@ -228,15 +226,15 @@ package struct AuthorPresentationHints: Sendable {
 
     private init?(validatedEvents events: [DirectRoomLiveEvent]) {
         guard let first = events.first else { return nil }
-        let decoder = ServerJSON.makeDecoder()
         var authors = Set<UserID>(), examinedBytes = 0
         for event in events.prefix(128) {
             guard event.roomID == first.roomID, event.groupMembershipRevision == first.groupMembershipRevision else { return nil }
             guard event.projectionKind == "message" else { continue }
             guard event.payload.count <= 65_536 - examinedBytes else { break }
             examinedBytes += event.payload.count
-            guard let user = Self.author(in: event.payload, roomID: first.roomID,
-                sequence: event.roomSequence, decoder: decoder) else { continue }
+            guard let user = Self.author(in: event.payload, roomID: first.roomID, sequence: event.roomSequence) else {
+                continue
+            }
             authors.insert(user)
         }
         guard !authors.isEmpty else { return nil }
@@ -246,11 +244,11 @@ package struct AuthorPresentationHints: Sendable {
     /// Only invoked after the authorized page has crossed its response writer.
     /// Keep a small first-page sample; the server does not know visible rows.
     package init?(page: AuthorPresentationPageSample) {
-        let decoder = ServerJSON.makeDecoder()
         var authors = Set<UserID>(), ordered: [UserID] = []
         for entry in page.events {
-            guard let user = Self.author(in: entry.payload, roomID: page.roomID,
-                sequence: entry.roomSequence, decoder: decoder) else { continue }
+            guard let user = Self.author(in: entry.payload, roomID: page.roomID, sequence: entry.roomSequence) else {
+                continue
+            }
             if authors.insert(user).inserted { ordered.append(user) }
             if ordered.count == AuthorPresentationPageSample.maximumAuthors { break }
         }
@@ -258,21 +256,23 @@ package struct AuthorPresentationHints: Sendable {
         roomID = page.roomID; self.authors = ordered
     }
 
-    private static func author(in data: Data, roomID: RoomID, sequence: UInt64, decoder: JSONDecoder) -> UserID? {
-        guard let payload = try? decoder.decode(Payload.self, from: data),
-              payload.room_sequence == sequence, (try? RoomID(payload.room_id)) == roomID else { return nil }
-        switch payload.event_type {
-        case "message.accepted":
-            return payload.sender_user_id.flatMap(UUID.init(uuidString:)).map(UserID.init(uuid:))
-        case "message.edited":
-            // A complete replacement can establish a message during recovery.
-            // Its original sender, never the editing actor or an extra header
-            // field, owns the display. Reuse the full replacement contract.
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let replacement = try? MessageEditReplacement.decode(in: object),
-                  replacement.state.senderUserID.uuidValue != nil else { return nil }
+    private static func author(in data: Data, roomID: RoomID, sequence: UInt64) -> UserID? {
+        guard let payload = try? IMRoomEventPayload(serializedBytes: data) else { return nil }
+        switch payload.kind {
+        case .messageAccepted(let accepted)?:
+            guard accepted.roomSequence == sequence,
+                  (try? RoomID(wireBytes: accepted.roomID)) == roomID
+            else { return nil }
+            return try? UserID(wireBytes: accepted.senderUserID)
+        case .messageEdited(let edited)?:
+            guard edited.roomSequence == sequence,
+                  (try? RoomID(wireBytes: edited.roomID)) == roomID,
+                  let replacement = try? MessageEditReplacement.decode(from: edited),
+                  replacement.state.senderUserID.uuidValue != nil
+            else { return nil }
             return replacement.state.senderUserID
-        default: return nil
+        default:
+            return nil
         }
     }
 }

@@ -33,10 +33,16 @@ public struct RoomRecoveryCommandService: RoomRecoveryCommandHandling {
         response.userRoomDirectoryPage = .init()
         response.userRoomDirectoryPage.topologyGeneration = page.topologyGeneration
         response.userRoomDirectoryPage.nextCursor = page.nextCursor ?? ""
-        response.userRoomDirectoryPage.rooms = page.rooms.map { entry in
+        response.userRoomDirectoryPage.rooms = try page.rooms.map { entry in
+            guard let roomBytes = entry.roomID.wireBytes else {
+                throw RoomRecoveryReadError.corruptPersistence
+            }
             var wire = IMUserRoomDirectoryEntry()
-            wire.roomID = entry.roomID.rawValue
-            wire.roomKind = entry.roomKind.rawValue
+            wire.roomID = roomBytes
+            switch entry.roomKind {
+            case .direct: wire.roomKind = .direct
+            case .group: wire.roomKind = .group
+            }
             wire.viewerMembershipRevision = entry.viewerMembershipRevision
             wire.ownerEpoch = entry.ownerEpoch
             return wire
@@ -49,7 +55,7 @@ public struct RoomRecoveryCommandService: RoomRecoveryCommandHandling {
             throw RoomRecoveryReadError.invalidRequest
         }
         let ids = try request.roomIds.map { value -> RoomID in
-            guard let uuid = UUID(uuidString: value) else { throw RoomRecoveryReadError.invalidRequest }
+            guard let uuid = try? UUID(wireBytes: value) else { throw RoomRecoveryReadError.invalidRequest }
             return RoomID(uuid: uuid)
         }
         guard Set(ids).count == ids.count else { throw RoomRecoveryReadError.invalidRequest }
@@ -59,13 +65,14 @@ public struct RoomRecoveryCommandService: RoomRecoveryCommandHandling {
         var response = IMEnvelope()
         response.roomSyncStateBatchResult = .init()
         response.roomSyncStateBatchResult.rooms = try ids.map { id in
+            guard let roomBytes = id.wireBytes else { throw RoomRecoveryReadError.invalidRequest }
             var result = IMRoomSyncStateResult()
-            result.roomID = id.rawValue
+            result.roomID = roomBytes
             switch results[id]! {
             case .state(let state):
                 guard state.roomID == id else { throw RoomRecoveryReadError.corruptPersistence }
                 var wire = IMRoomSyncState()
-                wire.roomID = id.rawValue
+                wire.roomID = roomBytes
                 wire.ownerEpoch = state.ownerEpoch
                 wire.viewerMembershipRevision = state.viewerMembershipRevision
                 wire.head = state.head

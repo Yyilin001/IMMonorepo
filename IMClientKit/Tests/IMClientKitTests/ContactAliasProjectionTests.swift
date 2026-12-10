@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 import Testing
 @testable import IMClientKit
 @testable import IMClientRuntime
@@ -16,7 +17,7 @@ struct ContactAliasProjectionTests {
     }
     private func fact(sequence: UInt64, revision: Int64) throws -> ClientSyncRecord {
         try .init(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias",
-            payload: JSONSerialization.data(withJSONObject: ["target_user_id": target.rawValue, "revision": revision]))
+            payload: testPersonalSyncPayloadData(projectionKind: "contact_alias", ["target_user_id": target.rawValue, "revision": revision]))
     }
     private func batch(_ record: ClientSyncRecord) throws -> ClientSyncBatch {
         try .init(generation: 1, records: [record], nextSyncToken: .init("token-\(record.sequence)"),
@@ -67,16 +68,31 @@ struct ContactAliasProjectionTests {
     @Test(arguments: ["zero", "fraction", "boolean", "name", "credential", "user"])
     func malformedFactsCannotAdvanceCursor(kind: String) async throws {
         let store = try makeStore()
-        var object: [String: Any] = ["target_user_id": target.rawValue, "revision": 1]
+        var wire = IMPersonalSyncPayload()
+        wire.contactAlias.targetUserID = try target.requireWireBytes()
+        wire.contactAlias.revision = 1
+        let payload: Data
         switch kind {
-        case "zero": object["revision"] = 0
-        case "fraction": object["revision"] = 1.5
-        case "boolean": object["revision"] = true
-        case "name": object["remark_name"] = "Must not be broadcast"
-        case "credential": object["url"] = "https://invalid/credential"
-        default: object["target_user_id"] = "not-a-uuid"
+        case "zero":
+            wire.contactAlias.revision = 0
+            payload = try wire.serializedDeterministicData()
+        case "fraction":
+            wire.contactAlias.revision = UInt64(Int64.max) + 1
+            payload = try wire.serializedDeterministicData()
+        case "boolean":
+            // Encode field 16 (contact_alias) with wire-type 0 (varint boolean) instead of length-delimited submessage.
+            payload = Data([0x80, 0x01, 0x01])
+        case "name":
+            let extra = Data("Must not be broadcast".utf8)
+            payload = try wire.serializedDeterministicData() + Data([0x9A, 0x06, UInt8(extra.count)]) + extra
+        case "credential":
+            let extra = Data("https://invalid/credential".utf8)
+            payload = try wire.serializedDeterministicData() + Data([0x9A, 0x06, UInt8(extra.count)]) + extra
+        default:
+            wire.contactAlias.targetUserID = Data("not-a-uuid".utf8)
+            payload = try wire.serializedDeterministicData()
         }
-        let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias", payload: JSONSerialization.data(withJSONObject: object))
+        let record = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "contact_alias", payload: payload)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { _ = try await store.apply(batch(record)) }
         #expect(try await store.cursor()?.appliedSequence == nil)
         try await store.close()

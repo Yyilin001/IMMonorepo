@@ -1,6 +1,7 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import Testing
 @testable import IMServerGateway
 
@@ -168,10 +169,10 @@ struct PreparedGroupEventPageCacheTests {
         let first = pageEnvelope(requestID: 1, lastSequence: 3)
         var edited = first
         edited.requestID = 2
-        edited.groupEventPage.events[1].payload = Data("updated projection".utf8)
+        edited.groupEventPage.events[1].payload.messageAccepted.text = "updated projection"
         var filtered = first
         filtered.requestID = 3
-        filtered.groupEventPage.events[1].sourceEventID = "alternate visible event"
+        filtered.groupEventPage.events[1].sourceEventID = UUID(uuidString: "00000000-0000-0000-0000-00000000a11e")!.wireBytes
         for page in [first, edited, filtered, first] {
             let encoded = try #require(try cache.frame(for: page, frameVersion: UInt8(IMProtocolVersion.current),
                 compression: nil, maximumUncompressedPayloadBytes: 65_536, compressionThresholdBytes: 1_024, maximumExpansionRatio: 64))
@@ -206,19 +207,26 @@ struct PreparedGroupEventPageCacheTests {
     }
 
     private func pageEnvelope(requestID: UInt64, lastSequence: UInt64) -> IMEnvelope {
+        let roomUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000c99")!
         var envelope = IMEnvelope()
         envelope.requestID = requestID
         envelope.protocolVersion = IMProtocolVersion.current
         envelope.groupEventPage = .init()
-        envelope.groupEventPage.roomID = "group-prepared-cache-test"
+        envelope.groupEventPage.roomID = roomUUID.wireBytes
         envelope.groupEventPage.nextRoomSequence = lastSequence + 1
         envelope.groupEventPage.hasMore_p = true
         envelope.groupEventPage.events = (1 ... lastSequence).map { sequence in
             var event = IMGroupEvent()
-            event.sourceEventID = "event-\(sequence)"
+            event.sourceEventID = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012llu", sequence))!.wireBytes
             event.roomSequence = sequence
-            event.projectionKind = "message"
-            event.payload = Data(repeating: UInt8(sequence), count: 512)
+            let character = UnicodeScalar(Int(65 + (sequence % 26)))!
+            event.payload = TestWirePayloads.roomAccepted(
+                roomID: roomUUID,
+                messageID: UUID(uuidString: String(format: "00000000-0000-0000-0001-%012llu", sequence))!,
+                roomSequence: sequence,
+                senderUserID: UUID(uuidString: "00000000-0000-0000-0002-000000000001")!,
+                text: String(repeating: String(character), count: 512)
+            )
             return event
         }
         return envelope

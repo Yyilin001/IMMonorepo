@@ -11,11 +11,12 @@ struct PostgresSnapshotCounterBoundsTests {
           arguments: ["item_count", "total_bytes", "next_page_index"], [false, true])
     func counterLimit(field: String, alreadyAtLimit: Bool) async throws {
         try await withUserEventDatabase { database, sql, schema in
-            let user = UUID(), device = UUID(), snapshot = UUID(), source = UUID()
+            let user = UUID(), device = UUID(), snapshot = UUID(), source = UUID(), target = UUID()
             let now = Date(timeIntervalSince1970: 1_750_000_000), expiry = now.addingTimeInterval(600)
-            let payload = try #require(try await sql.raw("SELECT '{\"state\":\"accepted\"}'::jsonb::text AS value").first(decoding: CounterText.self)).value
-            let item = try SnapshotProjectionItem(key: .init(projectionKind: "relationship", entityKey: "target"),
-                sourceEventID: .init(uuid: source), sequence: 1, payload: Data(payload.utf8))
+            let payload = try TestWirePayloads.personalRelationshipData(targetUserID: target, state: .accepted)
+            let entityKey = target.uuidString.lowercased()
+            let item = try SnapshotProjectionItem(key: .init(projectionKind: "relationship", entityKey: entityKey),
+                sourceEventID: .init(uuid: source), sequence: 1, payload: payload)
             let page = try SnapshotProjectionV3Page(items: [item])
             let bytes = try SnapshotProjectionV3Codec.encode(page).count
             let maximum: Int64 = field == "item_count" ? Int64(SnapshotProjectionV3Codec.maximumTotalItems)
@@ -27,12 +28,12 @@ struct PostgresSnapshotCounterBoundsTests {
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).user_projection_versions
                     (user_id,projection_kind,entity_key,valid_from_sequence,source_event_id,payload,created_at)
-                VALUES (\(bind: user),'relationship','target',1,\(bind: source),\(bind: payload)::jsonb,\(bind: now))
+                VALUES (\(bind: user),'relationship',\(bind: entityKey),1,\(bind: source),\(bind: payload),\(bind: now))
                 """).run()
             try await sql.raw("""
                 INSERT INTO \(unsafeRaw: schema).sync_snapshot_artifacts
                     (snapshot_id,user_id,base_user_sync_sequence,source_projected_sequence,schema_version,capability_profile,state,rolling_digest,expires_at,created_at)
-                VALUES (\(bind: snapshot),\(bind: user),1,1,30,'base','building',
+                VALUES (\(bind: snapshot),\(bind: user),1,1,\(bind: Int32(SnapshotProjectionV3Codec.schemaVersion)),'base','building',
                     \(bind: SnapshotV3Digest.initial(baseSequence: 1, capabilityProfile: "base")),\(bind: expiry),\(bind: now))
                 """).run()
             try await sql.raw("UPDATE \(unsafeRaw: schema).sync_snapshot_artifacts SET \(unsafeRaw: field) = \(bind: initial) WHERE snapshot_id = \(bind: snapshot)").run()
@@ -81,7 +82,6 @@ struct PostgresSnapshotCounterBoundsTests {
     }
 }
 
-private struct CounterText: Decodable { let value: String }
 private struct CounterValue: Decodable { let value: Int64 }
 private struct CounterArtifact: Decodable { let state: String; let code: String?; let value: Int64; let released: Bool }
 private struct CounterCursor: Decodable { let state: String; let generation: Int64; let pending: UUID? }

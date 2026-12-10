@@ -33,35 +33,46 @@ struct LocalPinnedMessageEffect {
     /// - Throws: 载荷无法解码、事件类型不符、字段越界，或与期望值不一致时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord, expectedRoomSequence: UInt64? = nil, expectedRoomID: RoomID? = nil) throws {
-        struct Wire: Decodable {
-            let event_type: String; let room_id: String; let message_id: String
-            let is_pinned: Bool; let server_created_at_ms: Int64
-            let actor_user_id: String?; let room_sequence: Int64?
-        }
         do {
-            let wire = try JSONDecoder().decode(Wire.self, from: record.payload)
-            guard record.projectionKind == "group_capability",
-                  wire.event_type == "message.pinned_changed",
-                  UUID(uuidString: wire.message_id) != nil,
-                  UUID(uuidString: wire.room_id) != nil,
-                  wire.actor_user_id.map({ UUID(uuidString: $0) != nil }) ?? true,
-                  wire.server_created_at_ms >= 0,
-                  wire.room_sequence.map({ $0 > 0 }) ?? true
+            guard record.projectionKind == "group_capability" else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+            guard case .pinnedMessageChanged(let wire)? = envelope.kind,
+                  wire.serverCreatedAtMs >= 0
             else { throw ClientProjectionError.invalidMessagePayload }
-            if let expectedRoomSequence, let sequence = wire.room_sequence {
-                guard UInt64(sequence) == expectedRoomSequence else { throw ClientProjectionError.invalidMessagePayload }
+            let wireSeq: Int64?
+            if wire.hasRoomSequence {
+                guard let parsed = Int64(exactly: wire.roomSequence), parsed > 0 else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                wireSeq = parsed
+            } else {
+                wireSeq = nil
+            }
+            if let expectedRoomSequence, let sequence = wireSeq {
+                guard UInt64(sequence) == expectedRoomSequence else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
             }
             sourceEventID = record.sourceEventID
-            roomID = try .init(wire.room_id)
-            guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
-            messageID = try .init(wire.message_id)
-            isPinned = wire.is_pinned
-            updatedAtMilliseconds = wire.server_created_at_ms
+            roomID = try RoomID(wireBytes: wire.roomID)
+            guard expectedRoomID == nil || expectedRoomID == roomID else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            messageID = try MessageID(wireBytes: wire.messageID)
+            isPinned = wire.isPinned
+            updatedAtMilliseconds = wire.serverCreatedAtMs
+            let actor = wire.hasActorUserID ? try UserID(wireBytes: wire.actorUserID) : nil
             if let expectedRoomSequence {
-                guard expectedRoomSequence > 0, let source = Int64(exactly: expectedRoomSequence) else { throw ClientProjectionError.invalidMessagePayload }
+                guard expectedRoomSequence > 0, let source = Int64(exactly: expectedRoomSequence) else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
                 roomSequence = source
             } else {
-                guard let sequence = wire.room_sequence else { throw ClientProjectionError.invalidMessagePayload }
+                guard let sequence = wireSeq else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
                 roomSequence = sequence
             }
             struct Canonical: Encodable {
@@ -69,7 +80,6 @@ struct LocalPinnedMessageEffect {
                 let room: String; let message: String; let isPinned: Bool
                 let updatedAt: Int64; let actor: String?
             }
-            let actor = try wire.actor_user_id.map(UserID.init)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             digest = Data(SHA256.hash(data: try encoder.encode(Canonical(

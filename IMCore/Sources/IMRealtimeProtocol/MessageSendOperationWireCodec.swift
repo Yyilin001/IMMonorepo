@@ -6,21 +6,22 @@ public enum MessageSendOperationWireCodecError: Error, Equatable, Sendable {
     case fingerprintMismatch
 }
 
-/// Converts the complete v45 send contract without depending on protobuf byte ordering.
+/// Converts the complete send contract using 16-byte binary UUIDs and typed entity enums.
 public enum MessageSendOperationWireCodec {
     public static let defaultMessageLimits = try! MessageCommandLimits(maxUTF8Bytes: 65_536)
+
     public static func encode(command value: MessageSendOperationCommand) throws -> IMMessageSendOperation {
         let command = value.command
         var wire = IMMessageSendOperation()
-        wire.roomID = command.roomID.rawValue
-        wire.senderUserID = command.senderUserID.rawValue
-        wire.clientMessageID = command.clientMessageID.rawValue
+        wire.roomID = try requireUUIDBytes(command.roomID)
+        wire.senderUserID = try requireUUIDBytes(command.senderUserID)
+        wire.clientMessageID = try requireUUIDBytes(command.clientMessageID)
         wire.text = command.text
-        wire.mediaIds = command.media.map { $0.mediaID.rawValue }
-        wire.mentions = command.mentions.map { mention in
+        wire.mediaIds = try command.media.map { try requireUUIDBytes($0.mediaID) }
+        wire.mentions = try command.mentions.map { mention in
             var item = IMMessageSendMention()
             switch mention {
-            case .user(let user): item.userID = user.rawValue
+            case .user(let user): item.userID = try requireUUIDBytes(user)
             case .everyone: item.everyone = true
             }
             return item
@@ -29,11 +30,11 @@ public enum MessageSendOperationWireCodec {
             var item = IMMessageSendEntity()
             item.offsetUtf16 = UInt32(entity.offsetUTF16)
             item.lengthUtf16 = UInt32(entity.lengthUTF16)
-            item.kind = entity.kind.rawValue
+            item.kind = RealtimeWirePrimitivesCodec.encode(entityKind: entity.kind)
             if let url = entity.linkURL { item.linkURL = url.absoluteString }
             return item
         }
-        if let reply = command.replyTo { wire.replyToMessageID = reply.messageID.rawValue }
+        if let reply = command.replyTo { wire.replyToMessageID = try requireUUIDBytes(reply.messageID) }
         wire.firstSubmissionDeadlineMs = value.firstSubmissionDeadlineMilliseconds
         wire.domainFingerprintVersion = UInt32(command.fingerprint.version)
         wire.domainFingerprint = command.fingerprint.digest
@@ -44,43 +45,52 @@ public enum MessageSendOperationWireCodec {
     }
 
     public static func decode(command wire: IMMessageSendOperation, limits: MessageCommandLimits = defaultMessageLimits) throws -> MessageSendOperationCommand {
-        let media = try wire.mediaIds.map { MediaReference(mediaID: try MediaID($0)) }
+        let media = try wire.mediaIds.map { MediaReference(mediaID: try decodeUUID($0)) }
         let mentions = try wire.mentions.map { item -> MentionTarget in
             switch item.target {
-            case .userID(let user)?: return .user(try UserID(user))
+            case .userID(let user)?: return .user(try decodeUUID(user))
             case .everyone(true)?: return .everyone
             default: throw MessageSendOperationWireCodecError.invalidField
             }
         }
         let entities = try wire.entities.map { item -> MessageEntity in
-            guard let offset = Int(exactly: item.offsetUtf16), let length = Int(exactly: item.lengthUtf16),
-                  let kind = MessageEntity.Kind(rawValue: item.kind) else {
+            guard let offset = Int(exactly: item.offsetUtf16),
+                  let length = Int(exactly: item.lengthUtf16),
+                  let kind = RealtimeWirePrimitivesCodec.decode(entityKind: item.kind)
+            else {
                 throw MessageSendOperationWireCodecError.invalidField
             }
             let url = item.hasLinkURL ? URL(string: item.linkURL) : nil
             if item.hasLinkURL && url == nil { throw MessageSendOperationWireCodecError.invalidField }
             return try MessageEntity(offsetUTF16: offset, lengthUTF16: length, kind: kind, linkURL: url)
         }
-        let reply = try wire.hasReplyToMessageID ? MessageReplyReference(messageID: MessageID(wire.replyToMessageID)) : nil
+        let reply = try wire.hasReplyToMessageID ? MessageReplyReference(messageID: decodeUUID(wire.replyToMessageID)) : nil
         let payload = try SendMessageCommand(
-            roomID: RoomID(wire.roomID), senderUserID: UserID(wire.senderUserID),
-            clientMessageID: ClientMessageID(wire.clientMessageID), text: wire.text,
-            media: media, mentions: mentions, entities: entities, replyTo: reply,
+            roomID: decodeUUID(wire.roomID),
+            senderUserID: decodeUUID(wire.senderUserID),
+            clientMessageID: decodeUUID(wire.clientMessageID),
+            text: wire.text,
+            media: media,
+            mentions: mentions,
+            entities: entities,
+            replyTo: reply,
             limits: limits
         )
         let value = try MessageSendOperationCommand(command: payload, firstSubmissionDeadlineMilliseconds: wire.firstSubmissionDeadlineMs)
         let fingerprint = try value.fingerprint
         guard wire.domainFingerprintVersion == UInt32(payload.fingerprint.version),
               wire.domainFingerprint == payload.fingerprint.digest,
-              wire.fingerprintVersion == UInt32(fingerprint.version), wire.fingerprint == fingerprint.digest else {
+              wire.fingerprintVersion == UInt32(fingerprint.version),
+              wire.fingerprint == fingerprint.digest
+        else {
             throw MessageSendOperationWireCodecError.fingerprintMismatch
         }
         return value
     }
 
-    public static func encode(recovery value: MessageSendOperationRecoveryRequest) -> IMMessageSendOperationRecover {
+    public static func encode(recovery value: MessageSendOperationRecoveryRequest) throws -> IMMessageSendOperationRecover {
         var wire = IMMessageSendOperationRecover()
-        wire.identity = encode(identity: value.identity)
+        wire.identity = try encode(identity: value.identity)
         wire.fingerprint = encode(fingerprint: value.fingerprint)
         wire.domainFingerprint = encode(fingerprint: value.domainFingerprint)
         wire.action = value.action == .query ? .query : .closeIfAbsent
@@ -88,38 +98,49 @@ public enum MessageSendOperationWireCodec {
     }
 
     public static func decode(recovery wire: IMMessageSendOperationRecover) throws -> MessageSendOperationRecoveryRequest {
-        guard wire.hasIdentity, wire.hasFingerprint, wire.hasDomainFingerprint else { throw MessageSendOperationWireCodecError.invalidField }
+        guard wire.hasIdentity, wire.hasFingerprint, wire.hasDomainFingerprint else {
+            throw MessageSendOperationWireCodecError.invalidField
+        }
         let action: OperationRecoveryRequest.Action
         switch wire.action {
         case .query: action = .query
         case .closeIfAbsent: action = .closeIfAbsent
         default: throw MessageSendOperationWireCodecError.invalidField
         }
-        return try .init(identity: decode(identity: wire.identity), fingerprint: decode(fingerprint: wire.fingerprint),
-                         domainFingerprint: SendMessageFingerprint(version: checkedUInt16(wire.domainFingerprint.version), digest: wire.domainFingerprint.digest), action: action)
+        return try .init(
+            identity: decode(identity: wire.identity),
+            fingerprint: decode(fingerprint: wire.fingerprint),
+            domainFingerprint: SendMessageFingerprint(
+                version: checkedUInt16(wire.domainFingerprint.version),
+                digest: wire.domainFingerprint.digest
+            ),
+            action: action
+        )
     }
 
-    public static func encode(result value: MessageSendOperationRecoveryResult) -> IMMessageSendOperationResult {
+    public static func encode(result value: MessageSendOperationRecoveryResult) throws -> IMMessageSendOperationResult {
         var wire = IMMessageSendOperationResult()
         switch value {
-        case .unresolved: wire.unresolved = true
-        case .fingerprintConflict: wire.fingerprintConflict = true
+        case .unresolved:
+            wire.unresolved = true
+        case .fingerprintConflict:
+            wire.fingerprintConflict = true
         case .deferred(let hint):
             var item = IMMessageSendOperationRetryHint()
-            item.identity = encode(identity: hint.identity)
+            item.identity = try encode(identity: hint.identity)
             item.fingerprint = encode(fingerprint: hint.fingerprint)
             item.reason = hint.reason == .rateLimited ? .rateLimited : .admissionUnavailable
             if let delay = hint.retryAfterMilliseconds { item.retryAfterMs = delay }
             wire.deferred = item
         case .receipt(let receipt):
             var item = IMMessageSendOperationReceipt()
-            item.identity = encode(identity: receipt.identity)
+            item.identity = try encode(identity: receipt.identity)
             item.fingerprint = encode(fingerprint: receipt.fingerprint)
             item.resolvedAtMs = receipt.resolvedAtMilliseconds
             switch receipt.outcome {
             case .accepted(let accepted):
                 var outcome = IMMessageSendOperationAcceptance()
-                outcome.messageID = accepted.messageID.rawValue
+                outcome.messageID = try requireUUIDBytes(accepted.messageID)
                 outcome.roomSequence = accepted.roomSequence
                 item.accepted = outcome
             case .rejected(let rejection):
@@ -141,8 +162,10 @@ public enum MessageSendOperationWireCodec {
 
     public static func decode(result wire: IMMessageSendOperationResult) throws -> MessageSendOperationRecoveryResult {
         switch wire.result {
-        case .unresolved(true)?: return .unresolved
-        case .fingerprintConflict(true)?: return .fingerprintConflict
+        case .unresolved(true)?:
+            return .unresolved
+        case .fingerprintConflict(true)?:
+            return .fingerprintConflict
         case .deferred(let item)?:
             guard item.hasIdentity, item.hasFingerprint else { throw MessageSendOperationWireCodecError.invalidField }
             let reason: MessageOperationRetryHint.Reason
@@ -151,13 +174,18 @@ public enum MessageSendOperationWireCodec {
             case .admissionUnavailable: reason = .admissionUnavailable
             default: throw MessageSendOperationWireCodecError.invalidField
             }
-            return .deferred(try .init(identity: decode(identity: item.identity), fingerprint: decode(fingerprint: item.fingerprint),
-                                       reason: reason, retryAfterMilliseconds: item.hasRetryAfterMs ? item.retryAfterMs : nil))
+            return .deferred(try .init(
+                identity: decode(identity: item.identity),
+                fingerprint: decode(fingerprint: item.fingerprint),
+                reason: reason,
+                retryAfterMilliseconds: item.hasRetryAfterMs ? item.retryAfterMs : nil
+            ))
         case .receipt(let item)?:
             guard item.hasIdentity, item.hasFingerprint else { throw MessageSendOperationWireCodecError.invalidField }
             let outcome: MessageSendOperationTerminalOutcome
             switch item.outcome {
-            case .accepted(let accepted)?: outcome = .accepted(try .init(messageID: MessageID(accepted.messageID), roomSequence: accepted.roomSequence))
+            case .accepted(let accepted)?:
+                outcome = .accepted(try .init(messageID: decodeUUID(accepted.messageID), roomSequence: accepted.roomSequence))
             case .rejected(let rejected)?:
                 let reason: MessageSendOperationRejection
                 switch rejected.reason {
@@ -170,39 +198,73 @@ public enum MessageSendOperationWireCodec {
                 default: throw MessageSendOperationWireCodecError.invalidField
                 }
                 outcome = .rejected(reason)
-            default: throw MessageSendOperationWireCodecError.invalidField
+            default:
+                throw MessageSendOperationWireCodecError.invalidField
             }
-            return .receipt(try .init(identity: decode(identity: item.identity), fingerprint: decode(fingerprint: item.fingerprint),
-                                      outcome: outcome, resolvedAtMilliseconds: item.resolvedAtMs))
-        default: throw MessageSendOperationWireCodecError.invalidField
+            return .receipt(try .init(
+                identity: decode(identity: item.identity),
+                fingerprint: decode(fingerprint: item.fingerprint),
+                outcome: outcome,
+                resolvedAtMilliseconds: item.resolvedAtMs
+            ))
+        default:
+            throw MessageSendOperationWireCodecError.invalidField
         }
     }
 
-    private static func encode(identity: OperationIdentity) -> IMMessageSendOperationIdentity {
+    private static func encode(identity: OperationIdentity) throws -> IMMessageSendOperationIdentity {
         var wire = IMMessageSendOperationIdentity()
-        wire.accountID = identity.accountID.rawValue
-        if case .room(let room) = identity.scope { wire.roomID = room.rawValue }
-        wire.operationID = identity.operation.rawValue
+        wire.accountID = try requireUUIDBytes(identity.accountID)
+        guard case .room(let room) = identity.scope else {
+            throw MessageSendOperationWireCodecError.invalidField
+        }
+        wire.roomID = try requireUUIDBytes(room)
+        guard case .sendMessage(let clientMessageID) = identity.operation else {
+            throw MessageSendOperationWireCodecError.invalidField
+        }
+        wire.operationID = try requireUUIDBytes(clientMessageID)
         return wire
     }
+
     private static func decode(identity wire: IMMessageSendOperationIdentity) throws -> OperationIdentity {
-        try .init(accountID: UserID(wire.accountID), scope: .room(RoomID(wire.roomID)), operation: .sendMessage(ClientMessageID(wire.operationID)))
+        try .init(
+            accountID: decodeUUID(wire.accountID),
+            scope: .room(decodeUUID(wire.roomID)),
+            operation: .sendMessage(decodeUUID(wire.operationID))
+        )
     }
+
     private static func encode(fingerprint: OperationFingerprint) -> IMMessageSendOperationFingerprint {
         var wire = IMMessageSendOperationFingerprint()
         wire.version = UInt32(fingerprint.version)
         wire.digest = fingerprint.digest
         return wire
     }
+
     private static func encode(fingerprint: SendMessageFingerprint) -> IMMessageSendOperationFingerprint {
         var wire = IMMessageSendOperationFingerprint()
         wire.version = UInt32(fingerprint.version)
         wire.digest = fingerprint.digest
         return wire
     }
+
     private static func decode(fingerprint wire: IMMessageSendOperationFingerprint) throws -> OperationFingerprint {
         try .init(version: checkedUInt16(wire.version), digest: wire.digest)
     }
+
+    private static func requireUUIDBytes<T>(_ id: Identifier<T>) throws -> Data {
+        guard let bytes = id.wireBytes else { throw MessageSendOperationWireCodecError.invalidField }
+        return bytes
+    }
+
+    private static func decodeUUID<T>(_ bytes: Data) throws -> Identifier<T> {
+        do {
+            return try Identifier<T>(wireBytes: bytes)
+        } catch {
+            throw MessageSendOperationWireCodecError.invalidField
+        }
+    }
+
     private static func checkedUInt16(_ value: UInt32) throws -> UInt16 {
         guard let value = UInt16(exactly: value) else { throw MessageSendOperationWireCodecError.invalidField }
         return value

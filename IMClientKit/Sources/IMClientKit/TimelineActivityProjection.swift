@@ -53,31 +53,27 @@ public struct ClientTimelineActivityProjection: Equatable, Sendable, Identifiabl
     /// - Throws: 载荷无法解码、序号为零、时间戳为负或种类未知时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String
-            let roomID: String
-            let timelineSequence: UInt64
-            let serverCreatedAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case eventType = "event_type"
-                case roomID = "room_id"
-                case timelineSequence = "timeline_sequence"
-                case serverCreatedAtMilliseconds = "server_created_at_ms"
-            }
+        guard record.projectionKind == "timeline_activity" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        guard record.projectionKind == "timeline_activity",
-              let wire = try? JSONDecoder().decode(Wire.self, from: record.payload),
-              wire.timelineSequence > 0,
-              wire.serverCreatedAtMilliseconds >= 0,
-              let kind = Kind(rawValue: wire.eventType)
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .timelineActivity(let wire)? = envelope.kind,
+              wire.timelineSequence > 0, wire.timelineSequence <= UInt64(Int64.max),
+              wire.serverCreatedAtMs >= 0
         else { throw ClientProjectionError.invalidMessagePayload }
+        let kind: Kind
+        switch wire.kind {
+        case .directMessageRestricted: kind = .directMessageRestricted
+        case .systemAccountReadOnly: kind = .systemAccountReadOnly
+        case .unspecified, .UNRECOGNIZED: throw ClientProjectionError.invalidMessagePayload
+        }
         do {
             self.init(
                 sourceEventID: record.sourceEventID,
-                roomID: try .init(wire.roomID),
+                roomID: try RoomID(wireBytes: wire.roomID),
                 timelineSequence: wire.timelineSequence,
                 kind: kind,
-                createdAt: Date(timeIntervalSince1970: TimeInterval(wire.serverCreatedAtMilliseconds) / 1_000)
+                createdAt: Date(timeIntervalSince1970: TimeInterval(wire.serverCreatedAtMs) / 1_000)
             )
         } catch {
             throw ClientProjectionError.invalidMessagePayload
@@ -118,25 +114,21 @@ public struct ClientDirectSendingCapability: Equatable, Sendable {
     /// - Throws: 载荷无法解码、时间戳为负或房间标识非法时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let roomID: String
-            let canSend: Bool
-            let stateVersion: UInt64
-            let updatedAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case roomID = "room_id"
-                case canSend = "can_send"
-                case stateVersion = "state_version"
-                case updatedAtMilliseconds = "updated_at_ms"
-            }
+        guard record.projectionKind == "direct_sending_capability" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        guard record.projectionKind == "direct_sending_capability",
-              let wire = try? JSONDecoder().decode(Wire.self, from: record.payload),
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .directSendingCapability(let wire)? = envelope.kind,
               wire.stateVersion > 0, wire.stateVersion <= UInt64(Int64.max),
-              wire.updatedAtMilliseconds >= 0
+              wire.updatedAtMs >= 0
         else { throw ClientProjectionError.invalidMessagePayload }
         do {
-            self.init(roomID: try .init(wire.roomID), canSend: wire.canSend, stateVersion: wire.stateVersion, updatedAt: Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMilliseconds) / 1_000))
+            self.init(
+                roomID: try RoomID(wireBytes: wire.roomID),
+                canSend: wire.canSend,
+                stateVersion: wire.stateVersion,
+                updatedAt: Date(timeIntervalSince1970: TimeInterval(wire.updatedAtMs) / 1_000)
+            )
         } catch {
             throw ClientProjectionError.invalidMessagePayload
         }

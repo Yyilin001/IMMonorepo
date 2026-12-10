@@ -1,6 +1,7 @@
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import IMServerContracts
 import NIOCore
 import PostgresNIO
@@ -45,11 +46,24 @@ extension PostgresUserStateEventProjector {
                       let revision = Int64(exactly: fact.membershipRevision),
                       fact.messageID == nil || sender != nil,
                       seenEvents.insert(fact.eventID).inserted else { throw RoomDispatchError.invalidInput }
+                let isMention = fact.mentionsEveryone || fact.mentionedUserIDs.contains(target.userID)
+                let wire = makePersonalRoomHeadPayload(
+                    roomID: room,
+                    roomSequence: fact.roomSequence,
+                    membershipRevision: fact.membershipRevision,
+                    messageID: fact.messageID,
+                    senderUserID: sender,
+                    isMention: isMention
+                )
+                guard let payload = try? wire.serializedDeterministicData(), !payload.isEmpty else {
+                    throw RoomDispatchError.invalidInput
+                }
                 rows.append(.init(userID: user, sourceEventID: fact.eventID,
                     createdAtMicroseconds: fact.createdAtTimestamp.microseconds, messageID: fact.messageID,
                     roomID: room, roomSequence: sequence, membershipRevision: revision, senderUserID: sender,
-                    isMention: fact.mentionsEveryone || fact.mentionedUserIDs.contains(target.userID),
-                    requiresNotification: fact.requiresNotification(for: target.userID)))
+                    isMention: isMention,
+                    requiresNotification: fact.requiresNotification(for: target.userID),
+                    payload: payload))
             }
         }
         // Stable order prevents overlapping multi-account batches taking
@@ -76,12 +90,7 @@ extension PostgresUserStateEventProjector {
                 SELECT entry.*,
                        (TIMESTAMP '2000-01-01 00:00:00'
                            + (created_at_microseconds / 86400000000) * INTERVAL '1 day'
-                           + (created_at_microseconds % 86400000000) * INTERVAL '1 microsecond') AT TIME ZONE 'UTC' AS created_at,
-                       jsonb_build_object('room_id',upper(room_id::text),'room_sequence',room_sequence,
-                           'membership_revision',membership_revision)
-                       || CASE WHEN message_id IS NULL THEN '{}'::jsonb ELSE
-                           jsonb_build_object('message_id',upper(message_id::text),
-                               'sender_user_id',upper(sender_user_id::text),'is_mention',is_mention) END AS payload
+                           + (created_at_microseconds % 86400000000) * INTERVAL '1 microsecond') AT TIME ZONE 'UTC' AS created_at
                 FROM unnest(
                     \(bind: rows.map(\.userID))::uuid[],\(bind: rows.map(\.sourceEventID))::uuid[],
                     \(bind: rows.map(\.createdAtMicroseconds))::bigint[],
@@ -89,9 +98,10 @@ extension PostgresUserStateEventProjector {
                     \(bind: rows.map(\.roomID))::uuid[],\(bind: rows.map(\.roomSequence))::bigint[],
                     \(bind: rows.map(\.membershipRevision))::bigint[],
                     \(bind: NullableUUIDArray(values: rows.map(\.senderUserID)))::uuid[],
-                    \(bind: rows.map(\.isMention))::boolean[],\(bind: rows.map(\.requiresNotification))::boolean[]
+                    \(bind: rows.map(\.isMention))::boolean[],\(bind: rows.map(\.requiresNotification))::boolean[],
+                    \(bind: ByteaArray(values: rows.map(\.payload)))::bytea[]
                 ) WITH ORDINALITY AS entry(user_id,source_event_id,created_at_microseconds,message_id,room_id,
-                    room_sequence,membership_revision,sender_user_id,is_mention,requires_notification,ordinal)
+                    room_sequence,membership_revision,sender_user_id,is_mention,requires_notification,payload,ordinal)
             ),
             prior AS MATERIALIZED (
                 SELECT i.*,r.user_sync_sequence AS prior_sequence,r.payload AS prior_payload
@@ -146,6 +156,28 @@ private struct RoomJournalInput {
     let senderUserID: UUID?
     let isMention: Bool
     let requiresNotification: Bool
+    let payload: Data
+}
+
+private struct ByteaArray: Encodable, PostgresNonThrowingEncodable {
+    let values: [Data]
+
+    static var psqlType: PostgresDataType { .byteaArray }
+    static var psqlFormat: PostgresFormat { .binary }
+
+    func encode<Encoder: PostgresJSONEncoder>(into buffer: inout ByteBuffer,
+                                             context: PostgresEncodingContext<Encoder>) {
+        buffer.writeInteger(Int32(values.isEmpty ? 0 : 1))
+        buffer.writeInteger(Int32(0))
+        buffer.writeInteger(PostgresDataType.bytea.rawValue)
+        guard !values.isEmpty else { return }
+        buffer.writeInteger(Int32(values.count))
+        buffer.writeInteger(Int32(1))
+        for value in values {
+            buffer.writeInteger(Int32(value.count))
+            buffer.writeBytes(value)
+        }
+    }
 }
 
 /// PostgresNIO's native array binding requires non-optional elements.
@@ -188,18 +220,45 @@ extension PostgresUserStateEventProjector {
 func accountRoomChangeEvent(_ fact: RoomDispatchFact, userID: UserID) throws -> UserStateEvent {
     let head = try AccountRoomHead(roomID: fact.roomID, roomSequence: fact.roomSequence,
         membershipRevision: fact.membershipRevision)
-    // Keep all immutable notification facts in the receipt identity too.
-    var object: [String: Any] = [
-        "room_id": head.roomID.rawValue, "room_sequence": head.roomSequence,
-        "membership_revision": head.membershipRevision
-    ]
-    if let message = fact.messageID {
-        guard let sender = fact.senderID else { throw RoomDispatchError.corruptPersistence }
-        object["message_id"] = message.uuidString
-        object["sender_user_id"] = sender.rawValue
-        object["is_mention"] = fact.mentionsEveryone || fact.mentionedUserIDs.contains(userID)
+    guard let roomUUID = head.roomID.uuidValue else { throw UserStateEventError.invalidEvent }
+    let senderUUID: UUID?
+    if fact.messageID != nil {
+        guard let sender = fact.senderID?.uuidValue else { throw RoomDispatchError.corruptPersistence }
+        senderUUID = sender
+    } else {
+        senderUUID = nil
     }
-    let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    // Keep all immutable notification facts in the receipt identity too.
+    let wire = makePersonalRoomHeadPayload(
+        roomID: roomUUID,
+        roomSequence: head.roomSequence,
+        membershipRevision: head.membershipRevision,
+        messageID: fact.messageID,
+        senderUserID: senderUUID,
+        isMention: fact.mentionsEveryone || fact.mentionedUserIDs.contains(userID)
+    )
     return try UserStateEvent(sourceEventID: .init(uuid: fact.eventID), userID: userID,
-        kind: .roomHead, payload: payload, createdAt: fact.createdAtTimestamp)
+        kind: .roomHead, wirePayload: wire, createdAt: fact.createdAtTimestamp)
+}
+
+private func makePersonalRoomHeadPayload(
+    roomID: UUID,
+    roomSequence: UInt64,
+    membershipRevision: UInt64,
+    messageID: UUID?,
+    senderUserID: UUID?,
+    isMention: Bool
+) -> IMPersonalSyncPayload {
+    var roomHead = IMPersonalRoomHeadPayload()
+    roomHead.roomID = roomID.wireBytes
+    roomHead.roomSequence = roomSequence
+    roomHead.membershipRevision = membershipRevision
+    if let messageID, let senderUserID {
+        roomHead.messageID = messageID.wireBytes
+        roomHead.senderUserID = senderUserID.wireBytes
+        roomHead.isMention = isMention
+    }
+    var wire = IMPersonalSyncPayload()
+    wire.roomHead = roomHead
+    return wire
 }

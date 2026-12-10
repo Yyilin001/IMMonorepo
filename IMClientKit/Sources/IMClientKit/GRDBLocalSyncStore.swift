@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 
 public struct ClientConversationListCursor: Equatable, Sendable {
     public let isPinned: Bool
@@ -655,7 +657,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                     continue
                 }
                 guard record.sequence == applied + 1 else { throw ClientSyncError.invalidRecordOrdering }
-                if try Self.isRevokedRoomRecord(record, db: db) {
+                if try Self.isRevokedRoomRecord(record, isRoomEvent: false, db: db) {
                     // Keep the durable receipt below while discarding stale room-scoped content.
                 } else if record.projectionKind == "relationship" {
                     try Self.applyRelationship(record, db: db)
@@ -682,7 +684,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 } else if record.projectionKind == "contact_alias" {
                     try Self.applyContactAliasInvalidation(record, db: db)
                 } else if record.projectionKind == "room" || record.projectionKind == "membership" {
-                    try Self.applyMembershipAwareRoomProjection(record, db: db)
+                    try Self.applyMembershipAwareRoomProjection(record, isRoomEvent: false, db: db)
                 } else if record.projectionKind == "direct_room_profile" {
                     try Self.persist(ClientDirectRoomProfileProjection(record: record), db: db)
                 } else if record.projectionKind == "timeline_activity" {
@@ -1842,21 +1844,19 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
 
     private static func applySnapshotItem(_ item: SnapshotProjectionItem, db: Database) throws {
         try requirePersonalProjection(item.key.projectionKind)
-        let object: [String: Any]
+        let derivedKey: SnapshotProjectionKey
+        let recordKind: String
         do {
-            guard let value = try JSONSerialization.jsonObject(with: item.payload) as? [String: Any] else {
+            let wire = try ClientWirePayloadDecoder.decodePersonalPayload(item.payload)
+            derivedKey = try wire.snapshotProjectionKey(sourceEventID: item.sourceEventID)
+            guard let kind = wire.projectionKind else {
                 throw ClientSyncError.snapshotProjectionConflict
             }
-            object = value
+            recordKind = kind
         } catch {
             throw ClientSyncError.snapshotProjectionConflict
         }
-        let payloadKey = try snapshotEntityKey(kind: item.key.projectionKind, sourceEventID: item.sourceEventID, object: object)
-        guard payloadKey == item.key.entityKey else { throw ClientSyncError.snapshotProjectionConflict }
-        let eventType = object["event_type"] as? String
-        let recordKind = item.key.projectionKind == "room" && ["membership_changed", "group.ownership_transferred", "group.dissolved"].contains(eventType)
-            ? "membership"
-            : item.key.projectionKind
+        guard derivedKey == item.key else { throw ClientSyncError.snapshotProjectionConflict }
         let record = try ClientSyncRecord(
             sequence: item.sequence,
             sourceEventID: item.sourceEventID,
@@ -1876,38 +1876,11 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         case "favorite_snapshot": try applyFavoriteSnapshot(record, target: .snapshotShadow, db: db)
         case "contact_alias": try applyContactAliasInvalidation(record, target: .snapshotShadow, db: db)
         case "room_head": try applyAccountRoomHead(record, target: .snapshotShadow, db: db)
-        case "room": try applyMembershipAwareRoomProjection(record, target: .snapshotShadow, db: db)
+        case "room": try applyMembershipAwareRoomProjection(record, target: .snapshotShadow, isRoomEvent: false, db: db)
         case "direct_room_profile": try persist(ClientDirectRoomProfileProjection(record: record), target: .snapshotShadow, db: db)
         case "timeline_activity": try persist(ClientTimelineActivityProjection(record: record), target: .snapshotShadow, db: db)
         case "direct_sending_capability": try persist(ClientDirectSendingCapability(record: record), target: .snapshotShadow, db: db)
         case "profile_invalidation": try persist(ClientProfileInvalidation(record: record), target: .snapshotShadow, db: db)
-        default: throw ClientSyncError.snapshotProjectionConflict
-        }
-    }
-
-    private static func snapshotEntityKey(
-        kind: String,
-        sourceEventID: EventID,
-        object: [String: Any]
-    ) throws -> String {
-        func string(_ name: String) throws -> String {
-            guard let value = object[name] as? String, !value.isEmpty else {
-                throw ClientSyncError.snapshotProjectionConflict
-            }
-            return value
-        }
-        switch kind {
-        case "room", "room_head": return try string("room_id")
-        // The personal projection worker canonicalizes this entity key to
-        // lowercase UUID text, independently of the original payload spelling.
-        case "own_read_watermark", "direct_read_receipt": return try string("room_id").lowercased()
-        case "relationship", "user_block", "contact_alias": return try string("target_user_id")
-        case "stranger_message_permission", "user_add_permission", "read_receipt_preferences", "live_activity_preferences": return "singleton"
-        case "direct_room_profile", "conversation_state", "direct_sending_capability":
-            return try string("room_id")
-        case "favorite_snapshot": return try string("id").uppercased()
-        case "timeline_activity": return sourceEventID.rawValue
-        case "profile_invalidation": return try string("user_id")
         default: throw ClientSyncError.snapshotProjectionConflict
         }
     }
@@ -3405,85 +3378,133 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         return true
     }
 
-    private static func isRevokedRoomRecord(_ record: ClientSyncRecord, db: Database) throws -> Bool {
+    private static func isRevokedRoomRecord(_ record: ClientSyncRecord, isRoomEvent: Bool, db: Database) throws -> Bool {
         guard record.projectionKind != "room", record.projectionKind != "membership" else { return false }
-        struct Scope: Decodable { let room_id: String? }
-        guard let value = try? JSONDecoder().decode(Scope.self, from: record.payload), let rawRoom = value.room_id else { return false }
-        let room = try RoomID(rawRoom)
+        let room: RoomID
+        if isRoomEvent {
+            guard let wire = try? ClientWirePayloadDecoder.decodeRoomPayload(record.payload),
+                  let parsed = try? wire.requireRoomID() else { return false }
+            room = parsed
+        } else {
+            guard let wire = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+                  let roomUUID = try? wire.scopeRoomUUID() else { return false }
+            room = RoomID(uuid: roomUUID)
+        }
         return try Bool.fetchOne(db, sql: "SELECT is_member = 0 FROM room_membership_states WHERE room_id = ?", arguments: [room.rawValue]) == true
     }
 
     static func applyRoomEventProjection(_ record: ClientSyncRecord, roomID: RoomID, db: Database) throws {
-        struct RoomHeader: Decodable { let room_id: String }
-        guard ["message", "moderation", "room", "membership", "group_capability"].contains(record.projectionKind),
-              let header = try? JSONDecoder().decode(RoomHeader.self, from: record.payload),
-              let payloadRoom = try? RoomID(header.room_id), payloadRoom == roomID
+        guard ["message", "moderation", "room", "membership", "group_capability"].contains(record.projectionKind) else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        let wire = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard wire.projectionKind == record.projectionKind,
+              (try? wire.requireRoomID()) == roomID
         else { throw ClientProjectionError.invalidMessagePayload }
-        if try isRevokedRoomRecord(record, db: db) { return }
+        if try isRevokedRoomRecord(record, isRoomEvent: true, db: db) { return }
         switch record.projectionKind {
         case "message": try applyMessage(record, expectedRoomID: roomID, expectedRoomSequence: record.sequence, db: db)
         case "moderation": try applyModeration(record, expectedRoomID: roomID, db: db)
-        case "room", "membership": try applyMembershipAwareRoomProjection(record, expectedRoomID: roomID, expectedRoomSequence: record.sequence, db: db)
+        case "room", "membership": try applyMembershipAwareRoomProjection(record, expectedRoomID: roomID, expectedRoomSequence: record.sequence, isRoomEvent: true, db: db)
         case "group_capability": try applyGroupCapability(record, expectedRoomSequence: record.sequence, expectedRoomID: roomID, db: db)
         default: throw ClientProjectionError.invalidMessagePayload
         }
     }
 
-    private static func applyMembershipAwareRoomProjection(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, expectedRoomID: RoomID? = nil, expectedRoomSequence: UInt64? = nil, db: Database) throws {
-        struct MembershipHeader: Decodable {
-            let roomID: String
-            let membershipRevision: Int64
-            let eventType: String
-            let targetUserID: String?
-            let action: String?
-            let viewerMembershipRevision: Int64?
-            let viewerIsMember: Bool?
-            let viewerMembershipSource: String?
-            enum CodingKeys: String, CodingKey {
-                case targetUserID = "target_user_id", action
-                case roomID = "room_id", membershipRevision = "membership_revision", eventType = "event_type"
-                case viewerMembershipRevision = "viewer_membership_revision"
-                case viewerIsMember = "viewer_is_member"
-                case viewerMembershipSource = "viewer_membership_source_event_id"
+    private static func applyMembershipAwareRoomProjection(
+        _ record: ClientSyncRecord,
+        target: ProjectionTableTarget = .live,
+        expectedRoomID: RoomID? = nil,
+        expectedRoomSequence: UInt64? = nil,
+        isRoomEvent: Bool,
+        db: Database
+    ) throws {
+        let variant = try ClientWirePayloadDecoder.decodeGroupLifecycle(record.payload, isRoomEvent: isRoomEvent)
+        let roomID: RoomID
+        let membershipRevision: Int64
+        let isTransfer: Bool
+        let isDissolved: Bool
+        let affectedUser: UserID?
+        let actionRaw: String?
+        let snapshotViewer: IMSnapshotViewerMembership?
+        do {
+            switch variant {
+            case .groupCreated(let wire):
+                guard record.projectionKind == "room",
+                      let rev = Int64(exactly: wire.membershipRevision), rev > 0
+                else { throw ClientProjectionError.invalidMessagePayload }
+                roomID = try RoomID(wireBytes: wire.roomID)
+                membershipRevision = rev
+                isTransfer = false; isDissolved = false
+                affectedUser = nil; actionRaw = nil
+                snapshotViewer = wire.hasSnapshotViewer ? wire.snapshotViewer : nil
+            case .membershipChanged(let wire):
+                guard record.projectionKind == "membership",
+                      let rev = Int64(exactly: wire.membershipRevision), rev > 0,
+                      let decodedAction = RealtimeWirePrimitivesCodec.decode(membershipAction: wire.action)
+                else { throw ClientProjectionError.invalidMessagePayload }
+                roomID = try RoomID(wireBytes: wire.roomID)
+                membershipRevision = rev
+                isTransfer = false; isDissolved = false
+                affectedUser = try UserID(wireBytes: wire.targetUserID)
+                actionRaw = decodedAction.rawValue
+                snapshotViewer = wire.hasSnapshotViewer ? wire.snapshotViewer : nil
+            case .ownershipTransferred(let wire):
+                guard record.projectionKind == "membership",
+                      let rev = Int64(exactly: wire.membershipRevision), rev > 0
+                else { throw ClientProjectionError.invalidMessagePayload }
+                roomID = try RoomID(wireBytes: wire.roomID)
+                membershipRevision = rev
+                isTransfer = true; isDissolved = false
+                affectedUser = nil; actionRaw = "transfer"
+                snapshotViewer = wire.hasSnapshotViewer ? wire.snapshotViewer : nil
+            case .groupDissolved(let wire):
+                guard record.projectionKind == "membership",
+                      let rev = Int64(exactly: wire.membershipRevision), rev > 0
+                else { throw ClientProjectionError.invalidMessagePayload }
+                if wire.hasActorUserID { _ = try UserID(wireBytes: wire.actorUserID) }
+                if wire.hasPreviousOwnerUserID { _ = try UserID(wireBytes: wire.previousOwnerUserID) }
+                if wire.hasRoomSequence {
+                    guard wire.roomSequence > 0, wire.roomSequence <= UInt64(Int64.max) else {
+                        throw ClientProjectionError.invalidMessagePayload
+                    }
+                    if let expectedRoomSequence, wire.roomSequence != expectedRoomSequence {
+                        throw ClientProjectionError.invalidMessagePayload
+                    }
+                }
+                if wire.hasServerCreatedAtMs, wire.serverCreatedAtMs < 0 {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                roomID = try RoomID(wireBytes: wire.roomID)
+                membershipRevision = rev
+                isTransfer = false; isDissolved = true
+                affectedUser = nil; actionRaw = "dissolve"
+                snapshotViewer = wire.hasSnapshotViewer ? wire.snapshotViewer : nil
             }
-        }
-        let header: MembershipHeader
-        do { header = try JSONDecoder().decode(MembershipHeader.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        let roomID = try RoomID(header.roomID)
-        guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
-        let isTransfer = header.eventType == "group.ownership_transferred", isDissolved = header.eventType == "group.dissolved"
-        let isLifecycle = isTransfer || isDissolved
-        let memberEffect = record.projectionKind == "membership" && !isLifecycle
-            ? try LocalMemberEffect(record: record, expectedRoomID: expectedRoomID, expectedRoomSequence: expectedRoomSequence) : nil
-        guard header.membershipRevision > 0,
-              header.eventType == (record.projectionKind == "room" ? "room.created" : "membership_changed") || (record.projectionKind == "membership" && isLifecycle) else {
+        } catch {
             throw ClientProjectionError.invalidMessagePayload
         }
+        guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
+        let isLifecycle = isTransfer || isDissolved
+        let memberEffect = record.projectionKind == "membership" && !isLifecycle
+            ? try LocalMemberEffect(record: record, expectedRoomID: expectedRoomID, expectedRoomSequence: expectedRoomSequence, isRoomEvent: isRoomEvent) : nil
         let currentUserID: String? = try Row.fetchOne(db, sql: "SELECT user_id FROM local_installation WHERE singleton = 1")?["user_id"]
-        let affectedUser = try header.targetUserID.map(UserID.init)
-        if isLifecycle {
-            guard header.action == (isTransfer ? "transfer" : "dissolve") else { throw ClientProjectionError.invalidMessagePayload }
-        } else if record.projectionKind == "membership" {
-            guard affectedUser != nil, header.action == "add" || header.action == "remove" else {
-                throw ClientProjectionError.invalidMessagePayload
-            }
-        }
         let table = target.table("room_membership_states")
         let prior = try Row.fetchOne(db, sql: "SELECT membership_revision, source_event_id, is_member FROM \(table) WHERE room_id = ?", arguments: [roomID.rawValue])
         let priorRevision = try prior.map { try effectInteger($0, "membership_revision") } ?? 0
         let priorIsMember: Bool = prior?["is_member"] ?? true
         // Transfer changes roles, not the viewer's membership grant.
         let isOwnEvent = record.projectionKind == "room" || isDissolved || affectedUser?.rawValue == currentUserID
-        var ownRevision = isOwnEvent ? header.membershipRevision : nil
+        var ownRevision = isOwnEvent ? membershipRevision : nil
         var ownSource = record.sourceEventID.rawValue
-        var isMember = !isDissolved && (header.action != "remove" || !isOwnEvent)
+        var isMember = !isDissolved && (actionRaw != "remove" || !isOwnEvent)
         // Only snapshot state has an authoritative viewer revision carried across unrelated member changes.
-        if case .snapshotShadow = target, let revision = header.viewerMembershipRevision {
-            guard revision > 0, let member = header.viewerIsMember, let source = header.viewerMembershipSource else {
+        if case .snapshotShadow = target, let viewer = snapshotViewer {
+            guard let revSigned = Int64(exactly: viewer.viewerMembershipRevision), revSigned > 0,
+                  let source = try? EventID(wireBytes: viewer.viewerMembershipSourceEventID) else {
                 throw ClientProjectionError.invalidMessagePayload
             }
-            ownRevision = revision; ownSource = try EventID(source).rawValue; isMember = member
+            ownRevision = revSigned; ownSource = source.rawValue; isMember = viewer.viewerIsMember
         }
         if let revision = ownRevision {
             if revision < priorRevision { return }
@@ -3507,14 +3528,14 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         if isTransfer {
             for member in [LocalMemberEffect.OwnershipMember.previousOwner, .newOwner] {
                 try applyMemberEffect(LocalMemberEffect(record: record, ownershipMember: member,
-                    expectedRoomID: expectedRoomID, expectedRoomSequence: expectedRoomSequence), target: target, db: db)
+                    expectedRoomID: expectedRoomID, expectedRoomSequence: expectedRoomSequence, isRoomEvent: isRoomEvent), target: target, db: db)
             }
         }
         if ownRevision == nil {
             if let profile = try Row.fetchOne(db, sql: "SELECT membership_revision FROM \(target.table("room_profile_projections")) WHERE room_id = ?", arguments: [roomID.rawValue]),
-               try effectInteger(profile, "membership_revision") > header.membershipRevision { return }
+               try effectInteger(profile, "membership_revision") > membershipRevision { return }
         }
-        try persist(ClientRoomProfileProjection(record: record), target: target, db: db)
+        try persist(ClientRoomProfileProjection(record: record, isRoomEvent: isRoomEvent), target: target, db: db)
         if case .live = target, let revision = ownRevision, revision > priorRevision, isMember {
             try enqueueGrantedRoomRecovery(roomID: roomID, db: db)
         }
@@ -3879,66 +3900,80 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
         expectedRoomID: RoomID? = nil,
         db: Database
     ) throws {
-        let header = try ClientGroupCapabilityProjection.header(record.payload)
-        switch header.eventType {
-        case "message.pinned_changed":
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        switch envelope.kind {
+        case .pinnedMessageChanged?:
             try applyPinnedMessage(LocalPinnedMessageEffect(record: record, expectedRoomSequence: expectedRoomSequence, expectedRoomID: expectedRoomID), target: target, db: db)
-        case "group.announcement_changed":
+        case .announcementChanged?:
             try applyAnnouncement(LocalAnnouncementEffect(record: record, expectedRoomSequence: expectedRoomSequence, expectedRoomID: expectedRoomID), target: target, db: db)
-        case "group.avatar_changed":
+        case .groupAvatarChanged?:
             try applyGroupAvatarInvalidation(LocalGroupAvatarEffect(record: record, expectedRoomSequence: expectedRoomSequence, expectedRoomID: expectedRoomID), target: target, db: db)
-        case "group.nickname_changed":
+        case .groupNicknameChanged?:
             try applyGroupNicknameInvalidation(LocalGroupNicknameEffect(record: record, expectedRoomSequence: expectedRoomSequence, expectedRoomID: expectedRoomID), target: target, db: db)
-        case "group.role_permissions_changed":
+        case .rolePermissionsChanged?:
             try applyRolePolicy(LocalRolePolicyEffect(record: record, expectedRoomSequence: expectedRoomSequence, expectedRoomID: expectedRoomID), target: target, db: db)
-        case "group.member_role_changed":
+        case .memberRoleChanged?:
             try applyMemberEffect(LocalMemberEffect(record: record, expectedRoomID: expectedRoomID,
-                expectedRoomSequence: expectedRoomSequence), target: target, db: db)
+                expectedRoomSequence: expectedRoomSequence, isRoomEvent: true), target: target, db: db)
         default: throw ClientProjectionError.invalidMessagePayload
         }
     }
 
     private static func applyRelationship(_ record: ClientSyncRecord, target tableTarget: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable { let targetUserID: String; let state: String; let requestedByUserID: String?; let updatedAtMilliseconds: Int64; enum CodingKeys: String, CodingKey { case targetUserID = "target_user_id"; case state; case requestedByUserID = "requested_by_user_id"; case updatedAtMilliseconds = "updated_at_ms" } }
-        let payload: Payload
-        do { payload = try JSONDecoder().decode(Payload.self, from: record.payload) } catch { throw ClientSocialProjectionError.invalidPayload }
-        guard let state = RelationshipState(rawValue: payload.state) else { throw ClientSocialProjectionError.invalidPayload }
-        let target: UserID; let requester: UserID?
-        do { target = try .init(payload.targetUserID); requester = try payload.requestedByUserID.map(UserID.init) } catch { throw ClientSocialProjectionError.invalidPayload }
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .relationship(let payload)? = envelope.kind,
+              let state = RealtimeWirePrimitivesCodec.decode(relationshipState: payload.state),
+              let target = try? UserID(wireBytes: payload.targetUserID)
+        else { throw ClientSocialProjectionError.invalidPayload }
+        let requester: UserID?
+        if payload.hasRequestedByUserID {
+            guard let parsed = try? UserID(wireBytes: payload.requestedByUserID) else {
+                throw ClientSocialProjectionError.invalidPayload
+            }
+            requester = parsed
+        } else {
+            requester = nil
+        }
         guard (state == .pending) == (requester != nil) else { throw ClientSocialProjectionError.invalidPayload }
         let table = tableTarget.table("relationship_projections")
-        try db.execute(sql: "INSERT INTO \(table) (target_user_id, state, requested_by_user_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(target_user_id) DO UPDATE SET state = excluded.state, requested_by_user_id = excluded.requested_by_user_id, updated_at = excluded.updated_at", arguments: [target.rawValue, state.rawValue, requester?.rawValue, Double(payload.updatedAtMilliseconds) / 1_000])
+        try db.execute(sql: "INSERT INTO \(table) (target_user_id, state, requested_by_user_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(target_user_id) DO UPDATE SET state = excluded.state, requested_by_user_id = excluded.requested_by_user_id, updated_at = excluded.updated_at", arguments: [target.rawValue, state.rawValue, requester?.rawValue, Double(payload.updatedAtMs) / 1_000])
     }
 
     private static func applyUserBlock(_ record: ClientSyncRecord, target tableTarget: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable { let targetUserID: String; let targetHandle: String?; let isBlocked: Bool; let updatedAtMilliseconds: Int64; enum CodingKeys: String, CodingKey { case targetUserID = "target_user_id"; case targetHandle = "target_handle"; case isBlocked = "is_blocked"; case updatedAtMilliseconds = "updated_at_ms" } }
-        let payload: Payload
-        do { payload = try JSONDecoder().decode(Payload.self, from: record.payload) } catch { throw ClientSocialProjectionError.invalidPayload }
-        let target: UserID
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .userBlock(let payload)? = envelope.kind,
+              let target = try? UserID(wireBytes: payload.targetUserID)
+        else { throw ClientSocialProjectionError.invalidPayload }
         let handle: PublicHandle?
-        do { target = try .init(payload.targetUserID); handle = try payload.targetHandle.map(PublicHandle.init) }
-        catch { throw ClientSocialProjectionError.invalidPayload }
+        if payload.hasTargetHandle {
+            guard let parsed = try? PublicHandle(payload.targetHandle) else {
+                throw ClientSocialProjectionError.invalidPayload
+            }
+            handle = parsed
+        } else {
+            handle = nil
+        }
         let table = tableTarget.table("user_block_projections")
-        try db.execute(sql: "INSERT INTO \(table) (target_user_id, target_handle, is_blocked, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(target_user_id) DO UPDATE SET target_handle = excluded.target_handle, is_blocked = excluded.is_blocked, updated_at = excluded.updated_at", arguments: [target.rawValue, handle?.rawValue, payload.isBlocked, Double(payload.updatedAtMilliseconds) / 1_000])
+        try db.execute(sql: "INSERT INTO \(table) (target_user_id, target_handle, is_blocked, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(target_user_id) DO UPDATE SET target_handle = excluded.target_handle, is_blocked = excluded.is_blocked, updated_at = excluded.updated_at", arguments: [target.rawValue, handle?.rawValue, payload.isBlocked, Double(payload.updatedAtMs) / 1_000])
     }
 
     private static func applyStrangerMessagePermission(_ record:ClientSyncRecord,target:ProjectionTableTarget = .live,db:Database) throws {
-        struct Payload:Decodable {let allowsStrangerMessages:Bool;let revision:UInt64;let updatedAtMilliseconds:Int64;enum CodingKeys:String,CodingKey {case allowsStrangerMessages="allows_stranger_messages",revision,updatedAtMilliseconds="updated_at_ms"}}
-        let value:Payload
-        do {value=try JSONDecoder().decode(Payload.self,from:record.payload)} catch {throw ClientSocialProjectionError.invalidPayload}
-        try applyVersionedPreference(table:target.table("stranger_message_preference"),values:["allows_stranger_messages":value.allowsStrangerMessages],revision:value.revision,updatedAt:value.updatedAtMilliseconds,db:db)
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .strangerMessagePermission(let value)? = envelope.kind
+        else { throw ClientSocialProjectionError.invalidPayload }
+        try applyVersionedPreference(table:target.table("stranger_message_preference"),values:["allows_stranger_messages":value.allowsStrangerMessages],revision:value.revision,updatedAt:value.updatedAtMs,db:db)
     }
     private static func applyUserAddPermission(_ record:ClientSyncRecord,target:ProjectionTableTarget = .live,db:Database) throws {
-        struct Payload:Decodable {let allowsBeingAdded:Bool;let revision:UInt64;let updatedAtMilliseconds:Int64;enum CodingKeys:String,CodingKey {case allowsBeingAdded="allows_being_added",revision,updatedAtMilliseconds="updated_at_ms"}}
-        let value:Payload
-        do {value=try JSONDecoder().decode(Payload.self,from:record.payload)} catch {throw ClientSocialProjectionError.invalidPayload}
-        try applyVersionedPreference(table:target.table("user_add_preference"),values:["allows_being_added":value.allowsBeingAdded],revision:value.revision,updatedAt:value.updatedAtMilliseconds,db:db)
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .userAddPermission(let value)? = envelope.kind
+        else { throw ClientSocialProjectionError.invalidPayload }
+        try applyVersionedPreference(table:target.table("user_add_preference"),values:["allows_being_added":value.allowsBeingAdded],revision:value.revision,updatedAt:value.updatedAtMs,db:db)
     }
     private static func applyLiveActivityPreference(_ record:ClientSyncRecord,target:ProjectionTableTarget = .live,db:Database) throws {
-        struct Payload:Decodable {let online:Bool;let typing:Bool;let revision:UInt64;let updatedAtMilliseconds:Int64;enum CodingKeys:String,CodingKey {case online="allows_online_presence",typing="allows_typing_indicators",revision,updatedAtMilliseconds="updated_at_ms"}}
-        let value:Payload
-        do {value=try JSONDecoder().decode(Payload.self,from:record.payload)} catch {throw ClientSocialProjectionError.invalidPayload}
-        try applyVersionedPreference(table:target.table("live_activity_preference"),values:["allows_online_presence":value.online,"allows_typing_indicators":value.typing],revision:value.revision,updatedAt:value.updatedAtMilliseconds,db:db)
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .liveActivityPreferences(let value)? = envelope.kind
+        else { throw ClientSocialProjectionError.invalidPayload }
+        try applyVersionedPreference(table:target.table("live_activity_preference"),values:["allows_online_presence":value.allowsOnlinePresence,"allows_typing_indicators":value.allowsTypingIndicators],revision:value.revision,updatedAt:value.updatedAtMs,db:db)
     }
     // Only schema-owned table/column names reach this helper; payloads carry values.
     private static func applyVersionedPreference(table:String,values:[String:Bool],revision:UInt64,updatedAt:Int64,db:Database) throws {
@@ -3959,29 +3994,11 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     }
 
     private static func applyDirectReadReceipt(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable {
-            let roomID: String
-            let readerUserID: String
-            let readThroughRoomSequence: UInt64
-            let recordedAtMilliseconds: Int64
-            let isVisible: Bool
-            let readerPreferenceRevision: UInt64
-            let viewerPreferenceRevision: UInt64
-            enum CodingKeys: String, CodingKey {
-                case roomID = "room_id", readerUserID = "reader_user_id"
-                case readThroughRoomSequence = "read_through_room_sequence"
-                case recordedAtMilliseconds = "recorded_at_ms", isVisible = "is_visible"
-                case readerPreferenceRevision = "reader_preference_revision"
-                case viewerPreferenceRevision = "viewer_preference_revision"
-            }
-        }
-        let payload: Payload
-        do { payload = try JSONDecoder().decode(Payload.self, from: record.payload) }
-        catch { throw ClientSocialProjectionError.invalidPayload }
-        let roomID: RoomID; let readerID: UserID
-        do { roomID = try .init(payload.roomID); readerID = try .init(payload.readerUserID) }
-        catch { throw ClientSocialProjectionError.invalidPayload }
-        guard (payload.isVisible || payload.readThroughRoomSequence == 0),
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .directReadReceipt(let payload)? = envelope.kind,
+              let roomID = try? RoomID(wireBytes: payload.roomID),
+              let readerID = try? UserID(wireBytes: payload.readerUserID),
+              (payload.isVisible || payload.readThroughRoomSequence == 0),
               payload.readThroughRoomSequence <= UInt64(Int64.max),
               payload.readerPreferenceRevision <= UInt64(Int64.max),
               payload.viewerPreferenceRevision <= UInt64(Int64.max)
@@ -3994,8 +4011,6 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             let viewerVersion = try storageUnsigned(prior, column: "viewer_preference_revision")
             let older = payload.readerPreferenceRevision < readerVersion || payload.viewerPreferenceRevision < viewerVersion
             let newer = payload.readerPreferenceRevision > readerVersion || payload.viewerPreferenceRevision > viewerVersion
-            // A coherent control-plane snapshot cannot move one preference
-            // forward and the other backward for the same reader/viewer pair.
             if older && newer { throw ClientSocialProjectionError.invalidPayload }
             if older { return }
             if !newer {
@@ -4003,13 +4018,9 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 if !payload.isVisible { return }
                 if payload.readThroughRoomSequence < priorSequence { return }
                 if payload.readThroughRoomSequence == priorSequence,
-                   Double(payload.recordedAtMilliseconds) / 1_000 <= (prior["recorded_at"] as Double) { return }
+                   Double(payload.recordedAtMs) / 1_000 <= (prior["recorded_at"] as Double) { return }
             }
         }
-        // Visible zero is a policy-only state, not evidence of reading. Public
-        // queries require positive progress, and same-policy receipts may advance it.
-        // Keep hidden versions in both live and snapshot tables; deleting
-        // them would let a delayed visible event resurrect revoked disclosure.
         try db.execute(sql: """
             INSERT INTO \(table) (room_id, reader_user_id, read_through_room_sequence, recorded_at,
                 is_visible, reader_preference_revision, viewer_preference_revision)
@@ -4021,32 +4032,17 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
                 viewer_preference_revision = excluded.viewer_preference_revision
             """, arguments: [roomID.rawValue, readerID.rawValue,
                 payload.isVisible ? Int64(payload.readThroughRoomSequence) : 0,
-                Double(payload.recordedAtMilliseconds) / 1_000, payload.isVisible,
+                Double(payload.recordedAtMs) / 1_000, payload.isVisible,
                 Int64(payload.readerPreferenceRevision), Int64(payload.viewerPreferenceRevision)])
     }
 
-    /// 应用读者自己的已读水位投影。
-    ///
-    /// 该投影来自本账号的其他设备，表示“我已经读到这个房间的这个序号”。它不携带内容，
-    /// 也不改变消息投影；唯一效果是把本地的已读水位单调推进，使未读计数无需等待服务端
-    /// 摘要刷新即可归零。乱序或重复投影不得让水位回退。
     private static func applyOwnReadWatermark(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable {
-            let roomID: String
-            let readThroughRoomSequence: UInt64
-            let recordedAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case roomID = "room_id"
-                case readThroughRoomSequence = "read_through_room_sequence"
-                case recordedAtMilliseconds = "recorded_at_ms"
-            }
-        }
-        guard let payload = try? JSONDecoder().decode(Payload.self, from: record.payload),
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .ownReadWatermark(let payload)? = envelope.kind,
               payload.readThroughRoomSequence > 0,
-              payload.readThroughRoomSequence <= UInt64(Int64.max)
+              payload.readThroughRoomSequence <= UInt64(Int64.max),
+              let roomID = try? RoomID(wireBytes: payload.roomID)
         else { throw ClientSocialProjectionError.invalidPayload }
-        let roomID: RoomID
-        do { roomID = try .init(payload.roomID) } catch { throw ClientSocialProjectionError.invalidPayload }
         let table = target.table("room_read_watermarks")
         if let prior = try Row.fetchOne(db, sql: "SELECT read_through_room_sequence FROM \(table) WHERE room_id = ?", arguments: [roomID.rawValue]) {
             let sequence = try storageInteger(prior, column: "read_through_room_sequence")
@@ -4065,34 +4061,25 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             """, arguments: [
                 roomID.rawValue,
                 try Self.storageInteger(payload.readThroughRoomSequence),
-                Double(payload.recordedAtMilliseconds) / 1_000
+                Double(payload.recordedAtMs) / 1_000
             ])
     }
 
     private static func applyReadReceiptPreference(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable {
-            let allowsDirect: Bool
-            let allowsGroup: Bool
-            let updatedAt: Int64
-            let revision: UInt64
-            enum CodingKeys: String, CodingKey {
-                case allowsDirect = "allows_direct_read_receipts", allowsGroup = "allows_group_read_receipts"
-                case updatedAt = "updated_at_ms", revision = "preference_revision"
-            }
-        }
-        guard let payload = try? JSONDecoder().decode(Payload.self, from: record.payload),
-              payload.updatedAt >= 0, payload.revision > 0, payload.revision <= UInt64(Int64.max) else {
-            throw ClientSocialProjectionError.invalidPayload
-        }
+        guard let envelope = try? ClientWirePayloadDecoder.decodePersonalPayload(record.payload),
+              case .readReceiptPreferences(let payload)? = envelope.kind,
+              payload.updatedAtMs >= 0,
+              payload.preferenceRevision > 0, payload.preferenceRevision <= UInt64(Int64.max)
+        else { throw ClientSocialProjectionError.invalidPayload }
         let table = target.table("read_receipt_preference")
         if let prior = try Row.fetchOne(db, sql: "SELECT * FROM \(table) WHERE singleton = 1") {
             let revision = try storageUnsigned(prior, column: "preference_revision")
             guard revision > 0 else { throw ClientSyncError.storageRangeExceeded }
-            if payload.revision < revision { return }
-            if payload.revision == revision {
-                guard (prior["allows_direct_read_receipts"] as Bool) == payload.allowsDirect,
-                      (prior["allows_group_read_receipts"] as Bool) == payload.allowsGroup,
-                      (prior["updated_at"] as Double) == Double(payload.updatedAt) / 1_000 else {
+            if payload.preferenceRevision < revision { return }
+            if payload.preferenceRevision == revision {
+                guard (prior["allows_direct_read_receipts"] as Bool) == payload.allowsDirectReadReceipts,
+                      (prior["allows_group_read_receipts"] as Bool) == payload.allowsGroupReadReceipts,
+                      (prior["updated_at"] as Double) == Double(payload.updatedAtMs) / 1_000 else {
                     throw ClientSocialProjectionError.invalidPayload
                 }
                 return
@@ -4104,7 +4091,7 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
             ON CONFLICT(singleton) DO UPDATE SET allows_direct_read_receipts = excluded.allows_direct_read_receipts,
                 allows_group_read_receipts = excluded.allows_group_read_receipts,
                 updated_at = excluded.updated_at, preference_revision = excluded.preference_revision
-            """, arguments: [payload.allowsDirect, payload.allowsGroup, Double(payload.updatedAt) / 1_000, Int64(payload.revision)])
+            """, arguments: [payload.allowsDirectReadReceipts, payload.allowsGroupReadReceipts, Double(payload.updatedAtMs) / 1_000, Int64(payload.preferenceRevision)])
         if case .live = target {try persistAccountPreferenceFloors(db:db)}
     }
     private static func persist(_ projection: ClientConversationState, target: ProjectionTableTarget = .live, db: Database) throws {
@@ -4121,18 +4108,15 @@ public actor GRDBLocalSyncStore: LocalSyncStore, LocalGroupEventStore, ClientPro
     }
 
     private static func applyModeration(_ record: ClientSyncRecord, expectedRoomID: RoomID, db: Database) throws {
-        struct Header: Decodable { let eventType: String; enum CodingKeys: String, CodingKey { case eventType = "event_type" } }
-        let header: Header
-        do { header = try JSONDecoder().decode(Header.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        switch header.eventType {
-        case "member.muted":
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        switch envelope.kind {
+        case .memberMuted?:
             let projection = try ClientModerationProjection(record: record)
             guard projection.roomID == expectedRoomID, projection.roomSequence == record.sequence else {
                 throw ClientProjectionError.invalidMessagePayload
             }
             try persist(projection, db: db)
-        case "room.frozen", "room.unfrozen":
+        case .roomFreezeChanged?:
             let projection = try ClientRoomControlProjection(record: record)
             guard projection.roomID == expectedRoomID, projection.roomSequence == record.sequence else {
                 throw ClientProjectionError.invalidMessagePayload

@@ -177,7 +177,7 @@ public struct PostgresSnapshotArtifactBuilder: Sendable {
             return try await sql.raw("""
                 SELECT version.projection_kind, version.entity_key, version.valid_from_sequence,
                        version.source_event_id,
-                       version.payload::text AS payload_json
+                       version.payload
                 FROM \(unsafeRaw: table("user_projection_versions")) AS version
                 WHERE version.user_id = \(bind: claim.userID)
                   AND version.valid_from_sequence <= \(bind: claim.baseSequence)
@@ -190,7 +190,7 @@ public struct PostgresSnapshotArtifactBuilder: Sendable {
         return try await sql.raw("""
             SELECT version.projection_kind, version.entity_key, version.valid_from_sequence,
                    version.source_event_id,
-                   version.payload::text AS payload_json
+                   version.payload
             FROM \(unsafeRaw: table("user_projection_versions")) AS version
             WHERE version.user_id = \(bind: claim.userID)
               AND version.valid_from_sequence <= \(bind: claim.baseSequence)
@@ -202,13 +202,13 @@ public struct PostgresSnapshotArtifactBuilder: Sendable {
 
     private func makePage(from candidates: [ProjectionVersionRow]) throws -> EncodedPage {
         let items = try candidates.prefix(pageItemLimit).map { row in
-            guard row.sequence > 0, let payload = row.payloadJSON.data(using: .utf8) else {
+            guard row.sequence > 0, !row.payload.isEmpty else {
                 throw SnapshotArtifactBuilderError.corruptPersistence
             }
             return try SnapshotProjectionItem(
                 key: .init(projectionKind: row.projectionKind, entityKey: row.entityKey),
                 sourceEventID: .init(row.sourceEventID.uuidString),
-                sequence: UInt64(row.sequence), payload: payload
+                sequence: UInt64(row.sequence), payload: row.payload
             )
         }
         guard !items.isEmpty else { throw SnapshotArtifactBuilderError.itemTooLarge }
@@ -457,11 +457,11 @@ private struct BuildRow: Decodable {
 }
 private struct ProjectionVersionRow: Decodable {
     let projectionKind: String; let entityKey: String; let sequence: Int64
-    let sourceEventID: UUID; let payloadJSON: String
+    let sourceEventID: UUID; let payload: Data
     enum CodingKeys: String, CodingKey {
         case projectionKind = "projection_kind", entityKey = "entity_key"
         case sequence = "valid_from_sequence", sourceEventID = "source_event_id"
-        case payloadJSON = "payload_json"
+        case payload
     }
 }
 private struct LockedBuildRow: Decodable {

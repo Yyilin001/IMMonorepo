@@ -2,7 +2,9 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
+import SwiftProtobuf
 import Testing
 @testable import IMServerInfrastructure
 
@@ -66,8 +68,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let events = try await frozenUserStateEvents(on: sql, userID: senderUUID, kind: .contactAlias)
                 #expect(events.count == 2)
                 let deliveredRevisions = try events.map {
-                    let payload = try #require(JSONSerialization.jsonObject(with: Data($0.payloadJSON.utf8)) as? [String: Any])
-                    return try #require(payload["revision"] as? Int)
+                    Int(try IMPersonalSyncPayload(serializedBytes: $0.payload).contactAlias.revision)
                 }
                 #expect(deliveredRevisions == [2, 1])
                 let projector = try PostgresUserStateEventProjector(database:userDatabase)
@@ -77,10 +78,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 let report = try await PostgresUserProjectionWorker(database:userDatabase).runOnce(now:Date().addingTimeInterval(2))
                 #expect(report.failedRecordCount == 0)
-                let row = try #require(try await userSQL.raw("SELECT payload::text AS value FROM im.user_projection_versions WHERE user_id=\(bind:senderUUID) AND projection_kind='contact_alias' AND valid_to_sequence IS NULL").first(decoding:PresentationPayload.self))
-                let payload = try #require(JSONSerialization.jsonObject(with:Data(row.value.utf8)) as? [String:Any])
-                #expect(Set(payload.keys) == ["target_user_id","revision"])
-                #expect(payload["revision"] as? Int == 2)
+                let row = try #require(try await userSQL.raw("SELECT payload AS value FROM im.user_projection_versions WHERE user_id=\(bind:senderUUID) AND projection_kind='contact_alias' AND valid_to_sequence IS NULL").first(decoding:PresentationPayload.self))
+                let wire = try IMPersonalSyncPayload(serializedBytes: row.value)
+                #expect(wire.contactAlias.targetUserID == memberTwoUUID.wireBytes)
+                #expect(wire.contactAlias.revision == 2)
             }
             for _ in 0..<8 {
                 let op = UUID()
@@ -105,4 +106,4 @@ extension PostgresRoomWriteStoreIntegrationTests {
     }
 }
 
-private struct PresentationPayload: Decodable { let value:String }
+private struct PresentationPayload: Decodable { let value: Data }

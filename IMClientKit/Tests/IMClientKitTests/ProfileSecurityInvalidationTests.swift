@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import Testing
 @testable import IMClientKit
 @testable import IMClientRuntime
@@ -34,9 +35,18 @@ struct ProfileSecurityInvalidationTests {
     }
 
     private func record(state: String?) throws -> ClientSyncRecord {
-        var payload: [String: Any] = ["user_id": UserID(uuid: UUID()).rawValue, "minimum_profile_revision": 2]
-        if let state { payload["profile_state"] = state }
+        var wire = IMPersonalSyncPayload()
+        wire.profileInvalidation.userID = try UserID(uuid: UUID()).requireWireBytes()
+        wire.profileInvalidation.minimumProfileRevision = 2
+        switch state {
+        case nil: wire.profileInvalidation.profileState = .unspecified
+        case "active": wire.profileInvalidation.profileState = .active
+        case "deleted": wire.profileInvalidation.profileState = .deleted
+        case "suspended": wire.profileInvalidation.profileState = .suspended
+        case "hidden": wire.profileInvalidation.profileState = .hidden
+        default: wire.profileInvalidation.profileState = .UNRECOGNIZED(999)
+        }
         return try .init(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "profile_invalidation",
-                         payload: JSONSerialization.data(withJSONObject: payload))
+                         payload: wire.serializedDeterministicData())
     }
 }

@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 私聊房间与陌生人偏好的 PostgreSQL 边界。
@@ -114,29 +115,52 @@ public struct PostgresDirectMessagingStore: Sendable {
     ///   - now: 服务端统一授时时刻。
     /// - Returns: 变更结果。
     /// - Throws: 持久化失败时抛出。
-    func applyUserAddPermission(command:SetUserAddPermissionCommand,transaction:any Database,now:Date) async throws -> SetUserAddPermissionOutcome {
-            guard let sql = transaction as? any SQLDatabase else { throw DirectMessagingStoreError.corruptPersistenceState }
+    func applyUserAddPermission(command:SetUserAddPermissionCommand,revision:UInt64=1,transaction:any Database,now:Date) async throws -> SetUserAddPermissionOutcome {
+            guard let sql = transaction as? any SQLDatabase,
+                  revision > 0, Int64(exactly: revision) != nil else { throw DirectMessagingStoreError.corruptPersistenceState }
             let actorID = try persistenceUUID(command.actorUserID, invalid: DirectMessagingStoreError.corruptPersistenceState)
             let operationID = try persistenceUUID(command.operationID, invalid: DirectMessagingStoreError.corruptPersistenceState)
             let requested = command.permission == .allow
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: userAddPreferenceLockKey(actorID)), 0))").run()
-            guard postgresTimestampCanEncode(now) else { throw DirectMessagingStoreError.corruptPersistenceState }
+            guard postgresTimestampCanEncode(now),
+                  let updatedAtMs = try? gatewayMilliseconds(now) else { throw DirectMessagingStoreError.corruptPersistenceState }
             try await sql.raw("INSERT INTO im.user_add_preferences (user_id, allows_being_added, updated_at) VALUES (\(bind: actorID), \(bind: requested), \(bind: now)) ON CONFLICT (user_id) DO UPDATE SET allows_being_added = EXCLUDED.allows_being_added, updated_at = EXCLUDED.updated_at").run()
             guard let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: actorID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: DirectSyncSequenceRow.self) else {
                 throw DirectMessagingStoreError.corruptPersistenceState
             }
-            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: actorID), \(bind: sequence.nextSequence), \(bind: operationID), 'user_add_permission', jsonb_build_object('allows_being_added', \(bind: requested), 'updated_at_ms', \(bind: try gatewayMilliseconds(now))), \(bind: now))").run()
+            var item = IMPersonalUserAddPermissionPayload()
+            item.allowsBeingAdded = requested
+            item.revision = revision
+            item.updatedAtMs = updatedAtMs
+            var wire = IMPersonalSyncPayload()
+            wire.userAddPermission = item
+            let payloadData = try wire.serializedDeterministicData()
+            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: actorID), \(bind: sequence.nextSequence), \(bind: operationID), 'user_add_permission', \(bind: payloadData), \(bind: now))").run()
             return .updated(permission: command.permission, updatedAt: now)
     }
 
     private func appendDirectRoomProfileProjection(recipientID: UUID, roomID: UUID, profile: DirectPublicProfileRow, sourceEventID: UUID, createdAt: Date, sql: any SQLDatabase) async throws {
-        guard profile.revision > 0, postgresTimestampCanEncode(profile.updatedAt) else { throw DirectMessagingStoreError.corruptPersistenceState }
-        // 所有房间事件载荷均使用 Foundation 的规范 UUID 字符串形式。
-        // 不能让 PostgreSQL 的 UUID 转文本结果，使同一房间的私聊资料记录
-        // 与消息在字符串形式上不一致。
-        let wireRoomID = roomID.uuidString
-        let wireTargetUserID = profile.userID.uuidString
-        try await sql.raw("INSERT INTO im.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: recipientID), \(bind: sourceEventID), 'direct_room_profile', jsonb_build_object('room_id', \(bind: wireRoomID), 'target_user_id', \(bind: wireTargetUserID), 'public_handle', \(bind: profile.publicHandle), 'display_name', \(bind: profile.displayName), 'account_kind', \(bind: profile.accountKind), 'revision', \(bind: profile.revision), 'room_created_at_ms', (SELECT floor(extract(epoch FROM created_at) * 1000)::bigint FROM im.rooms WHERE room_id = \(bind: roomID)), 'updated_at_ms', \(bind: Int64(profile.updatedAt.timeIntervalSince1970 * 1_000))), \(bind: createdAt), \(bind: createdAt), \(bind: roomID))").run()
+        guard profile.revision > 0,
+              postgresTimestampCanEncode(profile.updatedAt),
+              let accountKind = AccountKind(rawValue: profile.accountKind),
+              let updatedAtMs = Int64(exactly: (profile.updatedAt.timeIntervalSince1970 * 1_000).rounded(.towardZero)),
+              let roomCreated = try await sql.raw("SELECT floor(extract(epoch FROM created_at) * 1000)::bigint AS value FROM im.rooms WHERE room_id = \(bind: roomID)").first(decoding: DirectCreatedMilliseconds.self)
+        else {
+            throw DirectMessagingStoreError.corruptPersistenceState
+        }
+        var item = IMPersonalDirectRoomProfilePayload()
+        item.roomID = roomID.wireBytes
+        item.targetUserID = profile.userID.wireBytes
+        item.publicHandle = profile.publicHandle
+        item.displayName = profile.displayName
+        item.accountKind = RealtimeWirePrimitivesCodec.encode(accountKind: accountKind)
+        item.revision = UInt64(profile.revision)
+        item.roomCreatedAtMs = roomCreated.value
+        item.updatedAtMs = updatedAtMs
+        var wire = IMPersonalSyncPayload()
+        wire.directRoomProfile = item
+        let payloadData = try wire.serializedDeterministicData()
+        try await sql.raw("INSERT INTO im.user_state_event_outbox (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id) VALUES (\(bind: recipientID), \(bind: sourceEventID), 'direct_room_profile', \(bind: payloadData), \(bind: createdAt), \(bind: createdAt), \(bind: roomID))").run()
     }
 }
 

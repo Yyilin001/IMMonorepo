@@ -114,7 +114,7 @@ struct ConversationPresentationTests {
         }
         let records = try items.enumerated().map { (index, item) in
             try ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()),
-                projectionKind: "favorite_snapshot", payload: JSONEncoder().encode(FavoriteSnapshotChange(id: item.id, snapshot: item)))
+                projectionKind: "favorite_snapshot", payload: testFavoriteSnapshotPayloadData(FavoriteSnapshotChange(id: item.id, snapshot: item)))
         }
         _ = try await local.apply(.init(generation: 1, records: records, nextSyncToken: .init("favorites"),
             receipt: .init("favorites"), hasMore: false, capabilityProfile: "base"))
@@ -129,7 +129,7 @@ struct ConversationPresentationTests {
             let value = FavoriteSnapshot(id: UUID(), source: source, senderName: "发送者", sourceName: "来源",
                 text: "另一份", entities: [], attachments: [], messageTimeMS: 1, savedAtMS: Int64(tick))
             return try ClientSyncRecord(sequence: UInt64(tick), sourceEventID: .init(uuid: UUID()),
-                projectionKind: "favorite_snapshot", payload: JSONEncoder().encode(FavoriteSnapshotChange(id: value.id, snapshot: value)))
+                projectionKind: "favorite_snapshot", payload: testFavoriteSnapshotPayloadData(FavoriteSnapshotChange(id: value.id, snapshot: value)))
         }
         _ = try await local.apply(.init(generation: 1, records: more, nextSyncToken: .init("next"),
             receipt: .init("next"), hasMore: false, capabilityProfile: "base"))
@@ -160,14 +160,14 @@ struct ConversationPresentationTests {
                     "sender_user_id": peer.rawValue, "room_sequence": 1, "timeline_sequence": 1, "message_revision": 1,
                     "text": "Favorite message", "server_created_at_ms": 1_750_000_000_000])
             ]
-            let records = try payloads.enumerated().map { index, entry in
+            let records = try payloads.prefix(2).enumerated().map { index, entry in
                 try ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: .init(uuid: UUID()),
-                    projectionKind: entry.0, payload: JSONSerialization.data(withJSONObject: entry.1))
+                    projectionKind: entry.0, payload: testPersonalSyncPayloadData(projectionKind: entry.0, entry.1))
             }
-            _ = try await local.apply(.init(generation: 1, records: Array(records.prefix(2)), nextSyncToken: .init("selectors-metadata"),
+            _ = try await local.apply(.init(generation: 1, records: records, nextSyncToken: .init("selectors-metadata"),
                 receipt: .init("selectors-metadata"), hasMore: false, capabilityProfile: "base"))
-            let roomMessage = try ClientGroupEvent(sourceEventID: records[2].sourceEventID, roomSequence: 1,
-                projectionKind: "message", payload: records[2].payload)
+            let roomMessage = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,
+                projectionKind: "message", payload: testRoomEventPayloadData(payloads[2].1))
             _ = try await local.applyGroupEventPage(.init(roomID: direct, events: [roomMessage], nextRoomSequence: 1, hasMore: false))
             let source = GRDBConversationDataSource(localStore: local, requestLatestVisible: { _ in })
             let key = ProfileViewLookupKey(userID: peer, context: .directConversation)

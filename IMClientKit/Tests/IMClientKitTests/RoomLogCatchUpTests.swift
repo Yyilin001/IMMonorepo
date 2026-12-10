@@ -13,8 +13,7 @@ struct RoomLogCatchUpTests {
         let room = try makeRooms(1)[0], store = CatchUpStore(rooms: [])
         let transport = CatchUpTransport(tails: [room: 3])
         let engine = GroupEventSyncEngine(transport: transport, store: store)
-        let events = try (1...3).map { try ClientGroupEvent(sourceEventID: .init(UUID().uuidString),
-            roomSequence: UInt64($0), projectionKind: "message", payload: Data()) }
+        let events = try (1...3).map { try makeCatchUpRoomEvent(room: room, sequence: UInt64($0)) }
         let sparse = GroupEventAvailabilityHint(roomID: room, highWatermark: 3, liveEvents: [events[0], events[2]])
         #expect(try await !engine.applyOnlineEvents(sparse))
         #expect(await store.groupEventCursor(roomID: room) == 1)
@@ -29,10 +28,8 @@ struct RoomLogCatchUpTests {
         let room = try makeRooms(1)[0], store = CatchUpStore(rooms: [])
         let transport = CatchUpTransport(tails: [room: 3])
         let engine = GroupEventSyncEngine(transport: transport, store: store)
-        let first = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 1,
-            projectionKind: "message", payload: Data())
-        let third = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 3,
-            projectionKind: "message", payload: Data())
+        let first = try makeCatchUpRoomEvent(room: room, sequence: 1)
+        let third = try makeCatchUpRoomEvent(room: room, sequence: 3)
         let firstApplied = try await engine.applyOnlineEvents(.init(roomID: room, highWatermark: 1, liveEvents: [first]))
         #expect(firstApplied)
         #expect(await store.groupEventCursor(roomID: room) == 1)
@@ -55,13 +52,11 @@ struct RoomLogCatchUpTests {
         let engine = GroupEventSyncEngine(transport: transport, store: store)
         let pull = Task { try await engine.synchronizeOnePage(roomID: room) }
         await transport.started.wait()
-        let event = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 2,
-            projectionKind: "message", payload: Data())
+        let event = try makeCatchUpRoomEvent(room: room, sequence: 2)
         let applied = try await engine.applyOnlineEvents(.init(roomID: room, highWatermark: 2, liveEvents: [event]))
         #expect(!applied)
         #expect(await store.groupEventCursor(roomID: room) == 0)
-        let otherEvent = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: 1,
-            projectionKind: "message", payload: Data())
+        let otherEvent = try makeCatchUpRoomEvent(room: otherRoom, sequence: 1)
         let otherApplied = try await engine.applyOnlineEvents(.init(roomID: otherRoom,
             highWatermark: 1, liveEvents: [otherEvent]))
         #expect(otherApplied)
@@ -162,7 +157,7 @@ private actor CatchUpTransport: ClientGroupEventTransport {
         let tail = tails[roomID, default: 0]
         let next = min(tail, afterRoomSequence + UInt64(pageSize))
         let events = try (afterRoomSequence..<next).map { value in
-            try ClientGroupEvent(sourceEventID: try .init(UUID().uuidString), roomSequence: value + 1, projectionKind: "message", payload: Data())
+            try makeCatchUpRoomEvent(room: roomID, sequence: value + 1)
         }
         return try .init(roomID: roomID, events: events, nextRoomSequence: next, hasMore: next < tail)
     }
@@ -205,4 +200,22 @@ private actor GatedCatchUpTransport: ClientGroupEventTransport {
         return try .init(roomID: room, events: [], nextRoomSequence: afterRoomSequence + 1, hasMore: false)
     }
     func cursors() -> [UInt64] { requestedCursors }
+}
+
+private func makeCatchUpRoomEvent(room: RoomID, sequence: UInt64) throws -> ClientGroupEvent {
+    try ClientGroupEvent(
+        sourceEventID: .init(UUID().uuidString),
+        roomSequence: sequence,
+        projectionKind: "message",
+        payload: testRoomEventPayloadData([
+            "event_type": "message.accepted",
+            "room_id": room.rawValue,
+            "room_sequence": sequence,
+            "message_id": UUID().uuidString,
+            "message_revision": 1,
+            "sender_user_id": "00000000-0000-4000-8000-000000000001",
+            "text": "catch-up-\(sequence)",
+            "server_created_at_ms": 1_750_000_000_000
+        ])
+    )
 }

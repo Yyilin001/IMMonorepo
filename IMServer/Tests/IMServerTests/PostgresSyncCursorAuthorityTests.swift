@@ -37,12 +37,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 userID: user, deviceID: device, syncToken: nil, maxRecords: 10, now: now)
             let revocation = scenario == "revocation" || scenario == "ackRevocation"
             if scenario == "retention" {
+                let permissionPayload = try TestWirePayloads.personalStrangerPermissionData(
+                    allowsStrangerMessages: true, revision: 1, updatedAtMs: 1_750_000_000_000
+                )
                 try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 1)").run()
                 try await sql.raw("""
                     INSERT INTO im.user_sync_log
                         (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                     VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission',
-                        '{"allows_stranger_messages":true,"revision":1,"updated_at_ms":1750000000000}'::jsonb, \(bind: now))
+                        \(bind: permissionPayload), \(bind: now))
                     """).run()
                 try await drainV3Projection(database: database)
                 try await sql.raw("""
@@ -181,10 +184,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.device_sync_cursors", on: sql) == 0)
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: now), \(bind: now))").run()
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 1)").run()
+            let permissionPayload = try TestWirePayloads.personalStrangerPermissionData(
+                allowsStrangerMessages: true, revision: 1, updatedAtMs: 1_750_000_000_000
+            )
             try await sql.raw("""
                 INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                 VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission',
-                    '{"allows_stranger_messages":true,"revision":1,"updated_at_ms":1750000000000}'::jsonb, \(bind: now))
+                    \(bind: permissionPayload), \(bind: now))
                 """).run()
             let page = try await store.pull(userID: user, deviceID: device, syncToken: nil, maxRecords: 10, now: now)
             guard case .ready(let generation, let records, _, let receipt, _) = page else {

@@ -4,21 +4,19 @@ import IMCore
 
 extension GRDBLocalSyncStore {
     static func applyContactAliasInvalidation(_ record: ClientSyncRecord, target: ProjectionTableTarget = .live, db: Database) throws {
-        struct Payload: Decodable {
-            let targetUserID: String
-            let revision: Int64
-            enum CodingKeys: String, CodingKey { case targetUserID = "target_user_id", revision }
+        guard record.projectionKind == "contact_alias" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        guard let object = try JSONSerialization.jsonObject(with: record.payload) as? [String: Any],
-              Set(object.keys) == ["target_user_id", "revision"],
-              let value = try? JSONDecoder().decode(Payload.self, from: record.payload),
-              let uuid = UUID(uuidString: value.targetUserID), value.revision > 0 else { throw ClientProjectionError.invalidMessagePayload }
-        let user = UserID(uuid: uuid)
+        let envelope = try ClientWirePayloadDecoder.decodePersonalPayload(record.payload)
+        guard case .contactAlias(let wire)? = envelope.kind,
+              let revSigned = Int64(exactly: wire.revision), revSigned > 0,
+              let user = try? UserID(wireBytes: wire.targetUserID)
+        else { throw ClientProjectionError.invalidMessagePayload }
         let table = target.table("contact_alias_invalidations")
         try db.execute(sql: """
             INSERT INTO \(table)(target_user_id,revision) VALUES(?,?)
             ON CONFLICT(target_user_id) DO UPDATE SET revision=MAX(revision,excluded.revision)
-            """, arguments: [user.rawValue, value.revision])
+            """, arguments: [user.rawValue, revSigned])
     }
     public func contactAliasRevisions(keys: Set<ProfileViewLookupKey>) throws -> [ProfileViewLookupKey: UInt64] {
         guard keys.count <= 2_064 else { throw ClientProjectionError.invalidMessagePayload }

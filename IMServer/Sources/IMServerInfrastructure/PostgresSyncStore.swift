@@ -159,7 +159,7 @@ public struct PostgresSyncStore: SyncStore {
                     receipt: empty.receipt, hasMore: false)
             }
             let candidates = try rows.prefix(maxRecords).map {
-                try SyncRecord(sequence: try unsigned($0.sequence), sourceEventID: try EventID($0.sourceEventID.uuidString), projectionKind: $0.projectionKind, payloadJSON: $0.payloadJSON)
+                try SyncRecord(sequence: try unsigned($0.sequence), sourceEventID: try EventID($0.sourceEventID.uuidString), projectionKind: $0.projectionKind, payload: $0.payload)
             }
             var records: [SyncRecord] = []
             records.reserveCapacity(candidates.count)
@@ -559,7 +559,7 @@ public struct PostgresSyncStore: SyncStore {
                 SELECT entries.* FROM position
                 CROSS JOIN LATERAL (
                     SELECT log.user_sync_sequence, log.source_event_id, log.projection_kind,
-                           log.payload::text AS payload_json
+                           log.payload
                     FROM \(unsafeRaw: table("user_sync_log")) AS log
                     WHERE log.user_id = \(bind: userID) AND log.user_sync_sequence > position.start_sequence
                       AND position.state = 'ready' AND NOT \(bind: requireSnapshot)
@@ -683,11 +683,11 @@ public struct PostgresSyncStore: SyncStore {
 /// - Parameter record: 待估算的同步记录。
 /// - Returns: 该记录编码后的字节数。
 func encodedSyncBatchRecordFieldBytes(_ record: SyncRecord) -> Int {
-    let sequenceBytes = 1 + protobufVarintBytes(record.sequence)
-    let sourceEventBytes = protobufLengthDelimitedBytes(record.sourceEventID.rawValue.utf8.count)
-    let projectionKindBytes = protobufLengthDelimitedBytes(record.projectionKind.utf8.count)
-    let payloadBytes = protobufLengthDelimitedBytes(record.payloadJSON.utf8.count)
-    let recordBytes = sequenceBytes + sourceEventBytes + projectionKindBytes + payloadBytes
+    let sequenceBytes = record.sequence == 0 ? 0 : (1 + protobufVarintBytes(record.sequence))
+    let sourceCount = record.sourceEventID.wireBytes?.count ?? 0
+    let sourceEventBytes = sourceCount == 0 ? 0 : protobufLengthDelimitedBytes(sourceCount)
+    let payloadBytes = protobufLengthDelimitedBytes(record.payload.count)
+    let recordBytes = sequenceBytes + sourceEventBytes + payloadBytes
     return 1 + protobufVarintBytes(UInt64(recordBytes)) + recordBytes
 }
 
@@ -760,8 +760,8 @@ private struct ActiveDeviceRow: Decodable {
     enum CodingKeys: String, CodingKey { case isActive = "is_active" }
 }
 private struct SyncLogRow: Decodable {
-    let sequence: Int64; let sourceEventID: UUID; let projectionKind: String; let payloadJSON: String
-    enum CodingKeys: String, CodingKey { case sequence = "user_sync_sequence", sourceEventID = "source_event_id", projectionKind = "projection_kind", payloadJSON = "payload_json" }
+    let sequence: Int64; let sourceEventID: UUID; let projectionKind: String; let payload: Data
+    enum CodingKeys: String, CodingKey { case sequence = "user_sync_sequence", sourceEventID = "source_event_id", projectionKind = "projection_kind", payload }
 }
 private struct SnapshotMetadataRow: Decodable {
     let expiresAt: Date

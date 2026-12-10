@@ -3,7 +3,9 @@
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 @testable import IMServerInfrastructure
@@ -87,8 +89,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let events = try await frozenUserStateEvents(on: sql, userID: senderUUID, kind: desiredKind)
             #expect(events.count == 2)
             let deliveredRevisions = try events.map {
-                let payload = try #require(JSONSerialization.jsonObject(with: Data($0.payloadJSON.utf8)) as? [String: Any])
-                return try #require(payload["revision"] as? Int)
+                Int(try IMPersonalSyncPayload(serializedBytes: $0.payload).conversationState.revision)
             }
             #expect(deliveredRevisions == [2, 1])
             for event in events {
@@ -100,9 +101,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(report.failedRecordCount == 0)
             let snapshot = try #require(
                 try await userSQL.raw(
-                    "SELECT (payload->>'revision')::bigint AS value FROM im.user_projection_versions WHERE user_id=\(bind:senderUUID) AND projection_kind=\(bind:desiredKind.rawValue) AND valid_to_sequence IS NULL"
-                ).first(decoding: PreferenceTestRevision.self))
-            #expect(snapshot.value == 2)
+                    "SELECT payload FROM im.user_projection_versions WHERE user_id=\(bind:senderUUID) AND projection_kind=\(bind:desiredKind.rawValue) AND valid_to_sequence IS NULL"
+                ).first(decoding: PreferenceTestPayloadRow.self))
+            #expect(try IMPersonalSyncPayload(serializedBytes: snapshot.payload).conversationState.revision == 2)
             for _ in 0..<8 {
                 let racing = try command(UUID(), revision: 2, desired: true)
                 async let submitted = racing.2()
@@ -135,3 +136,4 @@ extension PostgresRoomWriteStoreIntegrationTests {
     }
 }
 private struct PreferenceTestRevision: Decodable { let value: Int64 }
+private struct PreferenceTestPayloadRow: Decodable { let payload: Data }

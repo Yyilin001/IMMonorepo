@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @preconcurrency import NIOCore
 @preconcurrency import NIOPosix
 @preconcurrency import NIOSSL
@@ -404,12 +405,15 @@ private struct AuthorNetworkCommands: GatewayCommandHandler {
     let page: IMGroupEventPage
     let stalledPage: IMGroupEventPage
     init(room: RoomID, authors: [AuthorNetworkAuthor]) throws {
-        var page = IMGroupEventPage(); page.roomID = room.rawValue
-        page.events = try authors.enumerated().map { index, author in
-            var event = IMGroupEvent(); event.sourceEventID = UUID().uuidString
-            event.roomSequence = UInt64(index + 1); event.projectionKind = "message"
-            event.payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                "room_id": room.rawValue, "room_sequence": index + 1, "sender_user_id": author.userID.rawValue])
+        var page = IMGroupEventPage(); page.roomID = try room.requireWireBytes()
+        page.events = authors.enumerated().map { index, author in
+            var event = IMGroupEvent(); event.sourceEventID = UUID().wireBytes
+            event.roomSequence = UInt64(index + 1)
+            event.payload = TestWirePayloads.roomAccepted(
+                roomID: room.uuidValue!,
+                roomSequence: UInt64(index + 1),
+                senderUserID: author.userID.uuidValue!
+            )
             return event
         }
         page.nextRoomSequence = UInt64(authors.count)
@@ -419,9 +423,7 @@ private struct AuthorNetworkCommands: GatewayCommandHandler {
         // the explicitly selected slow peers, never injected into the server's
         // write callback or used as a fake dispatcher failure.
         var stalled = page
-        var payload = try #require(JSONSerialization.jsonObject(with: stalled.events[0].payload) as? [String: Any])
-        payload["body"] = String(repeating: "x", count: 48_000)
-        stalled.events[0].payload = try JSONSerialization.data(withJSONObject: payload)
+        stalled.events[0].payload.messageAccepted.text = String(repeating: "x", count: 48_000)
         stalledPage = stalled
     }
     func handle(envelope: IMEnvelope, identity: AuthenticatedConnection) async throws -> IMEnvelope {
@@ -579,7 +581,7 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
         if case TLSUserEvent.handshakeCompleted = event {
             var hello = IMEnvelope(); hello.requestID = 1
             hello.clientHello.supportedProtocolVersions = [IMProtocolVersion.current]
-            hello.clientHello.supportedCapabilityProfiles = ["base"]; hello.clientHello.deviceID = device.rawValue
+            hello.clientHello.supportedCapabilityProfiles = ["base"]; hello.clientHello.deviceID = device.wireBytes ?? Data()
             hello.clientHello.supportsAuthorPresentationDelta = true
             do { try send(hello, on: context.channel, version: 0) } catch { observations.fail(error); context.close(promise: nil) }
         }
@@ -589,8 +591,8 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
         guard let stream else { throw AuthorNetworkError.failed("not authenticated") }
         started = .now
         var request = IMEnvelope(); request.requestID = 3
-        request.authorPresentationStart.streamID = stream.uuidString; request.authorPresentationStart.viewID = view.uuidString
-        request.authorPresentationStart.messageRoomIds = [room.rawValue]
+        request.authorPresentationStart.streamID = stream.wireBytes; request.authorPresentationStart.viewID = view.wireBytes
+        request.authorPresentationStart.messageRoomIds = [try room.requireWireBytes()]
         try send(request, on: channel)
     }
     func renew(on channel: any Channel) throws {
@@ -602,7 +604,7 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
     }
     func pull(on channel: any Channel, probe: Bool = false) throws {
         var request = IMEnvelope(); request.requestID = probe ? 7 : 6
-        request.groupEventPull.roomID = room.rawValue; request.groupEventPull.pageSize = UInt32(authors.count)
+        request.groupEventPull.roomID = try room.requireWireBytes(); request.groupEventPull.pageSize = UInt32(authors.count)
         try send(request, on: channel)
     }
     func pullWhileReadStalled(on channel: any Channel) throws {
@@ -612,12 +614,12 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
         for _ in 0..<8 {
             var request = IMEnvelope(); request.requestID = nextAcknowledgementID
             nextAcknowledgementID += 1
-            request.groupEventPull.roomID = room.rawValue; request.groupEventPull.pageSize = 100
+            request.groupEventPull.roomID = try room.requireWireBytes(); request.groupEventPull.pageSize = 100
             try send(request, on: channel)
         }
     }
     private func wireKey(_ userID: UserID) -> IMProfilePresentationKey {
-        var key = IMProfilePresentationKey(); key.userID = userID.rawValue; key.roomID = room.rawValue
+        var key = IMProfilePresentationKey(); key.userID = userID.wireBytes ?? Data(); key.roomID = room.wireBytes ?? Data()
         return key
     }
     private func send(_ envelope: IMEnvelope, on channel: any Channel, version: UInt8 = UInt8(IMProtocolVersion.current)) throws {
@@ -631,25 +633,25 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
                 let response = try ServerProtobufFrameCodec.decode(frame)
                 switch response.body {
                 case .serverHello(let hello):
-                    guard let selected = UUID(uuidString: hello.authorPresentationStreamID) else { throw AuthorNetworkError.failed("feature absent") }
+                    guard let selected = try? UUID(wireBytes: hello.authorPresentationStreamID) else { throw AuthorNetworkError.failed("feature absent") }
                     stream = selected
                     var auth = IMEnvelope(); auth.requestID = 2; auth.authenticate.accessToken = user.rawValue
-                    auth.authenticate.deviceID = device.rawValue; try send(auth, on: context.channel)
+                    auth.authenticate.deviceID = try device.requireWireBytes(); try send(auth, on: context.channel)
                 case .authenticated(let auth):
-                    guard auth.userID == user.rawValue, auth.deviceID == device.rawValue,
-                          UUID(uuidString: auth.authorPresentationStreamID) == stream else { throw AuthorNetworkError.failed("wrong authenticated identity") }
+                    guard auth.userID == user.wireBytes, auth.deviceID == device.wireBytes,
+                          (try? UUID(wireBytes: auth.authorPresentationStreamID)) == stream else { throw AuthorNetworkError.failed("wrong authenticated identity") }
                     observations.authenticated()
                 case .authorPresentationStarted(let echo):
-                    guard UUID(uuidString: echo.streamID) == stream else { throw AuthorNetworkError.failed("wrong start stream") }
-                    guard UUID(uuidString: echo.viewID) == view else { continue }
-                    guard echo.messageRoomIds == [room.rawValue] else { throw AuthorNetworkError.failed("wrong start rooms") }
+                    guard (try? UUID(wireBytes: echo.streamID)) == stream else { throw AuthorNetworkError.failed("wrong start stream") }
+                    guard (try? UUID(wireBytes: echo.viewID)) == view else { continue }
+                    guard echo.messageRoomIds == [room.wireBytes] else { throw AuthorNetworkError.failed("wrong start rooms") }
                     var request = IMEnvelope(); request.requestID = 4
                     request.authorPresentationInterests.streamID = echo.streamID; request.authorPresentationInterests.viewID = echo.viewID
                     request.authorPresentationInterests.sequence = 1
                     request.authorPresentationInterests.keys = authors.map { wireKey($0.userID) }
                     try send(request, on: context.channel)
-                case .authorPresentationDelta(let bytes):
-                    let delta = try AuthorPresentationDelta.decode(bytes.payload)
+                case .authorPresentationDelta(let wireDelta):
+                    let delta = try AuthorPresentationWireCodec.decode(delta: wireDelta)
                     guard delta.streamID == stream, delta.actorUserID == user, delta.deviceID == device,
                           delta.batch.results.count <= authors.count else { throw AuthorNetworkError.failed("wrong recipient or view") }
                     guard delta.viewID == view else { continue }
@@ -685,16 +687,16 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
                     let requestID = nextAcknowledgementID; nextAcknowledgementID += 1
                     pendingACKs[requestID] = .init(versions: versions, generation: generation, view: view, sequence: delta.sequence)
                     var ack = IMEnvelope(); ack.requestID = requestID
-                    ack.authorPresentationReceipt.streamID = delta.streamID.uuidString; ack.authorPresentationReceipt.viewID = delta.viewID.uuidString
+                    ack.authorPresentationReceipt.streamID = delta.streamID.wireBytes; ack.authorPresentationReceipt.viewID = delta.viewID.wireBytes
                     ack.authorPresentationReceipt.sequence = delta.sequence
                     ack.authorPresentationReceipt.keys = authors.compactMap { versions[$0.userID] == nil ? nil : wireKey($0.userID) }
                     ack.authorPresentationReceipt.minimumRemainingMilliseconds = UInt32(min(300_000, remaining))
                     try send(ack, on: context.channel)
                 case .authorPresentationReceipted(let echo):
                     guard let receipt = pendingACKs.removeValue(forKey: response.requestID),
-                          UUID(uuidString: echo.streamID) == stream, UUID(uuidString: echo.viewID) == receipt.view,
+                          (try? UUID(wireBytes: echo.streamID)) == stream, (try? UUID(wireBytes: echo.viewID)) == receipt.view,
                           echo.sequence == receipt.sequence,
-                          Set(echo.keys.map(\.userID)) == Set(receipt.versions.keys.map(\.rawValue)) else {
+                          Set(echo.keys.map(\.userID)) == Set(receipt.versions.keys.compactMap(\.wireBytes)) else {
                         throw AuthorNetworkError.failed("unsolicited or mismatched ACK echo")
                     }
                     guard receipt.generation == generation else { continue }
@@ -704,12 +706,11 @@ private final class AuthorNetworkPeer: ChannelInboundHandler, @unchecked Sendabl
                         if generation == 0 || phase >= 2 { observations.acknowledge(id, revision: phase, generation: generation) }
                     }
                 case .groupEventPage(let page):
-                    guard page.roomID == room.rawValue, page.events.count == authors.count,
+                    guard page.roomID == room.wireBytes, page.events.count == authors.count,
                           page.nextRoomSequence == UInt64(authors.count) else { throw AuthorNetworkError.failed("wrong history page") }
                     for (index, event) in page.events.enumerated() {
-                        let payload = try JSONSerialization.jsonObject(with: event.payload) as? [String: Any]
                         guard event.roomSequence == UInt64(index + 1),
-                              payload?["sender_user_id"] as? String == authors[index].userID.rawValue else {
+                              event.payload.messageAccepted.senderUserID == authors[index].userID.wireBytes else {
                             throw AuthorNetworkError.failed("wrong history author")
                         }
                     }

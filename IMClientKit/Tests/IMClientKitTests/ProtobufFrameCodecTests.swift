@@ -77,12 +77,18 @@ struct ProtobufFrameCodecTests {
         envelope.requestID = 12
         envelope.protocolVersion = IMProtocolVersion.current
         envelope.groupEventPage = .init()
-        envelope.groupEventPage.roomID = "group-compression-test"
+        envelope.groupEventPage.roomID = testUUIDWireBytes("00000000-0000-4000-8000-000000000011")
         var event = IMGroupEvent()
-        event.sourceEventID = "00000000-0000-0000-0000-000000000012"
+        event.sourceEventID = testUUIDWireBytes("00000000-0000-0000-0000-000000000012")
         event.roomSequence = 1
-        event.projectionKind = "message"
-        event.payload = Data(repeating: 0x62, count: 8_192)
+        event.payload = try testRoomEventPayload([
+            "event_type": "message.accepted",
+            "room_id": "00000000-0000-4000-8000-000000000011",
+            "message_id": "00000000-0000-4000-8000-000000000013",
+            "room_sequence": 1,
+            "sender_user_id": "00000000-0000-4000-8000-000000000014",
+            "text": String(repeating: "b", count: 8_192),
+        ])
         envelope.groupEventPage.events = [event]
 
         let frame = try ProtobufFrameCodec.encode(
@@ -109,7 +115,7 @@ struct ProtobufFrameCodecTests {
         envelope.requestID = 13
         envelope.protocolVersion = 21
         envelope.groupEventPage = .init()
-        envelope.groupEventPage.roomID = "group-header-bound-client-test"
+        envelope.groupEventPage.roomID = testUUIDWireBytes("00000000-0000-4000-8000-000000000013")
 
         let frame = try ProtobufFrameCodec.encode(
             envelope,
@@ -180,8 +186,8 @@ struct ProtobufFrameCodecTests {
         presence.requestID = 0
         presence.protocolVersion = IMProtocolVersion.current
         presence.presenceChanged = .init()
-        presence.presenceChanged.roomID = "00000000-0000-0000-0000-000000000018"
-        presence.presenceChanged.targetUserID = "00000000-0000-0000-0000-000000000019"
+        presence.presenceChanged.roomID = testUUIDWireBytes("00000000-0000-0000-0000-000000000018")
+        presence.presenceChanged.targetUserID = testUUIDWireBytes("00000000-0000-0000-0000-000000000019")
         presence.presenceChanged.isOnline = true
         presence.presenceChanged.expiresAtMs = 1_750_000_000_000
         let presenceFrame = try ProtobufFrameCodec.encode(presence, frameVersion: UInt8(IMProtocolVersion.current))

@@ -4,9 +4,11 @@ import FluentKit
 import FluentPostgresDriver
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import PostgresKit
 import Testing
 import Vapor
@@ -269,7 +271,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
         return try await sql.raw("""
             SELECT version.entity_key,
-                   version.payload::text AS payload_json
+                   version.payload
             FROM im.user_projection_versions AS version
             WHERE version.user_id = \(bind: userUUID)
               AND version.projection_kind = \(bind: kind)
@@ -356,25 +358,63 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
 internal struct CurrentV3ProjectionAssertionRow: Decodable, Sendable {
     let entityKey: String
-    let payloadJSON: String
+    let payload: Data
 
     enum CodingKeys: String, CodingKey {
         case entityKey = "entity_key"
-        case payloadJSON = "payload_json"
+        case payload
     }
 
-    func string(_ key: String) -> String? { object()[key] as? String }
-    func bool(_ key: String) -> Bool? { object()[key] as? Bool }
-    func arrayCount(_ key: String) -> Int? { (object()[key] as? [Any])?.count }
-    func arrayString(_ key: String, index: Int, key nestedKey: String) -> String? {
-        guard let values = object()[key] as? [[String: Any]], values.indices.contains(index) else { return nil }
-        return values[index][nestedKey] as? String
+    func wirePayload() -> IMPersonalSyncPayload? {
+        try? IMPersonalSyncPayload(serializedBytes: payload)
     }
 
-    func object() -> [String: Any] {
-        guard let value = try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any] else {
-            return [:]
+    func string(_ key: String) -> String? {
+        guard let kind = wirePayload()?.kind else { return nil }
+        switch (kind, key) {
+        case (.groupCreated(let v), "title"): return v.title
+        case (.groupCreated(let v), "room_id"): return try? RoomID(wireBytes: v.roomID).rawValue
+        case (.groupCreated(let v), "owner_user_id"): return try? UserID(wireBytes: v.ownerUserID).rawValue
+        case (.membershipChanged(let v), "title"): return v.title
+        case (.membershipChanged(let v), "room_id"): return try? RoomID(wireBytes: v.roomID).rawValue
+        case (.membershipChanged(let v), "target_user_id"): return try? UserID(wireBytes: v.targetUserID).rawValue
+        case (.ownershipTransferred(let v), "title"): return v.title
+        case (.ownershipTransferred(let v), "room_id"): return try? RoomID(wireBytes: v.roomID).rawValue
+        case (.groupDissolved(let v), "title"): return v.title
+        case (.groupDissolved(let v), "room_id"): return try? RoomID(wireBytes: v.roomID).rawValue
+        case (.relationship(let v), "state"):
+            return switch v.state {
+            case .none: "none"
+            case .pending: "pending"
+            case .accepted: "accepted"
+            case .unspecified, .UNRECOGNIZED: nil
+            }
+        case (.relationship(let v), "target_user_id"): return try? UserID(wireBytes: v.targetUserID).rawValue
+        case (.userBlock(let v), "target_handle"): return v.hasTargetHandle ? v.targetHandle : nil
+        case (.userBlock(let v), "target_user_id"): return try? UserID(wireBytes: v.targetUserID).rawValue
+        case (.directRoomProfile(let v), "target_user_id"): return try? UserID(wireBytes: v.targetUserID).rawValue
+        case (.directRoomProfile(let v), "public_handle"): return v.publicHandle
+        case (.directRoomProfile(let v), "display_name"): return v.displayName
+        case (.directRoomProfile(let v), "room_id"): return try? RoomID(wireBytes: v.roomID).rawValue
+        default: return nil
         }
-        return value
+    }
+
+    func bool(_ key: String) -> Bool? {
+        guard let kind = wirePayload()?.kind else { return nil }
+        switch (kind, key) {
+        case (.userBlock(let v), "is_blocked"): return v.isBlocked
+        case (.strangerMessagePermission(let v), "allows_stranger_messages"): return v.allowsStrangerMessages
+        case (.userAddPermission(let v), "allows_being_added"): return v.allowsBeingAdded
+        case (.liveActivityPreferences(let v), "allows_online_presence"): return v.allowsOnlinePresence
+        case (.liveActivityPreferences(let v), "allows_typing_indicators"): return v.allowsTypingIndicators
+        case (.readReceiptPreferences(let v), "allows_direct_read_receipts"): return v.allowsDirectReadReceipts
+        case (.readReceiptPreferences(let v), "allows_group_read_receipts"): return v.allowsGroupReadReceipts
+        case (.conversationState(let v), "is_pinned"): return v.isPinned
+        case (.conversationState(let v), "is_archived"): return v.isArchived
+        case (.directSendingCapability(let v), "can_send"): return v.canSend
+        case (.directReadReceipt(let v), "is_visible"): return v.isVisible
+        default: return nil
+        }
     }
 }

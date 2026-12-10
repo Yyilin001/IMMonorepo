@@ -22,18 +22,26 @@ enum LocalMessageEffect: Encodable {
     /// - Throws: 载荷无法解码或事件类型不受支持时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Header: Decodable {
-            let event_type: String
-        }
-        guard let header = try? JSONDecoder().decode(Header.self, from: record.payload) else {
+        guard record.projectionKind == "message" else {
             throw ClientProjectionError.invalidMessagePayload
         }
-        switch header.event_type {
-        case "message.accepted": self = .accepted(try .init(record: record))
-        case "message.edited": self = .edited(try .init(record: record))
-        case "message.withdrawn": self = .withdrawn(try .init(record: record))
-        case "message.redacted": self = .redacted(try .init(record: record))
-        default: throw ClientProjectionError.invalidMessagePayload
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        switch envelope.kind {
+        case .messageAccepted(let wire)?:
+            self = .accepted(try .init(sourceEventID: record.sourceEventID, wire: wire, isReplacementState: false))
+        case .messageEdited(let wire)?:
+            self = .edited(try .init(wire: wire))
+        case .messageTombstone(let wire)?:
+            switch wire.kind {
+            case .withdrawn:
+                self = .withdrawn(try .init(sourceEventID: record.sourceEventID, wire: wire))
+            case .redacted:
+                self = .redacted(try .init(sourceEventID: record.sourceEventID, wire: wire))
+            case .unspecified, .UNRECOGNIZED:
+                throw ClientProjectionError.invalidMessagePayload
+            }
+        default:
+            throw ClientProjectionError.invalidMessagePayload
         }
     }
 

@@ -4,6 +4,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// Account preference entrypoint. Stranger policy changes always use the bound Owner.
@@ -95,17 +96,19 @@ package struct PostgresAccountPreferencePersistence:Sendable {
                 let observed=try await revision(owner,kind:command.identity.kind,sql:sql)
                 if observed != command.expectedRevision { outcome = .rejected(.revisionConflict(currentRevision:observed)) }
                 else {
+                    guard observed < UInt64(Int64.max) else { throw AccountPreferenceValidationError.invalidReceipt }
+                    let targetRevision = observed + 1
                     let operation=try (command.identity.operation.rawOperationID).requireUUID()
                     switch command.value {
                     case .strangerMessage(let permission):
                         guard let policyMutation else {
                             throw ActorContractError.invalidConfiguration("stranger preference policy execution required")
                         }
-                        try await applyStrangerPreference(command, permission: permission, context: policyMutation, now: clock)
+                        try await applyStrangerPreference(command, permission: permission, revision: targetRevision, context: policyMutation, now: clock)
                         try await advance(owner,kind:command.identity.kind,sql:sql)
                     case .userAdd(let permission):
                         let store=PostgresDirectMessagingStore(database:transaction,identityReader:PostgresDirectRoomIdentityReader(database:database),projectionDelivery:delivery)
-                        guard case .updated=try await store.applyUserAddPermission(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),permission:permission),transaction:transaction,now:clock) else { throw AccountPreferenceValidationError.invalidReceipt }
+                        guard case .updated=try await store.applyUserAddPermission(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),permission:permission),revision:targetRevision,transaction:transaction,now:clock) else { throw AccountPreferenceValidationError.invalidReceipt }
                         try await advance(owner,kind:command.identity.kind,sql:sql)
                     case .readReceipt(let direct,let group):
                         _ = try await PostgresReadReceiptStore(database:transaction,projectionDelivery:delivery).applyAccountReadReceiptPreferences(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),allowsDirectReadReceipts:direct,allowsGroupReadReceipts:group),transaction:transaction,now:clock)
@@ -113,14 +116,18 @@ package struct PostgresAccountPreferencePersistence:Sendable {
                         _ = try await PostgresLiveActivityStore(database:transaction).applyAccountLiveActivityPreferences(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),allowsOnlinePresence:online,allowsTypingIndicators:typing),transaction:transaction,now:clock)
                         try await advance(owner,kind:command.identity.kind,sql:sql)
                         guard let sequence=try await sql.raw("INSERT INTO im.user_sync_sequences(user_id,next_sequence) VALUES(\(bind:owner),1) ON CONFLICT(user_id) DO UPDATE SET next_sequence=im.user_sync_sequences.next_sequence+1 WHERE im.user_sync_sequences.next_sequence<\(bind:Int64.max) RETURNING next_sequence AS value").first(decoding:PreferenceIntegerRow.self) else { throw AccountPreferenceValidationError.invalidReceipt }
-                        try await sql.raw("INSERT INTO im.user_sync_log(user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at) VALUES(\(bind:owner),\(bind:sequence.value),\(bind:operation),'live_activity_preferences',jsonb_build_object('allows_online_presence',\(bind:online),'allows_typing_indicators',\(bind:typing),'revision',\(bind:Int64(observed+1)),'updated_at_ms',\(bind:ms)),\(bind:clock))").run()
+                        var livePayload = IMPersonalLiveActivityPreferencesPayload()
+                        livePayload.allowsOnlinePresence = online
+                        livePayload.allowsTypingIndicators = typing
+                        livePayload.revision = targetRevision
+                        livePayload.updatedAtMs = ms
+                        var wire = IMPersonalSyncPayload()
+                        wire.liveActivityPreferences = livePayload
+                        let payloadData = try wire.serializedDeterministicData()
+                        try await sql.raw("INSERT INTO im.user_sync_log(user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at) VALUES(\(bind:owner),\(bind:sequence.value),\(bind:operation),'live_activity_preferences',\(bind:payloadData),\(bind:clock))").run()
                     }
-                    if command.identity.kind == .strangerMessagePreference || command.identity.kind == .userAddPreference {
-                        let projection = command.identity.kind == .strangerMessagePreference ? "stranger_message_permission" : "user_add_permission"
-                        try await sql.raw("UPDATE im.user_sync_log SET payload=payload || jsonb_build_object('revision',\(bind:Int64(observed+1))) WHERE user_id=\(bind:owner) AND source_event_id=\(bind:operation) AND projection_kind=\(bind:projection)").run()
-                    }
-                    guard try await revision(owner,kind:command.identity.kind,sql:sql)==observed+1 else { throw AccountPreferenceValidationError.invalidReceipt }
-                    outcome = .applied(value:command.value,revision:observed+1)
+                    guard try await revision(owner,kind:command.identity.kind,sql:sql)==targetRevision else { throw AccountPreferenceValidationError.invalidReceipt }
+                    outcome = .applied(value:command.value,revision:targetRevision)
                 }
             }
             let receipt=try await persist(command.identity,command.fingerprint,outcome,at:UInt64(ms),sql:sql)
@@ -129,10 +136,11 @@ package struct PostgresAccountPreferencePersistence:Sendable {
     }
 
     private func applyStrangerPreference(_ command: AccountPreferenceCommand,
-        permission: StrangerMessagePermission, context: PolicyMutationContext, now: Date) async throws {
+        permission: StrangerMessagePermission, revision: UInt64, context: PolicyMutationContext, now: Date) async throws {
         guard let sql = context.transaction as? any SQLDatabase,
               let owner = command.identity.accountID.uuidValue,
               let operation = UUID(uuidString: command.identity.operation.rawOperationID),
+              revision > 0, Int64(exactly: revision) != nil,
               postgresTimestampCanEncode(now) else { throw AccountPreferenceValidationError.invalidReceipt }
         let requested = permission == .allow
         try await sql.raw("""
@@ -154,10 +162,17 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             ON CONFLICT (user_id) DO UPDATE SET next_sequence=im.user_sync_sequences.next_sequence+1
             WHERE im.user_sync_sequences.next_sequence<\(bind: Int64.max) RETURNING next_sequence AS value
             """).first(decoding: PreferenceIntegerRow.self) else { throw AccountPreferenceValidationError.invalidReceipt }
+        var strangerPayload = IMPersonalStrangerMessagePermissionPayload()
+        strangerPayload.allowsStrangerMessages = requested
+        strangerPayload.revision = revision
+        strangerPayload.updatedAtMs = try gatewayMilliseconds(now)
+        var wire = IMPersonalSyncPayload()
+        wire.strangerMessagePermission = strangerPayload
+        let payloadData = try wire.serializedDeterministicData()
         try await sql.raw("""
             INSERT INTO im.user_sync_log (user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at)
             VALUES (\(bind: owner),\(bind: sequence.value),\(bind: operation),'stranger_message_permission',
-                jsonb_build_object('allows_stranger_messages',\(bind: requested),'updated_at_ms',\(bind: try gatewayMilliseconds(now))),\(bind: now))
+                \(bind: payloadData),\(bind: now))
             """).run()
     }
 

@@ -120,10 +120,10 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
             } else { policy = .currentAuthorized }
             let event = RealtimeRoomEvent(roomID: roomID, highWatermark: UInt64(first.high_watermark),
                 sourceEventID: EventID(uuid: id), roomSequence: UInt64(sequence),
-                projectionKind: groupEventProjectionKind(for: type), payload: Data((row.payload_json ?? "").utf8),
+                projectionKind: groupEventProjectionKind(for: type), payload: row.payload ?? Data(),
                 recipientUserIDs: [], groupMembershipRevision: UInt64(revision),
                 acceptedMembershipRevision: row.accepted_membership_revision.map(UInt64.init))
-            records.append(.init(event: event, hasOnlineBody: row.payload_json != nil,
+            records.append(.init(event: event, hasOnlineBody: row.payload != nil,
                 membershipControl: control, recipientPolicy: policy))
             expected += 1
         }
@@ -142,17 +142,17 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                 FROM \(unsafeRaw: schema).rooms WHERE room_id = \(bind: room)
             ), candidates AS MATERIALIZED (
                 (SELECT e.event_id, e.room_sequence, e.event_type, e.payload,
-                        e.committed_membership_revision
+                        e.payload_storage, e.message_id, e.committed_membership_revision
                  FROM \(unsafeRaw: schema).room_events e
                  WHERE e.room_id = \(bind: room) AND e.room_sequence > \(bind: after)
                  ORDER BY e.room_sequence LIMIT \(bind: limit))
                 UNION ALL
-                (SELECT m.accepted_event_id, m.room_sequence, 'message.accepted', NULL::jsonb,
-                        m.accepted_membership_revision
+                (SELECT m.accepted_event_id, m.room_sequence, 'message.accepted', NULL::bytea,
+                        'message_row'::text, m.message_id, m.accepted_membership_revision
                  FROM \(unsafeRaw: schema).room_log_message_page(\(bind: room), \(bind: after), \(bind: limit)) m)
             ), event AS MATERIALIZED (
-                SELECT *, CASE WHEN event_type IN ('membership_changed', 'group.member_role_changed','group.ownership_transferred','group.dissolved')
-                               THEN (payload->>'membership_revision')::bigint
+                SELECT *, CASE WHEN event_type IN ('group.member_role_changed', 'group.ownership_transferred', 'group.dissolved')
+                               THEN committed_membership_revision + 1
                                ELSE committed_membership_revision END AS effective_revision
                 FROM candidates ORDER BY room_sequence LIMIT \(bind: limit)
             )
@@ -160,9 +160,10 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                    r.log_trimmed_through_room_sequence AS trimmed_through,
                    event.event_id, event.room_sequence, event.event_type, event.committed_membership_revision,
                    event.effective_revision, acceptance.accepted_membership_revision,
-                   CASE WHEN event.payload->>'payload_storage' = 'message_reference_v1'
-                             OR octet_length(event.payload::text) > \(bind: maximumOnlineBodyBytes)
-                        THEN NULL ELSE event.payload::text END AS payload_json,
+                   CASE WHEN event.payload IS NULL
+                             OR event.payload_storage <> 'inline'
+                             OR octet_length(event.payload) > \(bind: maximumOnlineBodyBytes)
+                        THEN NULL ELSE event.payload END AS payload,
                    CASE WHEN event.event_type IN ('room.created','membership_changed','group.member_role_changed','group.ownership_transferred','group.dissolved')
                         THEN (\(states))::text ELSE NULL END AS members_json,
                    CASE WHEN event.event_type IN ('message.edited','message.withdrawn') THEN (
@@ -189,7 +190,7 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                   ON completion.room_id = message.room_id AND completion.sender_user_id = message.sender_user_id
                  AND completion.client_message_id = message.client_message_id
                 WHERE event.event_type IN ('message.edited','message.withdrawn')
-                  AND message.room_id = \(bind: room) AND message.message_id = (event.payload->>'message_id')::uuid
+                  AND message.room_id = \(bind: room) AND message.message_id = event.message_id
                   AND completion.message_id = message.message_id AND completion.room_sequence = message.room_sequence
             ) acceptance ON TRUE
             ORDER BY event.room_sequence NULLS LAST
@@ -265,6 +266,6 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
         let room_shard_id: String; let owner_epoch: Int64; let high_watermark: Int64; let trimmed_through: Int64
         let event_id: UUID?; let room_sequence: Int64?; let event_type: String?
         let committed_membership_revision: Int64?; let effective_revision: Int64?; let accepted_membership_revision: Int64?
-        let payload_json: String?; let members_json: String?; let eligible_json: String?
+        let payload: Data?; let members_json: String?; let eligible_json: String?
     }
 }

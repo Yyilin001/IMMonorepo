@@ -255,7 +255,7 @@ struct RoomRecoveryIntegerBoundsTests {
         try await withStore { store, _ in
             let room = RoomID(uuid: UUID())
             try await store.applyGroupEventPage(.init(roomID: room, events: [], nextRoomSequence: 20, hasMore: false, logTrimmedThroughRoomSequence: 5))
-            let payload = try JSONSerialization.data(withJSONObject: ["event_type": "room.frozen", "room_id": room.rawValue,
+            let payload = try testRoomEventPayloadData(["event_type": "room.frozen", "room_id": room.rawValue,
                 "room_sequence": 30, "actor_user_id": UserID(uuid: UUID()).rawValue, "server_created_at_ms": 1000])
             let event = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 30, projectionKind: "moderation", payload: payload)
             let page = try ClientGroupEventPage(roomID: room, events: hasEvent ? [event] : [], nextRoomSequence: 30, hasMore: false, logTrimmedThroughRoomSequence: 25)

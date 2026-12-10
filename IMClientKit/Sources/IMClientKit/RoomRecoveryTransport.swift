@@ -60,7 +60,7 @@ extension ProtobufSyncTransport: ClientRoomRecoveryTransport {
             try throwServerErrorIfPresent(response)
             throw RealtimeTransportError.unexpectedResponse
         }
-        guard let epoch = UUID(uuidString: ready.connectionEpoch) else { throw RealtimeTransportError.unexpectedResponse }
+        guard let epoch = try? UUID(wireBytes: ready.connectionEpoch) else { throw RealtimeTransportError.unexpectedResponse }
         return epoch
     }
 
@@ -82,9 +82,15 @@ extension ProtobufSyncTransport: ClientRoomRecoveryTransport {
         guard page.rooms.count <= pageSize, page.nextCursor.isEmpty || page.nextCursor != cursor else {
             throw RealtimeTransportError.unexpectedResponse
         }
-        let rooms = try page.rooms.map { room in
-            guard let kind = ClientRoomKind(rawValue: room.roomKind) else { throw RealtimeTransportError.unexpectedResponse }
-            return try ClientUserRoomEntry(roomID: .init(room.roomID), kind: kind,
+        let rooms = try page.rooms.map { room -> ClientUserRoomEntry in
+            let kind: ClientRoomKind
+            switch room.roomKind {
+            case .direct: kind = .direct
+            case .group: kind = .group
+            case .unspecified, .UNRECOGNIZED: throw RealtimeTransportError.unexpectedResponse
+            }
+            guard let roomID = try? RoomID(wireBytes: room.roomID) else { throw RealtimeTransportError.unexpectedResponse }
+            return try ClientUserRoomEntry(roomID: roomID, kind: kind,
                 viewerMembershipRevision: room.viewerMembershipRevision, ownerEpoch: room.ownerEpoch)
         }
         return try .init(rooms: rooms, nextCursor: page.nextCursor.isEmpty ? nil : page.nextCursor,
@@ -97,7 +103,7 @@ extension ProtobufSyncTransport: ClientRoomRecoveryTransport {
         }
         let ids = Set(roomIDs)
         var request = IMEnvelope()
-        request.roomSyncStateBatch.roomIds = ids.map(\.rawValue).sorted()
+        request.roomSyncStateBatch.roomIds = ids.sorted { $0.rawValue < $1.rawValue }.compactMap(\.wireBytes)
         let response = try await requestEnvelope(request)
         guard case .roomSyncStateBatchResult(let batch)? = response.body else {
             try throwServerErrorIfPresent(response)
@@ -106,11 +112,11 @@ extension ProtobufSyncTransport: ClientRoomRecoveryTransport {
         guard batch.rooms.count == ids.count else { throw RealtimeTransportError.unexpectedResponse }
         var result: [RoomID: ClientRoomStateResult] = [:]
         for item in batch.rooms {
-            let id = try RoomID(item.roomID)
+            guard let id = try? RoomID(wireBytes: item.roomID) else { throw RealtimeTransportError.unexpectedResponse }
             guard ids.contains(id), result[id] == nil else { throw RealtimeTransportError.unexpectedResponse }
             switch item.result {
             case .state(let state):
-                guard try RoomID(state.roomID) == id else { throw RealtimeTransportError.unexpectedResponse }
+                guard (try? RoomID(wireBytes: state.roomID)) == id else { throw RealtimeTransportError.unexpectedResponse }
                 let value = try RoomSynchronizationState(roomID: id, ownerEpoch: state.ownerEpoch,
                     viewerMembershipRevision: state.viewerMembershipRevision, head: state.head,
                     trimmedThrough: state.trimmedThrough, readThrough: state.readThrough,

@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import GRDB
 import Testing
 @testable import IMClientKit
@@ -293,10 +294,13 @@ struct LocalProfileDisplayTests {
     }
 
     private func invalidationBatch(_ user: UserID, revision: UInt64) throws -> ClientSyncBatch {
-        try .init(generation: 1, records: [.init(sequence: 1, sourceEventID: .init(uuid: UUID()),
-            projectionKind: "profile_invalidation", payload: JSONSerialization.data(withJSONObject: [
-                "user_id": user.rawValue, "minimum_profile_revision": revision, "profile_state": "hidden"
-            ]))], nextSyncToken: .init("security-next"), receipt: .init("security-receipt"),
+        var wire = IMPersonalSyncPayload()
+        wire.profileInvalidation.userID = try user.requireWireBytes()
+        wire.profileInvalidation.minimumProfileRevision = revision
+        wire.profileInvalidation.profileState = .hidden
+        return try .init(generation: 1, records: [.init(sequence: 1, sourceEventID: .init(uuid: UUID()),
+            projectionKind: "profile_invalidation", payload: wire.serializedDeterministicData())],
+            nextSyncToken: .init("security-next"), receipt: .init("security-receipt"),
             hasMore: false, capabilityProfile: "base")
     }
 

@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// RoomRef-bound operations and trusted invitation coordination share this transaction primitive.
@@ -224,30 +225,35 @@ enum PostgresRoomMembershipStore {
                 WHERE room_id = \(bind: roomID) AND user_id = \(bind: targetID) AND left_revision IS NULL
                 """).run()
         }
+        var membershipWire = IMGroupMembershipChangedPayload()
+        membershipWire.roomID = roomID.wireBytes
+        membershipWire.action = RealtimeWirePrimitivesCodec.encode(membershipAction: command.action)
+        membershipWire.targetUserID = targetID.wireBytes
+        membershipWire.membershipRevision = try persistenceUnsigned(nextRevision, invalid: RoomMembershipStoreError.corruptPersistenceState)
+        membershipWire.ownerUserID = group.ownerUserID.wireBytes
+        membershipWire.title = group.title
+        membershipWire.capacityClass = RealtimeWirePrimitivesCodec.encode(capacityClass: room.capacityClass)
+        membershipWire.createdAtMs = groupCreatedAtMilliseconds
+        membershipWire.roomSequence = try persistenceUnsigned(nextSequence, invalid: RoomMembershipStoreError.corruptPersistenceState)
+        membershipWire.actorUserID = actorID.wireBytes
+        membershipWire.serverCreatedAtMs = createdAtMilliseconds
+        var roomEventPayload = IMRoomEventPayload()
+        roomEventPayload.membershipChanged = membershipWire
+        let roomPayloadBytes = try roomEventPayload.serializedDeterministicData()
+        var personalEventPayload = IMPersonalSyncPayload()
+        personalEventPayload.membershipChanged = membershipWire
+        let personalPayloadBytes = try personalEventPayload.serializedDeterministicData()
         try await sql.raw("""
             INSERT INTO im.room_events
                 (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
             VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: nextSequence), 'membership_changed', \(bind: actorID),
-                    jsonb_build_object(
-                        'event_type', 'membership_changed',
-                        'room_id', \(bind: roomID.uuidString),
-                        'room_sequence', \(bind: nextSequence),
-                        'actor_user_id', \(bind: actorID.uuidString),
-                        'target_user_id', \(bind: targetID.uuidString),
-                        'action', \(bind: command.action.rawValue),
-                        'membership_revision', \(bind: nextRevision),
-                        'owner_user_id', \(bind: group.ownerUserID.uuidString),
-                        'title', \(bind: group.title),
-                        'capacity_class', \(bind: room.capacityClass.rawValue),
-                        'created_at_ms', \(bind: groupCreatedAtMilliseconds),
-                        'server_created_at_ms', \(bind: createdAtMilliseconds)
-                    ), \(bind: nextRevision), \(bind: now))
+                    \(bind: roomPayloadBytes), \(bind: nextRevision), \(bind: now))
             """).run()
         // 公共成员变化已写入房间日志；只给受影响用户发送个人状态，移除后仍能收到。
         try await sql.raw("""
             INSERT INTO im.user_state_event_outbox
                 (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
-            SELECT event_id, \(bind: targetID), 'membership', payload, created_at, created_at, room_id
+            SELECT event_id, \(bind: targetID), 'membership', \(bind: personalPayloadBytes), created_at, created_at, room_id
             FROM im.room_events WHERE event_id = \(bind: eventUUID)
             """).run()
         if writeOperationLedger {

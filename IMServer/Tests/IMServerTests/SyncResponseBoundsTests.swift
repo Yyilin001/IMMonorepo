@@ -9,7 +9,7 @@ struct SyncResponseBoundsTests {
     @Test(arguments: [UInt64(0), 1, UInt64(Int64.max), UInt64(Int64.max) + 1, UInt64.max])
     func recordConstruction(value: UInt64) throws {
         func construct() throws -> SyncRecord {
-            try .init(sequence: value, sourceEventID: .init("event"), projectionKind: "message", payloadJSON: "{}")
+            try .init(sequence: value, sourceEventID: .init("event"), projectionKind: "message", payload: Data([1]))
         }
         if value == 0 || value > UInt64(Int64.max) {
             #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try construct() }
@@ -22,7 +22,7 @@ struct SyncResponseBoundsTests {
     func returnedBounds(field: String, value: UInt64) async throws {
         if field == "record" && (value == 0 || value > UInt64(Int64.max)) {
             #expect(throws: RoomWriteStoreError.corruptPersistenceState) {
-                try SyncRecord(sequence: value, sourceEventID: .init("event"), projectionKind: "message", payloadJSON: "{}")
+                try SyncRecord(sequence: value, sourceEventID: .init("event"), projectionKind: "message", payload: Data([1]))
             }
             return
         }
@@ -30,7 +30,7 @@ struct SyncResponseBoundsTests {
         switch field {
         case "readyGeneration", "record":
             expected = try .ready(generation: field == "readyGeneration" ? value : 1,
-                records: [.init(sequence: field == "record" ? value : 1, sourceEventID: .init("event"), projectionKind: "message", payloadJSON: "{}")],
+                records: [.init(sequence: field == "record" ? value : 1, sourceEventID: .init("event"), projectionKind: "message", payload: Data([1]))],
                 nextSyncToken: .init("token"), receipt: .init("receipt"), hasMore: false)
         case "preparingGeneration": expected = try .resetPreparing(snapshotID: .init("snapshot"), generation: value, retryAfter: 1)
         default: expected = try .resetRequired(snapshotID: .init("snapshot"), generation: field == "resetGeneration" ? value : 1, baseSequence: field == "resetBase" ? value : 0, expiresAt: Date(timeIntervalSince1970: 1000))

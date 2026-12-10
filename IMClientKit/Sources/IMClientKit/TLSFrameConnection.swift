@@ -366,7 +366,8 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
     /// 用户身份由响应构造，上层仍需与账户上下文核对。认证完成后才启动常驻读取任务。
     /// 异常会按本次代际关闭连接，不清理已经替换的新连接。
     public func connectAndAuthenticate(accessToken: String, deviceID: DeviceID, supportedCapabilityProfiles: Set<String>) async throws -> AuthenticatedClientSession {
-        guard !accessToken.isEmpty, !supportedCapabilityProfiles.isEmpty else { throw TLSFrameConnectionError.authenticationFailed }
+        guard !accessToken.isEmpty, !supportedCapabilityProfiles.isEmpty,
+              let deviceBytes = deviceID.wireBytes else { throw TLSFrameConnectionError.authenticationFailed }
         guard connection == nil else { throw TLSFrameConnectionError.connectionFailed }
         let generation = UUID()
         do {
@@ -376,7 +377,7 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
             hello.clientHello = .init()
             hello.clientHello.supportedProtocolVersions = IMProtocolVersion.supportedVersions.sorted().map(UInt32.init)
             hello.clientHello.supportedCapabilityProfiles = Array(supportedCapabilityProfiles).sorted()
-            hello.clientHello.deviceID = deviceID.rawValue
+            hello.clientHello.deviceID = deviceBytes
             hello.clientHello.supportedFrameCompressions = [.zlib]
             hello.clientHello.supportsAuthorPresentationDelta = supportsAuthorPresentationDelta
             hello.clientHello.supportsMessageSendOperations = true
@@ -401,7 +402,7 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
                 authorStreamID = nil
             } else {
                 guard supportsAuthorPresentationDelta, version >= 31,
-                      let streamID = UUID(uuidString: serverHello.authorPresentationStreamID) else {
+                      let streamID = try? UUID(wireBytes: serverHello.authorPresentationStreamID) else {
                     throw TLSFrameConnectionError.invalidHandshake
                 }
                 authorStreamID = streamID
@@ -412,16 +413,16 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
             authenticate.protocolVersion = UInt32(version)
             authenticate.authenticate = .init()
             authenticate.authenticate.accessToken = accessToken
-            authenticate.authenticate.deviceID = deviceID.rawValue
+            authenticate.authenticate.deviceID = deviceBytes
             // Registration cannot publish before this connection's local ceiling is read.
             authenticate.authenticate.presencePublicationSuppressed = true
             let authenticated = try await sendBootstrap(authenticate, version: version, generation: generation)
             guard case .authenticated(let response)? = authenticated.body,
-                  response.deviceID == deviceID.rawValue,
+                  response.deviceID == deviceBytes,
                   response.selectedCapabilityProfile == serverHello.selectedCapabilityProfile,
                   response.selectedFrameCompression == serverHello.selectedFrameCompression,
                   response.authorPresentationStreamID == serverHello.authorPresentationStreamID,
-                  let userID = try? UserID(response.userID)
+                  let userID = try? UserID(wireBytes: response.userID)
             else { throw TLSFrameConnectionError.invalidHandshake }
             try requireGeneration(generation)
             try serverTime.observe(milliseconds: serverHello.serverTimeMs)
@@ -795,31 +796,31 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
         if frame.command == .authorPresentationInterests {
             let interests = try ProtobufFrameCodec.decode(frame).authorPresentationInterests
             guard let view = authorPresentationInbox?.view, view.renewBy > .now,
-                  UUID(uuidString: interests.streamID) == view.streamID,
-                  UUID(uuidString: interests.viewID) == view.viewID else {
+                  (try? UUID(wireBytes: interests.streamID)) == view.streamID,
+                  (try? UUID(wireBytes: interests.viewID)) == view.viewID else {
                 throw TLSFrameConnectionError.unexpectedResponse
             }
         }
         if frame.command == .authorPresentationReceipt {
             let receipt = try ProtobufFrameCodec.decode(frame).authorPresentationReceipt
             guard let view = authorPresentationInbox?.view, view.renewBy > .now,
-                  UUID(uuidString: receipt.streamID) == view.streamID,
-                  UUID(uuidString: receipt.viewID) == view.viewID else {
+                  (try? UUID(wireBytes: receipt.streamID)) == view.streamID,
+                  (try? UUID(wireBytes: receipt.viewID)) == view.viewID else {
                 throw TLSFrameConnectionError.unexpectedResponse
             }
         }
         if frame.command == .authorPresentationEnd {
             let ending = try ProtobufFrameCodec.decode(frame).authorPresentationEnd
             guard let inbox = authorPresentationInbox,
-                  UUID(uuidString: ending.streamID) == inbox.streamID,
-                  UUID(uuidString: ending.viewID) != nil else {
+                  (try? UUID(wireBytes: ending.streamID)) == inbox.streamID,
+                  let endingViewID = try? UUID(wireBytes: ending.viewID) else {
                 throw TLSFrameConnectionError.unexpectedResponse
             }
             // Cancellation can release the subscribe caller before its socket
             // write completes. Retain that operation and order cleanup after it,
             // so the old subscribe cannot arrive after its matching stop.
             let sends = responseWaiters.values.filter {
-                $0.authorView?.viewID == UUID(uuidString: ending.viewID)
+                $0.authorView?.viewID == endingViewID
                     && $0.authorView?.streamID == inbox.streamID
             }.map(\.sendTask)
             for send in sends { await send.value }
@@ -975,7 +976,7 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
                       frame.payload.count <= AuthorPresentationDelta.maximumFrameBytes - Frame.headerLength else {
                     throw TLSFrameConnectionError.unexpectedResponse
                 }
-                try authorPresentationInbox?.accept(delta.payload)
+                try authorPresentationInbox?.accept(delta, byteCount: frame.payload.count)
                 if let waiter = authorPresentationWaiter, let view = authorPresentationInbox?.view {
                     do {
                         if let value = try authorPresentationInbox?.next(for: view) {
@@ -994,8 +995,11 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
                     pendingAvailabilityHint = value
                 }
             case .groupEventAvailable(let hint):
-                let value = try GroupEventAvailabilityHint(
-                    roomID: .init(hint.roomID),
+                guard let roomID = try? RoomID(wireBytes: hint.roomID) else {
+                    throw TLSFrameConnectionError.unexpectedResponse
+                }
+                let value = GroupEventAvailabilityHint(
+                    roomID: roomID,
                     highWatermark: hint.highWatermark,
                     liveEvents: Self.liveGroupEvents(from: hint)
                 )
@@ -1010,10 +1014,18 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
                 try accountRoomInbox.accept(reset)
                 deliverAccountRoomChange()
             case .presenceChanged(let state):
-                let value = try LiveActivityEvent.presence(.init(roomID: .init(state.roomID), targetUserID: .init(state.targetUserID), isOnline: state.isOnline, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000)))
+                guard let roomID = try? RoomID(wireBytes: state.roomID),
+                      let targetUserID = try? UserID(wireBytes: state.targetUserID) else {
+                    throw TLSFrameConnectionError.unexpectedResponse
+                }
+                let value = LiveActivityEvent.presence(.init(roomID: roomID, targetUserID: targetUserID, isOnline: state.isOnline, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000)))
                 acceptLiveActivityEvent(value)
             case .typingStateChanged(let state):
-                let value = try LiveActivityEvent.typing(.init(roomID: .init(state.roomID), userID: .init(state.userID), isTyping: state.isTyping, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000)))
+                guard let roomID = try? RoomID(wireBytes: state.roomID),
+                      let userID = try? UserID(wireBytes: state.userID) else {
+                    throw TLSFrameConnectionError.unexpectedResponse
+                }
+                let value = LiveActivityEvent.typing(.init(roomID: roomID, userID: userID, isTyping: state.isTyping, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000)))
                 acceptLiveActivityEvent(value)
             default:
                 throw TLSFrameConnectionError.unexpectedResponse
@@ -1080,46 +1092,28 @@ public actor TLSFrameConnection: AuthenticatedFrameTransport, SyncAvailabilityHi
             else { return [] }
             return events
         }
-        guard hint.roomSequence <= hint.highWatermark,
-              hint.eventPayload.count + 128 <= GroupEventAvailabilityHint.maximumLiveBytes else { return [] }
-        return Self.liveGroupEvent(
-            sourceEventID: hint.sourceEventID,
-            roomSequence: hint.roomSequence,
-            projectionKind: hint.projectionKind,
-            payload: hint.eventPayload
-        ).map { [$0] } ?? []
+        guard hint.hasSingleEvent,
+              hint.singleEvent.roomSequence <= hint.highWatermark,
+              let single = Self.liveGroupEvent(from: hint.singleEvent),
+              single.payload.count + 128 <= GroupEventAvailabilityHint.maximumLiveBytes
+        else { return [] }
+        return [single]
     }
 
-    /// 把单个 protobuf 群事件委托给可失败的加速事件构造；不解析业务投影载荷。
+    /// 把单个 protobuf 群事件转换为加速事件快照（序列化为确定性二进制载荷）；不执行存储投影。
     private static func liveGroupEvent(from event: IMGroupEvent) -> ClientGroupEvent? {
-        liveGroupEvent(
-            sourceEventID: event.sourceEventID,
-            roomSequence: event.roomSequence,
-            projectionKind: event.projectionKind,
-            payload: event.payload
-        )
-    }
-
-    /// 验证加速事件源身份、正序列、非空类型与载荷，并尝试构造领域事件。
-    ///
-    /// 类型只检查空字符串，不清理空白；失败返回 nil，不能据此推进持久化游标。
-    private static func liveGroupEvent(
-        sourceEventID: String,
-        roomSequence: UInt64,
-        projectionKind: String,
-        payload: Data
-    ) -> ClientGroupEvent? {
-        guard !sourceEventID.isEmpty,
-              roomSequence > 0,
-              !projectionKind.isEmpty,
-              !payload.isEmpty,
-              let sourceEventID = try? EventID(sourceEventID)
+        guard event.roomSequence > 0,
+              event.hasPayload,
+              let sourceEventID = try? EventID(wireBytes: event.sourceEventID),
+              let projectionKind = event.payload.projectionKind,
+              let payloadBytes = try? event.payload.serializedDeterministicData(),
+              !payloadBytes.isEmpty
         else { return nil }
         return try? .init(
             sourceEventID: sourceEventID,
-            roomSequence: roomSequence,
+            roomSequence: event.roomSequence,
             projectionKind: projectionKind,
-            payload: payload
+            payload: payloadBytes
         )
     }
 

@@ -232,7 +232,7 @@ struct NIOGatewayTimerRegressionTests {
     }
 
     private var version: UInt8 { UInt8(IMProtocolVersion.current) }
-    private var deviceID: String { "00000000-0000-0000-0000-000000000f01" }
+    private var deviceID: Data { UUID(uuidString: "00000000-0000-0000-0000-000000000f01")!.wireBytes }
 
     private func makeStream(
         registry: DeviceConnectionRegistry,

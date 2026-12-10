@@ -34,7 +34,7 @@ struct GatewayConnectionDrainTests {
         }
         try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).get()
 
-        let deviceID = "00000000-0000-0000-0000-000000000e01"
+        let deviceID = UUID(uuidString: "00000000-0000-0000-0000-000000000e01")!.wireBytes
         var hello = IMEnvelope()
         hello.requestID = 1
         hello.clientHello.deviceID = deviceID

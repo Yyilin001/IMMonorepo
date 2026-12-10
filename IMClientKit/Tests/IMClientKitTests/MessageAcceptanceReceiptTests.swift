@@ -45,9 +45,9 @@ struct MessageAcceptanceReceiptTests {
         let receipt = try MessageSendOperationReceipt(identity: command.identity, fingerprint: command.fingerprint,
             outcome: .accepted(.init(messageID: .init(uuid: UUID()), roomSequence: 7)), resolvedAtMilliseconds: 1_000_000)
         var response = IMEnvelope()
-        response.messageSendOperationResult = MessageSendOperationWireCodec.encode(result: .receipt(receipt))
+        response.messageSendOperationResult = try MessageSendOperationWireCodec.encode(result: .receipt(receipt))
         switch fault {
-        case "room": response.messageSendOperationResult.receipt.identity.roomID = UUID().uuidString
+        case "room": response.messageSendOperationResult.receipt.identity.roomID = UUID().wireBytes
         case "zero": response.messageSendOperationResult.receipt.accepted.roomSequence = 0
         case "overflow": response.messageSendOperationResult.receipt.accepted.roomSequence = .max
         case "time": response.messageSendOperationResult.receipt.resolvedAtMs = .max

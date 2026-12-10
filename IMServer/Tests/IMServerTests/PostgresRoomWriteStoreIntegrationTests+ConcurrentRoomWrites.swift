@@ -897,9 +897,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await assertSQLSchemaGate(true, on: sql)
             await #expect(throws: (any Error).self) {
                 try await sql.raw("""
-                    INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                    SELECT \(bind: UUID()), room_id, 900, event_type, actor_user_id, payload, 3, created_at
-                    FROM im.room_events WHERE event_type = 'message.edited' AND payload->>'message_revision' = '3'
+                    INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
+                    SELECT \(bind: UUID()), room_id, 900, event_type, actor_user_id, message_id, message_revision, payload, 3, created_at
+                    FROM im.room_events WHERE event_type = 'message.edited' AND message_revision = 3
                     """).run()
             }
             // A current revision without projection state is readable only through its exact immutable edit event.
@@ -921,12 +921,27 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 INSERT INTO im.messages (message_id, room_id, room_sequence, timeline_sequence, sender_user_id, client_message_id, text_body, content_revision, created_at)
                 VALUES (\(bind: legacy), \(bind: roomUUID), 100, 100, \(bind: senderUUID), \(bind: UUID()), 'legacy current', 2, \(bind: now))
                 """).run()
+            let legacyAcceptedPayload = try TestWirePayloads.roomAcceptedData(
+                roomID: roomUUID,
+                messageID: legacy,
+                roomSequence: 100,
+                timelineSequence: 100,
+                senderUserID: senderUUID,
+                text: "legacy current"
+            )
+            let legacyEditedPayload = try TestWirePayloads.roomEditedData(
+                roomID: roomUUID,
+                roomSequence: 101,
+                messageID: legacy,
+                messageRevision: 2,
+                text: "legacy current"
+            )
             try await sql.raw("""
-                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
+                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
                 VALUES (\(bind: UUID()), \(bind: roomUUID), 100, 'message.accepted', \(bind: senderUUID),
-                        jsonb_build_object('message_id', \(bind: legacy.uuidString)), 0, \(bind: now)),
+                        \(bind: legacy), 1, \(bind: legacyAcceptedPayload), 0, \(bind: now)),
                        (\(bind: UUID()), \(bind: roomUUID), 101, 'message.edited', \(bind: senderUUID),
-                        jsonb_build_object('message_id', \(bind: legacy.uuidString), 'room_id', \(bind: roomUUID.uuidString), 'message_revision', 2), 3, \(bind: now))
+                        \(bind: legacy), 2, \(bind: legacyEditedPayload), 3, \(bind: now))
                 """).run()
             try await sql.raw("UPDATE im.rooms SET room_sequence = 101, timeline_sequence = 100 WHERE room_id = \(bind: roomUUID)").run()
             try await check(false, revision: 2, body: "legacy current", messageID: .init(legacy.uuidString))
@@ -939,25 +954,39 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 INSERT INTO im.messages (message_id, room_id, room_sequence, timeline_sequence, sender_user_id, client_message_id, text_body, content_revision, created_at)
                 VALUES (\(bind: missing), \(bind: roomUUID), 110, 110, \(bind: senderUUID), \(bind: UUID()), 'unproven body', 2, \(bind: now))
                 """).run()
+            let missingAcceptedPayload = try TestWirePayloads.roomAcceptedData(
+                roomID: roomUUID,
+                messageID: missing,
+                roomSequence: 110,
+                timelineSequence: 110,
+                senderUserID: senderUUID,
+                text: "unproven body"
+            )
             try await sql.raw("""
-                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: UUID()), \(bind: roomUUID), 110, 'message.accepted', \(bind: senderUUID), jsonb_build_object('message_id', \(bind: missing.uuidString)), 0, \(bind: now))
+                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
+                VALUES (\(bind: UUID()), \(bind: roomUUID), 110, 'message.accepted', \(bind: senderUUID), \(bind: missing), 1, \(bind: missingAcceptedPayload), 0, \(bind: now))
                 """).run()
             try await installSyntheticAcceptance(missing)
             try await check(false, revision: 2, body: "unproven body", messageID: .init(missing.uuidString))
+            let invalidEditPayload = try TestWirePayloads.roomEditedData(
+                roomID: UUID(),
+                roomSequence: 111,
+                messageID: missing,
+                messageRevision: 1
+            )
             await #expect(throws: PSQLError.self) {
                 try await sql.raw("""
-                    INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
+                    INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
                     VALUES (\(bind: UUID()), \(bind: roomUUID), 111, 'message.edited', \(bind: senderUUID),
-                            jsonb_build_object('message_id', \(bind: missing.uuidString), 'room_id', \(bind: UUID().uuidString), 'message_revision', 2), 3, \(bind: now))
+                            \(bind: missing), 1, \(bind: invalidEditPayload), 3, \(bind: now))
                     """).run()
             }
             try await check(false, revision: 2, body: "unproven body", messageID: .init(missing.uuidString))
             // The predicate must remain a point lookup as room history grows.
             try await sql.raw("""
-                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
+                INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
                 SELECT md5('audience-event-' || n)::uuid, \(bind: roomUUID), 1000 + 2*n, 'message.edited', \(bind: senderUUID),
-                       jsonb_build_object('message_id', md5('audience-message-' || n)::uuid::text, 'room_id', \(bind: roomUUID.uuidString), 'message_revision', 2), 3, \(bind: now)
+                       md5('audience-message-' || n)::uuid, 2, '\\x01'::bytea, 3, \(bind: now)
                 FROM generate_series(1, 2000) AS input(n)
                 """).run()
             try await sql.raw("UPDATE im.rooms SET room_sequence = 5000 WHERE room_id = \(bind: roomUUID)").run()
@@ -1202,12 +1231,20 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await check(false, messageID: .init(orphan.uuidString))
                 // A same-sequence accepted event for another identity is also
                 // insufficient. No append-only trigger is disabled or altered.
+                let otherMessageID = UUID()
+                let otherPayload = try TestWirePayloads.roomAcceptedData(
+                    roomID: roomUUID,
+                    messageID: otherMessageID,
+                    roomSequence: 100,
+                    timelineSequence: 100,
+                    senderUserID: senderUUID
+                )
                 try await sql.raw("""
                     INSERT INTO im.room_events
                         (event_id, room_id, room_sequence, event_type, actor_user_id,
-                         payload, committed_membership_revision, created_at)
+                         message_id, message_revision, payload, committed_membership_revision, created_at)
                     VALUES (\(bind: UUID()), \(bind: roomUUID), 100, 'message.accepted',
-                            \(bind: senderUUID), jsonb_build_object('message_id', \(bind: UUID().uuidString)::text),
+                            \(bind: senderUUID), \(bind: otherMessageID), 1, \(bind: otherPayload),
                             3, \(bind: now))
                     """).run()
                 try await check(false, messageID: .init(orphan.uuidString))

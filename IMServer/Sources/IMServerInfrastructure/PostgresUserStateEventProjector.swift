@@ -25,17 +25,17 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
     /// 来源载荷始终用作去重身份。重试会返回首次提交的投影，
     /// 即使调用方此时解析出不同的策略也一样。
     func projectResolved(_ event: UserStateEvent, projectionPayload: Data? = nil, notification: RoomDispatchFact? = nil) async throws -> UserStateEventProjection {
-        let payload: String
+        let resolvedPayload: Data
         if let projectionPayload {
-            payload = try UserStateEvent(sourceEventID: event.sourceEventID, userID: event.userID,
-                kind: event.kind, payload: projectionPayload, createdAt: event.createdAtTimestamp).payloadJSON
+            resolvedPayload = try UserStateEvent(sourceEventID: event.sourceEventID, userID: event.userID,
+                kind: event.kind, payload: projectionPayload, createdAt: event.createdAtTimestamp).payload
         } else {
-            payload = event.payloadJSON
+            resolvedPayload = event.payload
         }
-        return try await project(event, projectionPayloadJSON: payload, notification: notification)
+        return try await project(event, projectionPayload: resolvedPayload, notification: notification)
     }
 
-    private func project(_ event: UserStateEvent, projectionPayloadJSON: String, notification: RoomDispatchFact?) async throws -> UserStateEventProjection {
+    private func project(_ event: UserStateEvent, projectionPayload: Data, notification: RoomDispatchFact?) async throws -> UserStateEventProjection {
         guard let user = event.userID.uuidValue, let source = event.sourceEventID.uuidValue else {
             throw UserStateEventError.invalidEvent
         }
@@ -54,27 +54,27 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
             guard checkpoint != nil else { throw UserStateEventError.corruptPersistenceState }
             if event.kind == .roomHead {
                 return try await projectAccountRoomHeadUnderLock(event, user: user, source: source,
-                    projectionPayloadJSON: projectionPayloadJSON, notification: notification, sql: sql)
+                    projectionPayload: projectionPayload, notification: notification, sql: sql)
             }
             let inserted = try await sql.raw("""
                 INSERT INTO \(unsafeRaw: table("user_state_event_receipts"))
                     (user_id, source_event_id, projection_kind, payload, projection_payload, source_created_at)
                 VALUES (\(bind: user), \(bind: source), \(bind: event.kind.rawValue),
-                        \(bind: event.payloadJSON)::jsonb, \(bind: projectionPayloadJSON)::jsonb, \(bind: event.createdAtTimestamp))
+                        \(bind: event.payload), \(bind: projectionPayload), \(bind: event.createdAtTimestamp))
                 ON CONFLICT (user_id, source_event_id, projection_kind) DO NOTHING
                 RETURNING user_id
                 """).first(decoding: UserStateEventUserRow.self) != nil
             if !inserted {
                 guard let prior = try await sql.raw("""
-                    SELECT user_sync_sequence AS sequence, projection_payload::text AS projection_payload_json,
-                           payload = \(bind: event.payloadJSON)::jsonb AS matches
+                    SELECT user_sync_sequence AS sequence, COALESCE(projection_payload, payload) AS projection_payload,
+                           payload = \(bind: event.payload) AS matches
                     FROM \(unsafeRaw: table("user_state_event_receipts"))
                     WHERE user_id = \(bind: user) AND source_event_id = \(bind: source)
                       AND projection_kind = \(bind: event.kind.rawValue)
                     """).first(decoding: UserStateEventReceiptRow.self), let sequence = prior.sequence, sequence > 0
                 else { throw UserStateEventError.corruptPersistenceState }
                 guard prior.matches else { throw UserStateEventError.identityConflict }
-                return UserStateEventProjection(sequence: UInt64(sequence), payloadJSON: prior.projectionPayloadJSON)
+                return UserStateEventProjection(sequence: UInt64(sequence), payload: prior.projectionPayload)
             }
             let sequence: Int64
             guard let row = try await sql.raw("""
@@ -91,13 +91,13 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
                 INSERT INTO \(unsafeRaw: table("user_sync_log"))
                     (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at)
                 VALUES (\(bind: user), \(bind: sequence), \(bind: source), \(bind: event.kind.rawValue),
-                        \(bind: projectionPayloadJSON)::jsonb, \(bind: event.createdAtTimestamp))
+                        \(bind: projectionPayload), \(bind: event.createdAtTimestamp))
                 ON CONFLICT (user_id, user_sync_sequence) DO NOTHING
                 """).run()
             guard let occupying = try await sql.raw("""
                 SELECT source_event_id = \(bind: source)
                        AND projection_kind = \(bind: event.kind.rawValue)
-                       AND payload = \(bind: projectionPayloadJSON)::jsonb AS matches
+                       AND payload = \(bind: projectionPayload) AS matches
                 FROM \(unsafeRaw: table("user_sync_log"))
                 WHERE user_id = \(bind: user) AND user_sync_sequence = \(bind: sequence)
                 """).first(decoding: UserStateEventOccupantRow.self), occupying.matches
@@ -108,7 +108,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
                 WHERE user_id = \(bind: user) AND source_event_id = \(bind: source)
                   AND projection_kind = \(bind: event.kind.rawValue)
                 """).run()
-            return UserStateEventProjection(sequence: UInt64(sequence), payloadJSON: projectionPayloadJSON)
+            return UserStateEventProjection(sequence: UInt64(sequence), payload: projectionPayload)
         }
     }
 
@@ -116,18 +116,18 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
     /// the account sequence and persist all effects in one statement; this does
     /// not batch room writes or acknowledge before the target transaction commits.
     private func projectAccountRoomHeadUnderLock(_ event: UserStateEvent, user: UUID, source: UUID,
-        projectionPayloadJSON: String, notification: RoomDispatchFact?, sql: any SQLDatabase
+        projectionPayload: Data, notification: RoomDispatchFact?, sql: any SQLDatabase
     ) async throws -> UserStateEventProjection {
         if let prior = try await sql.raw("""
-            SELECT user_sync_sequence AS sequence, COALESCE(projection_payload, payload)::text AS projection_payload_json,
-                   payload = \(bind: event.payloadJSON)::jsonb AS matches
+            SELECT user_sync_sequence AS sequence, COALESCE(projection_payload, payload) AS projection_payload,
+                   payload = \(bind: event.payload) AS matches
             FROM \(unsafeRaw: table("user_state_event_receipts"))
             WHERE user_id = \(bind: user) AND source_event_id = \(bind: source)
               AND projection_kind = \(bind: event.kind.rawValue)
             """).first(decoding: UserStateEventReceiptRow.self) {
             guard prior.matches else { throw UserStateEventError.identityConflict }
             guard let sequence = prior.sequence, sequence > 0 else { throw UserStateEventError.corruptPersistenceState }
-            return .init(sequence: UInt64(sequence), payloadJSON: prior.projectionPayloadJSON)
+            return .init(sequence: UInt64(sequence), payload: prior.projectionPayload)
         }
         var statement: SQLQueryString = """
             WITH allocated AS (
@@ -142,8 +142,8 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
                     (user_id, source_event_id, projection_kind, payload, projection_payload,
                      source_created_at, user_sync_sequence)
                 SELECT \(bind: user), \(bind: source), \(bind: event.kind.rawValue),
-                       \(bind: event.payloadJSON)::jsonb,
-                       NULLIF(\(bind: projectionPayloadJSON)::jsonb, \(bind: event.payloadJSON)::jsonb),
+                       \(bind: event.payload),
+                       NULLIF(\(bind: projectionPayload), \(bind: event.payload)),
                        \(bind: event.createdAtTimestamp), next_sequence FROM allocated
                 RETURNING user_id, source_event_id, projection_kind,
                           COALESCE(projection_payload, payload) AS projection_payload, user_sync_sequence
@@ -180,7 +180,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
         guard let result = try await sql.raw(statement).first(decoding: UserStateEventSequenceRow.self), result.sequence > 0 else {
             throw UserStateEventError.corruptPersistenceState
         }
-        return .init(sequence: UInt64(result.sequence), payloadJSON: projectionPayloadJSON)
+        return .init(sequence: UInt64(result.sequence), payload: projectionPayload)
     }
 
     private func table(_ name: String) -> String { "\"\(schema)\".\"\(name)\"" }
@@ -193,10 +193,10 @@ private struct UserStateEventUserRow: Decodable {
 private struct UserStateEventReceiptRow: Decodable {
     let sequence: Int64?
     let matches: Bool
-    let projectionPayloadJSON: String
+    let projectionPayload: Data
     enum CodingKeys: String, CodingKey {
         case sequence, matches
-        case projectionPayloadJSON = "projection_payload_json"
+        case projectionPayload = "projection_payload"
     }
 }
 private struct UserStateEventSequenceRow: Decodable { let sequence: Int64 }
@@ -207,5 +207,5 @@ private struct UserStateEventOccupantRow: Decodable { let matches: Bool }
 /// 已提交的目标结果，包含不可变的首次策略解析结果。
 struct UserStateEventProjection: Sendable {
     let sequence: UInt64
-    let payloadJSON: String
+    let payload: Data
 }

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -26,11 +27,11 @@ struct MemberRoleRecoveryTests {
         _ = try await store.apply(.init(generation: 1, records: [grant], nextSyncToken: .init("grant"),
             receipt: .init("grant"), hasMore: false, capabilityProfile: "base"))
         let role = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 1,
-            projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: [
+            projectionKind: "group_capability", payload: testRoomEventPayloadData([
                 "event_type": "group.member_role_changed", "room_id": Self.room.rawValue.lowercased(),
                 "target_user_id": Self.member.rawValue.lowercased(), "role": "admin", "membership_revision": roleRevision]))
         let removal = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "membership", payload: Self.membership(user: Self.member, action: "remove", revision: 3))
+            projectionKind: "membership", payload: Self.membership(user: Self.member, action: "remove", revision: 3, isRoomEvent: true))
         _ = try await store.applyGroupEventPage(.init(roomID: Self.room, events: [role, removal], nextRoomSequence: 2, hasMore: false))
         #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_member_roles") } == (roleRevision < 3 ? 0 : 1))
         #expect(try await store.roomProfile(roomID: Self.room)?.membershipRevision == UInt64(max(viewerRevision, 3)))
@@ -53,10 +54,10 @@ struct MemberRoleRecoveryTests {
             let conflictingPage = try ClientGroupEventPage(roomID: Self.room, events: [stale], nextRoomSequence: 3, hasMore: false)
             await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await reopened.applyGroupEventPage(conflictingPage) }
             #expect(try await reopened.groupEventCursor(roomID: Self.room) == 2)
-            var olderPayload = try #require(JSONSerialization.jsonObject(with: role.payload) as? [String: Any])
-            olderPayload["membership_revision"] = 1
             let older = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 3,
-                projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: olderPayload))
+                projectionKind: "group_capability", payload: testRoomEventPayloadData([
+                    "event_type": "group.member_role_changed", "room_id": Self.room.rawValue.lowercased(),
+                    "target_user_id": Self.member.rawValue.lowercased(), "role": "admin", "membership_revision": 1]))
             _ = try await reopened.applyGroupEventPage(.init(roomID: Self.room, events: [older], nextRoomSequence: 3, hasMore: false))
             #expect(try await reopened.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_member_roles") } == 0)
         }
@@ -74,7 +75,7 @@ struct MemberRoleRecoveryTests {
             "target_user_id": Self.member.rawValue, "role": "admin", "membership_revision": 2, "room_sequence": 1]
         func event(_ payload: [String: Any], sequence: UInt64) throws -> ClientGroupEvent {
             try .init(sourceEventID: .init(uuid: UUID()), roomSequence: sequence,
-                projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: payload))
+                projectionKind: "group_capability", payload: testRoomEventPayloadData(payload))
         }
         var sequence: UInt64 = 1
         if scenario == "conflict" {
@@ -105,12 +106,12 @@ struct MemberRoleRecoveryTests {
         let store = try GRDBLocalSyncStore(databaseURL: url, installationBinding: binding, userID: Self.viewer)
         func role(_ revision: Int, _ sequence: UInt64) throws -> ClientGroupEvent {
             try .init(sourceEventID: .init(uuid: UUID()), roomSequence: sequence, projectionKind: "group_capability",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "group.member_role_changed",
+                payload: testRoomEventPayloadData(["event_type": "group.member_role_changed",
                     "room_id": Self.room.rawValue, "target_user_id": Self.member.rawValue,
                     "role": "admin", "membership_revision": revision]))
         }
         let change = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "membership", payload: Self.membership(user: Self.member, action: action, revision: 3))
+            projectionKind: "membership", payload: Self.membership(user: Self.member, action: action, revision: 3, isRoomEvent: true))
         _ = try await store.applyGroupEventPage(.init(roomID: Self.room, events: [role(2, 1), change], nextRoomSequence: 2, hasMore: false))
         #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_member_roles") } == 0)
         try await store.close()
@@ -144,9 +145,9 @@ struct MemberRoleRecoveryTests {
         var payload: [String: Any] = ["event_type": "group.member_role_changed", "room_id": Self.room.rawValue,
             "target_user_id": Self.member.rawValue, "role": "admin", "membership_revision": 2]
         let role = try ClientGroupEvent(sourceEventID: source, roomSequence: 1,
-            projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: payload))
+            projectionKind: "group_capability", payload: testRoomEventPayloadData(payload))
         let removal = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2,
-            projectionKind: "membership", payload: Self.membership(user: Self.member, action: "remove", revision: 3))
+            projectionKind: "membership", payload: Self.membership(user: Self.member, action: "remove", revision: 3, isRoomEvent: true))
         _ = try await store.applyGroupEventPage(.init(roomID: Self.room, events: [role, removal], nextRoomSequence: 2, hasMore: false))
         if scenario == "payload" { payload["role"] = "member" }
         if scenario == "sequence" { payload["room_sequence"] = 3 }
@@ -159,7 +160,7 @@ struct MemberRoleRecoveryTests {
         // Personal reset preserves both the role and its later removal from
         // the room log. Replaying its old role must not resurrect that member.
         let replay = try ClientGroupEvent(sourceEventID: scenario == "source" ? .init(uuid: UUID()) : source,
-            roomSequence: 1, projectionKind: "group_capability", payload: JSONSerialization.data(withJSONObject: payload))
+            roomSequence: 1, projectionKind: "group_capability", payload: testRoomEventPayloadData(payload))
         let page = try ClientGroupEventPage(roomID: Self.room, events: [replay], nextRoomSequence: 2, hasMore: false)
         let before = try await store.cursor()
         if scenario == "stale" {
@@ -188,7 +189,7 @@ struct MemberRoleRecoveryTests {
             installationBinding: .init(value: UUID()), userID: Self.viewer)
         func record(_ revision: Int) throws -> ClientGroupEvent {
             try .init(sourceEventID: .init(uuid: UUID()), roomSequence: UInt64(revision), projectionKind: "group_capability",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "group.member_role_changed",
+                payload: testRoomEventPayloadData(["event_type": "group.member_role_changed",
                     "room_id": Self.room.rawValue, "target_user_id": Self.member.rawValue,
                     "role": "admin", "membership_revision": revision, "room_sequence": revision]))
         }
@@ -277,12 +278,12 @@ struct MemberRoleRecoveryTests {
         let grant = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "membership",
             payload: Self.membership(user: Self.viewer, action: "add", revision: 1))
         let role = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 10, projectionKind: "group_capability",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "group.member_role_changed", "room_id": Self.room.rawValue,
+            payload: testRoomEventPayloadData(["event_type": "group.member_role_changed", "room_id": Self.room.rawValue,
                 "target_user_id": Self.member.rawValue, "role": "admin", "membership_revision": 2, "room_sequence": 10]))
         _ = try await store.apply(.init(generation: 1, records: [grant], nextSyncToken: .init("members"), receipt: .init("members"), hasMore: false, capabilityProfile: "base"))
         _ = try await store.applyGroupEventPage(.init(roomID: Self.room, events: [role], nextRoomSequence: 10, hasMore: false))
         let removal = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 20, projectionKind: "membership",
-            payload: Self.membership(user: Self.member, action: "remove", revision: 3))
+            payload: Self.membership(user: Self.member, action: "remove", revision: 3, isRoomEvent: true))
         _ = try await store.applyGroupEventPage(.init(roomID: Self.room, events: [removal], nextRoomSequence: 20, hasMore: false))
         let manifest = try await Self.importSnapshot(store, items: [
             .init(key: .init(projectionKind: "room", entityKey: Self.room.rawValue), sourceEventID: grant.sourceEventID, sequence: 1, payload: grant.payload)
@@ -334,13 +335,24 @@ struct MemberRoleRecoveryTests {
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "client.sqlite"), installationBinding: .init(value: UUID()), userID: Self.viewer)
         let grant = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "membership", payload: Self.membership(user: Self.viewer, action: "add", revision: 1))
         _ = try await store.apply(.init(generation: 1, records: [grant], nextSyncToken: .init("grant"), receipt: .init("grant"), hasMore: false, capabilityProfile: "base"))
-        var payload: [String: Any] = ["event_type": "group.ownership_transferred", "action": "transfer", "room_id": Self.room.rawValue,
-            "owner_user_id": Self.member.rawValue, "previous_owner_user_id": Self.viewer.rawValue,
-            "actor_user_id": Self.viewer.rawValue, "membership_revision": 2, "room_sequence": 1,
-            "title": "Recovery", "capacity_class": "standard", "created_at_ms": 1000, "server_created_at_ms": 2000]
-        let data = try JSONSerialization.data(withJSONObject: payload), source = EventID(uuid: UUID())
-        let personal = try ClientSyncRecord(sequence: 2, sourceEventID: source, projectionKind: "membership", payload: data)
-        let page = try ClientGroupEventPage(roomID: Self.room, events: [.init(sourceEventID: source, roomSequence: 1, projectionKind: "membership", payload: data)], nextRoomSequence: 1, hasMore: false)
+        var transfer = IMGroupOwnershipTransferredPayload()
+        transfer.roomID = try Self.room.requireWireBytes()
+        transfer.ownerUserID = try Self.member.requireWireBytes()
+        transfer.previousOwnerUserID = try Self.viewer.requireWireBytes()
+        transfer.actorUserID = try Self.viewer.requireWireBytes()
+        transfer.membershipRevision = 2
+        transfer.roomSequence = 1
+        transfer.title = "Recovery"
+        transfer.capacityClass = .standard
+        transfer.createdAtMs = 1000
+        transfer.serverCreatedAtMs = 2000
+        var personalTransfer = IMPersonalSyncPayload()
+        personalTransfer.ownershipTransferred = transfer
+        var roomTransfer = IMRoomEventPayload()
+        roomTransfer.ownershipTransferred = transfer
+        let source = EventID(uuid: UUID())
+        let personal = try ClientSyncRecord(sequence: 2, sourceEventID: source, projectionKind: "membership", payload: personalTransfer.serializedDeterministicData())
+        let page = try ClientGroupEventPage(roomID: Self.room, events: [.init(sourceEventID: source, roomSequence: 1, projectionKind: "membership", payload: roomTransfer.serializedDeterministicData())], nextRoomSequence: 1, hasMore: false)
         if personalFirst { _ = try await store.apply(.init(generation: 1, records: [personal], nextSyncToken: .init("transfer"), receipt: .init("transfer"), hasMore: false, capabilityProfile: "base")) }
         _ = try await store.applyGroupEventPage(page)
         if !personalFirst { _ = try await store.apply(.init(generation: 1, records: [personal], nextSyncToken: .init("transfer"), receipt: .init("transfer"), hasMore: false, capabilityProfile: "base")) }
@@ -353,10 +365,18 @@ struct MemberRoleRecoveryTests {
         try await store.activateAcknowledgedSnapshot(manifest)
         #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_member_roles") } == 2)
         #expect(try await store.roomProfile(roomID: Self.room)?.ownerUserID == Self.member)
-        payload["event_type"] = "group.dissolved"; payload["action"] = "dissolve"
-        payload["actor_user_id"] = Self.member.rawValue; payload["previous_owner_user_id"] = Self.member.rawValue
-        payload["membership_revision"] = 3; payload["room_sequence"] = 2; payload["server_created_at_ms"] = 3000
-        let dissolution = try ClientSyncRecord(sequence: 11, sourceEventID: .init(uuid: UUID()), projectionKind: "membership", payload: JSONSerialization.data(withJSONObject: payload))
+        var dissolved = IMPersonalSyncPayload()
+        dissolved.groupDissolved.roomID = try Self.room.requireWireBytes()
+        dissolved.groupDissolved.ownerUserID = try Self.member.requireWireBytes()
+        dissolved.groupDissolved.previousOwnerUserID = try Self.member.requireWireBytes()
+        dissolved.groupDissolved.actorUserID = try Self.member.requireWireBytes()
+        dissolved.groupDissolved.membershipRevision = 3
+        dissolved.groupDissolved.roomSequence = 2
+        dissolved.groupDissolved.title = "Recovery"
+        dissolved.groupDissolved.capacityClass = .standard
+        dissolved.groupDissolved.createdAtMs = 1000
+        dissolved.groupDissolved.serverCreatedAtMs = 3000
+        let dissolution = try ClientSyncRecord(sequence: 11, sourceEventID: .init(uuid: UUID()), projectionKind: "membership", payload: dissolved.serializedDeterministicData())
         _ = try await store.apply(.init(generation: 2, records: [dissolution], nextSyncToken: .init("closed"), receipt: .init("closed"), hasMore: false, capabilityProfile: "base"))
         #expect(try await store.roomProfile(roomID: Self.room) == nil)
         #expect(try await store.databasePool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM group_member_roles") } == 0)
@@ -385,10 +405,25 @@ struct MemberRoleRecoveryTests {
         return manifest
     }
 
-    private static func membership(user: UserID, action: String, revision: Int) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-            "target_user_id": user.rawValue, "action": action, "membership_revision": revision,
-            "title": "Recovery", "owner_user_id": viewer.rawValue, "capacity_class": "standard",
-            "created_at_ms": 1000, "server_created_at_ms": revision * 1000])
+    private static func membership(user: UserID, action: String, revision: Int, isRoomEvent: Bool = false) throws -> Data {
+        var m = IMGroupMembershipChangedPayload()
+        m.roomID = try room.requireWireBytes()
+        m.targetUserID = try user.requireWireBytes()
+        m.action = action == "add" ? .add : (action == "remove" ? .remove : .UNRECOGNIZED(999))
+        m.membershipRevision = UInt64(revision)
+        m.title = "Recovery"
+        m.ownerUserID = try viewer.requireWireBytes()
+        m.capacityClass = .standard
+        m.createdAtMs = 1000
+        m.serverCreatedAtMs = Int64(revision * 1000)
+        if isRoomEvent {
+            var wire = IMRoomEventPayload()
+            wire.membershipChanged = m
+            return try wire.serializedDeterministicData()
+        } else {
+            var wire = IMPersonalSyncPayload()
+            wire.membershipChanged = m
+            return try wire.serializedDeterministicData()
+        }
     }
 }

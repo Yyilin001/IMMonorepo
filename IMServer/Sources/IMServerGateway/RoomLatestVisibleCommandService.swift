@@ -18,7 +18,7 @@ public struct RoomLatestVisibleCommandService: Sendable {
             throw RoomRecoveryReadError.invalidRequest
         }
         let ids = try request.roomIds.map { raw -> RoomID in
-            guard let uuid = UUID(uuidString: raw) else { throw RoomRecoveryReadError.invalidRequest }
+            guard let uuid = try? UUID(wireBytes: raw) else { throw RoomRecoveryReadError.invalidRequest }
             return .init(uuid: uuid)
         }
         guard Set(ids).count == ids.count else { throw RoomRecoveryReadError.invalidRequest }
@@ -26,9 +26,10 @@ public struct RoomLatestVisibleCommandService: Sendable {
         try Task.checkCancellation()
         guard Set(values.keys) == Set(ids) else { throw RoomRecoveryReadError.corruptPersistence }
         var response = IMEnvelope()
-        response.roomLatestVisibleBatchResult.rooms = ids.map { id in
+        response.roomLatestVisibleBatchResult.rooms = try ids.map { id in
+            guard let roomBytes = id.wireBytes else { throw RoomRecoveryReadError.invalidRequest }
             var item = IMRoomLatestVisibleResult()
-            item.roomID = id.rawValue; item.retry.retryAfterSeconds = 1
+            item.roomID = roomBytes; item.retry.retryAfterSeconds = 1
             return item
         }
         guard try response.serializedData().count <= maximumResponseBytes else { throw RoomRecoveryReadError.invalidRequest }
@@ -46,8 +47,10 @@ public struct RoomLatestVisibleCommandService: Sendable {
                 if let message = snapshot.latest {
                     let milliseconds = (message.createdAt.timeIntervalSince1970 * 1000).rounded(.down)
                     guard milliseconds.isFinite, milliseconds >= Double(Int64.min), milliseconds < Double(Int64.max),
-                          message.mediaCount <= Int(UInt32.max) else { throw RoomRecoveryReadError.corruptPersistence }
-                    wire.latest.messageID = message.id.rawValue; wire.latest.senderUserID = message.senderID.rawValue
+                          message.mediaCount <= Int(UInt32.max),
+                          let messageBytes = message.id.wireBytes,
+                          let senderBytes = message.senderID.wireBytes else { throw RoomRecoveryReadError.corruptPersistence }
+                    wire.latest.messageID = messageBytes; wire.latest.senderUserID = senderBytes
                     wire.latest.roomSequence = message.sequence; wire.latest.messageRevision = message.revision
                     wire.latest.preview = message.preview; wire.latest.mediaCount = UInt32(message.mediaCount)
                     wire.latest.createdAtMs = Int64(milliseconds)

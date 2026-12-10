@@ -44,14 +44,20 @@ extension GRDBLocalSyncStore {
             return try resourcePresentationWireFixture(room: command.roomID.rawValue, media: presentation.mediaID.rawValue,
                 contentType: presentation.contentType, bytes: presentation.byteCount, descriptor: descriptor)
         }
+        let payload = try testRoomEventPayloadData([
+            "event_type": "message.accepted",
+            "message_id": accepted.messageID.rawValue,
+            "room_id": command.roomID.rawValue,
+            "room_sequence": accepted.roomSequence,
+            "message_revision": 1,
+            "sender_user_id": command.senderUserID.rawValue,
+            "text": command.text,
+            "media_ids": command.media.map { $0.mediaID.rawValue },
+            "media_presentations": presentationWire,
+            "server_created_at_ms": 1750000000000
+        ])
         let event = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: accepted.roomSequence, projectionKind: "message",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                "message_id": accepted.messageID.rawValue, "room_id": command.roomID.rawValue,
-                "room_sequence": accepted.roomSequence, "message_revision": 1,
-                "sender_user_id": command.senderUserID.rawValue, "text": command.text,
-                "media_ids": command.media.map { $0.mediaID.rawValue },
-                "media_presentations": presentationWire,
-                "server_created_at_ms": 1750000000000]))
+            payload: payload)
         _ = try applyGroupEventPage(.init(roomID: command.roomID, events: [event],
             nextRoomSequence: accepted.roomSequence, hasMore: false))
     }

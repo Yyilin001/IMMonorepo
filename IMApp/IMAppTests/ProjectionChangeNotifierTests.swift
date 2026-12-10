@@ -178,7 +178,7 @@ struct ProjectionChangeNotifierTests {
     private func applyRoomMessage(_ local: GRDBLocalSyncStore, sequence: UInt64, payload: [String: Any]) async throws {
         let room = try RoomID(#require(payload["room_id"] as? String))
         let record = try ClientGroupEvent(sourceEventID: .init(UUID().uuidString), roomSequence: sequence,
-            projectionKind: "message", payload: JSONSerialization.data(withJSONObject: payload))
+            projectionKind: "message", payload: testRoomEventPayloadData(payload))
         _ = try await local.applyGroupEventPage(.init(roomID: room, events: [record], nextRoomSequence: sequence, hasMore: false))
     }
 }

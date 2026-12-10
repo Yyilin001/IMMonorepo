@@ -32,7 +32,7 @@ struct GatewayRecoveryOutboundTests {
                 } onCancel: { cancelled.mark() }
             }))
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
+        hello.clientHello.deviceID = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
@@ -87,17 +87,18 @@ struct GatewayRecoveryOutboundTests {
                 return result
             }))
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
+        hello.clientHello.deviceID = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
         var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
         auth.authenticate.accessToken = "opaque"; auth.authenticate.deviceID = hello.clientHello.deviceID
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(auth, frameVersion: version), limits: limits))
-        await stream.sendRealtimeCoverage(scope: .directory, scopeID: "user-a", scopeGeneration: 1,
+        let directoryScopeID = "00000000-0000-0000-0000-000000000a01"
+        await stream.sendRealtimeCoverage(scope: .directory, scopeID: directoryScopeID, scopeGeneration: 1,
             ready: false, reason: .installing, scopePermit: { enqueue in enqueue(); return true })
         await selected.wait()
-        await stream.sendRealtimeCoverage(scope: .directory, scopeID: "user-a", scopeGeneration: 1,
+        await stream.sendRealtimeCoverage(scope: .directory, scopeID: directoryScopeID, scopeGeneration: 1,
             ready: true, reason: .unspecified, confirms: { true },
             scopePermit: { enqueue in enqueue(); return true }, onReadyAdmitted: { readyAdmitted.mark() })
         #expect(!readyAdmitted.isMarked)
@@ -126,7 +127,7 @@ struct GatewayRecoveryOutboundTests {
         #expect(await stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in },
             scopedNotificationWriter: { recorder.write($0) }))
         var hello = IMEnvelope(); hello.requestID = 1
-        hello.clientHello.deviceID = "00000000-0000-0000-0000-000000000A02"
+        hello.clientHello.deviceID = UUID(uuidString: "00000000-0000-0000-0000-000000000A02")!.wireBytes
         hello.clientHello.supportedProtocolVersions = [UInt32(version)]
         hello.clientHello.supportedCapabilityProfiles = ["base"]
         _ = try await stream.receive(FrameCodec.encode(ServerProtobufFrameCodec.encode(hello, frameVersion: 0), limits: limits))
@@ -261,7 +262,7 @@ private final class RecoveryOutboundWireRecorder: Sendable {
 private struct RecoveryOutboundAuthenticator: GatewayAuthenticator {
     var expiresAt: Date? = nil
     func authenticateSession(accessToken: String, deviceID: DeviceID) async throws -> GatewayAuthentication {
-        try .init(userID: .init("user-a"), expiresAt: expiresAt)
+        try .init(userID: .init("00000000-0000-0000-0000-000000000a01"), expiresAt: expiresAt)
     }
 }
 

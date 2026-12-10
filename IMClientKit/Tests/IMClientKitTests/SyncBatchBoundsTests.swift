@@ -1,6 +1,7 @@
 import Foundation
 import IMClientKit
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
 struct SyncBatchBoundsTests {
@@ -40,9 +41,9 @@ private actor BatchBoundsWire: AuthenticatedFrameTransport {
         response.syncBatch.capabilityProfile = "base"
         var record = IMSyncRecord()
         record.userSyncSequence = sequence
-        record.sourceEventID = UUID().uuidString
-        record.projectionKind = "message"
-        record.payload = Data("{}".utf8)
+        record.sourceEventID = UUID().wireBytes
+        record.payload.contactAlias.targetUserID = UUID().wireBytes
+        record.payload.contactAlias.revision = 1
         response.syncBatch.records = [record]
         return try ProtobufFrameCodec.encode(response, frameVersion: 1)
     }

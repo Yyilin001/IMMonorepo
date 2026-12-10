@@ -25,12 +25,13 @@ extension ProtobufSyncTransport: ClientGroupEventTailTransport {
         beforeRoomSequence: UInt64,
         pageSize: Int
     ) async throws -> ClientGroupEventTailPage {
-        guard pageSize > 0, pageSize <= GroupEventLogLimits.maximumPageSize else {
+        guard pageSize > 0, pageSize <= GroupEventLogLimits.maximumPageSize,
+              let roomBytes = roomID.wireBytes else {
             throw RealtimeTransportError.unexpectedResponse
         }
         var request = IMEnvelope()
         request.groupEventTailPull = .init()
-        request.groupEventTailPull.roomID = roomID.rawValue
+        request.groupEventTailPull.roomID = roomBytes
         request.groupEventTailPull.beforeRoomSequence = beforeRoomSequence
         request.groupEventTailPull.pageSize = UInt32(pageSize)
         let response = try await requestEnvelope(request)
@@ -47,7 +48,8 @@ extension ProtobufSyncTransport: ClientGroupEventTailTransport {
         beforeRoomSequence: UInt64,
         pageSize: Int
     ) throws -> ClientGroupEventTailPage {
-        guard page.roomID == roomID.rawValue,
+        guard let pageRoomID = try? RoomID(wireBytes: page.roomID),
+              pageRoomID == roomID,
               page.events.count <= pageSize,
               page.headRoomSequence <= UInt64(Int64.max),
               page.oldestReturnedSequence <= UInt64(Int64.max),
@@ -62,20 +64,23 @@ extension ProtobufSyncTransport: ClientGroupEventTailTransport {
             }
             guard wire.roomSequence > 0,
                   wire.roomSequence <= UInt64(Int64.max),
-                  !wire.projectionKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !wire.payload.isEmpty
+                  wire.hasPayload,
+                  let sourceEventID = try? EventID(wireBytes: wire.sourceEventID),
+                  let projectionKind = wire.payload.projectionKind,
+                  let payloadBytes = try? wire.payload.serializedDeterministicData(),
+                  !payloadBytes.isEmpty
             else {
                 throw RealtimeTransportError.unexpectedResponse
             }
             return try ClientGroupEvent(
-                sourceEventID: try .init(wire.sourceEventID),
+                sourceEventID: sourceEventID,
                 roomSequence: wire.roomSequence,
-                projectionKind: wire.projectionKind,
-                payload: wire.payload
+                projectionKind: projectionKind,
+                payload: payloadBytes
             )
         }
         return try ClientGroupEventTailPage(
-            roomID: try .init(page.roomID),
+            roomID: pageRoomID,
             events: events,
             oldestReturnedSequence: page.oldestReturnedSequence,
             newestReturnedSequence: page.newestReturnedSequence,

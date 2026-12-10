@@ -203,8 +203,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let user = UserID(uuid: UUID()), old = EventID(uuid: UUID()), pending = EventID(uuid: UUID())
             let userUUID = try #require(user.uuidValue)
             let projector = try PostgresUserProjectionStore(database: database, schema: "im")
+            let allocatedPayload = try TestWirePayloads.personalStrangerPermissionData()
             func write(_ event: EventID) async throws -> UInt64 {
-                try await projector.projectAllocated(userID: user, sourceEventID: event, projectionKind: "stranger_permission", payloadJSON: "{}", createdAt: now)
+                try await projector.projectAllocated(userID: user, sourceEventID: event, projectionKind: "stranger_message_permission", payload: allocatedPayload, createdAt: now)
             }
             #expect(try await write(old) == 1)
             try await sql.raw("UPDATE im.user_sync_sequences SET next_sequence = \(bind: Int64.max) WHERE user_id = \(bind: userUUID)").run()
@@ -246,10 +247,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let user = UUID(), event = UUID(), target = UUID()
-            let payload = "{\"target_user_id\":\"\(target.uuidString.lowercased())\",\"state\":\"accepted\",\"updated_at_ms\":1750000000000}"
+            let payload = try TestWirePayloads.personalRelationshipData(
+                targetUserID: target, state: .accepted, updatedAtMs: 1_750_000_000_000
+            )
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: user), 1)").run()
-            let storedPayload = poisoned ? "[]" : payload
-            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: user), 1, \(bind: event), 'relationship', \(bind: storedPayload)::jsonb, \(bind: now))").run()
+            let storedPayload = poisoned ? Data([0xff]) : payload
+            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: user), 1, \(bind: event), 'relationship', \(bind: storedPayload), \(bind: now))").run()
             let worker = PostgresUserProjectionWorker(database: database, retryPolicy: .init(initialDelay: 2, maximumDelay: 2, maximumAttempts: 2, jitterFraction: 0))
             let versions = PostgresProjectionVersionGCWorker(database: database)
             let states = PostgresMessageProjectionStateGCWorker(database: database, retention: 60)
@@ -285,7 +288,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await count("im.user_projection_checkpoints WHERE state = 'ready' AND projected_sequence = 0 AND failure_count = 1 AND failed_sequence = 1 AND paused_at IS NULL", on: sql) == 1)
                 #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.user_projection_ready WHERE available_at = \(bind: now.addingTimeInterval(2))").first(decoding: CountRow.self)?.value == 1)
                 #expect(try await worker.runOnce(now: now.addingTimeInterval(1)).claimed == false)
-                try await sql.raw("UPDATE im.user_sync_log SET payload = \(bind: payload)::jsonb WHERE user_id = \(bind: user) AND source_event_id = \(bind: event)").run()
+                try await sql.raw("UPDATE im.user_sync_log SET payload = \(bind: payload) WHERE user_id = \(bind: user) AND source_event_id = \(bind: event)").run()
             }
             let resumedAt = poisoned ? now.addingTimeInterval(2) : now
             #expect(try await worker.runOnce(now: resumedAt) == .init(claimed: true, appliedRecordCount: 1))
@@ -335,8 +338,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: now), \(bind: now))").run()
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 2)").run()
             for (index, age) in [(1, 120.0), (2, 30.0)] {
-                let payload = "{\"allows_stranger_messages\":true,\"revision\":\(index),\"updated_at_ms\":\(1_750_000_000_000 + index)}"
-                try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), \(bind: index), \(bind: UUID()), 'stranger_message_permission', \(bind: payload)::jsonb, \(bind: now.addingTimeInterval(-age)))").run()
+                let payload = try TestWirePayloads.personalStrangerPermissionData(
+                    allowsStrangerMessages: true, revision: UInt64(index), updatedAtMs: Int64(1_750_000_000_000 + index)
+                )
+                try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), \(bind: index), \(bind: UUID()), 'stranger_message_permission', \(bind: payload), \(bind: now.addingTimeInterval(-age)))").run()
             }
             try await drainV3Projection(database: database)
             let sync = PostgresSyncStore(database: database, capabilityLifetime: 600)
@@ -423,7 +428,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             for table in ["device_sync_cursors", "sync_tokens", "sync_receipts", "device_snapshot_resets", "sync_snapshot_artifacts", "user_projection_checkpoints"] { #expect(try await count("im." + table, on: sql) == 0) }
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: userUUID), 1)").run()
-            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission', '{\"allows_stranger_messages\":true,\"revision\":1,\"updated_at_ms\":1750000000000}'::jsonb, \(bind: now))").run()
+            let permissionPayload = try TestWirePayloads.personalStrangerPermissionData(
+                allowsStrangerMessages: true, revision: 1, updatedAtMs: 1_750_000_000_000
+            )
+            try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: userUUID), 1, \(bind: UUID()), 'stranger_message_permission', \(bind: permissionPayload), \(bind: now))").run()
             try await drainV3Projection(database: database)
             guard case .ready(let generation, let records, let token, let receipt, _) = try await store.pull(userID: user, deviceID: device, syncToken: nil, maxRecords: 20, now: now) else { throw RoomWriteStoreError.corruptPersistenceState }
             #expect(generation == 1 && records.count == 1)

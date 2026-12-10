@@ -4,6 +4,7 @@ import FluentKit
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 资料展示（联系人备注与群昵称）的 PostgreSQL 持久化实现。
@@ -320,10 +321,16 @@ public struct PostgresProfilePresentationStore: ProfilePresentationManaging {
         try await sql.raw(
           "INSERT INTO im.user_contact_aliases(owner_user_id,target_user_id,remark_name,revision,updated_at) VALUES(\(bind:owner),\(bind:target),\(bind:command.remarkName),\(bind:revision),\(bind:time)) ON CONFLICT(owner_user_id,target_user_id) DO UPDATE SET remark_name=EXCLUDED.remark_name,revision=EXCLUDED.revision,updated_at=EXCLUDED.updated_at"
         ).run()
+        var aliasInvalidation = IMPersonalContactAliasInvalidationPayload()
+        aliasInvalidation.targetUserID = target.wireBytes
+        aliasInvalidation.revision = UInt64(revision)
+        var wire = IMPersonalSyncPayload()
+        wire.contactAlias = aliasInvalidation
+        let payloadData = try wire.serializedDeterministicData()
         try await sql.raw("""
           INSERT INTO im.user_state_event_outbox(user_id,source_event_id,projection_kind,payload,created_at,next_attempt_at)
           VALUES(\(bind:owner),\(bind:uuid(makeEventID())),'contact_alias',
-            jsonb_build_object('target_user_id',\(bind:command.targetUserID.rawValue),'revision',\(bind:revision)),
+            \(bind:payloadData),
             \(bind:time),\(bind:time))
           """).run()
         outcome = .committed(

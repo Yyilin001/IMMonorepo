@@ -47,7 +47,7 @@ public struct PostgresRoomLatestVisibleStore: RoomLatestVisibleReading {
                       ON message.accepted_event_storage = 'room_event'
                      AND event.room_id = message.room_id AND event.room_sequence = message.room_sequence
                      AND event.event_type = 'message.accepted'
-                     AND lower(event.payload->>'message_id') = message.message_id::text
+                     AND event.message_id = message.message_id
                     WHERE message.room_id = room.room_id AND message.room_sequence <= room.room_sequence
                       AND message.withdrawn_at IS NULL
                 ), recent AS MATERIALIZED (
@@ -116,7 +116,7 @@ public struct PostgresRoomLatestVisibleStore: RoomLatestVisibleReading {
                                             FROM \(unsafeRaw: schema).messages AS message
                                             WHERE message.room_id = event.room_id AND message.room_sequence = event.room_sequence
                                               AND ((message.room_sequence / 64) % 4)::smallint = ((event.room_sequence / 64) % 4)::smallint
-                                              AND lower(event.payload->>'message_id') = message.message_id::text
+                                              AND event.message_id = message.message_id
                                               AND message.accepted_event_storage = 'room_event'
                                               AND message.withdrawn_at IS NULL
                                             OFFSET 0
@@ -137,7 +137,7 @@ public struct PostgresRoomLatestVisibleStore: RoomLatestVisibleReading {
                                             FROM \(unsafeRaw: schema).messages AS message
                                             WHERE message.room_id = event.room_id AND message.room_sequence = event.room_sequence
                                               AND ((message.room_sequence / 64) % 4)::smallint = ((event.room_sequence / 64) % 4)::smallint
-                                              AND lower(event.payload->>'message_id') = message.message_id::text
+                                              AND event.message_id = message.message_id
                                               AND message.accepted_event_storage = 'room_event'
                                               AND message.withdrawn_at IS NULL
                                             OFFSET 0

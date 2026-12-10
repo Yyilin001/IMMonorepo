@@ -1,12 +1,14 @@
 import Crypto
 import Foundation
 import IMCore
+import IMRealtimeProtocol
+import SwiftProtobuf
 
-/// 适用于快照 V3 的不可变、自包含消息值。
+/// 适用于房间折叠状态与编辑替换的不可变、自包含消息值。
 ///
-/// 显式的完整编辑事件同样携带该值。它是同一消息修订下所有接收者投影共享的持久化折叠状态；
-/// 把折叠过程保持为强类型且无副作用，可以避免每个用户投影器各自改写未经校验的 JSON 字典。
-package struct MessageProjectionState: Codable, Equatable, Sendable {
+/// 持久化与线协议统一使用确定性二进制 `IMRoomEventPayload`（`.messageAccepted` 分支），
+/// 使 `im.message_projection_states.payload` 与 `im.room_events.payload` 共享完全相同的字节布局。
+package struct MessageProjectionState: Equatable, Sendable {
     package static let payloadSchemaVersion: Int16 = 1
 
     package let messageID: MessageID
@@ -115,17 +117,6 @@ package struct MessageProjectionState: Codable, Equatable, Sendable {
         )
     }
 
-    /// 在当前修订尚未物化为共享状态时重建有效状态。
-    ///
-    /// 权威 `messages` 行提供当前修订与可变正文，已接受事件提供不可变信封数据。
-    ///
-    /// - Parameters:
-    ///   - revision: 目标修订，需不小于当前修订。
-    ///   - text: 权威正文。
-    ///   - entities: 权威富文本实体。
-    /// - Returns: 指定修订下的重建状态。
-    /// - Throws: 消息已撤回或修订倒退时抛出
-    ///   ``MessageProjectionStateError/invalidTransition``。
     package func restoringActiveRevision(
         _ revision: UInt64,
         text: String,
@@ -155,27 +146,107 @@ package struct MessageProjectionState: Codable, Equatable, Sendable {
         )
     }
 
-    package func encodedPayloadJSON() throws -> String {
-        let encoder = ServerJSON.makeEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let value = String(data: try encoder.encode(self), encoding: .utf8) else {
-            throw MessageProjectionStateError.invalidPayload
-        }
-        return value
-    }
-
-    package init(payloadJSON: String) throws {
-        guard let data = payloadJSON.data(using: .utf8) else {
-            throw MessageProjectionStateError.invalidPayload
-        }
+    package func toAcceptedWirePayload() throws -> IMRoomMessageAcceptedPayload {
+        var wire = IMRoomMessageAcceptedPayload()
         do {
-            self = try ServerJSON.decode(Self.self, from: data)
+            wire.roomID = try roomID.requireWireBytes()
+            wire.messageID = try messageID.requireWireBytes()
+            wire.roomSequence = acceptedRoomSequence
+            wire.timelineSequence = timelineSequence
+            wire.messageRevision = messageRevision
+            wire.senderUserID = try senderUserID.requireWireBytes()
+            wire.text = text
+            wire.mediaIds = try mediaIDs.map { try $0.requireWireBytes() }
+            wire.mediaPresentations = try mediaPresentations.map { presentation in
+                guard presentation.resourceDescriptor != nil else {
+                    throw MessageProjectionStateError.invalidPayload
+                }
+                return try RealtimeWirePrimitivesCodec.encode(mediaPresentation: presentation)
+            }
+            wire.mentionUserIds = try mentionUserIDs.map { try $0.requireWireBytes() }
+            wire.mentionsEveryone = mentionsEveryone
+            wire.entities = try entities.map(RealtimeWirePrimitivesCodec.encode(entity:))
+            if !isWithdrawn {
+                if let reply = replyToMessageID { wire.replyToMessageID = try reply.requireWireBytes() }
+                if let fwdMsg = forwardedFromMessageID { wire.forwardedFromMessageID = try fwdMsg.requireWireBytes() }
+                if let fwdUser = forwardedFromUserID { wire.forwardedFromUserID = try fwdUser.requireWireBytes() }
+            }
+            wire.serverCreatedAtMs = acceptedAtUnixMilliseconds
+            wire.isWithdrawn = isWithdrawn
+            return wire
         } catch {
             throw MessageProjectionStateError.invalidPayload
         }
     }
 
-    private init(
+    package func toRoomEventPayload() throws -> IMRoomEventPayload {
+        var envelope = IMRoomEventPayload()
+        envelope.messageAccepted = try toAcceptedWirePayload()
+        return envelope
+    }
+
+    package func encodedPayloadData() throws -> Data {
+        do {
+            return try toRoomEventPayload().serializedDeterministicData()
+        } catch {
+            throw MessageProjectionStateError.invalidPayload
+        }
+    }
+
+    package init(wire: IMRoomMessageAcceptedPayload) throws {
+        do {
+            let roomID = try RoomID(wireBytes: wire.roomID)
+            let messageID = try MessageID(wireBytes: wire.messageID)
+            let senderUserID = try UserID(wireBytes: wire.senderUserID)
+            let mediaIDs = try wire.mediaIds.map { try MediaID(wireBytes: $0) }
+            let presentations = try wire.mediaPresentations.map { item -> MediaPresentation in
+                guard item.hasResourceDescriptor else {
+                    throw MessageProjectionStateError.invalidPayload
+                }
+                return try RealtimeWirePrimitivesCodec.decode(mediaPresentation: item)
+            }
+            let mentions = try wire.mentionUserIds.map { try UserID(wireBytes: $0) }
+            let entities = try wire.entities.map(RealtimeWirePrimitivesCodec.decode(entity:))
+            let reply = wire.hasReplyToMessageID ? try MessageID(wireBytes: wire.replyToMessageID) : nil
+            let fwdMsg = wire.hasForwardedFromMessageID ? try MessageID(wireBytes: wire.forwardedFromMessageID) : nil
+            let fwdUser = wire.hasForwardedFromUserID ? try UserID(wireBytes: wire.forwardedFromUserID) : nil
+            try self.init(
+                messageID: messageID,
+                roomID: roomID,
+                acceptedRoomSequence: wire.roomSequence,
+                timelineSequence: wire.timelineSequence,
+                senderUserID: senderUserID,
+                acceptedAtUnixMilliseconds: wire.serverCreatedAtMs,
+                messageRevision: wire.messageRevision,
+                text: wire.text,
+                mediaIDs: mediaIDs,
+                mediaPresentations: presentations,
+                mentionUserIDs: mentions,
+                mentionsEveryone: wire.mentionsEveryone,
+                entities: entities,
+                replyToMessageID: reply,
+                forwardedFromMessageID: fwdMsg,
+                forwardedFromUserID: fwdUser,
+                isWithdrawn: wire.isWithdrawn
+            )
+        } catch let error as MessageProjectionStateError {
+            throw error
+        } catch {
+            throw MessageProjectionStateError.invalidPayload
+        }
+    }
+
+    package init(payloadData: Data) throws {
+        guard !payloadData.isEmpty,
+              let envelope = try? IMRoomEventPayload(serializedBytes: payloadData),
+              case .messageAccepted(let wire)? = envelope.kind
+        else {
+            throw MessageProjectionStateError.invalidPayload
+        }
+        try self.init(wire: wire)
+    }
+
+    package init(
         messageID: MessageID,
         roomID: RoomID,
         acceptedRoomSequence: UInt64,
@@ -239,100 +310,8 @@ package struct MessageProjectionState: Codable, Equatable, Sendable {
         self.forwardedFromUserID = forwardedFromUserID
         self.isWithdrawn = isWithdrawn
     }
-
-    package init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        guard try values.decode(String.self, forKey: .eventType) == "message.accepted" else {
-            throw MessageProjectionStateError.invalidPayload
-        }
-        let mediaIDs = try values.decode([String].self, forKey: .mediaIDs).map { try MediaID($0) }
-        let presentations = try values.decode([MediaPresentationWire].self, forKey: .mediaPresentations).map { try $0.value }
-        let mentionUserIDs = try values.decode([String].self, forKey: .mentionUserIDs).map { try UserID($0) }
-        let reply = try values.decodeIfPresent(String.self, forKey: .replyToMessageID).map { try MessageID($0) }
-        let forwardedMessage = try values.decodeIfPresent(String.self, forKey: .forwardedFromMessageID).map { try MessageID($0) }
-        let forwardedUser = try values.decodeIfPresent(String.self, forKey: .forwardedFromUserID).map { try UserID($0) }
-        try self.init(
-            messageID: MessageID(try values.decode(String.self, forKey: .messageID)),
-            roomID: RoomID(try values.decode(String.self, forKey: .roomID)),
-            acceptedRoomSequence: try values.decode(UInt64.self, forKey: .acceptedRoomSequence),
-            timelineSequence: try values.decode(UInt64.self, forKey: .timelineSequence),
-            senderUserID: UserID(try values.decode(String.self, forKey: .senderUserID)),
-            acceptedAtUnixMilliseconds: try values.decode(Int64.self, forKey: .acceptedAtUnixMilliseconds),
-            messageRevision: try values.decode(UInt64.self, forKey: .messageRevision),
-            text: try values.decode(String.self, forKey: .text),
-            mediaIDs: mediaIDs,
-            mediaPresentations: presentations,
-            mentionUserIDs: mentionUserIDs,
-            mentionsEveryone: try values.decode(Bool.self, forKey: .mentionsEveryone),
-            entities: try values.decode([MessageEntity].self, forKey: .entities),
-            replyToMessageID: reply,
-            forwardedFromMessageID: forwardedMessage,
-            forwardedFromUserID: forwardedUser,
-            isWithdrawn: try values.decodeIfPresent(Bool.self, forKey: .isWithdrawn) ?? false
-        )
-    }
-
-    package func encode(to encoder: any Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode("message.accepted", forKey: .eventType)
-        try values.encode(messageID.rawValue, forKey: .messageID)
-        try values.encode(roomID.rawValue, forKey: .roomID)
-        try values.encode(acceptedRoomSequence, forKey: .acceptedRoomSequence)
-        try values.encode(timelineSequence, forKey: .timelineSequence)
-        try values.encode(senderUserID.rawValue, forKey: .senderUserID)
-        try values.encode(text, forKey: .text)
-        try values.encode(mediaIDs.map(\.rawValue), forKey: .mediaIDs)
-        try values.encode(try mediaPresentations.map(MediaPresentationWire.init), forKey: .mediaPresentations)
-        try values.encode(mentionUserIDs.map(\.rawValue), forKey: .mentionUserIDs)
-        try values.encode(mentionsEveryone, forKey: .mentionsEveryone)
-        try values.encode(entities, forKey: .entities)
-        try values.encode(messageRevision, forKey: .messageRevision)
-        try values.encode(acceptedAtUnixMilliseconds, forKey: .acceptedAtUnixMilliseconds)
-        if isWithdrawn {
-            try values.encode(true, forKey: .isWithdrawn)
-        } else {
-            try values.encodeIfPresent(replyToMessageID?.rawValue, forKey: .replyToMessageID)
-            if replyToMessageID == nil { try values.encodeNil(forKey: .replyToMessageID) }
-            try values.encodeIfPresent(forwardedFromMessageID?.rawValue, forKey: .forwardedFromMessageID)
-            if forwardedFromMessageID == nil { try values.encodeNil(forKey: .forwardedFromMessageID) }
-            try values.encodeIfPresent(forwardedFromUserID?.rawValue, forKey: .forwardedFromUserID)
-            if forwardedFromUserID == nil { try values.encodeNil(forKey: .forwardedFromUserID) }
-        }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case eventType = "event_type"
-        case messageID = "message_id"
-        case roomID = "room_id"
-        case acceptedRoomSequence = "room_sequence"
-        case timelineSequence = "timeline_sequence"
-        case senderUserID = "sender_user_id"
-        case text
-        case mediaIDs = "media_ids"
-        case mediaPresentations = "media_presentations"
-        case mentionUserIDs = "mention_user_ids"
-        case mentionsEveryone = "mentions_everyone"
-        case entities
-        case replyToMessageID = "reply_to_message_id"
-        case forwardedFromMessageID = "forwarded_from_message_id"
-        case forwardedFromUserID = "forwarded_from_user_id"
-        case messageRevision = "message_revision"
-        case acceptedAtUnixMilliseconds = "server_created_at_ms"
-        case isWithdrawn = "is_withdrawn"
-    }
 }
 
-/// 由语义状态身份而非 JSON 字节派生的稳定跨分片标识。
-///
-/// 该版本形态的 UUID 不作为安全原语使用；SHA-256 只用于让彼此独立的重试写入收敛到同一标识。
-///
-/// - Parameters:
-///   - messageID: 目标消息。
-///   - messageRevision: 消息修订，需大于零。
-///   - variantKey: 变体键，需非负。
-/// - Returns: 派生出的稳定标识。
-/// - Throws: 修订非正或变体键为负时抛出
-///   ``MessageProjectionStateError/invalidPayload``。
 package func messageProjectionStateID(
     messageID: UUID,
     messageRevision: Int64,
@@ -351,41 +330,4 @@ package func messageProjectionStateID(
         bytes[8], bytes[9], bytes[10], bytes[11],
         bytes[12], bytes[13], bytes[14], bytes[15]
     ))
-}
-
-private struct MediaPresentationWire: Codable {
-    let mediaID: String
-    let kind: MediaPresentation.Kind
-    let contentType: String
-    let byteCount: Int64
-    let resourceDescriptor: ResourceDescriptor
-
-    init(_ value: MediaPresentation) throws {
-        guard let descriptor = value.resourceDescriptor else { throw MessageProjectionStateError.invalidPayload }
-        resourceDescriptor = descriptor
-        mediaID = value.mediaID.rawValue
-        kind = value.kind
-        contentType = value.contentType
-        byteCount = value.byteCount
-    }
-
-    var value: MediaPresentation {
-        get throws {
-            try .init(
-                mediaID: MediaID(mediaID),
-                kind: kind,
-                contentType: contentType,
-                byteCount: byteCount,
-                resourceDescriptor: resourceDescriptor
-            )
-        }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case mediaID = "media_id"
-        case kind
-        case contentType = "content_type"
-        case byteCount = "byte_count"
-        case resourceDescriptor = "resource_descriptor"
-    }
 }

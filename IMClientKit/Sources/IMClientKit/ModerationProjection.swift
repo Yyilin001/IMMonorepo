@@ -60,39 +60,31 @@ public struct ClientModerationProjection: Equatable, Sendable {
     /// - Throws: 载荷无法解码、事件类型不符或时间戳关系异常时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord) throws {
-        struct Wire: Decodable {
-            let eventType: String
-            let roomID: String
-            let roomSequence: UInt64
-            let actorUserID: String
-            let targetUserID: String
-            let muteUntilMilliseconds: Int64
-            let serverCreatedAtMilliseconds: Int64
-            enum CodingKeys: String, CodingKey {
-                case eventType = "event_type"
-                case roomID = "room_id"
-                case roomSequence = "room_sequence"
-                case actorUserID = "actor_user_id"
-                case targetUserID = "target_user_id"
-                case muteUntilMilliseconds = "mute_until_ms"
-                case serverCreatedAtMilliseconds = "server_created_at_ms"
-            }
+        guard record.projectionKind == "moderation" else {
+            throw ClientProjectionError.invalidMessagePayload
         }
-        let payload: Wire
-        do { payload = try JSONDecoder().decode(Wire.self, from: record.payload) }
-        catch { throw ClientProjectionError.invalidMessagePayload }
-        guard record.projectionKind == "moderation", payload.eventType == "member.muted",
-              payload.roomSequence > 0, payload.muteUntilMilliseconds > payload.serverCreatedAtMilliseconds,
-              payload.serverCreatedAtMilliseconds >= 0
+        let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+        guard case .memberMuted(let wire)? = envelope.kind else {
+            throw ClientProjectionError.invalidMessagePayload
+        }
+        try self.init(sourceEventID: record.sourceEventID, wire: wire)
+    }
+
+    init(sourceEventID: EventID, wire: IMRoomMemberMutedPayload) throws {
+        guard wire.roomSequence > 0, wire.roomSequence <= UInt64(Int64.max),
+              wire.muteUntilMs > wire.serverCreatedAtMs,
+              wire.serverCreatedAtMs >= 0
         else { throw ClientProjectionError.invalidMessagePayload }
         do {
-            sourceEventID = record.sourceEventID
-            roomID = try .init(payload.roomID)
-            roomSequence = payload.roomSequence
-            actorUserID = try .init(payload.actorUserID)
-            targetUserID = try .init(payload.targetUserID)
-            muteUntil = Date(timeIntervalSince1970: TimeInterval(payload.muteUntilMilliseconds) / 1_000)
-            createdAt = Date(timeIntervalSince1970: TimeInterval(payload.serverCreatedAtMilliseconds) / 1_000)
+            try self.init(
+                sourceEventID: sourceEventID,
+                roomID: RoomID(wireBytes: wire.roomID),
+                roomSequence: wire.roomSequence,
+                actorUserID: UserID(wireBytes: wire.actorUserID),
+                targetUserID: UserID(wireBytes: wire.targetUserID),
+                muteUntil: Date(timeIntervalSince1970: TimeInterval(wire.muteUntilMs) / 1_000),
+                createdAt: Date(timeIntervalSince1970: TimeInterval(wire.serverCreatedAtMs) / 1_000)
+            )
         } catch {
             throw ClientProjectionError.invalidMessagePayload
         }

@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import IMCore
+import IMRealtimeProtocol
 import IMActorContracts
 import IMActorRuntime
 import IMServerContracts
@@ -43,8 +44,16 @@ struct AccountDeliveryTCPTests {
                         commitOnline: { _ in
                             try await database.transaction { db in
                                 let transaction = try #require(db as? any SQLDatabase)
+                                let messageID = UUID()
+                                let payload = try TestWirePayloads.roomAcceptedData(
+                                    roomID: room.uuidValue!,
+                                    messageID: messageID,
+                                    roomSequence: 1,
+                                    timelineSequence: 1,
+                                    senderUserID: user.uuidValue!
+                                )
                                 try await transaction.raw("UPDATE \(unsafeRaw: schema).rooms SET room_sequence=1 WHERE room_id=\(bind: room.uuidValue!)").run()
-                                try await transaction.raw("INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,payload,committed_membership_revision,created_at) VALUES(\(bind: UUID()),\(bind: room.uuidValue!),1,'message.accepted',jsonb_build_object('event_type','message.accepted','room_id',\(bind: room.rawValue),'room_sequence',1),1,clock_timestamp())").run()
+                                try await transaction.raw("INSERT INTO \(unsafeRaw: schema).room_events(event_id,room_id,room_sequence,event_type,message_id,message_revision,payload,committed_membership_revision,created_at) VALUES(\(bind: UUID()),\(bind: room.uuidValue!),1,'message.accepted',\(bind: messageID),1,\(bind: payload),1,clock_timestamp())").run()
                             }
                             let page = try await source.read(roomID: room, owner: dataOwner, afterRoomSequence: 0,
                                 trackedUserIDs: [user], limit: 64)
@@ -271,7 +280,7 @@ struct AccountDeliveryTCPTests {
             }
             var receivers: [AsyncThrowingStream<IMEnvelope, Error>.Iterator] = []
             var devices: [DeviceID] = []
-            var coverageEpochs: [String] = []
+            var coverageEpochs: [Data] = []
             for index in 0..<2 {
                 let port = try #require(listeners[index % listeners.count].localAddress?.port)
                 let output = AsyncThrowingStream<IMEnvelope, Error>.makeStream()
@@ -286,13 +295,13 @@ struct AccountDeliveryTCPTests {
                 let device = DeviceID(uuid: UUID()); devices.append(device)
                 var reader = output.stream.makeAsyncIterator()
                 var hello = IMEnvelope(); hello.requestID = 1
-                hello.clientHello.deviceID = device.rawValue
+                hello.clientHello.deviceID = try device.requireWireBytes()
                 hello.clientHello.supportedProtocolVersions = [UInt32(version)]
                 hello.clientHello.supportedCapabilityProfiles = ["base"]
                 try await send(hello, version: 0, limits: limits, channel: client)
                 guard case .serverHello? = try await reader.next()?.body else { throw RoomRecoveryReadError.corruptPersistence }
                 var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-                auth.authenticate.accessToken = try await credentials(device); auth.authenticate.deviceID = device.rawValue
+                auth.authenticate.accessToken = try await credentials(device); auth.authenticate.deviceID = try device.requireWireBytes()
                 try await send(auth, version: version, limits: limits, channel: client)
                 guard case .authenticated? = try await reader.next()?.body else { throw RoomRecoveryReadError.corruptPersistence }
                 if foregroundSubscription {
@@ -317,7 +326,7 @@ struct AccountDeliveryTCPTests {
                     if index == 0 { #expect(subscriptions.withLock { $0 } == 0) }
                     try #require(rooms.count == 1, "foreground fixture has one visible room")
                     var subscribe = IMEnvelope(); subscribe.requestID = 30; subscribe.protocolVersion = UInt32(version)
-                    subscribe.groupEventSubscribe.roomID = rooms[0].rawValue
+                    subscribe.groupEventSubscribe.roomID = try rooms[0].requireWireBytes()
                     subscribe.groupEventSubscribe.afterRoomSequence = 0
                     try await send(subscribe, version: version, limits: limits, channel: client)
                     var subscribed = false
@@ -336,8 +345,8 @@ struct AccountDeliveryTCPTests {
                 // The foreground subscription stays live across the account reset.
                 func isForegroundBaseline(_ frame: IMEnvelope) -> Bool {
                     guard case .groupEventAvailable(let hint) = frame.body else { return false }
-                    return rooms.contains { $0.rawValue == hint.roomID }
-                        && hint.eventPayload.isEmpty && hint.highWatermark == 0
+                    return rooms.contains { $0.wireBytes == hint.roomID }
+                        && !hint.hasSingleEvent && hint.liveEvents.isEmpty && hint.highWatermark == 0
                 }
                 for registry in registries { await registry.invalidateAccountRoomCoverage() }
                 for index in clients.indices {
@@ -392,6 +401,12 @@ struct AccountDeliveryTCPTests {
                     activationEpoch: try .init(1), host: .init(hostID: try .init("tcp-owner"), incarnationID: UUID()))
                 let shard = activation.owner.shardID
                 #expect(activation.roomID == room)
+                let defaultPayload = try TestWirePayloads.roomAcceptedData(
+                    roomID: room.uuidValue ?? UUID(),
+                    roomSequence: 1,
+                    timelineSequence: 1,
+                    senderUserID: user.uuidValue ?? UUID()
+                )
                 for (index, ingress) in ingresses.enumerated() {
                     var fence = foregroundSubscription ? (installedFences.withLock { $0["\(index):\(room.rawValue)"] } ?? automaticFences[room]!) : RoomSubscriptionFence(activation: activation, subscriptionID: UUID(), generation: 1, baselineSequence: 0)
                     if !foregroundSubscription {
@@ -431,16 +446,23 @@ struct AccountDeliveryTCPTests {
                             #expect(oldFence.activation != fence.activation)
                             #expect(oldFence.activation.activationEpoch < fence.activation.activationEpoch)
                         }
+                        let stalePayload = try TestWirePayloads.roomAcceptedData(
+                            roomID: room.uuidValue ?? UUID(),
+                            roomSequence: 99,
+                            timelineSequence: 99,
+                            senderUserID: user.uuidValue ?? UUID(),
+                            text: "stale"
+                        )
                         let staleEvent = RealtimeRoomEvent(roomID: room, highWatermark: 99,
                             sourceEventID: .init(uuid: UUID()), roomSequence: 99,
-                            projectionKind: "message", payload: Data([9]), recipientUserIDs: [user])
+                            projectionKind: "message", payload: stalePayload, recipientUserIDs: [user])
                         let late = RoomSubscriptionDelivery(fence: oldFence, deliverySequence: 2,
                             authorizationSequence: 1, payload: .event(staleEvent, members: [member]))
                         #expect(try await remote.send(late, gateway: index) == .stale)
                     }
                     fences.append(fence)
                     let event = committedOnline ?? committed?.event ?? RealtimeRoomEvent(roomID: room, highWatermark: 1, sourceEventID: .init(uuid: UUID()),
-                        roomSequence: 1, projectionKind: "message", payload: Data([1]), recipientUserIDs: [user])
+                        roomSequence: 1, projectionKind: "message", payload: defaultPayload, recipientUserIDs: [user])
                     let delivery = RoomSubscriptionDelivery(fence: fence, deliverySequence: 2,
                         authorizationSequence: 1, payload: .event(event, members: [member]))
                     if automaticOwner == nil {
@@ -453,8 +475,8 @@ struct AccountDeliveryTCPTests {
                     var delivered: IMEnvelope?
                     while let frame = try await receivers[index].next() {
                         if case .realtimeCoverage = frame.body { continue }
-                        if case .groupEventAvailable(let hint) = frame.body, hint.eventPayload.isEmpty {
-                            #expect(rooms.contains(where: { $0.rawValue == hint.roomID }) && hint.highWatermark <= 1)
+                        if case .groupEventAvailable(let hint) = frame.body, !hint.hasSingleEvent && hint.liveEvents.isEmpty {
+                            #expect(rooms.contains(where: { $0.wireBytes == hint.roomID }) && hint.highWatermark <= 1)
                             continue
                         }
                         delivered = frame
@@ -463,20 +485,16 @@ struct AccountDeliveryTCPTests {
                     guard case .groupEventAvailable(let hint)? = delivered?.body else {
                         throw RoomRecoveryReadError.corruptPersistence
                     }
-                    #expect(hint.roomID == room.rawValue && hint.highWatermark == 1)
-                    let expectedPayload = committedOnline?.payload ?? committed?.event.payload ?? Data([1])
-                    if automaticHost != nil {
-                        let deliveredBody = try #require(JSONSerialization.jsonObject(with: hint.eventPayload) as? NSDictionary)
-                        let persistedBody = try #require(JSONSerialization.jsonObject(with: expectedPayload) as? NSDictionary)
-                        #expect(deliveredBody == persistedBody)
-                    } else { #expect(hint.eventPayload == expectedPayload) }
+                    #expect(hint.roomID == room.wireBytes && hint.highWatermark == 1 && hint.hasSingleEvent)
+                    let expectedPayload = committedOnline?.payload ?? committed?.event.payload ?? defaultPayload
+                    #expect(try hint.singleEvent.payload == IMRoomEventPayload(serializedBytes: expectedPayload))
                 }
             }
             for index in clients.indices {
                 var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = UInt32(version)
                 request.deviceRoomProgressReport = .init()
-                request.deviceRoomProgressReport.rooms = rooms.map { room in
-                    var cursor = IMDeviceRoomCursor(); cursor.roomID = room.rawValue
+                request.deviceRoomProgressReport.rooms = try rooms.map { room in
+                    var cursor = IMDeviceRoomCursor(); cursor.roomID = try room.requireWireBytes()
                     cursor.appliedThrough = index == 0 ? 1 : 0; return cursor
                 }
                 try await send(request, version: version, limits: limits, channel: clients[index])
@@ -511,7 +529,7 @@ struct AccountDeliveryTCPTests {
             for index in clients.indices {
                 var revoked = IMEnvelope(); revoked.requestID = 4; revoked.protocolVersion = UInt32(version)
                 revoked.deviceRoomProgressReport = .init()
-                var cursor = IMDeviceRoomCursor(); cursor.roomID = rooms[0].rawValue; cursor.appliedThrough = 1
+                var cursor = IMDeviceRoomCursor(); cursor.roomID = try rooms[0].requireWireBytes(); cursor.appliedThrough = 1
                 revoked.deviceRoomProgressReport.rooms = [cursor]
                 try await send(revoked, version: version, limits: limits, channel: clients[index])
                 guard case .error(let denial) = try await nextCommandResponse(&receivers[index], requestID: 4, rooms: rooms).body else { throw RoomRecoveryReadError.corruptPersistence }
@@ -543,8 +561,8 @@ struct AccountDeliveryTCPTests {
             if envelope.requestID == requestID { return envelope }
             if case .realtimeCoverage = envelope.body { continue }
             guard case .groupEventAvailable(let hint) = envelope.body,
-                  rooms.contains(where: { $0.rawValue == hint.roomID }),
-                  hint.highWatermark <= 1, hint.eventPayload.isEmpty else {
+                  rooms.contains(where: { $0.wireBytes == hint.roomID }),
+                  hint.highWatermark <= 1, !hint.hasSingleEvent, hint.liveEvents.isEmpty else {
                 throw RoomRecoveryReadError.corruptPersistence
             }
         }
@@ -574,14 +592,14 @@ struct AccountDeliveryTCPTests {
             client = channel
             var reader = output.stream.makeAsyncIterator()
             var hello = IMEnvelope(); hello.requestID = 1
-            hello.clientHello.deviceID = device.rawValue
+            hello.clientHello.deviceID = try device.requireWireBytes()
             hello.clientHello.supportedProtocolVersions = [UInt32(version)]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             hello.clientHello.supportsMessageSendOperations = true
             try await send(hello, version: 0, limits: limits, channel: channel)
             guard case .serverHello? = try await reader.next()?.body else { throw RoomRecoveryReadError.corruptPersistence }
             var auth = IMEnvelope(); auth.requestID = 2; auth.protocolVersion = UInt32(version)
-            auth.authenticate.deviceID = device.rawValue; auth.authenticate.accessToken = token
+            auth.authenticate.deviceID = try device.requireWireBytes(); auth.authenticate.accessToken = token
             try await send(auth, version: version, limits: limits, channel: channel)
             guard case .authenticated? = try await reader.next()?.body else { throw RoomRecoveryReadError.corruptPersistence }
             var request = IMEnvelope(); request.requestID = 3; request.protocolVersion = UInt32(version)
@@ -625,7 +643,8 @@ private struct TCPAccountCommands: GatewayCommandHandler {
         guard case .accountRoomChangesStart = envelope.body else { throw RoomRecoveryReadError.invalidRequest }
         var response = IMEnvelope()
         do {
-            response.accountRoomChangesReady.connectionEpoch = try await registry.startAccountRoomChanges(connectionID: connectionID, userID: identity.userID)
+            let epoch = try await registry.startAccountRoomChanges(connectionID: connectionID, userID: identity.userID)
+            response.accountRoomChangesReady.connectionEpoch = try #require(UUID(uuidString: epoch)).wireBytes
         } catch AccountRoomChangeService.Failure.closed, AccountRoomChangeService.Failure.staleConnection {
             response.error.code = "UNAVAILABLE"; response.error.retryable = true
         } catch RealtimePublicationBackpressure.receiverQueue {

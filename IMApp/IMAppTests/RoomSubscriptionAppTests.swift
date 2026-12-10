@@ -92,8 +92,8 @@ struct RoomSubscriptionAppTests {
                      revision: UInt64, reason: IMRealtimeCoverage.Reason) throws {
             var wire = IMRealtimeCoverage()
             wire.scope = scope; wire.state = status; wire.revision = revision
-            wire.scopeGeneration = 1; wire.scopeID = account.rawValue
-            wire.connectionEpoch = physical.uuidString; wire.reason = reason
+            wire.scopeGeneration = 1; wire.scopeID = try account.requireWireBytes()
+            wire.connectionEpoch = physical.wireBytes; wire.reason = reason
             coverage.receive(try RealtimeCoverageState(wire: wire, generation: physical), loop: loop, account: account)
             if transitions.last != coverage.state { transitions.append(coverage.state) }
         }
@@ -145,8 +145,8 @@ struct RoomSubscriptionAppTests {
             reason: IMRealtimeCoverage.Reason = .unspecified) throws -> RealtimeCoverageState {
             var wire = IMRealtimeCoverage()
             wire.scope = scope; wire.state = status; wire.revision = revision; wire.scopeGeneration = generation
-            wire.scopeID = scope == .account || scope == .directory ? account.rawValue : room.uuidString
-            wire.connectionEpoch = UUID().uuidString
+            wire.scopeID = scope == .account || scope == .directory ? try account.requireWireBytes() : room.wireBytes
+            wire.connectionEpoch = UUID().wireBytes
             wire.highWatermark = 8
             wire.reason = reason
             return try RealtimeCoverageState(wire: wire, generation: physical)

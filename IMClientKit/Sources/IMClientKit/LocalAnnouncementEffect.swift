@@ -31,31 +31,40 @@ struct LocalAnnouncementEffect {
     /// - Throws: 载荷无法解码、事件类型不符、修订或时间戳越界、正文超长，
     ///   或与期望值不一致时抛出 ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord, expectedRoomSequence: UInt64? = nil, expectedRoomID: RoomID? = nil) throws {
-        struct Wire: Decodable {
-            let event_type: String; let room_id: String; let revision: Int64
-            let body: String; let server_created_at_ms: Int64
-            let actor_user_id: String?; let room_sequence: Int64?
-        }
         do {
-            let wire = try JSONDecoder().decode(Wire.self, from: record.payload)
-            guard record.projectionKind == "group_capability",
-                  wire.event_type == "group.announcement_changed", wire.revision > 0,
-                  UUID(uuidString: wire.room_id) != nil,
-                  wire.actor_user_id.map({ UUID(uuidString: $0) != nil }) ?? true,
-                  wire.server_created_at_ms >= 0,
-                  wire.body.utf8.count <= GroupAnnouncementCommand.maximumUTF8Bytes,
-                  wire.room_sequence.map({ $0 > 0 }) ?? true
+            guard record.projectionKind == "group_capability" else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+            guard case .announcementChanged(let wire)? = envelope.kind,
+                  let revSigned = Int64(exactly: wire.revision), revSigned > 0,
+                  wire.serverCreatedAtMs >= 0,
+                  wire.body.utf8.count <= GroupAnnouncementCommand.maximumUTF8Bytes
             else { throw ClientProjectionError.invalidMessagePayload }
-            if let expectedRoomSequence, let sequence = wire.room_sequence {
-                guard UInt64(sequence) == expectedRoomSequence else { throw ClientProjectionError.invalidMessagePayload }
+            let wireSeq: Int64?
+            if wire.hasRoomSequence {
+                guard let parsed = Int64(exactly: wire.roomSequence), parsed > 0 else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                wireSeq = parsed
+            } else {
+                wireSeq = nil
+            }
+            if let expectedRoomSequence, let sequence = wireSeq {
+                guard UInt64(sequence) == expectedRoomSequence else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
             }
             sourceEventID = record.sourceEventID
-            roomID = try .init(wire.room_id)
-            guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
-            revision = wire.revision
+            roomID = try RoomID(wireBytes: wire.roomID)
+            guard expectedRoomID == nil || expectedRoomID == roomID else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            revision = revSigned
             body = wire.body
-            updatedAtMilliseconds = wire.server_created_at_ms
-            guard let sequence = wire.room_sequence ?? expectedRoomSequence.flatMap(Int64.init(exactly:)), sequence > 0
+            updatedAtMilliseconds = wire.serverCreatedAtMs
+            let actor = wire.hasActorUserID ? try UserID(wireBytes: wire.actorUserID) : nil
+            guard let sequence = wireSeq ?? expectedRoomSequence.flatMap(Int64.init(exactly:)), sequence > 0
             else { throw ClientProjectionError.invalidMessagePayload }
             roomSequence = sequence
             struct Canonical: Encodable {
@@ -63,7 +72,6 @@ struct LocalAnnouncementEffect {
                 let room: String; let revision: Int64; let body: String
                 let updatedAt: Int64; let actor: String?
             }
-            let actor = try wire.actor_user_id.map(UserID.init)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             digest = Data(SHA256.hash(data: try encoder.encode(Canonical(

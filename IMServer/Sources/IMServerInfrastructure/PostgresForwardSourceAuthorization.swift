@@ -47,9 +47,8 @@ func forwardSourceVisibility(actorID: UUID) -> SQLQueryString {
                   OR content_membership.left_revision > content_event.committed_membership_revision)
             WHERE content_event.room_id = message.room_id
               AND content_event.event_type = 'message.edited'
-              AND lower(content_event.payload->>'message_id') = message.message_id::text
-              AND content_event.payload->>'message_revision' = message.content_revision::text
-              AND lower(content_event.payload->>'room_id') = message.room_id::text
+              AND content_event.message_id = message.message_id
+              AND content_event.message_revision = message.content_revision
         )
     )
     """

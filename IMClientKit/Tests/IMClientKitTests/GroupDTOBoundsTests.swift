@@ -20,7 +20,7 @@ struct GroupDTOBoundsTests {
         let room = RoomID(uuid: UUID())
         func construct() throws -> UInt64 {
             switch field {
-            case "event": return try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: value, projectionKind: "message", payload: Data("{}".utf8)).roomSequence
+            case "event": return try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: value, projectionKind: "message", payload: testRoomEventPayloadData(["event_type": "message.accepted", "room_id": room.rawValue, "message_id": UUID().uuidString, "room_sequence": 1, "sender_user_id": UUID().uuidString, "text": "ok", "server_created_at_ms": 1000])).roomSequence
             case "page": return try ClientGroupEventPage(roomID: room, events: [], nextRoomSequence: value, hasMore: false).nextRoomSequence
             case "members": return try ClientRoomMembersPage(roomID: room, membershipRevision: value, actorRole: .member, members: [], nextCursor: nil).membershipRevision
             case "commit": return try GroupEventPageCommit(appliedThrough: value, insertedEventCount: 0).appliedThrough

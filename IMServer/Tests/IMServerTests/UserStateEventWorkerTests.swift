@@ -70,7 +70,7 @@ struct UserStateEventWorkerTests {
 
     private func fixture(createdAt: Date = Date(timeIntervalSince1970: 1_750_000_000)) throws -> UserStateEvent {
         try .init(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: UUID()), kind: .ownReadWatermark,
-                  payload: Data("{}".utf8), createdAt: createdAt)
+                  payload: TestWirePayloads.personalOwnReadWatermarkData(), createdAt: createdAt)
     }
 }
 private actor UserStateOutboxFake: UserStateEventOutbox {

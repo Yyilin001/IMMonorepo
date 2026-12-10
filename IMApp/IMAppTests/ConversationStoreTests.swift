@@ -627,7 +627,8 @@ struct ConversationStoreTests {
                 payload["message_id"] = messageID(n); payload["room_sequence"] = n; payload["message_revision"] = 1
                 payload["sender_user_id"] = user.rawValue; payload["text"] = "message \(n)"
             }
-            return try .init(sequence: UInt64(n), sourceEventID: .init(String(format: "00000000-0000-0000-0004-%012d", n)), projectionKind: activity ? "timeline_activity" : "message", payload: JSONSerialization.data(withJSONObject: payload))
+            let encoded = activity ? try testPersonalSyncPayloadData(projectionKind: "timeline_activity", payload) : try testRoomEventPayloadData(payload)
+            return try .init(sequence: UInt64(n), sourceEventID: .init(String(format: "00000000-0000-0000-0004-%012d", n)), projectionKind: activity ? "timeline_activity" : "message", payload: encoded)
         }
         let activities = try records.filter { $0.projectionKind == "timeline_activity" }.enumerated().map { index, record in
             try ClientSyncRecord(sequence: UInt64(index + 1), sourceEventID: record.sourceEventID,
@@ -3110,7 +3111,7 @@ struct ConversationStoreTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000f23"),
             projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed",
                 "room_id": roomID.rawValue,
                 "title": "已撤销事件权限的普通群",
@@ -3167,7 +3168,7 @@ struct ConversationStoreTests {
             sequence: 1,
             sourceEventID: .init("00000000-0000-0000-0000-000000000f33"),
             projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: [
+            payload: testPersonalSyncPayloadData(projectionKind: "membership", [
                 "event_type": "membership_changed",
                 "room_id": roomID.rawValue,
                 "title": "批量实时事件大群",
@@ -3197,7 +3198,7 @@ struct ConversationStoreTests {
                 ),
                 roomSequence: sequence,
                 projectionKind: "message",
-                payload: try JSONSerialization.data(withJSONObject: [
+                payload: try testRoomEventPayloadData([
                     "event_type": "message.accepted",
                     "message_id": String(
                         format: "00000000-0000-0000-0000-%012llu",

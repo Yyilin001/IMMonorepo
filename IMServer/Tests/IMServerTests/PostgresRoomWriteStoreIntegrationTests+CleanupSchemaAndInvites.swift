@@ -718,14 +718,14 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (user_id, projection_kind, entity_key, valid_from_sequence,
                      source_event_id, payload, created_at)
                 VALUES (\(bind: user), 'conversation_state', 'housekeeping-room', 1,
-                        \(bind: projectionEvent), '{}'::jsonb, \(bind: projectionOld))
+                        \(bind: projectionEvent), '\\x01'::bytea, \(bind: projectionOld))
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.user_projection_effects
                     (user_id, source_event_id, projection_kind,
                      user_sync_sequence, payload, created_at)
                 VALUES (\(bind: user), \(bind: projectionEvent), 'conversation_state',
-                        1, '{}'::jsonb, \(bind: projectionOld))
+                        1, '\\x01'::bytea, \(bind: projectionOld))
                 """).run()
             let effectReport = try await SyncHousekeepingWorker(
                 store: PostgresSyncHousekeepingStore(database: resources.database(.psql)),
@@ -747,7 +747,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (event_id, room_id, room_sequence, event_type, actor_user_id,
                      payload, committed_membership_revision, created_at)
                 VALUES (\(bind: event), \(bind: roomUUID), 1, 'housekeeping.test',
-                        \(bind: senderUUID), '{}'::jsonb, 0, \(bind: old))
+                        \(bind: senderUUID), '\\x01'::bytea, 0, \(bind: old))
                 """).run()
             let veryOld = now.addingTimeInterval(-40 * 86_400)
             let directOperation = UUID(uuidString: "00000000-0000-0000-0000-0000000008b4")!

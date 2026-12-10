@@ -5,6 +5,8 @@ import FluentKit
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
+import NIOCore
 import PostgresNIO
 import SQLKit
 
@@ -301,6 +303,46 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
                                 logger: connection.logger
                             )
                             for try await row in stream { decoded.append(row) }
+                            var watermarkEntries: [GroupReceiptWatermarkOutboxEntry] = []
+                            for row in decoded {
+                                guard let watermarkOperationID = row.watermarkOperationID,
+                                      let watermarkSequence = row.watermarkSequence,
+                                      let watermarkUpdatedAt = row.watermarkUpdatedAt
+                                else { continue }
+                                guard validatedInputs.indices.contains(row.ordinal),
+                                      watermarkSequence > 0,
+                                      postgresTimestampCanEncode(watermarkUpdatedAt),
+                                      let recordedAtMs = Int64(exactly: (watermarkUpdatedAt.timeIntervalSince1970 * 1_000).rounded(.down))
+                                else {
+                                    throw ReadReceiptStoreError.corruptPersistenceState
+                                }
+                                let input = validatedInputs[row.ordinal]
+                                var watermark = IMPersonalOwnReadWatermarkPayload()
+                                watermark.roomID = input.roomID.wireBytes
+                                watermark.readThroughRoomSequence = UInt64(watermarkSequence)
+                                watermark.recordedAtMs = recordedAtMs
+                                var wire = IMPersonalSyncPayload()
+                                wire.ownReadWatermark = watermark
+                                let payloadBytes = try wire.serializedDeterministicData()
+                                watermarkEntries.append(.init(
+                                    userID: input.userID,
+                                    sourceEventID: watermarkOperationID,
+                                    payload: ByteBuffer(bytes: payloadBytes),
+                                    createdAt: watermarkUpdatedAt,
+                                    sourceRoomID: input.roomID
+                                ))
+                            }
+                            if !watermarkEntries.isEmpty {
+                                let outboxRows = try await connection.execute(
+                                    GroupReceiptWatermarkOutboxStatement(entries: watermarkEntries),
+                                    logger: connection.logger
+                                )
+                                var insertedCount: Int64?
+                                for try await count in outboxRows { insertedCount = count }
+                                guard insertedCount == Int64(watermarkEntries.count) else {
+                                    throw ReadReceiptStoreError.corruptPersistenceState
+                                }
+                            }
                             return decoded
                         }
                     }.get()
@@ -467,11 +509,10 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
         else { throw ReadReceiptStoreError.actorNotMember }
         guard !candidateUserIDs.isEmpty else { return [:] }
         let values = try candidateUserIDs.map { try persistenceUUID($0, invalid: ReadReceiptStoreError.corruptPersistenceState) }
-        let encoded = try receiptUUIDJSON(values)
         let rows = try await sql.raw("""
             WITH requested AS (
-                SELECT value::uuid AS user_id
-                FROM jsonb_array_elements_text(\(bind: encoded)::jsonb) AS value
+                SELECT user_id
+                FROM unnest(\(bind: values)::uuid[]) AS requested_ids(user_id)
             )
             SELECT profile.user_id,
                    profile.public_handle,
@@ -810,14 +851,23 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
         }
         // 隐私决策属于控制侧权威。房间事务只保存候选项；
         // 目标投递会解析双方当前的偏好。
+        _ = try persistenceSigned(receipt.readThroughRoomSequence, invalid: ReadReceiptStoreError.corruptPersistenceState)
+        guard let recordedAtMs = try? gatewayMilliseconds(receipt.recordedAt) else {
+            throw ReadReceiptStoreError.corruptPersistenceState
+        }
+        var candidate = IMDirectReadReceiptCandidatePayload()
+        candidate.roomID = roomID.wireBytes
+        candidate.readerUserID = readerID.wireBytes
+        candidate.readThroughRoomSequence = receipt.readThroughRoomSequence
+        candidate.recordedAtMs = recordedAtMs
+        var wire = IMPersonalSyncPayload()
+        wire.directReadReceiptCandidate = candidate
+        let payloadData = try wire.serializedDeterministicData()
         try await sql.raw("""
             INSERT INTO im.user_state_event_outbox
                 (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
             VALUES (\(bind: peer.userID), \(bind: sourceEventID), 'direct_read_receipt',
-                jsonb_build_object('room_id', \(bind: roomID.uuidString),
-                    'reader_user_id', \(bind: readerID.uuidString),
-                    'read_through_room_sequence', \(bind: try persistenceSigned(receipt.readThroughRoomSequence, invalid: ReadReceiptStoreError.corruptPersistenceState)),
-                    'recorded_at_ms', \(bind: try gatewayMilliseconds(receipt.recordedAt))),
+                \(bind: payloadData),
                 \(bind: now), \(bind: now), \(bind: roomID))
             """).run()
         return try .init(peer.userID.uuidString)
@@ -846,20 +896,42 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
         now: Date,
         sql: any SQLDatabase
     ) async throws {
+        guard sequence > 0,
+              postgresTimestampCanEncode(recordedAt),
+              let recordedAtMs = Int64(exactly: (recordedAt.timeIntervalSince1970 * 1_000).rounded(.down))
+        else {
+            throw ReadReceiptStoreError.corruptPersistenceState
+        }
+        var watermark = IMPersonalOwnReadWatermarkPayload()
+        watermark.roomID = roomID.wireBytes
+        watermark.readThroughRoomSequence = UInt64(sequence)
+        watermark.recordedAtMs = recordedAtMs
+        var wire = IMPersonalSyncPayload()
+        wire.ownReadWatermark = watermark
+        let payloadData = try wire.serializedDeterministicData()
         try await sql.raw("""
             INSERT INTO im.user_state_event_outbox
                 (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
             VALUES (\(bind: recipientID), \(bind: sourceEventID), 'own_read_watermark',
-                jsonb_build_object('room_id', \(bind: roomID.uuidString),
-                    'read_through_room_sequence', \(bind: sequence),
-                    'recorded_at_ms', floor(EXTRACT(EPOCH FROM \(bind: recordedAt)::timestamptz) * 1000)::bigint),
+                \(bind: payloadData),
                 \(bind: now), \(bind: now), \(bind: roomID))
             """).run()
     }
 
     private func appendPreferenceProjection(recipientID: UUID, sourceEventID: UUID, preferences: ReadReceiptPreferences, revision: Int64, now: Date, sql: any SQLDatabase) async throws {
-        guard let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: recipientID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: ReceiptSyncSequenceRow.self) else { throw ReadReceiptStoreError.corruptPersistenceState }
-        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: recipientID), \(bind: sequence.nextSequence), \(bind: sourceEventID), 'read_receipt_preferences', jsonb_build_object('preference_revision', \(bind: revision), 'allows_direct_read_receipts', \(bind: preferences.allowsDirectReadReceipts), 'allows_group_read_receipts', \(bind: preferences.allowsGroupReadReceipts), 'updated_at_ms', \(bind: Int64(preferences.updatedAt.timeIntervalSince1970 * 1_000))), \(bind: now))").run()
+        guard revision > 0,
+              let updatedAtMs = Int64(exactly: (preferences.updatedAt.timeIntervalSince1970 * 1_000).rounded(.towardZero)),
+              let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: recipientID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: ReceiptSyncSequenceRow.self)
+        else { throw ReadReceiptStoreError.corruptPersistenceState }
+        var item = IMPersonalReadReceiptPreferencesPayload()
+        item.preferenceRevision = UInt64(revision)
+        item.allowsDirectReadReceipts = preferences.allowsDirectReadReceipts
+        item.allowsGroupReadReceipts = preferences.allowsGroupReadReceipts
+        item.updatedAtMs = updatedAtMs
+        var wire = IMPersonalSyncPayload()
+        wire.readReceiptPreferences = item
+        let payloadData = try wire.serializedDeterministicData()
+        try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: recipientID), \(bind: sequence.nextSequence), \(bind: sourceEventID), 'read_receipt_preferences', \(bind: payloadData), \(bind: now))").run()
     }
 
 }
@@ -934,6 +1006,51 @@ private struct GroupReceiptBatchRow: Sendable {
     let status: String
     let resultingSequence: Int64?
     let recordedAt: Date?
+    let watermarkOperationID: UUID?
+    let watermarkSequence: Int64?
+    let watermarkUpdatedAt: Date?
+}
+
+private struct GroupReceiptWatermarkOutboxEntry: Sendable {
+    let userID: UUID
+    let sourceEventID: UUID
+    let payload: ByteBuffer
+    let createdAt: Date
+    let sourceRoomID: UUID
+}
+
+private struct GroupReceiptWatermarkOutboxStatement: PostgresPreparedStatement {
+    static let name = "im_group_read_receipt_watermark_outbox_v1"
+    static let sql = """
+        WITH inserted AS (
+            INSERT INTO im.user_state_event_outbox
+                (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
+            SELECT source.user_id, source.source_event_id, 'own_read_watermark',
+                   source.payload, source.created_at, source.created_at, source.source_room_id
+            FROM unnest(
+                $1::uuid[], $2::uuid[], $3::bytea[], $4::timestamptz[], $5::uuid[]
+            ) AS source(user_id, source_event_id, payload, created_at, source_room_id)
+            RETURNING 1
+        )
+        SELECT count(*)::bigint FROM inserted
+        """
+
+    typealias Row = Int64
+    let entries: [GroupReceiptWatermarkOutboxEntry]
+
+    func makeBindings() throws -> PostgresBindings {
+        var bindings = PostgresBindings(capacity: 5)
+        bindings.append(entries.map(\.userID))
+        bindings.append(entries.map(\.sourceEventID))
+        bindings.append(entries.map(\.payload))
+        bindings.append(entries.map(\.createdAt))
+        bindings.append(entries.map(\.sourceRoomID))
+        return bindings
+    }
+
+    func decodeRow(_ row: PostgresRow) throws -> Int64 {
+        try row.decode(Int64.self)
+    }
 }
 
 /// 操作锁必须在写入语句开始之前、于单独一条语句中取得。
@@ -1019,7 +1136,7 @@ private struct GroupReceiptBatchRoomLockStatement: PostgresPreparedStatement {
 }
 
 private struct GroupReceiptBatchStatement: PostgresPreparedStatement {
-    static let name = "im_group_read_receipt_batch_record_v7"
+    static let name = "im_group_read_receipt_batch_record_v8"
     static let sql = """
         WITH input AS MATERIALIZED (
             SELECT source.ordinal, source.room_id, source.user_id,
@@ -1119,19 +1236,15 @@ private struct GroupReceiptBatchStatement: PostgresPreparedStatement {
             ORDER BY eligible.user_id, eligible.operation_id
             RETURNING user_id, operation_id, resulting_room_sequence,
                       recorded_at
-        ), watermark_events AS (
-            INSERT INTO im.user_state_event_outbox
-                (user_id, source_event_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
-            SELECT advanced.user_id, chosen.operation_id, 'own_read_watermark',
-                   jsonb_build_object(
-                       'room_id', upper(advanced.room_id::text),
-                       'read_through_room_sequence', advanced.read_through_room_sequence,
-                       'recorded_at_ms', floor(EXTRACT(EPOCH FROM advanced.updated_at) * 1000)::bigint
-                   ), advanced.updated_at, advanced.updated_at, advanced.room_id
+        ), watermark_targets AS MATERIALIZED (
+            SELECT chosen.ordinal AS chosen_ordinal,
+                   chosen.operation_id AS watermark_operation_id,
+                   advanced.read_through_room_sequence AS watermark_sequence,
+                   advanced.updated_at AS watermark_updated_at
             FROM advanced
             JOIN prior_watermarks USING (room_id, user_id)
             JOIN LATERAL (
-                SELECT eligible.operation_id
+                SELECT eligible.ordinal, eligible.operation_id
                 FROM eligible
                 JOIN recorded USING (user_id, operation_id)
                 WHERE eligible.room_id = advanced.room_id AND eligible.user_id = advanced.user_id
@@ -1139,7 +1252,6 @@ private struct GroupReceiptBatchStatement: PostgresPreparedStatement {
                 LIMIT 1
             ) AS chosen ON TRUE
             WHERE advanced.read_through_room_sequence > prior_watermarks.sequence
-            RETURNING user_id
         )
         SELECT input.ordinal,
                CASE
@@ -1174,13 +1286,18 @@ private struct GroupReceiptBatchStatement: PostgresPreparedStatement {
                    recorded.resulting_room_sequence
                ) AS resulting_room_sequence,
                COALESCE(prior.recorded_at, recorded.recorded_at)
-                   AS recorded_at
+                   AS recorded_at,
+               watermark_targets.watermark_operation_id,
+               watermark_targets.watermark_sequence,
+               watermark_targets.watermark_updated_at
         FROM input
         JOIN room_context AS context USING (ordinal)
         LEFT JOIN prior USING (ordinal)
         LEFT JOIN recorded
           ON recorded.user_id = input.user_id
          AND recorded.operation_id = input.operation_id
+        LEFT JOIN watermark_targets
+          ON watermark_targets.chosen_ordinal = input.ordinal
         ORDER BY input.ordinal
         """
 
@@ -1212,13 +1329,16 @@ private struct GroupReceiptBatchStatement: PostgresPreparedStatement {
 
     func decodeRow(_ row: PostgresRow) throws -> GroupReceiptBatchRow {
         let decoded = try row.decode(
-            (Int32, String, Int64?, Date?).self
+            (Int32, String, Int64?, Date?, UUID?, Int64?, Date?).self
         )
         return .init(
             ordinal: Int(decoded.0),
             status: decoded.1,
             resultingSequence: decoded.2,
-            recordedAt: decoded.3
+            recordedAt: decoded.3,
+            watermarkOperationID: decoded.4,
+            watermarkSequence: decoded.5,
+            watermarkUpdatedAt: decoded.6
         )
     }
 }
@@ -1343,10 +1463,3 @@ private func receiptCursorString(
 }
 
 private func receiptUnsigned(_ value: Int64) throws -> UInt64 { guard value > 0 else { throw ReadReceiptStoreError.corruptPersistenceState }; return UInt64(value) }
-private func receiptUUIDJSON(_ values: [UUID]) throws -> String {
-    let data = try ServerJSON.encode(values.map(\.uuidString))
-    guard let result = String(data: data, encoding: .utf8) else {
-        throw ReadReceiptStoreError.corruptPersistenceState
-    }
-    return result
-}

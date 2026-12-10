@@ -2,6 +2,7 @@
 @testable import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import IMActorContracts
 import NIOCore
 import NIOEmbedded
@@ -19,8 +20,8 @@ struct AuthorPresentationGatewayTests {
         let stream = try #require(await f.login()), view = UUID()
         _ = try await f.stream.receive(f.subscribe(view))
         var request = IMEnvelope(); request.requestID = 4
-        request.authorPresentationInterests.streamID = stream.uuidString
-        request.authorPresentationInterests.viewID = view.uuidString
+        request.authorPresentationInterests.streamID = stream.wireBytes
+        request.authorPresentationInterests.viewID = view.wireBytes
         request.authorPresentationInterests.sequence = 1
         request.authorPresentationInterests.keys = [profileWireKey(user: f.author, room: f.room)]
         let expected = request.authorPresentationInterests
@@ -48,8 +49,8 @@ struct AuthorPresentationGatewayTests {
         #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
         let stream = try #require(await f.login())
         var request = IMEnvelope(); request.requestID = 3
-        request.authorPresentationInterests.streamID = (mode == 0 ? UUID() : stream).uuidString
-        request.authorPresentationInterests.viewID = mode == 1 ? "invalid" : UUID().uuidString
+        request.authorPresentationInterests.streamID = (mode == 0 ? UUID() : stream).wireBytes
+        request.authorPresentationInterests.viewID = mode == 1 ? Data("invalid".utf8) : UUID().wireBytes
         request.authorPresentationInterests.sequence = mode == 2 ? 0 : 1
         request.authorPresentationInterests.keys = [profileWireKey(user: f.author, room: f.room)]
         if mode == 3 { request.authorPresentationInterests.keys.append(profileWireKey(user: f.author, room: f.room)) }
@@ -97,8 +98,11 @@ struct AuthorPresentationGatewayTests {
         let next = event.roomSequence + 1
         let late = RealtimeRoomEvent(roomID: f.room, highWatermark: next,
             sourceEventID: EventID(uuid: UUID()), roomSequence: next, projectionKind: body.projectionKind,
-            payload: try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                "room_id": f.room.rawValue, "room_sequence": next, "sender_user_id": f.author.rawValue]),
+            payload: try TestWirePayloads.roomAcceptedData(
+                roomID: f.room.uuidValue!,
+                roomSequence: next,
+                senderUserID: f.author.uuidValue!
+            ),
             recipientUserIDs: body.recipientUserIDs,
             groupMembershipRevision: body.groupMembershipRevision)
         #expect(await ownerIngress.applyRoomSubscription(.init(fence: fence, deliverySequence: 4,
@@ -127,7 +131,7 @@ struct AuthorPresentationGatewayTests {
         }
         try await wait { await f.dispatcher.statistics().deliveredFrames == 1 }
         let frame = try #require(output.withLock { $0.first })
-        let delta = try AuthorPresentationDelta.decode(f.decode(frame).authorPresentationDelta.payload)
+        let delta = try AuthorPresentationWireCodec.decode(delta: f.decode(frame).authorPresentationDelta)
         #expect(Set(delta.batch.results.map { $0.key.userID }) == Set(users.prefix(8)))
         #expect(f.reads.count == 1)
         try await f.stream.finish(); await f.ingress?.close(); await f.dispatcher.close()
@@ -139,9 +143,14 @@ struct AuthorPresentationGatewayTests {
         let f = try Fixture(withIngress: true, preparedPages: prepared, page: { request in
             var response = IMEnvelope(); response.groupEventPage.roomID = request.roomID
             response.groupEventPage.nextRoomSequence = 2
-            var event = IMGroupEvent(); event.sourceEventID = UUID().uuidString
-            event.roomSequence = 2; event.projectionKind = "message"
-            event.payload = try AuthorPresentationMessageFixtures.edited(room: RoomID(request.roomID), author: author)
+            var event = IMGroupEvent(); event.sourceEventID = UUID().wireBytes
+            event.roomSequence = 2
+            event.payload = try IMRoomEventPayload(
+                serializedBytes: AuthorPresentationMessageFixtures.edited(
+                    room: try RoomID(wireBytes: request.roomID),
+                    author: author
+                )
+            )
             response.groupEventPage.events = [event]
             return response
         })
@@ -156,7 +165,7 @@ struct AuthorPresentationGatewayTests {
         }
         try await wait { await f.dispatcher.statistics().deliveredFrames == 1 }
         let frame = try #require(output.withLock { $0.first })
-        let delta = try AuthorPresentationDelta.decode(f.decode(frame).authorPresentationDelta.payload)
+        let delta = try AuthorPresentationWireCodec.decode(delta: f.decode(frame).authorPresentationDelta)
         #expect(delta.batch.results.map(\.key) == [.init(userID: author, context: .room(f.room))])
         #expect(f.reads.count == 1)
         try await f.stream.finish(); await f.ingress?.close(); await f.dispatcher.close()
@@ -182,7 +191,7 @@ struct AuthorPresentationGatewayTests {
         let expected = Set(selected.map { ProfileViewLookupKey(userID: author, context: .room($0)) })
         func receivedKeys() throws -> [ProfileViewLookupKey] {
             try output.withLock { $0 }.flatMap { bytes in
-                try AuthorPresentationDelta.decode(f.decode(bytes).authorPresentationDelta.payload).batch.results.map(\.key)
+                try AuthorPresentationWireCodec.decode(delta: f.decode(bytes).authorPresentationDelta).batch.results.map(\.key)
             }
         }
         try await wait { (try? Set(receivedKeys())) == expected }
@@ -214,16 +223,16 @@ struct AuthorPresentationGatewayTests {
             if mode == 2 { var denied = IMEnvelope(); denied.error.code = "FORBIDDEN"; return denied }
             var response = authorLatestPage(rooms: request.roomIds, author: author)
             switch mode {
-            case 3: response.roomLatestVisibleBatchResult.rooms[0].roomID = UUID().uuidString
+            case 3: response.roomLatestVisibleBatchResult.rooms[0].roomID = UUID().wireBytes
             case 5: response.roomLatestVisibleBatchResult.rooms[0].unavailable = .init()
             case 6: response.roomLatestVisibleBatchResult.rooms[0].retry.retryAfterSeconds = 1
             case 7: response.roomLatestVisibleBatchResult.rooms[0].snapshot.clearLatest()
-            case 8: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.senderUserID = "invalid"
+            case 8: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.senderUserID = Data("invalid".utf8)
             case 9: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.roomSequence = 11
             case 10: response.roomLatestVisibleBatchResult.rooms.append(response.roomLatestVisibleBatchResult.rooms[0])
             case 11: response.roomLatestVisibleBatchResult.rooms[0].snapshot.ownerEpoch = UInt64.max
             case 12: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.messageRevision = 0
-            case 13: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.messageID = "invalid"
+            case 13: response.roomLatestVisibleBatchResult.rooms[0].snapshot.latest.messageID = Data("invalid".utf8)
             default: break
             }
             return response
@@ -263,7 +272,7 @@ struct AuthorPresentationGatewayTests {
         let user = UserID(uuid: UUID())
         let f = try Fixture(withIngress: true, page: { request in
             if mode == 2 { var denied = IMEnvelope(); denied.error.code = "FORBIDDEN"; return denied }
-            return try authorPage(room: mode == 3 ? UUID().uuidString : request.roomID, users: [user])
+            return try authorPage(room: mode == 3 ? UUID().wireBytes : request.roomID, users: [user])
         })
         #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
         _ = try await f.login(offered: mode != 0)
@@ -285,7 +294,7 @@ struct AuthorPresentationGatewayTests {
             #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
             #expect(try await f.login() != nil)
             let response = try await f.stream.receive(f.subscribe(UUID()))
-            #expect(try f.decode(#require(response.first)).groupEventSubscribed.roomID == f.room.rawValue)
+            #expect(try f.decode(#require(response.first)).groupEventSubscribed.roomID == f.room.wireBytes)
             if f.connectionID == second.connectionID {
                 let unavailable = try f.decode(#require(response.last)).error
                 #expect(unavailable.code == "AUTHOR_PRESENTATION_UNAVAILABLE" && unavailable.retryable)
@@ -367,12 +376,12 @@ struct AuthorPresentationGatewayTests {
             try await channel.testingEventLoop.executeInContext {}
             let body = try #require(await f.readBusinessOutbound(channel))
             let notification = try f.decode(Data(body.readableBytesView)).groupEventAvailable
-            #expect(!notification.eventPayload.isEmpty)
+            #expect(notification.hasSingleEvent || !notification.liveEvents.isEmpty)
             #expect(notification.highWatermark == 1)
             try await wait { await f.dispatcher.statistics().deliveredFrames == 1 }
             #expect(await f.reads.count == 1)
             let authors = try #require(await f.readBusinessOutbound(channel))
-            #expect(try f.decode(Data(authors.readableBytesView)).authorPresentationDelta.payload.isEmpty == false)
+            #expect(try f.decode(Data(authors.readableBytesView)).authorPresentationDelta.streamID.isEmpty == false)
         } catch {
             try? await f.stream.finish(); await f.registry.shutdownRealtimeRecovery(); await f.ingress?.close(); await f.dispatcher.close()
             _ = try? await channel.finish(); throw error
@@ -405,8 +414,11 @@ struct AuthorPresentationGatewayTests {
         #expect(f.ingress?.statistics().retainedKeys == 0)
         let event = RealtimeRoomEvent(roomID: f.room, highWatermark: 2,
             sourceEventID: EventID(uuid: UUID()), roomSequence: 2, projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                "room_id": f.room.rawValue, "room_sequence": 2, "sender_user_id": f.author.rawValue]),
+            payload: try TestWirePayloads.roomAcceptedData(
+                roomID: f.room.uuidValue!,
+                roomSequence: 2,
+                senderUserID: f.author.uuidValue!
+            ),
             recipientUserIDs: [], groupMembershipRevision: 0)
         #expect(await owner.applyRoomSubscription(.init(fence: fence, deliverySequence: 3, authorizationSequence: 1,
             payload: .event(event, members: [.init(userID: f.user, memberRevision: 0)])),
@@ -475,8 +487,11 @@ struct AuthorPresentationGatewayTests {
         func deliver(_ sequence: UInt64, recipients: Set<UserID>, excluded: UUID? = nil) async throws {
             let event = RealtimeRoomEvent(roomID: f.room, highWatermark: sequence,
                 sourceEventID: EventID(uuid: UUID()), roomSequence: sequence, projectionKind: "message",
-                payload: try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-                    "room_id": f.room.rawValue, "room_sequence": sequence, "sender_user_id": f.author.rawValue]),
+                payload: try TestWirePayloads.roomAcceptedData(
+                    roomID: f.room.uuidValue!,
+                    roomSequence: sequence,
+                    senderUserID: f.author.uuidValue!
+                ),
                 recipientUserIDs: recipients, excludedConnectionID: excluded)
             #expect(await owner.applyRoomSubscription(.init(fence: fence, deliverySequence: sequence + 1,
                 authorizationSequence: 1, payload: .event(event, members: [.init(userID: f.user, memberRevision: 0)])),
@@ -501,7 +516,7 @@ struct AuthorPresentationGatewayTests {
         let f = try Fixture(withIngress: true), order = Mutex<[String]>([])
         let attached = await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { bytes in
             if let envelope = try? f.decode(bytes), case .groupEventAvailable = envelope.body {
-                #expect(envelope.groupEventAvailable.roomSequence == 1)
+                #expect(envelope.groupEventAvailable.singleEvent.roomSequence == 1)
                 order.withLock { $0.append("body") }
             }
         }, authorPresentationWriter: { write in
@@ -564,8 +579,8 @@ struct AuthorPresentationGatewayTests {
         _ = try await f.stream.receive(f.subscribe(view))
         gate.allowed.withLock { $0 = false }
         var request = IMEnvelope(); request.requestID = 4
-        request.authorPresentationReceipt.streamID = stream.uuidString
-        request.authorPresentationReceipt.viewID = view.uuidString
+        request.authorPresentationReceipt.streamID = stream.wireBytes
+        request.authorPresentationReceipt.viewID = view.wireBytes
         request.authorPresentationReceipt.minimumRemainingMilliseconds = 120_000
         request.authorPresentationReceipt.sequence = 1
         request.authorPresentationReceipt.keys = [profileWireKey(user: f.author, room: f.room)]
@@ -581,8 +596,8 @@ struct AuthorPresentationGatewayTests {
         #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
         let stream = try #require(await f.login())
         var request = IMEnvelope(); request.requestID = 3
-        request.authorPresentationReceipt.streamID = (mode == 0 ? UUID() : stream).uuidString
-        request.authorPresentationReceipt.viewID = mode == 1 ? "invalid" : UUID().uuidString
+        request.authorPresentationReceipt.streamID = (mode == 0 ? UUID() : stream).wireBytes
+        request.authorPresentationReceipt.viewID = mode == 1 ? Data("invalid".utf8) : UUID().wireBytes
         request.authorPresentationReceipt.minimumRemainingMilliseconds = 120_000
         request.authorPresentationReceipt.sequence = mode == 2 ? 0 : 1
         request.authorPresentationReceipt.keys = mode == 3 ? [] : [profileWireKey(user: f.author, room: f.room)]
@@ -610,8 +625,8 @@ struct AuthorPresentationGatewayTests {
         }
         _ = try await f.stream.receive(f.end(streamID, view: current)) { bytes in
             let ended = try f.decode(bytes).authorPresentationEnded
-            #expect(ended.streamID == streamID.uuidString)
-            #expect(ended.viewID == current.uuidString)
+            #expect(ended.streamID == streamID.wireBytes)
+            #expect(ended.viewID == current.wireBytes)
             #expect(!(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author])))
         }
         // Repeated cleanup is a harmless acknowledgement, including after all
@@ -628,9 +643,9 @@ struct AuthorPresentationGatewayTests {
         #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
         let stream = try await f.login(offered: mode != 0)
         var request = IMEnvelope(); request.requestID = 3
-        request.authorPresentationEnd.streamID = (mode == 1 ? UUID() : stream ?? UUID()).uuidString
-        if mode == 2 { request.authorPresentationEnd.streamID = "bad" }
-        request.authorPresentationEnd.viewID = mode == 3 ? "bad" : UUID().uuidString
+        request.authorPresentationEnd.streamID = (mode == 1 ? UUID() : stream ?? UUID()).wireBytes
+        if mode == 2 { request.authorPresentationEnd.streamID = Data("bad".utf8) }
+        request.authorPresentationEnd.viewID = mode == 3 ? Data("bad".utf8) : UUID().wireBytes
         if mode == 4 { request.authorPresentationEnded = .init() }
         await #expect(throws: GatewaySessionError.unsupportedCommand) { _ = try await f.stream.receive(f.encode(request)) }
         #expect(f.commands.count == 0)
@@ -662,8 +677,8 @@ struct AuthorPresentationGatewayTests {
         _ = try await f.stream.receive(subscribe) { response in
             let envelope = try f.decode(response)
             if case .authorPresentationStarted(let started) = envelope.body {
-                #expect(started.viewID == viewID.uuidString)
-            } else { #expect(envelope.groupEventSubscribed.roomID == f.room.rawValue) }
+                #expect(started.viewID == viewID.wireBytes)
+            } else { #expect(envelope.groupEventSubscribed.roomID == f.room.wireBytes) }
             #expect(!(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author])))
         }
         #expect(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author]))
@@ -671,7 +686,7 @@ struct AuthorPresentationGatewayTests {
         let bytes = try #require(delivered.withLock { $0.first })
         let envelope = try f.decode(bytes)
         #expect(envelope.requestID == 0)
-        let delta = try AuthorPresentationDelta.decode(envelope.authorPresentationDelta.payload)
+        let delta = try AuthorPresentationWireCodec.decode(delta: envelope.authorPresentationDelta)
         #expect(delta.streamID == streamID && delta.viewID == viewID && delta.actorUserID == f.user)
         _ = try await f.stream.receive(f.end(streamID, view: viewID))
         #expect(!(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author])))
@@ -722,13 +737,13 @@ struct AuthorPresentationGatewayTests {
         _ = try await f.stream.receive(f.subscribe(UUID()))
         let other = RoomID(uuid: UUID())
         var ordinary = IMEnvelope(); ordinary.requestID = 4
-        ordinary.groupEventSubscribe.roomID = other.rawValue
+        ordinary.groupEventSubscribe.roomID = try other.requireWireBytes()
         _ = try await f.stream.receive(f.encode(ordinary))
         #expect(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author]))
-        var leave = IMEnvelope(); leave.requestID = 5; leave.groupEventUnsubscribe.roomID = other.rawValue
+        var leave = IMEnvelope(); leave.requestID = 5; leave.groupEventUnsubscribe.roomID = try other.requireWireBytes()
         _ = try await f.stream.receive(f.encode(leave))
         #expect(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author]))
-        ordinary.requestID = 6; ordinary.groupEventSubscribe.roomID = f.room.rawValue.lowercased()
+        ordinary.requestID = 6; ordinary.groupEventSubscribe.roomID = try f.room.requireWireBytes()
         _ = try await f.stream.receive(f.encode(ordinary))
         #expect(await f.dispatcher.offer(connectionID: f.connectionID, roomID: f.room, authors: [f.author]))
         try await f.stream.finish(); await f.dispatcher.close()
@@ -741,7 +756,7 @@ struct AuthorPresentationGatewayTests {
         _ = try await f.login(offered: false)
         let data: Data
         if authorFrame {
-            var envelope = IMEnvelope(); envelope.requestID = 3; envelope.authorPresentationDelta.payload = Data([1])
+            var envelope = IMEnvelope(); envelope.requestID = 3; envelope.authorPresentationDelta = .init()
             data = try f.encode(envelope)
         } else { data = try f.subscribe(UUID()) }
         await #expect(throws: GatewaySessionError.unsupportedCommand) { _ = try await f.stream.receive(data) }
@@ -772,7 +787,7 @@ struct AuthorPresentationGatewayTests {
         #expect(channel.isActive)
         let output = try await f.readBusinessOutbound(channel)
         #expect((output == nil) == congested)
-        if let output { #expect(try f.decode(Data(output.readableBytesView)).authorPresentationDelta.payload.isEmpty == false) }
+        if let output { #expect(try f.decode(Data(output.readableBytesView)).authorPresentationDelta.streamID.isEmpty == false) }
         _ = try await channel.finish(acceptAlreadyClosed: true)
         try await f.stream.finish(); await f.dispatcher.close()
     }
@@ -827,9 +842,14 @@ struct AuthorPresentationGatewayTests {
         let f = try Fixture(payloadLimit: 400)
         #expect(await f.stream.attachFixtureTransport(deviceRevocationHandler: {}, outboundWriter: { _ in }, authorPresentationWriter: { _ in false }))
         let streamID = try #require(await f.login())
+        let unavailableEntries = try (1...12).map { index in
+            ProfilePresentationBatchEntry.unavailable(
+                .init(userID: try UserID(String(format: "00000000-0000-0000-0000-%012d", index)), context: .room(f.room))
+            )
+        }
         let delta = try AuthorPresentationDelta(streamID: streamID, viewID: UUID(), sequence: 1,
             actorUserID: f.user, deviceID: f.device, roomID: f.room,
-            batch: .init(serverNowUnixMilliseconds: 1, results: [.unavailable(.init(userID: f.author, context: .room(f.room)))]))
+            batch: .init(serverNowUnixMilliseconds: 1, results: unavailableEntries))
         await #expect(throws: (any Error).self) { _ = try await f.session.authorPresentationFrame(delta.encoded(), viewID: delta.viewID) }
         try await f.stream.finish()
         #expect(try await f.session.authorPresentationFrame(delta.encoded(), viewID: delta.viewID) == nil)
@@ -911,55 +931,61 @@ private final class Fixture: Sendable {
         }
         var hello = IMEnvelope(); hello.requestID = 1
         hello.clientHello.supportedProtocolVersions = [IMProtocolVersion.current]
-        hello.clientHello.supportedCapabilityProfiles = ["base"]; hello.clientHello.deviceID = device.rawValue
+        hello.clientHello.supportedCapabilityProfiles = ["base"]; hello.clientHello.deviceID = try device.requireWireBytes()
         hello.clientHello.supportsAuthorPresentationDelta = offered
         let first = try await stream.receive(encode(hello, version: 0))
         let selected = try decode(#require(first.first)).serverHello.authorPresentationStreamID
-        var auth = IMEnvelope(); auth.requestID = 2; auth.authenticate.accessToken = "test"; auth.authenticate.deviceID = device.rawValue
+        var auth = IMEnvelope(); auth.requestID = 2; auth.authenticate.accessToken = "test"; auth.authenticate.deviceID = try device.requireWireBytes()
         let second = try await stream.receive(encode(auth))
         #expect(try decode(#require(second.first)).authenticated.authorPresentationStreamID == selected)
-        let result = UUID(uuidString: selected)
+        let result = selected.isEmpty ? nil : try UUID(wireBytes: selected)
         negotiatedStream.withLock { $0 = result }
         return result
     }
     func subscribe(_ view: UUID, messageRooms: [RoomID]? = nil) throws -> Data {
         let stream = negotiatedStream.withLock { $0 }
         var start = IMEnvelope(); start.requestID = 3
-        start.authorPresentationStart.streamID = (stream ?? UUID()).uuidString
-        start.authorPresentationStart.viewID = view.uuidString
-        start.authorPresentationStart.messageRoomIds = (messageRooms ?? [room]).map(\.rawValue)
+        start.authorPresentationStart.streamID = (stream ?? UUID()).wireBytes
+        start.authorPresentationStart.viewID = view.wireBytes
+        start.authorPresentationStart.messageRoomIds = try (messageRooms ?? [room]).map { try $0.requireWireBytes() }
         // Existing body-delivery fixtures need both independent subscriptions.
         // An unnegotiated start is tested alone, without any domain command.
         guard stream != nil else { return try encode(start) }
         var roomRequest = IMEnvelope(); roomRequest.requestID = 10
-        roomRequest.groupEventSubscribe.roomID = room.rawValue
+        roomRequest.groupEventSubscribe.roomID = try room.requireWireBytes()
         var bytes = try encode(roomRequest); bytes.append(try encode(start)); return bytes
     }
     func pull() throws -> Data {
         var envelope = IMEnvelope(); envelope.requestID = 11
-        envelope.groupEventPull.roomID = room.rawValue; envelope.groupEventPull.pageSize = 100
+        envelope.groupEventPull.roomID = try room.requireWireBytes(); envelope.groupEventPull.pageSize = 100
         return try encode(envelope)
     }
     func latest(rooms: [RoomID]) throws -> Data {
         var envelope = IMEnvelope(); envelope.requestID = 12
-        envelope.roomLatestVisibleBatch.roomIds = rooms.map(\.rawValue)
+        envelope.roomLatestVisibleBatch.roomIds = try rooms.map { try $0.requireWireBytes() }
         return try encode(envelope)
     }
     func end(_ stream: UUID, view: UUID) throws -> Data {
         var request = IMEnvelope(); request.requestID = 4
-        request.authorPresentationEnd.streamID = stream.uuidString
-        request.authorPresentationEnd.viewID = view.uuidString
+        request.authorPresentationEnd.streamID = stream.wireBytes
+        request.authorPresentationEnd.viewID = view.wireBytes
         return try encode(request)
     }
     func directEvent(recipients: Set<UserID>, excluded: UUID? = nil) throws -> DirectRoomLiveEvent {
-        let payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-            "room_id": room.rawValue, "room_sequence": 1, "sender_user_id": author.rawValue])
+        let payload = try TestWirePayloads.roomAcceptedData(
+            roomID: room.uuidValue!,
+            roomSequence: 1,
+            senderUserID: author.uuidValue!
+        )
         return .init(roomID: room, highWatermark: 1, sourceEventID: EventID(uuid: UUID()), roomSequence: 1,
             projectionKind: "message", payload: payload, recipientUserIDs: recipients, excludedConnectionID: excluded)
     }
     func groupEvent(revision: UInt64) throws -> DirectRoomLiveEvent {
-        let payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted",
-            "room_id": room.rawValue, "room_sequence": 1, "sender_user_id": author.rawValue])
+        let payload = try TestWirePayloads.roomAcceptedData(
+            roomID: room.uuidValue!,
+            roomSequence: 1,
+            senderUserID: author.uuidValue!
+        )
         return .init(roomID: room, highWatermark: 1, sourceEventID: EventID(uuid: UUID()), roomSequence: 1,
             projectionKind: "message", payload: payload, recipientUserIDs: [], groupMembershipRevision: revision)
     }
@@ -1002,7 +1028,7 @@ private final class Handler: GatewayCommandHandler, Sendable {
                 // Author-only fixtures establish room interest at the Registry before acknowledging.
                 let stream = try #require(connection.withLock { $0.stream })
                 _ = try await registry.subscribeForegroundRoom(stream, connectionID: connectionID,
-                    roomID: try RoomID(request.roomID))
+                    roomID: try RoomID(wireBytes: request.roomID))
                 response.groupEventSubscribed.roomID = request.roomID
             }
         case .groupEventPull(let request):
@@ -1015,27 +1041,32 @@ private final class Handler: GatewayCommandHandler, Sendable {
     }
 
 }
-private func authorLatestPage(rooms: [String], author: UserID) -> IMEnvelope {
+private func authorLatestPage(rooms: [Data], author: UserID) -> IMEnvelope {
     var response = IMEnvelope()
     response.roomLatestVisibleBatchResult.rooms = rooms.map { room in
         var item = IMRoomLatestVisibleResult(); item.roomID = room
         item.snapshot.ownerEpoch = 1; item.snapshot.viewerMembershipRevision = 1; item.snapshot.head = 10
-        item.snapshot.latest.messageID = UUID().uuidString; item.snapshot.latest.senderUserID = author.rawValue
+        item.snapshot.latest.messageID = UUID().wireBytes; item.snapshot.latest.senderUserID = author.wireBytes ?? Data()
         item.snapshot.latest.roomSequence = 7; item.snapshot.latest.messageRevision = 2
         item.snapshot.latest.preview = "recovered message"; item.snapshot.latest.createdAtMs = 1_000
         return item
     }
     return response
 }
-private func authorPage(room: String, users: [UserID]) throws -> IMEnvelope {
+private func authorPage(room: Data, users: [UserID]) throws -> IMEnvelope {
+    let roomUUID = try UUID(wireBytes: room)
     var response = IMEnvelope(); response.groupEventPage.roomID = room
     response.groupEventPage.nextRoomSequence = UInt64(users.count)
     response.groupEventPage.events = try users.enumerated().map { offset, user in
-        var event = IMGroupEvent(); event.sourceEventID = UUID().uuidString
-        event.roomSequence = UInt64(offset + 1); event.projectionKind = "message"
-        event.payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "room_id": room,
-            "room_sequence": offset + 1, "sender_user_id": user.rawValue,
-            "media_ids": [UUID().uuidString], "reply_to_message_id": UUID().uuidString])
+        var event = IMGroupEvent(); event.sourceEventID = UUID().wireBytes
+        event.roomSequence = UInt64(offset + 1)
+        event.payload = TestWirePayloads.roomAccepted(
+            roomID: roomUUID,
+            roomSequence: UInt64(offset + 1),
+            senderUserID: user.uuidValue!,
+            mediaIDs: [UUID()],
+            replyToMessageID: UUID()
+        )
         return event
     }
     return response
@@ -1072,5 +1103,5 @@ private actor HeldWrite {
 }
 
 private func profileWireKey(user: UserID, room: RoomID) -> IMProfilePresentationKey {
-    var key = IMProfilePresentationKey(); key.userID = user.rawValue; key.roomID = room.rawValue; return key
+    var key = IMProfilePresentationKey(); key.userID = user.wireBytes ?? Data(); key.roomID = room.wireBytes ?? Data(); return key
 }

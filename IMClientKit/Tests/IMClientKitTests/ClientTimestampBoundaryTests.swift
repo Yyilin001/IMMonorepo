@@ -51,7 +51,7 @@ struct ClientTimestampBoundaryTests {
         let room = RoomID(uuid: UUID())
         let event = try ClientGroupEvent(
             sourceEventID: EventID(uuid: UUID()), roomSequence: 1, projectionKind: "moderation",
-            payload: try JSONSerialization.data(withJSONObject: [
+            payload: try testRoomEventPayloadData([
                 "event_type": "member.muted", "room_id": room.rawValue,
                 "room_sequence": 1, "actor_user_id": UUID().uuidString,
                 "target_user_id": UUID().uuidString, "mute_until_ms": Int64.max,

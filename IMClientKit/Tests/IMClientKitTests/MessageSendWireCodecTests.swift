@@ -13,10 +13,12 @@ struct MessageSendWireCodecTests {
         let entity = try MessageEntity(offsetUTF16: 0, lengthUTF16: 2, kind: .bold)
         let link = try MessageEntity(offsetUTF16: 13, lengthUTF16: 4, kind: .link, linkURL: URL(string: "https://example.com/a?b=1")!)
         let payload = try SendMessageCommand(
-            roomID: RoomID("room-1"), senderUserID: UserID("user-1"), clientMessageID: ClientMessageID("client-1"),
-            text: text, media: [.init(mediaID: try MediaID("media-1"))],
-            mentions: [.user(try UserID("alice")), .everyone], entities: [entity, link],
-            replyTo: .init(messageID: try MessageID("reply-1")), limits: .init(maxUTF8Bytes: 1_048_576)
+            roomID: RoomID("00000000-0000-4000-8000-000000000001"),
+            senderUserID: UserID("00000000-0000-4000-8000-000000000002"),
+            clientMessageID: ClientMessageID("00000000-0000-4000-8000-000000000003"),
+            text: text, media: [.init(mediaID: try MediaID("00000000-0000-4000-8000-000000000004"))],
+            mentions: [.user(try UserID("00000000-0000-4000-8000-000000000005")), .everyone], entities: [entity, link],
+            replyTo: .init(messageID: try MessageID("00000000-0000-4000-8000-000000000006")), limits: .init(maxUTF8Bytes: 1_048_576)
         )
         return try .init(command: payload, firstSubmissionDeadlineMilliseconds: 1_800_000_000_000)
     }
@@ -33,7 +35,7 @@ struct MessageSendWireCodecTests {
         for action in [OperationRecoveryRequest.Action.query, .closeIfAbsent] {
             let recovery = try MessageSendOperationRecoveryRequest(identity: value.identity, fingerprint: value.fingerprint,
                 domainFingerprint: value.command.fingerprint, action: action)
-            let encoded = MessageSendOperationWireCodec.encode(recovery: recovery)
+            let encoded = try MessageSendOperationWireCodec.encode(recovery: recovery)
             #expect(try MessageSendOperationWireCodec.decode(recovery: encoded) == recovery)
             #expect(try JSONDecoder().decode(MessageSendOperationRecoveryRequest.self, from: JSONEncoder().encode(recovery)) == recovery)
             var invalidAction = encoded
@@ -54,7 +56,7 @@ struct MessageSendWireCodecTests {
         let identity = try value.identity
         let fingerprint = try value.fingerprint
         let accepted = try MessageSendOperationReceipt(identity: identity, fingerprint: fingerprint,
-            outcome: .accepted(.init(messageID: MessageID("message-1"), roomSequence: 9)), resolvedAtMilliseconds: 1_800_000_000_001)
+            outcome: .accepted(.init(messageID: MessageID("00000000-0000-4000-8000-000000000007"), roomSequence: 9)), resolvedAtMilliseconds: 1_800_000_000_001)
         let rejected = try MessageSendOperationReceipt(identity: identity, fingerprint: fingerprint,
             outcome: .rejected(.directPolicyDenied), resolvedAtMilliseconds: 1_800_000_000_002)
         let closed = try MessageSendOperationReceipt(identity: identity, fingerprint: fingerprint,
@@ -65,7 +67,7 @@ struct MessageSendWireCodecTests {
             #expect(try MessageSendOperationWireCodec.decode(result: MessageSendOperationWireCodec.encode(result: result)) == result)
         }
         // The retired closed field cannot be decoded as a terminal send result.
-        var retired = MessageSendOperationWireCodec.encode(result: .receipt(accepted))
+        var retired = try MessageSendOperationWireCodec.encode(result: .receipt(accepted))
         retired.receipt.outcome = nil
         var bytes = try retired.receipt.serializedData()
         bytes.append(contentsOf: [0x30, 0x01]) // field 6, boolean true

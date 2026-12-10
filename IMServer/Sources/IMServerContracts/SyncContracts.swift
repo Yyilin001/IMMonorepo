@@ -9,10 +9,8 @@ public struct SyncRecord: Equatable, Sendable {
     public let sourceEventID: EventID
     /// 投影类型标识。
     public let projectionKind: String
-    /// 由持久化投影提供的规范 JSON 载荷。
-    ///
-    /// 协议适配器只把它编码为字节，不重新解释其中的消息语义。
-    public let payloadJSON: String
+    /// 由持久化投影提供的确定性二进制 `IMPersonalSyncPayload` 字节。
+    public let payload: Data
 
     /// 校验并保存同步记录。
     ///
@@ -20,15 +18,17 @@ public struct SyncRecord: Equatable, Sendable {
     ///   - sequence: 同步序号，需大于零且可写入 `Int64`。
     ///   - sourceEventID: 来源事件标识。
     ///   - projectionKind: 投影类型标识。
-    ///   - payloadJSON: 规范 JSON 载荷。
-    /// - Throws: 序号为零或超出有符号 64 位范围时抛出
+    ///   - payload: 非空确定性二进制 Protobuf 载荷。
+    /// - Throws: 序号为零、越界或载荷为空时抛出
     ///   ``RoomWriteStoreError/corruptPersistenceState``。
-    public init(sequence: UInt64, sourceEventID: EventID, projectionKind: String, payloadJSON: String) throws {
-        guard sequence > 0, Int64(exactly: sequence) != nil else { throw RoomWriteStoreError.corruptPersistenceState }
+    public init(sequence: UInt64, sourceEventID: EventID, projectionKind: String, payload: Data) throws {
+        guard sequence > 0, Int64(exactly: sequence) != nil, !payload.isEmpty else {
+            throw RoomWriteStoreError.corruptPersistenceState
+        }
         self.sequence = sequence
         self.sourceEventID = sourceEventID
         self.projectionKind = projectionKind
-        self.payloadJSON = payloadJSON
+        self.payload = payload
     }
 }
 

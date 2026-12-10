@@ -6,11 +6,13 @@ import FluentPostgresDriver
 import Foundation
 import HTTPTypes
 import IMCore
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServer
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -884,11 +886,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await blocker.value
             #expect(try await delivery.value == 1)
             guard case .receipt(let proof) = try await writer.value, case .applied = proof.outcome else { throw CancellationError() }
-            #expect(try await targetSQL.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE source_event_id = \(bind: source.uuidValue!) AND (payload->>'is_visible')::boolean AND (payload->>'read_through_room_sequence')::bigint = 7").first(decoding: CountRow.self)?.value == 1)
+            struct SyncLogPayloadRow: Decodable { let payload: Data }
+            let firstLogRow = try #require(try await targetSQL.raw("SELECT payload FROM im.user_sync_log WHERE source_event_id = \(bind: source.uuidValue!)").first(decoding: SyncLogPayloadRow.self))
+            let firstReceipt = try IMPersonalSyncPayload(serializedBytes: firstLogRow.payload).directReadReceipt
+            #expect(firstReceipt.isVisible && firstReceipt.readThroughRoomSequence == 7)
             #expect(try await projector.project(event) == 1)
             let later = try candidate(.init(uuid: UUID()))
             #expect(try await projector.project(later) == 2)
-            #expect(try await targetSQL.raw("SELECT COUNT(*) AS value FROM im.user_sync_log WHERE source_event_id = \(bind: later.sourceEventID.uuidValue!) AND NOT (payload->>'is_visible')::boolean AND (payload->>'read_through_room_sequence')::bigint = 0").first(decoding: CountRow.self)?.value == 1)
+            let laterLogRow = try #require(try await targetSQL.raw("SELECT payload FROM im.user_sync_log WHERE source_event_id = \(bind: later.sourceEventID.uuidValue!)").first(decoding: SyncLogPayloadRow.self))
+            let laterReceipt = try IMPersonalSyncPayload(serializedBytes: laterLogRow.payload).directReadReceipt
+            #expect(!laterReceipt.isVisible && laterReceipt.readThroughRoomSequence == 0)
             #expect(try await count("im.user_sync_log", on: targetSQL) == 2)
         }
     }

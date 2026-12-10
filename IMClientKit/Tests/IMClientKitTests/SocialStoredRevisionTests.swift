@@ -22,18 +22,28 @@ struct SocialStoredRevisionTests {
         default: table = "direct_read_receipt_projections"; kind = "direct_read_receipt"
         }
         func page(_ sequence: UInt64) throws -> ClientSyncBatch {
-            let payload: [String: Any]
+            var payload = IMPersonalSyncPayload()
             switch field {
             case "state_version":
-                payload = ["room_id": room.rawValue, "state_version": sequence, "can_send": sequence == 1, "updated_at_ms": 1750000000000]
+                payload.directSendingCapability.roomID = try room.requireWireBytes()
+                payload.directSendingCapability.stateVersion = sequence
+                payload.directSendingCapability.canSend = sequence == 1
+                payload.directSendingCapability.updatedAtMs = 1_750_000_000_000
             case "preference_revision":
-                payload = ["preference_revision": sequence, "allows_direct_read_receipts": sequence == 1, "allows_group_read_receipts": true, "updated_at_ms": 1750000000000]
+                payload.readReceiptPreferences.preferenceRevision = sequence
+                payload.readReceiptPreferences.allowsDirectReadReceipts = sequence == 1
+                payload.readReceiptPreferences.allowsGroupReadReceipts = true
+                payload.readReceiptPreferences.updatedAtMs = 1_750_000_000_000
             default:
-                payload = ["room_id": room.rawValue, "reader_user_id": reader.rawValue,
-                    "reader_preference_revision": sequence, "viewer_preference_revision": sequence,
-                    "is_visible": true, "read_through_room_sequence": sequence == 1 ? 1 : 7, "recorded_at_ms": 1750000000000]
+                payload.directReadReceipt.roomID = try room.requireWireBytes()
+                payload.directReadReceipt.readerUserID = try reader.requireWireBytes()
+                payload.directReadReceipt.readerPreferenceRevision = sequence
+                payload.directReadReceipt.viewerPreferenceRevision = sequence
+                payload.directReadReceipt.isVisible = true
+                payload.directReadReceipt.readThroughRoomSequence = sequence == 1 ? 1 : 7
+                payload.directReadReceipt.recordedAtMs = 1_750_000_000_000
             }
-            let record = try ClientSyncRecord(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: kind, payload: JSONSerialization.data(withJSONObject: payload))
+            let record = try ClientSyncRecord(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: kind, payload: payload.serializedDeterministicData())
             return try .init(generation: 1, records: [record], nextSyncToken: .init("test-\(sequence)"), receipt: .init("test-\(sequence)"), hasMore: false, capabilityProfile: "base")
         }
         do {

@@ -22,11 +22,11 @@ struct ConversationLookupContextTests {
                 publicIdentity: .init(userID: peer, handle: .init("cached_peer"), displayName: "Private cached text", accountKind: .regular),
                 roomCreatedAt: .init(timeIntervalSince1970: 1_750_000_000))
             let directRecord = try ClientSyncRecord(sequence: 1, sourceEventID: .init(uuid: UUID()), projectionKind: "direct_room_profile",
-                payload: JSONSerialization.data(withJSONObject: ["room_id": syncedRoom.rawValue, "target_user_id": peer.rawValue,
+                payload: testPersonalSyncPayloadData(projectionKind: "direct_room_profile", ["room_id": syncedRoom.rawValue, "target_user_id": peer.rawValue,
                     "public_handle": "synced_peer", "display_name": "Private synced text", "account_kind": "regular", "revision": 1,
                     "room_created_at_ms": 1_750_000_000_000, "updated_at_ms": 1_750_000_000_000]))
             let groupRecord = try ClientSyncRecord(sequence: 2, sourceEventID: .init(uuid: UUID()), projectionKind: "room",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "room.created", "room_id": group.rawValue,
+                payload: testPersonalSyncPayloadData(projectionKind: "room", ["event_type": "room.created", "room_id": group.rawValue,
                     "title": "Group title", "owner_user_id": peer.rawValue, "membership_revision": 1,
                     "capacity_class": "standard", "created_at_ms": 1_750_000_000_000]))
             _ = try await store.apply(.init(generation: 1, records: [directRecord, groupRecord], nextSyncToken: .init("lookup"),

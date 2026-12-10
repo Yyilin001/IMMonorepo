@@ -60,8 +60,14 @@ private actor CollectionBoundsWire: AuthenticatedFrameTransport {
             response.groupEventPage.roomID = request.roomID; response.groupEventPage.nextRoomSequence = value
             if kind == "event" {
                 var item = IMGroupEvent()
-                item.sourceEventID = UUID().uuidString; item.roomSequence = value
-                item.projectionKind = "message"; item.payload = Data("{}".utf8)
+                item.sourceEventID = UUID().wireBytes; item.roomSequence = value
+                item.payload = try testRoomEventPayload([
+                    "event_type": "message.accepted",
+                    "room_id": request.roomID,
+                    "message_id": UUID().wireBytes,
+                    "room_sequence": value,
+                    "sender_user_id": UUID().wireBytes,
+                ])
                 response.groupEventPage.events = [item]
             }
         case .groupEventSubscribe(let request):

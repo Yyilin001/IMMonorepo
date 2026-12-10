@@ -11,10 +11,12 @@ import Darwin
 #endif
 import IMCore
 import IMActorContracts
+import IMRealtimeProtocol
 import IMServerHTTP
 import PostgresNIO
 @testable import IMServerInfrastructure
 import SQLKit
+import SwiftProtobuf
 import Synchronization
 import Testing
 import Vapor
@@ -352,11 +354,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let leases = try await deliverUserStateEvents(outbox, projector: projector, now: now.addingTimeInterval(1), leaseDuration: 30, limit: 100)
                     .filter { $0.event.kind == .ownReadWatermark || $0.event.kind == .directReadReceipt }
                 #expect(leases.count == 2)
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*) AS value FROM \(unsafeRaw: targetSchema).user_sync_log
-                    WHERE projection_kind = 'direct_read_receipt' AND payload->>'is_visible' = 'false'
-                      AND payload->>'viewer_preference_revision' = '1'
-                    """).first(decoding: CountRow.self)?.value == 1)
+                struct SyncPayloadRow: Decodable { let payload: Data }
+                let receiptRows = try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_sync_log
+                    WHERE projection_kind = 'direct_read_receipt'
+                    """).all(decoding: SyncPayloadRow.self)
+                let matchingReceipts = try receiptRows.filter {
+                    let receipt = try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt
+                    return !receipt.isVisible && receipt.viewerPreferenceRevision == 1
+                }
+                #expect(matchingReceipts.count == 1)
                 #expect(try await targetSQL.raw("SELECT count(*) AS value FROM \(unsafeRaw: targetSchema).user_sync_log WHERE projection_kind = 'own_read_watermark'").first(decoding: CountRow.self)?.value == 1)
             }
         }
@@ -407,16 +414,21 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 for lease in leases {
                     let sequence = try await projector.project(lease.event)
                 }
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*) AS value FROM \(unsafeRaw: targetSchema).user_sync_log
-                    WHERE projection_kind = 'direct_read_receipt' AND payload->>'is_visible' = 'true'
-                      AND payload->>'read_through_room_sequence' = '0'
-                    """).first(decoding: CountRow.self)?.value == 4)
+                struct SyncPayloadRow: Decodable { let payload: Data }
+                let initialReceiptRows = try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_sync_log
+                    WHERE projection_kind = 'direct_read_receipt'
+                    """).all(decoding: SyncPayloadRow.self)
+                let visibleZeroReceipts = try initialReceiptRows.filter {
+                    let receipt = try IMPersonalSyncPayload(serializedBytes: $0.payload).directReadReceipt
+                    return receipt.isVisible && receipt.readThroughRoomSequence == 0
+                }
+                #expect(visibleZeroReceipts.count == 4)
                 let positive = try UserStateEvent(sourceEventID: .init(uuid: UUID()), userID: .init(uuid: memberTwoUUID),
-                    kind: .directReadReceipt, payload: JSONSerialization.data(withJSONObject: [
-                        "room_id": rooms[0].uuidString, "reader_user_id": senderUUID.uuidString,
-                        "read_through_room_sequence": 10, "recorded_at_ms": 1750000000000,
-                    ]), createdAt: now)
+                    kind: .directReadReceipt, payload: TestWirePayloads.personalDirectReadReceiptCandidateData(
+                        roomID: rooms[0], readerUserID: senderUUID,
+                        readThroughRoomSequence: 10, recordedAtMs: 1_750_000_000_000
+                    ), createdAt: now)
                 _ = try await projector.project(positive)
                 for lease in leases { _ = try await projector.project(lease.event) }
                 let snapshots = PostgresUserProjectionWorker(database: targetDB, schema: targetSchema)
@@ -428,12 +440,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 #expect(applied == 5)
                 #expect(try await snapshots.runOnce().appliedRecordCount == 0)
-                #expect(try await targetSQL.raw("""
-                    SELECT count(*) AS value FROM \(unsafeRaw: targetSchema).user_projection_versions
+                let versionRows = try await targetSQL.raw("""
+                    SELECT payload FROM \(unsafeRaw: targetSchema).user_projection_versions
                     WHERE user_id = \(bind: memberTwoUUID) AND valid_to_sequence IS NULL
-                      AND payload->>'read_through_room_sequence' = '10'
-                      AND payload->>'reader_preference_revision' = '2'
-                    """).first(decoding: CountRow.self)?.value == 1)
+                    """).all(decoding: SyncPayloadRow.self)
+                let matchingVersions = try versionRows.filter {
+                    let wire = try IMPersonalSyncPayload(serializedBytes: $0.payload)
+                    guard case .directReadReceipt(let receipt) = wire.kind else { return false }
+                    return receipt.readThroughRoomSequence == 10 && receipt.readerPreferenceRevision == 2
+                }
+                #expect(matchingVersions.count == 1)
             }
         }
     }
@@ -454,7 +470,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .receipt(let laterProof) = try await store.submit(second, now: earlier), case .applied(_, let secondRevision) = laterProof.outcome else { throw CancellationError() }
             #expect(secondRevision == 2 && laterProof.validates(command: second))
             #expect(try await sql.raw("SELECT preference_revision AS value FROM im.user_read_receipt_preferences WHERE user_id = \(bind: senderUUID)").first(decoding: CountRow.self)?.value == 2)
-            #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im.user_sync_log WHERE user_id = \(bind: senderUUID) AND projection_kind = 'read_receipt_preferences' AND source_event_id IN (\(bind: UUID(uuidString: first.identity.operation.rawOperationID)!), \(bind: UUID(uuidString: second.identity.operation.rawOperationID)!)) AND (payload->>'preference_revision')::bigint IN (1,2)").first(decoding: CountRow.self)?.value == 2)
+            struct PreferencePayloadRow: Decodable { let payload: Data }
+            let preferenceRows = try await sql.raw("""
+                SELECT payload FROM im.user_sync_log
+                WHERE user_id = \(bind: senderUUID)
+                  AND projection_kind = 'read_receipt_preferences'
+                  AND source_event_id IN (\(bind: UUID(uuidString: first.identity.operation.rawOperationID)!), \(bind: UUID(uuidString: second.identity.operation.rawOperationID)!))
+                """).all(decoding: PreferencePayloadRow.self)
+            let preferenceRevisions = try Set(preferenceRows.map {
+                try IMPersonalSyncPayload(serializedBytes: $0.payload).readReceiptPreferences.preferenceRevision
+            })
+            #expect(preferenceRows.count == 2 && preferenceRevisions == [1, 2])
             let conflicting = try AccountPreferenceCommand(identity: first.identity,
                 value: .readReceipt(allowsDirectReadReceipts: true, allowsGroupReadReceipts: true), expectedRevision: first.expectedRevision,
                 firstSubmissionDeadlineMilliseconds: first.firstSubmissionDeadlineMilliseconds)

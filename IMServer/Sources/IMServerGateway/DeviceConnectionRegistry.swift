@@ -97,7 +97,7 @@ public actor DeviceConnectionRegistry {
         var response = IMEnvelope()
         do {
             guard !report.rooms.isEmpty, report.rooms.count <= 64,
-                  report.rooms.allSatisfy({ UUID(uuidString: $0.roomID) != nil && $0.appliedThrough <= UInt64(Int64.max) }) else {
+                  report.rooms.allSatisfy({ (try? UUID(wireBytes: $0.roomID)) != nil && $0.appliedThrough <= UInt64(Int64.max) }) else {
                 throw RoomRecoveryReadError.invalidRequest
             }
             guard let store = deviceRoomProgressStore,
@@ -108,7 +108,7 @@ public actor DeviceConnectionRegistry {
                 throw RoomRecoveryReadError.invalidCursor
             }
             let progress = try await validator.validate(userID: identity.userID,
-                reports: report.rooms.map { (try RoomID($0.roomID), $0.appliedThrough) })
+                reports: report.rooms.map { (try RoomID(wireBytes: $0.roomID), $0.appliedThrough) })
             guard directory.lifecycleByConnection[connectionID] == lifecycle else { throw CancellationError() }
             try await store.record(userID: identity.userID, deviceID: identity.deviceID, progress: progress)
             guard directory.lifecycleByConnection[connectionID] == lifecycle else { throw CancellationError() }
@@ -248,7 +248,9 @@ public actor DeviceConnectionRegistry {
         switch envelope.body {
         case .groupEventSubscribe(let request):
             guard roomSubscriptionCoordinator != nil else { return nil }
-            guard let room = try? RoomID(request.roomID), directory.identityByConnection[connectionID] == identity,
+            guard let room = try? RoomID(wireBytes: request.roomID),
+                  let roomBytes = room.wireBytes,
+                  directory.identityByConnection[connectionID] == identity,
                   let stream = directory.streamsByUser[identity.userID]?[connectionID] else {
                 return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
             }
@@ -257,7 +259,7 @@ public actor DeviceConnectionRegistry {
                     return gatewayErrorEnvelope(code: "UNAVAILABLE", retryable: true)
                 }
                 var response = IMEnvelope(); response.groupEventSubscribed = .init()
-                response.groupEventSubscribed.roomID = room.rawValue
+                response.groupEventSubscribed.roomID = roomBytes
                 response.groupEventSubscribed.highWatermark = grant.userBaselineSequence
                 response.groupEventSubscribed.membershipRevision = grant.memberRevision
                 return response
@@ -265,7 +267,7 @@ public actor DeviceConnectionRegistry {
                 return gatewayErrorEnvelope(code: "FORBIDDEN", retryable: false)
             } catch { return gatewayErrorEnvelope(code: "UNAVAILABLE", retryable: true) }
         case .groupEventUnsubscribe(let request):
-            guard let room = try? RoomID(request.roomID), directory.identityByConnection[connectionID] == identity else {
+            guard let room = try? RoomID(wireBytes: request.roomID), directory.identityByConnection[connectionID] == identity else {
                 return gatewayErrorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
             }
             await unsubscribeForegroundGroup(connectionID: connectionID, roomID: room)
@@ -1791,6 +1793,13 @@ extension DeviceConnectionRegistry: AccountRoomChangesStarting {
             // A concurrent listener already owns installation for this lifecycle.
             // Its owned bootstrap continues independently of the auth callback.
         }
+    }
+
+    func accountRoomChangesReadyWritten(connectionID: UUID, epoch: Data) async throws {
+        guard let epochUUID = try? UUID(wireBytes: epoch) else {
+            throw AccountRoomChangeService.Failure.staleConnection
+        }
+        try await accountRoomChangesReadyWritten(connectionID: connectionID, epoch: epochUUID.uuidString.lowercased())
     }
 
     func accountRoomChangesReadyWritten(connectionID: UUID, epoch: String) async throws {

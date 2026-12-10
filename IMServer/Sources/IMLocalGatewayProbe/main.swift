@@ -304,7 +304,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
             hello.clientHello.supportedProtocolVersions = [IMProtocolVersion.current]
             hello.clientHello.supportedCapabilityProfiles = ["base"]
             hello.clientHello.supportsMessageSendOperations = true
-            hello.clientHello.deviceID = configuration.deviceID.rawValue
+            hello.clientHello.deviceID = try configuration.deviceID.requireWireBytes()
             try write(hello, frameVersion: 0, context: context)
         } catch {
             finish(context: context, result: .failure(error))
@@ -362,7 +362,18 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
             return
         }
         if frame.requestID == 0,
-           case .groupEventAvailable? = envelope.body {
+           case .groupEventAvailable(let available)? = envelope.body {
+            guard (try? RoomID(wireBytes: available.roomID)) != nil else { throw ProbeError.unexpectedResponse }
+            if available.hasSingleEvent {
+                guard (try? EventID(wireBytes: available.singleEvent.sourceEventID)) != nil,
+                      available.singleEvent.hasPayload,
+                      available.singleEvent.payload.kind != nil else { throw ProbeError.unexpectedResponse }
+            }
+            for event in available.liveEvents {
+                guard (try? EventID(wireBytes: event.sourceEventID)) != nil,
+                      event.hasPayload,
+                      event.payload.kind != nil else { throw ProbeError.unexpectedResponse }
+            }
             return
         }
         if frame.requestID == 0, case .realtimeCoverage? = envelope.body {
@@ -383,24 +394,25 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
             authenticate.protocolVersion = IMProtocolVersion.current
             authenticate.authenticate = .init()
             authenticate.authenticate.accessToken = configuration.accessToken
-            authenticate.authenticate.deviceID = configuration.deviceID.rawValue
+            authenticate.authenticate.deviceID = try configuration.deviceID.requireWireBytes()
             try write(authenticate, frameVersion: UInt8(IMProtocolVersion.current), context: context)
 
         case .awaitingAuthentication:
             guard frame.requestID == 2,
                   case .authenticated(let response)? = envelope.body,
-                  response.deviceID == configuration.deviceID.rawValue,
+                  let expectedDeviceBytes = try? configuration.deviceID.requireWireBytes(),
+                  response.deviceID == expectedDeviceBytes,
                   response.selectedCapabilityProfile == "base",
-                  !response.userID.isEmpty
+                  let userID = try? UserID(wireBytes: response.userID)
             else { throw ProbeError.unexpectedResponse }
-            authenticatedUserID = try UserID(response.userID)
+            authenticatedUserID = userID
             switch configuration.mode {
             case .authenticate:
                 finish(context: context, result: .success(.authenticated), closeChannel: false)
             case .sendDirectMessage:
-                try sendOpenDirectRoom(actor:UserID(response.userID),context:context)
+                try sendOpenDirectRoom(actor:userID,context:context)
             case .relationshipRequest, .relationshipAccept:
-                try sendRelationshipChange(actor:UserID(response.userID),context:context)
+                try sendRelationshipChange(actor:userID,context:context)
             case .receiveDirectMessage:
                 try sendRoomEventPull(context: context)
             case .sendRoomMediaMessage:
@@ -423,7 +435,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
         case .awaitingHeldWarmPage(let requestID):
             guard frame.requestID == requestID,
                   case .groupEventPage(let page)? = envelope.body,
-                  page.roomID == configuration.expectedRoomID?.rawValue,
+                  (try? RoomID(wireBytes: page.roomID)) == configuration.expectedRoomID,
                   containsExpectedMessage(page.events)
             else { throw ProbeError.unexpectedResponse }
             try holdAuthenticated(context: context)
@@ -490,7 +502,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
             }
             guard frame.requestID == requestID,
                   case .groupEventPage(let page)? = envelope.body,
-                  page.roomID == configuration.expectedRoomID?.rawValue,
+                  (try? RoomID(wireBytes: page.roomID)) == configuration.expectedRoomID,
                   page.nextRoomSequence >= requestedAfterRoomSequence,
                   page.events.count <= 100,
                   page.events.first.map({ $0.roomSequence > requestedAfterRoomSequence }) ?? true,
@@ -543,7 +555,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
         request.requestID = requestID
         request.protocolVersion = IMProtocolVersion.current
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = roomID.rawValue
+        request.groupEventPull.roomID = try roomID.requireWireBytes()
         request.groupEventPull.afterRoomSequence = 0
         request.groupEventPull.pageSize = 100
         stage = .awaitingHeldWarmPage(requestID)
@@ -696,7 +708,7 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
         request.requestID = requestID
         request.protocolVersion = IMProtocolVersion.current
         request.groupEventPull = .init()
-        request.groupEventPull.roomID = roomID.rawValue
+        request.groupEventPull.roomID = try roomID.requireWireBytes()
         request.groupEventPull.afterRoomSequence = nextRoomSequence
         request.groupEventPull.pageSize = 100
         stage = .awaitingRoomEventPage(requestID, nextRoomSequence)
@@ -709,15 +721,13 @@ private final class GatewayProbeHandler: ChannelInboundHandler {
         else { return false }
         return records.contains { record in
             guard record.roomSequence > 0,
-                  !record.sourceEventID.isEmpty,
-                  record.projectionKind == "message",
-                  let object = try? JSONSerialization.jsonObject(with: record.payload) as? [String: Any],
-                  object["event_type"] as? String == "message.accepted",
-                  let roomID = object["room_id"] as? String,
-                  let messageID = object["message_id"] as? String,
-                  UUID(uuidString: roomID) == UUID(uuidString: expectedRoomID.rawValue),
-                  UUID(uuidString: messageID) == UUID(uuidString: expectedMessageID.rawValue),
-                  object["text"] as? String == Configuration.messageText
+                  (try? EventID(wireBytes: record.sourceEventID)) != nil,
+                  record.hasPayload,
+                  record.payload.projectionKind == "message",
+                  case .messageAccepted(let accepted)? = record.payload.kind,
+                  (try? RoomID(wireBytes: accepted.roomID)) == expectedRoomID,
+                  (try? MessageID(wireBytes: accepted.messageID)) == expectedMessageID,
+                  accepted.text == Configuration.messageText
             else { return false }
             return true
         }

@@ -28,13 +28,13 @@ public struct PostgresUserStateEventOutbox: UserStateEventOutbox {
             INSERT INTO \(unsafeRaw: table)
                 (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
             VALUES (\(bind: source), \(bind: user), \(bind: event.kind.rawValue),
-                    \(bind: event.payloadJSON)::jsonb, \(bind: event.createdAtTimestamp), \(bind: event.createdAtTimestamp), \(bind: room))
+                    \(bind: event.payload), \(bind: event.createdAtTimestamp), \(bind: event.createdAtTimestamp), \(bind: room))
             ON CONFLICT (source_event_id, user_id, projection_kind) DO NOTHING
             RETURNING TRUE AS matches
             """).first(decoding: UserStateEventMatchRow.self) != nil
         if !inserted {
             let prior = try await sql.raw("""
-                SELECT payload = \(bind: event.payloadJSON)::jsonb AND source_room_id IS NOT DISTINCT FROM \(bind: room)::uuid AS matches
+                SELECT payload = \(bind: event.payload) AND source_room_id IS NOT DISTINCT FROM \(bind: room)::uuid AS matches
                 FROM \(unsafeRaw: table)
                 WHERE source_event_id = \(bind: source) AND user_id = \(bind: user)
                   AND projection_kind = \(bind: event.kind.rawValue)
@@ -77,14 +77,14 @@ public struct PostgresUserStateEventOutbox: UserStateEventOutbox {
             WHERE work.source_event_id = candidates.source_event_id
               AND work.user_id = candidates.user_id AND work.projection_kind = candidates.projection_kind
             RETURNING work.source_event_id, work.user_id, work.projection_kind,
-                      work.payload::text AS payload_json, work.created_at, work.attempt
+                      work.payload, work.created_at, work.attempt
             """).all(decoding: UserStateEventClaimRow.self)
         return try rows.map { row in
             guard let kind = UserStateEventKind(rawValue: row.projectionKind) else {
                 throw UserStateEventError.corruptPersistenceState
             }
             return try .init(event: .init(sourceEventID: .init(uuid: row.sourceEventID), userID: .init(uuid: row.userID),
-                kind: kind, payload: Data(row.payloadJSON.utf8), createdAt: row.createdAt), token: token, attempt: row.attempt)
+                kind: kind, payload: row.payload, createdAt: row.createdAt), token: token, attempt: row.attempt)
         }
     }
 
@@ -149,11 +149,11 @@ private struct UserStateEventClaimRow: Decodable {
     let sourceEventID: UUID
     let userID: UUID
     let projectionKind: String
-    let payloadJSON: String
+    let payload: Data
     let createdAt: PersistenceTimestamp
     let attempt: Int
     enum CodingKeys: String, CodingKey {
         case sourceEventID = "source_event_id", userID = "user_id", projectionKind = "projection_kind"
-        case payloadJSON = "payload_json", createdAt = "created_at", attempt
+        case payload, createdAt = "created_at", attempt
     }
 }

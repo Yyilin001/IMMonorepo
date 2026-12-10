@@ -5,6 +5,7 @@ import GRDB
 @testable import IMClientNetwork
 @testable import IMClientApple
 import IMCore
+import IMRealtimeProtocol
 import Testing
 
 @Suite("message character search")
@@ -87,11 +88,16 @@ struct MessageSearchTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try GRDBLocalSyncStore(databaseURL: directory.appending(path: "state.sqlite"), installationBinding: .init(value: UUID()))
         let room = RoomID(uuid: UUID()), message = MessageID(uuid: UUID()), sender = UserID(uuid: UUID())
-        // Keep the integer decimal exact; an intermediate JSON number must
-        // not round Int64.max into the first rejected value.
-        let payload = Data("""
-            {"event_type":"message.accepted","message_id":"\(message.rawValue)","room_id":"\(room.rawValue)","room_sequence":\(sequence),"message_revision":1,"sender_user_id":"\(sender.rawValue)","text":"boundary search","server_created_at_ms":1750000000000}
-            """.utf8)
+        var wire = IMRoomEventPayload()
+        wire.messageAccepted.messageID = try message.requireWireBytes()
+        wire.messageAccepted.roomID = try room.requireWireBytes()
+        wire.messageAccepted.roomSequence = sequence
+        wire.messageAccepted.timelineSequence = sequence
+        wire.messageAccepted.messageRevision = 1
+        wire.messageAccepted.senderUserID = try sender.requireWireBytes()
+        wire.messageAccepted.text = "boundary search"
+        wire.messageAccepted.serverCreatedAtMs = 1_750_000_000_000
+        let payload = try wire.serializedDeterministicData()
         let envelopeSequence = (1...UInt64(Int64.max)).contains(sequence) ? sequence : 1
         let record = try ClientSyncRecord(sequence: envelopeSequence, sourceEventID: .init(uuid: UUID()), projectionKind: "message", payload: payload)
         do {
@@ -393,14 +399,20 @@ struct MessageSearchTests {
         #expect(try await store.messageSearch.searchMessages(.init(query: "文本", scope: .allMessages)).hits.count == 2)
         let reset = try ClientResetRequired(snapshotID: .init("message-search-snapshot"), generation: 2,
             baseSequence: 1, expiresAt: .distantFuture)
+        var snapshotRoom = IMPersonalSyncPayload()
+        snapshotRoom.membershipChanged.roomID = try snapshotRoomID.requireWireBytes()
+        snapshotRoom.membershipChanged.title = "Search"
+        snapshotRoom.membershipChanged.ownerUserID = try snapshotSenderID.requireWireBytes()
+        snapshotRoom.membershipChanged.targetUserID = try snapshotSenderID.requireWireBytes()
+        snapshotRoom.membershipChanged.action = .add
+        snapshotRoom.membershipChanged.membershipRevision = 1
+        snapshotRoom.membershipChanged.capacityClass = .standard
+        snapshotRoom.membershipChanged.createdAtMs = 1_750_000_000_000
+        snapshotRoom.membershipChanged.serverCreatedAtMs = 1_750_000_000_000
         let page = try SnapshotProjectionV3Page(items: [.init(
             key: .init(projectionKind: "room", entityKey: snapshotRoomID.rawValue),
             sourceEventID: .init(uuid: UUID()), sequence: 1,
-            payload: JSONSerialization.data(withJSONObject: [
-                "event_type": "membership_changed", "room_id": snapshotRoomID.rawValue, "title": "Search",
-                "owner_user_id": snapshotSenderID.rawValue, "target_user_id": snapshotSenderID.rawValue,
-                "action": "add", "membership_revision": 1, "capacity_class": "standard",
-                "created_at_ms": 1_750_000_000_000, "server_created_at_ms": 1_750_000_000_000]))])
+            payload: snapshotRoom.serializedDeterministicData())])
         let encodedPage = try SnapshotProjectionV3Codec.encode(page)
         let pageDigest = SnapshotV3Digest.page(encodedPage)
         let initialDigest = SnapshotV3Digest.initial(baseSequence: 1, capabilityProfile: "base")
@@ -474,9 +486,8 @@ struct MessageSearchTests {
     }
 
     func applyRoomEvents(_ store: GRDBLocalSyncStore, records: [ClientSyncRecord]) async throws {
-        struct Scope: Decodable { let room_id: String }
         for record in records {
-            let room = try RoomID(JSONDecoder().decode(Scope.self, from: record.payload).room_id)
+            let room = try IMRoomEventPayload(serializedBytes: record.payload).requireRoomID()
             let event = try ClientGroupEvent(sourceEventID: record.sourceEventID, roomSequence: record.sequence,
                 projectionKind: record.projectionKind, payload: record.payload)
             _ = try await store.applyGroupEventPage(.init(roomID: room, events: [event],
@@ -485,97 +496,93 @@ struct MessageSearchTests {
     }
 
     func acceptedRoomEvent(sourceEvent: String, roomID: RoomID, senderID: UserID, messageID: MessageID, roomSequence: UInt64, text: String, createdAtMilliseconds: Int64) throws -> ClientSyncRecord {
-        try .init(
+        var wire = IMRoomEventPayload()
+        wire.messageAccepted.messageID = try messageID.requireWireBytes()
+        wire.messageAccepted.roomID = try roomID.requireWireBytes()
+        wire.messageAccepted.roomSequence = roomSequence
+        wire.messageAccepted.timelineSequence = roomSequence
+        wire.messageAccepted.messageRevision = 1
+        wire.messageAccepted.senderUserID = try senderID.requireWireBytes()
+        wire.messageAccepted.text = text
+        wire.messageAccepted.serverCreatedAtMs = createdAtMilliseconds
+        return try .init(
             sequence: roomSequence,
             sourceEventID: .init(sourceEvent),
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted",
-                "message_id": messageID.rawValue,
-                "room_id": roomID.rawValue,
-                "room_sequence": roomSequence,
-                "message_revision": 1,
-                "sender_user_id": senderID.rawValue,
-                "text": text,
-                "server_created_at_ms": createdAtMilliseconds
-            ])
+            payload: wire.serializedDeterministicData()
         )
     }
 
     func editedRecord(sequence: UInt64, sourceEvent: String, acceptedEvent: String, roomID: RoomID, senderID: UserID, messageID: MessageID, revision: UInt64, text: String, acceptedRoomSequence: UInt64 = 1, createdAtMilliseconds: Int64 = 1_750_000_000_000) throws -> ClientSyncRecord {
-        let state: [String: Any] = [
-            "event_type": "message.accepted",
-            "message_id": messageID.rawValue,
-            "room_id": roomID.rawValue,
-            "room_sequence": acceptedRoomSequence,
-            "timeline_sequence": acceptedRoomSequence,
-            "message_revision": revision,
-            "sender_user_id": senderID.rawValue,
-            "text": text,
-            "media_ids": [String](),
-            "media_presentations": [[String: Any]](),
-            "mention_user_ids": [String](),
-            "mentions_everyone": false,
-            "entities": [[String: Any]](),
-            "reply_to_message_id": NSNull(),
-            "forwarded_from_message_id": NSNull(),
-            "forwarded_from_user_id": NSNull(),
-            "server_created_at_ms": createdAtMilliseconds
-        ]
+        var state = IMRoomMessageAcceptedPayload()
+        state.messageID = try messageID.requireWireBytes()
+        state.roomID = try roomID.requireWireBytes()
+        state.roomSequence = acceptedRoomSequence
+        state.timelineSequence = acceptedRoomSequence
+        state.messageRevision = revision
+        state.senderUserID = try senderID.requireWireBytes()
+        state.text = text
+        state.serverCreatedAtMs = createdAtMilliseconds
+        var wire = IMRoomEventPayload()
+        wire.messageEdited.roomSequence = sequence
+        wire.messageEdited.roomID = try roomID.requireWireBytes()
+        wire.messageEdited.messageID = try messageID.requireWireBytes()
+        wire.messageEdited.messageRevision = revision
+        wire.messageEdited.text = text
+        wire.messageEdited.replacement.schemaVersion = 1
+        wire.messageEdited.replacement.acceptedEventID = try EventID(acceptedEvent).requireWireBytes()
+        wire.messageEdited.replacement.acceptedMembershipRevision = 0
+        wire.messageEdited.replacement.state = state
         return try .init(
             sequence: sequence,
             sourceEventID: .init(sourceEvent),
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.edited",
-                "room_sequence": sequence,
-                "room_id": roomID.rawValue,
-                "message_id": messageID.rawValue,
-                "message_revision": revision,
-                "text": text,
-                "entities": [[String: Any]](),
-                "replacement": [
-                    "schema_version": 1,
-                    "accepted_event_id": acceptedEvent,
-                    "accepted_membership_revision": 0,
-                    "state": state
-                ]
-            ])
+            payload: wire.serializedDeterministicData()
         )
     }
 
     private func mediaRoomEvent(sourceEvent: String, roomID: RoomID, senderID: UserID, messageID: MessageID, roomSequence: UInt64, mediaID: String, kind: String) throws -> ClientSyncRecord {
-        try .init(
+        let contentType = kind == "image" ? "image/jpeg" : "application/octet-stream"
+        let descriptor = try resourceDescriptorFixture(room: roomID.rawValue, media: mediaID, contentType: contentType, bytes: 1)
+        let presentationKind = try #require(MediaPresentation.Kind(rawValue: kind))
+        let presentation = try MediaPresentation(
+            mediaID: MediaID(mediaID),
+            kind: presentationKind,
+            contentType: contentType,
+            byteCount: 1,
+            resourceDescriptor: descriptor
+        )
+        var wire = IMRoomEventPayload()
+        wire.messageAccepted.messageID = try messageID.requireWireBytes()
+        wire.messageAccepted.roomID = try roomID.requireWireBytes()
+        wire.messageAccepted.roomSequence = roomSequence
+        wire.messageAccepted.timelineSequence = roomSequence
+        wire.messageAccepted.messageRevision = 1
+        wire.messageAccepted.senderUserID = try senderID.requireWireBytes()
+        wire.messageAccepted.text = ""
+        wire.messageAccepted.mediaIds = [try MediaID(mediaID).requireWireBytes()]
+        wire.messageAccepted.mediaPresentations = [try RealtimeWirePrimitivesCodec.encode(mediaPresentation: presentation)]
+        wire.messageAccepted.serverCreatedAtMs = Int64(1_750_000_000_000 + Int64(roomSequence))
+        return try .init(
             sequence: roomSequence,
             sourceEventID: .init(sourceEvent),
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.accepted",
-                "message_id": messageID.rawValue,
-                "room_id": roomID.rawValue,
-                "room_sequence": roomSequence,
-                "message_revision": 1,
-                "sender_user_id": senderID.rawValue,
-                "text": "",
-                "media_ids": [mediaID],
-                "media_presentations": [try resourcePresentationWireFixture(room: roomID.rawValue, media: mediaID, contentType: kind == "image" ? "image/jpeg" : "application/octet-stream", bytes: 1).merging(["kind": kind], uniquingKeysWith: { _, new in new })],
-                "server_created_at_ms": Int64(1_750_000_000_000 + Int64(roomSequence))
-            ])
+            payload: wire.serializedDeterministicData()
         )
     }
 
     func tombstoneRecord(sequence: UInt64, sourceEvent: String, roomID: RoomID, messageID: MessageID, revision: UInt64) throws -> ClientSyncRecord {
-        try .init(
+        var wire = IMRoomEventPayload()
+        wire.messageTombstone.kind = .withdrawn
+        wire.messageTombstone.roomSequence = sequence
+        wire.messageTombstone.roomID = try roomID.requireWireBytes()
+        wire.messageTombstone.messageID = try messageID.requireWireBytes()
+        wire.messageTombstone.messageRevision = revision
+        return try .init(
             sequence: sequence,
             sourceEventID: .init(sourceEvent),
             projectionKind: "message",
-            payload: try JSONSerialization.data(withJSONObject: [
-                "event_type": "message.withdrawn",
-                "room_sequence": sequence,
-                "room_id": roomID.rawValue,
-                "message_id": messageID.rawValue,
-                "message_revision": revision
-            ])
+            payload: wire.serializedDeterministicData()
         )
     }
 }

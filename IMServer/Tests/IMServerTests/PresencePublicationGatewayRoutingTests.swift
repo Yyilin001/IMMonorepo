@@ -45,7 +45,7 @@ struct PresencePublicationGatewayRoutingTests {
         var request = IMEnvelope()
         switch command {
         case "progress": request.deviceRoomProgressReport = .init()
-        case "unsubscribe": request.groupEventUnsubscribe.roomID = UUID().uuidString
+        case "unsubscribe": request.groupEventUnsubscribe.roomID = UUID().wireBytes
         default: request.presencePublicationControl.mode = .suppressed
         }
         let response = try await handler.handle(envelope: request, identity: identity, originatingConnectionID: nil)

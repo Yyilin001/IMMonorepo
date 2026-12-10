@@ -1150,34 +1150,11 @@ CREATE TABLE im.message_projection_states (
     state_event_id uuid,
     is_withdrawn boolean NOT NULL,
     payload_schema_version smallint NOT NULL,
-    payload jsonb,
+    payload bytea,
     created_at timestamp with time zone NOT NULL,
     payload_storage text DEFAULT 'inline'::text NOT NULL,
     CONSTRAINT message_projection_states_message_revision_check CHECK ((message_revision > 0)),
-    -- Inline projection v1 has the same required top-level fields as its Swift decoder.
-    -- IS TRUE makes a missing key fail even when the other comparisons yield NULL.
-    CONSTRAINT message_projection_states_inline_payload_check CHECK (payload_storage <> 'inline' OR (
-        jsonb_typeof(payload) = 'object'
-        AND payload->'event_type' = '"message.accepted"'::jsonb
-        AND lower(payload->>'message_id') = message_id::text
-        AND lower(payload->>'room_id') = room_id::text
-        AND jsonb_typeof(payload->'message_revision') = 'number'
-        AND payload->>'message_revision' = message_revision::text
-        AND jsonb_typeof(payload->'room_sequence') = 'number'
-        AND pg_input_is_valid(payload->>'room_sequence', 'bigint') AND payload->'room_sequence' > '0'::jsonb
-        AND jsonb_typeof(payload->'timeline_sequence') = 'number'
-        AND pg_input_is_valid(payload->>'timeline_sequence', 'bigint') AND payload->'timeline_sequence' > '0'::jsonb
-        AND jsonb_typeof(payload->'server_created_at_ms') = 'number'
-        AND pg_input_is_valid(payload->>'server_created_at_ms', 'bigint')
-        AND jsonb_typeof(payload->'sender_user_id') = 'string'
-        AND jsonb_typeof(payload->'text') = 'string'
-        AND jsonb_typeof(payload->'media_ids') = 'array'
-        AND jsonb_typeof(payload->'media_presentations') = 'array'
-        AND jsonb_typeof(payload->'mention_user_ids') = 'array'
-        AND jsonb_typeof(payload->'mentions_everyone') = 'boolean'
-        AND jsonb_typeof(payload->'entities') = 'array'
-        AND coalesce(NULLIF(payload->'is_withdrawn', 'null'::jsonb), 'false'::jsonb) = to_jsonb(is_withdrawn)
-    ) IS TRUE),
+    CONSTRAINT message_projection_states_inline_payload_check CHECK ((payload_storage <> 'inline'::text) OR (octet_length(payload) > 0)),
     CONSTRAINT message_projection_states_payload_schema_check CHECK ((payload_schema_version = 1)),
     CONSTRAINT message_projection_states_payload_storage_check CHECK ((((payload_storage = 'inline'::text) AND (payload IS NOT NULL)) OR ((payload_storage = 'room_event'::text) AND (payload IS NULL) AND (message_revision = 1) AND (variant_key = 0) AND (state_event_id IS NOT NULL) AND (origin_event_id = state_event_id) AND (NOT is_withdrawn)))),
     CONSTRAINT message_projection_states_variant_key_check CHECK ((variant_key >= 0))
@@ -1189,17 +1166,27 @@ CREATE TABLE im.room_events (
     room_sequence bigint NOT NULL,
     event_type text NOT NULL,
     actor_user_id uuid,
-    payload jsonb NOT NULL,
+    payload bytea,
     committed_membership_revision bigint NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    message_id uuid,
+    message_revision bigint,
+    payload_storage text DEFAULT 'inline'::text NOT NULL,
     CONSTRAINT room_events_committed_membership_revision_check CHECK ((committed_membership_revision >= 0)),
-    CONSTRAINT room_events_room_sequence_check CHECK ((room_sequence > 0))
+    CONSTRAINT room_events_room_sequence_check CHECK ((room_sequence > 0)),
+    CONSTRAINT room_events_payload_storage_check CHECK ((((payload_storage = 'inline'::text) AND (payload IS NOT NULL) AND (octet_length(payload) > 0)) OR ((payload_storage = 'message_reference_v1'::text) AND (payload IS NULL) AND (event_type = 'message.accepted'::text) AND (message_id IS NOT NULL) AND (message_revision = 1)))),
+    CONSTRAINT room_events_message_identity_check CHECK ((((event_type = ANY (ARRAY['message.accepted'::text, 'message.edited'::text, 'message.withdrawn'::text, 'message.redacted'::text])) AND (message_id IS NOT NULL) AND (message_revision IS NOT NULL) AND (message_revision > 0)) OR ((event_type <> ALL (ARRAY['message.accepted'::text, 'message.edited'::text, 'message.withdrawn'::text, 'message.redacted'::text])) AND (message_id IS NULL) AND (message_revision IS NULL))))
 );
 
 CREATE UNIQUE INDEX room_events_message_edit_revision_idx
     ON im.room_events
-    (room_id, lower(payload->>'message_id'), (payload->>'message_revision'))
+    (room_id, message_id, message_revision)
     WHERE event_type = 'message.edited';
+
+CREATE INDEX room_events_message_lookup_idx
+    ON im.room_events
+    (room_id, message_id, message_revision)
+    WHERE message_id IS NOT NULL;
 
 CREATE VIEW im.message_projection_state_values AS
  SELECT state.state_id,
@@ -1215,7 +1202,7 @@ CREATE VIEW im.message_projection_state_values AS
     state.created_at,
     state.payload_storage
    FROM (im.message_projection_states state
-     LEFT JOIN im.room_events event ON (((state.payload_storage = 'room_event'::text) AND (event.event_id = state.state_event_id) AND (event.room_id = state.room_id) AND (event.event_type = 'message.accepted'::text) AND (lower((event.payload ->> 'message_id'::text)) = (state.message_id)::text) AND (lower((event.payload ->> 'room_id'::text)) = (state.room_id)::text) AND (((event.payload ->> 'message_revision'::text))::bigint = state.message_revision))))
+     LEFT JOIN im.room_events event ON (((state.payload_storage = 'room_event'::text) AND (event.event_id = state.state_event_id) AND (event.room_id = state.room_id) AND (event.event_type = 'message.accepted'::text) AND (event.message_id = state.message_id) AND (event.message_revision = state.message_revision) AND (event.payload_storage = 'inline'::text))))
   WHERE ((state.payload_storage = 'inline'::text) OR (event.event_id IS NOT NULL));
 
 
@@ -1506,35 +1493,22 @@ CREATE INDEX message_edit_visibility_latest_idx ON im.message_edit_visibility
 
 CREATE FUNCTION im.capture_message_edit_visibility() RETURNS trigger
     LANGUAGE plpgsql VOLATILE AS $$
-DECLARE
-    edited_message_id uuid;
-    edited_revision bigint;
 BEGIN
     -- Every committed edit must establish its immutable audience evidence.
-    IF NEW.payload->>'message_id' IS NULL
-       OR NEW.payload->>'message_id' !~ '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
-       OR NEW.payload->>'message_revision' IS NULL
-       OR NEW.payload->>'message_revision' !~ '^[0-9]+$'
-       OR lower(NEW.payload->>'room_id') IS DISTINCT FROM NEW.room_id::text THEN
+    IF NEW.message_id IS NULL OR NEW.message_revision IS NULL THEN
         RAISE EXCEPTION 'invalid message edit visibility payload' USING ERRCODE='23514';
     END IF;
-    BEGIN
-        edited_message_id := (NEW.payload->>'message_id')::uuid;
-        edited_revision := (NEW.payload->>'message_revision')::bigint;
-    EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range THEN
-        RAISE EXCEPTION 'invalid message edit visibility payload' USING ERRCODE='23514';
-    END;
-    IF edited_revision <= 1 THEN
+    IF NEW.message_revision <= 1 THEN
         RAISE EXCEPTION 'invalid message edit revision' USING ERRCODE='23514';
     END IF;
 
     INSERT INTO im.message_edit_visibility
         (message_id, message_revision, room_id, room_sequence, committed_membership_revision)
-    VALUES (edited_message_id, edited_revision, NEW.room_id, NEW.room_sequence, NEW.committed_membership_revision)
+    VALUES (NEW.message_id, NEW.message_revision, NEW.room_id, NEW.room_sequence, NEW.committed_membership_revision)
     ON CONFLICT (message_id, message_revision) DO NOTHING;
     IF NOT EXISTS (
         SELECT 1 FROM im.message_edit_visibility
-        WHERE message_id = edited_message_id AND message_revision = edited_revision
+        WHERE message_id = NEW.message_id AND message_revision = NEW.message_revision
           AND room_id = NEW.room_id AND room_sequence = NEW.room_sequence
           AND committed_membership_revision = NEW.committed_membership_revision
     ) THEN
@@ -2255,14 +2229,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-96'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-96'::text))
+    schema_id text DEFAULT 'im-current-97'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-97'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-96');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-97');
 
 CREATE TABLE im.shard_admission_pools (
     room_shard_id text NOT NULL,
@@ -2491,8 +2465,9 @@ CREATE TABLE im.user_projection_effects (
     source_event_id uuid NOT NULL,
     projection_kind text NOT NULL,
     user_sync_sequence bigint NOT NULL,
-    payload jsonb NOT NULL,
+    payload bytea NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    CONSTRAINT user_projection_effects_payload_check CHECK ((octet_length(payload) > 0)),
     CONSTRAINT user_projection_effects_projection_kind_check CHECK (((length(projection_kind) >= 1) AND (length(projection_kind) <= 64))),
     CONSTRAINT user_projection_effects_user_sync_sequence_check CHECK ((user_sync_sequence > 0))
 );
@@ -2513,10 +2488,11 @@ CREATE TABLE im.user_projection_versions (
     valid_from_sequence bigint NOT NULL,
     valid_to_sequence bigint,
     source_event_id uuid NOT NULL,
-    payload jsonb NOT NULL,
+    payload bytea NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    viewer_is_member boolean,
     CONSTRAINT user_projection_versions_check CHECK (((valid_to_sequence IS NULL) OR (valid_to_sequence > valid_from_sequence))),
-    CONSTRAINT user_projection_versions_check1 CHECK (((scope_room_id IS NULL) OR ((payload IS NOT NULL) AND (lower((payload ->> 'room_id'::text)) = (scope_room_id)::text)))),
+    CONSTRAINT user_projection_versions_payload_check CHECK ((octet_length(payload) > 0)),
     CONSTRAINT user_projection_versions_entity_key_check CHECK (((length(entity_key) >= 1) AND (length(entity_key) <= 512))),
     CONSTRAINT user_projection_versions_projection_kind_check CHECK (((length(projection_kind) >= 1) AND (length(projection_kind) <= 64))),
     CONSTRAINT user_projection_versions_valid_from_sequence_check CHECK ((valid_from_sequence > 0))
@@ -2572,11 +2548,11 @@ CREATE TRIGGER rooms_dissolution_immutable BEFORE UPDATE OF dissolved_at ON im.r
 
 CREATE TABLE im.user_state_event_outbox (
     source_room_id uuid,
-    CONSTRAINT user_state_event_outbox_room_binding CHECK (source_room_id IS NULL OR COALESCE(lower(payload->>'room_id') = source_room_id::text, false)),
+    CONSTRAINT user_state_event_outbox_room_binding CHECK (source_room_id IS NULL OR projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'conversation_state', 'timeline_activity', 'direct_sending_capability')),
     source_event_id uuid NOT NULL,
     user_id uuid NOT NULL,
     projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
-    payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+    payload bytea NOT NULL CHECK (octet_length(payload) > 0),
     created_at timestamptz NOT NULL CHECK (isfinite(created_at)),
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'leased', 'delivered', 'paused')),
     next_attempt_at timestamptz NOT NULL CHECK (isfinite(next_attempt_at)),
@@ -2609,11 +2585,12 @@ CREATE TABLE im.user_state_event_receipts (
     user_id uuid NOT NULL,
     source_event_id uuid NOT NULL,
     projection_kind text NOT NULL CHECK (projection_kind IN ('room', 'room_head', 'membership', 'direct_room_profile', 'own_read_watermark', 'direct_read_receipt', 'read_receipt_preferences', 'conversation_state', 'contact_alias', 'timeline_activity', 'direct_sending_capability')),
-    payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+    payload bytea NOT NULL CHECK (octet_length(payload) > 0),
     -- A room head stores a second payload only when projection changed the source.
-    projection_payload jsonb CHECK (jsonb_typeof(projection_payload) = 'object'),
+    projection_payload bytea,
     source_created_at timestamptz NOT NULL CHECK (isfinite(source_created_at)),
     user_sync_sequence bigint CHECK (user_sync_sequence > 0),
+    CONSTRAINT user_state_event_receipts_projection_payload_check CHECK (projection_payload IS NULL OR octet_length(projection_payload) > 0),
     CONSTRAINT user_state_event_receipts_projection_required_check CHECK (projection_payload IS NOT NULL OR projection_kind = 'room_head'),
     PRIMARY KEY (user_id, source_event_id, projection_kind)
 );
@@ -2623,8 +2600,9 @@ CREATE TABLE im.user_sync_log (
     user_sync_sequence bigint NOT NULL,
     source_event_id uuid NOT NULL,
     projection_kind text NOT NULL,
-    payload jsonb NOT NULL,
+    payload bytea NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    CONSTRAINT user_sync_log_payload_check CHECK ((octet_length(payload) > 0)),
     CONSTRAINT user_sync_log_user_sync_sequence_check CHECK ((user_sync_sequence > 0))
 );
 
@@ -3201,10 +3179,6 @@ CREATE INDEX user_projection_checkpoints_ready_order_idx ON im.user_projection_c
 
 CREATE INDEX user_projection_effects_cleanup_idx ON im.user_projection_effects USING btree (created_at, user_id, user_sync_sequence, source_event_id);
 
-CREATE INDEX user_projection_effects_direct_capability_idx ON im.user_projection_effects USING btree (user_id, ((payload ->> 'room_id'::text))) WHERE (projection_kind = 'direct_sending_capability'::text);
-
-CREATE INDEX user_projection_effects_direct_room_idx ON im.user_projection_effects USING btree (user_id, ((payload ->> 'room_id'::text))) WHERE (projection_kind = 'direct_room_profile'::text);
-
 CREATE INDEX user_projection_effects_user_sequence_idx ON im.user_projection_effects USING btree (user_id, user_sync_sequence);
 
 CREATE INDEX user_projection_ready_claim_idx ON im.user_projection_ready USING btree (available_at, enqueued_at, user_id);
@@ -3220,8 +3194,6 @@ CREATE INDEX user_projection_versions_gc_idx ON im.user_projection_versions USIN
 CREATE INDEX user_room_preferences_visible_idx ON im.user_room_preferences USING btree (user_id, archived_at, pinned_at DESC, updated_at DESC);
 
 CREATE INDEX user_sync_log_compaction_age_idx ON im.user_sync_log USING btree (user_id, created_at, user_sync_sequence);
-
-CREATE INDEX user_sync_log_direct_projection_room_idx ON im.user_sync_log USING btree (user_id, projection_kind, ((payload ->> 'room_id'::text))) WHERE ((projection_kind = ANY (ARRAY['direct_room_profile'::text, 'direct_sending_capability'::text])) AND (payload IS NOT NULL));
 
 CREATE UNIQUE INDEX user_sync_log_nonfanout_identity_idx ON im.user_sync_log USING btree (user_id, source_event_id, projection_kind) WHERE (projection_kind <> ALL (ARRAY['message'::text, 'membership'::text, 'moderation'::text, 'room'::text]));
 
@@ -4209,11 +4181,10 @@ CREATE TABLE im.account_favorite_snapshots (
     account_id uuid NOT NULL REFERENCES im.public_user_profiles(user_id) ON DELETE CASCADE,
     favorite_id uuid NOT NULL,
     saved_at_ms bigint,
-    payload jsonb,
+    payload bytea,
     PRIMARY KEY(account_id, favorite_id),
     CHECK ((payload IS NULL) = (saved_at_ms IS NULL)),
-    CHECK (payload IS NULL OR (jsonb_typeof(payload) = 'object' AND
-        (payload->>'id')::uuid = favorite_id AND (payload->>'savedAtMS')::bigint = saved_at_ms) IS TRUE)
+    CHECK (payload IS NULL OR octet_length(payload) > 0)
 );
 CREATE INDEX account_favorite_snapshots_page ON im.account_favorite_snapshots
     (account_id, saved_at_ms DESC, favorite_id DESC) WHERE payload IS NOT NULL;

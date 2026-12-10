@@ -33,32 +33,51 @@ struct LocalRolePolicyEffect {
     ///   权限存在重复或未知取值，或与期望值不一致时抛出
     ///   ``ClientProjectionError/invalidMessagePayload``。
     init(record: ClientSyncRecord, expectedRoomSequence: UInt64? = nil, expectedRoomID: RoomID? = nil) throws {
-        struct Wire: Decodable {
-            let event_type: String; let room_id: String; let revision: Int64
-            let role: String; let permissions: [String]
-            let actor_user_id: String?; let server_created_at_ms: Int64?; let room_sequence: Int64?
-        }
         do {
-            let wire = try JSONDecoder().decode(Wire.self, from: record.payload)
-            guard record.projectionKind == "group_capability", wire.event_type == "group.role_permissions_changed",
-                  UUID(uuidString: wire.room_id) != nil, wire.revision > 0,
-                  let parsedRole = RoomMembershipRole(rawValue: wire.role), parsedRole != .owner,
-                  wire.actor_user_id.map({ UUID(uuidString: $0) != nil }) ?? true,
-                  wire.server_created_at_ms.map({ $0 >= 0 }) ?? true,
-                  wire.room_sequence.map({ $0 > 0 }) ?? true
+            guard record.projectionKind == "group_capability" else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            let envelope = try ClientWirePayloadDecoder.decodeRoomPayload(record.payload)
+            guard case .rolePermissionsChanged(let wire)? = envelope.kind,
+                  let revSigned = Int64(exactly: wire.revision), revSigned > 0,
+                  let parsedRole = RealtimeWirePrimitivesCodec.decode(role: wire.role),
+                  parsedRole != .owner
             else { throw ClientProjectionError.invalidMessagePayload }
-            let parsedPermissions = Set(wire.permissions.compactMap(GroupPermission.init(rawValue:)))
-            guard parsedPermissions.count == wire.permissions.count else { throw ClientProjectionError.invalidMessagePayload }
-            roomID = try .init(wire.room_id)
-            guard expectedRoomID == nil || expectedRoomID == roomID else { throw ClientProjectionError.invalidMessagePayload }
-            if let expectedRoomSequence, let sequence = wire.room_sequence {
-                guard UInt64(sequence) == expectedRoomSequence else { throw ClientProjectionError.invalidMessagePayload }
+            let wireSeq: Int64?
+            if wire.hasRoomSequence {
+                guard let parsed = Int64(exactly: wire.roomSequence), parsed > 0 else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                wireSeq = parsed
+            } else {
+                wireSeq = nil
+            }
+            let serverCreatedAtMs: Int64?
+            if wire.hasServerCreatedAtMs {
+                guard wire.serverCreatedAtMs >= 0 else { throw ClientProjectionError.invalidMessagePayload }
+                serverCreatedAtMs = wire.serverCreatedAtMs
+            } else {
+                serverCreatedAtMs = nil
+            }
+            let actor = wire.hasActorUserID ? try UserID(wireBytes: wire.actorUserID) : nil
+            let parsedPermissions = Set(wire.permissions.compactMap(RealtimeWirePrimitivesCodec.decode(permission:)))
+            guard parsedPermissions.count == wire.permissions.count else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            roomID = try RoomID(wireBytes: wire.roomID)
+            guard expectedRoomID == nil || expectedRoomID == roomID else {
+                throw ClientProjectionError.invalidMessagePayload
+            }
+            if let expectedRoomSequence, let sequence = wireSeq {
+                guard UInt64(sequence) == expectedRoomSequence else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
             }
             sourceEventID = record.sourceEventID
             role = parsedRole
-            revision = wire.revision
+            revision = revSigned
             permissions = parsedPermissions
-            guard let sequence = wire.room_sequence ?? expectedRoomSequence.flatMap(Int64.init(exactly:)), sequence > 0
+            guard let sequence = wireSeq ?? expectedRoomSequence.flatMap(Int64.init(exactly:)), sequence > 0
             else { throw ClientProjectionError.invalidMessagePayload }
             roomSequence = sequence
             let encoder = JSONEncoder()
@@ -72,7 +91,7 @@ struct LocalRolePolicyEffect {
             digest = Data(SHA256.hash(data: try encoder.encode(Canonical(
                 room: roomID.rawValue, role: role.rawValue, revision: revision,
                 permissions: parsedPermissions.map(\.rawValue).sorted(),
-                actor: try wire.actor_user_id.map(UserID.init)?.rawValue, createdAt: wire.server_created_at_ms
+                actor: actor?.rawValue, createdAt: serverCreatedAtMs
             ))))
         } catch { throw ClientProjectionError.invalidMessagePayload }
     }

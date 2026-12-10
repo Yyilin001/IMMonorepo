@@ -3,6 +3,7 @@ import IMServerContracts
 import FluentKit
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 单轮已读回执偏好传播统计。
@@ -208,11 +209,20 @@ public struct ReadReceiptPreferencePropagationWorker: Sendable {
             }
             let outbox = try PostgresUserStateEventOutbox(database: transaction)
             for (viewer, reader) in [(target.peerUserID, lease.actorUserID), (lease.actorUserID, target.peerUserID)] {
-                let candidate = try UserStateEvent(sourceEventID: .init(uuid: source), userID: .init(uuid: viewer),
-                    kind: .directReadReceipt, payload: JSONSerialization.data(withJSONObject: [
-                        "room_id": target.roomID.uuidString, "reader_user_id": reader.uuidString,
-                        "read_through_room_sequence": 0, "recorded_at_ms": milliseconds,
-                    ]), createdAt: lease.recordedAt)
+                var candidatePayload = IMDirectReadReceiptCandidatePayload()
+                candidatePayload.roomID = target.roomID.wireBytes
+                candidatePayload.readerUserID = reader.wireBytes
+                candidatePayload.readThroughRoomSequence = 0
+                candidatePayload.recordedAtMs = milliseconds
+                var wire = IMPersonalSyncPayload()
+                wire.directReadReceiptCandidate = candidatePayload
+                let candidate = try UserStateEvent(
+                    sourceEventID: .init(uuid: source),
+                    userID: .init(uuid: viewer),
+                    kind: .directReadReceipt,
+                    wirePayload: wire,
+                    createdAt: lease.recordedAt
+                )
                 try await outbox.enqueue(candidate, in: sql)
             }
         }

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 import Testing
 @testable import IMClientKit
 @testable import IMClientRuntime
@@ -26,16 +27,27 @@ struct MessageResourceIndexTests {
     @Test(arguments: ["missing", "wrongRoom", "wrongBytes", "wrongMedia"])
     func invalidDescriptorRollsBackMessageAndRoomCursor(mode: String) async throws {
         let f = try Fixture(), resource = try f.resource()
-        var body = try f.body(resources: [resource])
-        var items = try #require(body["media_presentations"] as? [[String: Any]])
+        var accepted = try f.acceptedWire(resources: [resource])
         switch mode {
-        case "missing": items[0]["resource_descriptor"] = nil
-        case "wrongRoom": items[0]["resource_descriptor"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(resourceDescriptorFixture(room: UUID().uuidString, media: resource.key.mediaID.rawValue, contentType: resource.contentType, bytes: resource.byteCount)))
-        case "wrongMedia": items[0]["media_id"] = UUID().uuidString
-        default: items[0]["byte_count"] = 999
+        case "missing":
+            accepted.mediaPresentations[0].clearResourceDescriptor()
+        case "wrongRoom":
+            accepted.mediaPresentations[0].resourceDescriptor = try RealtimeWirePrimitivesCodec.encode(
+                resourceDescriptor: resourceDescriptorFixture(
+                    room: UUID().uuidString,
+                    media: resource.key.mediaID.rawValue,
+                    contentType: resource.contentType,
+                    bytes: resource.byteCount
+                )
+            )
+        case "wrongMedia":
+            accepted.mediaPresentations[0].mediaID = UUID().wireBytes
+        default:
+            accepted.mediaPresentations[0].byteCount = 999
         }
-        body["media_presentations"] = items
-        let record = try f.record(body, sequence: 1)
+        var wire = IMRoomEventPayload()
+        wire.messageAccepted = accepted
+        let record = try f.record(wire, sequence: 1)
         await #expect(throws: ClientProjectionError.invalidMessagePayload) { try await f.applyRoomEvent(record) }
         #expect(try await f.store.messages(in: f.room).isEmpty)
         #expect(try await f.store.resourceDirectory().entries.isEmpty)
@@ -49,7 +61,9 @@ struct MessageResourceIndexTests {
         try await f.store.indexResource(existing, reference: .message(.init(roomID: f.room, messageID: .init(uuid: UUID())), ordinal: 0), businessRevision: 1)
         let conflict = try ResourceDescriptor(key: existing.key, revision: existing.revision, displayName: .init("conflict.png"),
             contentType: existing.contentType, byteCount: existing.byteCount, checksum: existing.checksum, state: .ready)
-        let record = try f.record(f.body(resources: [incoming,conflict]), sequence: 1)
+        var wire = IMRoomEventPayload()
+        wire.messageAccepted = try f.acceptedWire(resources: [incoming, conflict])
+        let record = try f.record(wire, sequence: 1)
         await #expect(throws: ResourceStorageError.conflict) { try await f.applyRoomEvent(record) }
         #expect(try await f.store.messages(in: f.room).isEmpty)
         #expect(try await f.store.cursor() == nil)
@@ -60,18 +74,30 @@ struct MessageResourceIndexTests {
     @Test func replacementReordersAndRemovesReferencesThenWithdrawalPreventsLateResurrection() async throws {
         let f = try Fixture(), first = try f.resource(name: "first.png"), second = try f.resource(name: "second.png")
         try await f.accept(resources: [first,second])
-        let state = try f.body(resources: [second], revision: 2)
-        let edit = try f.record(["event_type": "message.edited", "room_id": f.room.rawValue, "message_id": f.message.rawValue,
-            "room_sequence": 2, "message_revision": 2, "text": "附件", "entities": [],
-            "replacement": ["schema_version": 1, "accepted_event_id": f.origin.rawValue,
-                "accepted_membership_revision": 0, "state": state]], sequence: 2, origin: .init(uuid: UUID()))
+        let state = try f.acceptedWire(resources: [second], revision: 2)
+        var editWire = IMRoomEventPayload()
+        editWire.messageEdited.roomID = try f.room.requireWireBytes()
+        editWire.messageEdited.messageID = try f.message.requireWireBytes()
+        editWire.messageEdited.roomSequence = 2
+        editWire.messageEdited.messageRevision = 2
+        editWire.messageEdited.text = "附件"
+        editWire.messageEdited.replacement.schemaVersion = 1
+        editWire.messageEdited.replacement.acceptedEventID = try f.origin.requireWireBytes()
+        editWire.messageEdited.replacement.acceptedMembershipRevision = 0
+        editWire.messageEdited.replacement.state = state
+        let edit = try f.record(editWire, sequence: 2, origin: .init(uuid: UUID()))
         try await f.applyRoomEvent(edit)
         #expect(try await f.store.resourceDirectory().entries.map(\.descriptor.key) == [second.key])
         #expect(try await f.store.resourceDirectory().entries.first?.referenceCount == 1)
         try await f.store.indexResource(first, reference: .message(.init(roomID: f.room, messageID: f.message), ordinal: 0), businessRevision: 1)
         #expect(try await f.store.resourceDirectory().entries.map(\.descriptor.key) == [second.key])
-        let removal = try f.record(["event_type": "message.withdrawn", "room_id": f.room.rawValue,
-            "message_id": f.message.rawValue, "message_revision": 3], sequence: 3, origin: .init(uuid: UUID()))
+        var removalWire = IMRoomEventPayload()
+        removalWire.messageTombstone.kind = .withdrawn
+        removalWire.messageTombstone.roomID = try f.room.requireWireBytes()
+        removalWire.messageTombstone.messageID = try f.message.requireWireBytes()
+        removalWire.messageTombstone.roomSequence = 3
+        removalWire.messageTombstone.messageRevision = 3
+        let removal = try f.record(removalWire, sequence: 3, origin: .init(uuid: UUID()))
         try await f.applyRoomEvent(removal)
         #expect(try await f.store.resourceDirectory().entries.isEmpty)
         try await f.store.indexResource(second, reference: .message(.init(roomID: f.room, messageID: f.message), ordinal: 0), businessRevision: 2)
@@ -185,18 +211,32 @@ struct MessageResourceIndexTests {
         func resource(name: String = "file.png") throws -> ResourceDescriptor {
             try resourceDescriptorFixture(room: room.rawValue, media: UUID().uuidString, contentType: "image/png", bytes: 42, name: name)
         }
-        func body(id: MessageID? = nil, resources: [ResourceDescriptor], revision: UInt64 = 1) throws -> [String: Any] {
-            ["event_type": "message.accepted", "message_id": (id ?? message).rawValue, "room_id": room.rawValue,
-                "room_sequence": 1, "timeline_sequence": 1, "message_revision": revision, "sender_user_id": user.rawValue,
-                "text": "附件", "media_ids": resources.map { $0.key.mediaID.rawValue },
-                "media_presentations": try resources.map { try resourcePresentationWireFixture(room: room.rawValue, media: $0.key.mediaID.rawValue,
-                    contentType: $0.contentType, bytes: $0.byteCount, descriptor: $0) },
-                "mention_user_ids": [], "mentions_everyone": false, "entities": [],
-                "reply_to_message_id": NSNull(), "forwarded_from_message_id": NSNull(), "forwarded_from_user_id": NSNull(),
-                "server_created_at_ms": 1750000000000]
+        func acceptedWire(id: MessageID? = nil, sequence: UInt64 = 1, resources: [ResourceDescriptor], revision: UInt64 = 1) throws -> IMRoomMessageAcceptedPayload {
+            var m = IMRoomMessageAcceptedPayload()
+            m.messageID = try (id ?? message).requireWireBytes()
+            m.roomID = try room.requireWireBytes()
+            m.roomSequence = sequence
+            m.timelineSequence = sequence
+            m.messageRevision = revision
+            m.senderUserID = try user.requireWireBytes()
+            m.text = "附件"
+            m.mediaIds = try resources.map { try $0.key.mediaID.requireWireBytes() }
+            m.mediaPresentations = try resources.map { desc in
+                try RealtimeWirePrimitivesCodec.encode(
+                    mediaPresentation: MediaPresentation(
+                        mediaID: desc.key.mediaID,
+                        kind: MediaPresentation.kind(forContentType: desc.contentType),
+                        contentType: desc.contentType,
+                        byteCount: desc.byteCount,
+                        resourceDescriptor: desc
+                    )
+                )
+            }
+            m.serverCreatedAtMs = 1_750_000_000_000
+            return m
         }
-        func record(_ body: [String: Any], sequence: UInt64, origin event: EventID? = nil) throws -> ClientSyncRecord {
-            try .init(sequence: sequence, sourceEventID: event ?? origin, projectionKind: "message", payload: JSONSerialization.data(withJSONObject: body))
+        func record(_ wire: IMRoomEventPayload, sequence: UInt64, origin event: EventID? = nil) throws -> ClientSyncRecord {
+            try .init(sequence: sequence, sourceEventID: event ?? origin, projectionKind: "message", payload: wire.serializedDeterministicData())
         }
         func applyRoomEvent(_ record: ClientSyncRecord) async throws {
             _ = try await store.applyGroupEventPage(.init(roomID: room, events: [
@@ -205,18 +245,24 @@ struct MessageResourceIndexTests {
             ], nextRoomSequence: record.sequence, hasMore: false))
         }
         func accept(id: MessageID? = nil, sequence: UInt64 = 1, resources: [ResourceDescriptor]) async throws {
-            var payload = try body(id: id, resources: resources)
-            payload["room_sequence"] = sequence; payload["timeline_sequence"] = sequence
-            try await applyRoomEvent(record(payload, sequence: sequence, origin: sequence == 1 ? origin : .init(uuid: UUID())))
+            var wire = IMRoomEventPayload()
+            wire.messageAccepted = try acceptedWire(id: id, sequence: sequence, resources: resources)
+            try await applyRoomEvent(record(wire, sequence: sequence, origin: sequence == 1 ? origin : .init(uuid: UUID())))
         }
         func personalSnapshot() throws -> SnapshotFixture {
             let reset = try ClientResetRequired(snapshotID: .init(uuid: UUID()), generation: 2, baseSequence: 10, expiresAt: .distantFuture)
+            var memberWire = IMPersonalSyncPayload()
+            memberWire.membershipChanged.roomID = try room.requireWireBytes()
+            memberWire.membershipChanged.title = "Resources"
+            memberWire.membershipChanged.ownerUserID = try user.requireWireBytes()
+            memberWire.membershipChanged.targetUserID = try user.requireWireBytes()
+            memberWire.membershipChanged.action = .add
+            memberWire.membershipChanged.membershipRevision = 1
+            memberWire.membershipChanged.capacityClass = .standard
+            memberWire.membershipChanged.createdAtMs = 1_750_000_000_000
+            memberWire.membershipChanged.serverCreatedAtMs = 1_750_000_000_000
             let membership = try SnapshotProjectionItem(key: .init(projectionKind: "room", entityKey: room.rawValue),
-                sourceEventID: .init(uuid: UUID()), sequence: 10, payload: JSONSerialization.data(withJSONObject: [
-                    "event_type": "membership_changed", "room_id": room.rawValue, "title": "Resources",
-                    "owner_user_id": user.rawValue, "target_user_id": user.rawValue, "action": "add",
-                    "membership_revision": 1, "capacity_class": "standard", "created_at_ms": 1_750_000_000_000,
-                    "server_created_at_ms": 1_750_000_000_000]))
+                sourceEventID: .init(uuid: UUID()), sequence: 10, payload: memberWire.serializedDeterministicData())
             return try makeSnapshotFixture(reset: reset, pages: [.init(items: [membership])])
         }
         func importSnapshot(_ fixture: SnapshotFixture) async throws {

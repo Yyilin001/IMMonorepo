@@ -3,11 +3,14 @@ import IMCore
 
 extension AuthorPresentationPageSample {
     init?(page: IMGroupEventPage) {
-        guard let room = try? RoomID(page.roomID) else { return nil }
+        guard let room = try? RoomID(wireBytes: page.roomID) else { return nil }
         self.init(roomID: room, events: page.events.prefix(Self.maximumEvents).lazy.compactMap { event in
-            guard let source = try? EventID(event.sourceEventID) else { return nil }
+            guard event.hasPayload,
+                  let projectionKind = event.payload.projectionKind,
+                  let source = try? EventID(wireBytes: event.sourceEventID),
+                  let payloadBytes = try? event.payload.serializedData() else { return nil }
             return try? GroupEventLogEntry(sourceEventID: source, roomSequence: event.roomSequence,
-                projectionKind: event.projectionKind, payload: event.payload)
+                projectionKind: projectionKind, payload: payloadBytes)
         })
     }
 }

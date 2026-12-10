@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMServerGateway
 import Testing
 
@@ -27,9 +28,13 @@ struct GroupEventBatchReaderTests {
             response.groupEventPage.logTrimmedThroughRoomSequence = 4
             response.groupEventPage.nextRoomSequence = 12
             response.groupEventPage.events = (11...12).map { sequence in
-                var event = IMGroupEvent(); event.sourceEventID = UUID().uuidString
-                event.roomSequence = UInt64(sequence); event.projectionKind = "message"
-                event.payload = Data(repeating: 1, count: payloadBytes); return event
+                var event = IMGroupEvent(); event.sourceEventID = UUID().wireBytes
+                event.roomSequence = UInt64(sequence)
+                event.payload = TestWirePayloads.roomAccepted(
+                    roomSequence: UInt64(sequence),
+                    text: String(repeating: "x", count: payloadBytes)
+                )
+                return event
             }
             return response
         }
@@ -69,7 +74,7 @@ struct GroupEventBatchReaderTests {
     private func batch(_ count: Int) -> IMGroupEventPullBatch {
         var result = IMGroupEventPullBatch()
         result.rooms = (0..<count).map { _ in
-            var request = IMGroupEventPull(); request.roomID = UUID().uuidString
+            var request = IMGroupEventPull(); request.roomID = UUID().wireBytes
             request.afterRoomSequence = 10; request.pageSize = 2; return request
         }
         return result

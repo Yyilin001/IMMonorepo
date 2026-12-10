@@ -1,6 +1,7 @@
 import IMServerContracts
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 enum MessageProjectionStateStorage: String, Sendable {
@@ -18,7 +19,7 @@ struct StoredMessageProjectionState: Equatable, Sendable {
     let stateEventID: UUID?
     let isWithdrawn: Bool
     let payloadSchemaVersion: Int16
-    let payloadJSON: String
+    let payloadData: Data
     let createdAt: Date
 
     init(
@@ -31,7 +32,7 @@ struct StoredMessageProjectionState: Equatable, Sendable {
         stateEventID: UUID?,
         isWithdrawn: Bool,
         payloadSchemaVersion: Int16,
-        payloadJSON: String,
+        payloadData: Data,
         createdAt: Date
     ) {
         self.stateID = stateID
@@ -43,7 +44,7 @@ struct StoredMessageProjectionState: Equatable, Sendable {
         self.stateEventID = stateEventID
         self.isWithdrawn = isWithdrawn
         self.payloadSchemaVersion = payloadSchemaVersion
-        self.payloadJSON = payloadJSON
+        self.payloadData = payloadData
         self.createdAt = createdAt
     }
 
@@ -54,8 +55,8 @@ struct StoredMessageProjectionState: Equatable, Sendable {
         variantKey: Int16 = 0,
         createdAt: Date
     ) throws {
-        guard let messageID = UUID(uuidString: state.messageID.rawValue),
-              let roomID = UUID(uuidString: state.roomID.rawValue),
+        guard let messageID = state.messageID.uuidValue,
+              let roomID = state.roomID.uuidValue,
               state.messageRevision <= UInt64(Int64.max)
         else { throw MessageProjectionStatePersistenceError.corruptPersistence }
         let revision = Int64(state.messageRevision)
@@ -72,16 +73,16 @@ struct StoredMessageProjectionState: Equatable, Sendable {
         self.stateEventID = stateEventID
         self.isWithdrawn = state.isWithdrawn
         self.payloadSchemaVersion = MessageProjectionState.payloadSchemaVersion
-        self.payloadJSON = try state.encodedPayloadJSON()
+        self.payloadData = try state.encodedPayloadData()
         self.createdAt = createdAt
     }
 
     var state: MessageProjectionState {
         get throws {
-            let decoded = try MessageProjectionState(payloadJSON: payloadJSON)
+            let decoded = try MessageProjectionState(payloadData: payloadData)
             guard messageRevision > 0,
-                  UUID(uuidString: decoded.messageID.rawValue) == messageID,
-                  UUID(uuidString: decoded.roomID.rawValue) == roomID,
+                  decoded.messageID.uuidValue == messageID,
+                  decoded.roomID.uuidValue == roomID,
                   decoded.messageRevision == UInt64(messageRevision),
                   decoded.isWithdrawn == isWithdrawn,
                   payloadSchemaVersion == MessageProjectionState.payloadSchemaVersion,
@@ -96,35 +97,14 @@ struct StoredMessageProjectionState: Equatable, Sendable {
     }
 }
 
-/// 不可变消息投影状态的 SQL 边界。
-///
-/// 每次写入都是「幂等创建 + 等值校验」：重试可以复用已有状态，
-/// 但绝不能覆盖内容不一致的规范状态。
 struct PostgresMessageProjectionStateRepository: Sendable {
-    /// 目标 schema。
     let schema: String
 
-    /// 校验并保存 schema。
-    ///
-    /// - Parameter schema: 目标 schema，需符合 `^[A-Za-z_][A-Za-z0-9_]*$`，默认 `im`。
-    ///
-    /// schema 名不满足格式时直接失败，避免拼接出非法 SQL 标识符。
     init(schema: String = "im") {
         precondition(schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil)
         self.schema = schema
     }
 
-    /// 幂等持久化一个不可变状态。
-    ///
-    /// 写入后会以状态标识与载荷等值校验确认结果：已存在不同内容时视为持久化冲突而非覆盖。
-    ///
-    /// - Parameters:
-    ///   - value: 待持久化的状态。
-    ///   - storage: 载荷存放方式，默认内联。
-    ///   - persistedCreatedAt: 已编码的创建时刻；为空时按状态自带时刻编码。
-    ///   - sql: 当前事务使用的数据库连接。
-    /// - Throws: 状态标识不一致或载荷冲突时抛出
-    ///   ``MessageProjectionStatePersistenceError/corruptPersistence``。
     func persist(
         _ value: StoredMessageProjectionState,
         storage: MessageProjectionStateStorage = .inline,
@@ -132,10 +112,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         sql: any SQLDatabase
     ) async throws {
         let createdAt = try persistedCreatedAt ?? PersistenceTimestamp(date: value.createdAt)
-        // 修改数据的 CTE 不会让同一语句快照中的并列基础表扫描看到其插入记录。
-        // 成功插入的结果保留在 `inserted` 中；只在冲突或重试分支查询基础表。
-        // 这样既保留严格的不可变相等围栏，
-        // 又将持久化所需的数据库往返从两次降为一次。
+        let inlinePayload: Data? = storage == .inline ? value.payloadData : nil
         let verified = try await sql.raw("""
             WITH validated AS MATERIALIZED (
                 SELECT 1
@@ -148,10 +125,10 @@ struct PostgresMessageProjectionStateRepository: Sendable {
                            WHERE event.event_id = \(bind: value.stateEventID)
                              AND event.room_id = \(bind: value.roomID)
                              AND event.event_type = 'message.accepted'
-                             AND lower(event.payload->>'message_id') = \(bind: value.messageID.uuidString.lowercased())
-                             AND lower(event.payload->>'room_id') = \(bind: value.roomID.uuidString.lowercased())
-                             AND (event.payload->>'message_revision')::bigint = \(bind: value.messageRevision)
-                             AND event.payload = \(bind: value.payloadJSON)::jsonb
+                             AND event.message_id = \(bind: value.messageID)
+                             AND event.message_revision = \(bind: value.messageRevision)
+                             AND event.payload_storage = 'inline'
+                             AND event.payload = \(bind: value.payloadData)
                        )
                    )
             ), inserted AS (
@@ -163,8 +140,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
                        \(bind: value.messageRevision), \(bind: value.variantKey),
                        \(bind: value.originEventID), \(bind: value.stateEventID),
                        \(bind: value.isWithdrawn), \(bind: value.payloadSchemaVersion),
-                       CASE WHEN \(bind: storage.rawValue) = 'inline'
-                            THEN \(bind: value.payloadJSON)::jsonb ELSE NULL END,
+                       \(bind: inlinePayload),
                        \(bind: createdAt), \(bind: storage.rawValue)
                 FROM validated
                 ON CONFLICT DO NOTHING
@@ -184,17 +160,12 @@ struct PostgresMessageProjectionStateRepository: Sendable {
                       AND state_event_id IS NOT DISTINCT FROM \(bind: value.stateEventID)
                       AND is_withdrawn = \(bind: value.isWithdrawn)
                       AND payload_schema_version = \(bind: value.payloadSchemaVersion)
-                      AND payload = \(bind: value.payloadJSON)::jsonb
+                      AND payload = \(bind: value.payloadData)
                   )
                 THEN 1 ELSE 0
             END AS value
             """).first(decoding: MessageProjectionStateExistsRow.self)
         guard verified?.value == 1 else {
-            // `INSERT .. ON CONFLICT DO NOTHING` 可观察到尚未提交的冲突元组，
-            // 而该语句较早取得的 MVCC 快照无法通过上方基础表分支看到它。
-            // 冲突解决后，新语句会取得新的 READ COMMITTED 快照。
-            // 将第二次读取排除在无竞争热路径之外，同时保持真正的并发幂等性，
-            // 无须执行会生成新堆记录和 WAL 版本的无效果 `DO UPDATE`。
             guard let concurrentReplay = try await sql.raw("""
                 SELECT 1 AS value
                 FROM \(unsafeRaw: table("message_projection_state_values"))
@@ -207,7 +178,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
                   AND state_event_id IS NOT DISTINCT FROM \(bind: value.stateEventID)
                   AND is_withdrawn = \(bind: value.isWithdrawn)
                   AND payload_schema_version = \(bind: value.payloadSchemaVersion)
-                  AND payload = \(bind: value.payloadJSON)::jsonb
+                  AND payload = \(bind: value.payloadData)
                 """).first(decoding: MessageProjectionStateExistsRow.self),
                   concurrentReplay.value == 1
             else {
@@ -217,16 +188,6 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         }
     }
 
-    /// 按消息、修订与变体键读取状态。
-    ///
-    /// - Parameters:
-    ///   - messageID: 目标消息。
-    ///   - revision: 消息修订，需大于零。
-    ///   - variantKey: 变体键，需非负，默认 0。
-    ///   - sql: 当前事务使用的数据库连接。
-    /// - Returns: 对应状态；不存在时返回 `nil`。
-    /// - Throws: 修订或变体键非法、或记录无法解码时抛出
-    ///   ``MessageProjectionStatePersistenceError/corruptPersistence``。
     func load(
         messageID: UUID,
         revision: Int64,
@@ -239,7 +200,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         return try await sql.raw("""
             SELECT state_id, message_id, room_id, message_revision, variant_key,
                    origin_event_id, state_event_id, is_withdrawn,
-                   payload_schema_version, payload::text AS payload_json, created_at
+                   payload_schema_version, payload, created_at
             FROM \(unsafeRaw: table("message_projection_state_values"))
             WHERE message_id = \(bind: messageID)
               AND message_revision = \(bind: revision)
@@ -247,14 +208,6 @@ struct PostgresMessageProjectionStateRepository: Sendable {
             """).first(decoding: MessageProjectionStateRow.self)?.value
     }
 
-    /// 按状态标识读取状态。
-    ///
-    /// - Parameters:
-    ///   - stateID: 状态标识。
-    ///   - sql: 当前事务使用的数据库连接。
-    /// - Returns: 对应状态；不存在时返回 `nil`。
-    /// - Throws: 记录无法解码时抛出
-    ///   ``MessageProjectionStatePersistenceError/corruptPersistence``。
     func load(
         stateID: UUID,
         sql: any SQLDatabase
@@ -262,24 +215,12 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         try await sql.raw("""
             SELECT state_id, message_id, room_id, message_revision, variant_key,
                    origin_event_id, state_event_id, is_withdrawn,
-                   payload_schema_version, payload::text AS payload_json, created_at
+                   payload_schema_version, payload, created_at
             FROM \(unsafeRaw: table("message_projection_state_values"))
             WHERE state_id = \(bind: stateID)
             """).first(decoding: MessageProjectionStateRow.self)?.value
     }
 
-    /// 为尚未物化的消息修订按需建立共享状态。
-    ///
-    /// 它只读取控制面权威数据并持久化一个不可变的当前状态；
-    /// 已经物化的修订直接使用上面的 `load` 路径。
-    ///
-    /// - Parameters:
-    ///   - messageID: 目标消息。
-    ///   - revision: 目标修订。
-    ///   - sql: 当前事务使用的数据库连接。
-    /// - Returns: 已存在或刚刚物化的状态。
-    /// - Throws: 控制面缺少必要记录或状态载荷非法时抛出
-    ///   ``MessageProjectionStatePersistenceError/corruptPersistence``。
     func loadCurrentOrMaterialize(
         messageID: UUID,
         revision: Int64,
@@ -290,42 +231,25 @@ struct PostgresMessageProjectionStateRepository: Sendable {
             return existing
         }
         guard let source = try await sql.raw("""
-            SELECT message.text_body,
+            SELECT message.message_id,
+                   message.room_id,
+                   message.room_sequence,
+                   message.timeline_sequence,
+                   message.sender_user_id,
+                   message.text_body,
                    message.rich_entities::text AS entities_json,
+                   message.reply_to_message_id,
+                   message.forwarded_from_message_id,
+                   message.forwarded_from_user_id,
                    message.withdrawn_at,
+                   message.accepted_event_storage,
                    CASE
                        WHEN message.accepted_event_storage = 'message_row'
                        THEN message.accepted_event_id
                        ELSE accepted.event_id
                    END AS origin_event_id,
-                   CASE
-                       WHEN message.accepted_event_storage = 'message_row'
-                       THEN jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', message.message_id::text,
-                           'room_id', message.room_id::text,
-                           'room_sequence', message.room_sequence,
-                           'timeline_sequence', message.timeline_sequence,
-                           'sender_user_id', message.sender_user_id::text,
-                           'text', message.text_body,
-                           'media_ids', '[]'::jsonb,
-                           'media_presentations', '[]'::jsonb,
-                           'mention_user_ids', '[]'::jsonb,
-                           'mentions_everyone', FALSE,
-                           'entities', message.rich_entities,
-                           'reply_to_message_id',
-                               message.reply_to_message_id::text,
-                           'forwarded_from_message_id',
-                               message.forwarded_from_message_id::text,
-                           'forwarded_from_user_id',
-                               message.forwarded_from_user_id::text,
-                           'message_revision', 1,
-                           'server_created_at_ms',
-                               floor(extract(epoch FROM message.created_at)
-                                     * 1000)::bigint
-                       )
-                       ELSE accepted.payload
-                   END::text AS accepted_payload_json,
+                   accepted.payload AS accepted_payload,
+                   accepted.payload_storage AS accepted_payload_storage,
                    message.created_at
             FROM \(unsafeRaw: table("messages")) AS message
             LEFT JOIN \(unsafeRaw: table("room_events")) AS accepted
@@ -333,6 +257,7 @@ struct PostgresMessageProjectionStateRepository: Sendable {
              AND accepted.room_id = message.room_id
              AND accepted.room_sequence = message.room_sequence
              AND accepted.event_type = 'message.accepted'
+             AND accepted.message_id = message.message_id
             WHERE message.message_id = \(bind: messageID)
               AND message.content_revision = \(bind: revision)
               AND (
@@ -353,7 +278,36 @@ struct PostgresMessageProjectionStateRepository: Sendable {
         } catch {
             throw MessageProjectionStatePersistenceError.corruptPersistence
         }
-        let accepted = try MessageProjectionState(payloadJSON: source.acceptedPayloadJSON)
+        let accepted: MessageProjectionState
+        if source.acceptedEventStorage == "room_event",
+           source.acceptedPayloadStorage == "inline",
+           let acceptedPayload = source.acceptedPayload {
+            accepted = try MessageProjectionState(payloadData: acceptedPayload)
+        } else {
+            guard source.roomSequence > 0, source.timelineSequence > 0 else {
+                throw MessageProjectionStatePersistenceError.corruptPersistence
+            }
+            let createdAtMs = try gatewayMilliseconds(source.createdAt.date)
+            accepted = try MessageProjectionState(
+                messageID: MessageID(uuid: source.messageID),
+                roomID: RoomID(uuid: source.roomID),
+                acceptedRoomSequence: UInt64(source.roomSequence),
+                timelineSequence: UInt64(source.timelineSequence),
+                senderUserID: UserID(uuid: source.senderUserID),
+                acceptedAtUnixMilliseconds: createdAtMs,
+                messageRevision: 1,
+                text: source.text,
+                mediaIDs: [],
+                mediaPresentations: [],
+                mentionUserIDs: [],
+                mentionsEveryone: false,
+                entities: entities,
+                replyToMessageID: source.replyToMessageID.map(MessageID.init(uuid:)),
+                forwardedFromMessageID: source.forwardedFromMessageID.map(MessageID.init(uuid:)),
+                forwardedFromUserID: source.forwardedFromUserID.map(UserID.init(uuid:)),
+                isWithdrawn: false
+            )
+        }
         let restored: MessageProjectionState
         do {
             restored = try accepted.restoringActiveRevision(
@@ -394,7 +348,7 @@ private struct MessageProjectionStateRow: Decodable {
     let stateEventID: UUID?
     let isWithdrawn: Bool
     let payloadSchemaVersion: Int16
-    let payloadJSON: String
+    let payloadData: Data
     let createdAt: Date
 
     var value: StoredMessageProjectionState {
@@ -408,7 +362,7 @@ private struct MessageProjectionStateRow: Decodable {
             stateEventID: stateEventID,
             isWithdrawn: isWithdrawn,
             payloadSchemaVersion: payloadSchemaVersion,
-            payloadJSON: payloadJSON,
+            payloadData: payloadData,
             createdAt: createdAt
         )
     }
@@ -423,25 +377,45 @@ private struct MessageProjectionStateRow: Decodable {
         case stateEventID = "state_event_id"
         case isWithdrawn = "is_withdrawn"
         case payloadSchemaVersion = "payload_schema_version"
-        case payloadJSON = "payload_json"
+        case payloadData = "payload"
         case createdAt = "created_at"
     }
 }
 
 private struct MessageProjectionStateMaterializationRow: Decodable {
+    let messageID: UUID
+    let roomID: UUID
+    let roomSequence: Int64
+    let timelineSequence: Int64
+    let senderUserID: UUID
     let text: String
     let entitiesJSON: String
+    let replyToMessageID: UUID?
+    let forwardedFromMessageID: UUID?
+    let forwardedFromUserID: UUID?
     let withdrawnAt: Date?
+    let acceptedEventStorage: String
     let originEventID: UUID
-    let acceptedPayloadJSON: String
+    let acceptedPayload: Data?
+    let acceptedPayloadStorage: String?
     let createdAt: PersistenceTimestamp
 
     private enum CodingKeys: String, CodingKey {
+        case messageID = "message_id"
+        case roomID = "room_id"
+        case roomSequence = "room_sequence"
+        case timelineSequence = "timeline_sequence"
+        case senderUserID = "sender_user_id"
         case text = "text_body"
         case entitiesJSON = "entities_json"
+        case replyToMessageID = "reply_to_message_id"
+        case forwardedFromMessageID = "forwarded_from_message_id"
+        case forwardedFromUserID = "forwarded_from_user_id"
         case withdrawnAt = "withdrawn_at"
+        case acceptedEventStorage = "accepted_event_storage"
         case originEventID = "origin_event_id"
-        case acceptedPayloadJSON = "accepted_payload_json"
+        case acceptedPayload = "accepted_payload"
+        case acceptedPayloadStorage = "accepted_payload_storage"
         case createdAt = "created_at"
     }
 }

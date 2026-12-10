@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -129,7 +130,7 @@ struct MessageSendWorkTests {
                 muteUntil: mute, updatedAt: now, revision: .init(rawValue: revision)!))),
             resolvedAtMilliseconds: UInt64(now.timeIntervalSince1970 * 1000))
         try await f.store.completePersonalPreference(command: command, receipt: receipt, accountID: f.account)
-        let payload = try JSONSerialization.data(withJSONObject: [
+        let payload = try testPersonalSyncPayloadData(projectionKind: "conversation_state", [
             "room_id": f.room.rawValue, "is_pinned": pinned, "is_archived": archived,
             "mute_until_ms": Int64((mute?.timeIntervalSince1970 ?? 0) * 1000),
             "updated_at_ms": Int64(now.timeIntervalSince1970 * 1000), "revision": revision
@@ -452,7 +453,7 @@ struct MessageSendWorkTests {
         let receipt = try MessageSendOperationReceipt(identity: command.identity, fingerprint: command.fingerprint,
             outcome: .accepted(.init(messageID: message, roomSequence: 2)), resolvedAtMilliseconds: UInt64(Date().timeIntervalSince1970 * 1000))
         let event = try ClientGroupEvent(sourceEventID: .init(uuid: UUID()), roomSequence: 2, projectionKind: "message",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "message_id": message.rawValue,
+            payload: testRoomEventPayloadData(["event_type": "message.accepted", "message_id": message.rawValue,
                 "room_id": f.room.rawValue, "room_sequence": 2, "message_revision": 1, "sender_user_id": f.account.rawValue,
                 "text": intent.text, "server_created_at_ms": 1750000000000]))
         func applyLive() async throws {
@@ -466,11 +467,17 @@ struct MessageSendWorkTests {
         var snapshot: SnapshotFixture?
         if order == "preparedSnapshot" || order == "projectionBeforeSnapshot" {
             let reset = try ClientResetRequired(snapshotID: .init("accepted-snapshot"), generation: 2, baseSequence: 1, expiresAt: .distantFuture)
-            let membership = try JSONSerialization.data(withJSONObject: [
-                "event_type": "membership_changed", "room_id": f.room.rawValue, "title": "Send recovery",
-                "owner_user_id": f.account.rawValue, "target_user_id": f.account.rawValue, "action": "add",
-                "membership_revision": 1, "capacity_class": "standard", "created_at_ms": 1_750_000_000_000,
-                "server_created_at_ms": 1_750_000_000_000])
+            var memberWire = IMPersonalSyncPayload()
+            memberWire.membershipChanged.roomID = try f.room.requireWireBytes()
+            memberWire.membershipChanged.title = "Send recovery"
+            memberWire.membershipChanged.ownerUserID = try f.account.requireWireBytes()
+            memberWire.membershipChanged.targetUserID = try f.account.requireWireBytes()
+            memberWire.membershipChanged.action = .add
+            memberWire.membershipChanged.membershipRevision = 1
+            memberWire.membershipChanged.capacityClass = .standard
+            memberWire.membershipChanged.createdAtMs = 1_750_000_000_000
+            memberWire.membershipChanged.serverCreatedAtMs = 1_750_000_000_000
+            let membership = try memberWire.serializedDeterministicData()
             let page = try SnapshotProjectionV3Page(items: [.init(key: .init(projectionKind: "room", entityKey: f.room.rawValue),
                 sourceEventID: .init(uuid: UUID()), sequence: 1, payload: membership)])
             let value = try makeSnapshotFixture(reset: reset, pages: [page])

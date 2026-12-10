@@ -502,15 +502,23 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
             guard batch.generation > 0, batch.generation <= UInt64(Int64.max),
                   batch.records.allSatisfy({ $0.userSyncSequence > 0 && $0.userSyncSequence <= UInt64(Int64.max) })
             else { throw RealtimeTransportError.unexpectedResponse }
-            let records = try batch.records.map {
-                try ClientSyncRecord(sequence: $0.userSyncSequence, sourceEventID: .init($0.sourceEventID), projectionKind: $0.projectionKind, payload: $0.payload)
+            let records = try batch.records.map { record -> ClientSyncRecord in
+                guard record.hasPayload,
+                      !record.payload.isOutboxOnlyCandidate,
+                      let sourceEventID = try? EventID(wireBytes: record.sourceEventID),
+                      let projectionKind = record.payload.projectionKind,
+                      let payloadBytes = try? record.payload.serializedDeterministicData(),
+                      !payloadBytes.isEmpty
+                else { throw RealtimeTransportError.unexpectedResponse }
+                return try ClientSyncRecord(sequence: record.userSyncSequence, sourceEventID: sourceEventID, projectionKind: projectionKind, payload: payloadBytes)
             }
             return .ready(try .init(generation: batch.generation, records: records, nextSyncToken: .init(batch.nextSyncToken), receipt: .init(batch.syncReceipt), hasMore: batch.hasMore_p, capabilityProfile: batch.capabilityProfile))
         case .resetRequired(let reset):
             guard reset.generation > 0, reset.generation <= UInt64(Int64.max),
-                  reset.baseUserSyncSequence <= UInt64(Int64.max)
+                  reset.baseUserSyncSequence <= UInt64(Int64.max),
+                  let snapshotID = try? SnapshotID(wireBytes: reset.snapshotID)
             else { throw RealtimeTransportError.unexpectedResponse }
-            let value = try ClientResetRequired(snapshotID: .init(reset.snapshotID), generation: reset.generation, baseSequence: reset.baseUserSyncSequence, expiresAt: Date(timeIntervalSince1970: TimeInterval(reset.expiresAtMs) / 1_000))
+            let value = try ClientResetRequired(snapshotID: snapshotID, generation: reset.generation, baseSequence: reset.baseUserSyncSequence, expiresAt: Date(timeIntervalSince1970: TimeInterval(reset.expiresAtMs) / 1_000))
             return .resetRequired(value)
         default:
             try throwServerErrorIfPresent(response)
@@ -549,6 +557,7 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     /// The acknowledgement must never advance local message storage.
     public func reportDeviceRoomProgress(_ cursors: [RoomID: UInt64]) async throws {
         guard !cursors.isEmpty, cursors.count <= 64,
+              cursors.keys.allSatisfy({ $0.wireBytes != nil }),
               cursors.values.allSatisfy({ $0 <= UInt64(Int64.max) }) else {
             throw RealtimeTransportError.unexpectedResponse
         }
@@ -556,7 +565,7 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         request.deviceRoomProgressReport = .init()
         request.deviceRoomProgressReport.rooms = cursors.sorted { $0.key.rawValue < $1.key.rawValue }.map { room, cursor in
             var value = IMDeviceRoomCursor()
-            value.roomID = room.rawValue; value.appliedThrough = cursor
+            value.roomID = room.wireBytes ?? Data(); value.appliedThrough = cursor
             return value
         }
         let response = try await requestEnvelope(request)
@@ -582,11 +591,12 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         let connectionID = await wire.authenticatedConnectionID()
         if let scope = await progressConnection?.roomProgressScope(),
            scope.connectionGeneration == connectionID,
+           let scopeUUID = UUID(uuidString: scope.scopeID),
            let durableRoomProgress,
            let applied = try await durableRoomProgress(RoomID(scope.scopeID)) {
             guard applied <= UInt64(Int64.max) else { throw RealtimeTransportError.unexpectedResponse }
             var progress = IMGroupEventProgress()
-            progress.roomID = scope.scopeID
+            progress.roomID = scopeUUID.wireBytes
             progress.scopeGeneration = scope.scopeGeneration
             progress.appliedRoomSequence = applied
             request.heartbeat.roomProgress = [progress]
@@ -598,19 +608,20 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         }
         guard ack.roomSubscriptionStates.count <= 1 else { throw RealtimeTransportError.unexpectedResponse }
         for state in ack.roomSubscriptionStates {
-            guard UUID(uuidString: state.roomID) != nil, state.scopeGeneration > 0,
+            guard let stateRoomUUID = try? UUID(wireBytes: state.roomID), state.scopeGeneration > 0,
                   state.highWatermark <= UInt64(Int64.max),
                   state.appliedRoomSequence <= state.highWatermark else {
                 throw RealtimeTransportError.unexpectedResponse
             }
+            let stateRoomID = stateRoomUUID.uuidString
             // Server C is an observation, never evidence for a local write.
             if state.ready, let connectionID {
                 if let scope = await progressConnection?.roomProgressScope(),
                    scope.connectionGeneration == connectionID, scope.scopeGeneration == state.scopeGeneration,
-                   scope.scopeID.lowercased() == state.roomID.lowercased() {
-                    try await testRoomProgressObserver?(RoomID(state.roomID), state.highWatermark)
+                   scope.scopeID.lowercased() == stateRoomID.lowercased() {
+                    try await testRoomProgressObserver?(RoomID(stateRoomID), state.highWatermark)
                 }
-                try await progressConnection?.acceptRoomProgressHead(roomID: state.roomID,
+                try await progressConnection?.acceptRoomProgressHead(roomID: stateRoomID,
                     scopeGeneration: state.scopeGeneration, highWatermark: state.highWatermark,
                     connectionID: connectionID)
             }
@@ -626,10 +637,11 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     /// 当前时钟必须可转换为 Int64 毫秒；响应期限须晚于当前时间。本层只检查根摘要长度为 64，
     /// 不验证其十六进制格式，也不要求响应期限与传入 reset 的期限完全相等。
     public func fetchSnapshotManifest(for reset: ClientResetRequired) async throws -> ClientSnapshotManifest {
-        guard reset.hasPersistableIntegers else { throw RealtimeTransportError.invalidSnapshotManifest }
+        guard reset.hasPersistableIntegers,
+              let snapshotBytes = reset.snapshotID.wireBytes else { throw RealtimeTransportError.invalidSnapshotManifest }
         var request = IMEnvelope()
         request.syncSnapshot = .init()
-        request.syncSnapshot.snapshotID = reset.snapshotID.rawValue
+        request.syncSnapshot.snapshotID = snapshotBytes
         request.syncSnapshot.generation = reset.generation
         let response = try await requestEnvelope(request)
         guard case .snapshotManifest(let manifest)? = response.body else {
@@ -637,66 +649,61 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
             throw RealtimeTransportError.unexpectedResponse
         }
         guard let currentMilliseconds = Int64(exactly: (now().timeIntervalSince1970 * 1_000).rounded(.towardZero)),
-              manifest.snapshotID == reset.snapshotID.rawValue,
+              manifest.snapshotID == snapshotBytes,
               manifest.generation == reset.generation,
               manifest.baseUserSyncSequence == reset.baseSequence,
               manifest.schemaVersion == SnapshotProjectionV3Codec.schemaVersion,
               manifest.expiresAtMs > currentMilliseconds,
-              manifest.rootDigest.count == 64,
+              let rootDigestHex = try? SnapshotV3Digest.wireBytesToHex(manifest.rootDigest),
               !manifest.nextSyncToken.isEmpty,
               !manifest.syncReceipt.isEmpty,
               !manifest.capabilityProfile.isEmpty
         else { throw RealtimeTransportError.invalidSnapshotManifest }
 
-        return try .init(reset: reset, rootDigest: manifest.rootDigest, pageCount: Int(manifest.pageCount), totalItems: manifest.totalItems, totalBytes: manifest.totalBytes, nextSyncToken: .init(manifest.nextSyncToken), receipt: .init(manifest.syncReceipt), capabilityProfile: manifest.capabilityProfile)
+        return try .init(reset: reset, rootDigest: rootDigestHex, pageCount: Int(manifest.pageCount), totalItems: manifest.totalItems, totalBytes: manifest.totalBytes, nextSyncToken: .init(manifest.nextSyncToken), receipt: .init(manifest.syncReceipt), capabilityProfile: manifest.capabilityProfile)
     }
 
-    /// 读取指定页面，验证响应归属、键范围与载荷摘要。
-    ///
-    /// - Parameters:
-    ///   - manifest: 当前导入清单。
-    ///   - index: 从零开始且小于清单页数的下标。
-    /// - Returns: 通过本层校验的页面值，内容投影仍需存储解码验证。
-    /// - Throws: 请求页号无效、响应类型错误，或页面身份、根摘要、页号、条数、键范围和页面散列校验失败。
-    ///
-    /// 返回前不把页面写入本地存储，也不在此重新计算整份快照的根摘要。
     public func fetchSnapshotPage(for manifest: ClientSnapshotManifest, index: Int) async throws -> ClientSnapshotPage {
         guard (0 ..< manifest.pageCount).contains(index) else { throw RealtimeTransportError.invalidSnapshotPage }
+        guard let snapshotBytes = manifest.reset.snapshotID.wireBytes,
+              let rootDigestBytes = try? SnapshotV3Digest.hexToWireBytes(manifest.rootDigest) else {
+            throw RealtimeTransportError.snapshotDigestMismatch
+        }
         var request = IMEnvelope()
         request.snapshotPagePull = .init()
-        request.snapshotPagePull.snapshotID = manifest.reset.snapshotID.rawValue
+        request.snapshotPagePull.snapshotID = snapshotBytes
         request.snapshotPagePull.generation = manifest.reset.generation
-        request.snapshotPagePull.rootDigest = manifest.rootDigest
+        request.snapshotPagePull.rootDigest = rootDigestBytes
         request.snapshotPagePull.pageIndex = UInt32(index)
         let response = try await requestEnvelope(request)
         guard case .snapshotPage(let page)? = response.body else {
             try throwServerErrorIfPresent(response)
             throw RealtimeTransportError.unexpectedResponse
         }
-        guard let firstKey = try? SnapshotProjectionKey(projectionKind: page.firstProjectionKind, entityKey: page.firstEntityKey),
-              let lastKey = try? SnapshotProjectionKey(projectionKind: page.lastProjectionKind, entityKey: page.lastEntityKey),
-              page.snapshotID == manifest.reset.snapshotID.rawValue,
+        guard let firstKind = try? RealtimeWirePrimitivesCodec.decode(snapshotProjectionKind: page.firstProjectionKind),
+              let lastKind = try? RealtimeWirePrimitivesCodec.decode(snapshotProjectionKind: page.lastProjectionKind),
+              let firstKey = try? SnapshotProjectionKey(projectionKind: firstKind, entityKey: page.firstEntityKey),
+              let lastKey = try? SnapshotProjectionKey(projectionKind: lastKind, entityKey: page.lastEntityKey),
+              page.snapshotID == snapshotBytes,
               page.generation == manifest.reset.generation,
-              page.rootDigest == manifest.rootDigest,
+              page.rootDigest == rootDigestBytes,
               page.pageIndex == UInt32(index),
               page.itemCount > 0,
               page.itemCount <= SnapshotProjectionV3Codec.maximumPageItems,
               firstKey <= lastKey,
-              pageDigestVerifier.matches(payload: page.payload, expectedDigest: page.pageDigest)
+              let pageDigestHex = try? SnapshotV3Digest.wireBytesToHex(page.pageDigest),
+              pageDigestVerifier.matches(payload: page.payload, expectedDigest: pageDigestHex)
         else { throw RealtimeTransportError.snapshotDigestMismatch }
-        return try .init(index: index, digest: page.pageDigest, firstKey: firstKey, lastKey: lastKey, itemCount: Int(page.itemCount), payload: page.payload)
+        return try .init(index: index, digest: pageDigestHex, firstKey: firstKey, lastKey: lastKey, itemCount: Int(page.itemCount), payload: page.payload)
     }
 
-    /// 发送快照身份、代际、基准和回执，并要求服务端返回 acknowledged。
-    ///
-    /// - Parameter manifest: 已完整导入并完成激活准备的清单。
-    /// - Throws: 服务端拒绝、响应类型或传输错误。
-    ///
-    /// 此方法不检查本地准备状态，也不激活本地表；调用顺序由同步引擎保证。
     public func acknowledgeSnapshot(_ manifest: ClientSnapshotManifest) async throws {
+        guard let snapshotBytes = manifest.reset.snapshotID.wireBytes else {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         var request = IMEnvelope()
         request.snapshotAck = .init()
-        request.snapshotAck.snapshotID = manifest.reset.snapshotID.rawValue
+        request.snapshotAck.snapshotID = snapshotBytes
         request.snapshotAck.generation = manifest.reset.generation
         request.snapshotAck.baseUserSyncSequence = manifest.reset.baseSequence
         request.snapshotAck.snapshotReceipt = manifest.receipt.rawValue
@@ -707,13 +714,15 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         }
     }
 
-
-
     /// 提交冻结的会话设置，并验证原操作回执的指纹、目标值及修订。
     /// 账户绑定由持有本地 intent 的服务再次核对；同步投影不能替代回执。
     public func setConversationState(command: ConversationStateCommand) async throws -> PersonalPreferenceReceipt {
+        guard let operationBytes = command.operationID.wireBytes,
+              let roomBytes = command.roomID.wireBytes else {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         var request = IMEnvelope(); request.setConversationState = .init()
-        request.setConversationState.operationID = command.operationID.rawValue; request.setConversationState.roomID = command.roomID.rawValue
+        request.setConversationState.operationID = operationBytes; request.setConversationState.roomID = roomBytes
         request.setConversationState.isPinned = command.isPinned; request.setConversationState.isArchived = command.isArchived
         request.setConversationState.expectedRevision = command.expectedRevision.rawValue
         request.setConversationState.firstSubmissionDeadlineMs = command.firstSubmissionDeadlineMilliseconds
@@ -738,64 +747,63 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     /// 提交冻结的收藏设置，返回成功、拒绝或关闭的不可变原回执。
 
     public func fetchRolePolicyBaseline(roomID: RoomID) async throws -> GroupRolePolicyBaseline {
-        guard UUID(uuidString: roomID.rawValue) != nil else { throw RealtimeTransportError.unexpectedResponse }
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
         var request = IMEnvelope()
-        request.getGroupRolePolicyBaseline.roomID = roomID.rawValue
+        request.getGroupRolePolicyBaseline.roomID = roomBytes
         let response = try await requestEnvelope(request)
         guard case .groupRolePolicyBaseline(let baseline)? = response.body else {
             try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse
         }
         do {
-            guard try RoomID(baseline.roomID) == roomID, baseline.policies.count == 2,
-                  Set(baseline.policies.map(\.role)) == Set([RoomMembershipRole.admin.rawValue, RoomMembershipRole.member.rawValue])
-            else { throw RealtimeTransportError.unexpectedResponse }
-            var decoded: [String: Set<GroupPermission>] = [:]
-            for policy in baseline.policies {
-                let values = Set(policy.permissions.compactMap { GroupPermission(rawValue: $0.permission) })
-                guard values.count == policy.permissions.count else { throw RealtimeTransportError.unexpectedResponse }
-                decoded[policy.role] = values
+            guard try RoomID(wireBytes: baseline.roomID) == roomID, baseline.policies.count == 2 else {
+                throw RealtimeTransportError.unexpectedResponse
             }
-            guard let admin = decoded[RoomMembershipRole.admin.rawValue], let member = decoded[RoomMembershipRole.member.rawValue] else { throw RealtimeTransportError.unexpectedResponse }
+            var decoded: [RoomMembershipRole: Set<GroupPermission>] = [:]
+            for policy in baseline.policies {
+                guard let role = RealtimeWirePrimitivesCodec.decode(role: policy.role),
+                      role == .admin || role == .member,
+                      decoded[role] == nil else {
+                    throw RealtimeTransportError.unexpectedResponse
+                }
+                let values = Set(policy.permissions.compactMap(RealtimeWirePrimitivesCodec.decode(permission:)))
+                guard values.count == policy.permissions.count else { throw RealtimeTransportError.unexpectedResponse }
+                decoded[role] = values
+            }
+            guard let admin = decoded[.admin], let member = decoded[.member] else { throw RealtimeTransportError.unexpectedResponse }
             return try .init(roomID: roomID, permissionRevision: baseline.permissionRevision, membershipRevision: baseline.membershipRevision, roomSequence: baseline.roomSequence, adminPermissions: admin, memberPermissions: member)
         } catch { throw RealtimeTransportError.unexpectedResponse }
     }
 
-    /// 按游标读取成员页并核对响应房间、数量、角色与成员身份。
-    ///
-    /// - Parameters:
-    ///   - roomID: 待查看的房间。
-    ///   - cursor: 首次为 nil；非空时必须有内容且不超过 512 个 UTF-8 字节。
-    ///   - pageSize: 1 到 100 的页大小。
-    /// - Returns: 单页无重复用户且角色有效的成员页；空后续游标转换为 nil。
-    /// - Throws: 请求预算、响应一致性、身份构造、服务端或传输错误。
-    ///
-    /// 本方法不跨页去重，也不把成员结果保存为联系人关系。
     public func listRoomMembers(roomID: RoomID, cursor: String?, pageSize: Int) async throws -> ClientRoomMembersPage {
         guard pageSize > 0, pageSize <= ClientRoomMembersPageLimits.maximumPageSize,
+              let roomBytes = roomID.wireBytes,
               cursor.map({ !$0.isEmpty && $0.utf8.count <= ClientRoomMembersPageLimits.maximumCursorBytes }) ?? true
         else {
             throw RealtimeTransportError.unexpectedResponse
         }
         var request = IMEnvelope(); request.listRoomMembers = .init()
-        request.listRoomMembers.roomID = roomID.rawValue
+        request.listRoomMembers.roomID = roomBytes
         request.listRoomMembers.cursor = cursor ?? ""
         request.listRoomMembers.pageSize = UInt32(pageSize)
         let response = try await requestEnvelope(request)
         guard case .roomMembersPage(let page)? = response.body else {
             try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse
         }
-        guard page.roomID == roomID.rawValue,
+        guard let pageRoomID = try? RoomID(wireBytes: page.roomID),
+              pageRoomID == roomID,
               page.membershipRevision <= UInt64(Int64.max),
               page.members.count <= pageSize,
               page.nextCursor.utf8.count <= ClientRoomMembersPageLimits.maximumCursorBytes
         else { throw RealtimeTransportError.unexpectedResponse }
         let actorRole = try Self.membershipRole(from: page.actorRole)
         let members: [ClientRoomMember] = try page.members.map { member in
-            let userID: UserID = try .init(member.userID)
+            guard let userID = try? UserID(wireBytes: member.userID) else {
+                throw RealtimeTransportError.unexpectedResponse
+            }
             return .init(userID: userID, role: try Self.membershipRole(from: member.role))
         }
         guard Set(members.map(\.userID)).count == members.count else { throw RealtimeTransportError.unexpectedResponse }
-        return try .init(roomID: .init(page.roomID), membershipRevision: page.membershipRevision, actorRole: actorRole, members: members, nextCursor: page.nextCursor.isEmpty ? nil : page.nextCursor)
+        return try .init(roomID: pageRoomID, membershipRevision: page.membershipRevision, actorRole: actorRole, members: members, nextCursor: page.nextCursor.isEmpty ? nil : page.nextCursor)
     }
 
     /// 映射群主、管理员和普通成员角色；未指定或未知协议值作为异常响应拒绝。
@@ -808,23 +816,13 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         }
     }
 
-    /// 按房间水位读取群事件页，验证事件顺序与游标推进。
-    ///
-    /// - Parameters:
-    ///   - roomID: 事件所属房间。
-    ///   - afterRoomSequence: 已处理水位，返回事件必须严格晚于它。
-    ///   - pageSize: 正数且不超过群事件分页上限。
-    /// - Returns: 房间匹配、事件严格递增且位于请求水位与后续水位之间的页面。
-    /// - Throws: 页大小、响应身份、条数、事件内容标识或水位关系错误，以及传输错误。
-    ///
-    /// 允许事件序列有间隔；hasMore 为真时要求后续水位严格推进，但不要求一定返回非空事件。
-    /// 此方法不解码投影载荷或提交本地游标。
     public func pullGroupEvents(roomID: RoomID, afterRoomSequence: UInt64, pageSize: Int) async throws -> ClientGroupEventPage {
-        guard pageSize > 0, pageSize <= GroupEventLogLimits.maximumPageSize else {
+        guard pageSize > 0, pageSize <= GroupEventLogLimits.maximumPageSize,
+              let roomBytes = roomID.wireBytes else {
             throw RealtimeTransportError.unexpectedResponse
         }
         var request = IMEnvelope(); request.groupEventPull = .init()
-        request.groupEventPull.roomID = roomID.rawValue
+        request.groupEventPull.roomID = roomBytes
         request.groupEventPull.afterRoomSequence = afterRoomSequence
         request.groupEventPull.pageSize = UInt32(pageSize)
         let response = try await requestEnvelope(request)
@@ -836,26 +834,30 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     }
 
     func decodeGroupEventPage(_ page: IMGroupEventPage, roomID: RoomID, afterRoomSequence: UInt64, pageSize: Int) throws -> ClientGroupEventPage {
-        guard page.roomID == roomID.rawValue,
+        guard let pageRoomID = try? RoomID(wireBytes: page.roomID),
+              pageRoomID == roomID,
               page.events.count <= pageSize,
               page.nextRoomSequence >= afterRoomSequence,
               page.nextRoomSequence <= UInt64(Int64.max)
         else {
             throw RealtimeTransportError.unexpectedResponse
         }
-        let events: [ClientGroupEvent] = try page.events.map {
-            guard $0.roomSequence > afterRoomSequence, $0.roomSequence <= page.nextRoomSequence,
-                  !$0.projectionKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !$0.payload.isEmpty
+        let events: [ClientGroupEvent] = try page.events.map { wire in
+            guard wire.roomSequence > afterRoomSequence, wire.roomSequence <= page.nextRoomSequence,
+                  wire.hasPayload,
+                  let sourceEventID = try? EventID(wireBytes: wire.sourceEventID),
+                  let projectionKind = wire.payload.projectionKind,
+                  let payloadBytes = try? wire.payload.serializedDeterministicData(),
+                  !payloadBytes.isEmpty
             else { throw RealtimeTransportError.unexpectedResponse }
-            return try .init(sourceEventID: try .init($0.sourceEventID), roomSequence: $0.roomSequence, projectionKind: $0.projectionKind, payload: $0.payload)
+            return try .init(sourceEventID: sourceEventID, roomSequence: wire.roomSequence, projectionKind: projectionKind, payload: payloadBytes)
         }
         guard zip(events, events.dropFirst()).allSatisfy({ $0.roomSequence < $1.roomSequence }),
               (events.last.map(\.roomSequence) ?? afterRoomSequence) <= page.nextRoomSequence,
               !page.hasMore_p || page.nextRoomSequence > afterRoomSequence
         else { throw RealtimeTransportError.unexpectedResponse }
         return try .init(
-            roomID: .init(page.roomID),
+            roomID: pageRoomID,
             events: events,
             nextRoomSequence: page.nextRoomSequence,
             hasMore: page.hasMore_p,
@@ -863,23 +865,15 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
         )
     }
 
-    /// 请求群事件订阅并取得服务器高水位。
-    ///
-    /// - Parameters:
-    ///   - roomID: 待订阅房间。
-    ///   - afterRoomSequence: 客户端提交的已处理水位。
-    /// - Returns: 房间匹配且不超过 Int64.max 的高水位摘要。
-    /// - Throws: 响应身份或水位范围错误，以及服务端或传输错误。
-    ///
-    /// 此处不要求返回高水位大于提交水位，也不自动执行补拉或续订。
     public func subscribeToGroupEvents(roomID: RoomID, afterRoomSequence: UInt64) async throws -> ClientGroupEventSubscription {
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
         var request = IMEnvelope()
         request.groupEventSubscribe = .init()
-        request.groupEventSubscribe.roomID = roomID.rawValue
+        request.groupEventSubscribe.roomID = roomBytes
         request.groupEventSubscribe.afterRoomSequence = afterRoomSequence
         let response = try await requestEnvelope(request)
         guard case .groupEventSubscribed(let subscribed)? = response.body,
-              subscribed.roomID == roomID.rawValue,
+              (try? RoomID(wireBytes: subscribed.roomID)) == roomID,
               subscribed.highWatermark <= UInt64(Int64.max)
         else {
             try throwServerErrorIfPresent(response)
@@ -891,9 +885,13 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     public func startAuthorPresentation(_ view: AuthorPresentationView) async throws {
         guard view.renewBy > .now else { throw RealtimeTransportError.unexpectedResponse }
         var request = IMEnvelope()
-        request.authorPresentationStart.streamID = view.streamID.uuidString
-        request.authorPresentationStart.viewID = view.viewID.uuidString
-        request.authorPresentationStart.messageRoomIds = view.messageRoomIDs.map(\.rawValue)
+        do {
+            request.authorPresentationStart = try AuthorPresentationWireCodec.encode(
+                start: .init(streamID: view.streamID, viewID: view.viewID, messageRoomIDs: view.messageRoomIDs)
+            )
+        } catch {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         let response = try await requestEnvelope(request)
         guard case .authorPresentationStarted(let started) = response.body, started == request.authorPresentationStart else {
             try throwServerErrorIfPresent(response)
@@ -905,12 +903,12 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     /// cancelled. The server echoes all identities without touching room access.
     public func stopAuthorPresentation(_ view: AuthorPresentationView) async throws {
         var request = IMEnvelope()
-        request.authorPresentationEnd.streamID = view.streamID.uuidString
-        request.authorPresentationEnd.viewID = view.viewID.uuidString
+        request.authorPresentationEnd.streamID = view.streamID.wireBytes
+        request.authorPresentationEnd.viewID = view.viewID.wireBytes
         let response = try await requestEnvelope(request)
         guard case .authorPresentationEnded(let ended) = response.body,
-              UUID(uuidString: ended.streamID) == view.streamID,
-              UUID(uuidString: ended.viewID) == view.viewID else {
+              (try? UUID(wireBytes: ended.streamID)) == view.streamID,
+              (try? UUID(wireBytes: ended.viewID)) == view.viewID else {
             try throwServerErrorIfPresent(response)
             throw RealtimeTransportError.unexpectedResponse
         }
@@ -918,11 +916,11 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
 
     public func acknowledgeAuthorPresentation(_ receipt: AuthorPresentationReceipt) async throws {
         var request = IMEnvelope()
-        request.authorPresentationReceipt.streamID = receipt.streamID.uuidString
-        request.authorPresentationReceipt.viewID = receipt.viewID.uuidString
-        request.authorPresentationReceipt.sequence = receipt.sequence
-        request.authorPresentationReceipt.keys = receipt.keys.map(IMProfilePresentationKey.init)
-        request.authorPresentationReceipt.minimumRemainingMilliseconds = UInt32(receipt.minimumRemainingMilliseconds)
+        do {
+            request.authorPresentationReceipt = try AuthorPresentationWireCodec.encode(receipt: receipt)
+        } catch {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         let response = try await requestEnvelope(request)
         guard case .authorPresentationReceipted(let received) = response.body,
               received == request.authorPresentationReceipt else {
@@ -933,10 +931,11 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
 
     public func replaceAuthorPresentationInterests(_ interests: AuthorPresentationInterests) async throws {
         var request = IMEnvelope()
-        request.authorPresentationInterests.streamID = interests.streamID.uuidString
-        request.authorPresentationInterests.viewID = interests.viewID.uuidString
-        request.authorPresentationInterests.sequence = interests.sequence
-        request.authorPresentationInterests.keys = interests.keys.map(IMProfilePresentationKey.init)
+        do {
+            request.authorPresentationInterests = try AuthorPresentationWireCodec.encode(interests: interests)
+        } catch {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         let response = try await requestEnvelope(request)
         guard case .authorPresentationInterestsReceived(let received) = response.body,
               received == request.authorPresentationInterests else {
@@ -947,9 +946,10 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
 
     /// 取消指定房间群事件订阅并要求 acknowledged 响应；本地观察者和缓存生命周期由上层负责，传输或服务端失败继续抛出。
     public func unsubscribeFromGroupEvents(roomID: RoomID) async throws {
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
         var request = IMEnvelope()
         request.groupEventUnsubscribe = .init()
-        request.groupEventUnsubscribe.roomID = roomID.rawValue
+        request.groupEventUnsubscribe.roomID = roomBytes
         let response = try await requestEnvelope(request)
         guard case .acknowledged? = response.body else {
             try throwServerErrorIfPresent(response)
@@ -1046,58 +1046,49 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     ///
     /// 响应用户身份由服务器提供并转换为领域身份，此方法不另与本地账户比较；记录时间转换后不额外检查正负。
     public func recordReadReceipt(roomID: RoomID, operationID: ReadReceiptOperationID, readThroughRoomSequence: UInt64) async throws -> ClientReadReceipt {
+        guard let roomBytes = roomID.wireBytes,
+              let operationBytes = operationID.wireBytes else {
+            throw RealtimeTransportError.unexpectedResponse
+        }
         var request = IMEnvelope(); request.recordReadReceipt = .init()
-        request.recordReadReceipt.roomID = roomID.rawValue
-        request.recordReadReceipt.operationID = operationID.rawValue
+        request.recordReadReceipt.roomID = roomBytes
+        request.recordReadReceipt.operationID = operationBytes
         request.recordReadReceipt.readThroughRoomSequence = readThroughRoomSequence
         let response = try await requestEnvelope(request)
         guard case .readReceiptRecorded(let recorded)? = response.body else {
             try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse
         }
-        guard recorded.roomID == roomID.rawValue, recorded.readThroughRoomSequence >= readThroughRoomSequence,
+        guard let recordedRoomID = try? RoomID(wireBytes: recorded.roomID),
+              recordedRoomID == roomID,
+              let recordedUserID = try? UserID(wireBytes: recorded.userID),
+              recorded.readThroughRoomSequence >= readThroughRoomSequence,
               recorded.readThroughRoomSequence > 0, recorded.readThroughRoomSequence <= UInt64(Int64.max)
         else { throw RealtimeTransportError.unexpectedResponse }
-        return try .init(roomID: .init(recorded.roomID), userID: .init(recorded.userID), readThroughRoomSequence: recorded.readThroughRoomSequence, recordedAt: Date(timeIntervalSince1970: TimeInterval(recorded.recordedAtMs) / 1_000))
+        return try .init(roomID: recordedRoomID, userID: recordedUserID, readThroughRoomSequence: recorded.readThroughRoomSequence, recordedAt: Date(timeIntervalSince1970: TimeInterval(recorded.recordedAtMs) / 1_000))
     }
 
-    /// 提交私聊和群聊已读回执偏好，返回服务器状态。
-    ///
-    /// - Parameters:
-    ///   - operationID: 稳定偏好操作身份。
-    ///   - allowsDirectReadReceipts: 是否允许私聊回执。
-    ///   - allowsGroupReadReceipts: 是否允许群聊回执。
-    /// - Returns: 服务器返回的偏好及非负更新时间。
-    /// - Throws: 响应类型或时间错误，以及服务端或传输错误。
-    ///
-    /// 本层不要求返回的两个布尔值与请求完全相等，也不自动保存本地设置。
-
-
-    /// 分页读取有权查看的消息已读者及公开资料。
-    ///
-    /// - Parameters:
-    ///   - roomID: 消息所属房间。
-    ///   - messageID: 要查看的消息。
-    ///   - cursor: 不透明后续游标，nil 编码为空字符串。
-    ///   - pageSize: 1 到 100 的请求数量。
-    /// - Returns: 房间和消息匹配、有界且不重复的读者标识页；空后续游标转换为 nil。
-    /// - Throws: 页大小、游标、响应身份、领域页构造或传输错误。
     public func listReadReceiptReaders(roomID: RoomID, messageID: MessageID, cursor: String?, pageSize: Int) async throws -> ReadReceiptReadersPage {
         guard (1 ... ClientReadReceiptLimits.maximumPageSize).contains(pageSize),
+              let roomBytes = roomID.wireBytes,
+              let messageBytes = messageID.wireBytes,
               cursor.map({ !$0.isEmpty && $0.utf8.count <= ClientReadReceiptLimits.maximumCursorBytes }) ?? true else { throw RealtimeTransportError.unexpectedResponse }
         var request = IMEnvelope(); request.listReadReceiptReaders = .init()
-        request.listReadReceiptReaders.roomID = roomID.rawValue
-        request.listReadReceiptReaders.messageID = messageID.rawValue
+        request.listReadReceiptReaders.roomID = roomBytes
+        request.listReadReceiptReaders.messageID = messageBytes
         request.listReadReceiptReaders.cursor = cursor ?? ""
         request.listReadReceiptReaders.pageSize = UInt32(pageSize)
         let response = try await requestEnvelope(request)
         guard case .readReceiptReadersPage(let page)? = response.body,
-              page.roomID == roomID.rawValue,
-              page.messageID == messageID.rawValue,
+              (try? RoomID(wireBytes: page.roomID)) == roomID,
+              (try? MessageID(wireBytes: page.messageID)) == messageID,
               page.readers.count <= pageSize, page.nextCursor.utf8.count <= ClientReadReceiptLimits.maximumCursorBytes,
               page.nextCursor.isEmpty || page.nextCursor != cursor
         else { try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse }
         let readers = try page.readers.map { reader -> ReadReceiptReader in
-            .init(userID: try UserID(reader.userID))
+            guard let userID = try? UserID(wireBytes: reader.userID) else {
+                throw RealtimeTransportError.unexpectedResponse
+            }
+            return .init(userID: userID)
         }
         return try .init(
             roomID: roomID,
@@ -1144,45 +1135,45 @@ public actor ProtobufSyncTransport: ClientSyncTransport, ClientGroupRolePolicyBa
     ///
     /// 不读取当前时钟判断期限是否已到期，也不在此启动续订或自动取消任务。
     public func subscribePresence(roomID: RoomID) async throws -> PresenceState {
-        var request = IMEnvelope(); request.subscribePresence = .init(); request.subscribePresence.roomID = roomID.rawValue
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
+        var request = IMEnvelope(); request.subscribePresence = .init(); request.subscribePresence.roomID = roomBytes
         let response = try await requestEnvelope(request)
-        guard case .presenceSubscribed(let state)? = response.body, state.roomID == roomID.rawValue, state.expiresAtMs >= 0 else {
+        guard case .presenceSubscribed(let state)? = response.body,
+              (try? RoomID(wireBytes: state.roomID)) == roomID,
+              let targetUserID = try? UserID(wireBytes: state.targetUserID),
+              state.expiresAtMs >= 0 else {
             try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse
         }
-        return try .init(roomID: roomID, targetUserID: .init(state.targetUserID), isOnline: state.isOnline, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000))
+        return .init(roomID: roomID, targetUserID: targetUserID, isOnline: state.isOnline, expiresAt: Date(timeIntervalSince1970: TimeInterval(state.expiresAtMs) / 1_000))
     }
 
     /// 请求取消房间在线订阅并要求 acknowledged 响应；不在此移除本地观察者或缓存。
     public func unsubscribePresence(roomID: RoomID) async throws {
-        var request = IMEnvelope(); request.unsubscribePresence = .init(); request.unsubscribePresence.roomID = roomID.rawValue
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
+        var request = IMEnvelope(); request.unsubscribePresence = .init(); request.unsubscribePresence.roomID = roomBytes
         let response = try await requestEnvelope(request)
         guard case .acknowledged? = response.body else { try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse }
     }
 
     /// 请求订阅房间输入指示并要求 acknowledged 响应；该确认不包含初始输入状态。
     public func subscribeTyping(roomID: RoomID) async throws {
-        var request = IMEnvelope(); request.subscribeTyping = .init(); request.subscribeTyping.roomID = roomID.rawValue
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
+        var request = IMEnvelope(); request.subscribeTyping = .init(); request.subscribeTyping.roomID = roomBytes
         let response = try await requestEnvelope(request)
         guard case .acknowledged? = response.body else { try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse }
     }
 
     /// 请求取消房间输入指示订阅并要求 acknowledged 响应；上层仍需管理本地观察生命周期。
     public func unsubscribeTyping(roomID: RoomID) async throws {
-        var request = IMEnvelope(); request.unsubscribeTyping = .init(); request.unsubscribeTyping.roomID = roomID.rawValue
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
+        var request = IMEnvelope(); request.unsubscribeTyping = .init(); request.unsubscribeTyping.roomID = roomBytes
         let response = try await requestEnvelope(request)
         guard case .acknowledged? = response.body else { try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse }
     }
 
-    /// 发布房间输入状态并等待 acknowledged。
-    ///
-    /// - Parameters:
-    ///   - roomID: 输入状态所属房间。
-    ///   - isTyping: 是否正在输入。
-    /// - Throws: 响应类型、服务端或传输错误。
-    ///
-    /// 本方法不节流、不合并请求，也不自动安排停止输入事件；调用方负责交互节奏和生命周期。
     public func setTyping(roomID: RoomID, isTyping: Bool) async throws {
-        var request = IMEnvelope(); request.setTypingState = .init(); request.setTypingState.roomID = roomID.rawValue; request.setTypingState.isTyping = isTyping
+        guard let roomBytes = roomID.wireBytes else { throw RealtimeTransportError.unexpectedResponse }
+        var request = IMEnvelope(); request.setTypingState = .init(); request.setTypingState.roomID = roomBytes; request.setTypingState.isTyping = isTyping
         let response = try await requestEnvelope(request)
         guard case .acknowledged? = response.body else { try throwServerErrorIfPresent(response); throw RealtimeTransportError.unexpectedResponse }
     }

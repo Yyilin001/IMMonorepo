@@ -18,7 +18,7 @@ extension ProtobufSyncTransport: ClientRoomLatestVisibleTransport {
         }
         let ids = Set(roomIDs)
         var request = IMEnvelope()
-        request.roomLatestVisibleBatch.roomIds = ids.map(\.rawValue).sorted()
+        request.roomLatestVisibleBatch.roomIds = ids.sorted { $0.rawValue < $1.rawValue }.compactMap(\.wireBytes)
         let response = try await requestEnvelope(request)
         guard case .roomLatestVisibleBatchResult(let batch)? = response.body else {
             try throwServerErrorIfPresent(response)
@@ -27,7 +27,7 @@ extension ProtobufSyncTransport: ClientRoomLatestVisibleTransport {
         guard batch.rooms.count == ids.count else { throw RealtimeTransportError.unexpectedResponse }
         var result: [RoomID: ClientRoomLatestVisibleResult] = [:]
         for item in batch.rooms {
-            let id = try RoomID(item.roomID)
+            guard let id = try? RoomID(wireBytes: item.roomID) else { throw RealtimeTransportError.unexpectedResponse }
             guard ids.contains(id), result[id] == nil else { throw RealtimeTransportError.unexpectedResponse }
             switch item.result {
             case .unavailable: result[id] = .unavailable
@@ -35,8 +35,8 @@ extension ProtobufSyncTransport: ClientRoomLatestVisibleTransport {
             case .snapshot(let wire):
                 let latest: RoomLatestVisible.Message?
                 if wire.hasLatest {
-                    guard let messageID = UUID(uuidString: wire.latest.messageID),
-                          let senderID = UUID(uuidString: wire.latest.senderUserID) else {
+                    guard let messageID = try? UUID(wireBytes: wire.latest.messageID),
+                          let senderID = try? UUID(wireBytes: wire.latest.senderUserID) else {
                         throw RealtimeTransportError.unexpectedResponse
                     }
                     latest = try .init(id: .init(uuid: messageID), senderID: .init(uuid: senderID),

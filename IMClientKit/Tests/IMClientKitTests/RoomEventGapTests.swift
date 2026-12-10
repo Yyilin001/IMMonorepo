@@ -35,7 +35,7 @@ struct RoomEventGapTests {
             "message_revision": 1,
             "server_created_at_ms": Int64(seq * 1000)
         ]
-        let payload = try JSONSerialization.data(withJSONObject: json)
+        let payload = try testRoomEventPayloadData(json)
         return try ClientGroupEvent(
             sourceEventID: eventID,
             roomSequence: seq,

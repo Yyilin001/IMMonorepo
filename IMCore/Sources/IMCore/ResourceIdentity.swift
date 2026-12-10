@@ -63,6 +63,20 @@ public struct ResourceChecksum: Hashable, Codable, Sendable {
         self.value = value
     }
 
+    public init(sha256WireBytes: Data) throws {
+        guard let hex = try? BinaryDigestWireCodec.encodeLowercaseHex(sha256WireBytes, expectedByteCount: 32) else {
+            throw ResourceValidationError.invalidChecksum
+        }
+        try self.init(algorithm: .sha256, value: hex)
+    }
+
+    public func sha256WireBytes() throws -> Data {
+        guard let bytes = try? BinaryDigestWireCodec.decodeHex(value, expectedByteCount: 32) else {
+            throw ResourceValidationError.invalidChecksum
+        }
+        return bytes
+    }
+
     private enum CodingKeys: String, CodingKey { case algorithm, value }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

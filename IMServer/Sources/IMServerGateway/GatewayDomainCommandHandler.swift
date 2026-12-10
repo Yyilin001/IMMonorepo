@@ -10,28 +10,29 @@ import IMCore
 /// 都退化为二次复杂度。把估算函数放在线路映射旁边，使大小栅栏保持线性，
 /// 同时最终网关编码仍是权威结果。
 func groupEventPageEnvelopeBytes(
-    roomID: String,
+    roomIDBytesCount: Int = 16,
     eventFieldBytes: Int,
     nextRoomSequence: UInt64,
-    hasMore: Bool
+    hasMore: Bool,
+    logTrimmedThroughRoomSequence: UInt64 = 0
 ) -> Int {
     let pageBytes =
-        protobufLengthDelimitedFieldBytes(fieldNumber: 1, payloadBytes: roomID.utf8.count)
+        protobufLengthDelimitedFieldBytes(fieldNumber: 1, payloadBytes: roomIDBytesCount)
         + eventFieldBytes
         + protobufVarintFieldBytes(fieldNumber: 3, value: nextRoomSequence)
         + (hasMore ? protobufVarintFieldBytes(fieldNumber: 4, value: 1) : 0)
+        + protobufVarintFieldBytes(fieldNumber: 5, value: logTrimmedThroughRoomSequence)
 
     return protobufVarintFieldBytes(fieldNumber: 1, value: .max)
         + protobufVarintFieldBytes(fieldNumber: 2, value: UInt64(IMProtocolVersion.current))
         + protobufLengthDelimitedFieldBytes(fieldNumber: 62, payloadBytes: pageBytes)
 }
 
-func groupEventRepeatedFieldBytes(_ entry: GroupEventLogEntry) -> Int {
+func groupEventRepeatedFieldBytes(roomSequence: UInt64, payloadByteCount: Int) -> Int {
     let eventBytes =
-        protobufLengthDelimitedFieldBytes(fieldNumber: 1, payloadBytes: entry.sourceEventID.rawValue.utf8.count)
-        + protobufVarintFieldBytes(fieldNumber: 2, value: entry.roomSequence)
-        + protobufLengthDelimitedFieldBytes(fieldNumber: 3, payloadBytes: entry.projectionKind.utf8.count)
-        + protobufLengthDelimitedFieldBytes(fieldNumber: 4, payloadBytes: entry.payload.count)
+        protobufLengthDelimitedFieldBytes(fieldNumber: 1, payloadBytes: 16)
+        + protobufVarintFieldBytes(fieldNumber: 2, value: roomSequence)
+        + protobufLengthDelimitedFieldBytes(fieldNumber: 3, payloadBytes: payloadByteCount)
     return protobufLengthDelimitedFieldBytes(fieldNumber: 2, payloadBytes: eventBytes)
 }
 
@@ -313,8 +314,9 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             case .accountRoomChangesStart:
                 guard let originatingConnectionID else { throw AccountRoomChangeService.Failure.staleConnection }
                 let epoch = try await accountChanges.startAccountRoomChanges(connectionID: originatingConnectionID, userID: identity.userID)
+                guard let epochUUID = UUID(uuidString: epoch) else { throw AccountRoomChangeService.Failure.staleConnection }
                 var response = IMEnvelope()
-                response.accountRoomChangesReady.connectionEpoch = epoch
+                response.accountRoomChangesReady.connectionEpoch = epochUUID.wireBytes
                 return response
             case .userRoomDirectoryList(let request): return try await roomRecovery.list(request, actorUserID: identity.userID)
             case .roomLatestVisibleBatch(let request): return try await roomRecovery.batch(request, actorUserID: identity.userID)
@@ -333,11 +335,11 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             case .getLiveActivityPreferences: return try await liveActivityCommands.handleGetLiveActivityPreferences(identity: identity)
             case .subscribePresence(let request): return try await liveActivityCommands.handleSubscribePresence(request, identity: identity)
             case .unsubscribePresence(let request):
-                _ = try RoomID(request.roomID)
+                _ = try RoomID(wireBytes: request.roomID)
                 return successEnvelope()
             case .subscribeTyping(let request): return try await liveActivityCommands.handleSubscribeTyping(request, identity: identity)
             case .unsubscribeTyping(let request):
-                _ = try RoomID(request.roomID)
+                _ = try RoomID(wireBytes: request.roomID)
                 return successEnvelope()
             case .setTypingState(let request): return try await liveActivityCommands.handleTypingState(request, identity: identity)
             case .setConversationState(let request): return try await messageCommands.handleConversationState(request, identity: identity)
@@ -348,7 +350,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             case .syncSnapshot(let request): return try await syncCommands.handleSnapshotManifest(request, identity: identity)
             case .snapshotPagePull(let request): return try await syncCommands.handleSnapshotPage(request, identity: identity)
             case .snapshotAck(let request):
-                try await syncCommands.sync.acknowledgeSnapshot(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(request.snapshotID), generation: request.generation, baseSequence: request.baseUserSyncSequence, receipt: try .init(request.snapshotReceipt))
+                try await syncCommands.sync.acknowledgeSnapshot(userID: identity.userID, deviceID: identity.deviceID, snapshotID: try .init(wireBytes: request.snapshotID), generation: request.generation, baseSequence: request.baseUserSyncSequence, receipt: try .init(request.snapshotReceipt))
                 return successEnvelope()
             default: return errorEnvelope(code: "INVALID_ARGUMENT", retryable: false)
             }
@@ -388,7 +390,7 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
                 fingerprint: deferred.fingerprint, reason: .admissionUnavailable,
                 retryAfterMilliseconds: command == .submit && isCapacityRejection ? 2_000 : nil)
             var response = IMEnvelope()
-            response.messageSendOperationResult = MessageSendOperationWireCodec.encode(result: .deferred(hint))
+            response.messageSendOperationResult = try MessageSendOperationWireCodec.encode(result: .deferred(hint))
             return response
         } catch let failure as RoomCallFailure {
             if case .groupEventPull = envelope.body,
@@ -548,6 +550,8 @@ public struct GatewayDomainCommandHandler: GatewayCommandHandler {
             // 不可重试的错误码也能防止超大的首条记录让客户端无限重试。
             return errorEnvelope(code: "SYNC_RECORD_TOO_LARGE", retryable: false)
         } catch RoomMembershipStoreError.corruptPersistenceState,
+                RoomMembershipDirectoryError.corruptPersistenceState,
+                GroupEventLogError.corruptPersistenceState,
                 MessageWithdrawalStoreError.corruptPersistenceState,
                 MessageEditStoreError.corruptPersistenceState,
                 ModerationStoreError.corruptPersistenceState,

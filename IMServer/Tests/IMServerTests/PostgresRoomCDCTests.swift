@@ -2,6 +2,7 @@ import FluentKit
 import FluentPostgresDriver
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 import IMServerContracts
 @testable import IMServerInfrastructure
 import Logging
@@ -9,6 +10,7 @@ import NIOPosix
 import PostgresKit
 import PostgresNIO
 import SQLKit
+import SwiftProtobuf
 import Testing
 
 @Suite("Room CDC PostgreSQL transport", .serialized)
@@ -68,14 +70,20 @@ struct PostgresRoomCDCTests {
             try await delivery.persist(facts)
             try await delivery.persist(facts)
             let ids = facts.map(\.eventID)
+            struct CDCLogRow: Decodable { let user_sync_sequence: Int64; let payload: Data }
+            let logRows = try await sql.raw("""
+                SELECT user_sync_sequence, payload FROM im.user_sync_log
+                WHERE source_event_id=ANY(\(bind: ids)::uuid[])
+                """).all(decoding: CDCLogRow.self)
+            let matchingLogs = try logRows.filter {
+                UInt64($0.user_sync_sequence) == (try IMPersonalSyncPayload(serializedBytes: $0.payload).roomHead.roomSequence)
+            }.count
             let row = try #require(try await sql.raw("""
-                SELECT (SELECT count(*) FROM im.user_sync_log WHERE source_event_id=ANY(\(bind: ids)::uuid[])
-                    AND user_sync_sequence=(payload->>'room_sequence')::bigint) AS logs,
-                    (SELECT count(*) FROM im.account_notification_outbox WHERE source_event_id=ANY(\(bind: ids)::uuid[])) AS notifications,
+                SELECT (SELECT count(*) FROM im.account_notification_outbox WHERE source_event_id=ANY(\(bind: ids)::uuid[])) AS notifications,
                     (SELECT count(*) FROM im.room_dispatch_progress WHERE room_id=ANY(\(bind: rooms)::uuid[])
                       AND pending_through=2 AND delivered_through=2) AS caught_up
                 """).first())
-            #expect(try row.decode(column: "logs", as: Int.self) == 320)
+            #expect(matchingLogs == 320)
             #expect(try row.decode(column: "notifications", as: Int.self) == 160)
             #expect(try row.decode(column: "caught_up", as: Int.self) == 80)
         }
@@ -112,9 +120,9 @@ struct PostgresRoomCDCTests {
             try await insert(committed, sequence: 2, room: room, sender: sender, recipient: recipient, on: control, logger: logger)
             _ = try await control.query("""
                 INSERT INTO im.room_events
-                    (event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)
-                VALUES (\(committed),\(room),2,'message.accepted',\(sender),'{}',4,now()),
-                       (\(change),\(room),3,'membership_changed',\(sender),'{}',5,now())
+                    (event_id,room_id,room_sequence,event_type,actor_user_id,message_id,message_revision,payload,committed_membership_revision,created_at)
+                VALUES (\(committed),\(room),2,'message.accepted',\(sender),gen_random_uuid(),1,'\\x01'::bytea,4,now()),
+                       (\(change),\(room),3,'membership_changed',\(sender),NULL,NULL,'\\x01'::bytea,5,now())
                 """, logger: logger).get()
             _ = try await control.query("COMMIT", logger: logger).get()
             _ = try await control.query("BEGIN", logger: logger).get()
@@ -201,8 +209,8 @@ struct PostgresRoomCDCTests {
             try await sql.raw("""
                 INSERT INTO im.room_events
                     (event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)
-                VALUES (\(bind: event),\(bind: room),1,'membership_changed',\(bind: sender),'{}',4,now()),
-                       (\(bind: sibling),\(bind: room),2,'group_renamed',\(bind: sender),'{}',4,now())
+                VALUES (\(bind: event),\(bind: room),1,'membership_changed',\(bind: sender),'\\x01'::bytea,4,now()),
+                       (\(bind: sibling),\(bind: room),2,'group_renamed',\(bind: sender),'\\x01'::bytea,4,now())
                 """).run()
             let initial = try await recovery.resumePoint(on: connection)
             let first = try #require(try await sql.raw("""
@@ -225,7 +233,7 @@ struct PostgresRoomCDCTests {
             try await sql.raw("""
                 INSERT INTO im.room_events
                     (event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)
-                VALUES (gen_random_uuid(),\(bind: room),5,'membership_changed',\(bind: sender),'{}',7,now())
+                VALUES (gen_random_uuid(),\(bind: room),5,'membership_changed',\(bind: sender),'\\x01'::bytea,7,now())
                 """).run()
             let replacement = try await recovery.resumePoint(on: connection)
             #expect(replacement > initial)

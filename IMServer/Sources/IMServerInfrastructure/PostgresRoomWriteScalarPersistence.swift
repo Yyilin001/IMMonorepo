@@ -25,34 +25,13 @@ enum RoomWriteScalarPersistencePath {
         let roomSequence = try persistenceSigned(message.roomSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
         let timelineSequence = try persistenceSigned(message.timelineSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
 
-        guard let mediaJSON = String(data: try ServerJSON.encode(message.media.map { $0.mediaID.rawValue }), encoding: .utf8) else {
-            throw RoomWriteStoreError.corruptPersistenceState
-        }
         guard let entitiesJSON = String(data: try ServerJSON.encode(message.entities), encoding: .utf8) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
         let replyToMessageID = message.replyTo?.messageID.rawValue ?? ""
         let forwardedFromMessageID = try command.forwardedFrom.map { try scalarRoomWriteUUID($0.messageID) }
         let forwardedFromUserID = try command.forwardedFrom.map { try scalarRoomWriteUUID($0.senderUserID) }
-        let mediaPresentationWire: [[String: Any]] = try mediaPresentations.map { presentation in
-            guard let descriptor = presentation.resourceDescriptor,
-                  descriptor.key.home == .room(message.roomID) else { throw RoomWriteStoreError.corruptPersistenceState }
-            return [
-                "media_id": presentation.mediaID.rawValue,
-                "kind": presentation.kind.rawValue,
-                "content_type": presentation.contentType,
-                "byte_count": presentation.byteCount,
-                "resource_descriptor": try JSONSerialization.jsonObject(with: ServerJSON.encode(descriptor)),
-            ]
-        }
-        guard let mediaPresentationsJSON = String(data: try JSONSerialization.data(withJSONObject: mediaPresentationWire), encoding: .utf8) else {
-            throw RoomWriteStoreError.corruptPersistenceState
-        }
-        let mentionedUserIDs = message.mentions.compactMap { target -> String? in
-            guard case .user(let userID) = target else { return nil }
-            return userID.rawValue
-        }
-        guard let mentionedUsersJSON = String(data: try ServerJSON.encode(mentionedUserIDs), encoding: .utf8) else {
+        guard mediaPresentations.allSatisfy({ $0.resourceDescriptor?.key.home == .room(message.roomID) }) else {
             throw RoomWriteStoreError.corruptPersistenceState
         }
         let references = try message.media.enumerated().map { ordinal, reference in
@@ -91,9 +70,7 @@ enum RoomWriteScalarPersistencePath {
                 roomSequence: roomSequence,
                 timelineSequence: timelineSequence,
                 entitiesJSON: entitiesJSON,
-                mediaJSON: mediaJSON,
-                mediaPresentationsJSON: mediaPresentationsJSON,
-                mentionedUsersJSON: mentionedUsersJSON,
+                payloadData: messageProjectionState.payloadData,
                 referencesJSON: referencesJSON,
                 mentionsJSON: mentionsJSON,
                 replyToMessageID: replyToMessageID,
@@ -155,29 +132,11 @@ enum RoomWriteScalarPersistencePath {
         }
         try await sql.raw("""
             INSERT INTO im.room_events
-                (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at)
+                (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at, message_id, message_revision)
             VALUES
                 (\(bind: eventID), \(bind: roomID), \(bind: roomSequence), 'message.accepted', \(bind: senderID),
-                 jsonb_build_object(
-                    'event_type', 'message.accepted',
-                    'message_id', \(bind: messageID.uuidString),
-                    'room_id', \(bind: roomID.uuidString),
-                    'room_sequence', \(bind: roomSequence),
-                    'timeline_sequence', \(bind: timelineSequence),
-                    'sender_user_id', \(bind: senderID.uuidString),
-                    'text', \(bind: message.text),
-                    'media_ids', \(bind: mediaJSON)::jsonb,
-                    'media_presentations', \(bind: mediaPresentationsJSON)::jsonb,
-                    'mention_user_ids', \(bind: mentionedUsersJSON)::jsonb,
-                    'mentions_everyone', \(bind: message.mentions.contains(.everyone)),
-                    'entities', \(bind: entitiesJSON)::jsonb,
-                    'reply_to_message_id', NULLIF(\(bind: replyToMessageID), ''),
-                    'forwarded_from_message_id', NULLIF(\(bind: command.forwardedFrom?.messageID.rawValue ?? ""), ''),
-                    'forwarded_from_user_id', NULLIF(\(bind: command.forwardedFrom?.senderUserID.rawValue ?? ""), ''),
-                    'message_revision', 1,
-                    'server_created_at_ms', \(bind: try roomWriteProjectionMilliseconds(message.createdAt)
-                 )),
-                 \(bind: room.membershipRevision), \(bind: message.createdAt))
+                 \(bind: messageProjectionState.payloadData),
+                 \(bind: room.membershipRevision), \(bind: message.createdAt), \(bind: messageID), 1)
             """).run()
         try await PostgresMessageProjectionStateRepository().persist(
             messageProjectionState,
@@ -209,9 +168,7 @@ enum RoomWriteScalarPersistencePath {
         roomSequence: Int64,
         timelineSequence: Int64,
         entitiesJSON: String,
-        mediaJSON: String,
-        mediaPresentationsJSON: String,
-        mentionedUsersJSON: String,
+        payloadData: Data,
         referencesJSON: String,
         mentionsJSON: String,
         replyToMessageID: String,
@@ -303,29 +260,12 @@ enum RoomWriteScalarPersistencePath {
             ), event_insert AS (
                 INSERT INTO im.room_events
                     (event_id, room_id, room_sequence, event_type, actor_user_id, payload,
-                     committed_membership_revision, created_at)
+                     committed_membership_revision, created_at, message_id, message_revision)
                 SELECT \(bind: eventID), message_insert.room_id, \(bind: roomSequence),
                        'message.accepted', \(bind: senderID),
-                       jsonb_build_object(
-                           'event_type', 'message.accepted',
-                           'message_id', \(bind: messageID.uuidString),
-                           'room_id', \(bind: roomID.uuidString),
-                           'room_sequence', \(bind: roomSequence),
-                           'timeline_sequence', \(bind: timelineSequence),
-                           'sender_user_id', \(bind: senderID.uuidString),
-                           'text', \(bind: message.text),
-                           'media_ids', \(bind: mediaJSON)::jsonb,
-                           'media_presentations', \(bind: mediaPresentationsJSON)::jsonb,
-                           'mention_user_ids', \(bind: mentionedUsersJSON)::jsonb,
-                           'mentions_everyone', \(bind: message.mentions.contains(.everyone)),
-                           'entities', \(bind: entitiesJSON)::jsonb,
-                           'reply_to_message_id', NULLIF(\(bind: replyToMessageID), ''),
-                           'forwarded_from_message_id', NULLIF(\(bind: command.forwardedFrom?.messageID.rawValue ?? ""), ''),
-                           'forwarded_from_user_id', NULLIF(\(bind: command.forwardedFrom?.senderUserID.rawValue ?? ""), ''),
-                           'message_revision', 1,
-                           'server_created_at_ms', \(bind: try roomWriteProjectionMilliseconds(message.createdAt))
-                       ),
-                       \(bind: room.membershipRevision), \(bind: message.createdAt)
+                       \(bind: payloadData),
+                       \(bind: room.membershipRevision), \(bind: message.createdAt),
+                       \(bind: messageID), 1
                 FROM message_insert
                 RETURNING event_id
             )

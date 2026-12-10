@@ -4,6 +4,7 @@ import FluentKit
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 
 /// 可变的群控制项与消息共享同一条有序事件流。
@@ -102,10 +103,18 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             }
             let next = revision + 1
             try requireCapabilityDeadline()
+            let nextUnsigned = try persistenceUnsigned(next, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
             let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID,
-                eventType: "group.avatar_changed", payload: groupPayload([
-                    "event_type": "group.avatar_changed", "room_id": ids.room.uuidString, "revision": next
-                ]), now: now, sql: sql)
+                eventType: "group.avatar_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                    var wire = IMRoomGroupAvatarChangedPayload()
+                    wire.roomID = ids.room.wireBytes
+                    wire.revision = nextUnsigned
+                    wire.roomSequence = roomSequence
+                    wire.serverCreatedAtMs = serverCreatedAtMs
+                    var envelope = IMRoomEventPayload()
+                    envelope.groupAvatarChanged = wire
+                    return envelope
+                }, now: now, sql: sql)
             try await sql.raw("""
                 INSERT INTO im.resource_group_avatars(room_id,media_id,revision,updated_by_user_id,updated_at)
                 VALUES(\(bind:ids.room),\(bind:requested),\(bind:next),\(bind:ids.actor),\(bind:now))
@@ -194,7 +203,18 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             let exists = try await sql.raw("SELECT EXISTS (SELECT 1 FROM im.room_pinned_messages WHERE room_id = \(bind: ids.room) AND message_id = \(bind: messageID)) AS value").first(decoding: GroupBoolRow.self)?.value ?? false
             guard exists != command.isPinned else { return .alreadyInDesiredState }
             try requireCapabilityDeadline()
-            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "message.pinned_changed", payload: try groupPayload(["event_type": "message.pinned_changed", "room_id": ids.room.uuidString, "message_id": messageID.uuidString, "is_pinned": command.isPinned, "actor_user_id": ids.actor.uuidString]), now: now, sql: sql)
+            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "message.pinned_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                var wire = IMRoomPinnedMessageChangedPayload()
+                wire.roomID = ids.room.wireBytes
+                wire.messageID = messageID.wireBytes
+                wire.isPinned = command.isPinned
+                wire.actorUserID = ids.actor.wireBytes
+                wire.roomSequence = roomSequence
+                wire.serverCreatedAtMs = serverCreatedAtMs
+                var envelope = IMRoomEventPayload()
+                envelope.pinnedMessageChanged = wire
+                return envelope
+            }, now: now, sql: sql)
             if command.isPinned { try await sql.raw("INSERT INTO im.room_pinned_messages (room_id, message_id, pinned_by_user_id, pinned_at) VALUES (\(bind: ids.room), \(bind: messageID), \(bind: ids.actor), \(bind: now))").run() }
             else { try await sql.raw("DELETE FROM im.room_pinned_messages WHERE room_id = \(bind: ids.room) AND message_id = \(bind: messageID)").run() }
             return .applied(try .init(roomID: command.roomID, messageID: command.messageID, isPinned: command.isPinned, roomSequence: persistenceUnsigned(committed.sequence, invalid: GroupCapabilitiesStoreError.corruptPersistenceState), updatedAt: committed.createdAt))
@@ -225,7 +245,19 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             guard current < Int64.max else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
             let revision = current + 1
             try requireCapabilityDeadline()
-            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.announcement_changed", payload: try groupPayload(["event_type": "group.announcement_changed", "room_id": ids.room.uuidString, "body": command.body, "revision": revision, "actor_user_id": ids.actor.uuidString]), now: now, sql: sql)
+            let revisionUnsigned = try persistenceUnsigned(revision, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
+            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.announcement_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                var wire = IMRoomAnnouncementChangedPayload()
+                wire.roomID = ids.room.wireBytes
+                wire.body = command.body
+                wire.revision = revisionUnsigned
+                wire.actorUserID = ids.actor.wireBytes
+                wire.roomSequence = roomSequence
+                wire.serverCreatedAtMs = serverCreatedAtMs
+                var envelope = IMRoomEventPayload()
+                envelope.announcementChanged = wire
+                return envelope
+            }, now: now, sql: sql)
             try await sql.raw("INSERT INTO im.group_announcements (room_id, body, revision, updated_by_user_id, updated_at) VALUES (\(bind: ids.room), \(bind: command.body), \(bind: revision), \(bind: ids.actor), \(bind: now)) ON CONFLICT (room_id) DO UPDATE SET body = EXCLUDED.body, revision = EXCLUDED.revision, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = EXCLUDED.updated_at").run()
             return .applied(try .init(roomID: command.roomID, body: command.body, revision: persistenceUnsigned(revision, invalid: GroupCapabilitiesStoreError.corruptPersistenceState), roomSequence: persistenceUnsigned(committed.sequence, invalid: GroupCapabilitiesStoreError.corruptPersistenceState), updatedAt: committed.createdAt))
         }
@@ -254,7 +286,23 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             guard context.room.groupPermissionRevision < Int64.max else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
             let revision = context.room.groupPermissionRevision + 1
             try requireCapabilityDeadline()
-            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.role_permissions_changed", payload: try groupPayload(["event_type": "group.role_permissions_changed", "room_id": ids.room.uuidString, "role": command.role.rawValue, "permissions": command.permissions.map(\.rawValue).sorted(), "revision": revision, "actor_user_id": ids.actor.uuidString]), now: now, sql: sql)
+            let revisionUnsigned = try persistenceUnsigned(revision, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
+            let sortedPermissions = command.permissions
+                .sorted { $0.rawValue < $1.rawValue }
+                .map(RealtimeWirePrimitivesCodec.encode(permission:))
+            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.role_permissions_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                var wire = IMRoomRolePermissionsChangedPayload()
+                wire.roomID = ids.room.wireBytes
+                wire.role = RealtimeWirePrimitivesCodec.encode(role: command.role)
+                wire.permissions = sortedPermissions
+                wire.revision = revisionUnsigned
+                wire.actorUserID = ids.actor.wireBytes
+                wire.roomSequence = roomSequence
+                wire.serverCreatedAtMs = serverCreatedAtMs
+                var envelope = IMRoomEventPayload()
+                envelope.rolePermissionsChanged = wire
+                return envelope
+            }, now: now, sql: sql)
             // 当前策略身份的存续期超过操作重放窗口，
             // 即使权限集合没有物化记录也是如此。
             try await sql.raw("INSERT INTO im.group_role_policies (room_id, role) VALUES (\(bind: ids.room), \(bind: command.role.rawValue)) ON CONFLICT (room_id, role) DO NOTHING").run()
@@ -293,7 +341,20 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             guard context.room.membershipRevision < Int64.max else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
             let membershipRevision = context.room.membershipRevision + 1
             try requireCapabilityDeadline()
-            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.member_role_changed", payload: try groupPayload(["event_type": "group.member_role_changed", "room_id": ids.room.uuidString, "target_user_id": targetID.uuidString, "role": command.role.rawValue, "membership_revision": membershipRevision, "actor_user_id": ids.actor.uuidString]), now: now, sql: sql)
+            let membershipRevisionUnsigned = try persistenceUnsigned(membershipRevision, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
+            let committed = try await commit(room: ids.room, context: context, actor: ids.actor, eventID: eventID, eventType: "group.member_role_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                var wire = IMRoomMemberRoleChangedPayload()
+                wire.roomID = ids.room.wireBytes
+                wire.targetUserID = targetID.wireBytes
+                wire.role = RealtimeWirePrimitivesCodec.encode(role: command.role)
+                wire.membershipRevision = membershipRevisionUnsigned
+                wire.actorUserID = ids.actor.wireBytes
+                wire.roomSequence = roomSequence
+                wire.serverCreatedAtMs = serverCreatedAtMs
+                var envelope = IMRoomEventPayload()
+                envelope.memberRoleChanged = wire
+                return envelope
+            }, now: now, sql: sql)
             // 成员关系历史按修订记录。关闭当前有效记录并加入新的有效区间，
             // 以保持历史房间事件的可见性正确。
             try await sql.raw("UPDATE im.room_memberships SET left_revision = \(bind: membershipRevision) WHERE room_id = \(bind: ids.room) AND user_id = \(bind: targetID) AND joined_revision = \(bind: target.joinedRevision)").run()
@@ -335,20 +396,76 @@ public struct PostgresGroupCapabilitiesStore: GroupCapabilitiesStore {
             default: throw GroupCapabilitiesStoreError.corruptPersistenceState
             }
             try requireCapabilityDeadline()
+            let groupCreatedAtMs = try gatewayMilliseconds(group.created_at)
+            let nextRevisionUnsigned = UInt64(next)
+            let capacityClassWire = RealtimeWirePrimitivesCodec.encode(capacityClass: context.room.capacityClass)
             let committed = try await commit(room: room, context: context, actor: actor, eventID: eventID,
-                eventType: eventType, payload: groupPayload([
-                    "event_type": eventType, "room_id": room.uuidString, "actor_user_id": actor.uuidString,
-                    "action": action, "membership_revision": next, "owner_user_id": newOwner.uuidString,
-                    "previous_owner_user_id": actor.uuidString, "title": group.title,
-                    "capacity_class": context.room.capacityClass.rawValue,
-                    "created_at_ms": try gatewayMilliseconds(group.created_at)
-                ]), now: now, sql: sql)
+                eventType: eventType, buildPayload: { roomSequence, serverCreatedAtMs in
+                    var envelope = IMRoomEventPayload()
+                    if action == "transfer" {
+                        var wire = IMGroupOwnershipTransferredPayload()
+                        wire.roomID = room.wireBytes
+                        wire.actorUserID = actor.wireBytes
+                        wire.previousOwnerUserID = actor.wireBytes
+                        wire.ownerUserID = newOwner.wireBytes
+                        wire.membershipRevision = nextRevisionUnsigned
+                        wire.title = group.title
+                        wire.capacityClass = capacityClassWire
+                        wire.createdAtMs = groupCreatedAtMs
+                        wire.roomSequence = roomSequence
+                        wire.serverCreatedAtMs = serverCreatedAtMs
+                        envelope.ownershipTransferred = wire
+                    } else {
+                        var wire = IMGroupDissolvedPayload()
+                        wire.roomID = room.wireBytes
+                        wire.actorUserID = actor.wireBytes
+                        wire.previousOwnerUserID = actor.wireBytes
+                        wire.ownerUserID = newOwner.wireBytes
+                        wire.membershipRevision = nextRevisionUnsigned
+                        wire.title = group.title
+                        wire.capacityClass = capacityClassWire
+                        wire.createdAtMs = groupCreatedAtMs
+                        wire.roomSequence = roomSequence
+                        wire.serverCreatedAtMs = serverCreatedAtMs
+                        envelope.groupDissolved = wire
+                    }
+                    return envelope
+                }, now: now, sql: sql)
+            var personalEnvelope = IMPersonalSyncPayload()
+            if action == "transfer" {
+                var wire = IMGroupOwnershipTransferredPayload()
+                wire.roomID = room.wireBytes
+                wire.actorUserID = actor.wireBytes
+                wire.previousOwnerUserID = actor.wireBytes
+                wire.ownerUserID = newOwner.wireBytes
+                wire.membershipRevision = nextRevisionUnsigned
+                wire.title = group.title
+                wire.capacityClass = capacityClassWire
+                wire.createdAtMs = groupCreatedAtMs
+                wire.roomSequence = committed.unsignedSequence
+                wire.serverCreatedAtMs = committed.createdAtMilliseconds
+                personalEnvelope.ownershipTransferred = wire
+            } else {
+                var wire = IMGroupDissolvedPayload()
+                wire.roomID = room.wireBytes
+                wire.actorUserID = actor.wireBytes
+                wire.previousOwnerUserID = actor.wireBytes
+                wire.ownerUserID = newOwner.wireBytes
+                wire.membershipRevision = nextRevisionUnsigned
+                wire.title = group.title
+                wire.capacityClass = capacityClassWire
+                wire.createdAtMs = groupCreatedAtMs
+                wire.roomSequence = committed.unsignedSequence
+                wire.serverCreatedAtMs = committed.createdAtMilliseconds
+                personalEnvelope.groupDissolved = wire
+            }
+            let personalPayloadBytes = try personalEnvelope.serializedDeterministicData()
             // Capture the recipients before closing/replacing their intervals. One set-based
             // insertion keeps offline clients and snapshots recoverable after the permission cut.
             try await sql.raw("""
                 INSERT INTO im.user_state_event_outbox
                     (source_event_id,user_id,projection_kind,payload,created_at,next_attempt_at,source_room_id)
-                SELECT event.event_id,member.user_id,'membership',event.payload,event.created_at,event.created_at,event.room_id
+                SELECT event.event_id,member.user_id,'membership',\(bind: personalPayloadBytes),event.created_at,event.created_at,event.room_id
                 FROM im.room_events event JOIN im.room_memberships member ON member.room_id=event.room_id
                 WHERE event.event_id=\(bind: committed.eventID) AND member.left_revision IS NULL
                 """).run()
@@ -389,10 +506,6 @@ private func groupLock(actor: UUID, operation: UUID, sql: any SQLDatabase) async
     let key = actor.uuidString + ":" + operation.uuidString
     try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: key), 0))").run()
 }
-
-private func groupPayload(_ object: [String: Any]) throws -> String {
-    String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
-}
 private func groupTransaction<Value: Equatable & Sendable>(
     _ database: any Database,
     withinTransaction: Bool = false,
@@ -418,7 +531,7 @@ private struct GroupRevisionRow: Decodable { let revision: Int64 }
 private struct GroupAdmissionRow: Decodable { let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64; enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
 private struct GroupShardRow: Decodable { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: try persistenceUnsigned(generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }
 private struct GroupContext { let room: GroupRoomRow; let admission: GroupAdmissionRow; let nextRoom: RoomAdmissionState; let nextShard: ShardAdmissionState }
-private struct GroupCommitted { let sequence: Int64; let eventID: UUID; let createdAt: Date }
+private struct GroupCommitted { let sequence: Int64; let unsignedSequence: UInt64; let eventID: UUID; let createdAt: Date; let createdAtMilliseconds: Int64 }
 private struct GroupCommittedTimestampRow: Decodable {
     let createdAt: Date
     enum CodingKeys: String, CodingKey { case createdAt = "created_at" }
@@ -448,11 +561,19 @@ func appendGroupNicknameInvalidation(room: UUID, actor: UUID, revision: Int64,
     do {
         let context = try await prepare(room: room, actor: actor, required: .member,
             capacityProfile: capacityProfile, now: now, sql: sql)
+        let revisionUnsigned = try persistenceUnsigned(revision, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
         _ = try await commit(room: room, context: context, actor: actor, eventID: eventID,
-            eventType: "group.nickname_changed", payload: groupPayload([
-                "event_type": "group.nickname_changed", "room_id": room.uuidString,
-                "target_user_id": actor.uuidString, "revision": revision
-            ]), now: now, sql: sql)
+            eventType: "group.nickname_changed", buildPayload: { roomSequence, serverCreatedAtMs in
+                var wire = IMRoomGroupNicknameChangedPayload()
+                wire.roomID = room.wireBytes
+                wire.targetUserID = actor.wireBytes
+                wire.revision = revisionUnsigned
+                wire.roomSequence = roomSequence
+                wire.serverCreatedAtMs = serverCreatedAtMs
+                var envelope = IMRoomEventPayload()
+                envelope.groupNicknameChanged = wire
+                return envelope
+            }, now: now, sql: sql)
     } catch let failure as GroupAdmissionSignal {
         switch failure {
         case .rateLimited: throw RoomCallFailure.rolledBack(.overloaded)
@@ -461,21 +582,32 @@ func appendGroupNicknameInvalidation(room: UUID, actor: UUID, revision: Int64,
     }
 }
 private enum GroupAdmissionSignal: Error { case rateLimited(Int); case unavailable(CommandAdmissionUnavailableReason) }
-private func commit(room: UUID, context: GroupContext, actor: UUID, eventID: EventID, eventType: String, payload: String, now: Date, sql: any SQLDatabase) async throws -> GroupCommitted {
+private func commit(
+    room: UUID,
+    context: GroupContext,
+    actor: UUID,
+    eventID: EventID,
+    eventType: String,
+    buildPayload: (UInt64, Int64) throws -> IMRoomEventPayload,
+    now: Date,
+    sql: any SQLDatabase
+) async throws -> GroupCommitted {
     guard let lease = context.nextShard.lease, context.room.roomSequence < Int64.max, let event = UUID(uuidString: eventID.rawValue) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     let sequence = context.room.roomSequence + 1
+    let unsignedSequence = try persistenceUnsigned(sequence, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
     guard let leaseID = UUID(uuidString: lease.id.rawValue) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     // 在既有序号更新期间通过 PostgreSQL 解码原始时钟值。
     // 响应和载荷使用该规范值；存储仍保留原始 Date，
     // 避免再次编码损失额外一微秒。
     guard let timestamp = try await sql.raw("UPDATE im.rooms SET room_sequence = \(bind: sequence) WHERE room_id = \(bind: room) RETURNING \(bind: now)::timestamptz AS created_at").first(decoding: GroupCommittedTimestampRow.self) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     let createdAtMilliseconds = try gatewayMilliseconds(timestamp.createdAt)
+    let payloadBytes = try buildPayload(unsignedSequence, createdAtMilliseconds).serializedDeterministicData()
     try await sql.raw("UPDATE im.room_admission SET command_window_used = \(bind: context.nextRoom.commandWindow.used), shard_lease_id = \(bind: leaseID), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)) WHERE room_id = \(bind: room)").run()
     try await sql.raw("UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: context.room.roomShardID) AND capacity_profile_id = \(bind: context.room.capacityProfileID) AND lease_id = \(bind: leaseID) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState))").run()
     // 在追加操作使用的同一房间锁下分配源版本。
     // 个人状态投影保留此载荷，但自行分配游标。
-    try await sql.raw("INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at) VALUES (\(bind: event), \(bind: room), \(bind: sequence), \(bind: eventType), \(bind: actor), \(bind: payload)::jsonb || jsonb_build_object('room_sequence', \(bind: sequence), 'server_created_at_ms', \(bind: createdAtMilliseconds)), \(bind: context.room.membershipRevision), \(bind: now))").run()
-    return .init(sequence: sequence, eventID: event, createdAt: timestamp.createdAt)
+    try await sql.raw("INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at) VALUES (\(bind: event), \(bind: room), \(bind: sequence), \(bind: eventType), \(bind: actor), \(bind: payloadBytes), \(bind: context.room.membershipRevision), \(bind: now))").run()
+    return .init(sequence: sequence, unsignedSequence: unsignedSequence, eventID: event, createdAt: timestamp.createdAt, createdAtMilliseconds: createdAtMilliseconds)
 }
 
 private struct GroupAvatarBindingRow: Decodable {

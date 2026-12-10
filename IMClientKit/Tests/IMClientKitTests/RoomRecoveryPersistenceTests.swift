@@ -68,11 +68,19 @@ struct RoomRecoveryPersistenceTests {
         let oldSummary = try RoomLatestVisible(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 5,
             latest: .init(id: oldMessage, senderID: user, sequence: 1, revision: 1,
                 preview: "old membership summary", mediaCount: 0, createdAt: .now))
-        let records = try [(UInt64(1), 2, "remove"), (UInt64(2), 3, "add")].map { sequence, revision, action in
-            try ClientSyncRecord(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "membership",
-                payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                    "membership_revision": revision, "target_user_id": user.rawValue, "action": action,
-                    "title": "Rejoined", "owner_user_id": user.rawValue, "capacity_class": "standard", "created_at_ms": 1000, "server_created_at_ms": 2000]))
+        let records = try [(UInt64(1), UInt64(2), IMMembershipChangeAction.remove), (UInt64(2), UInt64(3), .add)].map { sequence, revision, action in
+            var wirePayload = IMPersonalSyncPayload()
+            wirePayload.membershipChanged.roomID = try room.requireWireBytes()
+            wirePayload.membershipChanged.membershipRevision = revision
+            wirePayload.membershipChanged.targetUserID = try user.requireWireBytes()
+            wirePayload.membershipChanged.action = action
+            wirePayload.membershipChanged.title = "Rejoined"
+            wirePayload.membershipChanged.ownerUserID = try user.requireWireBytes()
+            wirePayload.membershipChanged.capacityClass = .standard
+            wirePayload.membershipChanged.createdAtMs = 1000
+            wirePayload.membershipChanged.serverCreatedAtMs = 2000
+            return try ClientSyncRecord(sequence: sequence, sourceEventID: .init(uuid: UUID()), projectionKind: "membership",
+                payload: wirePayload.serializedDeterministicData())
         }
         _ = try await store.apply(.init(generation: 1, records: records, nextSyncToken: .init("rejoined"), receipt: .init("receipt"), hasMore: false, capabilityProfile: "base"))
         let pending = try #require(try await store.roomRecoveryWork(scope: scope, limit: 1, oldestFirst: true, now: .now).first)
@@ -86,7 +94,7 @@ struct RoomRecoveryPersistenceTests {
         #expect(try await store.commitRoomLatestVisible(currentSummary, request: currentSummaryRequest, work: current))
         #expect(try await !store.commitRoomLatestVisible(oldSummary, request: oldSummaryRequest, work: summaryHasWork ? old : nil))
         #expect(try await store.roomLatestVisible(roomID: room, scope: scope) == currentSummary)
-        let payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": 1,
+        let payload = try testRoomEventPayloadData(["event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": 1,
             "message_id": oldMessage.rawValue, "message_revision": 1, "sender_user_id": user.rawValue, "text": "stale body", "server_created_at_ms": 1_750_000_000_000])
         let page = try ClientGroupEventPage(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()), roomSequence: 1, projectionKind: "message", payload: payload)], nextRoomSequence: 5, hasMore: false)
         await #expect(throws: RoomRecoveryPersistenceError.staleMembership) { _ = try await store.applyRoomRecoveryPage(page, work: old) }
@@ -108,11 +116,18 @@ struct RoomRecoveryPersistenceTests {
         try await store.commitRoomRecoveryDirectoryPage(.init(rooms: [], nextCursor: nil, topologyGeneration: "grant"),
             expectedCursor: nil, request: try await store.roomRecoveryScan(scope: scope), now: .now)
         let room = RoomID(uuid: UUID())
+        var grantPayload = IMPersonalSyncPayload()
+        grantPayload.membershipChanged.roomID = try room.requireWireBytes()
+        grantPayload.membershipChanged.membershipRevision = 2
+        grantPayload.membershipChanged.targetUserID = try user.requireWireBytes()
+        grantPayload.membershipChanged.action = .add
+        grantPayload.membershipChanged.title = "New membership"
+        grantPayload.membershipChanged.ownerUserID = UUID().wireBytes
+        grantPayload.membershipChanged.capacityClass = .standard
+        grantPayload.membershipChanged.createdAtMs = 1000
+        grantPayload.membershipChanged.serverCreatedAtMs = 2000
         let grant = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                "membership_revision": 2, "target_user_id": user.rawValue, "action": "add", "title": "New membership",
-                "owner_user_id": UserID(uuid: UUID()).rawValue, "capacity_class": "standard",
-                "created_at_ms": 1000, "server_created_at_ms": 2000]))
+            payload: grantPayload.serializedDeterministicData())
         let batch = try ClientSyncBatch(generation: 1, records: [grant], nextSyncToken: .init("grant"),
             receipt: .init("receipt"), hasMore: false, capabilityProfile: "base")
         _ = try await store.apply(batch)
@@ -146,11 +161,18 @@ struct RoomRecoveryPersistenceTests {
             """) }
         let room = RoomID(uuid: UUID())
         let target = scenario == "other-member" ? UserID(uuid: UUID()) : user
+        var grantPayload = IMPersonalSyncPayload()
+        grantPayload.membershipChanged.roomID = try room.requireWireBytes()
+        grantPayload.membershipChanged.membershipRevision = 2
+        grantPayload.membershipChanged.targetUserID = try target.requireWireBytes()
+        grantPayload.membershipChanged.action = .add
+        grantPayload.membershipChanged.title = "Membership boundary"
+        grantPayload.membershipChanged.ownerUserID = try user.requireWireBytes()
+        grantPayload.membershipChanged.capacityClass = .standard
+        grantPayload.membershipChanged.createdAtMs = 1000
+        grantPayload.membershipChanged.serverCreatedAtMs = 2000
         let grant = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                "membership_revision": 2, "target_user_id": target.rawValue, "action": "add", "title": "Membership boundary",
-                "owner_user_id": user.rawValue, "capacity_class": "standard", "created_at_ms": 1000,
-                "server_created_at_ms": 2000]))
+            payload: grantPayload.serializedDeterministicData())
         _ = try await store.apply(.init(generation: 1, records: [grant], nextSyncToken: .init("boundary"),
             receipt: .init("boundary-receipt"), hasMore: false, capabilityProfile: "base"))
         let count = try await store.databasePool.read {
@@ -286,9 +308,13 @@ struct RoomRecoveryPersistenceTests {
         let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
         let snapshot = try RoomLatestVisible(roomID: room, ownerEpoch: 1, membershipRevision: 1, head: 8, latest: nil)
         #expect(try await store.commitRoomLatestVisible(snapshot, request: request))
+        var removalPayload = IMPersonalSyncPayload()
+        removalPayload.membershipChanged.roomID = try room.requireWireBytes()
+        removalPayload.membershipChanged.membershipRevision = 2
+        removalPayload.membershipChanged.targetUserID = try user.requireWireBytes()
+        removalPayload.membershipChanged.action = .remove
         let removal = try ClientSyncRecord(sequence: 1, sourceEventID: .init(UUID().uuidString), projectionKind: "membership",
-            payload: JSONSerialization.data(withJSONObject: ["event_type": "membership_changed", "room_id": room.rawValue,
-                "membership_revision": 2, "target_user_id": user.rawValue, "action": "remove"]))
+            payload: removalPayload.serializedDeterministicData())
         _ = try await store.apply(.init(generation: 1, records: [removal], nextSyncToken: .init("removed"),
             receipt: .init("receipt"), hasMore: false, capabilityProfile: "base"))
         for table in ["room_sync_states", "room_latest_visible", "room_recovery_work"] {
@@ -542,11 +568,11 @@ struct RoomRecoveryPersistenceTests {
         _ = try await store.commitRoomRecoveryState(.init(roomID: room, ownerEpoch: 1, viewerMembershipRevision: 1,
             head: 1, trimmedThrough: 0, readThrough: 0, latestOwnMessageSequence: 0), work: initialWork, now: .now)
         let work = try #require(try await store.roomRecoveryWork(scope: scope, limit: 100, oldestFirst: false, now: .now).first(where: { $0.roomID == room }))
-        let payload = try JSONSerialization.data(withJSONObject: [
+        let payload = try testRoomEventPayloadData([
             "event_type": "message.accepted", "room_id": room.rawValue, "room_sequence": 1,
             "message_id": message.rawValue, "message_revision": 1, "sender_user_id": user.rawValue,
             "text": "concurrent-recovery", "server_created_at_ms": 1_750_000_000_000
-        ], options: [.sortedKeys])
+        ])
         let page = try ClientGroupEventPage(roomID: room, events: [.init(sourceEventID: .init(uuid: UUID()),
             roomSequence: 1, projectionKind: "message", payload: payload)], nextRoomSequence: 1, hasMore: false)
         // This notification arrives after the older body request captured work.
@@ -749,7 +775,7 @@ struct RoomRecoveryPersistenceTests {
         let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
         let summaries = try captured.map { (snapshot: try RoomLatestVisible(roomID: $0.roomID, ownerEpoch: 1, membershipRevision: 1, head: 1, latest: nil), work: $0) }
         let pages = try captured.map { item in
-            let payload = try JSONSerialization.data(withJSONObject: ["event_type": "message.accepted", "room_id": item.roomID.rawValue,
+            let payload = try testRoomEventPayloadData(["event_type": "message.accepted", "room_id": item.roomID.rawValue,
                 "room_sequence": 1, "message_id": UUID().uuidString, "message_revision": 1, "sender_user_id": user.rawValue,
                 "text": "atomic batch", "server_created_at_ms": 1_750_000_000_000])
             return (page: try ClientGroupEventPage(roomID: item.roomID, events: [.init(sourceEventID: .init(uuid: UUID()),
