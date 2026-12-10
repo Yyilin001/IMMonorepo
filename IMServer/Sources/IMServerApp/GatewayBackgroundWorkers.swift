@@ -29,7 +29,7 @@ struct GatewayBackgroundWorkers {
     }
 
     struct Projection {
-        let userStateWorker: UserStateEventWorker
+        let userStateWorker: UserStateEventWorker?
         let userProjectionWorkers: [PostgresUserProjectionWorker]
         let databaseWorkAdmission: DatabaseWorkAdmissionController
         let messageWritesAreBusy: @Sendable () async -> Bool

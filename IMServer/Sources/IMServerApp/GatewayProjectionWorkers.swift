@@ -73,9 +73,11 @@ extension GatewayBackgroundWorkers {
             try await projection.messageProjectionStateBodyCompactionWorker.runOnce(
                 limit: cadence.claimLimit(configuredLimit: configuration.workerBatchSize)).didWork
         }
-        workers.startPolling("personal_state_delivery", interval: interval, logger: logger) { cadence in
-            try await projection.userStateWorker.runOnce(
-                limit: min(1024, cadence.claimLimit(configuredLimit: configuration.workerBatchSize))) > 0
+        if let userStateWorker = projection.userStateWorker {
+            workers.startPolling("personal_state_delivery", interval: interval, logger: logger) { cadence in
+                try await userStateWorker.runOnce(
+                    limit: min(1024, cadence.claimLimit(configuredLimit: configuration.workerBatchSize))) > 0
+            }
         }
     }
 }

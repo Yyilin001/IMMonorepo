@@ -13,8 +13,16 @@ struct GatewayOwnerMaintenanceAssembly {
     let messageProjectionStateGCWorker: PostgresMessageProjectionStateGCWorker
     let durableWorkMetrics: AggregateDurableWorkMetricsSource
     let userShardWorks: [GatewayUserShardWork]
-    let userStateWorker: UserStateEventWorker
+    let userStateWorker: UserStateEventWorker?
     let roomCDCWorkers: [PostgresRoomCDCWorker]
+
+    /// 将无归属的全局/物理用户库后台任务确定性地均摊到单个 Room Core 节点，
+    /// 避免多个 Core 节点对同一物理用户库并发跑投影 Worker 引发死锁与行锁争抢。
+    package static func ownsWorkItem(index: Int, localServiceID: String, hostServiceIDs: [String]) -> Bool {
+        let ordered = Array(Set(hostServiceIDs)).sorted()
+        guard !ordered.isEmpty else { return true }
+        return ordered[index % ordered.count] == localServiceID
+    }
 
     /// 汇总控制库、用户分片和房间归属库的指标，并准备持久投递 Worker。
     /// 此阶段只创建 Worker 和指标源，轮询由 `GatewayBackgroundWorkers.start` 启动。
@@ -23,13 +31,20 @@ struct GatewayOwnerMaintenanceAssembly {
         actorConfiguration: RoomActorApplicationConfiguration,
         topology: GatewayDatabaseTopology
     ) throws -> Self {
-        let userShardWorks = zip(topology.projectionLocations, topology.maintenanceLocations).map { projectionLocation, maintenanceLocation in
-            GatewayUserShardWork.build(
-                configuration: configuration,
-                projectionLocation: projectionLocation,
-                maintenanceLocation: maintenanceLocation
-            )
-        }
+        let hostServiceIDs = actorConfiguration.discovery.peers.map(\.serviceID.rawValue)
+        let localServiceID = actorConfiguration.signer.serviceID.rawValue
+        let userShardWorks = zip(topology.projectionLocations, topology.maintenanceLocations)
+            .enumerated()
+            .compactMap { index, pair -> GatewayUserShardWork? in
+                guard ownsWorkItem(index: index, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs) else {
+                    return nil
+                }
+                return GatewayUserShardWork.build(
+                    configuration: configuration,
+                    projectionLocation: pair.0,
+                    maintenanceLocation: pair.1
+                )
+            }
 
         let maintenanceDatabase = topology.maintenanceDatabase
         let personalEventGCWorker = PostgresUserStateEventGCWorker(database: maintenanceDatabase)
@@ -45,12 +60,17 @@ struct GatewayOwnerMaintenanceAssembly {
         ]
         metricSources.append(contentsOf: userShardWorks.map(\.userShardMetricsSource))
         let durableWorkMetrics = AggregateDurableWorkMetricsSource(sources: metricSources)
-        let userStateProjector = try RoutedUserStateEventProjector(
-            routeFence: topology.userStateRouter,
-            registry: topology.deliveryUserShardStorage
-        )
-        let userStateWorker = UserStateEventWorker(
-            outbox: try PostgresUserStateEventOutbox(database: topology.deliveryDatabase), projector: userStateProjector)
+        let userStateWorker: UserStateEventWorker?
+        if ownsWorkItem(index: 0, localServiceID: localServiceID, hostServiceIDs: hostServiceIDs) {
+            let userStateProjector = try RoutedUserStateEventProjector(
+                routeFence: topology.userStateRouter,
+                registry: topology.deliveryUserShardStorage
+            )
+            userStateWorker = UserStateEventWorker(
+                outbox: try PostgresUserStateEventOutbox(database: topology.deliveryDatabase), projector: userStateProjector)
+        } else {
+            userStateWorker = nil
+        }
 
         let concurrentWriters = min(ProcessInfo.processInfo.activeProcessorCount,
             max(1, configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: .delivery)

@@ -12,6 +12,20 @@ import Testing
 
 @Suite("Per-shard Room Core writer lease & automatic takeover", .serialized)
 struct GatewaySingleRoomCoreAuthorityTests {
+    @Test("Multi-Core user shard projection ownership assigns each physical DB to exactly one Core")
+    func multiCoreUserShardOwnershipIsExclusiveAndBalanced() {
+        let twoCores = ["core1", "core0"]
+        // Single shared user DB (index 0): only canonical core0 owns it.
+        #expect(GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 0, localServiceID: "core0", hostServiceIDs: twoCores))
+        #expect(!GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 0, localServiceID: "core1", hostServiceIDs: twoCores))
+        // Second physical user DB (index 1): core1 owns it.
+        #expect(!GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 1, localServiceID: "core0", hostServiceIDs: twoCores))
+        #expect(GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 1, localServiceID: "core1", hostServiceIDs: twoCores))
+        // Single-Core topology owns all work items.
+        #expect(GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 0, localServiceID: "gateway", hostServiceIDs: ["gateway"]))
+        #expect(GatewayOwnerMaintenanceAssembly.ownsWorkItem(index: 1, localServiceID: "gateway", hostServiceIDs: ["gateway"]))
+    }
+
     @Test("ActorServiceQualification tracks monotonic lease renewals and permanently latches on expiry")
     func qualificationMonotonicLeaseAndExpiryLatch() async throws {
         let qualification = try ActorServiceQualification(localNodeID: "core-a")

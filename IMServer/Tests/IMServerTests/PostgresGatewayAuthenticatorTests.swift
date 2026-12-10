@@ -497,6 +497,21 @@ struct PostgresGatewayAuthenticatorTests {
             now: later
         )
         #expect(reenabledVersion == 2)
+
+        // A subsequent delta refresh with no new control-version updates returns 0 rows via tuple cursor.
+        let steadyVersion = try await cache.validateAndResolveControlVersion(
+            database: db,
+            schema: "im",
+            userID: activeUser,
+            deviceID: activeDevice,
+            ticketControlVersion: 1,
+            refreshInterval: .zero,
+            now: later
+        )
+        #expect(steadyVersion == 9)
+        var deltaCounts: [Int] = []
+        db.mutate { deltaCounts = $0.controlVersionDeltaRowCounts }
+        #expect(deltaCounts == [0, 1, 0, 0])
     }
 }
 
@@ -507,6 +522,7 @@ private final class StubRevocationSQLDatabase: SQLDatabase, @unchecked Sendable 
         var revokedAuthDevices: [(deviceID: UUID, revokedAt: Date)] = []
         var revocationEvents: [(eventID: Int64, deviceID: UUID, createdAt: Date)] = []
         var controlVersions: [(userID: UUID, deviceID: UUID, latestChangeVersion: Int64, updatedAt: Date)] = []
+        var controlVersionDeltaRowCounts: [Int] = []
     }
 
     let logger = Logger(label: "StubRevocationSQLDatabase")
@@ -575,11 +591,47 @@ private final class StubRevocationSQLDatabase: SQLDatabase, @unchecked Sendable 
                 .sorted { $0.eventID < $1.eventID }
                 .map { StubSQLRow(["event_id": $0.eventID, "device_id": $0.deviceID, "created_at": $0.createdAt]) }
         }
+        if sql.contains("im_gateway_revocation_cache_control_versions_delta") {
+            let dates = binds.compactMap { $0 as? Date }
+            let uuids = binds.compactMap { $0 as? UUID }
+            let cutoff = dates.first ?? .distantPast
+            let cursorDate = dates.count > 1 ? dates[1] : .distantPast
+            let cursorUser = uuids.first?.uuidString.lowercased() ?? ""
+            let cursorDevice = uuids.count > 1 ? uuids[1].uuidString.lowercased() : ""
+            let matched = snapshot.controlVersions
+                .filter { row in
+                    guard row.updatedAt >= cutoff else { return false }
+                    if row.updatedAt != cursorDate { return row.updatedAt > cursorDate }
+                    let u = row.userID.uuidString.lowercased()
+                    if u != cursorUser { return u > cursorUser }
+                    return row.deviceID.uuidString.lowercased() > cursorDevice
+                }
+                .sorted { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
+                    let lu = lhs.userID.uuidString.lowercased(), ru = rhs.userID.uuidString.lowercased()
+                    if lu != ru { return lu < ru }
+                    return lhs.deviceID.uuidString.lowercased() < rhs.deviceID.uuidString.lowercased()
+                }
+            state.withLock { $0.controlVersionDeltaRowCounts.append(matched.count) }
+            return matched.map {
+                StubSQLRow([
+                    "user_id": $0.userID,
+                    "device_id": $0.deviceID,
+                    "latest_change_version": $0.latestChangeVersion,
+                    "updated_at": $0.updatedAt,
+                ])
+            }
+        }
         if sql.contains("im_gateway_revocation_cache_control_versions") {
             let cutoff = binds.compactMap { $0 as? Date }.first ?? .distantPast
             return snapshot.controlVersions
                 .filter { $0.updatedAt >= cutoff }
-                .sorted { $0.updatedAt < $1.updatedAt }
+                .sorted { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
+                    let lu = lhs.userID.uuidString.lowercased(), ru = rhs.userID.uuidString.lowercased()
+                    if lu != ru { return lu < ru }
+                    return lhs.deviceID.uuidString.lowercased() < rhs.deviceID.uuidString.lowercased()
+                }
                 .map {
                     StubSQLRow([
                         "user_id": $0.userID,

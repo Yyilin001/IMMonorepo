@@ -30,13 +30,31 @@ public final class SessionRevocationFloorCache: Sendable {
         let updatedAt: Date
     }
 
+    private struct ControlVersionCursor: Sendable {
+        let updatedAt: Date
+        let userID: UUID
+        let deviceID: UUID
+
+        func isBefore(_ other: ControlVersionCursor) -> Bool {
+            if updatedAt != other.updatedAt {
+                return updatedAt < other.updatedAt
+            }
+            let lhsUser = userID.uuidString.lowercased()
+            let rhsUser = other.userID.uuidString.lowercased()
+            if lhsUser != rhsUser {
+                return lhsUser < rhsUser
+            }
+            return deviceID.uuidString.lowercased() < other.deviceID.uuidString.lowercased()
+        }
+    }
+
     private struct SchemaState: Sendable {
         var bootstrapped = false
         var nextRefreshAt: ContinuousClock.Instant = .now
         var refreshGeneration: UInt64 = 0
         var refreshInFlight: Task<Void, any Error>?
         var maxRevocationEventID: Int64 = 0
-        var lastControlVersionUpdatedAt: Date?
+        var lastControlVersionCursor: ControlVersionCursor?
         var lastDisabledSnapshotSequence: UInt64 = 0
         var disabledUsers: Set<UUID> = []
         var activeSpecialAccounts: Set<UUID> = []
@@ -355,7 +373,7 @@ public final class SessionRevocationFloorCache: Sendable {
             }
             let isBootstrap = !schemaState.bootstrapped
             let lastEventID = schemaState.maxRevocationEventID
-            let lastControlVersionUpdatedAt = schemaState.lastControlVersionUpdatedAt
+            let lastControlVersionCursor = schemaState.lastControlVersionCursor
             let snapshotLocalSequence = store.localMutationSequence
             schemaState.refreshGeneration &+= 1
             let generation = schemaState.refreshGeneration
@@ -365,7 +383,7 @@ public final class SessionRevocationFloorCache: Sendable {
                     schema: schema,
                     isBootstrap: isBootstrap,
                     lastEventID: lastEventID,
-                    lastControlVersionUpdatedAt: lastControlVersionUpdatedAt,
+                    lastControlVersionCursor: lastControlVersionCursor,
                     snapshotLocalSequence: snapshotLocalSequence,
                     generation: generation,
                     refreshInterval: refreshInterval,
@@ -386,7 +404,7 @@ public final class SessionRevocationFloorCache: Sendable {
         schema: String,
         isBootstrap: Bool,
         lastEventID: Int64,
-        lastControlVersionUpdatedAt: Date?,
+        lastControlVersionCursor: ControlVersionCursor?,
         snapshotLocalSequence: UInt64,
         generation: UInt64,
         refreshInterval: Duration,
@@ -437,21 +455,25 @@ public final class SessionRevocationFloorCache: Sendable {
                 preRevokedDevices = []
             }
 
-            let controlWatermark: Date
-            if isBootstrap {
-                controlWatermark = retentionCutoff
-            } else if let lastControlVersionUpdatedAt {
-                controlWatermark = max(retentionCutoff, lastControlVersionUpdatedAt.addingTimeInterval(-1))
+            let controlRows: [DeviceControlVersionRow]
+            if !isBootstrap, let cursor = lastControlVersionCursor {
+                controlRows = try await database.raw("""
+                    /* im_gateway_revocation_cache_control_versions_delta */
+                    SELECT user_id, device_id, latest_change_version, updated_at
+                    FROM \(unsafeRaw: schema).realtime_device_control_versions
+                    WHERE updated_at >= \(bind: retentionCutoff)
+                      AND (updated_at, user_id, device_id) > (\(bind: cursor.updatedAt), \(bind: cursor.userID), \(bind: cursor.deviceID))
+                    ORDER BY updated_at, user_id, device_id
+                    """).all(decoding: DeviceControlVersionRow.self)
             } else {
-                controlWatermark = retentionCutoff
+                controlRows = try await database.raw("""
+                    /* im_gateway_revocation_cache_control_versions */
+                    SELECT user_id, device_id, latest_change_version, updated_at
+                    FROM \(unsafeRaw: schema).realtime_device_control_versions
+                    WHERE updated_at >= \(bind: retentionCutoff)
+                    ORDER BY updated_at, user_id, device_id
+                    """).all(decoding: DeviceControlVersionRow.self)
             }
-            let controlRows = try await database.raw("""
-                /* im_gateway_revocation_cache_control_versions */
-                SELECT user_id, device_id, latest_change_version, updated_at
-                FROM \(unsafeRaw: schema).realtime_device_control_versions
-                WHERE updated_at >= \(bind: controlWatermark)
-                ORDER BY updated_at
-                """).all(decoding: DeviceControlVersionRow.self)
 
             for row in controlRows where row.latestChangeVersion < 0 {
                 throw GatewayAuthenticationError.corruptPersistenceState
@@ -509,8 +531,9 @@ public final class SessionRevocationFloorCache: Sendable {
                             updatedAt: row.updatedAt
                         )
                     }
-                    if schemaState.lastControlVersionUpdatedAt == nil || row.updatedAt > schemaState.lastControlVersionUpdatedAt! {
-                        schemaState.lastControlVersionUpdatedAt = row.updatedAt
+                    let rowCursor = ControlVersionCursor(updatedAt: row.updatedAt, userID: row.userID, deviceID: row.deviceID)
+                    if schemaState.lastControlVersionCursor == nil || schemaState.lastControlVersionCursor!.isBefore(rowCursor) {
+                        schemaState.lastControlVersionCursor = rowCursor
                     }
                 }
                 for (key, entry) in store.inProcessControlVersions where entry.updatedAt >= retentionCutoff {
