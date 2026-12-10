@@ -23,6 +23,15 @@ package struct RoomClusterRoutingSnapshot: Sendable {
         return descriptor.identity
     }
 
+    package func resolveCoreHost(hostID: ActorHostID, shardID: String) throws -> ActorHostIdentity {
+        guard accepting else { throw RoomCallFailure.notAccepted(.retired) }
+        guard let descriptor = descriptors[hostID], descriptor.isHealthy,
+              descriptor.accessibleShardIDs.contains(shardID), !suspended.contains(descriptor.identity) else {
+            throw RoomCallFailure.notAccepted(.unavailable)
+        }
+        return descriptor.identity
+    }
+
 }
 
 /// Lock scopes only capture/publish values; never run callbacks or suspend.

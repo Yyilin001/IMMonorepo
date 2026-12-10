@@ -11,7 +11,10 @@ public struct AdminRuntimeConfiguration: Sendable {
     public let gatewayProbeHost: String
     public let gatewayProbePort: Int
     public let accountsFile: String
-    public let roomStore: RoomShardStorageConfiguration
+    public let roomStores: [RoomShardStorageConfiguration]
+    public var roomStore: RoomShardStorageConfiguration { roomStores[0] }
+    public var roomShardIDs: Set<String> { Set(roomStores.map(\.shardID)) }
+
     public init(environment: any RuntimeEnvironment) throws {
         databaseURL = try requiredEnvironmentValue("IM_DATABASE_URL", environment: environment)
         databasePolicy = try .init(environment: environment)
@@ -31,8 +34,10 @@ public struct AdminRuntimeConfiguration: Sendable {
             throw GatewayRuntimeConfigurationError.invalid("IM_ADMIN_GATEWAY_PORT")
         }
         accountsFile = try requiredEnvironmentValue("IM_ADMIN_ACCOUNTS_FILE", environment: environment)
-        roomStore = try FixedShardSources.room(primaryURL: databaseURL,
-            json: environment.value(for: "IM_ROOM_SHARD_STORES_JSON"))
+        roomStores = try FixedShardSources.rooms(
+            primaryURL: databaseURL,
+            json: environment.value(for: "IM_ROOM_SHARD_STORES_JSON")
+        )
         try databasePolicy.validateConnectionBudget()
     }
 }

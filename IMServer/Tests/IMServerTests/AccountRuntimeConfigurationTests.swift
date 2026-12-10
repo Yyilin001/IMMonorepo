@@ -62,7 +62,7 @@ struct AccountRuntimeConfigurationTests {
         #expect(configuration.deviceRegistrationPolicy == expectedDeviceRegistrationPolicy)
     }
 
-    @Test("media owner routing requires user storage and counts every database pool")
+    @Test("media owner routing requires user storage, validates multi-shard selectors, and counts every database pool")
     func validatesMediaOwnerRegistry() throws {
         var configured = values
         configured.removeValue(forKey: "IM_USER_SHARD_STORES_JSON")
@@ -73,12 +73,18 @@ struct AccountRuntimeConfigurationTests {
             _ = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(configured))
         }
         configured["IM_USER_SHARD_STORES_JSON"] = #"[{"bucket":"users-primary","database_url":"postgres://im:password@db/im","schema":"im"}]"#
+        // Missing selector shard in IM_ROOM_SHARD_STORES_JSON must fail closed.
+        configured["IM_GROUP_ROOM_SHARD_ID"] = "room-missing"
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_ROOM_SHARD_STORES_JSON")) {
             try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(configured))
         }
-        configured["IM_ROOM_SHARD_STORES_JSON"] = #"[{"shard_id":"room-b","database_url":"postgres://im:password@db/im"}]"#
+        configured["IM_ROOM_SHARD_STORES_JSON"] = #"[{"shard_id":"room-a","database_url":"postgres://im:password@db/room_a"},{"shard_id":"room-b","database_url":"postgres://im:password@db/room_b"}]"#
+        configured["IM_DIRECT_ROOM_SHARD_ID"] = "room-a,room-b"
+        configured["IM_GROUP_ROOM_SHARD_ID"] = "room-b"
         let valid = try AccountRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(configured))
-        #expect(valid.fixedStorage.room.shardID == "room-b")
+        #expect(valid.fixedStorage.rooms.map(\.shardID) == ["room-a", "room-b"])
+        #expect(valid.fixedStorage.directRoomShardIDs == ["room-a", "room-b"])
+        #expect(valid.fixedStorage.groupRoomShardIDs == ["room-b"])
         #expect(valid.fixedStorage.user.bucket == "users-primary")
         configured["IM_DATABASE_MAX_TOTAL_CONNECTIONS"] = "15"
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")) {

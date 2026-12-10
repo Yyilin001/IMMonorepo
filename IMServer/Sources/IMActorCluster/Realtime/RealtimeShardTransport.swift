@@ -25,27 +25,82 @@ struct ShardDiscoveryRequest: Codable, Sendable {
     let membershipRevision: UInt64
 }
 
-/// Only the configured Core can advertise partitions. Gateway trust is checked separately.
-func realtimeOwnerDigest(roster: [String: String], fixedOwnerNodeID: String) throws -> Data {
-    guard let owner = roster[fixedOwnerNodeID] else { throw ActorAuthenticationError.invalidConfiguration }
+package func encodeRealtimeOwnerNodeIDs(_ allowedOwnerNodeIDs: Set<String>) throws -> String {
+    guard (1...64).contains(allowedOwnerNodeIDs.count),
+          allowedOwnerNodeIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 && !$0.contains(",") && $0.trimmingCharacters(in: .whitespacesAndNewlines) == $0 })
+    else {
+        throw ActorAuthenticationError.invalidConfiguration
+    }
+    return allowedOwnerNodeIDs.sorted().joined(separator: ",")
+}
+
+package func parseRealtimeOwnerNodeIDs(_ raw: String) throws -> Set<String> {
+    let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+    guard (1...64).contains(parts.count) else {
+        throw ActorAuthenticationError.invalidConfiguration
+    }
+    var result = Set<String>()
+    result.reserveCapacity(parts.count)
+    for part in parts {
+        let value = String(part)
+        guard !value.isEmpty,
+              value.utf8.count <= 128,
+              value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
+              result.insert(value).inserted
+        else {
+            throw ActorAuthenticationError.invalidConfiguration
+        }
+    }
+    return result
+}
+
+/// Only configured Room Core nodes can advertise partitions. Gateway trust is checked separately.
+func realtimeOwnerDigest(roster: [String: String], allowedOwnerNodeIDs: Set<String>) throws -> Data {
+    guard (1...64).contains(allowedOwnerNodeIDs.count) else {
+        throw ActorAuthenticationError.invalidConfiguration
+    }
+    let sortedOwners = allowedOwnerNodeIDs.sorted()
+    var services: [[String]] = []
+    services.reserveCapacity(sortedOwners.count)
+    for ownerNodeID in sortedOwners {
+        guard !ownerNodeID.isEmpty, !ownerNodeID.contains(","), let ownerService = roster[ownerNodeID] else {
+            throw ActorAuthenticationError.invalidConfiguration
+        }
+        services.append([ownerNodeID, ownerService])
+    }
     struct Binding: Encodable {
         let revision = 1
         let current: [String]
         let services: [[String]]
         let fixedOwnerNodeID: String
     }
-    let binding = Binding(current: [fixedOwnerNodeID], services: [[fixedOwnerNodeID, owner]], fixedOwnerNodeID: fixedOwnerNodeID)
+    let binding = Binding(
+        current: sortedOwners,
+        services: services,
+        fixedOwnerNodeID: sortedOwners.joined(separator: ",")
+    )
     return Data(SHA256.hash(data: try ActorProtobuf.encode(binding)))
+}
+
+func realtimeOwnerDigest(roster: [String: String], fixedOwnerNodeID: String) throws -> Data {
+    try realtimeOwnerDigest(roster: roster, allowedOwnerNodeIDs: parseRealtimeOwnerNodeIDs(fixedOwnerNodeID))
 }
 
 func verifyShardDiscoveryRequest(_ packet: ActorSignedPacket, trust: ActorTrustStore,
     recipient: GatewayRealtimeIdentity, roster: [String: String], rosterDigest: Data, membershipRevision: UInt64) throws -> ShardDiscoveryRequest {
     let (request, trusted) = try trust.verify(packet, as: ShardDiscoveryRequest.self, maximumBytes: 16_384)
-    try trust.validateRealtimeReceiver(request.requester)
+    guard trusted.permissions.contains(.realtimePublish) || trusted.permissions.contains(.realtimeReceive) else {
+        throw ActorAuthenticationError.forbidden
+    }
     guard membershipRevision > 0, request.membershipRevision == membershipRevision,
           request.recipientNodeID == recipient.nodeID, request.rosterDigest == rosterDigest,
-          roster[request.requester.nodeID] == request.requester.serviceID,
           trusted.serviceID.rawValue == request.requester.serviceID else { throw ActorAuthenticationError.wrongRecipient }
+    guard trusted.gatewayNodeIDs.contains(request.requester.nodeID) || trusted.serviceID.rawValue == request.requester.nodeID else {
+        throw ActorAuthenticationError.forbidden
+    }
+    if let expectedServiceID = roster[request.requester.nodeID], expectedServiceID != request.requester.serviceID {
+        throw ActorAuthenticationError.wrongRecipient
+    }
     return request
 }
 
@@ -225,13 +280,13 @@ public actor RealtimeShardTransportHandle: RealtimeShardTransport {
         let timer: Task<Void, Never>
     }
     private var resolutionWaiters: [UUID: ResolutionWaiter] = [:]
-    private let fixedOwnerNodeID: String
+    private let allowedOwnerNodeIDs: Set<String>
     init(system: IMActorSystem, identity: GatewayRealtimeIdentity, trust: ActorTrustStore, signer: ActorSigningIdentity, rosterDigest: Data, membershipRevision: UInt64, qualification: ActorServiceQualification,
          peers: [RealtimeShardDiscoveryPeer], sender: RealtimeShardSender,
          endpoint: RealtimeShardEndpoint, inbound: RealtimeShardInbound,
          publisher: RealtimeShardPublisher, beacon: RealtimeShardDiscoveryBeacon, resolutionTimeout: Duration,
-         fixedOwnerNodeID: String) {
-        self.fixedOwnerNodeID = fixedOwnerNodeID
+         allowedOwnerNodeIDs: Set<String>) {
+        self.allowedOwnerNodeIDs = allowedOwnerNodeIDs
         self.serviceQualification = qualification; self.signer = signer; self.rosterDigest = rosterDigest; self.membershipRevision = membershipRevision
         self.system = system; self.identity = identity; self.trust = trust; self.peers = peers; self.resolutionTimeout = resolutionTimeout
         self.sender = sender; self.endpoint = endpoint; self.inbound = inbound
@@ -259,7 +314,7 @@ public actor RealtimeShardTransportHandle: RealtimeShardTransport {
     private func workerFinished() { worker = nil }
     public func installPartitions(_ values: [RealtimeShardLeaseAdvertisement]) async throws {
         guard !stopped else { throw ActorAuthenticationError.overloaded }
-        guard values.isEmpty || (fixedOwnerNodeID == identity.nodeID && serviceQualification.snapshot() != nil) else {
+        guard values.isEmpty || (allowedOwnerNodeIDs.contains(identity.nodeID) && serviceQualification.snapshot() != nil) else {
             throw ActorAuthenticationError.forbidden
         }
         try await publisher.install(values, membershipRevision: membershipRevision)
@@ -273,7 +328,7 @@ public actor RealtimeShardTransportHandle: RealtimeShardTransport {
             throw ActorAuthenticationError.invalidConfiguration
         }
         let additions = proposed.filter { !peers.contains($0) }
-        guard Set(gateways.map { $0.serviceID.rawValue }) == Set(proposed.filter { $0.nodeID != fixedOwnerNodeID }.map(\.serviceID)),
+        guard Set(gateways.map { $0.serviceID.rawValue }) == Set(proposed.filter { !allowedOwnerNodeIDs.contains($0.nodeID) }.map(\.serviceID)),
               additions.allSatisfy({ peer in
                   guard let id = try? ActorServiceID(peer.serviceID) else { return false }
                   return peer.nodeID == peer.serviceID && (try? trust.configuredService(id)) == nil
@@ -371,7 +426,7 @@ public actor RealtimeShardTransportHandle: RealtimeShardTransport {
         pollGeneration += 1
         let generation = pollGeneration
         let system = system, trust = trust, signer = signer, localIdentity = identity, rosterDigest = rosterDigest
-        let membershipRevision = membershipRevision, fixedOwnerNodeID = fixedOwnerNodeID
+        let membershipRevision = membershipRevision, allowedOwnerNodeIDs = allowedOwnerNodeIDs
         // Rotating the bounded pass prevents an unavailable prefix in a large
         // roster from excluding the same later peers on every budget expiry.
         let peers = Array(self.peers[peerCursor...] + self.peers[..<peerCursor])
@@ -407,7 +462,7 @@ public actor RealtimeShardTransportHandle: RealtimeShardTransport {
                                       advertisement.endpointID.node == beacon.id.node,
                                       beacon.id.node.endpoint.host == peer.address, beacon.id.node.endpoint.port == peer.port,
                                       advertisement.partitions.count <= 256,
-                                      advertisement.partitions.isEmpty || fixedOwnerNodeID == peer.nodeID,
+                                      advertisement.partitions.isEmpty || allowedOwnerNodeIDs.contains(peer.nodeID),
                                       Set(advertisement.partitions.map { $0.token.partitionID }).count == advertisement.partitions.count else { throw ActorAuthenticationError.wrongRecipient }
                                 // Preserve the exact opaque bytes bound by the host. Re-encoding
                                 // the ActorID is unnecessary and would replace the signed byte identity.
@@ -623,15 +678,16 @@ func buildRealtimeShardTransport(system: IMActorSystem, identity: GatewayRealtim
     address: String, port: Int, signer: ActorSigningIdentity, trust: ActorTrustStore,
     serving: any RealtimeShardServing, serviceOwnerAccess: [ActorServiceID: Set<String>],
     discoveryPeers: [RealtimeShardDiscoveryPeer], limits: RealtimeTransportLimits,
-    serviceQualification: ActorServiceQualification, fixedOwnerNodeID: String) throws -> RealtimeShardTransportHandle {
+    serviceQualification: ActorServiceQualification, allowedOwnerNodeIDs: Set<String>) throws -> RealtimeShardTransportHandle {
     guard identity.serviceID == signer.serviceID.rawValue, !serviceOwnerAccess.isEmpty,
+          (1...64).contains(allowedOwnerNodeIDs.count),
           discoveryPeers.count <= 64, Set(discoveryPeers.map(\.nodeID)).count == discoveryPeers.count,
           discoveryPeers.allSatisfy({ !$0.nodeID.isEmpty && !$0.serviceID.isEmpty && !$0.address.isEmpty && (1...65_535).contains($0.port) }) else { throw ActorAuthenticationError.invalidConfiguration }
     try trust.validateRealtimeReceiver(identity)
     try trust.validateRealtimeRoster(discoveryPeers, local: identity, address: address, port: port)
     guard serviceQualification.localNodeID == identity.nodeID else { throw ActorAuthenticationError.invalidConfiguration }
     let roster = Dictionary(uniqueKeysWithValues: discoveryPeers.map { ($0.nodeID, $0.serviceID) })
-    let digest = try realtimeOwnerDigest(roster: roster, fixedOwnerNodeID: fixedOwnerNodeID)
+    let digest = try realtimeOwnerDigest(roster: roster, allowedOwnerNodeIDs: allowedOwnerNodeIDs)
     let inbound = RealtimeShardInbound(identity: identity, signer: signer, trust: trust, serving: serving,
         serviceOwnerAccess: serviceOwnerAccess, limits: limits, diagnostic: { stage in
             system.log.warning("Realtime shard authentication rejected", metadata: ["realtime/authentication_stage": "\(stage)"])
@@ -647,5 +703,19 @@ func buildRealtimeShardTransport(system: IMActorSystem, identity: GatewayRealtim
         sender: try RealtimeShardSender(system: system, signer: signer, trust: trust, limits: limits, incarnation: identity.incarnationID,
             initialReference: .init(identity: identity, endpointReference: endpointReference, address: address, port: port)),
         endpoint: endpoint, inbound: inbound, publisher: publisher, beacon: beacon, resolutionTimeout: limits.callTimeout,
-        fixedOwnerNodeID: fixedOwnerNodeID)
+        allowedOwnerNodeIDs: allowedOwnerNodeIDs)
+}
+
+func buildRealtimeShardTransport(system: IMActorSystem, identity: GatewayRealtimeIdentity,
+    address: String, port: Int, signer: ActorSigningIdentity, trust: ActorTrustStore,
+    serving: any RealtimeShardServing, serviceOwnerAccess: [ActorServiceID: Set<String>],
+    discoveryPeers: [RealtimeShardDiscoveryPeer], limits: RealtimeTransportLimits,
+    serviceQualification: ActorServiceQualification, fixedOwnerNodeID: String) throws -> RealtimeShardTransportHandle {
+    try buildRealtimeShardTransport(
+        system: system, identity: identity, address: address, port: port,
+        signer: signer, trust: trust, serving: serving,
+        serviceOwnerAccess: serviceOwnerAccess, discoveryPeers: discoveryPeers,
+        limits: limits, serviceQualification: serviceQualification,
+        allowedOwnerNodeIDs: parseRealtimeOwnerNodeIDs(fixedOwnerNodeID)
+    )
 }

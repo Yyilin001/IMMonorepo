@@ -9,7 +9,15 @@ import SQLKit
 /// acquires an account-owned retention and download reference, without copying the blob.
 public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
     private let database: any Database
-    public init(database: any Database) { self.database = database }
+    private let wakePublisher: any UserSyncWakePublishing
+
+    public init(
+        database: any Database,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
+        self.database = database
+        self.wakePublisher = wakePublisher
+    }
 
     private func sql(_ db: any Database) throws -> any SQLDatabase {
         guard let sql = db as? any SQLDatabase else { throw FavoriteStoreError.corrupt }
@@ -38,12 +46,12 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
     public func create(account: UserID, id: UUID, source: FavoriteSource) async throws -> FavoriteSnapshot {
         guard let owner = account.uuidValue, let room = source.roomID.uuidValue, let message = source.messageID.uuidValue,
               source.revision > 0, source.revision <= UInt64(Int64.max) else { throw FavoriteStoreError.invalid }
-        return try await database.transaction { db in
+        let (snapshot, committedSequence): (FavoriteSnapshot, UInt64?) = try await database.transaction { db in
             let sql = try self.sql(db)
             try await lock(owner, id, sql)
             if let existing = try await fetch(owner, id, sql) {
                 guard existing.source == source else { throw FavoriteStoreError.changed }
-                return existing
+                return (existing, nil)
             }
             // Room mutations acquire the room row first. Read visibility after acquiring
             // the shared lock so edits, ordinary withdrawal and membership cannot interleave.
@@ -111,9 +119,13 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
                 guard let media = asset.mediaID.uuidValue else { throw FavoriteStoreError.corrupt }
                 try await sql.raw("INSERT INTO im.account_favorite_assets(account_id,favorite_id,ordinal,media_id) VALUES(\(bind: owner),\(bind: id),\(bind: ordinal),\(bind: media))").run()
             }
-            try await append(owner, .init(id: id, snapshot: snapshot), sql)
-            return snapshot
+            let sequence = try await append(owner, .init(id: id, snapshot: snapshot), sql)
+            return (snapshot, sequence)
         }
+        if let committedSequence {
+            await wakePublisher.notifyCommitted(userID: account, highWatermark: committedSequence)
+        }
+        return snapshot
     }
 
     private func retainedAssets(room: UUID, message: UUID, sql: any SQLDatabase) async throws -> [FavoriteAttachment] {
@@ -136,7 +148,7 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
 
     public func remove(account: UserID, id: UUID) async throws {
         guard let owner = account.uuidValue else { throw FavoriteStoreError.invalid }
-        try await database.transaction { db in
+        let committedSequence: UInt64? = try await database.transaction { db in
             let sql = try self.sql(db)
             try await lock(owner, id, sql)
             let row = try await sql.raw("""
@@ -144,9 +156,12 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
                 ON CONFLICT(account_id,favorite_id) DO UPDATE SET payload=NULL,saved_at_ms=NULL
                 WHERE account_favorite_snapshots.payload IS NOT NULL RETURNING 1::bigint AS value
                 """).first(decoding: Counter.self)
-            guard row != nil else { return }
+            guard row != nil else { return nil }
             try await sql.raw("DELETE FROM im.account_favorite_assets WHERE account_id=\(bind: owner) AND favorite_id=\(bind: id)").run()
-            try await append(owner, .init(id: id, snapshot: nil), sql)
+            return try await append(owner, .init(id: id, snapshot: nil), sql)
+        }
+        if let committedSequence {
+            await wakePublisher.notifyCommitted(userID: account, highWatermark: committedSequence)
         }
     }
 
@@ -178,7 +193,7 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
         return .init(items: items, next: cursor, watermark: watermark)
     }
 
-    private func append(_ owner: UUID, _ change: FavoriteSnapshotChange, _ sql: any SQLDatabase) async throws {
+    private func append(_ owner: UUID, _ change: FavoriteSnapshotChange, _ sql: any SQLDatabase) async throws -> UInt64 {
         var wire = IMPersonalSyncPayload()
         wire.favoriteSnapshot = try RealtimeWirePrimitivesCodec.encode(favoriteChange: change)
         let syncPayloadData = try wire.serializedDeterministicData()
@@ -193,9 +208,10 @@ public struct PostgresAccountFavoriteStore: AccountFavoriteStore {
                 RETURNING next_sequence
             ) INSERT INTO im.user_sync_log(user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at)
             SELECT \(bind: owner),next_sequence,\(bind: UUID()),'favorite_snapshot',\(bind: syncPayloadData),clock_timestamp() FROM reserved
-            RETURNING user_sync_sequence
-            """).first()
-        guard row != nil else { throw FavoriteStoreError.corrupt }
+            RETURNING user_sync_sequence AS value
+            """).first(decoding: Counter.self)
+        guard let row, row.value > 0 else { throw FavoriteStoreError.corrupt }
+        return UInt64(row.value)
     }
     private struct Body: Decodable { let revision: Int64; let text, entities, title, sender: String; let sent: Date; let reply: UUID? }
     private struct Mention: Decodable { let target: UUID? }

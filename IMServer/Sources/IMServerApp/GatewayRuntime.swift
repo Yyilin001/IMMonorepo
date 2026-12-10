@@ -92,7 +92,7 @@ enum GatewayRuntime {
             // The same process identity tags SQL sessions and Room activation.
             let actorConfiguration = try RoomActorApplicationConfiguration(
                 environment: environment, hostsRooms: nil,
-                configuredShardIDs: [configuration.fixedStorage.room.shardID],
+                configuredShardIDs: configuration.fixedStorage.roomShardIDs,
                 batchWaitMilliseconds: Int64(max(configuration.roomTurnBatchMaximumDelayMilliseconds,
                     configuration.readReceiptBatchMaximumDelayMilliseconds)))
             return (configuration, actorConfiguration, try ResourceRuntimeConfiguration(environment: environment))

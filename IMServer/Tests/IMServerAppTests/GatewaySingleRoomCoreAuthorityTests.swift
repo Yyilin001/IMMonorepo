@@ -10,7 +10,7 @@ import Synchronization
 import Testing
 @testable import IMServerApp
 
-@Suite("Single Room Core writer lease & automatic takeover", .serialized)
+@Suite("Per-shard Room Core writer lease & automatic takeover", .serialized)
 struct GatewaySingleRoomCoreAuthorityTests {
     @Test("ActorServiceQualification tracks monotonic lease renewals and permanently latches on expiry")
     func qualificationMonotonicLeaseAndExpiryLatch() async throws {
@@ -36,8 +36,8 @@ struct GatewaySingleRoomCoreAuthorityTests {
         #expect(qualification.snapshot() == nil)
     }
 
-    @Test("LeasePolicy rejects unsafe renewal, margin and takeover relationships")
-    func leasePolicyValidation() throws {
+    @Test("LeasePolicy and per-shard advisoryLockObjectID derivation")
+    func leasePolicyAndAdvisoryLockDerivation() throws {
         try GatewaySingleRoomCoreAuthority.LeasePolicy.default.validate()
         let invalidPolicies: [GatewaySingleRoomCoreAuthority.LeasePolicy] = [
             .init(leaseDuration: .milliseconds(400), renewalInterval: .milliseconds(100), safetyMargin: .milliseconds(100), takeoverTimeout: .seconds(2)),
@@ -50,6 +50,19 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 try bad.validate()
             }
         }
+
+        var objectIDs = Set<Int32>()
+        var hasPositive = false
+        var hasNegative = false
+        for index in 0..<64 {
+            let shardID = String(format: "rooms-%02d", index)
+            let lockID = GatewaySingleRoomCoreAuthority.advisoryLockObjectID(for: shardID)
+            #expect(lockID == GatewaySingleRoomCoreAuthority.advisoryLockObjectID(for: shardID))
+            #expect(objectIDs.insert(lockID).inserted)
+            if lockID >= 0 { hasPositive = true } else { hasNegative = true }
+        }
+        #expect(hasPositive)
+        #expect(hasNegative)
     }
 
     @Test("Active writer renews past initial TTL, blocks contenders, and hands off immediately on release",
@@ -57,6 +70,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
           .enabled(if: Self.configuredTestDatabaseURL != nil))
     func activeRenewalAndGracefulHandoff() async throws {
         try await withAuthorityDatabase { context in
+            let shardID = "rooms-primary"
             let fastLease = GatewaySingleRoomCoreAuthority.LeasePolicy(
                 leaseDuration: .milliseconds(1_200),
                 renewalInterval: .milliseconds(200),
@@ -69,8 +83,25 @@ struct GatewaySingleRoomCoreAuthorityTests {
             let firstQualification = try ActorServiceQualification(localNodeID: "core-1")
             let lostCount = Mutex(0)
 
+            for invalidShardID in ["", "   ", String(repeating: "s", count: 129)] {
+                await #expect(throws: GatewaySingleRoomCoreAuthority.StartupError.invalidLeasePolicy) {
+                    _ = try await GatewaySingleRoomCoreAuthority.acquire(
+                        url: context.url,
+                        roomShardID: invalidShardID,
+                        identity: first,
+                        eventLoop: context.eventLoop,
+                        policy: context.policy,
+                        leasePolicy: fastLease,
+                        qualification: .standalone(),
+                        logger: context.logger,
+                        onAuthorityLost: {}
+                    )
+                }
+            }
+
             let active = try await GatewaySingleRoomCoreAuthority.acquire(
                 url: context.url,
+                roomShardID: shardID,
                 identity: first,
                 eventLoop: context.eventLoop,
                 policy: context.policy,
@@ -80,16 +111,18 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 onAuthorityLost: { lostCount.withLock { $0 += 1 } }
             )
             do {
+                #expect(active.roomShardID == shardID)
                 #expect(active.epoch == 1)
                 // Survive well beyond the initial 1.2s TTL via automatic renewals.
                 try await Task.sleep(for: .milliseconds(1_600))
                 #expect(firstQualification.snapshot() != nil)
                 #expect(lostCount.withLock { $0 } == 0)
 
-                // Competing writer must fail fast while the active writer holds a live lease.
+                // Competing writer on the same shard must fail fast while the active writer holds a live lease.
                 await #expect(throws: GatewaySingleRoomCoreAuthority.StartupError.writerAlreadyRunning) {
                     let unexpected = try await GatewaySingleRoomCoreAuthority.acquire(
                         url: context.url,
+                        roomShardID: shardID,
                         identity: second,
                         eventLoop: context.eventLoop,
                         policy: context.policy,
@@ -109,12 +142,13 @@ struct GatewaySingleRoomCoreAuthorityTests {
 
             let cleared = try await context.inspector.query("""
                 SELECT epoch = 1 AND incarnation IS NULL AND lease_expires_at IS NULL
-                FROM im.room_core_writer WHERE singleton
+                FROM im.room_core_writer WHERE room_shard_id = \(shardID)
                 """, logger: context.logger).collect().map { try $0.decode(Bool.self) }
             #expect(cleared == [true])
 
             let successor = try await GatewaySingleRoomCoreAuthority.acquire(
                 url: context.url,
+                roomShardID: shardID,
                 identity: second,
                 eventLoop: context.eventLoop,
                 policy: context.policy,
@@ -133,6 +167,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
           .enabled(if: Self.configuredTestDatabaseURL != nil))
     func transientControlConnectionDropSelfHeals() async throws {
         try await withAuthorityDatabase { context in
+            let shardID = "rooms-primary"
             let fastLease = GatewaySingleRoomCoreAuthority.LeasePolicy(
                 leaseDuration: .milliseconds(1_800),
                 renewalInterval: .milliseconds(200),
@@ -145,6 +180,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
 
             let authority = try await GatewaySingleRoomCoreAuthority.acquire(
                 url: context.url,
+                roomShardID: shardID,
                 identity: identity,
                 eventLoop: context.eventLoop,
                 policy: context.policy,
@@ -181,7 +217,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
                        AND incarnation = \(identity.incarnationID)
                        AND backend_pid = \(newPID)
                        AND lease_expires_at > clock_timestamp()
-                    FROM im.room_core_writer WHERE singleton
+                    FROM im.room_core_writer WHERE room_shard_id = \(shardID)
                     """, logger: context.logger).collect().map { try $0.decode(Bool.self) }
                 #expect(rowMatches == [true])
 
@@ -193,11 +229,19 @@ struct GatewaySingleRoomCoreAuthorityTests {
         }
     }
 
-    @Test("Crashed writer and hung advisory-lock zombie are automatically settled and superseded",
+    @Test("Crashed writer and hung advisory-lock zombie (including negative Int32 lock hash) are automatically settled and superseded",
           .timeLimit(.minutes(1)),
           .enabled(if: Self.configuredTestDatabaseURL != nil))
     func automaticTakeoverAfterCrashAndHungZombie() async throws {
         try await withAuthorityDatabase { context in
+            // Pick a shard whose SHA-256 advisoryLockObjectID is negative Int32 to exercise signed->oid pg_locks matching!
+            let shardID: String = (0..<64)
+                .map { String(format: "rooms-%02d", $0) }
+                .first(where: { GatewaySingleRoomCoreAuthority.advisoryLockObjectID(for: $0) < 0 }) ?? "rooms-primary"
+            let lockClassID = GatewaySingleRoomCoreAuthority.advisoryLockClassID
+            let lockObjectID = GatewaySingleRoomCoreAuthority.advisoryLockObjectID(for: shardID)
+            #expect(lockObjectID < 0)
+
             let fastLease = GatewaySingleRoomCoreAuthority.LeasePolicy(
                 leaseDuration: .milliseconds(1_200),
                 renewalInterval: .milliseconds(200),
@@ -220,20 +264,18 @@ struct GatewaySingleRoomCoreAuthorityTests {
             )
             do {
                 _ = try await context.inspector.query("""
-                    UPDATE im.room_core_writer
-                    SET epoch = 1,
-                        host_id = \(crashed.hostID.rawValue),
-                        incarnation = \(crashed.incarnationID),
-                        backend_pid = 999999,
-                        backend_start = 'crashed-backend',
-                        lease_expires_at = clock_timestamp() + INTERVAL '350 milliseconds',
-                        updated_at = clock_timestamp()
-                    WHERE singleton
+                    INSERT INTO im.room_core_writer (
+                        room_shard_id, epoch, host_id, incarnation, backend_pid, backend_start, lease_expires_at, updated_at
+                    ) VALUES (
+                        \(shardID), 1, \(crashed.hostID.rawValue), \(crashed.incarnationID), 999999, 'crashed-backend',
+                        clock_timestamp() + INTERVAL '350 milliseconds', clock_timestamp()
+                    )
                     """, logger: context.logger).collect()
 
                 let successorIdentity = ActorHostIdentity(hostID: hostID, incarnationID: UUID())
                 let successor = try await GatewaySingleRoomCoreAuthority.acquire(
                     url: context.url,
+                    roomShardID: shardID,
                     identity: successorIdentity,
                     eventLoop: context.eventLoop,
                     policy: context.policy,
@@ -255,7 +297,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
             }
             try? await lingeringWorker.close()
 
-            // 2. Simulate a hung/zombie writer: half-open TCP socket still holds advisory lock (1229805106, 1)
+            // 2. Simulate a hung/zombie writer: half-open TCP socket still holds advisory lock (lockClassID, lockObjectID)
             //    in PostgreSQL while its TTL lease has expired, and verify automatic eviction + takeover.
             let zombieIdentity = ActorHostIdentity(hostID: hostID, incarnationID: UUID())
             var zombieConfig = try SQLPostgresConfiguration(url: context.url).coreConfiguration
@@ -269,8 +311,9 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 logger: context.logger
             )
             do {
-                let locked = try await zombieConnection.query("SELECT pg_try_advisory_lock(1229805106, 1)", logger: context.logger)
-                    .collect().map { try $0.decode(Bool.self) }
+                let locked = try await zombieConnection.query("""
+                    SELECT pg_try_advisory_lock(\(lockClassID), \(lockObjectID))
+                    """, logger: context.logger).collect().map { try $0.decode(Bool.self) }
                 #expect(locked == [true])
                 let zombieBackend = try #require(try await zombieConnection.query("""
                     SELECT pg_backend_pid(), backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()
@@ -285,7 +328,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
                         backend_start = \(zombieBackend.1),
                         lease_expires_at = clock_timestamp() - INTERVAL '100 milliseconds',
                         updated_at = clock_timestamp()
-                    WHERE singleton
+                    WHERE room_shard_id = \(shardID)
                     """, logger: context.logger).collect()
 
                 let thirdIdentity = ActorHostIdentity(hostID: hostID, incarnationID: UUID())
@@ -293,6 +336,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 let thirdLost = Mutex(0)
                 let third = try await GatewaySingleRoomCoreAuthority.acquire(
                     url: context.url,
+                    roomShardID: shardID,
                     identity: thirdIdentity,
                     eventLoop: context.eventLoop,
                     policy: context.policy,
@@ -308,7 +352,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 _ = try await context.inspector.query("""
                     UPDATE im.room_core_writer
                     SET host_id = NULL, incarnation = NULL, backend_pid = NULL, backend_start = NULL, lease_expires_at = NULL
-                    WHERE singleton
+                    WHERE room_shard_id = \(shardID)
                     """, logger: context.logger).collect()
                 for _ in 0..<40 {
                     if thirdQualification.snapshot() == nil && thirdLost.withLock({ $0 }) == 1 {
@@ -326,6 +370,160 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 throw error
             }
             try? await zombieConnection.close()
+        }
+    }
+
+    @Test("Co-located shards rooms-00 and rooms-01 on the same PostgreSQL database acquire, renew, and fail over independently",
+          .timeLimit(.minutes(1)),
+          .enabled(if: Self.configuredTestDatabaseURL != nil))
+    func colocatedShardsAcquireRenewAndFailOverIndependently() async throws {
+        try await withAuthorityDatabase { context in
+            let fastLease = GatewaySingleRoomCoreAuthority.LeasePolicy(
+                leaseDuration: .milliseconds(1_400),
+                renewalInterval: .milliseconds(200),
+                safetyMargin: .milliseconds(300),
+                takeoverTimeout: .seconds(5)
+            )
+            let hostA1 = ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+            let hostB1 = ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+            let qualA1 = try ActorServiceQualification(localNodeID: "core-a")
+            let qualB1 = try ActorServiceQualification(localNodeID: "core-b")
+            let lostA1 = Mutex(0)
+            let lostB1 = Mutex(0)
+
+            let shard0 = try await GatewaySingleRoomCoreAuthority.acquire(
+                url: context.url,
+                roomShardID: "rooms-00",
+                identity: hostA1,
+                eventLoop: context.eventLoop,
+                policy: context.policy,
+                leasePolicy: fastLease,
+                qualification: qualA1,
+                logger: context.logger,
+                onAuthorityLost: { lostA1.withLock { $0 += 1 } }
+            )
+            let shard1 = try await GatewaySingleRoomCoreAuthority.acquire(
+                url: context.url,
+                roomShardID: "rooms-01",
+                identity: hostB1,
+                eventLoop: context.eventLoop,
+                policy: context.policy,
+                leasePolicy: fastLease,
+                qualification: qualB1,
+                logger: context.logger,
+                onAuthorityLost: { lostB1.withLock { $0 += 1 } }
+            )
+            do {
+                #expect(shard0.epoch == 1)
+                #expect(shard1.epoch == 1)
+                let shard1OriginalPID = try #require(shard1.currentControlBackendPID)
+
+                // Both co-located shards renew independently past initial TTL.
+                try await Task.sleep(for: .milliseconds(1_600))
+                #expect(qualA1.snapshot() != nil)
+                #expect(qualB1.snapshot() != nil)
+                #expect(lostA1.withLock { $0 } == 0)
+                #expect(lostB1.withLock { $0 } == 0)
+
+                // Release shard0 and simulate a zombie holding rooms-00's advisory lock,
+                // then fail over rooms-00 while rooms-01 stays completely undisturbed!
+                try await shard0.release()
+
+                let zombie0Identity = ActorHostIdentity(hostID: hostA1.hostID, incarnationID: UUID())
+                var zombie0Config = try SQLPostgresConfiguration(url: context.url).coreConfiguration
+                zombie0Config.options.additionalStartupParameters.append(
+                    ("application_name", ActorPostgresSessionIdentity.applicationName(zombie0Identity))
+                )
+                let zombie0Conn = try await PostgresConnection.connect(
+                    on: context.eventLoop,
+                    configuration: zombie0Config,
+                    id: 95,
+                    logger: context.logger
+                )
+                do {
+                    let lock0 = GatewaySingleRoomCoreAuthority.advisoryLockObjectID(for: "rooms-00")
+                    let locked = try await zombie0Conn.query("""
+                        SELECT pg_try_advisory_lock(\(GatewaySingleRoomCoreAuthority.advisoryLockClassID), \(lock0))
+                        """, logger: context.logger).collect().map { try $0.decode(Bool.self) }
+                    #expect(locked == [true])
+                    let zBackend = try #require(try await zombie0Conn.query("""
+                        SELECT pg_backend_pid(), backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()
+                        """, logger: context.logger).collect().map { try $0.decode((Int32, String).self) }.first)
+
+                    _ = try await context.inspector.query("""
+                        UPDATE im.room_core_writer
+                        SET epoch = 1,
+                            host_id = \(zombie0Identity.hostID.rawValue),
+                            incarnation = \(zombie0Identity.incarnationID),
+                            backend_pid = \(zBackend.0),
+                            backend_start = \(zBackend.1),
+                            lease_expires_at = clock_timestamp() - INTERVAL '50 milliseconds',
+                            updated_at = clock_timestamp()
+                        WHERE room_shard_id = 'rooms-00'
+                        """, logger: context.logger).collect()
+
+                    let hostA2 = ActorHostIdentity(hostID: hostA1.hostID, incarnationID: UUID())
+                    let shard0Successor = try await GatewaySingleRoomCoreAuthority.acquire(
+                        url: context.url,
+                        roomShardID: "rooms-00",
+                        identity: hostA2,
+                        eventLoop: context.eventLoop,
+                        policy: context.policy,
+                        leasePolicy: fastLease,
+                        qualification: .standalone(),
+                        logger: context.logger,
+                        onAuthorityLost: {}
+                    )
+                    #expect(shard0Successor.epoch == 2)
+                    // Verify rooms-01 was not evicted, killed, or disturbed at all!
+                    #expect(qualB1.snapshot() != nil)
+                    #expect(lostB1.withLock { $0 } == 0)
+                    #expect(shard1.currentControlBackendPID == shard1OriginalPID)
+                    try await shard0Successor.release()
+                } catch {
+                    try? await zombie0Conn.close()
+                    throw error
+                }
+                try? await zombie0Conn.close()
+                try await shard1.release()
+
+                // Also verify a single Core process hosting BOTH rooms-00 and rooms-01 on the same DB.
+                let multiShardHost = ActorHostIdentity(hostID: .init(uuid: UUID()), incarnationID: UUID())
+                let hosted0Qual = try ActorServiceQualification(localNodeID: "core-multi")
+                let hosted1Qual = try ActorServiceQualification(localNodeID: "core-multi")
+                let hosted0 = try await GatewaySingleRoomCoreAuthority.acquire(
+                    url: context.url,
+                    roomShardID: "rooms-00",
+                    identity: multiShardHost,
+                    eventLoop: context.eventLoop,
+                    policy: context.policy,
+                    leasePolicy: fastLease,
+                    qualification: hosted0Qual,
+                    logger: context.logger,
+                    onAuthorityLost: {}
+                )
+                let hosted0PID = try #require(hosted0.currentControlBackendPID)
+                let hosted1 = try await GatewaySingleRoomCoreAuthority.acquire(
+                    url: context.url,
+                    roomShardID: "rooms-01",
+                    identity: multiShardHost,
+                    eventLoop: context.eventLoop,
+                    policy: context.policy,
+                    leasePolicy: fastLease,
+                    qualification: hosted1Qual,
+                    logger: context.logger,
+                    onAuthorityLost: {}
+                )
+                #expect(hosted0.epoch == 3)
+                #expect(hosted1.epoch == 2)
+                #expect(hosted0.currentControlBackendPID == hosted0PID)
+                try await hosted1.release()
+                try await hosted0.release()
+            } catch {
+                try? await shard0.release()
+                try? await shard1.release()
+                throw error
+            }
         }
     }
 
@@ -380,7 +578,7 @@ struct GatewaySingleRoomCoreAuthorityTests {
                 _ = try await inspector.query("CREATE SCHEMA im", logger: logger).collect()
                 _ = try await inspector.query("""
                     CREATE TABLE im.room_core_writer (
-                        singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                        room_shard_id text PRIMARY KEY CONSTRAINT room_core_writer_shard_id_check CHECK (octet_length(btrim(room_shard_id)) BETWEEN 1 AND 128),
                         epoch bigint NOT NULL DEFAULT 0 CHECK (epoch BETWEEN 0 AND 2147483647),
                         host_id text CONSTRAINT room_core_writer_host_id_check CHECK (host_id IS NULL OR octet_length(host_id) BETWEEN 1 AND 128),
                         incarnation uuid,
@@ -394,13 +592,8 @@ struct GatewaySingleRoomCoreAuthorityTests {
                         )
                     )
                     """, logger: logger).collect()
-                _ = try await inspector.query("INSERT INTO im.room_core_writer DEFAULT VALUES", logger: logger).collect()
             } else {
-                _ = try await inspector.query("""
-                    UPDATE im.room_core_writer
-                    SET epoch = 0, host_id = NULL, incarnation = NULL, backend_pid = NULL, backend_start = NULL, lease_expires_at = NULL, updated_at = clock_timestamp()
-                    WHERE singleton
-                    """, logger: logger).collect()
+                _ = try await inspector.query("DELETE FROM im.room_core_writer", logger: logger).collect()
             }
 
             try await body(.init(

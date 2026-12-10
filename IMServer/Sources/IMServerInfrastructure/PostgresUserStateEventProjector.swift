@@ -8,13 +8,19 @@ import SQLKit
 public struct PostgresUserStateEventProjector: UserStateEventProjecting {
     let database: any Database
     let schema: String
+    let wakePublisher: any UserSyncWakePublishing
 
-    public init(database: any Database, schema: String = "im") throws {
+    public init(
+        database: any Database,
+        schema: String = "im",
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) throws {
         guard schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
             throw UserStateEventError.invalidEvent
         }
         self.database = database
         self.schema = schema
+        self.wakePublisher = wakePublisher
     }
 
     /// 接收回执保留在日志压缩之外，响应丢失或源端确认失败不会再次分配序号。
@@ -39,7 +45,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
         guard let user = event.userID.uuidValue, let source = event.sourceEventID.uuidValue else {
             throw UserStateEventError.invalidEvent
         }
-        return try await database.transaction { transaction in
+        let (projection, didInsert): (UserStateEventProjection, Bool) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw UserStateEventError.corruptPersistenceState }
             // 只与其他账号写入串行；快照消费者从不持有这条序号行。
             try await sql.raw("""
@@ -74,7 +80,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
                     """).first(decoding: UserStateEventReceiptRow.self), let sequence = prior.sequence, sequence > 0
                 else { throw UserStateEventError.corruptPersistenceState }
                 guard prior.matches else { throw UserStateEventError.identityConflict }
-                return UserStateEventProjection(sequence: UInt64(sequence), payload: prior.projectionPayload)
+                return (UserStateEventProjection(sequence: UInt64(sequence), payload: prior.projectionPayload), false)
             }
             let sequence: Int64
             guard let row = try await sql.raw("""
@@ -108,8 +114,12 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
                 WHERE user_id = \(bind: user) AND source_event_id = \(bind: source)
                   AND projection_kind = \(bind: event.kind.rawValue)
                 """).run()
-            return UserStateEventProjection(sequence: UInt64(sequence), payload: projectionPayload)
+            return (UserStateEventProjection(sequence: UInt64(sequence), payload: projectionPayload), true)
         }
+        if didInsert {
+            await wakePublisher.notifyCommitted(userID: event.userID, highWatermark: projection.sequence)
+        }
+        return projection
     }
 
     /// The account sequence row is already locked by the caller's transaction. Allocate
@@ -117,7 +127,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
     /// not batch room writes or acknowledge before the target transaction commits.
     private func projectAccountRoomHeadUnderLock(_ event: UserStateEvent, user: UUID, source: UUID,
         projectionPayload: Data, notification: RoomDispatchFact?, sql: any SQLDatabase
-    ) async throws -> UserStateEventProjection {
+    ) async throws -> (UserStateEventProjection, Bool) {
         if let prior = try await sql.raw("""
             SELECT user_sync_sequence AS sequence, COALESCE(projection_payload, payload) AS projection_payload,
                    payload = \(bind: event.payload) AS matches
@@ -127,7 +137,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
             """).first(decoding: UserStateEventReceiptRow.self) {
             guard prior.matches else { throw UserStateEventError.identityConflict }
             guard let sequence = prior.sequence, sequence > 0 else { throw UserStateEventError.corruptPersistenceState }
-            return .init(sequence: UInt64(sequence), payload: prior.projectionPayload)
+            return (.init(sequence: UInt64(sequence), payload: prior.projectionPayload), false)
         }
         var statement: SQLQueryString = """
             WITH allocated AS (
@@ -180,7 +190,7 @@ public struct PostgresUserStateEventProjector: UserStateEventProjecting {
         guard let result = try await sql.raw(statement).first(decoding: UserStateEventSequenceRow.self), result.sequence > 0 else {
             throw UserStateEventError.corruptPersistenceState
         }
-        return .init(sequence: UInt64(result.sequence), payload: projectionPayload)
+        return (.init(sequence: UInt64(result.sequence), payload: projectionPayload), true)
     }
 
     private func table(_ name: String) -> String { "\"\(schema)\".\"\(name)\"" }

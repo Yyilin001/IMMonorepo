@@ -40,7 +40,8 @@ public enum RealtimeJournalSchemaReadiness {
                     ('realtime_control_versions','version','int8','NO'),
                     ('realtime_control_versions','membership_discovery_version','int8','NO'),
                     ('realtime_control_versions','session_control_version','int8','NO'),
-                    ('realtime_device_control_versions','latest_change_version','int8','NO')
+                    ('realtime_device_control_versions','latest_change_version','int8','NO'),
+                    ('realtime_device_control_versions','updated_at','timestamptz','NO')
                 ) expected(table_name,column_name,udt_name,is_nullable)
                 WHERE NOT EXISTS(SELECT 1 FROM information_schema.columns actual
                     WHERE actual.table_schema=\(bind: schema) AND actual.table_name=expected.table_name
@@ -60,7 +61,7 @@ public enum RealtimeJournalSchemaReadiness {
                 WHERE n.nspname=\(bind: schema) AND r.relname IN('messages','room_events')
                     AND t.tgname='realtime_journal_capture' AND NOT t.tgisinternal
             ) AND NOT EXISTS (
-                SELECT 1 FROM (VALUES('realtime_change_outbox_partition_idx'),('realtime_change_outbox_topic_idx')) expected(index_name)
+                SELECT 1 FROM (VALUES('realtime_change_outbox_partition_idx'),('realtime_change_outbox_topic_idx'),('realtime_device_control_versions_updated_at_idx')) expected(index_name)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid=r.relnamespace
                     JOIN pg_index i ON i.indexrelid=r.oid WHERE n.nspname=\(bind: schema)
                     AND r.relname=expected.index_name AND i.indisvalid AND i.indisready)
@@ -92,7 +93,7 @@ public enum RealtimeJournalSchemaReadiness {
         guard let functions = try await sql.raw("""
             SELECT NOT EXISTS(SELECT 1 FROM (VALUES
                     ('realtime_topic_partition','77a3422e4f7dcd0100366a6c4b850dc7'),
-                    ('capture_realtime_change','f9dbd1a8b83563fc9e3508dd871ce23f')
+                    ('capture_realtime_change','1f0cd89d8918a40332c920c451147d4e')
                 ) expected(function_name,source_hash)
                 WHERE NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
                     WHERE n.nspname=\(bind: schema) AND p.proname=expected.function_name

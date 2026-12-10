@@ -27,13 +27,19 @@ public struct UserSyncProjectionMirror: Sendable {
 public struct PostgresUserProjectionStore: Sendable {
     private let database: any Database
     private let schema: String
+    private let wakePublisher: any UserSyncWakePublishing
 
-    public init(database: any Database, schema: String) throws {
+    public init(
+        database: any Database,
+        schema: String,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) throws {
         guard schema.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
             throw UserShardStorageRegistryError.invalidLocation
         }
         self.database = database
         self.schema = schema
+        self.wakePublisher = wakePublisher
     }
 
     /// 镜像一条源端拥有的同步记录且不改变其序号。
@@ -50,14 +56,15 @@ public struct PostgresUserProjectionStore: Sendable {
 
     func mirror(
         _ record: UserSyncProjectionMirror,
-        persistedCreatedAt: PersistenceTimestamp?
+        persistedCreatedAt: PersistenceTimestamp?,
+        notifyAfterCommit: Bool = true
     ) async throws -> UInt64 {
         guard let userID = UUID(uuidString: record.userID.rawValue),
               let sourceEventID = UUID(uuidString: record.sourceEventID.rawValue),
               let sequence = Int64(exactly: record.sequence), sequence > 0,
               !record.payload.isEmpty
         else { throw RoomWriteStoreError.corruptPersistenceState }
-        return try await database.transaction { transaction in
+        let (committedSequence, didInsert): (UInt64, Bool) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
             if let existing = try await sql.raw("""
                 SELECT user_sync_sequence, payload
@@ -68,7 +75,7 @@ public struct PostgresUserProjectionStore: Sendable {
                 guard existing.userSyncSequence == sequence, existing.payload == record.payload else {
                     throw RoomWriteStoreError.corruptPersistenceState
                 }
-                return try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
+                return (try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState), false)
             }
             let createdAt = try persistedCreatedAt ?? PersistenceTimestamp(date: record.createdAt)
             if let occupying = try await sql.raw("""
@@ -102,8 +109,12 @@ public struct PostgresUserProjectionStore: Sendable {
                 """).first(decoding: CrossStoreMirroredRecordRow.self),
                   mirrored.userSyncSequence == sequence, mirrored.payload == record.payload
             else { throw RoomWriteStoreError.corruptPersistenceState }
-            return try persistenceUnsigned(mirrored.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
+            return (try persistenceUnsigned(mirrored.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState), true)
         }
+        if notifyAfterCommit && didInsert {
+            await wakePublisher.notifyCommitted(userID: record.userID, highWatermark: committedSequence)
+        }
+        return committedSequence
     }
 
     /// 把控制面拥有的投影追加到当前权威的用户分片。
@@ -136,13 +147,14 @@ public struct PostgresUserProjectionStore: Sendable {
         projectionKind: String,
         payload: Data,
         createdAt: Date,
-        persistedCreatedAt: PersistenceTimestamp?
+        persistedCreatedAt: PersistenceTimestamp?,
+        notifyAfterCommit: Bool = true
     ) async throws -> UInt64 {
         guard let userUUID = UUID(uuidString: userID.rawValue),
               let eventUUID = UUID(uuidString: sourceEventID.rawValue),
               !payload.isEmpty
         else { throw RoomWriteStoreError.corruptPersistenceState }
-        return try await database.transaction { transaction in
+        let (committedSequence, didInsert): (UInt64, Bool) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
             if let existing = try await sql.raw("""
                 SELECT user_sync_sequence, payload
@@ -151,7 +163,7 @@ public struct PostgresUserProjectionStore: Sendable {
                   AND projection_kind = \(bind: projectionKind)
                 """).first(decoding: CrossStoreMirroredRecordRow.self) {
                 guard existing.payload == payload else { throw RoomWriteStoreError.corruptPersistenceState }
-                return try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
+                return (try persistenceUnsigned(existing.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState), false)
             }
             let timestamp = try persistedCreatedAt ?? PersistenceTimestamp(date: createdAt)
             guard let sequence = try await sql.raw("""
@@ -169,8 +181,12 @@ public struct PostgresUserProjectionStore: Sendable {
                 VALUES (\(bind: userUUID), \(bind: sequence.userSyncSequence), \(bind: eventUUID), \(bind: projectionKind),
                         \(bind: payload), \(bind: timestamp))
                 """).run()
-            return try persistenceUnsigned(sequence.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState)
+            return (try persistenceUnsigned(sequence.userSyncSequence, invalid: RoomWriteStoreError.corruptPersistenceState), true)
         }
+        if notifyAfterCommit && didInsert {
+            await wakePublisher.notifyCommitted(userID: userID, highWatermark: committedSequence)
+        }
+        return committedSequence
     }
 
     private func table(_ name: String) -> String { "\(schema).\(name)" }

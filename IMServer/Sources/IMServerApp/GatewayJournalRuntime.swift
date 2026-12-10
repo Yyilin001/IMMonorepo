@@ -91,7 +91,7 @@ final class GatewayJournalRuntime: Sendable {
         let bindingCapacity = 256
         let projection = RealtimeJournalSharedProjection(limits: .init(partitions: bindingCapacity))
         let receiver = GatewayJournalProjectionReceiver(projection: projection, maximumBindings: bindingCapacity)
-        let authenticationAliases: Set<String> = entry.isAuthenticationSource ? catalog.logicalAliases : []
+        let authenticationAliases = catalog.authenticationAliases
         guard receiver.configureAuthenticationSources(authenticationAliases) else { throw RealtimeJournalError.invalidInput }
         let recovery = GatewayJournalAuthorityAssembly.recovery(catalog: catalog, coordinator: coordinator,
             registry: registry, receiver: receiver)

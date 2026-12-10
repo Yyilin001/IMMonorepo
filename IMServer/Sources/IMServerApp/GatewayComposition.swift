@@ -30,11 +30,15 @@ struct GatewayComposition {
     let actorRealtime: GatewayActorRealtimeRuntime
     let authorPresentations: AuthorPresentationRuntime?
     let shutdownGrace: Duration
-    let durableOwnerResources: RoomServerOwnerResources?
+    let durableOwnerResourcesByShard: [String: RoomServerOwnerResources]
     private let policies: GatewayPolicyAssembly?
-    private let roomCoreAuthority: GatewaySingleRoomCoreAuthority?
+    private let roomCoreAuthorities: [String: GatewaySingleRoomCoreAuthority]
     private let databaseTopology: GatewayDatabaseTopology
     private let resourceStorage: ResourceStorageAssembly?
+
+    var durableOwnerResources: RoomServerOwnerResources? {
+        durableOwnerResourcesByShard.keys.sorted().first.flatMap { durableOwnerResourcesByShard[$0] }
+    }
 
     /// 按依赖顺序组装网关，并持有后续运行与停机所需的组件。
     ///
@@ -58,11 +62,11 @@ struct GatewayComposition {
         var roomActorApplication: RoomActorApplication?
         var authorPresentations: AuthorPresentationRuntime?
         var constructedServer: TLSGatewayServer?
-        var durableOwnerResources: RoomServerOwnerResources?
+        var durableOwnerResourcesByShard: [String: RoomServerOwnerResources] = [:]
         var databaseTopology: GatewayDatabaseTopology?
         var preparedConnectionRegistry: DeviceConnectionRegistry?
         var policies: GatewayPolicyAssembly?
-        var roomCoreAuthority: GatewaySingleRoomCoreAuthority?
+        var roomCoreAuthorities: [String: GatewaySingleRoomCoreAuthority] = [:]
         var resourceStorage: ResourceStorageAssembly?
         do {
             // 1. 准备数据库拓扑、认证/限流、投影和房间归属资源，供后续装配阶段共享；
@@ -74,7 +78,7 @@ struct GatewayComposition {
                 app: app,
                 logger: logger
             )
-            durableOwnerResources = prepared.roomOwners.hosted?.resources
+            durableOwnerResourcesByShard = prepared.roomOwners.hostedByShard.mapValues(\.resources)
             preparedConnectionRegistry = prepared.frontdoor.connectionRegistry
             databaseTopology = prepared.topology
             let deployment = PostgresPolicyDeploymentPlacementStore(database: prepared.topology.roomIdentityControlDatabase)
@@ -87,43 +91,95 @@ struct GatewayComposition {
             } else {
                 try await deployment.require(policyPlacement)
             }
-            policies = try GatewayPolicyAssembly.build(prepared: prepared, logger: logger)
-            if let policies { durableOwnerResources = policies.resources }
+            policies = try GatewayPolicyAssembly.build(configuration: configuration, prepared: prepared, logger: logger)
+            if let policies {
+                durableOwnerResourcesByShard = policies.resourcesByShard
+            }
 
-            let actorFactory = try actorConfiguration.hostIdentity.map { _ in
-                guard let resources = durableOwnerResources else { throw RoomActorApplicationError.invalidRole }
-                return try RoomServerActivationFactory(
-                    shardID: prepared.roomOwners.shard, resources: resources,
-                    safetyActorUserID: configuration.contentReviewSafetyActorUserID)
+            var actorFactories: [String: RoomServerActivationFactory] = [:]
+            if actorConfiguration.hostIdentity != nil {
+                guard !durableOwnerResourcesByShard.isEmpty else { throw RoomActorApplicationError.invalidRole }
+                for shardID in durableOwnerResourcesByShard.keys.sorted() {
+                    guard let resourcesForShard = durableOwnerResourcesByShard[shardID] else {
+                        throw RoomActorApplicationError.invalidRole
+                    }
+                    actorFactories[shardID] = try RoomServerActivationFactory(
+                        shardID: shardID,
+                        resources: resourcesForShard,
+                        safetyActorUserID: configuration.contentReviewSafetyActorUserID
+                    )
+                }
             }
             let nodeID = configuration.gatewayNodeID
             let serviceQualification = try ActorServiceQualification(localNodeID: nodeID)
-            guard let core = actorConfiguration.fixedRealtimeOwnerNodeID,
-                  (core == nodeID) == (actorConfiguration.hostIdentity != nil),
+            var shardQualifications: [String: ActorServiceQualification] = [:]
+            let allowedOwners = actorConfiguration.allowedRealtimeOwnerNodeIDs
+            guard !allowedOwners.isEmpty,
+                  allowedOwners.contains(nodeID) == (actorConfiguration.hostIdentity != nil),
                   actorConfiguration.realtimePeers.contains(where: {
                       $0.nodeID == nodeID && $0.serviceID == actorConfiguration.signer.serviceID.rawValue
                   }) else {
                 throw RoomActorApplicationError.invalidRole
             }
             if let identity = actorConfiguration.hostIdentity {
-                guard configuration.databasePolicy.maximumTotalConnections - configuration.databaseAllocatedConnectionLimit >= 2 else {
-                    throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")
+                let hostedShards = actorConfiguration.allowedShards.sorted()
+                let primaryHostedCount = hostedShards.filter {
+                    configuration.fixedStorage.roomsByID[$0]?.databaseURL == configuration.databaseURL
+                }.count
+                if primaryHostedCount > 0 {
+                    guard configuration.databasePolicy.maximumTotalConnections - configuration.databaseAllocatedConnectionLimit >= 2 * primaryHostedCount else {
+                        throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS")
+                    }
                 }
-                roomCoreAuthority = try await GatewaySingleRoomCoreAuthority.acquire(
-                    url: configuration.databaseURL, identity: identity,
-                    eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
-                    policy: configuration.databasePolicy,
-                    unixSocketPath: configuration.databasePoolUnixSocket,
-                    qualification: serviceQualification, logger: logger)
-                try await prepared.ownerMaintenance?.roomCDC.verify()
+                for shardID in hostedShards {
+                    guard let shardStorage = configuration.fixedStorage.roomsByID[shardID] else {
+                        throw RoomActorApplicationError.invalidRole
+                    }
+                    let shardUnixSocket: String?
+                    if shardStorage.databaseURL == configuration.databaseURL {
+                        shardUnixSocket = configuration.databasePoolUnixSocket
+                    } else {
+                        shardUnixSocket = configuration.messageWriteUnixSockets[shardStorage.databaseURL]
+                    }
+                    let shardQualification = hostedShards.count == 1
+                        ? serviceQualification
+                        : try ActorServiceQualification(localNodeID: nodeID)
+                    shardQualifications[shardID] = shardQualification
+                    roomCoreAuthorities[shardID] = try await GatewaySingleRoomCoreAuthority.acquire(
+                        url: shardStorage.databaseURL,
+                        roomShardID: shardID,
+                        identity: identity,
+                        eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
+                        policy: configuration.databasePolicy,
+                        unixSocketPath: shardUnixSocket,
+                        qualification: shardQualification,
+                        logger: logger
+                    )
+                }
+                for roomCDC in prepared.ownerMaintenance?.roomCDCWorkers ?? [] {
+                    try await roomCDC.verify()
+                }
             }
+            let localForwards: [String: ActorForwardPairDomainExecutor]?
+            if let policies {
+                localForwards = policies.forwardExecutorsByShard
+            } else if !prepared.roomOwners.hostedByShard.isEmpty {
+                localForwards = prepared.roomOwners.hostedByShard.mapValues(\.forwardPair)
+            } else {
+                localForwards = nil
+            }
+            let roomShardRouter = prepared.projection.roomShardRouter
             let actors = try await RoomActorApplication.start(
                 configuration: prepared.roomOwners.actorConfiguration,
-                factory: actorFactory,
-                qualification: serviceQualification, policyServices: policies?.hosted,
-                singleCoreEpoch: roomCoreAuthority?.epoch,
+                factories: actorFactories.isEmpty ? nil : actorFactories,
+                qualification: serviceQualification,
+                shardQualifications: shardQualifications.isEmpty ? nil : shardQualifications,
+                policyServices: policies?.hosted,
+                shardEpochs: roomCoreAuthorities.isEmpty ? nil : roomCoreAuthorities.mapValues(\.epoch),
                 recoveryAdmission: prepared.frontdoor.databaseWorkAdmission,
-                localForwardExecutor: prepared.roomOwners.hosted?.forwardPair
+                localForwardExecutors: localForwards,
+                ownerRouter: roomShardRouter,
+                roomShardResolver: { try await roomShardRouter.route(for: $0).shardID }
             )
             // 从这里开始，后续任何抛错都必须先排空已启动的房间 Actor。
             roomActorApplication = actors
@@ -165,7 +221,7 @@ struct GatewayComposition {
                 prepared: prepared,
                 roomServices: roomServices,
                 actors: actors,
-                actorFactory: actorFactory
+                actorFactories: actorFactories
             )
             actorRealtime = realtime
             prepared.registerMetrics(on: app, actors: actors, actorRealtimeMetrics: actorRealtime)
@@ -222,7 +278,7 @@ struct GatewayComposition {
                     storageAssembly: resourceStorage, prepared: prepared, roomServices: roomServices, logger: logger
                 )
                 durable = GatewayBackgroundWorkers.assembleDurableWork(
-                    prepared: prepared, ownerMaintenance: ownerMaintenance, realtime: realtime,
+                    configuration: configuration, prepared: prepared, ownerMaintenance: ownerMaintenance, realtime: realtime,
                     commands: commands, maintenance: maintenance, forwardDelivery: forwardDelivery
                 )
             } else {
@@ -243,12 +299,12 @@ struct GatewayComposition {
                 actorRealtime: realtime,
                 authorPresentations: authorPresentations,
                 shutdownGrace: .milliseconds(configuration.shutdownGraceMilliseconds),
-                durableOwnerResources: durableOwnerResources,
-                policies: policies, roomCoreAuthority: roomCoreAuthority,
+                durableOwnerResourcesByShard: durableOwnerResourcesByShard,
+                policies: policies, roomCoreAuthorities: roomCoreAuthorities,
                 databaseTopology: prepared.topology, resourceStorage: resourceStorage
             )
         } catch {
-            if roomCoreAuthority != nil, case RoomActorApplicationError.incompleteShutdown = error {
+            if !roomCoreAuthorities.isEmpty, case RoomActorApplicationError.incompleteShutdown = error {
                 logger.critical("Room Core startup drain incomplete; retaining writer generation")
                 exit(EXIT_FAILURE)
             }
@@ -258,7 +314,7 @@ struct GatewayComposition {
             try? await constructedServer?.shutdown()
             await preparedConnectionRegistry?.shutdownRealtimeRecovery()
             await Self.drainPolicies(policies, logger: logger)
-            await Self.drainDurableOwners(durableOwnerResources, logger: logger)
+            await Self.drainDurableOwners(durableOwnerResourcesByShard, logger: logger)
             if let actorRealtime {
                 guard await actorRealtime.shutdown() else { exit(EXIT_FAILURE) }
             }
@@ -266,10 +322,10 @@ struct GatewayComposition {
                 await Self.drainActorsAfterFailure(roomActorApplication, logger: logger)
             }
             await accountRoomChangeService?.shutdown()
-            await Self.drainRoomReads(durableOwnerResources, logger: logger)
+            await Self.drainRoomReads(durableOwnerResourcesByShard, logger: logger)
             await resourceStorage?.shutdown()
             if let databaseTopology { await Self.drainDatabaseLoans(databaseTopology, logger: logger) }
-            await Self.releaseRoomCore(roomCoreAuthority, logger: logger)
+            await Self.releaseRoomCores(roomCoreAuthorities, logger: logger)
             throw error
         }
     }
@@ -301,7 +357,7 @@ struct GatewayComposition {
         logger.notice("IM auxiliary shutdown stage completed", metadata: ["stage": "account_coverage"])
         await Self.drainPolicies(policies, logger: logger)
         logger.notice("IM auxiliary shutdown stage started", metadata: ["stage": "durable_owners"])
-        await Self.drainDurableOwners(durableOwnerResources, logger: logger)
+        await Self.drainDurableOwners(durableOwnerResourcesByShard, logger: logger)
         logger.notice("IM auxiliary shutdown stage completed", metadata: ["stage": "durable_owners"])
     }
 
@@ -316,18 +372,20 @@ struct GatewayComposition {
     /// Close borrow admission only after workers, connections and actors have drained.
     func shutdownDatabaseLoans(logger: Logger) async {
         await resourceStorage?.shutdown()
-        await Self.drainRoomReads(durableOwnerResources, logger: logger)
+        await Self.drainRoomReads(durableOwnerResourcesByShard, logger: logger)
         await Self.drainDatabaseLoans(databaseTopology, logger: logger)
-        await Self.releaseRoomCore(roomCoreAuthority, logger: logger)
+        await Self.releaseRoomCores(roomCoreAuthorities, logger: logger)
     }
 
-    private static func releaseRoomCore(_ authority: GatewaySingleRoomCoreAuthority?, logger: Logger) async {
-        do {
-            try await authority?.release()
-        } catch {
-            logger.critical("Room Core writer authority release failed", metadata:
-                SafeLogMetadata.failure(error, stage: "room_core_release"))
-            exit(EXIT_FAILURE)
+    private static func releaseRoomCores(_ authorities: [String: GatewaySingleRoomCoreAuthority], logger: Logger) async {
+        for shardID in authorities.keys.sorted() {
+            do {
+                try await authorities[shardID]?.release()
+            } catch {
+                logger.critical("Room Core writer authority release failed", metadata:
+                    SafeLogMetadata.failure(error, stage: "room_core_release"))
+                exit(EXIT_FAILURE)
+            }
         }
     }
 
@@ -341,9 +399,11 @@ struct GatewayComposition {
         }
     }
 
-    private static func drainRoomReads(_ resource: RoomServerOwnerResources?, logger: Logger) async {
-        guard let resource else { return }
-        let tasks = [Task { await resource.shutdownRoomReadQueries() }]
+    private static func drainRoomReads(_ resources: [String: RoomServerOwnerResources], logger: Logger) async {
+        guard !resources.isEmpty else { return }
+        let tasks = resources.keys.sorted().compactMap { shardID in
+            resources[shardID].map { resource in Task { await resource.shutdownRoomReadQueries() } }
+        }
         guard await waitForTaskDrain(tasks, timeout: .seconds(60)) else {
             logger.critical("IM room read SQL drain exceeded its shutdown deadline",
                 metadata: SafeLogMetadata.drainTimeout(stage: "gateway_room_read_shutdown"))
@@ -376,10 +436,14 @@ struct GatewayComposition {
         }
     }
 
-    private static func drainDurableOwners(_ resource: RoomServerOwnerResources?, logger: Logger?) async {
-        guard let resource else { return }
-        await resource.shutdownRoomSubscriptionDelivery()
-        let tasks = [Task { await resource.shutdownDurableSendOperations() }]
+    private static func drainDurableOwners(_ resources: [String: RoomServerOwnerResources], logger: Logger?) async {
+        guard !resources.isEmpty else { return }
+        for shardID in resources.keys.sorted() {
+            await resources[shardID]?.shutdownRoomSubscriptionDelivery()
+        }
+        let tasks = resources.keys.sorted().compactMap { shardID in
+            resources[shardID].map { resource in Task { await resource.shutdownDurableSendOperations() } }
+        }
         guard await waitForTaskDrain(tasks, timeout: .seconds(60)) else {
             logger?.critical("IM durable owner SQL drain exceeded its shutdown deadline",
                 metadata: SafeLogMetadata.drainTimeout(stage: "gateway_durable_owner_shutdown"))

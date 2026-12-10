@@ -1,5 +1,6 @@
 import FluentKit
 import Foundation
+import IMServerContracts
 import SQLKit
 import Synchronization
 
@@ -13,14 +14,20 @@ package struct PostgresRoomCDCWorker: Sendable {
     private let projectionObservation = RoomCDCProjectionObservation()
     private let heartbeatState = RoomCDCHeartbeatState()
 
-    package init(databaseURL: String, maintenanceDatabase: any Database, deliveryDatabase: any Database, concurrentWriters: Int = 1) throws {
+    package init(
+        databaseURL: String,
+        maintenanceDatabase: any Database,
+        deliveryDatabase: any Database,
+        concurrentWriters: Int = 1,
+        routedProjector: (@Sendable ([RoomDispatchFactTarget]) async throws -> [UserSyncWake])? = nil
+    ) throws {
         self.databaseURL = databaseURL
         self.maintenanceDatabase = maintenanceDatabase
         let progress = PostgresRoomDispatchProgressStore(database: deliveryDatabase)
         recovery = .init(database: maintenanceDatabase, progress: progress)
         let accountDatabase = (deliveryDatabase as? EventLoopBalancedDatabase)?.usingObservationSource(.userStateProjection)
             ?? deliveryDatabase
-        delivery = try .init(database: accountDatabase, concurrentWriters: concurrentWriters)
+        delivery = try .init(database: accountDatabase, concurrentWriters: concurrentWriters, routedProjector: routedProjector)
     }
 
     package func runStream() async throws {
@@ -43,6 +50,34 @@ package struct PostgresRoomCDCWorker: Sendable {
     }
 
     package func projectionPrometheus() -> String { projectionObservation.prometheus() }
+
+    package static func combinedProjectionPrometheus(_ workers: [PostgresRoomCDCWorker]) -> String {
+        guard !workers.isEmpty else { return "" }
+        if workers.count == 1 { return workers[0].projectionPrometheus() }
+        var totalInFlight = 0
+        var maxBatch = 0
+        var totalCompleted: UInt64 = 0
+        var totalFailed: UInt64 = 0
+        var totalDurable: UInt64 = 0
+        var totalSeconds = 0.0
+        for worker in workers {
+            let state = worker.projectionObservation.snapshot()
+            totalInFlight += state.inFlightFacts
+            maxBatch = max(maxBatch, state.largestBatch)
+            totalCompleted &+= state.completed
+            totalFailed &+= state.failed
+            totalDurable &+= state.durableFacts
+            totalSeconds += state.seconds
+        }
+        return RoomCDCProjectionObservation.renderPrometheus(
+            inFlightFacts: totalInFlight,
+            largestBatch: maxBatch,
+            completed: totalCompleted,
+            failed: totalFailed,
+            durableFacts: totalDurable,
+            seconds: totalSeconds
+        )
+    }
 
     package func verify() async throws {
         let source = try await withBoundedPostgresStatement(database: maintenanceDatabase, deadline: .now + .seconds(5)) { sql in
@@ -138,7 +173,7 @@ private final class RoomCDCHeartbeatState: Sendable {
 }
 
 private final class RoomCDCProjectionObservation: Sendable {
-    private struct Counters: Sendable {
+    struct Counters: Sendable {
         var inFlightFacts = 0
         var largestBatch = 0
         var completed: UInt64 = 0
@@ -169,22 +204,42 @@ private final class RoomCDCProjectionObservation: Sendable {
         }
     }
 
+    func snapshot() -> Counters { counters.withLock { $0 } }
+
     func prometheus() -> String {
         let state = counters.withLock { $0 }
+        return Self.renderPrometheus(
+            inFlightFacts: state.inFlightFacts,
+            largestBatch: state.largestBatch,
+            completed: state.completed,
+            failed: state.failed,
+            durableFacts: state.durableFacts,
+            seconds: state.seconds
+        )
+    }
+
+    static func renderPrometheus(
+        inFlightFacts: Int,
+        largestBatch: Int,
+        completed: UInt64,
+        failed: UInt64,
+        durableFacts: UInt64,
+        seconds: Double
+    ) -> String {
         return """
         # TYPE im_room_cdc_projection_batches_total counter
-        im_room_cdc_projection_batches_total{result="durable"} \(state.completed)
-        im_room_cdc_projection_batches_total{result="failed"} \(state.failed)
+        im_room_cdc_projection_batches_total{result="durable"} \(completed)
+        im_room_cdc_projection_batches_total{result="failed"} \(failed)
         # HELP im_room_cdc_projection_durable_facts_total Facts projected or retained for paging, including replay.
         # TYPE im_room_cdc_projection_durable_facts_total counter
-        im_room_cdc_projection_durable_facts_total \(state.durableFacts)
+        im_room_cdc_projection_durable_facts_total \(durableFacts)
         # HELP im_room_cdc_projection_seconds_total Time in persistence, including database acquisition.
         # TYPE im_room_cdc_projection_seconds_total counter
-        im_room_cdc_projection_seconds_total \(state.seconds)
+        im_room_cdc_projection_seconds_total \(seconds)
         # TYPE im_room_cdc_projection_in_flight_facts gauge
-        im_room_cdc_projection_in_flight_facts \(state.inFlightFacts)
+        im_room_cdc_projection_in_flight_facts \(inFlightFacts)
         # TYPE im_room_cdc_projection_largest_batch gauge
-        im_room_cdc_projection_largest_batch \(state.largestBatch)
+        im_room_cdc_projection_largest_batch \(largestBatch)
         """ + "\n"
     }
 }

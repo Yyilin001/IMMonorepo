@@ -12,9 +12,13 @@ public struct PostgresSocialRelationshipStore: Sendable {
     private let persistence: PostgresSocialRelationshipPersistence
     private let policyOwners: any PolicyMutationExecuting
 
-    package init(database: any Database, projectionDelivery: any UserShardProjectionDelivering,
-                 policyOwners: any PolicyMutationExecuting) {
-        persistence = .init(database: database, projectionDelivery: projectionDelivery)
+    package init(
+        database: any Database,
+        projectionDelivery: any UserShardProjectionDelivering,
+        policyOwners: any PolicyMutationExecuting,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
+        persistence = .init(database: database, projectionDelivery: projectionDelivery, wakePublisher: wakePublisher)
         self.policyOwners = policyOwners
     }
 
@@ -48,15 +52,22 @@ public struct PostgresSocialRelationshipStore: Sendable {
 package struct PostgresSocialRelationshipPersistence: Sendable {
     private let database: any Database
     private let projectionDelivery: any UserShardProjectionDelivering
+    private let wakePublisher: any UserSyncWakePublishing
 
     /// 组合数据库与当前用户分片投影投递器。
     ///
     /// - Parameters:
     ///   - database: 存放关系、拉黑与偏好设置的数据库。
     ///   - projectionDelivery: 用于把控制面投影投递到当前用户分片的实现。
-    package init(database: any Database, projectionDelivery: any UserShardProjectionDelivering) {
+    ///   - wakePublisher: 事务提交后的个人同步唤醒发布器。
+    package init(
+        database: any Database,
+        projectionDelivery: any UserShardProjectionDelivering,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
         self.database = database
         self.projectionDelivery = projectionDelivery
+        self.wakePublisher = wakePublisher
     }
 
     /// 应用一次关系变更。
@@ -299,8 +310,14 @@ package struct PostgresSocialRelationshipPersistence: Sendable {
 
     fileprivate func deliverProjection(users: [UserID], operationID: String, kinds: Set<String>) async throws {
         let eventID = try EventID(operationID)
+        var wakes: [UserSyncWake] = []
         for userID in Set(users) {
-            _ = try await projectionDelivery.deliverToCurrentShard(userID: userID, sourceEventID: eventID, projectionKinds: kinds)
+            if let liveSequence = try await projectionDelivery.deliverToCurrentShard(userID: userID, sourceEventID: eventID, projectionKinds: kinds) {
+                wakes.append(UserSyncWake(userID: userID.rawValue, highWatermark: liveSequence))
+            }
+        }
+        if !(projectionDelivery is PostgresUserShardProjectionDelivery) {
+            await wakePublisher.notifyCommitted(wakes)
         }
     }
 }

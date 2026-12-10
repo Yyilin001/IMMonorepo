@@ -49,7 +49,7 @@ enum IMOperatorServerApp {
             configuration = try OperatorReplayRuntimeConfiguration(environment: environment)
             storage = configuration.fixedStorage
             policyConfiguration = try RoomActorApplicationConfiguration(environment: environment, hostsRooms: false,
-                configuredShardIDs: [storage.room.shardID])
+                configuredShardIDs: storage.roomShardIDs)
             guard policyConfiguration.policyPlacement != nil else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }
@@ -101,21 +101,58 @@ enum IMOperatorServerApp {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }
             try await deployment.require(PolicyOwnerPlacement(placement))
-            let roomID = storage.room.shardID
-            let userStateReplayStores: [String: any DurableWorkReplayStore] = [roomID: PostgresDurableWorkReplayStore(database: database)]
-            let forwardReplayStores: [String: any ForwardWorkReplayStore] = [roomID: PostgresForwardWorkReplayStore(database: database)]
-            let userShardStorage = try StaticUserShardStorageRegistry(locations: [
-                .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
-            ])
-            let localUserRoute = try UserShardRoute(bucket: storage.user.bucket, observedRouterEpoch: 1)
+            var databasesByURL: [String: any Database] = [configuration.databaseURL: database]
+            let allExternalURLs = Set(storage.rooms.map(\.databaseURL) + storage.users.map(\.databaseURL))
+                .subtracting([configuration.databaseURL])
+                .sorted()
+            for (index, externalURL) in allExternalURLs.enumerated() {
+                let externalID = DatabaseID(string: "operator-shard-pool-\(index)")
+                resources.databases.use(
+                    try postgresDatabaseConfiguration(url: externalURL, policy: configuration.databasePolicy),
+                    as: externalID
+                )
+                let externalPool = try EventLoopDatabasePool(
+                    databases: resources.databases, logger: logger,
+                    identifier: externalID, eventLoops: databaseEventLoops
+                )
+                for eventLoopDatabase in externalPool.eventLoopDatabases {
+                    try await PostgresSessionReadiness.verify(
+                        database: eventLoopDatabase,
+                        policy: configuration.databasePolicy
+                    )
+                }
+                try await SchemaReadiness.verify(database: externalPool.database)
+                databasesByURL[externalURL] = externalPool.database
+            }
+            var userStateReplayStores: [String: any DurableWorkReplayStore] = [:]
+            var forwardReplayStores: [String: any ForwardWorkReplayStore] = [:]
+            var shardRouterEntries: [(shardID: String, databaseKey: String, database: any Database)] = []
+            for roomShard in storage.rooms {
+                guard let shardDB = databasesByURL[roomShard.databaseURL] else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                userStateReplayStores[roomShard.shardID] = PostgresDurableWorkReplayStore(database: shardDB)
+                forwardReplayStores[roomShard.shardID] = PostgresForwardWorkReplayStore(database: shardDB)
+                shardRouterEntries.append((roomShard.shardID, roomShard.databaseURL, shardDB))
+            }
+            let roomRouter = PostgresRoomShardRouter(controlDatabase: database, shardDatabases: shardRouterEntries)
+            let userShardStorage = try StaticUserShardStorageRegistry(locations: storage.users.map { userShard in
+                guard let userDB = databasesByURL[userShard.databaseURL] else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                return try .init(bucket: userShard.bucket, database: userDB, schema: userShard.schema)
+            })
             // Queue replay remains local; policy changes use the authenticated
             // caller only when owner authorization is configured.
             stage = "operator_policy_caller"
-            let caller = try await RoomActorApplication.start(configuration: policyConfiguration)
+            let caller = try await RoomActorApplication.start(
+                configuration: policyConfiguration,
+                roomShardResolver: { try await roomRouter.route(for: $0).shardID }
+            )
             policyCaller = caller
             let forwardReplay = try ForwardWorkOperatorReplayService(stores: forwardReplayStores,
                 operatorPrincipal: configuration.operatorPrincipal)
-            let coLocatedControlBuckets: Set<String> = [storage.user.bucket]
+            let coLocatedControlBuckets = Set(storage.users.filter { $0.databaseURL == configuration.databaseURL }.map(\.bucket))
             app.serverConfiguration.hostname = configuration.listener.host
             app.serverConfiguration.port = configuration.listener.port
             VaporDurableWorkOperatorReplayRoutes(
@@ -139,7 +176,7 @@ enum IMOperatorServerApp {
                     deviceAvailability: PostgresDeviceAvailabilityChecker(
                         database: database
                     ),
-                    routeFence: PostgresUserShardRouter(database: database, route: localUserRoute),
+                    routeFence: try PostgresUserShardRouter(database: database, buckets: storage.userBuckets),
                     coLocatedControlBuckets: coLocatedControlBuckets,
                     capabilityProfile: configuration.capabilityProfile
                 )

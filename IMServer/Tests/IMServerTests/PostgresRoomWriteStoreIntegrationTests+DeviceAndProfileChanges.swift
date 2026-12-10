@@ -63,7 +63,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(result == .deviceUnavailable)
                 #expect(try await count("im.auth_devices", on: sql) == 0)
             }
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im.device_registration_cancellations WHERE cancelled_at IS NOT NULL", on: sql) == 1)
         }
@@ -104,7 +103,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let late = PostgresDeviceRegistrationCancellationService(database: resources.database(.psql), now: { start.addingTimeInterval(90) })
             await #expect(throws: (any Error).self) { try await late.cancel(cancellation) }
             #expect(try await count("im.device_registration_cancellations WHERE user_id IS NOT NULL AND cancelled_at IS NOT NULL", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 1)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 1)
             #expect(try await count("im.push_device_endpoints WHERE disabled_at IS NULL", on: sql) == 1)
             try await sql.raw("DROP TRIGGER test_cancel_rollback ON im.device_revocation_events").run()
@@ -135,7 +133,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("CREATE FUNCTION im.test_cancel_binding_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic binding rollback'; END $$").run()
             try await sql.raw("CREATE TRIGGER test_cancel_binding_rollback AFTER INSERT ON im.device_registration_cancellations FOR EACH ROW EXECUTE FUNCTION im.test_cancel_binding_rollback()").run()
             await #expect(throws: (any Error).self) { try await issuer.register(request) }
-            for table in ["auth_devices", "device_access_tokens", "device_refresh_sessions", "device_credential_operations", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits"] {
+            for table in ["auth_devices", "device_refresh_sessions", "device_credential_operations", "device_revocation_capabilities", "device_registration_cancellations", "device_registration_rate_limits"] {
                 #expect(try await count("im." + table, on: sql) == 0)
             }
             try await sql.raw("DROP TRIGGER test_cancel_binding_rollback ON im.device_registration_cancellations").run()
@@ -177,7 +175,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: (any Error).self) {
                 try await issuer.register(.init(userID: .init(uuid: UUID()), deviceID: .init(uuid: UUID()), operationID: UUID()))
             }
-            for table in ["auth_devices", "device_revocation_capabilities", "device_refresh_sessions", "device_access_tokens", "device_credential_operations"] {
+            for table in ["auth_devices", "device_revocation_capabilities", "device_refresh_sessions", "device_credential_operations"] {
                 #expect(try await count("im." + table, on: sql) == 0)
             }
             try await sql.raw("DROP TRIGGER test_abort_complete_credential_issue ON im.device_credential_operations").run()
@@ -261,7 +259,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("CREATE TRIGGER test_reject_capability_commit AFTER INSERT ON im.device_session_operations FOR EACH ROW EXECUTE FUNCTION im.test_reject_capability_commit()").run()
             try await http(httpBody, expected: .serviceUnavailable)
             #expect(try await count("im.auth_devices WHERE revoked_at IS NOT NULL", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NOT NULL", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NOT NULL", on: sql) == 0)
             #expect(try await count("im.push_device_endpoints WHERE disabled_at IS NOT NULL", on: sql) == 0)
             #expect(try await count("im.device_revocation_events", on: sql) == 0)
@@ -315,7 +312,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let grace = PostgresDeviceSessionService(database: resources.database(.psql), now: { capability.expiresAt.addingTimeInterval(-1) })
             #expect(try await grace.redeem(newCapability.credential, operationID: UUID()) == .applied)
             #expect(try await count("im.device_revocation_events", on: sql) == 2)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NOT NULL", on: sql) == 3)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NOT NULL", on: sql) == 2)
             // Schema marker alone cannot certify a lost safety constraint.
             try await sql.raw("ALTER TABLE im.device_revocation_capabilities DROP CONSTRAINT device_revocation_capability_expiry").run()

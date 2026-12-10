@@ -613,27 +613,41 @@ extension GRDBLocalSyncStore {
         let table = target.table("room_profile_projections")
         if let existing = try Row.fetchOne(db, sql: "SELECT source_event_id, title, owner_user_id, capacity_class, membership_revision, created_at FROM \(table) WHERE room_id = ?", arguments: [projection.roomID.rawValue]) {
             let sourceEventID: String = existing["source_event_id"]; let title: String = existing["title"]
-            let ownerUserID: String = existing["owner_user_id"]; let capacityClass: String = existing["capacity_class"]
+            let ownerUserID: String = existing["owner_user_id"]; let rawCapacityClass: String = existing["capacity_class"]
             let membershipRevision = try storageInteger(existing, column: "membership_revision"); let createdAt: Double = existing["created_at"]
             let incomingRevision = try storageInteger(projection.membershipRevision)
-            guard title == projection.title,
-                  capacityClass == projection.capacityClass.rawValue,
+            guard let existingCapacity = GroupCapacityClass(rawValue: rawCapacityClass),
+                  title == projection.title,
                   createdAt == projection.createdAt.timeIntervalSince1970
             else { throw ClientProjectionError.invalidMessagePayload }
-            if membershipRevision > incomingRevision { return }
+            if membershipRevision > incomingRevision {
+                guard !(existingCapacity == .standard && projection.capacityClass == .large) else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
+                return
+            }
             if membershipRevision == incomingRevision {
-                guard sourceEventID == projection.sourceEventID.rawValue, ownerUserID == projection.ownerUserID.rawValue else { throw ClientProjectionError.invalidMessagePayload }
+                guard sourceEventID == projection.sourceEventID.rawValue,
+                      ownerUserID == projection.ownerUserID.rawValue,
+                      existingCapacity == projection.capacityClass
+                else { throw ClientProjectionError.invalidMessagePayload }
+            } else {
+                // Allow monotonic one-way promotion (.standard -> .large), reject downgrade (.large -> .standard).
+                guard !(existingCapacity == .large && projection.capacityClass == .standard) else {
+                    throw ClientProjectionError.invalidMessagePayload
+                }
             }
             try db.execute(
                 sql: """
                     UPDATE \(table)
                     SET source_event_id = ?,
                         owner_user_id = ?,
+                        capacity_class = ?,
                         membership_revision = ?,
                         is_group_event_authorized = 1
                     WHERE room_id = ?
                     """,
-                arguments: [projection.sourceEventID.rawValue, projection.ownerUserID.rawValue, incomingRevision, projection.roomID.rawValue]
+                arguments: [projection.sourceEventID.rawValue, projection.ownerUserID.rawValue, projection.capacityClass.rawValue, incomingRevision, projection.roomID.rawValue]
             )
             return
         }

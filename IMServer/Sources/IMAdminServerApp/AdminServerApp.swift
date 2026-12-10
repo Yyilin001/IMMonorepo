@@ -74,7 +74,7 @@ enum IMAdminServerApp {
             configuration = try AdminRuntimeConfiguration(environment: environment)
             storage = configuration.roomStore
             policyConfiguration = try RoomActorApplicationConfiguration(environment: environment, hostsRooms: false,
-                configuredShardIDs: [storage.shardID])
+                configuredShardIDs: configuration.roomShardIDs)
             guard policyConfiguration.policyPlacement != nil else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }

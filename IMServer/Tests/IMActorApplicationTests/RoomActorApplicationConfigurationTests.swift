@@ -112,25 +112,83 @@ struct RoomActorApplicationConfigurationTests {
         #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try load(wrongEndpoint) }
     }
 
-    @Test("Fixed deployment rejects Placement and additional Room Hosts",
+    @Test("Fixed deployment rejects Placement and overlapping Room Hosts while accepting disjoint N-Core peers",
           .enabled(if: ProcessInfo.processInfo.environment["IM_ROOM_ACTOR_TEST_DEPLOYMENT_DIRECTORY"] != nil))
     func fixedCoreBoundaries() throws {
         let root = try #require(ProcessInfo.processInfo.environment["IM_ROOM_ACTOR_TEST_DEPLOYMENT_DIRECTORY"])
         let bytes = try Data(contentsOf: URL(fileURLWithPath: root + "/gateway/configuration.json"))
         let original = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        func load(_ value: [String: Any]) throws -> RoomActorApplicationConfiguration {
+        func load(_ value: [String: Any], shards: Set<String> = ["rooms-primary"], hostsRooms: Bool = true) throws -> RoomActorApplicationConfiguration {
             let doc = try JSONDecoder().decode(RoomActorApplicationConfiguration.Document.self,
                 from: JSONSerialization.data(withJSONObject: value))
-            return try .init(document: doc, hostsRooms: true, configuredShardIDs: ["rooms-primary"])
+            return try .init(document: doc, hostsRooms: hostsRooms, configuredShardIDs: shards)
         }
         #expect(try load(original).discovery.peers.count == 1)
         var withPlacement = original
         withPlacement["placementControl"] = ["voters": []]
         #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try load(withPlacement) }
-        var withMultiplePeers = original
+        var withDuplicatePeers = original
         let peers = try #require(original["peers"] as? [[String: Any]])
-        withMultiplePeers["peers"] = peers + peers
-        #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try load(withMultiplePeers) }
+        withDuplicatePeers["peers"] = peers + peers
+        #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) { try load(withDuplicatePeers) }
+
+        // Multi-Core disjoint shards and multi-owner policy placement succeed.
+        let secondHostID = UUID()
+        let secondKey = Curve25519.Signing.PrivateKey()
+        var multiCore = original
+        var services = try #require(original["services"] as? [[String: Any]])
+        for idx in services.indices {
+            services[idx]["shardIDs"] = ["rooms-primary", "rooms-secondary"]
+        }
+        services.append([
+            "id": "core-b",
+            "publicKeyBase64": secondKey.publicKey.rawRepresentation.base64EncodedString(),
+            "permissions": ["userRoomCalls", "roomCoordination", "realtimePublish", "realtimeReceive", "policyMutation", "policyRegistration"],
+            "hostIDs": [secondHostID.uuidString],
+            "shardIDs": ["rooms-primary", "rooms-secondary"],
+            "userBucketIDs": ["users-primary"],
+            "gatewayNodeIDs": ["core-b"],
+        ])
+        multiCore["services"] = services
+        var firstPeer = peers[0]
+        let firstHostIDString = try #require(firstPeer["hostID"] as? String)
+        firstPeer["shardIDs"] = ["rooms-primary"]
+        let secondPeer: [String: Any] = [
+            "hostID": secondHostID.uuidString,
+            "serviceID": "core-b",
+            "address": "core-b",
+            "port": 7347,
+            "shardIDs": ["rooms-secondary"],
+            "maximumRooms": 8_000,
+        ]
+        multiCore["peers"] = [firstPeer, secondPeer]
+        var realtimePeers = try #require(original["realtimePeers"] as? [[String: Any]])
+        realtimePeers.append(["nodeID": "core-b", "serviceID": "core-b", "address": "core-b", "port": 7347])
+        multiCore["realtimePeers"] = realtimePeers
+        multiCore["policyPlacement"] = [
+            "revision": 1,
+            "partitionCount": 16,
+            "owners": [
+                ["hostID": firstHostIDString, "endpoint": "rooms-primary", "partitions": Array(0..<8)],
+                ["hostID": secondHostID.uuidString, "endpoint": "rooms-secondary", "partitions": Array(8..<16)],
+            ],
+        ]
+        let loadedMulti = try load(multiCore, shards: ["rooms-primary", "rooms-secondary"])
+        #expect(loadedMulti.discovery.peers.count == 2)
+        #expect(loadedMulti.allowedShards == ["rooms-primary"])
+        #expect(loadedMulti.peerHostByShardID["rooms-primary"]?.uuidValue?.uuidString.lowercased() == firstHostIDString.lowercased())
+        #expect(loadedMulti.peerHostByShardID["rooms-secondary"] == ActorHostID(uuid: secondHostID))
+        #expect(loadedMulti.allowedRealtimeOwnerNodeIDs == ["gateway", "core-b"])
+        #expect(loadedMulti.fixedRealtimeOwnerNodeID == nil)
+
+        // Overlapping shard assignment across two peers must fail.
+        var overlapping = multiCore
+        var overlappingSecond = secondPeer
+        overlappingSecond["shardIDs"] = ["rooms-primary", "rooms-secondary"]
+        overlapping["peers"] = [firstPeer, overlappingSecond]
+        #expect(throws: RoomActorApplicationConfigurationError.invalidConfiguration) {
+            try load(overlapping, shards: ["rooms-primary", "rooms-secondary"])
+        }
     }
 
     @Test("Fixed deployment rejects runtime membership configuration",

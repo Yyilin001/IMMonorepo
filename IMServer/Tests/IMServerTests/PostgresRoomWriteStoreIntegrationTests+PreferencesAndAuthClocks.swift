@@ -38,7 +38,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 operation: .liveActivityPreference(.init(uuid: UUID())), value: .liveActivity(allowsOnlinePresence: false, allowsTypingIndicators: false), now: base)
             func snapshot() async throws -> [String] {
                 var result: [String] = []
-                for table in ["user_live_activity_preferences", "account_operation_receipts", "account_preference_revisions", "user_live_presence_leases", "user_sync_sequences", "user_sync_log"] {
+                for table in ["user_live_activity_preferences", "account_operation_receipts", "account_preference_revisions", "user_sync_sequences", "user_sync_log"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text AS value FROM im.\(unsafeRaw:table) r").first(decoding: StringValueRow.self)
                     result.append(try #require(row).value)
                 }
@@ -97,9 +97,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 roomShardID: "room-a", roomID: .init(uuid: UUID()), now: { base }).openedIdentity(actorUserID: senderID,
                 operationID: .init(uuid: UUID()), targetUserID: peer, firstSubmissionDeadlineMilliseconds: 1_750_000_600_000)
             let device = UUID(), primary = UUID(), secondary = UUID()
+            let peerDevice = DeviceID(uuid: device)
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: memberTwoUUID), \(bind: device), \(bind: base), \(bind: base))").run()
             for (connection, expiry) in [(primary, base.addingTimeInterval(30)), (secondary, base.addingTimeInterval(90))] {
-                try await sql.raw("INSERT INTO im.user_live_presence_leases (connection_id, publication_suppressed, user_id, device_id, expires_at, updated_at) VALUES (\(bind: connection), false, \(bind: memberTwoUUID), \(bind: device), \(bind: expiry), \(bind: base))").run()
+                try live.presenceLeases.seedLeaseForTesting(
+                    connectionID: connection,
+                    userID: peer,
+                    deviceID: peerDevice,
+                    expiresAt: expiry,
+                    updatedAt: base,
+                    publicationSuppressed: false
+                )
             }
             let preferences = PostgresAccountPreferencePersistence(database: database,
                 projectionDelivery: SuccessfulProjectionDelivery())
@@ -109,7 +117,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 case .applied = proof.outcome else { throw CancellationError() }
             func snapshot() async throws -> [String] {
                 var result: [String] = []
-                for table in ["auth_devices", "user_live_presence_leases", "user_live_activity_preferences", "account_operation_receipts", "user_sync_log"] {
+                for table in ["auth_devices", "user_live_activity_preferences", "account_operation_receipts", "user_sync_log"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                     result.append(try #require(row).value)
                 }
@@ -119,8 +127,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let original = try await snapshot()
             #expect(try await presence() == .init(roomID: room.roomID, targetUserID: peer, isOnline: true, expiresAt: base.addingTimeInterval(90)))
             #expect(try await snapshot() == original)
-            for literal in ["infinity", "294276-12-31 23:59:59.999999+00"] {
-                try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at = \(bind: literal)::timestamptz WHERE connection_id = \(bind: secondary)").run()
+            for corruptMicroseconds: Int64 in [.max, 9_223_371_331_199_999_999] {
+                live.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(
+                    connectionID: secondary,
+                    expiresAtMicroseconds: corruptMicroseconds
+                )
                 let before = try await snapshot()
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) { try await presence() }
                 #expect(try await snapshot() == before)
@@ -131,15 +142,21 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await sql.raw("UPDATE im.user_live_activity_preferences SET allows_online_presence = true WHERE user_id = \(bind: memberTwoUUID)").run()
             }
             // Expired rows do not participate in MAX(expires_at), including
-            // PostgreSQL's negative infinity sentinel.
-            try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at = '-infinity'::timestamptz WHERE connection_id = \(bind: secondary)").run()
+            // negative infinity sentinels.
+            live.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(
+                connectionID: secondary,
+                expiresAtMicroseconds: .min
+            )
             let expired = try await snapshot()
             #expect(try await presence() == .init(roomID: room.roomID, targetUserID: peer, isOnline: true, expiresAt: base.addingTimeInterval(30)))
             #expect(try await snapshot() == expired)
-            try await sql.raw("DELETE FROM im.user_live_presence_leases WHERE connection_id = \(bind: primary)").run()
+            live.presenceLeases.deleteLeaseForTesting(connectionID: primary)
             for date in [base.addingTimeInterval(-1), base, base.addingTimeInterval(1),
                          Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 10)] {
-                try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at = \(bind: date) WHERE connection_id = \(bind: secondary)").run()
+                live.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(
+                    connectionID: secondary,
+                    expiresAtMicroseconds: try PersistenceTimestamp(date: date).microseconds
+                )
                 let before = try await snapshot()
                 #expect(try await presence() == .init(roomID: room.roomID, targetUserID: peer, isOnline: date > base, expiresAt: date > base ? date : base))
                 #expect(try await snapshot() == before)
@@ -701,14 +718,27 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let device = DeviceID(uuid: UUID())
             let key = try AccessTokenHMACKey(rawBytes: Data(repeating: 7, count: 32))
-            let localInput = "gateway-clock-local-fixture"
+            let localInput = try SessionTicketCodec.issue(
+                userID: senderID,
+                deviceID: device,
+                issuedAt: base.addingTimeInterval(-120),
+                expiresAt: base.addingTimeInterval(60),
+                credentialControlVersion: 0,
+                key: key
+            )
+            let revocationCache = SessionRevocationFloorCache()
             let clock = TestSequenceClock([base])
-            let gateway = PostgresGatewayAuthenticator(database: database, tokenKey: key, now: { clock.now() })
+            let gateway = PostgresGatewayAuthenticator(
+                database: database,
+                tokenKey: key,
+                now: { clock.now() },
+                revocationCache: revocationCache,
+                refreshInterval: .seconds(60)
+            )
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at, session_expires_at) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), \(bind: base.addingTimeInterval(-120)), \(bind: base.addingTimeInterval(-120)), \(bind: base.addingTimeInterval(60)))").run()
-            try await sql.raw("INSERT INTO im.device_access_tokens (token_hmac, user_id, device_id, issued_at, expires_at) VALUES (\(bind: key.digest(localInput)), \(bind: senderUUID), \(bind: device.uuidValue!), \(bind: base.addingTimeInterval(-120)), \(bind: base.addingTimeInterval(60)))").run()
             try await sql.raw("INSERT INTO im.realtime_device_control_versions (user_id, device_id, latest_change_version) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), 37)").run()
             func snapshot() async throws -> String {
-                let row = try await sql.raw("SELECT jsonb_build_object('last_active_at', d.last_active_at, 'device_revoked_at', d.revoked_at, 'token_revoked_at', t.revoked_at)::text AS value FROM im.auth_devices d JOIN im.device_access_tokens t USING (user_id, device_id) WHERE d.device_id = \(bind: device.uuidValue!)").first(decoding: StringValueRow.self)
+                let row = try await sql.raw("SELECT jsonb_build_object('last_active_at', d.last_active_at, 'device_revoked_at', d.revoked_at)::text AS value FROM im.auth_devices d WHERE d.device_id = \(bind: device.uuidValue!)").first(decoding: StringValueRow.self)
                 guard let row else { throw GatewayAuthenticationError.corruptPersistenceState }
                 return row.value
             }
@@ -729,22 +759,28 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await gateway.authenticateSession(accessToken: localInput, deviceID: device)
             }
             #expect(try await snapshot() == initial)
-            // The finite SQL upper endpoint can round out of range as a Date.
-            for table in ["auth_devices", "device_access_tokens"] {
-                let column = table == "auth_devices" ? "session_expires_at" : "expires_at"
-                try await sql.raw("UPDATE im.\(unsafeRaw: table) SET \(unsafeRaw: column) = '294276-12-31 23:59:59.999999+00'::timestamptz WHERE device_id = \(bind: device.uuidValue!)").run()
-            }
+            // The finite PostgreSQL microsecond upper endpoint can round out of range as a Date.
+            let upperEndpointTicket = try SessionTicketCodec.issue(
+                userID: senderID,
+                deviceID: device,
+                issuedAtMicroseconds: try SessionTicketClaims.microseconds(for: base.addingTimeInterval(-120)),
+                expiresAtMicroseconds: 9_223_371_331_199_999_999,
+                credentialControlVersion: 37,
+                key: key
+            )
             clock.set([base])
             await #expect(throws: GatewayAuthenticationError.corruptPersistenceState) {
-                try await gateway.authenticateSession(accessToken: localInput, deviceID: device)
+                try await gateway.authenticateSession(accessToken: upperEndpointTicket, deviceID: device)
             }
             #expect(try await snapshot() == initial)
-            for table in ["auth_devices", "device_access_tokens"] {
-                let column = table == "auth_devices" ? "session_expires_at" : "expires_at"
-                try await sql.raw("UPDATE im.\(unsafeRaw: table) SET \(unsafeRaw: column) = \(bind: base.addingTimeInterval(60)) WHERE device_id = \(bind: device.uuidValue!)").run()
-            }
+            let bootstrapCountBeforeHotCalls = revocationCache.sqlRefreshCount
             clock.set([base, base.addingTimeInterval(-30)])
             let recovered = try await gateway.authenticateSession(accessToken: localInput, deviceID: device)
+            for _ in 0..<8 {
+                clock.set([base, base.addingTimeInterval(-30)])
+                #expect(try await gateway.authenticateSession(accessToken: localInput, deviceID: device) == recovered)
+            }
+            #expect(revocationCache.sqlRefreshCount == max(1, bootstrapCountBeforeHotCalls))
             #expect(recovered.userID == senderID)
             #expect(recovered.expiresAt == base.addingTimeInterval(60))
             let control = try #require(try await sql.raw("SELECT latest_change_version::text AS value FROM im.realtime_device_control_versions WHERE user_id=\(bind: senderUUID) AND device_id=\(bind: device.uuidValue!)").first(decoding: StringValueRow.self))
@@ -761,9 +797,15 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let key = try AccessTokenHMACKey(rawBytes: Data(repeating: 7, count: 32))
             for seconds: Double in [946_684_800 - 211_813_488_000, 946_684_800 + 9_223_371_331_200 - 1_000] {
                 let start = Date(timeIntervalSince1970: seconds), device = DeviceID(uuid: UUID())
-                let localInput = "gateway-cutoff-local-fixture-" + device.rawValue
+                let localInput = try SessionTicketCodec.issue(
+                    userID: senderID,
+                    deviceID: device,
+                    issuedAt: start,
+                    expiresAt: start.addingTimeInterval(120),
+                    credentialControlVersion: 0,
+                    key: key
+                )
                 try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at, session_expires_at) VALUES (\(bind: senderUUID), \(bind: device.uuidValue!), \(bind: start), \(bind: start), \(bind: start.addingTimeInterval(120)))").run()
-                try await sql.raw("INSERT INTO im.device_access_tokens (token_hmac, user_id, device_id, issued_at, expires_at) VALUES (\(bind: key.digest(localInput)), \(bind: senderUUID), \(bind: device.uuidValue!), \(bind: start), \(bind: start.addingTimeInterval(120)))").run()
                 let clock = TestSequenceClock([start])
                 let gateway = PostgresGatewayAuthenticator(database: database, tokenKey: key, now: { clock.now() })
                 #expect(try await gateway.authenticateSession(accessToken: localInput, deviceID: device).userID == senderID)
@@ -1196,7 +1238,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             'events',(SELECT jsonb_agg(to_jsonb(r) ORDER BY event_id) FROM im.device_revocation_events r),
                             'proofs',(SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM im.remote_device_revocation_receipts r),
                             'baselines',(SELECT jsonb_agg(to_jsonb(r) ORDER BY baseline_id) FROM im.remote_device_revocation_baselines r),
-                            'access_count',(SELECT count(*) FROM im.device_access_tokens),
                             'refresh_count',(SELECT count(*) FROM im.device_refresh_sessions)
                         )::text AS value
                         """).first(decoding: StringValueRow.self)).value
@@ -1259,7 +1300,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'endpoints', (SELECT jsonb_agg(to_jsonb(r) ORDER BY device_id) FROM im.push_device_endpoints r),
                         'events', (SELECT jsonb_agg(to_jsonb(r) ORDER BY event_id) FROM im.device_revocation_events r),
                         'operations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_user_id, operation_id) FROM im.device_session_operations r),
-                        'access_count', (SELECT count(*) FROM im.device_access_tokens),
                         'refresh_count', (SELECT count(*) FROM im.device_refresh_sessions)
                     )::text AS value
                     """).first(decoding: StringValueRow.self)

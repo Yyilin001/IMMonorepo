@@ -93,9 +93,13 @@ public struct OperatorReplayRuntimeConfiguration: Sendable {
         }
         accountDisableOperatorPrincipal = accountDisablePrincipal
         capabilityProfile = try requiredEnvironmentValue("IM_CAPABILITY_PROFILE", environment: environment)
-        fixedStorage = try .init(primaryURL: databaseURL,
+        let explicitUserBuckets = try configuredUserShardBuckets(environment: environment)
+        fixedStorage = try .init(
+            primaryURL: databaseURL,
             roomJSON: environment.value(for: "IM_ROOM_SHARD_STORES_JSON"),
-            userJSON: environment.value(for: "IM_USER_SHARD_STORES_JSON"))
+            userJSON: environment.value(for: "IM_USER_SHARD_STORES_JSON"),
+            defaultBuckets: explicitUserBuckets
+        )
         try databasePolicy.validateConnectionBudget()
     }
 

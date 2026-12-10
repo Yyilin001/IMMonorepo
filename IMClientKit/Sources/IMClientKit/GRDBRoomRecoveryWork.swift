@@ -70,15 +70,18 @@ extension GRDBLocalSyncStore {
     /// Each room retains its own
     /// request revision, generation and authorization checks inside the write.
     func commitRoomRecoveryStates(_ states: [(state: RoomSynchronizationState, work: RoomRecoveryWork)],
-                                  now: Date) async throws {
+                                  now: Date) async throws -> [RoomID: RoomStateDisposition] {
         guard (1...100).contains(states.count), Set(states.map { $0.work.roomID }).count == states.count else {
             throw RoomRecoveryPersistenceError.invalidWork
         }
-        try await databasePool.write { db in
+        return try await databasePool.write { db in
+            var dispositions: [RoomID: RoomStateDisposition] = [:]
+            dispositions.reserveCapacity(states.count)
             for item in states {
                 try Task.checkCancellation()
-                _ = try Self.commitRecoveryState(item.state, work: item.work, now: now, db: db)
+                dispositions[item.work.roomID] = try Self.commitRecoveryState(item.state, work: item.work, now: now, db: db)
             }
+            return dispositions
         }
     }
 

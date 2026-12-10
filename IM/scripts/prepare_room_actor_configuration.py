@@ -14,6 +14,9 @@ import subprocess
 import uuid
 
 
+SHARD_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
 def command(*args: str) -> bytes:
     result = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return result.stdout
@@ -35,6 +38,31 @@ def node(value: str) -> tuple[str, str, int]:
     return name, address, port
 
 
+def host_shard_assignment(value: str) -> tuple[str, list[str]]:
+    try:
+        host_name, raw_shards = value.split("=", 1)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected HOST=SHARD1,SHARD2") from error
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", host_name):
+        raise argparse.ArgumentTypeError("invalid host name in --host-shards")
+    items = raw_shards.split(",")
+    if not items or any(not SHARD_ID_PATTERN.fullmatch(item) or item.startswith("user:") for item in items):
+        raise argparse.ArgumentTypeError("invalid shard list in --host-shards")
+    if len(set(items)) != len(items):
+        raise argparse.ArgumentTypeError("duplicate shard in --host-shards")
+    return host_name, items
+
+
+def parse_identifier_list(raw: str, *, allow_user_prefix: bool, label: str, parser: argparse.ArgumentParser) -> list[str]:
+    values = raw.split(",")
+    if not 1 <= len(values) <= 64 or len(set(values)) != len(values):
+        parser.error(f"configure 1..64 unique {label} IDs")
+    for item in values:
+        if not SHARD_ID_PATTERN.fullmatch(item) or (not allow_user_prefix and item.startswith("user:")):
+            parser.error(f"invalid {label} ID: {item!r}")
+    return values
+
+
 def write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     path.chmod(0o600)
@@ -46,51 +74,83 @@ def logical_ids(names, role, seed=None):
             for name in sorted(names)}
 
 
+def distribute_balanced(items: list, bucket_count: int) -> list[list]:
+    base, extra = divmod(len(items), bucket_count)
+    result = []
+    cursor = 0
+    for index in range(bucket_count):
+        width = base + (1 if index < extra else 0)
+        result.append(items[cursor:cursor + width])
+        cursor += width
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core-send-window-requests", type=int, metavar="COUNT",
-                        help="maximum message writes shared by all Gateways on the Core")
+                        help="maximum message writes shared by all Gateways on each Core")
     parser.add_argument("--core-send-window-bytes", type=int, metavar="BYTES",
-                        help="maximum charged bytes shared by all Gateways on the Core")
-    parser.add_argument("--actor-threads", type=int, choices=range(1,65), metavar="1...64",
+                        help="maximum charged bytes shared by all Gateways on each Core")
+    parser.add_argument("--actor-threads", type=int, choices=range(1, 65), metavar="1...64",
                         help="Explicit RPC event loops; omitted uses the CPU allocation of each running service")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--host", action="append", type=node, required=True, dest="hosts")
+    parser.add_argument("--host-shards", action="append", type=host_shard_assignment, default=[], dest="host_shards",
+                        help="Explicit disjoint shard assignment per Room Core: HOST=SHARD1,SHARD2")
     parser.add_argument("--single-core", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--gateway", action="append", type=node, default=[], dest="gateways",
-                        help="Connection-only Gateway for a single-Core deployment")
+                        help="Connection-only Gateway for a fixed-Core deployment")
     parser.add_argument("--caller", action="append", type=node, default=[], dest="callers")
     parser.add_argument("--worker-caller", action="append", default=[],
                         help="Caller identity also running authorized room maintenance/safety workers")
-    parser.add_argument("--shards", required=True, help="Room store ID")
-    parser.add_argument("--user-buckets", default="users-primary", help="User store ID")
+    parser.add_argument("--shards", required=True, help="Comma-separated room shard IDs (1..64)")
+    parser.add_argument("--user-buckets", default="users-primary", help="Comma-separated user bucket IDs (1..64)")
     parser.add_argument("--mount-root", help="Path of this node's own directory inside its container")
     parser.add_argument("--policy-partitions", type=int, default=16,
                         help="Memory policy owner partition count: power of two (1..4096); default 16")
-    parser.add_argument("--policy-endpoint", help="Configured shard alias used for the policy control RPC")
+    parser.add_argument("--policy-endpoint", help="Configured shard alias used for a single policy control endpoint")
     parser.add_argument("--maximum-rooms-per-host", type=int, default=10000,
                         help="Advertised and actual active room capacity of each Host")
     parser.add_argument("--identity-seed", type=uuid.UUID,
                         help="Test-only namespace for repeatable logical Core ID; keys stay fresh")
     parser.add_argument("--extend-from", type=Path, help="Existing private deployment to extend without rotating identities or CA")
     args = parser.parse_args()
+
     if args.core_send_window_requests is not None and not 1 <= args.core_send_window_requests <= 1_000_000:
         parser.error("invalid Core send window request limit")
     if args.core_send_window_bytes is not None and not 1 <= args.core_send_window_bytes <= 1 << 40:
         parser.error("invalid Core send window byte limit")
-    if len(args.hosts) != 1:
-        parser.error("exactly one Room Core is required")
+    if not 1 <= len(args.hosts) <= 64:
+        parser.error("1..64 Room Core hosts are supported")
     if not 128 <= args.maximum_rooms_per_host <= 65536:
         parser.error("maximum rooms must be within 128..65536")
+
     nodes = args.hosts + args.gateways + args.callers
-    shards = args.shards.split(",")
-    user_buckets = args.user_buckets.split(",")
-    if any(len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", values[0])
-           for values in (shards, user_buckets)):
-        parser.error("configure one room store ID and one user bucket ID")
+    shards = parse_identifier_list(args.shards, allow_user_prefix=False, label="room store", parser=parser)
+    user_buckets = parse_identifier_list(args.user_buckets, allow_user_prefix=False, label="user bucket", parser=parser)
+
+    if len(args.hosts) > len(shards):
+        parser.error("each Room Core host must own at least one disjoint room shard")
     if (len(nodes) > 64 or len({n[0] for n in nodes}) != len(nodes)
             or len({(n[1], n[2]) for n in nodes}) != len(nodes)):
         parser.error("node identities and endpoints must be unique with at most 64 nodes")
+
+    ordered_host_names = [item[0] for item in args.hosts]
+    host_names = set(ordered_host_names)
+
+    explicit_host_shards: dict[str, list[str]] = {}
+    if args.host_shards:
+        assigned_union: set[str] = set()
+        for host_name, assigned in args.host_shards:
+            if host_name not in host_names or host_name in explicit_host_shards:
+                parser.error("--host-shards must name each configured Room Core host at most once")
+            if assigned_union & set(assigned):
+                parser.error("--host-shards assignments must be pairwise disjoint")
+            assigned_union.update(assigned)
+            explicit_host_shards[host_name] = assigned
+        if set(explicit_host_shards.keys()) != host_names or assigned_union != set(shards):
+            parser.error("--host-shards must partition all configured --shards across every --host")
+
     previous = None
     previous_docs = {}
     previous_root = args.extend_from.resolve() if args.extend_from else None
@@ -105,16 +165,19 @@ def main() -> None:
             if document.get("singleCore") is not True or document.get("placementControl") is not None:
                 parser.error("extension requires an existing fixed-Core deployment")
             previous_docs[name] = document
+
     if not set(args.worker_caller).issubset({n[0] for n in args.callers}):
         parser.error("worker-caller must name an explicitly configured caller")
+
     count = args.policy_partitions
     if count < 1 or count > 4096 or count & (count - 1):
         parser.error("policy partitions must be a power of two (1..4096)")
     if args.policy_endpoint is not None and args.policy_endpoint not in shards:
         parser.error("policy endpoint must be a configured shard alias")
+
     if previous:
         if shards != previous["shards"] or count != previous["policyPlacement"]["partitionCount"]:
-            parser.error("extension must retain the room store and policy partition count")
+            parser.error("extension must retain the room store list and policy partition count")
         reference_services = next(iter(previous_docs.values()))["services"]
         if any(doc["services"] != reference_services for doc in previous_docs.values()):
             parser.error("existing deployment configurations disagree on trust")
@@ -124,6 +187,22 @@ def main() -> None:
         if args.policy_endpoint is not None and any(
                 owner["endpoint"] != args.policy_endpoint for owner in previous["policyPlacement"]["owners"]):
             parser.error("extension cannot change existing policy endpoints")
+        previous_peers_by_service = {
+            peer["serviceID"]: peer["shardIDs"]
+            for peer in next(iter(previous_docs.values()))["peers"]
+        }
+        if explicit_host_shards and any(
+            set(explicit_host_shards[h]) != set(previous_peers_by_service.get(h, []))
+            for h in ordered_host_names
+        ):
+            parser.error("extension cannot change existing host shard ownership")
+        host_shard_map = {h: previous_peers_by_service[h] for h in ordered_host_names}
+    elif explicit_host_shards:
+        host_shard_map = explicit_host_shards
+    else:
+        slices = distribute_balanced(shards, len(ordered_host_names))
+        host_shard_map = dict(zip(ordered_host_names, slices))
+
     # An explicit new output directory prevents accidental rotation of a live
     # host's signing identity or modification of an existing private CA.
     root = args.output_dir.resolve()
@@ -142,7 +221,7 @@ def main() -> None:
                 "-days", "365", "-subj", "/CN=IM local Room Actor CA",
                 "-addext", "basicConstraints=critical,CA:TRUE",
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-    host_names = {item[0] for item in args.hosts}
+
     host_ids = logical_ids(host_names, 'host', args.identity_seed)
     if previous:
         host_ids = previous["hostIDs"]
@@ -206,17 +285,35 @@ def main() -> None:
         services.append(dict(id=name, publicKeyBase64=base64.b64encode(public_der[-32:]).decode(),
                              permissions=permissions, hostIDs=[host_ids[name]] if name in host_names else [],
                              shardIDs=shards, userBucketIDs=user_buckets, gatewayNodeIDs=[name]))
+
     peers = [dict(hostID=host_ids[name], serviceID=name, address=address, port=port,
-                  shardIDs=shards, maximumRooms=args.maximum_rooms_per_host) for name, address, port in args.hosts]
+                  shardIDs=host_shard_map[name], maximumRooms=args.maximum_rooms_per_host)
+             for name, address, port in args.hosts]
     if previous:
         old_peers = {peer["serviceID"]: peer for peer in next(iter(previous_docs.values()))["peers"]}
         peers = [old_peers.get(peer["serviceID"], peer) for peer in peers]
+
     realtime_peers = [dict(nodeID=name, serviceID=name, address=address, port=port)
                       for name, address, port in sorted(args.hosts + args.gateways)]
     gateway_names = {peer["nodeID"] for peer in realtime_peers}
-    core_name = args.hosts[0][0]
-    placement = previous["policyPlacement"] if previous else dict(revision=1, partitionCount=count, owners=[
-        dict(hostID=host_ids[core_name], endpoint=args.policy_endpoint or shards[0], partitions=list(range(count)))])
+
+    if previous:
+        placement = previous["policyPlacement"]
+    elif args.policy_endpoint is not None:
+        owning_host = next(h for h in ordered_host_names if args.policy_endpoint in host_shard_map[h])
+        placement = dict(revision=1, partitionCount=count, owners=[
+            dict(hostID=host_ids[owning_host], endpoint=args.policy_endpoint, partitions=list(range(count)))
+        ])
+    else:
+        active_policy_hosts = ordered_host_names[:min(len(ordered_host_names), count)]
+        partition_slices = distribute_balanced(list(range(count)), len(active_policy_hosts))
+        owners = [
+            dict(hostID=host_ids[host_name], endpoint=host_shard_map[host_name][0], partitions=part_slice)
+            for host_name, part_slice in zip(active_policy_hosts, partition_slices)
+            if part_slice
+        ]
+        placement = dict(revision=1, partitionCount=count, owners=owners)
+
     for name, address, port in nodes:
         directory = root / name
         visible = Path(args.mount_root) if args.mount_root else directory
@@ -233,12 +330,15 @@ def main() -> None:
             privateKeyPath=str(visible / "tls.key"), trustRootPath=str(visible / "ca.pem"),
             services=services, peers=peers, realtimePeers=local_realtime_peers))
         if name in host_ids:
-            if args.core_send_window_requests is not None: document["maximumSendWindowRequests"] = args.core_send_window_requests
-            if args.core_send_window_bytes is not None: document["maximumSendWindowBytes"] = args.core_send_window_bytes
+            if args.core_send_window_requests is not None:
+                document["maximumSendWindowRequests"] = args.core_send_window_requests
+            if args.core_send_window_bytes is not None:
+                document["maximumSendWindowBytes"] = args.core_send_window_bytes
         if args.actor_threads is not None:
             document["threadPoolSize"] = args.actor_threads
         document.update(singleCore=True, policyPlacement=placement)
         write_json(directory / "configuration.json", document)
+
     write_json(root / "topology.json", dict(hosts=args.hosts, gateways=args.gateways, callers=args.callers,
         shards=shards, hostIDs=host_ids, identitySeed=str(args.identity_seed) if args.identity_seed else None,
         policyPlacement=placement))

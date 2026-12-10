@@ -24,10 +24,9 @@ struct GatewayProjectionAssembly {
         let maintenanceDatabase = topology.maintenanceDatabase
         let deliveryUserShardStorage = topology.deliveryUserShardStorage
         let maintenanceUserShardStorage = topology.maintenanceUserShardStorage
-        let userShardRouter = PostgresUserShardRouter(database: database, route: configuration.userShardRoute)
-        let deploymentUserRouter = StaticUserShardRouter(defaultRoute: configuration.userShardRoute)
-        let deliveryUserShardRouter = PostgresUserShardRouter(database: deliveryDatabase, route: configuration.userShardRoute)
-        let maintenanceUserShardRouter = PostgresUserShardRouter(database: maintenanceDatabase, route: configuration.userShardRoute)
+        let deploymentUserRouter = try StaticUserShardRouter(routes: configuration.userShardRoutes)
+        let deliveryUserShardRouter = try PostgresUserShardRouter(database: deliveryDatabase, routes: configuration.userShardRoutes)
+        let maintenanceUserShardRouter = try PostgresUserShardRouter(database: maintenanceDatabase, routes: configuration.userShardRoutes)
         // 控制投影属于提交后的跨存储投递工作。
         // 若从前台连接池获取路由栅栏，首条消息突发时可能发生连接池自我饥饿：
         // 每次追加都等待路由栅栏，而前台连接又被同一批请求占满。
@@ -54,7 +53,12 @@ struct GatewayProjectionAssembly {
                 shardCount: configuration.preparedGroupEventPageCacheShardCount
             ))
             : nil
-        let roomShardRouter = PostgresRoomShardRouter(database: database)
+        let roomShardRouter = PostgresRoomShardRouter(
+            controlDatabase: database,
+            shardDatabases: configuration.fixedStorage.rooms.map {
+                ($0.shardID, $0.databaseURL, topology.roomDatabase(for: $0))
+            }
+        )
         return .init(
             userShardRouter: deploymentUserRouter,
             maintenanceUserShardRouter: maintenanceUserShardRouter,

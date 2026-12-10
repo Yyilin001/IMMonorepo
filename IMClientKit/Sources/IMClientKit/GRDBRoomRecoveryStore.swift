@@ -21,6 +21,16 @@ public struct RoomRecoveryScan: Equatable, Sendable {
     public let directoryComplete: Bool
 }
 
+public protocol LocalRoomRecoveryStore: Sendable {
+    func scheduleReadDiffusionStateRefresh(priority: Int) async throws -> Int
+}
+
+extension LocalRoomRecoveryStore {
+    public func scheduleReadDiffusionStateRefresh(priority: Int) async throws -> Int { 0 }
+}
+
+extension GRDBLocalSyncStore: LocalRoomRecoveryStore {}
+
 extension GRDBLocalSyncStore {
     static let roomRecoverySchemaSQL = """
         CREATE TABLE room_sync_states (
@@ -65,8 +75,12 @@ extension GRDBLocalSyncStore {
     /// Reconnect replaces only the in-flight response fence. The account log
     /// owns changes since the last durable personal cursor, so an unchanged
     /// installation can resume directory discovery or reuse its completed scan.
-    public func beginRoomRecoveryScan(userID: UserID) async throws -> RoomRecoveryScope {
-        try await databasePool.write { db in
+    /// Pure read-diffusion (`.large`) rooms do not emit `room_head` records into
+    /// `user_sync_log`, so reconnect and launch always schedule an authoritative
+    /// `requires_state = 1` check for locally authorized `.large` rooms.
+    public func beginRoomRecoveryScan(userID: UserID, now: Date = .now) async throws -> RoomRecoveryScope {
+        guard now.timeIntervalSince1970.isFinite else { throw RoomRecoveryPersistenceError.invalidWork }
+        return try await databasePool.write { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT binding, user_id FROM local_installation WHERE singleton = 1"),
                   (row["user_id"] as String?) == userID.rawValue else { throw RoomRecoveryPersistenceError.staleScope }
             let scope = RoomRecoveryScope(scanID: UUID(), userID: userID, installationBinding: row["binding"])
@@ -84,6 +98,7 @@ extension GRDBLocalSyncStore {
                 ON CONFLICT(singleton) DO UPDATE SET scan_id = excluded.scan_id,
                     user_id = excluded.user_id, installation_binding = excluded.installation_binding
                 """, arguments: [scope.scanID.uuidString, userID.rawValue, scope.installationBinding, UUID().uuidString])
+            _ = try Self.enqueueReadDiffusionStateRefresh(priority: 1, now: now, db: db)
             return scope
         }
     }
@@ -209,6 +224,95 @@ extension GRDBLocalSyncStore {
                 try stmt.execute(arguments: [roomID.rawValue])
             }
         }
+    }
+
+    public func hasAuthorizedReadDiffusionRooms(scope: RoomRecoveryScope) async throws -> Bool {
+        try await databasePool.read { db in
+            _ = try Self.requireRoomRecoveryScope(scope, db: db)
+            return try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM room_profile_projections
+                    WHERE capacity_class = 'large' AND is_group_event_authorized = 1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM room_membership_states AS member
+                          WHERE member.room_id = room_profile_projections.room_id AND member.is_member = 0
+                      )
+                )
+                """) == true
+        }
+    }
+
+    /// Schedules an authoritative state check (`requires_state = 1`) for every
+    /// locally known authorized pure read-diffusion (`capacity_class = 'large'`) room.
+    public func scheduleReadDiffusionStateRefresh(priority: Int) async throws -> Int {
+        try await scheduleReadDiffusionStateRefresh(priority: priority, scope: nil, now: .now)
+    }
+
+    public func scheduleReadDiffusionStateRefresh(priority: Int, scope: RoomRecoveryScope?, now: Date = .now) async throws -> Int {
+        guard (0...2).contains(priority), now.timeIntervalSince1970.isFinite else {
+            throw RoomRecoveryPersistenceError.invalidWork
+        }
+        return try await databasePool.write { db in
+            if let scope {
+                _ = try Self.requireRoomRecoveryScope(scope, db: db)
+            } else {
+                guard try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS(SELECT 1 FROM room_recovery_scan AS scan
+                        JOIN local_installation AS account ON account.singleton = scan.singleton
+                            AND account.binding = scan.installation_binding AND account.user_id = scan.user_id)
+                    """) == true else { return 0 }
+            }
+            return try Self.enqueueReadDiffusionStateRefresh(priority: priority, now: now, db: db)
+        }
+    }
+
+    static func enqueueReadDiffusionStateRefresh(priority: Int, now: Date, db: Database) throws -> Int {
+        guard (0...2).contains(priority), now.timeIntervalSince1970.isFinite else {
+            throw RoomRecoveryPersistenceError.invalidWork
+        }
+        let rawRoomIDs = try String.fetchAll(db, sql: """
+            SELECT room_id FROM room_profile_projections
+            WHERE capacity_class = 'large' AND is_group_event_authorized = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM room_membership_states AS member
+                  WHERE member.room_id = room_profile_projections.room_id AND member.is_member = 0
+              )
+            """)
+        guard !rawRoomIDs.isEmpty else { return 0 }
+        let timestamp = now.timeIntervalSince1970
+        let stmt = try db.cachedStatement(sql: """
+            INSERT INTO room_recovery_work
+                (room_id, target_head, request_revision, requires_state, requires_summary, priority, enqueued_at, next_attempt_at, last_served_order)
+            VALUES (?, 0, ?, 1,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM room_latest_visible AS summary
+                    JOIN sync_cursor AS personal ON personal.singleton = 1
+                        AND personal.state = 'ready' AND personal.generation = summary.personal_generation
+                    WHERE summary.room_id = ?
+                ) THEN 0 ELSE 1 END,
+                ?, ?, ?, COALESCE((SELECT service_sequence FROM room_recovery_scan WHERE singleton = 1), 0))
+            ON CONFLICT(room_id) DO UPDATE SET
+                target_head = MAX(room_recovery_work.target_head, excluded.target_head),
+                request_revision = excluded.request_revision,
+                requires_state = 1,
+                requires_summary = MAX(room_recovery_work.requires_summary, excluded.requires_summary),
+                priority = MAX(room_recovery_work.priority, excluded.priority),
+                next_attempt_at = CASE
+                    WHEN room_recovery_work.next_attempt_at > excluded.next_attempt_at
+                    THEN room_recovery_work.next_attempt_at
+                    ELSE excluded.next_attempt_at
+                END
+            """)
+        for rawRoomID in rawRoomIDs {
+            let roomID = try RoomID(rawRoomID)
+            guard roomID.uuidValue != nil else { throw RoomRecoveryPersistenceError.invalidWork }
+            try validateStoredRecoveryWork(roomID: roomID, db: db)
+            try stmt.execute(arguments: [
+                roomID.rawValue, UUID().uuidString, roomID.rawValue,
+                priority, timestamp, timestamp
+            ])
+        }
+        return rawRoomIDs.count
     }
 
     /// A new personal membership grant is itself durable discovery, including

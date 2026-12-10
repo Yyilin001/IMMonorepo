@@ -398,14 +398,20 @@ struct LivePresenceLeaseDurationTests {
             #expect(database.writes.withLock { $0 } == 0)
 
             let valid = try PostgresLiveActivityStore(database: database, onlineLease: 0.5)
-            await #expect(throws: ClockDatabaseStop.boundary) {
-                if path == "admit" {
+            if path == "admit" {
+                await #expect(throws: ClockDatabaseStop.boundary) {
                     _ = try await valid.admitConnection(identity: identity, connectionID: connection, publicationSuppressed: false, policy: policy, now: now)
-                } else if path == "renew" {
-                    _ = try await valid.renewConnection(identity: identity, connectionID: connection, now: now)
-                } else { _ = try await valid.renewConnections([request]) }
+                }
+                #expect(database.connectionRequests.withLock { $0 } == 1)
+            } else if path == "renew" {
+                let outcome = try await valid.renewConnection(identity: identity, connectionID: connection, now: now)
+                #expect(outcome == .rejected)
+                #expect(database.connectionRequests.withLock { $0 } == 0)
+            } else {
+                let outcomes = try await valid.renewConnections([request])
+                #expect(outcomes[connection] == .init(outcome: .rejected, allowsOnlinePresence: true))
+                #expect(database.connectionRequests.withLock { $0 } == 0)
             }
-            #expect(database.connectionRequests.withLock { $0 } == 1)
             #expect(database.writes.withLock { $0 } == 0)
         }
     }

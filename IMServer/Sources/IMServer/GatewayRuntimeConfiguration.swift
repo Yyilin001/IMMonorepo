@@ -242,6 +242,7 @@ public struct GatewayRuntimeConfiguration: Sendable {
     /// 同一逻辑部署的所有副本必须收到相同的值。
     public let gatewayReplicaCount: Int
     public let userShardRoute: UserShardRoute
+    public let userShardRoutes: [UserShardRoute]
     public let fixedStorage: FixedShardSources
     public let strangerMessagePolicy: StrangerMessagePolicy
     public let push: PushRuntimeConfiguration
@@ -814,14 +815,24 @@ public struct GatewayRuntimeConfiguration: Sendable {
             )
         }
         gatewayNodeID = try Self.gatewayNodeID(environment: environment)
-        userShardRoute = try .init(
-            bucket: requiredEnvironmentValue("IM_USER_SHARD_BUCKET", environment: environment),
-            observedRouterEpoch: 1
-        )
-        fixedStorage = try .init(primaryURL: databaseURL,
+        let roomSelectors = try configuredRoomShardIDs(environment: environment)
+        let rawUserStoresJSON = Self.optional("IM_USER_SHARD_STORES_JSON", environment: environment)
+        let explicitUserBuckets = try configuredUserShardBuckets(environment: environment)
+        if explicitUserBuckets == nil && rawUserStoresJSON == nil {
+            throw GatewayRuntimeConfigurationError.missing("IM_USER_SHARD_BUCKET")
+        }
+        fixedStorage = try .init(
+            primaryURL: databaseURL,
             roomJSON: Self.optional("IM_ROOM_SHARD_STORES_JSON", environment: environment),
-            userJSON: Self.optional("IM_USER_SHARD_STORES_JSON", environment: environment),
-            defaultRoomID: configuredRoomShardID(environment: environment), defaultBucket: userShardRoute.bucket)
+            userJSON: rawUserStoresJSON,
+            directRoomShardIDs: roomSelectors.direct,
+            groupRoomShardIDs: roomSelectors.group,
+            defaultBuckets: explicitUserBuckets
+        )
+        userShardRoutes = try fixedStorage.users.map {
+            try UserShardRoute(bucket: $0.bucket, observedRouterEpoch: 1)
+        }
+        userShardRoute = userShardRoutes[0]
         guard databaseWorkloadPoolBudget.totalConnectionsPerEventLoop <=
                 databasePolicy.maximumConnectionsPerEventLoop
         else {
@@ -859,7 +870,8 @@ public struct GatewayRuntimeConfiguration: Sendable {
         let initializationConnectionCount = databaseNonMessagePoolEventLoopThreads * initializationConnectionsPerEventLoop
         let (allDedicatedConnections, initializationOverflow) = dedicatedConnections.addingReportingOverflow(initializationConnectionCount)
         guard !initializationOverflow else { throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_TOTAL_CONNECTIONS") }
-        guard Set(messageWriteUnixSockets.keys).isSubset(of: [databaseURL]) else {
+        let allowedUnixSocketURLs = Set([databaseURL] + fixedStorage.rooms.map(\.databaseURL) + fixedStorage.users.map(\.databaseURL))
+        guard Set(messageWriteUnixSockets.keys).isSubset(of: allowedUnixSocketURLs) else {
             throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MESSAGE_WRITE_UNIX_SOCKETS_JSON")
         }
         let workloadPerLoop = databaseWorkloadPoolBudget.totalConnectionsPerEventLoop

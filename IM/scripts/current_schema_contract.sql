@@ -11,10 +11,10 @@ WITH schema_visibility AS MATERIALIZED (
 SELECT CASE
     WHEN NOT (
         -- All canonical relations from IM/sql/schema.sql must exist in im.
-        NOT EXISTS (SELECT 1 FROM unnest(ARRAY['schema_contract', 'account_disables', 'account_edge_client_rate_limits', 'account_favorite_assets', 'account_favorite_snapshots', 'account_notification_deliveries', 'account_notification_outbox', 'account_operation_receipts', 'account_password_authentication_audit', 'account_password_credentials', 'account_password_login_rate_limits', 'account_preference_revisions', 'auth_devices', 'author_presentation_change_head', 'author_presentation_control_changes', 'content_review_cases', 'content_review_decisions', 'content_review_findings', 'content_review_jobs', 'control_housekeeping_cursor', 'device_access_tokens', 'device_credential_operations', 'device_refresh_sessions', 'device_refresh_token_history', 'device_registration_cancellations', 'device_registration_rate_limits', 'device_revocation_capabilities', 'device_revocation_events', 'device_room_progress', 'device_session_operations', 'device_snapshot_resets', 'device_sync_cursors', 'direct_room_operation_handoffs', 'direct_room_pairs', 'durable_work_replay_audit', 'forward_plan_operations', 'forward_preparation_rejections', 'forward_work_replay_audit', 'gateway_worker_cursors', 'group_announcements', 'group_creation_operations', 'group_creation_owner_receipts', 'group_creation_pages', 'group_invitation_control_commands', 'group_invite_creation_recovery', 'group_invite_directory', 'group_invite_links', 'group_join_quota_aliases', 'group_join_quota_intents', 'group_join_requests', 'group_join_submission_receipts', 'group_role_permissions', 'group_role_policies', 'group_room_creation_intent_members', 'group_room_creation_intent_pages', 'group_room_creation_intents', 'group_rooms', 'media_objects', 'media_purge_outbox', 'media_scan_outbox', 'message_content_versions', 'message_edit_visibility', 'message_forward_delivery_jobs', 'message_forward_export_receipts', 'message_forward_exports', 'message_forward_inbox', 'message_forward_inbox_media', 'message_forward_media_imports', 'message_forward_operations', 'message_media_references', 'message_mentions', 'message_mutation_receipts', 'message_projection_state_values', 'message_projection_states', 'message_send_completions', 'message_send_completions_archive', 'messages', 'moderation_audit_entries', 'moderation_operations', 'policy_authorization_changes', 'policy_authorization_outbox', 'policy_authorization_scopes', 'policy_owner_deployment', 'profile_operation_receipts', 'profile_security_invalidation_outbox', 'public_identity_lookup_rate_limits', 'public_profile_update_outbox', 'public_user_profiles', 'push_device_endpoints', 'push_device_intents', 'read_receipt_operations', 'read_receipt_preference_propagation_outbox', 'realtime_device_control_versions', 'realtime_partition_leases', 'remote_device_revocation_baselines', 'remote_device_revocation_receipts', 'resource_blob_placements', 'resource_catalog', 'resource_forward_outputs', 'resource_group_avatar_closures', 'resource_group_avatar_operations', 'resource_group_avatars', 'resource_import_holds', 'resource_import_source_closures', 'resource_imports', 'resource_upload_sessions', 'resource_variants', 'revoked_device_projection_tombstones', 'room_admission', 'room_core_writer', 'room_dispatch_cdc_checkpoint', 'room_dispatch_facts', 'room_dispatch_progress', 'room_events', 'room_member_mutes', 'room_member_nicknames', 'room_membership_operations', 'room_memberships', 'room_operation_admissions', 'room_operation_receipts', 'room_pinned_messages', 'room_read_receipts', 'room_recovery_topology', 'room_timeline_activities', 'rooms', 'social_block_revisions', 'social_relationship_revisions', 'special_account_message_audit', 'special_account_message_operations', 'special_accounts', 'stranger_message_windows', 'support_conversation_sessions', 'sync_receipts', 'sync_snapshot_artifacts', 'sync_snapshot_pages', 'sync_tokens', 'user_add_preferences', 'user_blocks', 'user_contact_aliases', 'user_direct_send_policy_versions', 'user_live_activity_preferences', 'user_live_presence_leases', 'user_projection_checkpoints', 'user_projection_effects', 'user_projection_ready', 'user_projection_versions', 'user_read_receipt_preferences', 'user_relationships', 'user_room_preferences', 'user_state_event_outbox', 'user_state_event_receipts', 'user_stranger_message_preferences', 'user_sync_log', 'user_sync_retention', 'user_sync_sequences', 'user_sync_wake_outbox']) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)
+        NOT EXISTS (SELECT 1 FROM unnest(ARRAY['schema_contract', 'account_disables', 'account_edge_client_rate_limits', 'account_favorite_assets', 'account_favorite_snapshots', 'account_notification_deliveries', 'account_notification_outbox', 'account_operation_receipts', 'account_password_authentication_audit', 'account_password_credentials', 'account_password_login_rate_limits', 'account_preference_revisions', 'auth_devices', 'author_presentation_change_head', 'author_presentation_control_changes', 'content_review_cases', 'content_review_decisions', 'content_review_findings', 'content_review_jobs', 'control_housekeeping_cursor', 'device_credential_operations', 'device_refresh_sessions', 'device_refresh_token_history', 'device_registration_cancellations', 'device_registration_rate_limits', 'device_revocation_capabilities', 'device_revocation_events', 'device_room_progress', 'device_session_operations', 'device_snapshot_resets', 'device_sync_cursors', 'direct_room_operation_handoffs', 'direct_room_pairs', 'durable_work_replay_audit', 'forward_plan_operations', 'forward_preparation_rejections', 'forward_work_replay_audit', 'gateway_worker_cursors', 'group_announcements', 'group_creation_operations', 'group_creation_owner_receipts', 'group_creation_pages', 'group_invitation_control_commands', 'group_invite_creation_recovery', 'group_invite_directory', 'group_invite_links', 'group_join_quota_aliases', 'group_join_quota_intents', 'group_join_requests', 'group_join_submission_receipts', 'group_role_permissions', 'group_role_policies', 'group_room_creation_intent_members', 'group_room_creation_intent_pages', 'group_room_creation_intents', 'group_rooms', 'media_objects', 'media_purge_outbox', 'media_scan_outbox', 'message_content_versions', 'message_edit_visibility', 'message_forward_delivery_jobs', 'message_forward_export_receipts', 'message_forward_exports', 'message_forward_inbox', 'message_forward_inbox_media', 'message_forward_media_imports', 'message_forward_operations', 'message_media_references', 'message_mentions', 'message_mutation_receipts', 'message_projection_state_values', 'message_projection_states', 'message_send_completions', 'message_send_completions_archive', 'messages', 'moderation_audit_entries', 'moderation_operations', 'policy_authorization_changes', 'policy_authorization_outbox', 'policy_authorization_scopes', 'policy_owner_deployment', 'profile_operation_receipts', 'profile_security_invalidation_outbox', 'public_identity_lookup_rate_limits', 'public_profile_update_outbox', 'public_user_profiles', 'push_device_endpoints', 'push_device_intents', 'read_receipt_operations', 'read_receipt_preference_propagation_outbox', 'realtime_device_control_versions', 'realtime_partition_leases', 'remote_device_revocation_baselines', 'remote_device_revocation_receipts', 'resource_blob_placements', 'resource_catalog', 'resource_forward_outputs', 'resource_group_avatar_closures', 'resource_group_avatar_operations', 'resource_group_avatars', 'resource_import_holds', 'resource_import_source_closures', 'resource_imports', 'resource_upload_sessions', 'resource_variants', 'revoked_device_projection_tombstones', 'room_admission', 'room_core_writer', 'room_dispatch_cdc_checkpoint', 'room_dispatch_facts', 'room_dispatch_progress', 'room_events', 'room_member_mutes', 'room_member_nicknames', 'room_membership_operations', 'room_memberships', 'room_operation_admissions', 'room_operation_receipts', 'room_pinned_messages', 'room_read_receipts', 'room_recovery_topology', 'room_timeline_activities', 'rooms', 'social_block_revisions', 'social_relationship_revisions', 'special_account_message_audit', 'special_account_message_operations', 'special_accounts', 'stranger_message_windows', 'support_conversation_sessions', 'sync_receipts', 'sync_snapshot_artifacts', 'sync_snapshot_pages', 'sync_tokens', 'user_add_preferences', 'user_blocks', 'user_contact_aliases', 'user_direct_send_policy_versions', 'user_live_activity_preferences', 'user_projection_checkpoints', 'user_projection_effects', 'user_projection_ready', 'user_projection_versions', 'user_read_receipt_preferences', 'user_relationships', 'user_room_preferences', 'user_state_event_outbox', 'user_state_event_receipts', 'user_stranger_message_preferences', 'user_sync_log', 'user_sync_retention', 'user_sync_sequences']) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)
         AND
         -- No unexpected/retired tables or views may exist in im.
-        NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY['schema_contract', 'account_disables', 'account_edge_client_rate_limits', 'account_favorite_assets', 'account_favorite_snapshots', 'account_notification_deliveries', 'account_notification_outbox', 'account_operation_receipts', 'account_password_authentication_audit', 'account_password_credentials', 'account_password_login_rate_limits', 'account_preference_revisions', 'auth_devices', 'author_presentation_change_head', 'author_presentation_control_changes', 'content_review_cases', 'content_review_decisions', 'content_review_findings', 'content_review_jobs', 'control_housekeeping_cursor', 'device_access_tokens', 'device_credential_operations', 'device_refresh_sessions', 'device_refresh_token_history', 'device_registration_cancellations', 'device_registration_rate_limits', 'device_revocation_capabilities', 'device_revocation_events', 'device_room_progress', 'device_session_operations', 'device_snapshot_resets', 'device_sync_cursors', 'direct_room_operation_handoffs', 'direct_room_pairs', 'durable_work_replay_audit', 'forward_plan_operations', 'forward_preparation_rejections', 'forward_work_replay_audit', 'gateway_worker_cursors', 'group_announcements', 'group_creation_operations', 'group_creation_owner_receipts', 'group_creation_pages', 'group_invitation_control_commands', 'group_invite_creation_recovery', 'group_invite_directory', 'group_invite_links', 'group_join_quota_aliases', 'group_join_quota_intents', 'group_join_requests', 'group_join_submission_receipts', 'group_role_permissions', 'group_role_policies', 'group_room_creation_intent_members', 'group_room_creation_intent_pages', 'group_room_creation_intents', 'group_rooms', 'media_objects', 'media_purge_outbox', 'media_scan_outbox', 'message_content_versions', 'message_edit_visibility', 'message_forward_delivery_jobs', 'message_forward_export_receipts', 'message_forward_exports', 'message_forward_inbox', 'message_forward_inbox_media', 'message_forward_media_imports', 'message_forward_operations', 'message_media_references', 'message_mentions', 'message_mutation_receipts', 'message_projection_state_values', 'message_projection_states', 'message_send_completions', 'message_send_completions_archive', 'messages', 'moderation_audit_entries', 'moderation_operations', 'policy_authorization_changes', 'policy_authorization_outbox', 'policy_authorization_scopes', 'policy_owner_deployment', 'profile_operation_receipts', 'profile_security_invalidation_outbox', 'public_identity_lookup_rate_limits', 'public_profile_update_outbox', 'public_user_profiles', 'push_device_endpoints', 'push_device_intents', 'read_receipt_operations', 'read_receipt_preference_propagation_outbox', 'realtime_device_control_versions', 'realtime_partition_leases', 'remote_device_revocation_baselines', 'remote_device_revocation_receipts', 'resource_blob_placements', 'resource_catalog', 'resource_forward_outputs', 'resource_group_avatar_closures', 'resource_group_avatar_operations', 'resource_group_avatars', 'resource_import_holds', 'resource_import_source_closures', 'resource_imports', 'resource_upload_sessions', 'resource_variants', 'revoked_device_projection_tombstones', 'room_admission', 'room_core_writer', 'room_dispatch_cdc_checkpoint', 'room_dispatch_facts', 'room_dispatch_progress', 'room_events', 'room_member_mutes', 'room_member_nicknames', 'room_membership_operations', 'room_memberships', 'room_operation_admissions', 'room_operation_receipts', 'room_pinned_messages', 'room_read_receipts', 'room_recovery_topology', 'room_timeline_activities', 'rooms', 'social_block_revisions', 'social_relationship_revisions', 'special_account_message_audit', 'special_account_message_operations', 'special_accounts', 'stranger_message_windows', 'support_conversation_sessions', 'sync_receipts', 'sync_snapshot_artifacts', 'sync_snapshot_pages', 'sync_tokens', 'user_add_preferences', 'user_blocks', 'user_contact_aliases', 'user_direct_send_policy_versions', 'user_live_activity_preferences', 'user_live_presence_leases', 'user_projection_checkpoints', 'user_projection_effects', 'user_projection_ready', 'user_projection_versions', 'user_read_receipt_preferences', 'user_relationships', 'user_room_preferences', 'user_state_event_outbox', 'user_state_event_receipts', 'user_stranger_message_preferences', 'user_sync_log', 'user_sync_retention', 'user_sync_sequences', 'user_sync_wake_outbox'])))
+        NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY['schema_contract', 'account_disables', 'account_edge_client_rate_limits', 'account_favorite_assets', 'account_favorite_snapshots', 'account_notification_deliveries', 'account_notification_outbox', 'account_operation_receipts', 'account_password_authentication_audit', 'account_password_credentials', 'account_password_login_rate_limits', 'account_preference_revisions', 'auth_devices', 'author_presentation_change_head', 'author_presentation_control_changes', 'content_review_cases', 'content_review_decisions', 'content_review_findings', 'content_review_jobs', 'control_housekeeping_cursor', 'device_credential_operations', 'device_refresh_sessions', 'device_refresh_token_history', 'device_registration_cancellations', 'device_registration_rate_limits', 'device_revocation_capabilities', 'device_revocation_events', 'device_room_progress', 'device_session_operations', 'device_snapshot_resets', 'device_sync_cursors', 'direct_room_operation_handoffs', 'direct_room_pairs', 'durable_work_replay_audit', 'forward_plan_operations', 'forward_preparation_rejections', 'forward_work_replay_audit', 'gateway_worker_cursors', 'group_announcements', 'group_creation_operations', 'group_creation_owner_receipts', 'group_creation_pages', 'group_invitation_control_commands', 'group_invite_creation_recovery', 'group_invite_directory', 'group_invite_links', 'group_join_quota_aliases', 'group_join_quota_intents', 'group_join_requests', 'group_join_submission_receipts', 'group_role_permissions', 'group_role_policies', 'group_room_creation_intent_members', 'group_room_creation_intent_pages', 'group_room_creation_intents', 'group_rooms', 'media_objects', 'media_purge_outbox', 'media_scan_outbox', 'message_content_versions', 'message_edit_visibility', 'message_forward_delivery_jobs', 'message_forward_export_receipts', 'message_forward_exports', 'message_forward_inbox', 'message_forward_inbox_media', 'message_forward_media_imports', 'message_forward_operations', 'message_media_references', 'message_mentions', 'message_mutation_receipts', 'message_projection_state_values', 'message_projection_states', 'message_send_completions', 'message_send_completions_archive', 'messages', 'moderation_audit_entries', 'moderation_operations', 'policy_authorization_changes', 'policy_authorization_outbox', 'policy_authorization_scopes', 'policy_owner_deployment', 'profile_operation_receipts', 'profile_security_invalidation_outbox', 'public_identity_lookup_rate_limits', 'public_profile_update_outbox', 'public_user_profiles', 'push_device_endpoints', 'push_device_intents', 'read_receipt_operations', 'read_receipt_preference_propagation_outbox', 'realtime_device_control_versions', 'realtime_partition_leases', 'remote_device_revocation_baselines', 'remote_device_revocation_receipts', 'resource_blob_placements', 'resource_catalog', 'resource_forward_outputs', 'resource_group_avatar_closures', 'resource_group_avatar_operations', 'resource_group_avatars', 'resource_import_holds', 'resource_import_source_closures', 'resource_imports', 'resource_upload_sessions', 'resource_variants', 'revoked_device_projection_tombstones', 'room_admission', 'room_core_writer', 'room_dispatch_cdc_checkpoint', 'room_dispatch_facts', 'room_dispatch_progress', 'room_events', 'room_member_mutes', 'room_member_nicknames', 'room_membership_operations', 'room_memberships', 'room_operation_admissions', 'room_operation_receipts', 'room_pinned_messages', 'room_read_receipts', 'room_recovery_topology', 'room_timeline_activities', 'rooms', 'social_block_revisions', 'social_relationship_revisions', 'special_account_message_audit', 'special_account_message_operations', 'special_accounts', 'stranger_message_windows', 'support_conversation_sessions', 'sync_receipts', 'sync_snapshot_artifacts', 'sync_snapshot_pages', 'sync_tokens', 'user_add_preferences', 'user_blocks', 'user_contact_aliases', 'user_direct_send_policy_versions', 'user_live_activity_preferences', 'user_projection_checkpoints', 'user_projection_effects', 'user_projection_ready', 'user_projection_versions', 'user_read_receipt_preferences', 'user_relationships', 'user_room_preferences', 'user_state_event_outbox', 'user_state_event_receipts', 'user_stranger_message_preferences', 'user_sync_log', 'user_sync_retention', 'user_sync_sequences', 'realtime_journal_source_identity', 'realtime_journal_publisher_leases', 'realtime_journal_partitions', 'realtime_change_outbox', 'realtime_change_journal', 'realtime_control_publication_floors', 'realtime_control_versions'])))
     ) THEN false
     ELSE pg_catalog.query_to_xml($im_schema_contract$
     SELECT (
@@ -384,13 +384,6 @@ SELECT CASE
               WHERE i.indrelid=to_regclass('im.remote_device_revocation_baselines') AND idx.relname='remote_device_revocation_baseline_expiry_idx'
               AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL
               AND pg_get_indexdef(i.indexrelid,1,TRUE)='expires_at') AS ok
-        )
-        AND
-        -- @check user_live_presence_leases.publication_contract
-        (
-            SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='im'
-            AND table_name='user_live_presence_leases' AND column_name='publication_suppressed'
-            AND udt_name='bool' AND is_nullable='NO' AND column_default='true') AS ok
         )
         AND
         -- @check forward_plan_operations.contract
@@ -794,11 +787,11 @@ SELECT CASE
                 AND contype = 'c' AND pg_get_constraintdef(oid) = 'CHECK ((applied_through >= 0))') AS ok
         )
         AND
-        -- @check schema_contract[im-current-104]
+        -- @check schema_contract[im-current-105]
         (
             SELECT
                 COALESCE((
-                    SELECT column_default = '''im-current-104''::text'
+                    SELECT column_default = '''im-current-105''::text'
                     FROM information_schema.columns
                     WHERE table_schema = 'im'
                       AND table_name = 'schema_contract'
@@ -816,7 +809,7 @@ SELECT CASE
                       AND relation.relname = 'schema_contract'
                       AND constraint_record.contype = 'c'
                       AND pg_get_constraintdef(constraint_record.oid)
-                          LIKE '%im-current-104%'
+                          LIKE '%im-current-105%'
                 ) AND EXISTS (
                     SELECT 1 FROM information_schema.columns
                     WHERE table_schema = 'im' AND table_name = 'auth_devices'
@@ -1738,14 +1731,13 @@ SELECT CASE
         AND
         -- @check user_sync_log[statement-projection-triggers]
         (
-            SELECT COUNT(*) = 3
+            SELECT COUNT(*) = 2
                 AND COUNT(*) FILTER (
                     WHERE trigger_record.tgname IN (
                         'user_sync_log_projection_effect_v4',
-                        'user_sync_log_snapshot_v8_projection',
-                        'user_sync_log_enqueue_wake'
+                        'user_sync_log_snapshot_v8_projection'
                     )
-                ) = 3 AS ok
+                ) = 2 AS ok
             FROM pg_trigger AS trigger_record
             JOIN pg_class AS relation
               ON relation.oid = trigger_record.tgrelid
@@ -1764,14 +1756,7 @@ SELECT CASE
             ('realtime_partition_leases','partition_id','int4'),
             ('realtime_partition_leases','lease_epoch','int8'),
             ('realtime_partition_leases','expires_at','timestamptz'),
-            ('realtime_partition_leases','updated_at','timestamptz'),
-            ('user_sync_wake_outbox','user_id','uuid'),
-            ('user_sync_wake_outbox','target_user_sequence','int8'),
-            ('user_sync_wake_outbox','revision','int8'),
-            ('user_sync_wake_outbox','state','text'),
-            ('user_sync_wake_outbox','attempt_count','int4'),
-            ('user_sync_wake_outbox','next_attempt_at','timestamptz'),
-            ('user_sync_wake_outbox','updated_at','timestamptz')
+            ('realtime_partition_leases','updated_at','timestamptz')
             ) expected(table_name,column_name,type_name)
             LEFT JOIN information_schema.columns actual ON actual.table_schema='im'
             AND actual.table_name=expected.table_name AND actual.column_name=expected.column_name
@@ -1792,6 +1777,7 @@ SELECT CASE
                 WHERE c.conrelid=to_regclass('im' || '.realtime_partition_leases')
                 AND c.convalidated AND NOT c.condeferrable AND pg_get_constraintdef(c.oid)=expected.definition)
             ) AND to_regclass('im' || '.room_event_wake_outbox') IS NULL
+            AND to_regclass('im' || '.user_sync_wake_outbox') IS NULL
             AND to_regclass('im' || '.realtime_gateway_leases') IS NULL
             AND to_regclass('im' || '.realtime_interests') IS NULL
             AND NOT EXISTS (
@@ -1804,29 +1790,11 @@ SELECT CASE
             WHERE actual.column_name IS NULL
             ) AND NOT EXISTS (
             SELECT 1 FROM (VALUES
-            ('realtime_partition_leases_pkey'),('user_sync_wake_outbox_pkey'),
-            ('user_sync_wake_claim_idx'),('user_sync_wake_expired_idx')
+            ('realtime_partition_leases_pkey')
             ) expected(index_name)
             WHERE NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
             JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='im' AND c.relname=expected.index_name
             AND i.indisvalid AND i.indisready)
-            ) AND NOT EXISTS (
-            SELECT 1 FROM (VALUES
-            ('user_sync_log','user_sync_log_enqueue_wake')
-            ) expected(table_name,trigger_name)
-            WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t
-            WHERE t.tgrelid=to_regclass('im' || '.' || expected.table_name)
-            AND t.tgname=expected.trigger_name AND t.tgtype=4
-            AND ((expected.table_name='user_sync_log' AND t.tgenabled='O')
-              OR (expected.table_name<>'user_sync_log' AND t.tgenabled IN('O','A','D')))
-            AND NOT t.tgisinternal)
-            ) AND NOT EXISTS (
-            SELECT 1 FROM (VALUES
-            ('enqueue_user_sync_wake','a9e0e338971b507eb9d2c62ff14549d5054476b65e82a8d776dab589734bd980')
-            ) expected(function_name,body_digest)
-            WHERE NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname='im' AND p.proname=expected.function_name
-            AND encode(sha256(convert_to(replace(p.prosrc,'im' || '.', 'im.'),'UTF8')),'hex')=expected.body_digest)
             ) AS ok
         )
         AND
@@ -1840,7 +1808,7 @@ SELECT CASE
         (
             SELECT NOT EXISTS (
                 SELECT 1 FROM (VALUES
-                    ('room_core_writer','singleton','bool','NO'),
+                    ('room_core_writer','room_shard_id','text','NO'),
                     ('room_core_writer','epoch','int8','NO'),
                     ('room_core_writer','host_id','text','YES'),
                     ('room_core_writer','incarnation','uuid','YES'),
@@ -1853,6 +1821,10 @@ SELECT CASE
                     AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
                         (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
                 WHERE actual.column_name IS NULL
+            ) AND EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conrelid=to_regclass('im.room_core_writer')
+                  AND conname='room_core_writer_shard_id_check' AND convalidated
             ) AND EXISTS (
                 SELECT 1 FROM pg_constraint
                 WHERE conrelid=to_regclass('im.room_core_writer')

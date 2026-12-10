@@ -14,34 +14,86 @@ struct GatewayJournalSourceCatalog: Sendable {
         let store: PostgresRealtimeChangeJournalStore
         let isAuthenticationSource: Bool
     }
+    struct SourceDescriptor: Sendable {
+        let logicalAliases: Set<String>
+        let database: any Database
+        let schema: String
+        let isAuthenticationSource: Bool
+    }
     enum CatalogError: Error, Equatable, Sendable {
         case invalidConfiguration, unknownSource, identityChanged, sourceNotReady
     }
     let logicalAliases: Set<String>
     let canonicalAlias: String
-    private let sourceEntry: Entry
+    private let entriesByAlias: [String: Entry]
+    private let physicalAliasGroups: [String: Set<String>]
+
+    var authenticationAliases: Set<String> {
+        Set(entriesByAlias.compactMap { $0.value.isAuthenticationSource ? $0.key : nil })
+    }
 
     static func load(logicalAliases: Set<String>, database: any Database, schema: String,
                      isAuthenticationSource: Bool) async throws -> Self {
-        guard let canonicalAlias = logicalAliases.min(), logicalAliases.count <= 256,
-              logicalAliases.allSatisfy({ alias in
-                  alias.utf8.count <= 128 && alias.range(of: "^[A-Za-z0-9_.:-]+$", options: .regularExpression) != nil
-              }) else { throw CatalogError.invalidConfiguration }
-        try await RealtimeJournalSchemaReadiness.verify(database: database, schema: schema)
-        let store = try PostgresRealtimeChangeJournalStore(database: database, schema: schema)
-        return Self(logicalAliases: logicalAliases, canonicalAlias: canonicalAlias,
-            sourceEntry: .init(identity: try await store.sourceIdentity(), store: store, isAuthenticationSource: isAuthenticationSource))
+        try await load(sources: [
+            .init(
+                logicalAliases: logicalAliases,
+                database: database,
+                schema: schema,
+                isAuthenticationSource: isAuthenticationSource
+            )
+        ])
+    }
+
+    static func load(sources: [SourceDescriptor]) async throws -> Self {
+        guard !sources.isEmpty else { throw CatalogError.invalidConfiguration }
+        var allAliases: Set<String> = []
+        var entriesByAlias: [String: Entry] = [:]
+        var physicalAliasGroups: [String: Set<String>] = [:]
+        var authenticationCanonicalAlias: String?
+        for source in sources {
+            guard let groupCanonical = source.logicalAliases.min(),
+                  source.logicalAliases.allSatisfy({ alias in
+                      alias.utf8.count <= 128 && alias.range(of: "^[A-Za-z0-9_.:-]+$", options: .regularExpression) != nil
+                  }) else { throw CatalogError.invalidConfiguration }
+            for alias in source.logicalAliases {
+                guard allAliases.insert(alias).inserted else { throw CatalogError.invalidConfiguration }
+            }
+            guard allAliases.count <= 256 else { throw CatalogError.invalidConfiguration }
+            try await RealtimeJournalSchemaReadiness.verify(database: source.database, schema: source.schema)
+            let store = try PostgresRealtimeChangeJournalStore(database: source.database, schema: source.schema)
+            let entry = Entry(
+                identity: try await store.sourceIdentity(),
+                store: store,
+                isAuthenticationSource: source.isAuthenticationSource
+            )
+            for alias in source.logicalAliases {
+                entriesByAlias[alias] = entry
+            }
+            physicalAliasGroups[groupCanonical] = source.logicalAliases
+            if source.isAuthenticationSource, authenticationCanonicalAlias == nil {
+                authenticationCanonicalAlias = groupCanonical
+            }
+        }
+        guard let canonicalAlias = authenticationCanonicalAlias ?? allAliases.min() else {
+            throw CatalogError.invalidConfiguration
+        }
+        return Self(
+            logicalAliases: allAliases,
+            canonicalAlias: canonicalAlias,
+            entriesByAlias: entriesByAlias,
+            physicalAliasGroups: physicalAliasGroups
+        )
     }
 
     func entry(logicalAlias: String) throws -> Entry {
-        guard logicalAliases.contains(logicalAlias) else { throw CatalogError.unknownSource }
-        return sourceEntry
+        guard let entry = entriesByAlias[logicalAlias] else { throw CatalogError.unknownSource }
+        return entry
     }
 
     func authorizedAliases(for alias: String) throws -> Set<String> {
         guard logicalAliases.contains(alias) else { throw CatalogError.unknownSource }
-        guard alias == canonicalAlias else { throw CatalogError.invalidConfiguration }
-        return logicalAliases
+        guard let group = physicalAliasGroups[alias] else { throw CatalogError.invalidConfiguration }
+        return group
     }
     func source(logicalAlias: String, partitionID: Int) throws -> RealtimeJournalSource {
         guard (0..<256).contains(partitionID) else { throw CatalogError.invalidConfiguration }

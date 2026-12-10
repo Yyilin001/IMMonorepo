@@ -41,9 +41,10 @@ struct OperatorReplayRuntimeConfigurationTests {
         }
     }
 
-    @Test("operator requires exactly one room source on its primary database", arguments: [
-        "[]", #"[{"shard_id":"room-a","database_url":"postgres://other/db"}]"#,
-        #"[{"shard_id":"room-a","database_url":"postgres://im:password@db/im"},{"shard_id":"room-b","database_url":"postgres://im:password@db/im"}]"#
+    @Test("operator rejects empty, duplicate, or invalid-schema room manifests", arguments: [
+        "[]",
+        #"[{"shard_id":"room-a","database_url":"postgres://other/db","schema":"other"}]"#,
+        #"[{"shard_id":"room-a","database_url":"postgres://im:password@db/im"},{"shard_id":"room-a","database_url":"postgres://im:password@db/im"}]"#
     ])
     func rejectsInvalidOwners(raw: String) {
         var configured = values
@@ -51,6 +52,16 @@ struct OperatorReplayRuntimeConfigurationTests {
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_ROOM_SHARD_STORES_JSON")) {
             try OperatorReplayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(configured))
         }
+    }
+
+    @Test("operator accepts multi-shard room and user manifests across separate PostgreSQL URLs")
+    func acceptsMultiShardOwners() throws {
+        var configured = values
+        configured["IM_ROOM_SHARD_STORES_JSON"] = #"[{"shard_id":"room-a","database_url":"postgres://im:password@db0/im"},{"shard_id":"room-b","database_url":"postgres://im:password@db1/im"}]"#
+        configured["IM_USER_SHARD_STORES_JSON"] = #"[{"bucket":"users-00","database_url":"postgres://im:password@db2/im","schema":"im"},{"bucket":"users-01","database_url":"postgres://im:password@db3/im","schema":"im"}]"#
+        let parsed = try OperatorReplayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(configured))
+        #expect(parsed.fixedStorage.rooms.map(\.shardID) == ["room-a", "room-b"])
+        #expect(parsed.fixedStorage.users.map(\.bucket) == ["users-00", "users-01"])
     }
 
     @Test("one operator pool fits exactly two loops of four connections")

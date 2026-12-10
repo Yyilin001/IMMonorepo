@@ -536,9 +536,10 @@ if [[ "${IMAPP_LOCAL_TWO_INSTALL_CREDENTIAL_REFRESH_ONLY:-false}" == true ]]; th
         exit 1
       fi
     fi
+    access_token_ttl_seconds="${IMAPP_LOCAL_TWO_INSTALL_ACCESS_TOKEN_TTL_SECONDS:-900}"
     expired=false
     for attempt in {1..96}; do
-      /opt/homebrew/opt/postgresql@16/bin/psql -X -A -t -h 127.0.0.1 -p "${IMAPP_LOCAL_TWO_INSTALL_PG_PORT}" -U im_e2e -d im_e2e -c "SELECT json_build_object('tokens',count(*),'expired',coalesce(bool_and(t.expires_at <= CURRENT_TIMESTAMP),false),'remainingSeconds',greatest(0,ceil(extract(epoch FROM max(t.expires_at)-CURRENT_TIMESTAMP))))::text FROM im.device_access_tokens t JOIN im.account_password_credentials p USING(user_id) WHERE p.account_handle='${receiver_account_handle}'" > "${result_directory}/natural-expiry-facts.json"
+      /opt/homebrew/opt/postgresql@16/bin/psql -X -A -t -h 127.0.0.1 -p "${IMAPP_LOCAL_TWO_INSTALL_PG_PORT}" -U im_e2e -d im_e2e -c "SELECT json_build_object('tokens',count(*),'expired',coalesce(bool_and(s.issued_at + make_interval(secs => ${access_token_ttl_seconds}) <= CURRENT_TIMESTAMP),false),'remainingSeconds',greatest(0,ceil(extract(epoch FROM max(s.issued_at + make_interval(secs => ${access_token_ttl_seconds}))-CURRENT_TIMESTAMP))))::text FROM im.device_refresh_sessions s JOIN im.account_password_credentials p USING(user_id) WHERE p.account_handle='${receiver_account_handle}' AND s.revoked_at IS NULL" > "${result_directory}/natural-expiry-facts.json"
       jq --exit-status '.tokens == 1' "${result_directory}/natural-expiry-facts.json" >/dev/null
       if jq --exit-status '.expired == true' "${result_directory}/natural-expiry-facts.json" >/dev/null; then expired=true; break; fi
       if (( attempt % 6 == 1 )); then printf 'waiting for real credential expiry: %s seconds remaining\n' "$(jq '.remainingSeconds' "${result_directory}/natural-expiry-facts.json")"; fi

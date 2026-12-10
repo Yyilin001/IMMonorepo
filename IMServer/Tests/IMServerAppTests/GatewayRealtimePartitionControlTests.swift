@@ -147,7 +147,7 @@ struct GatewayRealtimePartitionControlTests {
                 .deletingLastPathComponent().deletingLastPathComponent()
             let authority = try String(contentsOf: root.appending(path: "IM/sql/schema.sql"), encoding: .utf8)
             let begin = try #require(authority.range(of: "CREATE TABLE im.realtime_partition_leases ("))
-            let end = try #require(authority.range(of: "CREATE TABLE im.user_sync_wake_outbox (", range: begin.upperBound..<authority.endIndex))
+            let end = try #require(authority.range(of: "CREATE TABLE im.device_room_progress (", range: begin.upperBound..<authority.endIndex))
             try await sql.raw("CREATE SCHEMA \(unsafeRaw:schema)").run()
             for statement in authority[begin.lowerBound..<end.lowerBound].replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
                 .split(separator: ";") where !statement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -311,7 +311,7 @@ struct GatewayRealtimePartitionControlTests {
                 .deletingLastPathComponent().deletingLastPathComponent()
             let authority = try String(contentsOf: root.appending(path: "IM/sql/schema.sql"), encoding: .utf8)
             let start = try #require(authority.range(of: "CREATE TABLE im.realtime_partition_leases ("))
-            let end = try #require(authority.range(of: "CREATE TABLE im.user_sync_wake_outbox (", range: start.upperBound..<authority.endIndex))
+            let end = try #require(authority.range(of: "CREATE TABLE im.device_room_progress (", range: start.upperBound..<authority.endIndex))
             let statements = authority[start.lowerBound..<end.lowerBound].replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             try await sql.raw("CREATE SCHEMA \(unsafeRaw:schema)").run()
             for statement in statements.split(separator: ";") where !statement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

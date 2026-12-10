@@ -62,9 +62,16 @@ struct AccountDeliveryTCPTests {
                             return record.event
                         }, authenticator: try PostgresGatewayAuthenticator(database: database, tokenKey: key, schema: schema),
                         credentials: { device in
-                            let token = UUID().uuidString, issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let token = try SessionTicketCodec.issue(
+                                userID: user,
+                                deviceID: device,
+                                issuedAt: issued,
+                                expiresAt: expires,
+                                credentialControlVersion: 0,
+                                key: key
+                            )
                             try await sql.raw("INSERT INTO \(unsafeRaw: schema).auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at) VALUES(\(bind: user.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: issued),\(bind: expires))").run()
-                            try await sql.raw("INSERT INTO \(unsafeRaw: schema).device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at) VALUES(\(bind: key.digest(token)),\(bind: user.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: expires))").run()
                             return token
                         })
                     try await owner.close()

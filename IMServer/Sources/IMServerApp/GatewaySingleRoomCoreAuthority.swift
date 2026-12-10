@@ -12,18 +12,19 @@ import Darwin
 import Glibc
 #endif
 
-/// Coordinates single-active Room Core writer authority using a dedicated PostgreSQL
+/// Coordinates per-shard single-active Room Core writer authority using a dedicated PostgreSQL
 /// session advisory lock paired with a bounded TTL lease and backend-session settlement.
 ///
 /// - Steady state: a background renewal loop refreshes `im.room_core_writer.lease_expires_at`
-///   and extends local `ActorServiceQualification` monotonically.
+///   for `roomShardID` and extends local `ActorServiceQualification` monotonically.
 /// - Transient control-session drop: if the control TCP session drops while the local lease
-///   remains valid, the renewal loop automatically reconnects, re-acquires the advisory lock,
-///   verifies its `(epoch, incarnation)` ownership, and resumes without dropping active rooms.
+///   remains valid, the renewal loop automatically reconnects, re-acquires the shard's advisory
+///   lock, verifies its `(room_shard_id, epoch, incarnation)` ownership, and resumes without
+///   dropping active rooms.
 /// - Crash or hung writer failover: a successor waits only until `lease_expires_at` elapses
-///   in PostgreSQL, terminates and settles all remaining `pg_stat_activity` sessions belonging
-///   to the previous incarnation (including any half-open socket holding the advisory lock),
-///   increments `epoch`, and takes over automatically without manual DBA intervention.
+///   in PostgreSQL for `roomShardID`, terminates and settles all remaining `pg_stat_activity`
+///   sessions belonging to the previous incarnation (including any half-open socket holding
+///   the shard's advisory lock), increments `epoch`, and takes over automatically.
 final class GatewaySingleRoomCoreAuthority: Sendable {
     enum StartupError: Error, Equatable, Sendable {
         case invalidLeasePolicy
@@ -94,10 +95,15 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         }
     }
 
-    private static let advisoryLockClassID: Int32 = 1_229_805_106
-    private static let advisoryLockObjectID: Int32 = 1
+    static let advisoryLockClassID: Int32 = 1_229_805_106
 
+    static func advisoryLockObjectID(for roomShardID: String) -> Int32 {
+        FixedShardSources.roomCoreWriterAdvisoryLockObjectID(for: roomShardID)
+    }
+
+    let roomShardID: String
     let epoch: UInt64
+    private let lockObjectID: Int32
     private let identity: ActorHostIdentity
     private let connectionFactory: @Sendable () async throws -> PostgresConnection
     private let leasePolicy: LeasePolicy
@@ -115,6 +121,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         var connection: PostgresConnection?
         var backendPID: Int32
         var cachedBackend: CachedBackendIdentity?
+        var localValidUntil: ContinuousClock.Instant
         var closing = false
         var released = false
         var authorityLost = false
@@ -125,17 +132,22 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
     private let tasks = Mutex<(renewal: Task<Void, Never>?, watchdog: Task<Void, Never>?)>((nil, nil))
 
     private init(
+        roomShardID: String,
+        lockObjectID: Int32,
         epoch: UInt64,
         identity: ActorHostIdentity,
         initialConnection: PostgresConnection,
         initialBackendPID: Int32,
         initialBackendStart: String,
+        initialLocalValidUntil: ContinuousClock.Instant,
         connectionFactory: @escaping @Sendable () async throws -> PostgresConnection,
         leasePolicy: LeasePolicy,
         qualification: ActorServiceQualification,
         logger: Logger,
         onAuthorityLost: @escaping @Sendable () -> Void
     ) {
+        self.roomShardID = roomShardID
+        self.lockObjectID = lockObjectID
         self.epoch = epoch
         self.identity = identity
         self.connectionFactory = connectionFactory
@@ -150,7 +162,8 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                 connectionID: ObjectIdentifier(initialConnection),
                 pid: initialBackendPID,
                 backendStart: initialBackendStart
-            )
+            ),
+            localValidUntil: initialLocalValidUntil
         ))
         attachCloseObserver(to: initialConnection)
         startBackgroundLoops()
@@ -162,6 +175,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
 
     static func acquire(
         url: String,
+        roomShardID: String,
         identity: ActorHostIdentity,
         eventLoop: any EventLoop,
         policy: PostgresRuntimePolicy,
@@ -171,10 +185,16 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         logger: Logger,
         onAuthorityLost: @escaping @Sendable () -> Void = { exit(EXIT_FAILURE) }
     ) async throws -> GatewaySingleRoomCoreAuthority {
-        guard !identity.hostID.rawValue.isEmpty, identity.hostID.rawValue.utf8.count <= 128 else {
+        guard !roomShardID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              roomShardID.utf8.count <= 128,
+              !roomShardID.utf8.contains(0),
+              !identity.hostID.rawValue.isEmpty,
+              identity.hostID.rawValue.utf8.count <= 128
+        else {
             throw StartupError.invalidLeasePolicy
         }
         try leasePolicy.validate()
+        let lockObjectID = Self.advisoryLockObjectID(for: roomShardID)
         let applicationName = ActorPostgresSessionIdentity.applicationName(identity)
         let connectionConfiguration = try makeConnectionConfiguration(
             url: url,
@@ -204,19 +224,22 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         let connection = try await makeConnection()
         do {
             try await verifyPreparedTransactionsDisabled(on: connection, expectedApplicationName: applicationName, logger: logger)
+            try await seedWriterRowIfNeeded(on: connection, roomShardID: roomShardID, logger: logger)
             try await acquireAdvisoryLockWithExpiredTakeover(
                 on: connection,
+                roomShardID: roomShardID,
+                lockObjectID: lockObjectID,
                 identity: identity,
                 deadline: takeoverDeadline,
                 logger: logger
             )
 
-            // We now exclusively hold session advisory lock (1229805106, 1).
-            // If a previous incarnation crashed without releasing its row, wait out any
+            // We now exclusively hold session advisory lock (advisoryLockClassID, lockObjectID).
+            // If a previous incarnation crashed without releasing its shard row, wait out any
             // remaining database TTL (guaranteeing its local qualification has already
             // revoked) and terminate any lingering pooled backends of that incarnation.
             while true {
-                let row = try await readWriterRow(on: connection, logger: logger)
+                let row = try await readWriterRow(on: connection, roomShardID: roomShardID, logger: logger)
                 guard let previousIncarnation = row.incarnation else { break }
                 if previousIncarnation == identity.incarnationID || row.leaseExpired {
                     if previousIncarnation != identity.incarnationID {
@@ -251,7 +274,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                         backend_start = \(backend.backendStart),
                         lease_expires_at = clock_timestamp() + (\(leaseMs)::bigint * INTERVAL '1 millisecond'),
                         updated_at = clock_timestamp()
-                    WHERE singleton
+                    WHERE room_shard_id = \(roomShardID)
                       AND (incarnation IS NULL
                            OR incarnation = \(identity.incarnationID)
                            OR lease_expires_at <= clock_timestamp())
@@ -275,17 +298,21 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                     throw StartupError.writerLost
                 }
 
-                logger.notice("Acquired single Room Core writer authority", metadata: [
+                logger.notice("Acquired Room Core shard writer authority", metadata: [
+                    "room_shard_id": .string(roomShardID),
                     "epoch": .stringConvertible(validEpoch),
                     "incarnation": .string(identity.incarnationID.uuidString),
                     "lease_ms": .stringConvertible(leaseMs),
                 ])
                 return .init(
+                    roomShardID: roomShardID,
+                    lockObjectID: lockObjectID,
                     epoch: validEpoch,
                     identity: identity,
                     initialConnection: connection,
                     initialBackendPID: backend.pid,
                     initialBackendStart: backend.backendStart,
+                    initialLocalValidUntil: localDeadline,
                     connectionFactory: makeConnection,
                     leasePolicy: leasePolicy,
                     qualification: qualification,
@@ -363,7 +390,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                     backend_start = NULL,
                     lease_expires_at = NULL,
                     updated_at = clock_timestamp()
-                WHERE singleton
+                WHERE room_shard_id = \(roomShardID)
                   AND epoch = \(Int64(epoch))
                   AND incarnation = \(identity.incarnationID)
                 RETURNING epoch
@@ -396,6 +423,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             }
             if shouldWake {
                 self.logger.warning("Room Core writer control session closed; scheduling immediate lease reconnect", metadata: [
+                    "room_shard_id": .string(self.roomShardID),
                     "epoch": .stringConvertible(self.epoch),
                     "incarnation": .string(self.identity.incarnationID.uuidString),
                 ])
@@ -422,15 +450,26 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         tasks.withLock { $0 = (renewal: renewal, watchdog: watchdog) }
     }
 
+    private func currentLocalDeadline() -> ContinuousClock.Instant? {
+        let shardDeadline = state.withLock { state -> ContinuousClock.Instant? in
+            guard !state.closing, !state.authorityLost else { return nil }
+            return state.localValidUntil
+        }
+        guard let shardDeadline, shardDeadline > .now,
+              let snapshot = qualification.snapshot()
+        else { return nil }
+        return min(shardDeadline, snapshot.validUntil)
+    }
+
     private func runWatchdogLoop() async {
         while !Task.isCancelled {
             if state.withLock({ $0.closing || $0.authorityLost }) { return }
-            guard let snapshot = qualification.snapshot() else {
+            guard let deadline = currentLocalDeadline() else {
                 triggerAuthorityLost(reason: "Room Core local lease deadline elapsed before renewal")
                 return
             }
             do {
-                try await ContinuousClock().sleep(until: snapshot.validUntil)
+                try await ContinuousClock().sleep(until: deadline)
             } catch {
                 return
             }
@@ -443,7 +482,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         while !Task.isCancelled {
             await wakeSignal.wait(timeout: waitDuration)
             if Task.isCancelled || state.withLock({ $0.closing || $0.authorityLost }) { return }
-            guard qualification.snapshot() != nil else {
+            guard currentLocalDeadline() != nil else {
                 triggerAuthorityLost(reason: "Room Core qualification expired prior to renewal attempt")
                 return
             }
@@ -461,6 +500,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             } catch {
                 if Task.isCancelled || state.withLock({ $0.closing || $0.authorityLost }) { return }
                 logger.warning("Room Core writer lease renewal attempt failed; retrying within remaining TTL", metadata: [
+                    "room_shard_id": .string(roomShardID),
                     "epoch": .stringConvertible(epoch),
                     "error": .string(String(describing: error)),
                 ])
@@ -488,14 +528,14 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
         }
 
         if connection == nil {
-            guard qualification.snapshot() != nil else {
+            guard currentLocalDeadline() != nil else {
                 return .superseded("Room Core local lease expired while reconnecting control session")
             }
             let reconnected = try await connectionFactory()
             do {
-                let locked = try await Self.tryAcquireAdvisoryLock(on: reconnected, logger: logger)
+                let locked = try await Self.tryAcquireAdvisoryLock(on: reconnected, objectID: lockObjectID, logger: logger)
                 if !locked {
-                    let row = try await Self.readWriterRow(on: reconnected, logger: logger)
+                    let row = try await Self.readWriterRow(on: reconnected, roomShardID: roomShardID, logger: logger)
                     try? await reconnected.close()
                     if row.epoch != Int64(epoch) || row.incarnation != identity.incarnationID || row.leaseExpired {
                         return .superseded("Room Core writer lease was superseded while reconnecting")
@@ -556,7 +596,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                     backend_start = \(backend.backendStart),
                     lease_expires_at = clock_timestamp() + (\(leaseMs)::bigint * INTERVAL '1 millisecond'),
                     updated_at = clock_timestamp()
-                WHERE singleton
+                WHERE room_shard_id = \(roomShardID)
                   AND epoch = \(Int64(epoch))
                   AND incarnation = \(identity.incarnationID)
                   AND lease_expires_at > clock_timestamp()
@@ -572,13 +612,20 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             throw error
         }
 
-        state.withLock { state in
+        let nextValidUntil = renewStarted + leasePolicy.localValidityWindow
+        let shardStillLive = state.withLock { state -> Bool in
             if state.connection === activeConnection {
                 state.backendPID = backend.pid
             }
+            guard !state.closing, !state.authorityLost, state.localValidUntil > .now else {
+                return false
+            }
+            if nextValidUntil > state.localValidUntil {
+                state.localValidUntil = nextValidUntil
+            }
+            return true
         }
-        let nextValidUntil = renewStarted + leasePolicy.localValidityWindow
-        guard qualification.renewLease(validUntil: nextValidUntil) else {
+        guard shardStillLive, qualification.renewLease(validUntil: nextValidUntil) else {
             return .superseded("Room Core local qualification expired before renewal completed")
         }
         return .renewed
@@ -608,6 +655,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             _ = closeFuture
         }
         logger.critical("\(reason)", metadata: [
+            "room_shard_id": .string(roomShardID),
             "epoch": .stringConvertible(epoch),
             "incarnation": .string(identity.incarnationID.uuidString),
         ])
@@ -659,19 +707,32 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                    current_setting('max_prepared_transactions')::integer
             """, logger: logger).collect().map { try $0.decode((String, Int32).self) }
         guard let (appName, maxPrepared) = settings.first,
-              appName == expectedApplicationName,
-              maxPrepared == 0
+               appName == expectedApplicationName,
+               maxPrepared == 0
         else {
             throw StartupError.preparedTransactionsUnsupported
         }
     }
 
+    private static func seedWriterRowIfNeeded(
+        on connection: PostgresConnection,
+        roomShardID: String,
+        logger: Logger
+    ) async throws {
+        _ = try await connection.query("""
+            INSERT INTO im.room_core_writer (room_shard_id)
+            VALUES (\(roomShardID))
+            ON CONFLICT (room_shard_id) DO NOTHING
+            """, logger: logger).collect()
+    }
+
     private static func tryAcquireAdvisoryLock(
         on connection: PostgresConnection,
+        objectID: Int32,
         logger: Logger
     ) async throws -> Bool {
         let lock = try await connection.query("""
-            SELECT pg_try_advisory_lock(\(advisoryLockClassID), \(advisoryLockObjectID))
+            SELECT pg_try_advisory_lock(\(advisoryLockClassID), \(objectID))
             """, logger: logger).collect().map { try $0.decode(Bool.self) }
         return lock == [true]
     }
@@ -693,6 +754,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
 
     private static func readWriterRow(
         on connection: PostgresConnection,
+        roomShardID: String,
         logger: Logger
     ) async throws -> WriterRow {
         let rows = try await connection.query("""
@@ -707,7 +769,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
                        ELSE GREATEST(0::bigint, CEIL(EXTRACT(EPOCH FROM (lease_expires_at - clock_timestamp())) * 1000.0)::bigint)
                    END AS remaining_ms
             FROM im.room_core_writer
-            WHERE singleton
+            WHERE room_shard_id = \(roomShardID)
             """, logger: logger).collect().map {
                 try $0.decode((Int64, String?, UUID?, Int32?, String?, Bool, Int64).self)
             }
@@ -727,15 +789,17 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
 
     private static func acquireAdvisoryLockWithExpiredTakeover(
         on connection: PostgresConnection,
+        roomShardID: String,
+        lockObjectID: Int32,
         identity: ActorHostIdentity,
         deadline: ContinuousClock.Instant,
         logger: Logger
     ) async throws {
-        if try await tryAcquireAdvisoryLock(on: connection, logger: logger) {
+        if try await tryAcquireAdvisoryLock(on: connection, objectID: lockObjectID, logger: logger) {
             return
         }
 
-        let writer = try await readWriterRow(on: connection, logger: logger)
+        let writer = try await readWriterRow(on: connection, roomShardID: roomShardID, logger: logger)
         guard let staleIncarnation = writer.incarnation,
               staleIncarnation != identity.incarnationID,
               writer.leaseExpired
@@ -752,8 +816,8 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             LEFT JOIN pg_stat_activity AS activity ON activity.pid = locks.pid
             WHERE locks.locktype = 'advisory'
               AND locks.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-              AND locks.classid = \(advisoryLockClassID)::oid
-              AND locks.objid = \(advisoryLockObjectID)::oid
+              AND locks.classid = (\(advisoryLockClassID)::integer)::oid
+              AND locks.objid = (\(lockObjectID)::integer)::oid
               AND locks.objsubid = 2
               AND locks.granted
             """, logger: logger).collect().map { try $0.decode((Int32, String, String).self) }
@@ -785,7 +849,7 @@ final class GatewaySingleRoomCoreAuthority: Sendable {
             logger: logger
         )
 
-        guard try await tryAcquireAdvisoryLock(on: connection, logger: logger) else {
+        guard try await tryAcquireAdvisoryLock(on: connection, objectID: lockObjectID, logger: logger) else {
             throw StartupError.writerAlreadyRunning
         }
     }

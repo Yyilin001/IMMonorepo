@@ -7,12 +7,12 @@ import Testing
 
 @Suite("group creation admission values")
 struct GroupMessagingServiceTests {
-    @Test("Frozen command counts reserve room for the owner without overflow", arguments: [Int.min, -1, 0, 4_999, 5_000, 99_999, 100_000, Int.max - 1, Int.max])
+    @Test("Frozen command counts reserve room for the owner without overflow", arguments: [Int.min, -1, 0, 499, 500, 99_999, 100_000, Int.max - 1, Int.max])
     func stagedCommandCountBounds(count: Int) throws {
         let actor = UserID(uuid: UUID())
         let identity = try OperationIdentity(accountID: actor, scope: .account(actor), operation: .groupRoom(.init(uuid: UUID())))
         func command() throws -> GroupCreationIntent {
-            let mode = count >= 5_000 ? GroupCapacityClass.large : .standard
+            let mode = count >= GroupCapacityPolicy.standardMaximumMembers ? GroupCapacityClass.large : .standard
             return try .init(identity: identity, title: "boundary", capacityClass: mode,
                 initialMemberCount: count, audienceDigest: GroupCreationAudience.digest([]), firstSubmissionDeadlineMilliseconds: 1_750_000_600_000)
         }
@@ -48,5 +48,23 @@ struct GroupMessagingServiceTests {
         #expect(canonical == [first, second].sorted { $0.uuidValue!.uuidString < $1.uuidValue!.uuidString })
         #expect(throws: GroupCreationValidationError.invalidIntent) { try GroupCreationAudience.canonical([actor], actorUserID: actor) }
         #expect(throws: GroupCreationValidationError.invalidIntent) { try GroupCreationAudience.canonical([first, first], actorUserID: actor) }
+    }
+
+    @Test("Group capacity policy promotes standard to large above 500 members one-way up to 100,000")
+    func capacityPolicyOneWayPromotion() {
+        let policy = GroupCapacityPolicy()
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: 1) == .standard)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: GroupCapacityPolicy.standardMaximumMembers) == .standard)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: GroupCapacityPolicy.standardMaximumMembers + 1) == .large)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: GroupCapacityPolicy.largeMaximumMembers) == .large)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: GroupCapacityPolicy.largeMaximumMembers + 1) == nil)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: 0) == nil)
+        #expect(policy.resolvedCapacityClass(current: .standard, nextMemberCount: -1) == nil)
+
+        // Already-large groups never downgrade when member count drops to or below 500.
+        #expect(policy.resolvedCapacityClass(current: .large, nextMemberCount: 1) == .large)
+        #expect(policy.resolvedCapacityClass(current: .large, nextMemberCount: GroupCapacityPolicy.standardMaximumMembers) == .large)
+        #expect(policy.resolvedCapacityClass(current: .large, nextMemberCount: GroupCapacityPolicy.largeMaximumMembers) == .large)
+        #expect(policy.resolvedCapacityClass(current: .large, nextMemberCount: GroupCapacityPolicy.largeMaximumMembers + 1) == nil)
     }
 }

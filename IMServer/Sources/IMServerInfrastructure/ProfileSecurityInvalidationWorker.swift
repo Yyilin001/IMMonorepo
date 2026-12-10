@@ -40,6 +40,7 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
     private let database: any Database
     private let projectionDelivery: any UserShardProjectionDelivering
     private let liveNotifier: (any LiveSyncNotifier)?
+    private let wakePublisher: any UserSyncWakePublishing
     private let leaseDuration: TimeInterval
     private let makeUUID: @Sendable () -> UUID
     private let now: @Sendable () -> Date
@@ -53,18 +54,21 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
     ///   - leaseDuration: 认领租约秒数，需大于零，默认 30 秒。
     ///   - makeUUID: 标识生成方式。
     ///   - now: 可注入的当前时刻读取函数。
+    ///   - wakePublisher: 事务提交后的个人同步唤醒发布器。
     public init(
         database: any Database,
         projectionDelivery: any UserShardProjectionDelivering,
         liveNotifier: (any LiveSyncNotifier)? = nil,
         leaseDuration: TimeInterval = 30,
         makeUUID: @escaping @Sendable () -> UUID = UUID.init,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
     ) {
         precondition(leaseDuration > 0)
         self.database = database
         self.projectionDelivery = projectionDelivery
         self.liveNotifier = liveNotifier
+        self.wakePublisher = wakePublisher
         self.leaseDuration = leaseDuration
         self.makeUUID = makeUUID
         self.now = now
@@ -100,14 +104,18 @@ public struct ProfileSecurityInvalidationWorker: Sendable {
             for target in targets {
                 _ = try await appendControlProjections(target: target, lease: lease)
                 let eventID = try EventID(lease.sourceEventID.uuidString)
+                let targetUserID = try UserID(target.userID.uuidString)
                 guard let liveSequence = try await projectionDelivery.deliverToCurrentShard(
-                    userID: try .init(target.userID.uuidString), sourceEventID: eventID,
+                    userID: targetUserID, sourceEventID: eventID,
                     projectionKinds: ["profile_invalidation"]
                 ) else {
                     throw ProfileSecurityInvalidationError.missingControlProjection
                 }
+                if !(projectionDelivery is PostgresUserShardProjectionDelivery) {
+                    await wakePublisher.notifyCommitted(userID: targetUserID, highWatermark: liveSequence)
+                }
                 await liveNotifier?.notifySyncAvailable(
-                    userID: try .init(target.userID.uuidString), eventID: liveSequence, highWatermark: liveSequence
+                    userID: targetUserID, eventID: liveSequence, highWatermark: liveSequence
                 )
                 projected += 1
             }

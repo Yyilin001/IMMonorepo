@@ -147,8 +147,8 @@ public enum ControlPlaneHousekeepingError: Error, Equatable, Sendable {
 public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingStore {
     private let database: any Database
 
-    // 供启动就绪检查与事务执行共用（12 类常规删除 + 发送回执分区归档 + 受控操作回执清理 + 失效编辑可见性清理）。
-    private static let categoryCount = 15
+    // 供启动就绪检查与事务执行共用（11 类常规删除 + 发送回执分区归档 + 受控操作回执清理 + 失效编辑可见性清理）。
+    private static let categoryCount = 14
     static var housekeepingRotationPeriod: Int64 {
         Int64(categoryCount * idempotencyTables.count * fencedReceiptTargets.count)
     }
@@ -277,11 +277,6 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
                 where: "expires_at <= ", order: "expires_at, device_id, family_generation",
                 cutoff: now, limit: budget.take()
             )
-            let connectionLeases = try await deleteSimple(
-                sql: sql, table: "user_live_presence_leases", identity: "connection_id",
-                where: "expires_at <= ", order: "expires_at, connection_id",
-                cutoff: now, limit: budget.take()
-            )
             let remoteBaselines = try await deleteSimple(
                 sql: sql, table: "remote_device_revocation_baselines", identity: "baseline_id",
                 where: "expires_at <= ", order: "expires_at, baseline_id",
@@ -317,14 +312,14 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
                 limit: budget.take()
             )
             let totalIdempotencyRows = idempotencyRows + fencedOperationReceipts
-            count += credentialReplays + refreshHistory + connectionLeases + remoteBaselines
+            count += credentialReplays + refreshHistory + remoteBaselines
                 + totalIdempotencyRows + archivedCompletions + obsoleteEditVisibilities
             return .init(
                 deletedRows: count,
                 purgedIdempotencyRows: totalIdempotencyRows,
                 purgedExpiredCredentialReplayRows: credentialReplays,
                 purgedExpiredRefreshHistoryRows: refreshHistory,
-                purgedExpiredConnectionLeaseRows: connectionLeases,
+                purgedExpiredConnectionLeaseRows: 0,
                 archivedSendCompletionRows: archivedCompletions,
                 droppedSendCompletionArchivePartitions: droppedPartitions,
                 purgedObsoleteEditVisibilityRows: obsoleteEditVisibilities

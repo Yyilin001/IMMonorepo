@@ -147,10 +147,29 @@ def render_swift(
     return "\n".join(lines)
 
 
+def parse_optional_relations(root: pathlib.Path | None = None) -> list[str]:
+    base = root if root is not None else pathlib.Path(__file__).resolve().parents[1]
+    journal_path = base / "IM/sql/realtime-change-journal.sql"
+    if not journal_path.exists():
+        return []
+    return re.findall(
+        r"CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+im\.([a-z0-9_]+)\b",
+        journal_path.read_text(),
+        flags=re.IGNORECASE,
+    )
+
+
 def render_shell_contract(
-    schema_id: str, relations: list[str], checks: list[tuple[str, str]], fn_hashes: dict[str, str]
+    schema_id: str,
+    relations: list[str],
+    checks: list[tuple[str, str]],
+    fn_hashes: dict[str, str],
+    optional_relations: list[str] | None = None,
 ) -> str:
+    resolved_optional = parse_optional_relations() if optional_relations is None else optional_relations
     rel_array = ", ".join(f"'{r}'" for r in relations)
+    allowed_relations = list(dict.fromkeys([*relations, *resolved_optional]))
+    allowed_array = ", ".join(f"'{r}'" for r in allowed_relations)
     check_blocks: list[str] = []
     for raw_tag, raw_sql in checks:
         tag = resolve_static_placeholders(raw_tag, schema_id, fn_hashes, f"tag:{raw_tag}")
@@ -179,7 +198,7 @@ def render_shell_contract(
         f"        NOT EXISTS (SELECT 1 FROM unnest(ARRAY[{rel_array}]) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)",
         "        AND",
         "        -- No unexpected/retired tables or views may exist in im.",
-        f"        NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY[{rel_array}])))",
+        f"        NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY[{allowed_array}])))",
         "    ) THEN false",
         "    ELSE pg_catalog.query_to_xml($im_schema_contract$",
         inner_query,
@@ -197,9 +216,11 @@ def main() -> int:
 
     root = pathlib.Path(__file__).resolve().parents[1]
     schema_text = (root / "IM/sql/schema.sql").read_text()
+    journal_text = (root / "IM/sql/realtime-change-journal.sql").read_text()
     contract_text = (root / "IM/sql/schema_contract.sql").read_text()
 
     schema_id, relations, fn_hashes = parse_schema(schema_text)
+    optional_relations = parse_optional_relations(root)
     checks = parse_contract_checks(contract_text)
 
     targets = [
@@ -209,7 +230,7 @@ def main() -> int:
         ),
         (
             root / "IM/scripts/current_schema_contract.sql",
-            render_shell_contract(schema_id, relations, checks, fn_hashes),
+            render_shell_contract(schema_id, relations, checks, fn_hashes, optional_relations=optional_relations),
         ),
     ]
 

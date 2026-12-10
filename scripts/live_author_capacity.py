@@ -13,6 +13,7 @@ import hmac
 import http.client
 import json
 import os
+import struct
 import subprocess
 import threading
 import time
@@ -66,23 +67,33 @@ class AuthorCapacityFixture:
             self.seeded = True
         room = str(uuid.uuid4())
         viewers, rows = [], []
+        issued_us = (int(time.time()) - 946_684_800) * 1_000_000
+        expires_us = issued_us + 3_600 * 1_000_000
         # The real registered author is also a receiving participant. N means
         # exactly N room members/connections, not N viewers plus an extra author.
         for _ in range(self.count - 1):
             user, device = str(uuid.uuid4()), str(uuid.uuid4())
-            token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
-            digest = hmac.new(self.key, token.encode(), hashlib.sha256).hexdigest()
+            body = struct.pack(
+                '>BB16s16sqqq',
+                1,
+                0,
+                uuid.UUID(user).bytes,
+                uuid.UUID(device).bytes,
+                issued_us,
+                expires_us,
+                0,
+            )
+            mac = hmac.new(self.key, b'im-session-ticket-v1\x00' + body, hashlib.sha256).digest()
+            token = 'imst1.' + base64.urlsafe_b64encode(body + mac).decode('ascii')
             viewers.append(dict(userID=user, deviceID=device, accessToken=token))
-            rows.append(f"('{user}'::uuid,'{device}'::uuid,'{digest}')")
+            rows.append(f"('{user}'::uuid,'{device}'::uuid)")
         self.sql(f"""BEGIN;
-            CREATE TEMP TABLE capacity_seed(user_id uuid,device_id uuid,token_hmac text) ON COMMIT DROP;
+            CREATE TEMP TABLE capacity_seed(user_id uuid,device_id uuid) ON COMMIT DROP;
             INSERT INTO capacity_seed VALUES {','.join(rows)};
             INSERT INTO im.public_user_profiles(user_id,public_handle,display_name,created_at,updated_at)
                 SELECT user_id,replace(user_id::text,'-',''),'Capacity viewer',now(),now() FROM capacity_seed;
             INSERT INTO im.auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at)
                 SELECT user_id,device_id,now(),now(),now()+interval '1 hour' FROM capacity_seed;
-            INSERT INTO im.device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at)
-                SELECT token_hmac,user_id,device_id,now(),now()+interval '1 hour' FROM capacity_seed;
             INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision)
                 VALUES('{room}','rooms-primary','standard','large',1);
             INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at)

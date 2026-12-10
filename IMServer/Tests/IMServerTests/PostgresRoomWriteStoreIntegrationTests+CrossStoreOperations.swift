@@ -808,7 +808,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let old = base.addingTimeInterval(-retention - 86_400)
             try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, created_at, last_active_at) VALUES (\(bind: user), \(bind: device), \(bind: old), \(bind: old))").run()
-            try await sql.raw("INSERT INTO im.user_live_presence_leases (user_id, device_id, connection_id, updated_at, expires_at) VALUES (\(bind: user), \(bind: device), \(bind: UUID()), \(bind: old), \(bind: old))").run()
+            try await sql.raw("INSERT INTO im.device_refresh_token_history (user_id, device_id, family_generation, refresh_hmac, consumed_at, expires_at) VALUES (\(bind: user), \(bind: device), 1, \(bind: String(repeating: "b", count: 64)), \(bind: old), \(bind: old))").run()
             try await sql.raw("INSERT INTO im.device_session_operations (actor_user_id, operation_id, operation_kind, target_device_id, created_at) VALUES (\(bind: user), \(bind: UUID()), 'revoke_device', \(bind: device), \(bind: old))").run()
             if interval == 0 {
                 try await SchemaReadiness.verify(database: resources.database(.psql))
@@ -819,16 +819,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 try await sql.raw("INSERT INTO im.control_housekeeping_cursor VALUES (true, 0)").run()
                 let store = PostgresControlPlaneHousekeepingStore(database: resources.database(.psql))
                 try await sql.raw("CREATE FUNCTION im.fail_housekeeping() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cleanup rollback fixture'; END; $$").run()
-                try await sql.raw("CREATE TRIGGER fail_housekeeping BEFORE DELETE ON im.user_live_presence_leases FOR EACH ROW EXECUTE FUNCTION im.fail_housekeeping()").run()
+                try await sql.raw("CREATE TRIGGER fail_housekeeping BEFORE DELETE ON im.device_refresh_token_history FOR EACH ROW EXECUTE FUNCTION im.fail_housekeeping()").run()
                 await #expect(throws: (any Error).self) {
                     // Give every category a budget so this rollback assertion
-                    // does not depend on the presence category's numeric slot.
+                    // does not depend on the category's numeric slot.
                     try await store.purgeTerminal(now: base, retention: 60, idempotencyRetention: retention, limit: 1_024)
                 }
                 #expect(try await count("im.control_housekeeping_cursor WHERE rotation = 0", on: sql) == 1)
-                #expect(try await count("im.user_live_presence_leases", on: sql) == 1)
+                #expect(try await count("im.device_refresh_token_history", on: sql) == 1)
                 #expect(try await count("im.device_session_operations", on: sql) == 1)
-                try await sql.raw("DROP TRIGGER fail_housekeeping ON im.user_live_presence_leases").run()
+                try await sql.raw("DROP TRIGGER fail_housekeeping ON im.device_refresh_token_history").run()
                 try await sql.raw("UPDATE im.control_housekeeping_cursor SET rotation = 0").run()
                 async let first = store.purgeTerminal(now: base, retention: 60, idempotencyRetention: retention, limit: 1)
                 async let second = PostgresControlPlaneHousekeepingStore(database: resources.database(.psql)).purgeTerminal(now: base, retention: 60, idempotencyRetention: retention, limit: 1)
@@ -836,7 +836,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await count("im.control_housekeeping_cursor WHERE rotation = 2", on: sql) == 1)
                 try await sql.raw("UPDATE im.control_housekeeping_cursor SET rotation = 0").run()
             }
-            var leases = 0, operations = 0
+            var history = 0, operations = 0
             // Recreate the store every pass; fairness belongs to committed
             // database state, even for frozen clocks or hourly scheduling.
             for pass in 0..<300 {
@@ -844,13 +844,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let report = try await store.purgeTerminal(now: base.addingTimeInterval(Double(pass * interval)),
                     retention: 60, idempotencyRetention: retention, limit: 1)
                 #expect(report.deletedRows <= 1)
-                leases += report.purgedExpiredConnectionLeaseRows
+                history += report.purgedExpiredRefreshHistoryRows
                 operations += report.purgedIdempotencyRows
-                if leases == 1 && operations == 1 { break }
+                if history == 1 && operations == 1 { break }
             }
-            #expect(leases == 1)
+            #expect(history == 1)
             #expect(operations == 1)
-            #expect(try await count("im.user_live_presence_leases", on: sql) == 0)
+            #expect(try await count("im.device_refresh_token_history", on: sql) == 0)
             #expect(try await count("im.device_session_operations", on: sql) == 0)
         }
     }
@@ -865,7 +865,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.device_sync_cursors (user_id, device_id, state, reset_generation, acknowledged_sequence) VALUES (\(bind: user), \(bind: device), 'ready', 1, 7)").run()
             try await sql.raw("INSERT INTO im.user_live_activity_preferences (user_id, updated_at) VALUES (\(bind: user), \(bind: old))").run()
             for (label, date, expiry) in [("old", old, now.addingTimeInterval(-1)), ("live", now, now.addingTimeInterval(60))] {
-                try await sql.raw("INSERT INTO im.user_live_presence_leases (user_id, device_id, connection_id, updated_at, expires_at) VALUES (\(bind: user), \(bind: device), \(bind: UUID()), \(bind: date), \(bind: expiry))").run()
                 try await sql.raw("INSERT INTO im.sync_tokens (token, user_id, device_id, reset_generation, watermark, expires_at, created_at) VALUES (\(bind: label + "-token"), \(bind: user), \(bind: device), 1, 7, \(bind: expiry), \(bind: date))").run()
                 try await sql.raw("INSERT INTO im.sync_receipts (receipt, user_id, device_id, reset_generation, first_sequence, last_sequence, expires_at, created_at) VALUES (\(bind: label + "-receipt"), \(bind: user), \(bind: device), 1, 7, 7, \(bind: expiry), \(bind: date))").run()
                 try await sql.raw("INSERT INTO im.device_session_operations (actor_user_id, operation_id, operation_kind, target_device_id, created_at) VALUES (\(bind: user), \(bind: UUID()), 'revoke_device', \(bind: device), \(bind: date))").run()
@@ -896,11 +895,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: SyncHousekeepingError.corruptPersistenceState) {
                 try await sync.purgeExpired(now: now, projectionEffectRetention: .greatestFiniteMagnitude, limit: 8)
             }
-            let tables = ["user_live_presence_leases", "device_session_operations", "sync_tokens", "sync_receipts"]
+            let tables = ["device_session_operations", "sync_tokens", "sync_receipts"]
             for table in tables { #expect(try await count("im." + table, on: sql) == 2) }
             #expect(try await count("im.device_sync_cursors WHERE state = 'ready' AND acknowledged_sequence = 7", on: sql) == 1)
             let controlReport = try await ControlPlaneHousekeepingWorker(store: control, retention: 60, now: { now }).runOnce(limit: 1_024)
-            #expect(controlReport == .init(deletedRows: 2, purgedIdempotencyRows: 1, purgedExpiredConnectionLeaseRows: 1))
+            #expect(controlReport == .init(deletedRows: 1, purgedIdempotencyRows: 1, purgedExpiredConnectionLeaseRows: 0))
             let syncReport = try await SyncHousekeepingWorker(store: sync, now: { now }).runOnce(limit: 8)
             #expect(syncReport == .init(expiredTokenCount: 1, expiredReceiptCount: 1, recoveredResetCount: 0, purgedSnapshotCount: 0))
             for table in tables { #expect(try await count("im." + table, on: sql) == 1) }
@@ -929,14 +928,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     Issue.record("Expected a usable half-second presence lease")
                     throw CancellationError()
                 }
-                func snapshot() async throws -> String {
-                    let row = try await sql.raw("""
-                        SELECT COALESCE(jsonb_agg(to_jsonb(lease) ORDER BY connection_id), '[]'::jsonb)::text AS value
-                        FROM im.user_live_presence_leases lease WHERE user_id = \(bind: user)
-                        """).first(decoding: StringValueRow.self)
-                    return try #require(row).value
+                func snapshot() -> [InMemoryLivePresenceStore.LeaseSnapshot] {
+                    valid.presenceLeases.leaseSnapshotsForTesting(userID: identity.userID)
                 }
-                let before = try await snapshot()
+                let before = snapshot()
                 let observed = now.addingTimeInterval(0.125)
                 #expect(observed.addingTimeInterval(1e-12) == observed)
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) {
@@ -950,7 +945,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 })
                 for value in rejected.values { #expect(value == .init(outcome: .rejected, allowsOnlinePresence: false)) }
                 #expect(rejected.count == 2)
-                #expect(try await snapshot() == before)
+                #expect(snapshot() == before)
+                #expect(tiny.presenceLeases.leaseSnapshotsForTesting(userID: identity.userID).isEmpty)
 
                 guard case .accepted = try await valid.renewConnection(identity: identity, connectionID: connection, now: observed) else {
                     Issue.record("Expected scalar renewal after correcting the configured lifetime")
@@ -962,13 +958,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     Issue.record("Expected batch renewal after correcting the configured lifetime")
                     throw CancellationError()
                 }
-                #expect(try await sql.raw("""
-                    SELECT COUNT(*)::bigint AS value FROM im.user_live_presence_leases
-                    WHERE user_id = \(bind: user) AND connection_id = \(bind: connection)
-                      AND expires_at > updated_at
-                      AND expires_at >= updated_at + interval '0.499 seconds'
-                      AND expires_at <= updated_at + interval '0.501 seconds'
-                    """).first(decoding: CountRow.self)?.value == 1)
+                let currentSnapshots = snapshot().filter { $0.connectionID == connection }
+                #expect(currentSnapshots.count == 1)
+                if let entry = currentSnapshots.first {
+                    let deltaMicros = entry.expiresAtMicroseconds - entry.updatedAtMicroseconds
+                    #expect(deltaMicros >= 499_000 && deltaMicros <= 501_000)
+                }
             }
         }
     }
@@ -995,7 +990,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             let tiny = try PostgresLiveActivityStore(database:database,onlineLease:0.0000001)
             await #expect(throws:LiveActivityStoreError.corruptPersistenceState) { try await tiny.admitConnection(identity:identities[0],connectionID:connections[0],publicationSuppressed:false,policy:policy,now:now) }
-            #expect(try await count("im.user_live_presence_leases",on:sql)==0)
+            #expect(tiny.presenceLeases.leaseSnapshotsForTesting().isEmpty)
             struct Clock:Decodable { let value:Date }
             func dbClock() async throws -> Date { try #require(try await sql.raw("SELECT clock_timestamp() AS value").first(decoding:Clock.self)).value }
             for i in identities.indices {
@@ -1016,6 +1011,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let after = try await dbClock()
             #expect(first >= before.addingTimeInterval(89.999) && second >= first && second <= after.addingTimeInterval(90.001))
             try await sql.raw("INSERT INTO im.user_live_activity_preferences(user_id,allows_online_presence,allows_typing_indicators,updated_at) VALUES(\(bind:users[1]),false,true,\(bind:now))").run()
+            store.presenceLeases.setOnlinePresencePreference(for: identities[1].userID, allowsOnlinePresence: false)
             let invalidConnection = UUID()
             let mixed = try await store.renewConnections([
                 .init(identity:identities[0],connectionID:connections[0],now:Date(timeIntervalSince1970:.nan)),
@@ -1030,8 +1026,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 guard case .accepted(let old)?=mixed[connections[i]]?.outcome, case .accepted(let new)?=stale[connections[i]]?.outcome else { throw CancellationError() }
                 #expect(new>=old && (stale[connections[i]]?.remainingLeaseSeconds ?? 0)>0)
             }
-            // Expiry is a database fact, not a caller-controlled simulated clock advance.
-            try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at=clock_timestamp()-interval '1 second'").run()
+            // Expiry is a server fact, not a caller-controlled simulated clock advance.
+            for identity in identities {
+                try store.presenceLeases.updateUserLeasesExpiryForTesting(
+                    userID: identity.userID,
+                    expiresAt: Date().addingTimeInterval(-1)
+                )
+            }
             #expect(try await store.renewConnection(identity:identities[1],connectionID:connections[1],now:now.addingTimeInterval(-3600)) == .rejected)
             let expired=try await store.renewConnections(identities.indices.map { .init(identity:identities[$0],connectionID:connections[$0],now:now.addingTimeInterval(-3600)) })
             #expect(expired.values.allSatisfy { $0.outcome == .rejected && $0.remainingLeaseSeconds == nil })
@@ -1118,7 +1119,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) { try await store.preferences(userID: senderID, now: invalid) }
                 await #expect(throws: LiveActivityStoreError.corruptPersistenceState) { try await store.presence(roomID: roomID, viewerUserID: viewer, now: invalid) }
             }
-            for table in ["user_live_activity_preferences", "account_operation_receipts", "user_live_presence_leases", "user_sync_log", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
+            for table in ["user_live_activity_preferences", "account_operation_receipts", "user_sync_log", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
             let defaults = try await store.preferences(userID: senderID, now: now)
             #expect(defaults.allowsOnlinePresence && defaults.allowsTypingIndicators && defaults.updatedAt == now)
             let offline = try await store.presence(roomID: roomID, viewerUserID: viewer, now: now)
@@ -1134,7 +1135,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await store.presence(roomID: roomID, viewerUserID: viewer, now: now) == offline)
             for table in ["user_live_activity_preferences", "account_operation_receipts"] { #expect(try await count("im." + table, on: sql) == 1) }
             #expect(try await count("im.user_sync_log", on: sql) == 1)
-            for table in ["user_live_presence_leases", "room_events"] { #expect(try await count("im." + table, on: sql) == 0) }
+            #expect(try await count("im.room_events", on: sql) == 0)
         }
     }
 
@@ -1456,11 +1457,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let issuedBody = try JSONEncoder().encode(issuedProof)
             try await send(issuedBody, expected: .serviceUnavailable)
             #expect(try await count("im.device_registration_cancellations WHERE user_id IS NOT NULL AND cancelled_at IS NOT NULL", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 1)
+            #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 1)
             try await sql.raw("DROP TRIGGER test_cancel_http_rollback ON im.device_revocation_events").run()
             try await send(issuedBody, expected: .noContent)
             try await send(issuedBody, expected: .noContent)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im.device_revocation_events", on: sql) == 1)
             let expired = try DeviceRegistrationCancellation(deviceID: DeviceID(UUID().uuidString), operationID: UUID(), proof: .generate(), issueBeforeMilliseconds: Int64(start.timeIntervalSince1970 * 1_000))

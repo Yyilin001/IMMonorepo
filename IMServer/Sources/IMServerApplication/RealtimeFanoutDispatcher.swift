@@ -120,3 +120,21 @@ private actor RealtimeSequence {
     var value: UInt64 = 0
     func next() -> UInt64 { value += 1; return value }
 }
+
+/// Caller-only cluster wake publisher for stateless HTTP/edge nodes (such as IMAccountServerApp)
+/// that commit personal `user_sync_log` mutations without hosting client TCP subscriptions.
+public struct ClusterUserSyncWakePublisher: UserSyncWakePublishing, Sendable {
+    private let fanout: RealtimeFanoutDispatcher
+    private let topic: ActorRealtimePublisher.TopicResolver
+    public init(fanout: RealtimeFanoutDispatcher, topic: @escaping ActorRealtimePublisher.TopicResolver) {
+        self.fanout = fanout
+        self.topic = topic
+    }
+    public func publish(_ wake: UserSyncWake) async throws {
+        let user = try UserID(wake.userID)
+        try await fanout.publish(
+            topic: topic(.userSync, user.rawValue),
+            payload: .userSync(userID: user, highWatermark: wake.highWatermark)
+        )
+    }
+}

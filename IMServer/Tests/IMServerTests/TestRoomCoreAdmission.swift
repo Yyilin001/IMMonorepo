@@ -27,9 +27,11 @@ actor TestRoomCoreAdmission {
     }
 
     fileprivate func release(_ routing: SingleRoomCorePlacement, after proof: RoomHostDrainProof) throws {
-        guard proof.host == routing.authority.host else { throw Failure.wrongIdentity }
-        if currentHost == proof.host, epoch == routing.authority.epoch {
-            routing.qualification.revoke()
+        guard let grant = routing.authoritiesByShard[shardID], proof.host == grant.host else {
+            throw Failure.wrongIdentity
+        }
+        if currentHost == proof.host, epoch == grant.epoch {
+            routing.qualificationsByShard[shardID]?.revoke()
             currentHost = nil
         }
     }

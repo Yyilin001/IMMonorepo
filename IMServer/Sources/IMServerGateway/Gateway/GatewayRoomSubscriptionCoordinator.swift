@@ -15,19 +15,28 @@ public struct GatewayRoomSubscriptionPorts: Sendable {
         }
     }
     public let gateway: GatewayRealtimeDescriptor
-    public let publisher: @Sendable () async throws -> Route
+    public let publisher: @Sendable (RoomID) async throws -> Route
     public let subscribe: @Sendable (RoomSubscriptionSubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult
     public let reset: @Sendable (RoomSubscriptionResetCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult
     public let activate: @Sendable (RoomSubscriptionActivateCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult
     public let unsubscribe: @Sendable (RoomSubscriptionUnsubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult
     public init(gateway: GatewayRealtimeDescriptor,
-        publisher: @escaping @Sendable () async throws -> Route,
+        publisher: @escaping @Sendable (RoomID) async throws -> Route,
         subscribe: @escaping @Sendable (RoomSubscriptionSubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
         reset: @escaping @Sendable (RoomSubscriptionResetCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
         activate: @escaping @Sendable (RoomSubscriptionActivateCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
         unsubscribe: @escaping @Sendable (RoomSubscriptionUnsubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult) {
         self.gateway = gateway; self.publisher = publisher; self.subscribe = subscribe
         self.reset = reset; self.activate = activate; self.unsubscribe = unsubscribe
+    }
+    public init(gateway: GatewayRealtimeDescriptor,
+        publisher: @escaping @Sendable () async throws -> Route,
+        subscribe: @escaping @Sendable (RoomSubscriptionSubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
+        reset: @escaping @Sendable (RoomSubscriptionResetCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
+        activate: @escaping @Sendable (RoomSubscriptionActivateCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult,
+        unsubscribe: @escaping @Sendable (RoomSubscriptionUnsubscribeCommand, ContinuousClock.Instant) async throws -> RoomSubscriptionResult) {
+        self.init(gateway: gateway, publisher: { _ in try await publisher() }, subscribe: subscribe,
+            reset: reset, activate: activate, unsubscribe: unsubscribe)
     }
 }
 
@@ -414,7 +423,7 @@ public actor GatewayRoomSubscriptionCoordinator {
             throw GatewayRoomSubscriptionCoordinationError.refused(.unavailable)
         }
         let route: GatewayRoomSubscriptionPorts.Route
-        do { route = try await ports.publisher() }
+        do { route = try await ports.publisher(key.roomID) }
         catch { noteRouteFailure(error, roomID: key.roomID); throw error }
         let command = RoomSubscriptionSubscribeCommand(roomID: key.roomID, actorUserID: key.userID,
             gatewayDescriptor: ports.gateway)

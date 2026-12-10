@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from benchmark_fixture_sql import guard, private_write, quoted, sql_insert, stable_uuid
+from generate_disposable_load_tokens import issue_session_ticket, unix_seconds_to_postgres_microseconds
 
 
 def main():
@@ -46,11 +47,25 @@ def main():
     devices = [stable_uuid(seed, f'device/{i}') for i in range(args.users)]
     rooms = [stable_uuid(seed, f'direct-ring/{i}') for i in range(args.users)]
     key = secrets.token_bytes(32)
-    tokens = ['va1_' + secrets.token_urlsafe(32) for _ in users]
     expiry = '2030-01-01T00:00:00+00:00'
-    if datetime.fromisoformat(expiry) <= datetime.now(timezone.utc):
+    expiry_dt = datetime.fromisoformat(expiry)
+    now_dt = datetime.now(timezone.utc)
+    if expiry_dt <= now_dt:
         raise ValueError('fixture expiry needs renewal')
-    expiry_ms = int(datetime.fromisoformat(expiry).timestamp() * 1000)
+    issued_pg_us = unix_seconds_to_postgres_microseconds(int(now_dt.timestamp()))
+    expiry_pg_us = unix_seconds_to_postgres_microseconds(int(expiry_dt.timestamp()))
+    tokens = [
+        issue_session_ticket(
+            user_id=str(u),
+            device_id=str(d),
+            issued_at_microseconds=issued_pg_us,
+            expires_at_microseconds=expiry_pg_us,
+            credential_control_version=0,
+            key=key,
+        )
+        for u, d in zip(users, devices)
+    ]
+    expiry_ms = int(expiry_dt.timestamp() * 1000)
     shard, bucket, profile = 'va-capacity-owner-00', 'va-capacity-users', 'va-capacity'
     limit = 10000000
     header = guard(fixture)
@@ -64,8 +79,6 @@ def main():
     write('common.sql', header + common + 'COMMIT;\n')
     auth = sql_insert('auth_devices', 'user_id,device_id,created_at,session_expires_at,last_active_at,display_name,platform', [
         f"({quoted(u)},{quoted(d)},CURRENT_TIMESTAMP,{quoted(expiry)}::timestamptz,CURRENT_TIMESTAMP,'Capacity device','Load generator')" for u, d in zip(users, devices)])
-    auth += sql_insert('device_access_tokens', 'token_hmac,user_id,device_id,issued_at,expires_at', [
-        f"({quoted(hmac.new(key,t.encode(),hashlib.sha256).hexdigest())},{quoted(u)},{quoted(d)},CURRENT_TIMESTAMP,{quoted(expiry)}::timestamptz)" for u,d,t in zip(users,devices,tokens)])
     write('auth-control.sql', header + auth + 'COMMIT;\n')
     pairs, memberships = [], []
     for i, room in enumerate(rooms):

@@ -21,7 +21,6 @@ public struct UserShardRoute: Equatable, Sendable {
         self.bucket = normalizedBucket
         self.observedRouterEpoch = observedRouterEpoch
     }
-
 }
 
 /// 可注入且带代次的用户归属解析边界。
@@ -79,32 +78,60 @@ public enum UserShardRouterError: Error, Equatable, Sendable {
     case resultCountMismatch
 }
 
-/// Supplies the single configured route while preserving transaction ownership for callers.
+/// Deterministically maps each `UserID` across configured user shard buckets while
+/// preserving control transaction ownership for fenced callers.
 public struct PostgresUserShardRouter: UserShardRouter {
     private let database: any Database
-    private let route: UserShardRoute
+    public let configuredRoutes: [UserShardRoute]
 
     public init(database: any Database, route: UserShardRoute) {
         self.database = database
-        self.route = route
+        self.configuredRoutes = [route]
+    }
+
+    public init(database: any Database, routes: [UserShardRoute]) throws {
+        guard (1...64).contains(routes.count),
+              Set(routes.map(\.bucket)).count == routes.count
+        else {
+            throw UserShardRouterError.invalidRoute
+        }
+        self.database = database
+        self.configuredRoutes = routes
+    }
+
+    public init(database: any Database, buckets: [String], observedRouterEpoch: Int64 = 1) throws {
+        let mapped = try buckets.map { try UserShardRoute(bucket: $0, observedRouterEpoch: observedRouterEpoch) }
+        try self.init(database: database, routes: mapped)
+    }
+
+    public init(database: any Database, bucket: String, observedRouterEpoch: Int64 = 1) throws {
+        try self.init(database: database, buckets: [bucket], observedRouterEpoch: observedRouterEpoch)
+    }
+
+    public static func deterministicBucket(for userID: UserID, buckets: [String]) throws -> String {
+        guard !buckets.isEmpty, let uuid = userID.uuidValue else {
+            throw UserShardRouterError.invalidRoute
+        }
+        if buckets.count == 1 { return buckets[0] }
+        let hash = FixedShardSources.sha256BigEndianUInt64("im-user-shard-bucket-v1\0" + uuid.uuidString.lowercased())
+        return buckets[Int(hash % UInt64(buckets.count))]
+    }
+
+    public static func deterministicRoute(for userID: UserID, routes: [UserShardRoute]) throws -> UserShardRoute {
+        guard !routes.isEmpty, let uuid = userID.uuidValue else {
+            throw UserShardRouterError.invalidRoute
+        }
+        if routes.count == 1 { return routes[0] }
+        let hash = FixedShardSources.sha256BigEndianUInt64("im-user-shard-bucket-v1\0" + uuid.uuidString.lowercased())
+        return routes[Int(hash % UInt64(routes.count))]
     }
 
     public func routes(for users: [UserID]) async throws -> [UserShardRoute] {
-        guard users.allSatisfy({ $0.uuidValue != nil }) else { throw UserShardRouterError.invalidRoute }
-        return Array(repeating: route, count: users.count)
+        try users.map { try Self.deterministicRoute(for: $0, routes: configuredRoutes) }
     }
 }
 
 extension PostgresUserShardRouter: UserShardRouteFencing {
-    /// 在控制事务内读取默认与覆盖配置并执行业务回调。
-    ///
-    /// - Parameters:
-    ///   - userID: 可转换为 UUID 的用户标识。
-    ///   - operation: 在控制事务内执行的操作，可复用提供的控制事务。
-    /// - Returns: 回调结果，事务成功后返回。
-    /// - Throws: 配置缺失、标识或路由无效、数据库及回调错误。
-    ///
-    /// 不为外部数据库的已提交操作提供分布式回滚。
     public func withCurrentRoute<Result: Sendable>(
         for userID: UserID,
         _ operation: @escaping @Sendable (UserShardRoute, any Database) async throws -> Result
@@ -117,13 +144,6 @@ extension PostgresUserShardRouter: UserShardRouteFencing {
 }
 
 extension PostgresUserShardRouter: UserShardRouteBatchFencing {
-    /// 校验用户集合，按原始请求顺序解析路由并执行回调。
-    ///
-    /// - Parameters:
-    ///   - userIDs: 原始用户列表，最多允许 1,024 个不同 UUID；重复项仍保留在返回路由中。
-    ///   - operation: 接收同序路由和控制事务的有界操作。
-    /// - Returns: 回调结果。空列表也会打开事务并调用回调。
-    /// - Throws: 不同用户超限或无效时抛出 `invalidRoute`；查询、配置、路由及回调错误传播。
     public func withCurrentRoutes<Result: Sendable>(
         for userIDs: [UserID],
         _ operation: @escaping @Sendable ([UserShardRoute], any Database) async throws -> Result
@@ -140,8 +160,9 @@ extension PostgresUserShardRouter: UserShardRouteBatchFencing {
               uniqueUserIDs.allSatisfy({ UUID(uuidString: $0) != nil })
         else { throw UserShardRouterError.invalidRoute }
 
+        let resolvedRoutes = try userIDs.map { try Self.deterministicRoute(for: $0, routes: configuredRoutes) }
         let readAndApply: @Sendable (any Database) async throws -> Result = { transaction in
-            try await operation(Array(repeating: route, count: userIDs.count), transaction)
+            try await operation(resolvedRoutes, transaction)
         }
         if let deadline {
             return try await withRoomActivationTransaction(database: database, deadline: deadline, readAndApply)

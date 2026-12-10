@@ -22,17 +22,54 @@ struct GatewayDatabaseTopology {
     let roomIdentityControlDatabase: any Database
     let projectionLocation: UserShardStorageLocation
     let maintenanceLocation: UserShardStorageLocation
+    let projectionLocations: [UserShardStorageLocation]
+    let maintenanceLocations: [UserShardStorageLocation]
     let syncUserShardStorage: StaticUserShardStorageRegistry
     let deliveryUserShardStorage: StaticUserShardStorageRegistry
     let maintenanceUserShardStorage: StaticUserShardStorageRegistry
+    private let externalForegroundByURL: [String: EventLoopBalancedDatabase]
+    private let externalMessageWriteByURL: [String: EventLoopBalancedDatabase]
 
     var messageWriteDatabase: (any Database)? { databasesByRole[.messageWrite] }
+
+    func database(forURL targetURL: String, preferredRole: PostgresWorkloadPoolBudget.Role = .foreground) -> any Database {
+        if let external = externalForegroundByURL[targetURL] {
+            if preferredRole == .messageWrite, let writeDB = externalMessageWriteByURL[targetURL] {
+                return writeDB
+            }
+            return external
+        }
+        return databasesByRole[preferredRole] ?? database
+    }
+
+    func roomDatabase(for shard: RoomShardStorageConfiguration, preferredRole: PostgresWorkloadPoolBudget.Role = .foreground) -> any Database {
+        database(forURL: shard.databaseURL, preferredRole: preferredRole)
+    }
+
+    func roomInitializationDatabase(for shard: RoomShardStorageConfiguration) -> any Database {
+        if let external = externalForegroundByURL[shard.databaseURL] {
+            return external
+        }
+        return initializationControlDatabase
+    }
+
+    func roomMessageWriteDatabase(for shard: RoomShardStorageConfiguration) -> (any Database)? {
+        if let externalWrite = externalMessageWriteByURL[shard.databaseURL] {
+            return externalWrite
+        }
+        if let external = externalForegroundByURL[shard.databaseURL] {
+            return external
+        }
+        return messageWriteDatabase
+    }
 
     /// Counts each actual composed pool once; facades share the same gates.
     /// Physical addresses and schemas never enter the exported snapshot.
     private var physicalLoanDatabases: [EventLoopBalancedDatabase] {
         PostgresWorkloadPoolBudget.Role.allCases.compactMap { databasesByRole[$0] }
             + [initializationControlDatabase, directSendControlPool.database]
+            + externalForegroundByURL.keys.sorted().compactMap { externalForegroundByURL[$0] }
+            + externalMessageWriteByURL.keys.sorted().compactMap { externalMessageWriteByURL[$0] }
     }
 
     func loanMetricsSnapshot() -> PhysicalDatabaseLoanMetricsSnapshot {
@@ -196,7 +233,7 @@ struct GatewayDatabaseTopology {
         for routeDatabase in userStateRoutePool.eventLoopDatabases {
             try await PostgresSessionReadiness.verify(database: routeDatabase, policy: configuration.databasePolicy, applicationName: applicationName)
         }
-        let userStateRouter = PostgresUserShardRouter(database: userStateRoutePool.database, route: configuration.userShardRoute)
+        let userStateRouter = try PostgresUserShardRouter(database: userStateRoutePool.database, routes: configuration.userShardRoutes)
 
         let directSendControlID = DatabaseID(string: "gateway-direct-send-control")
         resources.databases.use(try postgresDatabaseConfiguration(url: configuration.databaseURL,
@@ -230,15 +267,151 @@ struct GatewayDatabaseTopology {
 
         try await SchemaReadiness.verify(database: database)
         try await RealtimeJournalSchemaReadiness.verify(database: database)
-        let user = configuration.fixedStorage.user
-        func location(_ database: any Database) throws -> UserShardStorageLocation {
-            try .init(bucket: user.bucket, database: database, schema: user.schema)
+
+        let hostedShardURLs = Set(
+            actorConfiguration.allowedShards.compactMap { configuration.fixedStorage.roomsByID[$0]?.databaseURL }
+        )
+        let externalURLs = Set(
+            configuration.fixedStorage.rooms.map(\.databaseURL)
+                + configuration.fixedStorage.users.map(\.databaseURL)
+        ).subtracting([url]).sorted()
+        var externalForegroundByURL: [String: EventLoopBalancedDatabase] = [:]
+        var externalMessageWriteByURL: [String: EventLoopBalancedDatabase] = [:]
+        let foregroundCapacity = max(1, configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: .foreground))
+        for (index, externalURL) in externalURLs.enumerated() {
+            let externalID = DatabaseID(string: "gateway-external-foreground-\(index)")
+            let externalLoan = try PhysicalDatabaseLoanPolicy(
+                maximumConnections: foregroundCapacity,
+                reservedRenewalConnections: min(1, max(0, foregroundCapacity - 1)),
+                maximumQueued: configuration.foregroundWriteDatabaseWorkMaximumQueued,
+                maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds),
+                lendsIdleRenewalConnections: true
+            )
+            resources.databases.use(
+                try postgresDatabaseConfiguration(
+                    url: externalURL,
+                    policy: configuration.databasePolicy,
+                    applicationName: applicationName,
+                    maximumConnectionsPerEventLoop: foregroundCapacity,
+                    sessionTimeouts: .default,
+                    unixSocketPath: configuration.databasePoolUnixSocket,
+                    prepareRoomQueries: true,
+                    prepareSyncQueries: true
+                ),
+                as: externalID
+            )
+            let externalPool = try EventLoopDatabasePool(
+                databases: resources.databases,
+                logger: logger,
+                identifier: externalID,
+                eventLoops: controlEventLoops,
+                loanPolicy: externalLoan,
+                sessionTimeouts: .default
+            )
+            for member in externalPool.eventLoopDatabases {
+                try await PostgresSessionReadiness.verify(
+                    database: member,
+                    timeouts: .default,
+                    applicationName: applicationName
+                )
+            }
+            try await SchemaReadiness.verify(database: externalPool.database)
+            try await RealtimeJournalSchemaReadiness.verify(database: externalPool.database)
+            externalForegroundByURL[externalURL] = externalPool.database
+
+            if !actorConfiguration.isSingleCoreIngress, hostedShardURLs.contains(externalURL) {
+                let writeCapacity = configuration.databaseWorkloadPoolBudget.connectionsPerEventLoop(for: .messageWrite)
+                if writeCapacity > 0 {
+                    let writeResources = workloads.resources(for: .messageWrite)
+                    let writeLoops = Array(writeResources.eventLoopGroup.makeIterator())
+                        .prefix(configuration.databasePoolEventLoopCount(for: .messageWrite))
+                    let writeID = DatabaseID(string: "gateway-external-message-write-\(index)")
+                    let writeLoan = try PhysicalDatabaseLoanPolicy(
+                        maximumConnections: writeCapacity,
+                        reservedRenewalConnections: 0,
+                        maximumQueued: configuration.foregroundWriteDatabaseWorkMaximumQueued,
+                        maximumWait: .milliseconds(configuration.databasePolicy.poolTimeoutMilliseconds),
+                        lendsIdleRenewalConnections: false
+                    )
+                    writeResources.databases.use(
+                        try postgresDatabaseConfiguration(
+                            url: externalURL,
+                            policy: configuration.databasePolicy,
+                            applicationName: applicationName,
+                            maximumConnectionsPerEventLoop: writeCapacity,
+                            sessionTimeouts: .default,
+                            unixSocketPath: configuration.databasePoolUnixSocket ?? configuration.messageWriteUnixSockets[externalURL],
+                            prepareRoomQueries: true,
+                            prepareSyncQueries: false
+                        ),
+                        as: writeID
+                    )
+                    let writePool = try EventLoopDatabasePool(
+                        databases: writeResources.databases,
+                        logger: logger,
+                        identifier: writeID,
+                        eventLoops: Array(writeLoops),
+                        loanPolicy: writeLoan,
+                        sessionTimeouts: .default
+                    )
+                    for member in writePool.eventLoopDatabases {
+                        try await PostgresSessionReadiness.verify(
+                            database: member,
+                            timeouts: .default,
+                            applicationName: applicationName
+                        )
+                    }
+                    externalMessageWriteByURL[externalURL] = writePool.database
+                }
+            }
         }
-        let projectionLocation = try location(databasesByRole[.projection] ?? database)
-        let maintenanceLocation = try location(maintenanceDatabase)
-        let syncUserShardStorage = try StaticUserShardStorageRegistry(locations: [location(syncControlDatabase)])
-        let deliveryUserShardStorage = try StaticUserShardStorageRegistry(locations: [location(deliveryDatabase)])
-        let maintenanceUserShardStorage = try StaticUserShardStorageRegistry(locations: [maintenanceLocation])
+
+        func userDB(_ userShard: UserShardStorageConfiguration, localRoleDB: any Database) -> any Database {
+            externalForegroundByURL[userShard.databaseURL] ?? localRoleDB
+        }
+        let primaryUser = configuration.fixedStorage.user
+        let projectionLocation = try UserShardStorageLocation(
+            bucket: primaryUser.bucket,
+            database: userDB(primaryUser, localRoleDB: databasesByRole[.projection] ?? database),
+            schema: primaryUser.schema
+        )
+        let maintenanceLocation = try UserShardStorageLocation(
+            bucket: primaryUser.bucket,
+            database: userDB(primaryUser, localRoleDB: maintenanceDatabase),
+            schema: primaryUser.schema
+        )
+        var seenUserPhysicalKeys: Set<String> = []
+        var projectionLocations: [UserShardStorageLocation] = []
+        var maintenanceLocations: [UserShardStorageLocation] = []
+        for userShard in configuration.fixedStorage.users {
+            let physicalKey = "\(userShard.databaseURL)\u{0}\(userShard.schema)"
+            guard seenUserPhysicalKeys.insert(physicalKey).inserted else { continue }
+            projectionLocations.append(try UserShardStorageLocation(
+                bucket: userShard.bucket,
+                database: userDB(userShard, localRoleDB: databasesByRole[.projection] ?? database),
+                schema: userShard.schema
+            ))
+            maintenanceLocations.append(try UserShardStorageLocation(
+                bucket: userShard.bucket,
+                database: userDB(userShard, localRoleDB: maintenanceDatabase),
+                schema: userShard.schema
+            ))
+        }
+        let syncUserShardStorage = try StaticUserShardStorageRegistry(
+            locations: configuration.fixedStorage.users.map {
+                try .init(bucket: $0.bucket, database: userDB($0, localRoleDB: syncControlDatabase), schema: $0.schema)
+            }
+        )
+        let deliveryUserShardStorage = try StaticUserShardStorageRegistry(
+            locations: configuration.fixedStorage.users.map {
+                try .init(bucket: $0.bucket, database: userDB($0, localRoleDB: deliveryDatabase), schema: $0.schema)
+            }
+        )
+        let maintenanceUserShardStorage = try StaticUserShardStorageRegistry(
+            locations: configuration.fixedStorage.users.map {
+                try .init(bucket: $0.bucket, database: userDB($0, localRoleDB: maintenanceDatabase), schema: $0.schema)
+            }
+        )
         return .init(
             workloadRoles: databaseRoles,
             databasesByRole: databasesByRole,
@@ -252,9 +425,13 @@ struct GatewayDatabaseTopology {
             roomIdentityControlDatabase: roomIdentityControlDatabase,
             projectionLocation: projectionLocation,
             maintenanceLocation: maintenanceLocation,
+            projectionLocations: projectionLocations,
+            maintenanceLocations: maintenanceLocations,
             syncUserShardStorage: syncUserShardStorage,
             deliveryUserShardStorage: deliveryUserShardStorage,
-            maintenanceUserShardStorage: maintenanceUserShardStorage
+            maintenanceUserShardStorage: maintenanceUserShardStorage,
+            externalForegroundByURL: externalForegroundByURL,
+            externalMessageWriteByURL: externalMessageWriteByURL
         )
     }
 }

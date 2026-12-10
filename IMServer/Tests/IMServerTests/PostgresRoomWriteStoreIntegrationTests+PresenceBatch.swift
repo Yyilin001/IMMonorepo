@@ -22,10 +22,18 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let outsider = PresenceObservationRequest(roomID: room.roomID, viewerUserID: .init(uuid: UUID()), targetUserID: peer)
             let missing = PresenceObservationRequest(roomID: .init(uuid: UUID()), viewerUserID: senderID, targetUserID: peer)
             let device = UUID(), active = UUID(), suppressed = UUID(), expired = UUID()
+            let peerDevice = DeviceID(uuid: device)
             try await sql.raw("INSERT INTO im.auth_devices (user_id,device_id,created_at,last_active_at) VALUES (\(bind:memberTwoUUID),\(bind:device),\(bind:base),\(bind:base))").run()
             for (connection, hidden, expiry) in [(active, false, base.addingTimeInterval(30)),
                 (suppressed, true, base.addingTimeInterval(90)), (expired, false, base.addingTimeInterval(-1))] {
-                try await sql.raw("INSERT INTO im.user_live_presence_leases (connection_id,publication_suppressed,user_id,device_id,expires_at,updated_at) VALUES (\(bind:connection),\(bind:hidden),\(bind:memberTwoUUID),\(bind:device),\(bind:expiry),\(bind:base))").run()
+                try live.presenceLeases.seedLeaseForTesting(
+                    connectionID: connection,
+                    userID: peer,
+                    deviceID: peerDevice,
+                    expiresAt: expiry,
+                    updatedAt: base,
+                    publicationSuppressed: hidden
+                )
             }
             let initial = try await live.presenceBatch([good, reverse, wrongTarget, outsider, missing, good], now: base)
             #expect(initial.count == 5)
@@ -41,14 +49,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(blocked[reverse] == .denied(.interactionBlocked))
             try await sql.raw("DELETE FROM im.user_blocks WHERE blocker_user_id=\(bind:memberTwoUUID) AND blocked_user_id=\(bind:senderUUID)").run()
             try await sql.raw("INSERT INTO im.user_live_activity_preferences (user_id,allows_online_presence,allows_typing_indicators,updated_at) VALUES (\(bind:memberTwoUUID),false,true,\(bind:base))").run()
-            try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at='infinity'::timestamptz WHERE connection_id=\(bind:active)").run()
+            live.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(connectionID: active, expiresAtMicroseconds: .max)
             let hidden = try await live.presenceBatch([good], now: base)
             #expect(hidden[good] == .observed(.init(roomID: room.roomID, targetUserID: peer, isOnline: false, expiresAt: base)))
             try await sql.raw("UPDATE im.user_live_activity_preferences SET allows_online_presence=true WHERE user_id=\(bind:memberTwoUUID)").run()
             await #expect(throws: LiveActivityStoreError.corruptPersistenceState) {
                 try await live.presenceBatch([good, reverse], now: base)
             }
-            try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at=\(bind:base) WHERE connection_id=\(bind:active)").run()
+            live.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(
+                connectionID: active,
+                expiresAtMicroseconds: try PersistenceTimestamp(date: base).microseconds
+            )
             let offline = try await live.presenceBatch([good], now: base)
             #expect(offline[good] == .observed(.init(roomID: room.roomID, targetUserID: peer, isOnline: false, expiresAt: base)))
         }

@@ -435,11 +435,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let registrationExpired = try await issuer(at: deadline).register(registration) == .deviceUnavailable
             #expect(registrationExpired)
             let deviceUUID = try #require(UUID(uuidString: device.rawValue))
-            let persisted = try #require(try await sql.raw("SELECT (device.session_expires_at = \(bind: deadline) AND session.expires_at <= device.session_expires_at AND token.expires_at <= device.session_expires_at) AS exists FROM im.auth_devices device JOIN im.device_refresh_sessions session USING(device_id) JOIN im.device_access_tokens token ON token.token_hmac = \(bind: key.digest(rotated.accessToken)) WHERE device.device_id = \(bind: deviceUUID)").first(decoding: ExistsRow.self))
+            let persisted = try #require(try await sql.raw("SELECT (device.session_expires_at = \(bind: deadline) AND session.expires_at <= device.session_expires_at) AS exists FROM im.auth_devices device JOIN im.device_refresh_sessions session USING(device_id) WHERE device.device_id = \(bind: deviceUUID)").first(decoding: ExistsRow.self))
             #expect(persisted.exists)
-            // The auth boundary independently caps even a legacy oversized
-            // access row; it cannot rely solely on the issuing code.
-            try await sql.raw("UPDATE im.device_access_tokens SET expires_at = \(bind: deadline.addingTimeInterval(600)) WHERE device_id = \(bind: deviceUUID)").run()
+            #expect(try SessionTicketCodec.verify(rotated.accessToken, key: key).expiresAt == deadline)
             let before = PostgresGatewayAuthenticator(database: resources.database(.psql), tokenKey: key, now: { start })
             #expect(try await before.authenticateSession(accessToken: rotated.accessToken, deviceID: device).expiresAt == deadline)
             let expired = PostgresGatewayAuthenticator(database: resources.database(.psql), tokenKey: key, now: { deadline })
@@ -580,7 +578,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await issuer.refresh(refresh) == .terminalRejection)
             #expect(try await count("im.auth_devices", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens", on: sql) == 0)
             #expect(try await count("im.device_revocation_events", on: sql) == 0)
         }
     }
@@ -729,7 +726,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.account_disables", on: sql) == 1)
             #expect(try await count("im.device_revocation_events", on: sql) == 2)
             #expect(try await count("im.auth_devices WHERE revoked_at IS NULL", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens WHERE revoked_at IS NULL", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions WHERE revoked_at IS NULL", on: sql) == 0)
             }
         }

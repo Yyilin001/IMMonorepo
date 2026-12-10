@@ -156,12 +156,12 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
     ///   ``DeviceSessionServiceError/unavailable``。
     public func redeem(_ credential: DeviceRevocationCredential, operationID: UUID) async throws -> DeviceRevocationCapabilityOutcome {
         let digest = Self.revocationDigest(credential)
-        return try await database.transaction { transaction in
+        let committed: (outcome: DeviceRevocationCapabilityOutcome, revokedDeviceID: UUID?) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw DeviceSessionServiceError.unavailable }
             // 查找目标时不取得行锁：所有写入方都先取得账号锁，
             // 再取得任何设备行锁。
             guard let target = try await sql.raw("SELECT user_id, device_id FROM im.device_revocation_capabilities WHERE credential_digest = \(bind: digest)").first(decoding: CapabilityTargetRow.self)
-            else { return .invalidCredential }
+            else { return (.invalidCredential, nil) }
             try await Self.lockAccountState(sql, userID: target.userID)
             guard let row = try await sql.raw("""
                 SELECT capability.expires_at
@@ -174,22 +174,26 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
                   AND capability.session_expires_at = device.session_expires_at
                 FOR UPDATE OF device, capability
                 """).first(decoding: CapabilityExpiryRow.self)
-            else { return .invalidCredential }
+            else { return (.invalidCredential, nil) }
             // 等锁后再读取时间。普通认证、账号禁用和令牌密钥轮换
             // 与此处无关。
             let occurredAt = now()
             guard postgresTimestampCanEncode(occurredAt) else { throw DeviceSessionServiceError.unavailable }
             guard postgresTimestampCanEncode(row.expiresAt) else { throw DeviceSessionServiceError.malformedPersistence }
-            guard row.expiresAt > occurredAt else { return .expired }
+            guard row.expiresAt > occurredAt else { return (.expired, nil) }
             if let prior = try await operation(sql, actorUserID: target.userID, operationID: operationID) {
                 guard prior.kind == SessionOperationKind.revokeDevice.rawValue,
-                      prior.targetDeviceID == target.deviceID else { return .operationConflict }
-                return .idempotent
+                      prior.targetDeviceID == target.deviceID else { return (.operationConflict, nil) }
+                return (.idempotent, nil)
             }
             try await Self.revokeSession(sql, userID: target.userID, deviceID: target.deviceID, at: occurredAt)
             try await insertOperation(sql, actorUserID: target.userID, operationID: operationID, kind: .revokeDevice, targetDeviceID: target.deviceID, at: occurredAt)
-            return .applied
+            return (.applied, target.deviceID)
         }
+        if let revokedDeviceID = committed.revokedDeviceID {
+            SessionRevocationFloorCache.recordDeviceRevoked(deviceID: revokedDeviceID)
+        }
+        return committed.outcome
     }
 
     /// 计算吊销凭据的持久化摘要。
@@ -268,10 +272,10 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
     /// - Returns: 变更结果。
     /// - Throws: 持久化失败时抛出。
     public func revokeCurrentDevice(actorUserID: UserID, currentDeviceID: DeviceID, operationID: UUID) async throws -> DeviceSessionMutationOutcome {
-        try await database.transaction { transaction in
+        let deviceUUID = try persistenceUUID(currentDeviceID, invalid: DeviceSessionServiceError.malformedPersistence)
+        let outcome: DeviceSessionMutationOutcome = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw DeviceSessionServiceError.unavailable }
             let userUUID = try persistenceUUID(actorUserID, invalid: DeviceSessionServiceError.malformedPersistence)
-            let deviceUUID = try persistenceUUID(currentDeviceID, invalid: DeviceSessionServiceError.malformedPersistence)
             try await Self.lockAccountState(sql, userID: userUUID)
             if let prior = try await operation(sql, actorUserID: userUUID, operationID: operationID) {
                 guard prior.kind == SessionOperationKind.revokeDevice.rawValue, prior.targetDeviceID == deviceUUID else { return .targetUnavailable }
@@ -283,6 +287,10 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
             try await insertOperation(sql, actorUserID: userUUID, operationID: operationID, kind: .revokeDevice, targetDeviceID: deviceUUID, at: occurredAt)
             return .applied
         }
+        if outcome == .applied {
+            SessionRevocationFloorCache.recordDeviceRevoked(deviceID: deviceUUID)
+        }
+        return outcome
     }
 
     /// 吊销除当前设备外的全部设备。
@@ -336,13 +344,6 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
                 FROM revoked_device
                 WHERE session.device_id = revoked_device.device_id
                 RETURNING session.device_id
-            ), revoked_access_tokens AS (
-                UPDATE im.device_access_tokens AS token
-                SET revoked_at = COALESCE(token.revoked_at, \(bind: at))
-                FROM revoked_device
-                WHERE token.user_id = \(bind: userID)
-                  AND token.device_id = revoked_device.device_id
-                RETURNING token.device_id
             ), disabled_push_endpoints AS (
                 UPDATE im.push_device_endpoints AS endpoint
                 SET disabled_at = COALESCE(endpoint.disabled_at, \(bind: at))
@@ -359,10 +360,10 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
             SELECT
                 (SELECT COUNT(*) FROM revoked_device) AS revoked_device_count,
                 (SELECT COUNT(*) FROM revoked_refresh_sessions) AS revoked_refresh_count,
-                (SELECT COUNT(*) FROM revoked_access_tokens) AS revoked_access_count,
                 (SELECT COUNT(*) FROM disabled_push_endpoints) AS disabled_push_count,
                 (SELECT COUNT(*) FROM appended_revocation) AS appended_revocation_count
             """).run()
+        SessionRevocationFloorCache.scheduleImmediateRefresh()
     }
 
     /// 取得账号级咨询锁。
@@ -461,7 +462,7 @@ extension PostgresDeviceSessionService: RemoteDeviceRevocationManaging {
         }
     }
     public func submitRemoteRevocation(_ command:RemoteDeviceRevocationCommand) async throws -> RemoteDeviceRevocationResult {
-        try await remoteRevocationTransaction(command) {sql,issued in
+        let result = try await remoteRevocationTransaction(command) {sql,issued in
             let milliseconds=try gatewayMilliseconds(issued)
             guard milliseconds<command.firstSubmissionDeadlineMilliseconds else {return try await saveRemoteProof(command,outcome:.rejected(.deadlineExpired),now:issued,sql:sql)}
             guard let row=try await sql.raw("SELECT baseline::text AS value FROM im.remote_device_revocation_baselines WHERE baseline_id = \(bind:command.baseline.id) AND actor_user_id = \(bind:try command.baseline.actorUserID.requireUUID()) AND current_device_id = \(bind:try command.baseline.currentDeviceID.requireUUID()) AND expires_at > \(bind:issued)").first(decoding:RemoteDeviceJSONRow.self),
@@ -471,6 +472,10 @@ extension PostgresDeviceSessionService: RemoteDeviceRevocationManaging {
             for target in command.targetDeviceIDs {try await Self.revokeSession(sql,userID:try command.baseline.actorUserID.requireUUID(),deviceID:try target.requireUUID(),at:issued)}
             return try await saveRemoteProof(command,outcome:.revoked,now:issued,sql:sql)
         }
+        if case .receipt(let receipt) = result, receipt.outcome == .revoked {
+            SessionRevocationFloorCache.recordDevicesRevoked(command.targetDeviceIDs.compactMap(\.uuidValue))
+        }
+        return result
     }
     public func recoverRemoteRevocation(_ request:RemoteDeviceRevocationRecoveryRequest) async throws -> RemoteDeviceRevocationResult {
         try await remoteRevocationTransaction(request.command) {sql,issued in

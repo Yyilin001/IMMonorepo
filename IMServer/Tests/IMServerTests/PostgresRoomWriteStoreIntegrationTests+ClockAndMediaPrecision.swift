@@ -1175,7 +1175,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let profile = try CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 100_000, maxCommandsPerWindow: 10, retryAfterSeconds: 3))
             let audience: [UserID]
             if mode == .large {
-                audience = (0..<5_000).map { _ in UserID(uuid: UUID()) }
+                audience = (0..<GroupCapacityPolicy.standardMaximumMembers).map { _ in UserID(uuid: UUID()) }
                 try await sql.raw("INSERT INTO im.public_user_profiles(user_id,public_handle,display_name,revision,created_at,updated_at) SELECT u, 'p' || left(replace(u::text,'-',''),20), 'Precision member', 1, \(bind: Date(timeIntervalSince1970: 1_750_000_000)), \(bind: Date(timeIntervalSince1970: 1_750_000_000)) FROM unnest(\(bind: audience.map { $0.uuidValue! })::uuid[]) u").run()
             } else { audience = [.init(uuid: memberTwoUUID)] }
             let dates: [Double] = [946_684_800 - 0.00000075, 946_684_800 + 0.00000075,

@@ -10,6 +10,8 @@ package struct PostgresRoomCDCDelivery: Sendable {
     private let database: any Database
     private let progress: PostgresRoomDispatchProgressStore
     private let projector: PostgresUserStateEventProjector
+    private let routedProjector: (@Sendable ([RoomDispatchFactTarget]) async throws -> [UserSyncWake])?
+    private let wakePublisher: any UserSyncWakePublishing
     private static let inlineRecipients = 32
     private static let recipientPage = 128
     private static let roomsPerPageBatch = 8
@@ -17,11 +19,18 @@ package struct PostgresRoomCDCDelivery: Sendable {
 
     let concurrentWriters: Int
 
-    package init(database: any Database, concurrentWriters: Int = 1) throws {
+    package init(
+        database: any Database,
+        concurrentWriters: Int = 1,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared,
+        routedProjector: (@Sendable ([RoomDispatchFactTarget]) async throws -> [UserSyncWake])? = nil
+    ) throws {
         self.concurrentWriters = max(1, min(8, concurrentWriters))
         self.database = database
+        self.wakePublisher = wakePublisher
+        self.routedProjector = routedProjector
         progress = .init(database: database)
-        projector = try .init(database: database)
+        projector = try .init(database: database, wakePublisher: wakePublisher)
     }
 
     package func persist(_ facts: [RoomDispatchFact]) async throws {
@@ -89,16 +98,32 @@ package struct PostgresRoomCDCDelivery: Sendable {
             try Task.checkCancellation()
             let end = min(start + Self.maximumFactsPerTransaction, facts.count)
             let batch = facts[start..<end]
-            try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
-                guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
-                try await deliverSmallRoomsAndScheduleGroups(batch, in: sql)
+            let wakes: [UserSyncWake]
+            if let routedProjector {
+                let planned = try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
+                    guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
+                    return try await planSmallRoomsAndScheduleGroups(batch, in: sql)
+                }
+                wakes = planned.targets.isEmpty ? [] : try await routedProjector(planned.targets)
+                try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
+                    guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
+                    try await progress.advance(planned.changes, in: sql)
+                }
+            } else {
+                wakes = try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
+                    guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
+                    return try await deliverSmallRoomsAndScheduleGroups(batch, in: sql)
+                }
             }
+            await wakePublisher.notifyCommitted(wakes)
             start = end
         }
     }
 
-    private func deliverSmallRoomsAndScheduleGroups(_ batch: ArraySlice<RoomDispatchFact>,
-                                                    in sql: any SQLDatabase) async throws {
+    private func planSmallRoomsAndScheduleGroups(
+        _ batch: ArraySlice<RoomDispatchFact>,
+        in sql: any SQLDatabase
+    ) async throws -> (changes: [UUID: RoomDispatchAdvance], targets: [RoomDispatchFactTarget]) {
         let audiences = try await progress.audiences(for: Array(batch), pageSize: Self.inlineRecipients, in: sql)
         var changes: [UUID: RoomDispatchAdvance] = [:]
         var targets: [UserID: [RoomDispatchFact]] = [:]
@@ -107,18 +132,36 @@ package struct PostgresRoomCDCDelivery: Sendable {
             guard let room = fact.roomID.uuidValue else { throw RoomDispatchError.corruptPersistence }
             let prior = changes[room] ?? .init(delivered: audience.delivered, pending: audience.pending)
             guard fact.position > prior.pending else { continue }
+            let resolvedFact = (audience.isLarge && fact.groupCapacityClass == nil)
+                ? fact.withGroupCapacityClass(.large)
+                : fact
             let recipients = audience.recipients.count
-            let deferred = audience.mustDefer || fact.canCoalesce || prior.pending > prior.delivered || recipients > Self.inlineRecipients
+            let deferred = audience.mustDefer
+                || prior.pending > prior.delivered
+                || recipients > Self.inlineRecipients
                 || projected + recipients > PostgresUserStateEventProjector.maximumRoomFactProjections
-            changes[room] = .init(delivered: deferred ? prior.delivered : fact.position, pending: fact.position)
+            changes[room] = .init(
+                delivered: deferred ? prior.delivered : resolvedFact.position,
+                pending: resolvedFact.position
+            )
             if !deferred {
                 projected += recipients
-                for user in audience.recipients { targets[user, default: []].append(fact) }
+                for user in audience.recipients {
+                    targets[user, default: []].append(resolvedFact)
+                }
             }
         }
-        let batchTargets = targets.map { RoomDispatchFactTarget(userID: $0.key, facts: $0.value) }
-        if !batchTargets.isEmpty { try await projector.appendRoomFacts(batchTargets, in: sql) }
-        try await progress.advance(changes, in: sql)
+        return (changes, targets.map { RoomDispatchFactTarget(userID: $0.key, facts: $0.value) })
+    }
+
+    private func deliverSmallRoomsAndScheduleGroups(_ batch: ArraySlice<RoomDispatchFact>,
+                                                    in sql: any SQLDatabase) async throws -> [UserSyncWake] {
+        let planned = try await planSmallRoomsAndScheduleGroups(batch, in: sql)
+        let wakes = planned.targets.isEmpty
+            ? []
+            : try await projector.appendRoomFacts(planned.targets, in: sql)
+        try await progress.advance(planned.changes, in: sql)
+        return wakes
     }
 
     /// Call from a single background loop, rotating the supplied room cursor so
@@ -132,13 +175,29 @@ package struct PostgresRoomCDCDelivery: Sendable {
             for user in page.recipients { targets[user, default: []].append(page.fact) }
         }
         let batchTargets = targets.map { RoomDispatchFactTarget(userID: $0.key, facts: $0.value) }
+        let wakes: [UserSyncWake]
         do {
-            try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
-                guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
-                if !batchTargets.isEmpty { try await projector.appendRoomFacts(batchTargets, in: sql) }
-                for page in pages {
-                    try Task.checkCancellation()
-                    guard try await progress.complete(page, in: sql) else { throw RoomDispatchError.corruptPersistence }
+            if let routedProjector {
+                let pageWakes = batchTargets.isEmpty ? [] : try await routedProjector(batchTargets)
+                try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
+                    guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
+                    for page in pages {
+                        try Task.checkCancellation()
+                        guard try await progress.complete(page, in: sql) else { throw RoomDispatchError.corruptPersistence }
+                    }
+                }
+                wakes = pageWakes
+            } else {
+                wakes = try await withRoomActivationTransaction(database: database, deadline: .now + .seconds(10)) { db in
+                    guard let sql = db as? any SQLDatabase else { throw RoomDispatchError.corruptPersistence }
+                    let pageWakes = batchTargets.isEmpty
+                        ? []
+                        : try await projector.appendRoomFacts(batchTargets, in: sql)
+                    for page in pages {
+                        try Task.checkCancellation()
+                        guard try await progress.complete(page, in: sql) else { throw RoomDispatchError.corruptPersistence }
+                    }
+                    return pageWakes
                 }
             }
         } catch is CancellationError {
@@ -146,6 +205,7 @@ package struct PostgresRoomCDCDelivery: Sendable {
         } catch {
             return (lastRoom, 0, pages.count)
         }
+        await wakePublisher.notifyCommitted(wakes)
         return (pages.count < Self.roomsPerPageBatch ? nil : lastRoom, pages.count, 0)
     }
 

@@ -12,9 +12,13 @@ public struct PostgresAccountPreferenceOperationStore: Sendable {
     private let persistence: PostgresAccountPreferencePersistence
     private let policyOwners: any PolicyMutationExecuting
 
-    package init(database: any Database, projectionDelivery: any UserShardProjectionDelivering,
-                 policyOwners: any PolicyMutationExecuting) {
-        persistence = .init(database: database, projectionDelivery: projectionDelivery)
+    package init(
+        database: any Database,
+        projectionDelivery: any UserShardProjectionDelivering,
+        policyOwners: any PolicyMutationExecuting,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
+        persistence = .init(database: database, projectionDelivery: projectionDelivery, wakePublisher: wakePublisher)
         self.policyOwners = policyOwners
     }
 
@@ -47,7 +51,16 @@ public struct PostgresAccountPreferenceOperationStore: Sendable {
 package struct PostgresAccountPreferencePersistence:Sendable {
     private let database:any Database
     private let delivery:any UserShardProjectionDelivering
-    package init(database:any Database,projectionDelivery:any UserShardProjectionDelivering) { self.database=database;self.delivery=projectionDelivery }
+    private let wakePublisher:any UserSyncWakePublishing
+    package init(
+        database:any Database,
+        projectionDelivery:any UserShardProjectionDelivering,
+        wakePublisher:any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
+        self.database=database
+        self.delivery=projectionDelivery
+        self.wakePublisher=wakePublisher
+    }
     public func snapshot(ownerUserID:UserID,kind:OperationKind) async throws -> AccountPreferenceSnapshot {
         try await withPostgresTransactionRetry(database:database) { transaction in
             guard let sql=transaction as? any SQLDatabase,let owner=ownerUserID.uuidValue else { throw AccountPreferenceValidationError.invalidSnapshot }
@@ -61,10 +74,10 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             throw AccountPreferenceValidationError.invalidCommand
         }
         let started = ContinuousClock.now
-        let result = try await withPostgresTransactionRetry(database: database) { transaction in
+        let (result, committedSequence) = try await withPostgresTransactionRetry(database: database) { transaction in
             try await applyPreference(command, now: now, started: started, transaction: transaction, policyMutation: nil)
         }
-        try await deliver(result, identity: command.identity)
+        try await deliver(result, identity: command.identity, fallbackSequence: committedSequence)
         return result
     }
     package func applyPolicyOperation(_ command: AccountPreferenceCommand, now: Date,
@@ -73,14 +86,14 @@ package struct PostgresAccountPreferencePersistence:Sendable {
         let mutation = DurablePolicyMutation.strangerPreference(command)
         try context.require(scope: mutation.scope, operationKey: mutation.operationKey, fingerprint: mutation.fingerprint)
         return try await applyPreference(command, now: now, started: .now,
-            transaction: context.transaction, policyMutation: context)
+            transaction: context.transaction, policyMutation: context).result
     }
 
     private func applyPreference(_ command: AccountPreferenceCommand, now: Date, started: ContinuousClock.Instant,
-        transaction: any Database, policyMutation: PolicyMutationContext?) async throws -> AccountPreferenceRecoveryResult {
+        transaction: any Database, policyMutation: PolicyMutationContext?) async throws -> (result: AccountPreferenceRecoveryResult, committedSequence: UInt64?) {
             guard let sql=transaction as? any SQLDatabase else { throw AccountPreferenceValidationError.invalidCommand }
             try await operationLock(command.identity,sql:sql)
-            if let prior=try await original(command.identity,fingerprint:command.fingerprint,sql:sql) { return prior }
+            if let prior=try await original(command.identity,fingerprint:command.fingerprint,sql:sql) { return (prior, nil) }
             let owner=try command.identity.accountID.requireUUID()
             try await stateLock(owner,kind:command.identity.kind,sql:sql)
             let duration=started.duration(to:.now).components
@@ -89,6 +102,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             let clock=row.value,ms=try gatewayMilliseconds(clock)
             guard ms>0 else { throw AccountPreferenceValidationError.invalidReceipt }
             let outcome:AccountPreferenceTerminalOutcome
+            var committedSequence: UInt64?
             if command.firstSubmissionDeadlineMilliseconds<=UInt64(ms) { outcome = .rejected(.firstSubmissionExpired) }
             else if command.firstSubmissionDeadlineMilliseconds-UInt64(ms)>120_000 { outcome = .rejected(.invalidDeadline) }
             else if !(try await active(owner,sql:sql)) { outcome = .rejected(.permissionDenied) }
@@ -104,18 +118,20 @@ package struct PostgresAccountPreferencePersistence:Sendable {
                         guard let policyMutation else {
                             throw ActorContractError.invalidConfiguration("stranger preference policy execution required")
                         }
-                        try await applyStrangerPreference(command, permission: permission, revision: targetRevision, context: policyMutation, now: clock)
+                        committedSequence = try await applyStrangerPreference(command, permission: permission, revision: targetRevision, context: policyMutation, now: clock)
                         try await advance(owner,kind:command.identity.kind,sql:sql)
                     case .userAdd(let permission):
-                        let store=PostgresDirectMessagingStore(database:transaction,identityReader:PostgresDirectRoomIdentityReader(database:database),projectionDelivery:delivery)
-                        guard case .updated=try await store.applyUserAddPermission(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),permission:permission),revision:targetRevision,transaction:transaction,now:clock) else { throw AccountPreferenceValidationError.invalidReceipt }
+                        let store=PostgresDirectMessagingStore(database:transaction,identityReader:PostgresDirectRoomIdentityReader(database:database),projectionDelivery:delivery,wakePublisher:wakePublisher)
+                        let applied = try await store.applyUserAddPermissionWithSequence(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),permission:permission),revision:targetRevision,transaction:transaction,now:clock)
+                        guard case .updated = applied.outcome else { throw AccountPreferenceValidationError.invalidReceipt }
+                        committedSequence = applied.syncSequence
                         try await advance(owner,kind:command.identity.kind,sql:sql)
                     case .readReceipt(let direct,let group):
-                        _ = try await PostgresReadReceiptStore(database:transaction,projectionDelivery:delivery).applyAccountReadReceiptPreferences(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),allowsDirectReadReceipts:direct,allowsGroupReadReceipts:group),transaction:transaction,now:clock)
+                        committedSequence = try await PostgresReadReceiptStore(database:transaction,projectionDelivery:delivery,wakePublisher:wakePublisher).applyAccountReadReceiptPreferencesWithSequence(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),allowsDirectReadReceipts:direct,allowsGroupReadReceipts:group),transaction:transaction,now:clock).syncSequence
                     case .liveActivity(let online,let typing):
                         _ = try await PostgresLiveActivityStore(database:transaction).applyAccountLiveActivityPreferences(command:.init(actorUserID:command.identity.accountID,operationID:.init(uuid:operation),allowsOnlinePresence:online,allowsTypingIndicators:typing),transaction:transaction,now:clock)
                         try await advance(owner,kind:command.identity.kind,sql:sql)
-                        guard let sequence=try await sql.raw("INSERT INTO im.user_sync_sequences(user_id,next_sequence) VALUES(\(bind:owner),1) ON CONFLICT(user_id) DO UPDATE SET next_sequence=im.user_sync_sequences.next_sequence+1 WHERE im.user_sync_sequences.next_sequence<\(bind:Int64.max) RETURNING next_sequence AS value").first(decoding:PreferenceIntegerRow.self) else { throw AccountPreferenceValidationError.invalidReceipt }
+                        guard let sequence=try await sql.raw("INSERT INTO im.user_sync_sequences(user_id,next_sequence) VALUES(\(bind:owner),1) ON CONFLICT(user_id) DO UPDATE SET next_sequence=im.user_sync_sequences.next_sequence+1 WHERE im.user_sync_sequences.next_sequence<\(bind:Int64.max) RETURNING next_sequence AS value").first(decoding:PreferenceIntegerRow.self), sequence.value > 0 else { throw AccountPreferenceValidationError.invalidReceipt }
                         var livePayload = IMPersonalLiveActivityPreferencesPayload()
                         livePayload.allowsOnlinePresence = online
                         livePayload.allowsTypingIndicators = typing
@@ -125,6 +141,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
                         wire.liveActivityPreferences = livePayload
                         let payloadData = try wire.serializedDeterministicData()
                         try await sql.raw("INSERT INTO im.user_sync_log(user_id,user_sync_sequence,source_event_id,projection_kind,payload,created_at) VALUES(\(bind:owner),\(bind:sequence.value),\(bind:operation),'live_activity_preferences',\(bind:payloadData),\(bind:clock))").run()
+                        committedSequence = UInt64(sequence.value)
                     }
                     guard try await revision(owner,kind:command.identity.kind,sql:sql)==targetRevision else { throw AccountPreferenceValidationError.invalidReceipt }
                     outcome = .applied(value:command.value,revision:targetRevision)
@@ -132,11 +149,11 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             }
             let receipt=try await persist(command.identity,command.fingerprint,outcome,at:UInt64(ms),sql:sql)
             guard receipt.validates(command:command) else { throw AccountPreferenceValidationError.invalidReceipt }
-            return .receipt(receipt)
+            return (.receipt(receipt), committedSequence)
     }
 
     private func applyStrangerPreference(_ command: AccountPreferenceCommand,
-        permission: StrangerMessagePermission, revision: UInt64, context: PolicyMutationContext, now: Date) async throws {
+        permission: StrangerMessagePermission, revision: UInt64, context: PolicyMutationContext, now: Date) async throws -> UInt64 {
         guard let sql = context.transaction as? any SQLDatabase,
               let owner = command.identity.accountID.uuidValue,
               let operation = UUID(uuidString: command.identity.operation.rawOperationID),
@@ -161,7 +178,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: owner), 1)
             ON CONFLICT (user_id) DO UPDATE SET next_sequence=im.user_sync_sequences.next_sequence+1
             WHERE im.user_sync_sequences.next_sequence<\(bind: Int64.max) RETURNING next_sequence AS value
-            """).first(decoding: PreferenceIntegerRow.self) else { throw AccountPreferenceValidationError.invalidReceipt }
+            """).first(decoding: PreferenceIntegerRow.self), sequence.value > 0 else { throw AccountPreferenceValidationError.invalidReceipt }
         var strangerPayload = IMPersonalStrangerMessagePermissionPayload()
         strangerPayload.allowsStrangerMessages = requested
         strangerPayload.revision = revision
@@ -174,6 +191,7 @@ package struct PostgresAccountPreferencePersistence:Sendable {
             VALUES (\(bind: owner),\(bind: sequence.value),\(bind: operation),'stranger_message_permission',
                 \(bind: payloadData),\(bind: now))
             """).run()
+        return UInt64(sequence.value)
     }
 
     public func recover(_ request:AccountPreferenceRecoveryRequest,now:Date) async throws -> AccountPreferenceRecoveryResult {
@@ -189,10 +207,13 @@ package struct PostgresAccountPreferencePersistence:Sendable {
         try await deliver(result,identity:request.identity)
         return result
     }
-    fileprivate func deliver(_ result:AccountPreferenceRecoveryResult,identity:OperationIdentity) async throws {
+    fileprivate func deliver(_ result:AccountPreferenceRecoveryResult,identity:OperationIdentity,fallbackSequence:UInt64? = nil) async throws {
         guard case .receipt(let receipt)=result,case .applied=receipt.outcome else { return }
         let kind:String=switch identity.kind { case .strangerMessagePreference:"stranger_message_permission";case .userAddPreference:"user_add_permission";case .readReceiptPreference:"read_receipt_preferences";case .liveActivityPreference:"live_activity_preferences";default:throw AccountPreferenceValidationError.invalidReceipt }
-        _ = try await delivery.deliverToCurrentShard(userID:identity.accountID,sourceEventID:.init(identity.operation.rawOperationID),projectionKinds:[kind])
+        let liveSequence = try await delivery.deliverToCurrentShard(userID:identity.accountID,sourceEventID:.init(identity.operation.rawOperationID),projectionKinds:[kind])
+        if !(delivery is PostgresUserShardProjectionDelivery), let watermark = liveSequence ?? fallbackSequence {
+            await wakePublisher.notifyCommitted(userID: identity.accountID, highWatermark: watermark)
+        }
     }
     private func stateLock(_ owner:UUID,kind:OperationKind,sql:any SQLDatabase) async throws {
         let key:String=switch kind {

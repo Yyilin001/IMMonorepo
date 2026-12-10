@@ -926,7 +926,6 @@ def postgres_statement_category_case(column):
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*im_sync_ack[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_ack'
    WHEN {operation} AND {column} ~* 'room_admission' THEN 'room_admission'
    WHEN {operation} AND {column} ~* 'realtime_partition_leases' THEN 'realtime_partition_control'
-   WHEN {operation} AND {column} ~* 'user_live_presence_leases' THEN 'presence'
    WHEN {operation} AND {column} ~* 'room_dispatch_progress' THEN 'room_cdc_progress'
    WHEN {operation} AND {column} ~* 'user_state_event_receipts' AND {column} ~* 'room_head' THEN 'room_cdc_account_append'
    WHEN {operation} AND {column} ~* 'user_sync_sequences' THEN 'account_sequence'
@@ -946,7 +945,6 @@ def postgres_statement_category_probe_sql():
         ('embedded_append_marker', "SELECT '/* im_plain_direct_append */'", 'other'),
         ('wrong_append_marker_operation', '/* im_plain_direct_append */ SELECT 1', 'other'),
         ('update_room_admission', 'UPDATE im.room_admission SET eligible_member_count=2', 'room_admission'),
-        ('update_presence', 'UPDATE im.user_live_presence_leases SET expires_at=clock_timestamp()', 'presence'),
         ('locked_room_state', 'SELECT room_sequence FROM im.rooms FOR UPDATE', 'room_state_lock'),
         ('cdc_progress', 'SELECT pending_through FROM im.room_dispatch_progress', 'room_cdc_progress'),
         ('cdc_account_append', "WITH input AS (SELECT 'room_head') SELECT * FROM im.user_state_event_receipts", 'room_cdc_account_append'),
@@ -1003,7 +1001,6 @@ WITH activity_snapshot AS MATERIALIZED (
    WHEN 'messages' THEN 'message_append'
    WHEN 'message_send_completions' THEN 'message_append'
    WHEN 'realtime_partition_leases' THEN 'realtime_partition_control'
-   WHEN 'user_live_presence_leases' THEN 'presence'
    ELSE 'other' END AS category
  FROM lock_snapshot lock
  WHERE lock.granted AND lock.database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -1051,9 +1048,9 @@ SELECT json_build_object(
    SELECT schemaname, relname, n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd,
           n_live_tup, n_dead_tup, seq_scan, idx_scan, autovacuum_count, autoanalyze_count
    FROM pg_stat_user_tables WHERE relname IN (
-     'user_live_presence_leases','realtime_partition_leases',
+     'realtime_partition_leases',
      'rooms','room_admission','messages','message_send_completions',
-     'user_sync_wake_outbox','room_dispatch_progress',
+     'room_dispatch_progress',
      'user_state_event_receipts','user_sync_log','user_projection_effects','user_projection_ready',
      'account_notification_outbox','sync_tokens','sync_receipts') ORDER BY schemaname,relname) t),
  'room_cdc', (SELECT json_build_object('active',active,'wal_status',wal_status,

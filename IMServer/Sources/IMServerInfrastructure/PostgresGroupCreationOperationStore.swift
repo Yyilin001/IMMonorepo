@@ -6,19 +6,83 @@ import IMActorContracts
 import IMCore
 import SQLKit
 
-/// The control owner persists the exact audience and fixed placement before any
+/// The control owner persists the exact audience and deterministic shard placement before any
 /// room-owner I/O. Finalizing is irreversible; closure cannot race creation.
 public struct PostgresGroupCreationOperationStore: Sendable {
     private let database: any Database
-    private let roomShardID: String
+    private let roomShardIDs: [String]
+    private let ownerDatabases: [String: any Database]
     private let bootstrap: ActorCreationBootstrapPort
     private let capacityProfile: CapacityProfile
-    public init(database: any Database, roomShardID: String, bootstrap: ActorCreationBootstrapPort, capacityProfile: CapacityProfile) throws {
+
+    public init(
+        database: any Database,
+        roomShardIDs: [String],
+        ownerDatabases: [String: any Database],
+        bootstrap: ActorCreationBootstrapPort,
+        capacityProfile: CapacityProfile
+    ) throws {
+        guard (1...64).contains(roomShardIDs.count) else {
+            throw RoomShardRouteError.invalidRoute
+        }
+        var seen = Set<String>()
+        var normalized: [String] = []
+        var resolvedOwners: [String: any Database] = [:]
+        normalized.reserveCapacity(roomShardIDs.count)
+        for shardID in roomShardIDs {
+            let validated = try RoomShardRoute(shardID: shardID, epoch: 0).shardID
+            guard seen.insert(validated).inserted,
+                  let ownerDB = ownerDatabases[validated] ?? ownerDatabases[shardID]
+            else {
+                throw RoomShardRouteError.invalidRoute
+            }
+            normalized.append(validated)
+            resolvedOwners[validated] = ownerDB
+        }
+        for (extraShard, extraDB) in ownerDatabases {
+            if let validated = try? RoomShardRoute(shardID: extraShard, epoch: 0).shardID,
+               resolvedOwners[validated] == nil {
+                resolvedOwners[validated] = extraDB
+            }
+        }
         self.database = database
-        self.roomShardID = try RoomShardRoute(shardID: roomShardID, epoch: 0).shardID
+        self.roomShardIDs = normalized
+        self.ownerDatabases = resolvedOwners
         self.bootstrap = bootstrap
         self.capacityProfile = capacityProfile
     }
+
+    public init(
+        database: any Database,
+        roomShardID: String,
+        bootstrap: ActorCreationBootstrapPort,
+        capacityProfile: CapacityProfile
+    ) throws {
+        let validated = try RoomShardRoute(shardID: roomShardID, epoch: 0).shardID
+        try self.init(
+            database: database,
+            roomShardIDs: [validated],
+            ownerDatabases: [validated: database],
+            bootstrap: bootstrap,
+            capacityProfile: capacityProfile
+        )
+    }
+
+    public static func deterministicGroupRoomShardID(
+        actorUserID: UserID,
+        operationID: GroupRoomOperationID,
+        candidates: [String]
+    ) -> String {
+        precondition(!candidates.isEmpty)
+        if candidates.count == 1 {
+            return candidates[0]
+        }
+        let actorLower = (UUID(uuidString: actorUserID.rawValue)?.uuidString ?? actorUserID.rawValue).lowercased()
+        let opLower = (UUID(uuidString: operationID.rawValue)?.uuidString ?? operationID.rawValue).lowercased()
+        let hash = FixedShardSources.sha256BigEndianUInt64("im-group-room-shard-v1\0" + actorLower + ":" + opLower)
+        return candidates[Int(hash % UInt64(candidates.count))]
+    }
+
     public func begin(_ intent: GroupCreationIntent, now: Date = Date()) async throws -> GroupCreationOperationResult {
         try await database.transaction { tx in
             let sql = try sqlDatabase(tx); try await lock(intent, sql: sql)
@@ -37,6 +101,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             return try await result(row, intent: intent, sql: sql)
         }
     }
+
     public func append(_ request: GroupCreationAppendRequest, now: Date = Date()) async throws -> GroupCreationOperationResult {
         try await database.transaction { tx in
             let sql = try sqlDatabase(tx); let intent = request.intent; try await lock(intent, sql: sql)
@@ -68,6 +133,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             return try await result(updated, intent: intent, sql: sql)
         }
     }
+
     public func finalize(_ intent: GroupCreationIntent, now: Date = Date(), deadline: ContinuousClock.Instant) async throws -> GroupCreationOperationResult {
         let preparation: Preparation = try await database.transaction { tx in
             let sql = try sqlDatabase(tx); try await lock(intent, sql: sql)
@@ -114,10 +180,20 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             guard case .provenGroup(let ownerResult) = try await bootstrap.execute(.provenGroup(.init(intent: intent, placement: .init(domain: placement))), deadline) else { throw GroupMessagingStoreError.corruptPersistenceState }
             guard case .receipt(let receipt) = ownerResult else { return ownerResult }
             guard receipt.validates(intent: intent), case .created(let room,_,_,_) = receipt.outcome, room == placement.roomID else { throw GroupMessagingStoreError.corruptPersistenceState }
+            let verifiedRoomUUID = try placement.roomID.requireUUID()
+            guard let ownerDatabase = ownerDatabases[placement.roomShardID] else {
+                throw GroupRoomCreationIntentStoreError.routeConflict
+            }
+            let ownerSQL = try sqlDatabase(ownerDatabase)
+            guard let ownerRoute = try await ownerSQL.raw("SELECT room_shard_id AS shard,owner_epoch AS epoch FROM im.rooms WHERE room_id = \(bind: verifiedRoomUUID)").first(decoding: Route.self),
+                  ownerRoute.shard == placement.roomShardID, ownerRoute.epoch == 0
+            else {
+                throw GroupRoomCreationIntentStoreError.routeConflict
+            }
             return try await database.transaction { tx in
                 let sql = try sqlDatabase(tx); try await lock(intent, sql: sql)
                 guard let row = try await read(intent, sql: sql), try matches(row, intent: intent), row.phase == "finalizing" || row.phase == "committed" else { throw GroupMessagingStoreError.corruptPersistenceState }
-                guard let route = try await sql.raw("SELECT room_shard_id AS shard,owner_epoch AS epoch FROM im.rooms WHERE room_id = \(bind: row.roomID)").first(decoding: Route.self), route.shard == row.shard, route.epoch == 0 else { throw GroupRoomCreationIntentStoreError.routeConflict }
+                guard row.roomID == verifiedRoomUUID, row.shard == placement.roomShardID else { throw GroupRoomCreationIntentStoreError.routeConflict }
                 if row.phase == "committed" { return try await result(row, intent: intent, sql: sql) }
                 try await sql.raw("UPDATE im.group_creation_operations SET phase = 'committed',receipt = \(bind: try json(receipt))::jsonb,updated_at = \(bind: now) WHERE actor_user_id = \(bind: try intent.identity.accountID.requireUUID()) AND operation_id = \(bind: operationUUID(intent))").run()
                 try await deleteTerminalPages(intent, sql: sql)
@@ -125,6 +201,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
             }
         }
     }
+
     public func recover(_ request: GroupCreationRecoveryRequest, now: Date = Date()) async throws -> GroupCreationOperationResult {
         let observation = try await database.transaction { tx -> GroupCreationOperationResult in
             let sql = try sqlDatabase(tx); let intent = request.intent; try await lock(intent, sql: sql)
@@ -141,6 +218,7 @@ public struct PostgresGroupCreationOperationStore: Sendable {
         }
         return observation
     }
+
     private enum Preparation: Sendable { case result(GroupCreationOperationResult), create(GroupRoomCreationIntent, [UserID], Int) }
     private struct Count: Decodable { let value: Int64 }
     private struct Route: Decodable { let shard: String; let epoch: Int64 }
@@ -190,8 +268,15 @@ public struct PostgresGroupCreationOperationStore: Sendable {
         return .progress(try .init(intent: intent, roomID: .init(uuid: row.roomID), phase: phase, acceptedMemberCount: members.count, acceptedPrefixDigest: GroupCreationAudience.digest(members), copiedMemberCount: row.copied))
     }
     private func insert(_ intent: GroupCreationIntent, phase: String, receipt: GroupCreationReceipt?, now: Date, sql: any SQLDatabase) async throws {
+        let actorUUID = try intent.identity.accountID.requireUUID()
+        let opUUID = try operationUUID(intent)
+        let selectedShardID = Self.deterministicGroupRoomShardID(
+            actorUserID: .init(uuid: actorUUID),
+            operationID: .init(uuid: opUUID),
+            candidates: roomShardIDs
+        )
         let encodedReceipt = try receipt.map { try json($0) }
-        try await sql.raw("INSERT INTO im.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: try intent.identity.accountID.requireUUID()),\(bind: operationUUID(intent)),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: self.roomShardID),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
+        try await sql.raw("INSERT INTO im.group_creation_operations(actor_user_id,operation_id,intent,room_id,event_id,room_shard_id,phase,accepted_member_count,receipt,created_at,updated_at) VALUES (\(bind: actorUUID),\(bind: opUUID),\(bind: try json(intent))::jsonb,\(bind: UUID()),\(bind: UUID()),\(bind: selectedShardID),\(bind: phase),0,\(bind: encodedReceipt)::jsonb,\(bind: now),\(bind: now))").run()
     }
     private func insertTerminal(_ intent: GroupCreationIntent, outcome: GroupCreationTerminalOutcome, now: Date, sql: any SQLDatabase) async throws -> GroupCreationOperationResult {
         let receipt = try GroupCreationReceipt(intent: intent, outcome: outcome, resolvedAtMilliseconds: milliseconds(now))

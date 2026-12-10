@@ -16,10 +16,10 @@ public struct ActorForwardPairPort: Sendable {
 /// 协调最多 100×10 个来源和目标配对。资源导入待处理时
 /// 不会取消其他配对；任何配对的预留范围都不超过两个房间。
 public struct ActorForwardingCoordinator: ForwardMessagesHandling {
-    private let shardID: String
+    private let shardIDs: Set<String>
     private let directory: any ForwardRoomDirectory
-    private let pair: ActorForwardPairPort
-    private let crossOwner: any CrossOwnerForwarding
+    private let pairs: [String: ActorForwardPairPort]
+    private let crossOwners: [String: any CrossOwnerForwarding]
     private let maximumTargetConcurrency: Int
     private let requiresImport: @Sendable (UserID, MessageForwardOperationID, ForwardMessageReference, RoomID, RoomShardRoute) async throws -> Bool
     private let deadline: @Sendable () -> ContinuousClock.Instant
@@ -30,13 +30,37 @@ public struct ActorForwardingCoordinator: ForwardMessagesHandling {
                 maximumTargetConcurrency: Int = 4,
                 requiresImport: @escaping @Sendable (UserID, MessageForwardOperationID, ForwardMessageReference, RoomID, RoomShardRoute) async throws -> Bool = { _, _, _, _, _ in false },
                 deadline: @escaping @Sendable () -> ContinuousClock.Instant) throws {
-        guard !shardID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        try self.init(
+            shardIDs: [shardID],
+            directory: directory,
+            pairs: [shardID: pair],
+            crossOwners: [shardID: crossOwner],
+            maximumTargetConcurrency: maximumTargetConcurrency,
+            requiresImport: requiresImport,
+            deadline: deadline
+        )
+    }
+
+    public init(shardIDs: Set<String>,
+                directory: any ForwardRoomDirectory,
+                pairs: [String: ActorForwardPairPort],
+                crossOwners: [String: any CrossOwnerForwarding],
+                maximumTargetConcurrency: Int = 4,
+                requiresImport: @escaping @Sendable (UserID, MessageForwardOperationID, ForwardMessageReference, RoomID, RoomShardRoute) async throws -> Bool = { _, _, _, _, _ in false },
+                deadline: @escaping @Sendable () -> ContinuousClock.Instant) throws {
+        guard !shardIDs.isEmpty,
+              shardIDs.allSatisfy({
+                  !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && pairs[$0] != nil
+                      && crossOwners[$0] != nil
+              }),
               (1...10).contains(maximumTargetConcurrency) else {
             throw RoomShardStorageRegistryError.invalidLocation
         }
-        self.shardID = shardID
+        self.shardIDs = shardIDs
         self.directory = directory
-        self.pair = pair; self.crossOwner = crossOwner
+        self.pairs = pairs
+        self.crossOwners = crossOwners
         self.maximumTargetConcurrency = maximumTargetConcurrency
         self.requiresImport = requiresImport
         self.deadline = deadline
@@ -50,7 +74,7 @@ public struct ActorForwardingCoordinator: ForwardMessagesHandling {
         }
         let targetCount = command.targetRoomIDs.count
         let routes = try await directory.existingRoutes(for: Set(command.sources.map(\.roomID) + command.targetRoomIDs))
-        guard routes.values.allSatisfy({ $0.shardID == shardID }) else {
+        guard routes.values.allSatisfy({ shardIDs.contains($0.shardID) }) else {
             throw RoomShardStorageRegistryError.unknownShardID
         }
         var ordered = Array<ForwardMessageResult?>(repeating: nil,
@@ -103,10 +127,16 @@ public struct ActorForwardingCoordinator: ForwardMessagesHandling {
                 values.append(try failure(source, target: target, code: "NOT_FOUND"))
                 continue
             }
-            let needsCopy = source.roomID == target ? false
-                : try await requiresImport(actor, operation, source, target, sourceRoute)
+            let isCrossShard = sourceRoute.shardID != targetRoute.shardID
+            let needsCopy = isCrossShard
+                ? true
+                : (source.roomID == target ? false
+                    : try await requiresImport(actor, operation, source, target, sourceRoute))
             let result: ForwardMessageResult
             if needsCopy {
+                guard let crossOwner = crossOwners[sourceRoute.shardID] else {
+                    throw RoomShardStorageRegistryError.unknownShardID
+                }
                 switch try await crossOwner.forward(actor: actor, operation: operation,
                     source: source, sourceRoute: sourceRoute, target: target,
                     targetRoute: targetRoute, deadline: operationDeadline) {
@@ -119,6 +149,9 @@ public struct ActorForwardingCoordinator: ForwardMessagesHandling {
                     continue
                 }
             } else {
+                guard let pair = pairs[sourceRoute.shardID] else {
+                    throw RoomShardStorageRegistryError.unknownShardID
+                }
                 result = try await pair.execute(.init(actorUserID: actor, operationID: operation,
                     source: source, targetRoomID: target), operationDeadline).toDomain()
             }

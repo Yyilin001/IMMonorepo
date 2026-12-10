@@ -369,6 +369,134 @@ struct PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
+    @Test("Adding the 501st member promotes a standard group to large one-way and rejects above 100,000")
+    func adding501stMemberPromotesStandardGroupToLarge() async throws {
+        try await withSeededRoom(.standard) { _, sql in
+            let base = Date(timeIntervalSince1970: 1_750_000_000)
+            let joinerUUID = UUID()
+            let overflowUUID = UUID()
+            try await sql.raw("""
+                UPDATE im.room_memberships SET role = 'owner'
+                WHERE room_id = \(bind: roomUUID) AND user_id = \(bind: senderUUID)
+                """).run()
+            try await sql.raw("""
+                UPDATE im.room_admission
+                SET eligible_member_count = \(bind: GroupCapacityPolicy.standardMaximumMembers)
+                WHERE room_id = \(bind: roomUUID)
+                """).run()
+            try await sql.raw("""
+                INSERT INTO im.public_user_profiles
+                    (user_id, public_handle, display_name, revision, created_at, updated_at)
+                VALUES
+                    (\(bind: joinerUUID), 'joiner501', '第501人', 1, \(bind: base), \(bind: base)),
+                    (\(bind: overflowUUID), 'overflow100001', '超限成员', 1, \(bind: base), \(bind: base))
+                """).run()
+
+            let profile = try CapacityProfile(
+                id: "standard",
+                limits: .init(
+                    maxEligibleMembers: GroupCapacityPolicy.largeMaximumMembers,
+                    maxCommandsPerWindow: 10,
+                    retryAfterSeconds: 3
+                )
+            )
+            let addEventID = EventID(uuid: UUID())
+            let addCommand = try ChangeRoomMembershipCommand(
+                roomID: roomID,
+                actorUserID: senderID,
+                operationID: .init(uuid: UUID()),
+                targetUserID: .init(uuid: joinerUUID),
+                action: .add,
+                expectedMembershipRevision: 0
+            )
+            let addOutcome = try await PostgresRoomMembershipStore.change(
+                in: sql,
+                command: addCommand,
+                capacityProfile: profile,
+                eventID: addEventID,
+                now: base.addingTimeInterval(1)
+            )
+            guard case .changed(let added) = addOutcome else {
+                Issue.record("Expected .changed when promoting standard group to large, got \(addOutcome)")
+                return
+            }
+            #expect(added.membershipRevision == 1)
+
+            struct StringRow: Decodable { let value: String }
+            struct PayloadRow: Decodable { let payload: Data }
+            let storedCapacity = try await sql.raw("""
+                SELECT capacity_class AS value FROM im.rooms WHERE room_id = \(bind: roomUUID)
+                """).first(decoding: StringRow.self)?.value
+            #expect(storedCapacity == "large")
+            let eligibleCount = try await sql.raw("""
+                SELECT eligible_member_count AS value FROM im.room_admission WHERE room_id = \(bind: roomUUID)
+                """).first(decoding: CountRow.self)?.value
+            #expect(eligibleCount == Int64(GroupCapacityPolicy.standardMaximumMembers + 1))
+
+            let addEventUUID = try #require(addEventID.uuidValue)
+            let roomEventRow = try #require(try await sql.raw("""
+                SELECT payload FROM im.room_events WHERE event_id = \(bind: addEventUUID)
+                """).first(decoding: PayloadRow.self))
+            let roomMembershipWire = try IMRoomEventPayload(serializedBytes: roomEventRow.payload).membershipChanged
+            #expect(roomMembershipWire.capacityClass == .large)
+
+            let outboxRow = try #require(try await sql.raw("""
+                SELECT payload FROM im.user_state_event_outbox
+                WHERE source_event_id = \(bind: addEventUUID) AND user_id = \(bind: joinerUUID)
+                """).first(decoding: PayloadRow.self))
+            let personalMembershipWire = try IMPersonalSyncPayload(serializedBytes: outboxRow.payload).membershipChanged
+            #expect(personalMembershipWire.capacityClass == .large)
+
+            // Removing the member drops count back to 500, but capacity_class stays 'large' (one-way).
+            let removeCommand = try ChangeRoomMembershipCommand(
+                roomID: roomID,
+                actorUserID: senderID,
+                operationID: .init(uuid: UUID()),
+                targetUserID: .init(uuid: joinerUUID),
+                action: .remove,
+                expectedMembershipRevision: 1
+            )
+            let removeOutcome = try await PostgresRoomMembershipStore.change(
+                in: sql,
+                command: removeCommand,
+                capacityProfile: profile,
+                eventID: .init(uuid: UUID()),
+                now: base.addingTimeInterval(2)
+            )
+            guard case .changed = removeOutcome else {
+                Issue.record("Expected .changed when removing member from promoted large group, got \(removeOutcome)")
+                return
+            }
+            let capacityAfterRemove = try await sql.raw("""
+                SELECT capacity_class AS value FROM im.rooms WHERE room_id = \(bind: roomUUID)
+                """).first(decoding: StringRow.self)?.value
+            #expect(capacityAfterRemove == "large")
+
+            // Exceeding 100,000 members still returns .memberLimitReached.
+            try await sql.raw("""
+                UPDATE im.room_admission
+                SET eligible_member_count = \(bind: GroupCapacityPolicy.largeMaximumMembers)
+                WHERE room_id = \(bind: roomUUID)
+                """).run()
+            let overflowCommand = try ChangeRoomMembershipCommand(
+                roomID: roomID,
+                actorUserID: senderID,
+                operationID: .init(uuid: UUID()),
+                targetUserID: .init(uuid: overflowUUID),
+                action: .add,
+                expectedMembershipRevision: 2
+            )
+            let overflowOutcome = try await PostgresRoomMembershipStore.change(
+                in: sql,
+                command: overflowCommand,
+                capacityProfile: profile,
+                eventID: .init(uuid: UUID()),
+                now: base.addingTimeInterval(3)
+            )
+            #expect(overflowOutcome == .memberLimitReached)
+        }
+    }
+
     private func groupCreationCapacityTestProfile() throws -> CapacityProfile {
         try .init(id: "standard", limits: .init(
             maxEligibleMembers: GroupCapacityPolicy.standardMaximumMembers + 1,

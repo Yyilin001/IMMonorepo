@@ -11,16 +11,24 @@ import Testing
 
 @Suite("Room Cluster signed discovery", .serialized)
 struct RoomClusterDiscoveryTests {
-    @Test("discovery accepts one configured Core and rejects multiple stable host identities")
-    func oneConfiguredCore() throws {
-        func peer() throws -> RoomDiscoveryPeer {
+    @Test("discovery accepts 1..64 unique Core hosts and rejects empty, duplicate, or oversized rosters")
+    func configuredCoreRosterBounds() throws {
+        func peer(port: Int = 10020) throws -> RoomDiscoveryPeer {
             try .init(hostID: .init(uuid: UUID()), serviceID: .init("room-core"), address: "localhost",
-                      port: 10020, accessibleShardIDs: ["rooms"], maximumRooms: 256)
+                      port: port, accessibleShardIDs: ["rooms"], maximumRooms: 256)
         }
-        let a = try peer(), b = try peer()
+        let a = try peer(port: 10020), b = try peer(port: 10021)
         #expect(try RoomDiscoveryConfiguration(peers: [a]).peers == [a])
+        #expect(try RoomDiscoveryConfiguration(peers: [a, b]).peers == [a, b])
         #expect(throws: ActorAuthenticationError.invalidConfiguration) {
-            try RoomDiscoveryConfiguration(peers: [a, b])
+            try RoomDiscoveryConfiguration(peers: [])
+        }
+        #expect(throws: ActorAuthenticationError.invalidConfiguration) {
+            try RoomDiscoveryConfiguration(peers: [a, a])
+        }
+        let tooMany = try (0..<65).map { try peer(port: 10100 + $0) }
+        #expect(throws: ActorAuthenticationError.invalidConfiguration) {
+            try RoomDiscoveryConfiguration(peers: tooMany)
         }
     }
 

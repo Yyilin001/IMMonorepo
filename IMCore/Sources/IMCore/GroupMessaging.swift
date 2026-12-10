@@ -2,16 +2,16 @@ import Foundation
 
 /// 创建时确定的群容量等级；各等级的公共消息均使用房间日志。
 public enum GroupCapacityClass: String, CaseIterable, Codable, Equatable, Sendable {
-    /// 标准群容量等级，最多 5,000 名成员。
+    /// 标准群容量等级，最多 500 名成员（写扩散个人通知头 + 离线推送）。
     case standard = "standard"
-    /// 大群容量等级，最多 100,000 名成员。
+    /// 超大群容量等级，501 到 100,000 名成员（纯读扩散 + 在线直推 + @提及离线推送）。
     case large = "large"
 }
 
 /// 群容量等级的创建规模策略，与工作线程或数据库连接池等瞬时容量配置分开。
 public struct GroupCapacityPolicy: Equatable, Sendable {
-    /// 标准群最大成员总数：5000。
-    public static let standardMaximumMembers = 5_000
+    /// 标准群最大成员总数：500。超过 500 人的群全部进入纯读扩散模式（`.large`）。
+    public static let standardMaximumMembers = 500
     /// 大群最大成员总数：100000。
     public static let largeMaximumMembers = 100_000
 
@@ -31,7 +31,7 @@ public struct GroupCapacityPolicy: Equatable, Sendable {
         memberCount > 0 && memberCount <= maximumMembers(for: mode)
     }
 
-    /// 根据初始成员总数确定模式：1 到 5000 为标准群，5001 到 100000 为大群，其余返回 nil。
+    /// 根据初始成员总数确定模式：1 到 500 为标准群，501 到 100000 为超大群（纯读扩散），其余返回 nil。
     public func capacityClass(forInitialMemberCount memberCount: Int) -> GroupCapacityClass? {
         guard memberCount > 0, memberCount <= Self.largeMaximumMembers else { return nil }
         return memberCount <= Self.standardMaximumMembers ? .standard : .large
@@ -40,6 +40,19 @@ public struct GroupCapacityPolicy: Equatable, Sendable {
     /// 要求指定模式与初始成员总数推导结果完全一致，防止客户端自行选择不符合创建规模的模式。
     public func acceptsInitialMemberCount(_ memberCount: Int, mode: GroupCapacityClass) -> Bool {
         capacityClass(forInitialMemberCount: memberCount) == mode
+    }
+
+    /// 根据当前容量等级与变更后成员总数推导结果容量等级。
+    /// 标准群在成员总数超过 500 且不超过 100,000 时单向自动升级为超大群（`.large`）；
+    /// 已是超大群时不会降级；超过 100,000 或非正时返回 `nil`。
+    public func resolvedCapacityClass(current: GroupCapacityClass, nextMemberCount: Int) -> GroupCapacityClass? {
+        guard nextMemberCount > 0, nextMemberCount <= Self.largeMaximumMembers else { return nil }
+        switch current {
+        case .standard:
+            return nextMemberCount > Self.standardMaximumMembers ? .large : .standard
+        case .large:
+            return .large
+        }
     }
 }
 

@@ -10,6 +10,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
     private let routeFence: any UserShardRouteFencing
     private let batchRouteFence: (any UserShardRouteBatchFencing)?
     private let coLocatedControlBuckets: Set<String>
+    let wakePublisher: any UserSyncWakePublishing
 
     /// 组合归属解析器与路由栅栏。
     ///
@@ -18,16 +19,19 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
     ///   - routeFence: 用户归属栅栏。
     ///   - batchRouteFence: 可选的批量路由栅栏。
     ///   - coLocatedControlBuckets: 与控制库同库部署、需复用栅栏连接的归属桶。
+    ///   - wakePublisher: 事务提交后的个人同步唤醒发布器。
     public init(
         registry: any UserShardStorageResolving,
         routeFence: any UserShardRouteFencing,
         batchRouteFence: (any UserShardRouteBatchFencing)? = nil,
-        coLocatedControlBuckets: Set<String> = []
+        coLocatedControlBuckets: Set<String> = [],
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
     ) {
         self.registry = registry
         self.routeFence = routeFence
         self.batchRouteFence = batchRouteFence
         self.coLocatedControlBuckets = coLocatedControlBuckets
+        self.wakePublisher = wakePublisher
     }
 
     /// 投递单条已提交投影。
@@ -39,7 +43,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
     /// - Returns: 当前写入归属的序号；无来源投影时为 `nil`。
     /// - Throws: 路由或存储失败时抛出。
     public func deliverToCurrentShard(userID: UserID, sourceEventID: EventID, projectionKinds: Set<String>) async throws -> UInt64? {
-        try await routeFence.withCurrentRoute(for: userID) { route, fencedDatabase in
+        let liveSequence = try await routeFence.withCurrentRoute(for: userID) { route, fencedDatabase in
             guard fencedDatabase is any SQLDatabase,
                   UUID(uuidString: userID.rawValue) != nil
             else { throw RoomWriteStoreError.corruptPersistenceState }
@@ -49,6 +53,10 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                 controlDatabase: fencedDatabase
             )
         }
+        if let liveSequence {
+            await wakePublisher.notifyCommitted(userID: userID, highWatermark: liveSequence)
+        }
+        return liveSequence
     }
 
     /// 批量投递已提交投影。
@@ -75,7 +83,7 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
             }
             return results
         }
-        return try await batchRouteFence.withCurrentRoutes(
+        let results = try await batchRouteFence.withCurrentRoutes(
             for: requests.map(\.userID)
         ) { routes, fencedDatabase in
             guard routes.count == requests.count else {
@@ -87,6 +95,15 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                 controlDatabase: fencedDatabase
             )
         }
+        var wakes: [UserSyncWake] = []
+        wakes.reserveCapacity(results.count)
+        for (request, sequence) in zip(requests, results) {
+            if let sequence {
+                wakes.append(UserSyncWake(userID: request.userID.rawValue, highWatermark: sequence))
+            }
+        }
+        await wakePublisher.notifyCommitted(wakes)
+        return results
     }
 
     private func deliver(
@@ -115,10 +132,15 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                   AND projection_kind = \(bind: kind)
                 """).first(decoding: ProjectionSourceRow.self)
             else { continue }
-            let currentProjector = try PostgresUserProjectionStore(database: current.database, schema: current.schema)
+            let currentProjector = try PostgresUserProjectionStore(
+                database: current.database,
+                schema: current.schema,
+                wakePublisher: wakePublisher
+            )
             let sequence = try await currentProjector.projectAllocated(
                 userID: userID, sourceEventID: sourceEventID, projectionKind: row.projectionKind,
-                payload: row.payload, createdAt: row.createdAt.date, persistedCreatedAt: row.createdAt
+                payload: row.payload, createdAt: row.createdAt.date, persistedCreatedAt: row.createdAt,
+                notifyAfterCommit: false
             )
             // 单条源事件可能同时携带资料投影和失效通知。
             // 唤醒提示必须覆盖最后已投递的序号，
@@ -230,7 +252,8 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                 } else {
                     let projector = try PostgresUserProjectionStore(
                         database: current.database,
-                        schema: current.schema
+                        schema: current.schema,
+                        wakePublisher: wakePublisher
                     )
                     sequence = try await projector.projectAllocated(
                         userID: request.userID,
@@ -238,7 +261,8 @@ public struct PostgresUserShardProjectionDelivery: UserShardProjectionDelivering
                         projectionKind: row.projectionKind,
                         payload: row.payload,
                         createdAt: row.createdAt.date,
-                        persistedCreatedAt: row.createdAt
+                        persistedCreatedAt: row.createdAt,
+                        notifyAfterCommit: false
                     )
                 }
                 liveSequence = max(liveSequence ?? 0, sequence)

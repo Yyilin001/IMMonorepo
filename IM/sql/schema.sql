@@ -16,12 +16,12 @@ SET row_security = off;
 
 CREATE SCHEMA im;
 
--- Single-active Room Core writer authority. Combines a dedicated PostgreSQL
--- session advisory lock with a bounded TTL lease and backend identity so
--- transient control-session drops self-heal while crashed or hung writers are
--- automatically settled and superseded without operator intervention.
+-- Per-shard single-active Room Core writer authority. Combines a dedicated
+-- PostgreSQL session advisory lock hashed per room_shard_id with a bounded TTL
+-- lease and backend identity so transient control-session drops self-heal while
+-- crashed or hung writers are automatically settled and superseded per shard.
 CREATE TABLE im.room_core_writer (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    room_shard_id text PRIMARY KEY CONSTRAINT room_core_writer_shard_id_check CHECK (octet_length(btrim(room_shard_id)) BETWEEN 1 AND 128),
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch BETWEEN 0 AND 2147483647),
     host_id text CONSTRAINT room_core_writer_host_id_check CHECK (host_id IS NULL OR octet_length(host_id) BETWEEN 1 AND 128),
     incarnation uuid,
@@ -34,8 +34,6 @@ CREATE TABLE im.room_core_writer (
         OR (incarnation IS NOT NULL AND host_id IS NOT NULL AND backend_pid IS NOT NULL AND backend_start IS NOT NULL AND lease_expires_at IS NOT NULL)
     )
 );
-
-INSERT INTO im.room_core_writer DEFAULT VALUES;
 
 CREATE FUNCTION im.capture_user_projection_effect_v4() RETURNS trigger
     LANGUAGE plpgsql
@@ -152,7 +150,12 @@ CREATE FUNCTION im.reject_room_capacity_class_mutation() RETURNS trigger
     AS $$
 BEGIN
     IF NEW.capacity_class IS DISTINCT FROM OLD.capacity_class THEN
-        RAISE EXCEPTION 'room delivery mode is immutable';
+        IF OLD.room_kind = 'group'
+           AND OLD.capacity_class = 'standard'
+           AND NEW.capacity_class = 'large' THEN
+            RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'room delivery mode only supports one-way group promotion from standard to large';
     END IF;
     RETURN NEW;
 END;
@@ -255,8 +258,11 @@ CREATE TABLE im.realtime_device_control_versions (
     user_id uuid NOT NULL,
     device_id uuid NOT NULL,
     latest_change_version bigint NOT NULL CHECK (latest_change_version > 0),
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
     PRIMARY KEY (user_id, device_id)
 );
+CREATE INDEX realtime_device_control_versions_updated_at_idx
+    ON im.realtime_device_control_versions (updated_at, user_id, device_id);
 
 CREATE TABLE im.content_review_cases (
     message_id uuid NOT NULL,
@@ -309,17 +315,6 @@ CREATE TABLE im.content_review_jobs (
     CONSTRAINT content_review_jobs_retry_state_check CHECK ((((state = 'paused'::text) AND (paused_at IS NOT NULL) AND (next_attempt_at IS NULL)) OR ((state <> 'paused'::text) AND (paused_at IS NULL)))),
     CONSTRAINT content_review_jobs_staged_finding_check CHECK ((((finding_category IS NULL) AND (finding_severity IS NULL) AND (finding_confidence IS NULL)) OR ((decision = ANY (ARRAY['review_required'::text, 'violation'::text])) AND ((octet_length(finding_category) >= 1) AND (octet_length(finding_category) <= 64)) AND ((finding_severity >= 0) AND (finding_severity <= 4)) AND (finding_confidence >= (0)::double precision) AND (finding_confidence <= (1)::double precision)))),
     CONSTRAINT content_review_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'completed'::text, 'superseded'::text, 'paused'::text])))
-);
-
-CREATE TABLE im.device_access_tokens (
-    token_hmac text NOT NULL,
-    user_id uuid NOT NULL,
-    device_id uuid NOT NULL,
-    issued_at timestamp with time zone NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    revoked_at timestamp with time zone,
-    CONSTRAINT device_access_tokens_check CHECK ((expires_at > issued_at)),
-    CONSTRAINT device_access_tokens_token_hmac_check CHECK ((length(token_hmac) = 64))
 );
 
 CREATE TABLE im.device_credential_operations (
@@ -2441,14 +2436,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-104'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-104'::text))
+    schema_id text DEFAULT 'im-current-105'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-105'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-104');
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-105');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -2624,15 +2619,6 @@ CREATE TABLE im.user_live_activity_preferences (
     user_id uuid NOT NULL,
     allows_online_presence boolean DEFAULT true NOT NULL,
     allows_typing_indicators boolean DEFAULT true NOT NULL,
-    updated_at timestamp with time zone NOT NULL
-);
-
-CREATE TABLE im.user_live_presence_leases (
-    connection_id uuid NOT NULL,
-    publication_suppressed boolean NOT NULL DEFAULT true,
-    user_id uuid NOT NULL,
-    device_id uuid NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone NOT NULL
 );
 
@@ -2855,9 +2841,6 @@ ALTER TABLE ONLY im.content_review_findings
 
 ALTER TABLE ONLY im.content_review_jobs
     ADD CONSTRAINT content_review_jobs_pkey PRIMARY KEY (message_id);
-
-ALTER TABLE ONLY im.device_access_tokens
-    ADD CONSTRAINT device_access_tokens_pkey PRIMARY KEY (token_hmac);
 
 ALTER TABLE ONLY im.device_credential_operations
     ADD CONSTRAINT device_credential_operations_pkey PRIMARY KEY (device_id, operation_id);
@@ -3144,9 +3127,6 @@ ALTER TABLE ONLY im.user_contact_aliases
 ALTER TABLE ONLY im.user_live_activity_preferences
     ADD CONSTRAINT user_live_activity_preferences_pkey PRIMARY KEY (user_id);
 
-ALTER TABLE ONLY im.user_live_presence_leases
-    ADD CONSTRAINT user_live_presence_leases_pkey PRIMARY KEY (connection_id);
-
 
 
 ALTER TABLE ONLY im.user_projection_checkpoints
@@ -3199,8 +3179,6 @@ CREATE INDEX auth_devices_revoked_cleanup_idx ON im.auth_devices USING btree (re
 CREATE INDEX content_review_jobs_claim_idx ON im.content_review_jobs USING btree (state, next_attempt_at, lease_expires_at, created_at, message_id);
 
 CREATE INDEX content_review_jobs_completed_cleanup_idx ON im.content_review_jobs USING btree (room_id, completed_at, message_id) WHERE (state = ANY (ARRAY['completed'::text, 'superseded'::text]));
-
-CREATE INDEX device_access_tokens_active_idx ON im.device_access_tokens USING btree (device_id, expires_at) WHERE (revoked_at IS NULL);
 
 CREATE INDEX device_credential_operations_expiry_idx ON im.device_credential_operations USING btree (replay_expires_at);
 
@@ -3341,10 +3319,6 @@ CREATE INDEX user_blocks_blocked_blocker_idx ON im.user_blocks USING btree (bloc
 
 
 
-CREATE INDEX user_live_presence_leases_expiry_idx ON im.user_live_presence_leases USING btree (expires_at, connection_id);
-
-CREATE INDEX user_live_presence_leases_lookup_idx ON im.user_live_presence_leases USING btree (user_id, expires_at DESC);
-
 
 
 CREATE INDEX user_projection_checkpoints_claim_idx ON im.user_projection_checkpoints USING btree (next_attempt_at, updated_at, user_id) WHERE (state = 'ready'::text);
@@ -3397,9 +3371,6 @@ ALTER TABLE ONLY im.content_review_jobs
 
 ALTER TABLE ONLY im.content_review_jobs
     ADD CONSTRAINT content_review_jobs_room_id_fkey FOREIGN KEY (room_id) REFERENCES im.rooms(room_id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY im.device_access_tokens
-    ADD CONSTRAINT device_access_tokens_user_id_device_id_fkey FOREIGN KEY (user_id, device_id) REFERENCES im.auth_devices(user_id, device_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY im.device_credential_operations
     ADD CONSTRAINT device_credential_operations_device_id_fkey FOREIGN KEY (device_id) REFERENCES im.auth_devices(device_id) ON DELETE RESTRICT;
@@ -3587,9 +3558,6 @@ ALTER TABLE ONLY im.user_contact_aliases
 
 ALTER TABLE ONLY im.user_contact_aliases
     ADD CONSTRAINT user_contact_aliases_target_user_id_fkey FOREIGN KEY (target_user_id) REFERENCES im.public_user_profiles(user_id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY im.user_live_presence_leases
-    ADD CONSTRAINT user_live_presence_leases_user_id_device_id_fkey FOREIGN KEY (user_id, device_id) REFERENCES im.auth_devices(user_id, device_id) ON DELETE RESTRICT;
 
 
 
@@ -4212,38 +4180,6 @@ CREATE TABLE im.realtime_partition_leases (
 );
 INSERT INTO im.realtime_partition_leases (partition_id)
     SELECT generate_series(0, 255);
-CREATE TABLE im.user_sync_wake_outbox (
-    user_id uuid PRIMARY KEY,
-    target_user_sequence bigint NOT NULL CHECK (target_user_sequence > 0),
-    revision bigint NOT NULL CHECK (revision > 0),
-    state text NOT NULL CHECK (state IN ('pending','leased')),
-    lease_token uuid,
-    lease_expires_at timestamptz,
-    attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-    next_attempt_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL,
-    CHECK ((state='pending' AND lease_token IS NULL AND lease_expires_at IS NULL)
-        OR (state='leased' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL))
-);
-CREATE INDEX user_sync_wake_claim_idx ON im.user_sync_wake_outbox(next_attempt_at, updated_at) WHERE state='pending';
-CREATE INDEX user_sync_wake_expired_idx ON im.user_sync_wake_outbox(lease_expires_at) WHERE state='leased';
-CREATE FUNCTION im.enqueue_user_sync_wake() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    INSERT INTO im.user_sync_wake_outbox
-        (user_id,target_user_sequence,revision,state,next_attempt_at,updated_at)
-    SELECT user_id,max(user_sync_sequence),1,'pending',min(created_at),max(created_at)
-    FROM inserted_user_sync_rows GROUP BY user_id
-    ON CONFLICT(user_id) DO UPDATE
-    SET target_user_sequence=GREATEST(im.user_sync_wake_outbox.target_user_sequence,EXCLUDED.target_user_sequence),
-        revision=im.user_sync_wake_outbox.revision+1,state='pending',lease_token=NULL,lease_expires_at=NULL,
-        next_attempt_at=LEAST(im.user_sync_wake_outbox.next_attempt_at,EXCLUDED.next_attempt_at),
-        updated_at=GREATEST(im.user_sync_wake_outbox.updated_at,EXCLUDED.updated_at)
-    WHERE im.user_sync_wake_outbox.state='leased';
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER user_sync_log_enqueue_wake AFTER INSERT ON im.user_sync_log
-    REFERENCING NEW TABLE AS inserted_user_sync_rows FOR EACH STATEMENT EXECUTE FUNCTION im.enqueue_user_sync_wake();
 
 -- Device-reported durable room cursors are independent of foreground scopes.
 -- No room FK: rooms may live on another physical shard. These reports are

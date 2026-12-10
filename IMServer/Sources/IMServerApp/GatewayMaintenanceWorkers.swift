@@ -29,10 +29,12 @@ extension GatewayBackgroundWorkers {
                 try await maintenance.controlPlaneHousekeepingWorker.runOnce(limit: configuration.workerBatchSize).didWork
             } onFailure: { ServiceLogging.logWorkerFailure(logger, worker: "control_plane_housekeeping", error: $0) }
         }
-        workers.start {
-            await backlogCadence.run {
-                try await maintenance.syncLogCompactionWorker.runOnce(userLimit: min(8, configuration.workerBatchSize), rowLimit: configuration.workerBatchSize).didWork
-            } onFailure: { ServiceLogging.logWorkerFailure(logger, worker: "user_sync_log_compaction", error: $0) }
+        for syncLogCompactionWorker in maintenance.syncLogCompactionWorkers {
+            workers.start {
+                await backlogCadence.run {
+                    try await syncLogCompactionWorker.runOnce(userLimit: min(8, configuration.workerBatchSize), rowLimit: configuration.workerBatchSize).didWork
+                } onFailure: { ServiceLogging.logWorkerFailure(logger, worker: "user_sync_log_compaction", error: $0) }
+            }
         }
         workers.start {
             var nextMaintenanceAt: ContinuousClock.Instant?
@@ -89,20 +91,26 @@ private extension GatewayBackgroundWorkers.Maintenance {
         try await maintenanceStep("media_retention_worker", logger: logger) {
             _ = try await mediaRetentionWorker.runOnce(limit: limit)
         }
-        try await maintenanceStep("room_log_retention_worker", logger: logger) {
-            _ = try await roomMaintenanceWorker.runRetention(limit: limit,
-                mode: configuration.roomLogRetentionMode,
-                window: configuration.roomLogRetentionWindowSeconds)
-            _ = try await roomMaintenanceWorker.runBookkeeping(limit: limit,
-                retention: 7 * 86_400,
-                idempotencyRetention: TimeInterval(configuration.idempotencyRetentionSeconds),
-                rowLimitPerRoom: limit)
+        for roomMaintenanceWorker in roomMaintenanceWorkers {
+            try await maintenanceStep("room_log_retention_worker", logger: logger) {
+                _ = try await roomMaintenanceWorker.runRetention(limit: limit,
+                    mode: configuration.roomLogRetentionMode,
+                    window: configuration.roomLogRetentionWindowSeconds)
+                _ = try await roomMaintenanceWorker.runBookkeeping(limit: limit,
+                    retention: 7 * 86_400,
+                    idempotencyRetention: TimeInterval(configuration.idempotencyRetentionSeconds),
+                    rowLimitPerRoom: limit)
+            }
         }
-        try await maintenanceStep("sync_capability_housekeeping", logger: logger) {
-            _ = try await syncHousekeepingWorker.runOnce(limit: limit)
+        for syncHousekeepingWorker in syncHousekeepingWorkers {
+            try await maintenanceStep("sync_capability_housekeeping", logger: logger) {
+                _ = try await syncHousekeepingWorker.runOnce(limit: limit)
+            }
         }
-        try await maintenanceStep("snapshot_projection_history_cleanup", logger: logger) {
-            _ = try await projectionVersionGCWorker.runOnce(limit: limit)
+        for projectionVersionGCWorker in projectionVersionGCWorkers {
+            try await maintenanceStep("snapshot_projection_history_cleanup", logger: logger) {
+                _ = try await projectionVersionGCWorker.runOnce(limit: limit)
+            }
         }
         try await maintenanceStep("completed_personal_event_cleanup", logger: logger) {
             _ = try await personalEventGCWorker.runOnce(limit: limit)
@@ -110,13 +118,15 @@ private extension GatewayBackgroundWorkers.Maintenance {
         try await maintenanceStep("shared_message_state_cleanup", logger: logger) {
             _ = try await messageProjectionStateGCWorker.runOnce(limit: limit)
         }
-        try await maintenanceStep("terminal_forward_export_compaction", logger: logger) {
-            _ = try await PostgresForwardExportCompactor(database: forwardDatabase).runOnce(
-                limit: forwardLimit)
-        }
-        try await maintenanceStep("terminal_forward_inbox_compaction", logger: logger) {
-            _ = try await PostgresForwardInboxCompactor(database: forwardDatabase).runOnce(
-                limit: forwardLimit)
+        for forwardDatabase in forwardDatabases {
+            try await maintenanceStep("terminal_forward_export_compaction", logger: logger) {
+                _ = try await PostgresForwardExportCompactor(database: forwardDatabase).runOnce(
+                    limit: forwardLimit)
+            }
+            try await maintenanceStep("terminal_forward_inbox_compaction", logger: logger) {
+                _ = try await PostgresForwardInboxCompactor(database: forwardDatabase).runOnce(
+                    limit: forwardLimit)
+            }
         }
     }
 }

@@ -850,44 +850,39 @@ extension PostgresRoomWriteStoreIntegrationTests {
                          Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 120)]
             for now in dates {
                 for remainingMicroseconds in [Int64(0), 1, 1_000_000] {
-                    try await sql.raw("DELETE FROM im.user_live_presence_leases").run()
+                    store.presenceLeases.clearAllLeasesForTesting()
                     let earlier = now.addingTimeInterval(-1)
                     let initialUpdate = postgresTimestampCanEncode(earlier) ? earlier : now
-                    // Seed identical leases using the scalar driver's time representation.
-                    // SQL keeps the one-microsecond difference even where Date cannot.
+                    let baseMicros = try PersistenceTimestamp(date: now).microseconds
+                    let updateMicros = try PersistenceTimestamp(date: initialUpdate).microseconds
+                    let seededExpiryMicros = baseMicros + remainingMicroseconds
+                    let seededExpiryDate = SessionTicketClaims.date(fromMicroseconds: seededExpiryMicros)
                     for connection in [scalarConnection, batchConnection] {
-                        try await sql.raw("""
-                            INSERT INTO im.user_live_presence_leases
-                                (user_id, device_id, connection_id, expires_at, updated_at)
-                            VALUES (\(bind: user), \(bind: device), \(bind: connection),
-                                    \(bind: now)::timestamptz + \(bind: remainingMicroseconds) * INTERVAL '1 microsecond',
-                                    \(bind: initialUpdate))
-                            """).run()
+                        store.presenceLeases.seedLeaseMicrosecondsForTesting(
+                            connectionID: connection,
+                            userID: identity.userID,
+                            deviceID: identity.deviceID,
+                            expiresAtMicroseconds: seededExpiryMicros,
+                            updatedAtMicroseconds: updateMicros
+                        )
                     }
-                    struct Seed: Decodable { let value: Date; let active: Bool }
-                    let seed = try #require(try await sql.raw("SELECT expires_at AS value, expires_at > clock_timestamp() AS active FROM im.user_live_presence_leases WHERE connection_id=\(bind:scalarConnection)").first(decoding:Seed.self))
+                    let serverNowMicros = try PersistenceTimestamp(date: Date()).microseconds
+                    let isActive = seededExpiryMicros > serverNowMicros
                     let scalar = try await store.renewConnection(identity: identity, connectionID: scalarConnection, now: now)
                     let batch = try await store.renewConnections([
                         .init(identity: identity, connectionID: batchConnection, now: now)
                     ])
-                    // Historical input precision remains intact, but only actual database expiry authorizes renewal.
-                    // The finite future-endpoint row dominates the 90-second renewal and retains every stored microsecond.
-                    let expected: AuthenticatedConnectionLeaseOutcome = seed.active ? .accepted(expiresAt: seed.value) : .rejected
+                    // Historical input precision remains intact, while authoritative server expiry controls renewal.
+                    // The finite future-endpoint entry dominates the 90-second renewal and retains every stored microsecond.
+                    let expected: AuthenticatedConnectionLeaseOutcome = isActive ? .accepted(expiresAt: seededExpiryDate) : .rejected
                     #expect(scalar == expected)
                     #expect(batch[batchConnection]?.outcome == expected)
                     #expect(batch[batchConnection]?.allowsOnlinePresence == true)
-                    #expect((batch[batchConnection]?.remainingLeaseSeconds != nil) == seed.active)
-                    // Compare persisted timestamps in SQL, without losing microseconds
-                    // through Date decoding near PostgreSQL's finite endpoints.
-                    #expect(try await sql.raw("""
-                        SELECT COUNT(*) AS value
-                        FROM im.user_live_presence_leases scalar
-                        JOIN im.user_live_presence_leases batched
-                          ON batched.connection_id = \(bind: batchConnection)
-                        WHERE scalar.connection_id = \(bind: scalarConnection)
-                          AND scalar.expires_at = batched.expires_at
-                          AND scalar.updated_at = batched.updated_at
-                        """).first(decoding: CountRow.self)?.value == 1)
+                    #expect((batch[batchConnection]?.remainingLeaseSeconds != nil) == isActive)
+                    let snapshots = store.presenceLeases.leaseSnapshotsForTesting(userID: identity.userID)
+                    let scalarSnapshot = try #require(snapshots.first { $0.connectionID == scalarConnection })
+                    let batchedSnapshot = try #require(snapshots.first { $0.connectionID == batchConnection })
+                    #expect(scalarSnapshot.expiresAtMicroseconds == batchedSnapshot.expiresAtMicroseconds)
                 }
             }
         }

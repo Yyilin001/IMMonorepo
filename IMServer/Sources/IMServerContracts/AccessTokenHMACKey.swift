@@ -45,6 +45,19 @@ public struct AccessTokenHMACKey: Sendable {
         return HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: Data(value.utf8), using: SymmetricKey(data: rawBytes))
     }
 
+    /// 计算任意字节载荷的 32 字节 HMAC-SHA256 认证码。
+    public func authenticationCode(for data: Data) -> Data {
+        let key = SymmetricKey(data: rawBytes)
+        return Data(HMAC<SHA256>.authenticationCode(for: data, using: key))
+    }
+
+    /// 以恒定时间验证任意字节载荷的 HMAC-SHA256 认证码。
+    public func isValidAuthenticationCode(_ code: Data, authenticating data: Data) -> Bool {
+        guard code.count == SHA256.byteCount else { return false }
+        let key = SymmetricKey(data: rawBytes)
+        return HMAC<SHA256>.isValidAuthenticationCode(code, authenticating: data, using: key)
+    }
+
     /// 计算访问令牌的 HMAC-SHA256 查询摘要。
     ///
     /// - Parameter accessToken: 按原样 UTF-8 编码的令牌，不执行空白清理或格式校验。

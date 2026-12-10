@@ -13,6 +13,7 @@ struct RealtimeShardAuthenticationTests {
     func fixedCoreIngressExtension() throws {
         let roster = ["a": "a", "b": "b"]
         let digest = try realtimeOwnerDigest(roster: roster, fixedOwnerNodeID: "a")
+        #expect(try digest == realtimeOwnerDigest(roster: roster, allowedOwnerNodeIDs: ["a"]))
         #expect(throws: ActorAuthenticationError.invalidConfiguration) {
             try realtimeOwnerDigest(roster: roster, fixedOwnerNodeID: "missing")
         }
@@ -20,6 +21,11 @@ struct RealtimeShardAuthenticationTests {
         let extended = roster.merging(["c": "c"]) { _, new in new }
         #expect(try digest == realtimeOwnerDigest(roster: extended, fixedOwnerNodeID: "a"))
         #expect(try digest != realtimeOwnerDigest(roster: extended, fixedOwnerNodeID: "b"))
+
+        let multiDigest = try realtimeOwnerDigest(roster: roster, allowedOwnerNodeIDs: ["a", "b"])
+        #expect(try multiDigest == realtimeOwnerDigest(roster: extended, allowedOwnerNodeIDs: ["b", "a"]))
+        #expect(try multiDigest == realtimeOwnerDigest(roster: extended, fixedOwnerNodeID: encodeRealtimeOwnerNodeIDs(["a", "b"])))
+        #expect(multiDigest != digest)
     }
 
     @Test("an unreachable Gateway neither interrupts the Core nor restores revoked authority")
@@ -179,6 +185,104 @@ struct RealtimeShardAuthenticationTests {
         }
         #expect(throws: ActorAuthenticationError.self) {
             try verify(.init(requester: f.token.host, recipientNodeID: f.token.host.nodeID, challenge: challenge, rosterDigest: digest, membershipRevision: 1), signer: f.caller)
+        }
+    }
+
+    @Test func discoveryAllowsCallerOnlyRealtimePublisherOutsideRosterAndRejectsUnauthorizedService() throws {
+        let digest = Data(repeating: 9, count: 32), challenge = UUID()
+        let receiverKey = Curve25519.Signing.PrivateKey()
+        let accountKey = Curve25519.Signing.PrivateKey()
+        let unauthorizedKey = Curve25519.Signing.PrivateKey()
+
+        let receiver = try ActorSigningIdentity(serviceID: ActorServiceID("partition"), privateKey: receiverKey.rawRepresentation)
+        let accountCaller = try ActorSigningIdentity(serviceID: ActorServiceID("account"), privateKey: accountKey.rawRepresentation)
+        let unauthorizedCaller = try ActorSigningIdentity(serviceID: ActorServiceID("policy-only"), privateKey: unauthorizedKey.rawRepresentation)
+
+        let trust = try ActorTrustStore(services: [
+            try ActorTrustedService(
+                serviceID: receiver.serviceID,
+                publicKey: receiverKey.publicKey.rawRepresentation,
+                permissions: [.realtimePublish, .realtimeReceive],
+                gatewayNodeIDs: ["partition-node"]
+            ),
+            try ActorTrustedService(
+                serviceID: accountCaller.serviceID,
+                publicKey: accountKey.publicKey.rawRepresentation,
+                permissions: [.realtimePublish],
+                gatewayNodeIDs: []
+            ),
+            try ActorTrustedService(
+                serviceID: unauthorizedCaller.serviceID,
+                publicKey: unauthorizedKey.publicKey.rawRepresentation,
+                permissions: [.policyMutation],
+                gatewayNodeIDs: []
+            ),
+        ])
+
+        let recipient = GatewayRealtimeIdentity(nodeID: "partition-node", serviceID: "partition", incarnationID: UUID())
+        let roster = ["partition-node": "partition", "gateway-node": "gateway"]
+
+        // Caller-only account service with .realtimePublish permission (not in Gateway roster) succeeds.
+        let accountIdentity = GatewayRealtimeIdentity(nodeID: "account", serviceID: "account", incarnationID: UUID())
+        let accountRequest = ShardDiscoveryRequest(
+            requester: accountIdentity,
+            recipientNodeID: recipient.nodeID,
+            challenge: challenge,
+            rosterDigest: digest,
+            membershipRevision: 1
+        )
+        let verified = try verifyShardDiscoveryRequest(
+            accountCaller.sign(accountRequest, maximumBytes: 16_384),
+            trust: trust,
+            recipient: recipient,
+            roster: roster,
+            rosterDigest: digest,
+            membershipRevision: 1
+        )
+        #expect(verified.requester == accountIdentity && verified.challenge == challenge)
+
+        // Caller-only service claiming a roster nodeID that belongs to a different service is rejected.
+        let spoofedRosterNode = GatewayRealtimeIdentity(nodeID: "gateway-node", serviceID: "account", incarnationID: UUID())
+        #expect(throws: ActorAuthenticationError.self) {
+            try verifyShardDiscoveryRequest(
+                accountCaller.sign(
+                    ShardDiscoveryRequest(
+                        requester: spoofedRosterNode,
+                        recipientNodeID: recipient.nodeID,
+                        challenge: challenge,
+                        rosterDigest: digest,
+                        membershipRevision: 1
+                    ),
+                    maximumBytes: 16_384
+                ),
+                trust: trust,
+                recipient: recipient,
+                roster: roster,
+                rosterDigest: digest,
+                membershipRevision: 1
+            )
+        }
+
+        // Service without .realtimePublish or .realtimeReceive permission is rejected.
+        let unauthorizedIdentity = GatewayRealtimeIdentity(nodeID: "policy-only", serviceID: "policy-only", incarnationID: UUID())
+        #expect(throws: ActorAuthenticationError.forbidden) {
+            try verifyShardDiscoveryRequest(
+                unauthorizedCaller.sign(
+                    ShardDiscoveryRequest(
+                        requester: unauthorizedIdentity,
+                        recipientNodeID: recipient.nodeID,
+                        challenge: challenge,
+                        rosterDigest: digest,
+                        membershipRevision: 1
+                    ),
+                    maximumBytes: 16_384
+                ),
+                trust: trust,
+                recipient: recipient,
+                roster: roster,
+                rosterDigest: digest,
+                membershipRevision: 1
+            )
         }
     }
 

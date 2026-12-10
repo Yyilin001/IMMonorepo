@@ -5,49 +5,230 @@ import Foundation
 import IMCore
 import IMActorContracts
 import SQLKit
+import Synchronization
 
-/// Reads room ownership from the room itself.
+/// Reads room ownership across one or more physical shard databases, deduplicating
+/// queries by physical `databaseKey` and caching immutable `roomID -> shardID` mappings.
 public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirectory {
-    private let database: any Database
-    public init(database: any Database) { self.database = database }
+    private struct PhysicalShardDatabase: Sendable {
+        let databaseKey: String
+        let database: any Database
+    }
+
+    private let controlDatabase: any Database
+    private let shardDatabaseByID: [String: PhysicalShardDatabase]
+    private let physicalDatabases: [PhysicalShardDatabase]
+    private let cache: RoomShardCache
+
+    public init(database: any Database) {
+        self.init(controlDatabase: database, shardDatabases: [])
+    }
+
+    public init(
+        controlDatabase: any Database,
+        shardDatabases: [(shardID: String, databaseKey: String, database: any Database)]
+    ) {
+        self.controlDatabase = controlDatabase
+        self.cache = RoomShardCache()
+        if shardDatabases.isEmpty {
+            self.shardDatabaseByID = [:]
+            self.physicalDatabases = [PhysicalShardDatabase(databaseKey: "primary", database: controlDatabase)]
+        } else {
+            var byShard: [String: PhysicalShardDatabase] = [:]
+            var orderedPhysical: [PhysicalShardDatabase] = []
+            var physicalByKey: [String: PhysicalShardDatabase] = [:]
+            for entry in shardDatabases {
+                let normalizedShard = entry.shardID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = entry.databaseKey.isEmpty ? normalizedShard : entry.databaseKey
+                let physical: PhysicalShardDatabase
+                if let existing = physicalByKey[key] {
+                    physical = existing
+                } else {
+                    physical = PhysicalShardDatabase(databaseKey: key, database: entry.database)
+                    physicalByKey[key] = physical
+                    orderedPhysical.append(physical)
+                }
+                byShard[normalizedShard] = physical
+            }
+            self.shardDatabaseByID = byShard
+            self.physicalDatabases = orderedPhysical
+        }
+    }
+
+    public func invalidateCachedShard(for roomID: RoomID) {
+        cache.remove(roomID)
+    }
+
+    public func invalidateAllCachedShards() {
+        cache.removeAll()
+    }
 
     public func route(for roomID: RoomID) async throws -> RoomShardRoute {
-        guard let sql = database as? any SQLDatabase,
-              let roomUUID = UUID(uuidString: roomID.rawValue)
-        else { throw RoomShardRouteError.corruptPersistenceState }
+        guard let roomUUID = UUID(uuidString: roomID.rawValue) else {
+            throw RoomShardRouteError.corruptPersistenceState
+        }
         #if VolatileSendBenchmark
         try VolatileBenchmarkFixture.requirePreparedRoute()
         #endif
-        if let row = try await sql.raw("""
-            SELECT room_shard_id, owner_epoch AS route_epoch
-            FROM im.rooms
-            WHERE room_id = \(bind: roomUUID)
-            """).first(decoding: RouteRow.self) {
-            return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
+
+        if let cachedShardID = cache.shardID(for: roomID),
+           let targetDB = databaseForCachedShard(cachedShardID) {
+            guard let sql = targetDB as? any SQLDatabase else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            if let row = try await sql.raw("""
+                SELECT room_shard_id, owner_epoch AS route_epoch
+                FROM im.rooms
+                WHERE room_id = \(bind: roomUUID)
+                """).first(decoding: RouteRow.self) {
+                guard row.roomShardID == cachedShardID else {
+                    cache.remove(roomID)
+                    throw RoomShardRouteError.routeConflict
+                }
+                return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
+            }
+            cache.remove(roomID)
         }
-        throw RoomShardRouteError.roomNotFound
+
+        if physicalDatabases.count == 1 {
+            guard let sql = physicalDatabases[0].database as? any SQLDatabase else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            if let row = try await sql.raw("""
+                SELECT room_shard_id, owner_epoch AS route_epoch
+                FROM im.rooms
+                WHERE room_id = \(bind: roomUUID)
+                """).first(decoding: RouteRow.self) {
+                guard shardDatabaseByID.isEmpty || shardDatabaseByID[row.roomShardID] != nil else {
+                    throw RoomShardRouteError.routeConflict
+                }
+                cache.record(roomID: roomID, shardID: row.roomShardID)
+                return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
+            }
+            throw RoomShardRouteError.roomNotFound
+        }
+
+        let matches = try await withThrowingTaskGroup(of: RouteRow?.self) { group in
+            for physical in physicalDatabases {
+                group.addTask {
+                    guard let sql = physical.database as? any SQLDatabase else {
+                        throw RoomShardRouteError.corruptPersistenceState
+                    }
+                    return try await sql.raw("""
+                        SELECT room_shard_id, owner_epoch AS route_epoch
+                        FROM im.rooms
+                        WHERE room_id = \(bind: roomUUID)
+                        """).first(decoding: RouteRow.self)
+                }
+            }
+            var found: [RouteRow] = []
+            for try await row in group {
+                if let row { found.append(row) }
+            }
+            return found
+        }
+        guard let row = matches.first else {
+            throw RoomShardRouteError.roomNotFound
+        }
+        guard matches.count == 1,
+              shardDatabaseByID.isEmpty || shardDatabaseByID[row.roomShardID] != nil
+        else {
+            throw RoomShardRouteError.routeConflict
+        }
+        cache.record(roomID: roomID, shardID: row.roomShardID)
+        return try .init(shardID: row.roomShardID, epoch: row.routeEpoch)
     }
 
-    /// 一次读取所有存在的房间，缺失项由转发协调器按配对返回。
+    /// 一次读取所有存在的房间，按物理 `databaseKey` 去重查询。
     public func existingRoutes(for roomIDs: Set<RoomID>) async throws -> [RoomID: RoomShardRoute] {
         guard !roomIDs.isEmpty else { return [:] }
         #if VolatileSendBenchmark
         try VolatileBenchmarkFixture.requirePreparedRoute()
         #endif
-        let ids = roomIDs.compactMap(\.uuidValue)
-        guard ids.count == roomIDs.count, let sql = database as? any SQLDatabase else {
-            throw RoomShardRouteError.corruptPersistenceState
+        var uuidByRoom: [RoomID: UUID] = [:]
+        uuidByRoom.reserveCapacity(roomIDs.count)
+        for roomID in roomIDs {
+            guard let uuid = roomID.uuidValue else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            uuidByRoom[roomID] = uuid
         }
-        let rows = try await sql.raw("""
-            SELECT room_id, room_shard_id, owner_epoch AS route_epoch
-            FROM im.rooms WHERE room_id = ANY(\(bind: ids)::uuid[])
-            """).all(decoding: RoutedRoomRow.self)
-        return try Dictionary(uniqueKeysWithValues: rows.map {
-            (RoomID(uuid: $0.roomID), try RoomShardRoute(shardID: $0.roomShardID, epoch: $0.routeEpoch))
-        })
+
+        if physicalDatabases.count == 1 {
+            guard let sql = physicalDatabases[0].database as? any SQLDatabase else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            let ids = Array(uuidByRoom.values)
+            let rows = try await sql.raw("""
+                SELECT room_id, room_shard_id, owner_epoch AS route_epoch
+                FROM im.rooms WHERE room_id = ANY(\(bind: ids)::uuid[])
+                """).all(decoding: RoutedRoomRow.self)
+            var results: [RoomID: RoomShardRoute] = [:]
+            results.reserveCapacity(rows.count)
+            for row in rows {
+                guard shardDatabaseByID.isEmpty || shardDatabaseByID[row.roomShardID] != nil else {
+                    throw RoomShardRouteError.routeConflict
+                }
+                let roomID = RoomID(uuid: row.roomID)
+                cache.record(roomID: roomID, shardID: row.roomShardID)
+                results[roomID] = try RoomShardRoute(shardID: row.roomShardID, epoch: row.routeEpoch)
+            }
+            return results
+        }
+
+        // Group cached rooms by physical databaseKey and broadcast uncached rooms across physical DBs.
+        var cachedIDsByKey: [String: [UUID]] = [:]
+        var uncachedIDs: [UUID] = []
+        for (roomID, uuid) in uuidByRoom {
+            if let cachedShard = cache.shardID(for: roomID),
+               let physical = shardDatabaseByID[cachedShard] {
+                cachedIDsByKey[physical.databaseKey, default: []].append(uuid)
+            } else {
+                uncachedIDs.append(uuid)
+            }
+        }
+
+        let perDatabaseRows = try await withThrowingTaskGroup(of: [RoutedRoomRow].self) { group in
+            for physical in physicalDatabases {
+                let idsForDB = (cachedIDsByKey[physical.databaseKey] ?? []) + uncachedIDs
+                guard !idsForDB.isEmpty else { continue }
+                group.addTask {
+                    guard let sql = physical.database as? any SQLDatabase else {
+                        throw RoomShardRouteError.corruptPersistenceState
+                    }
+                    return try await sql.raw("""
+                        SELECT room_id, room_shard_id, owner_epoch AS route_epoch
+                        FROM im.rooms WHERE room_id = ANY(\(bind: idsForDB)::uuid[])
+                        """).all(decoding: RoutedRoomRow.self)
+                }
+            }
+            var collected: [[RoutedRoomRow]] = []
+            for try await rows in group {
+                collected.append(rows)
+            }
+            return collected
+        }
+
+        var results: [RoomID: RoomShardRoute] = [:]
+        for rows in perDatabaseRows {
+            for row in rows {
+                guard shardDatabaseByID.isEmpty || shardDatabaseByID[row.roomShardID] != nil else {
+                    throw RoomShardRouteError.routeConflict
+                }
+                let roomID = RoomID(uuid: row.roomID)
+                let route = try RoomShardRoute(shardID: row.roomShardID, epoch: row.routeEpoch)
+                guard results.updateValue(route, forKey: roomID) == nil else {
+                    throw RoomShardRouteError.routeConflict
+                }
+                cache.record(roomID: roomID, shardID: row.roomShardID)
+            }
+        }
+        return results
     }
 
-    /// Serializes direct-room creation and reuses the route from the existing pair.
+    /// Serializes direct-room creation on `controlDatabase` and checks `proposedShardID`'s
+    /// database first (then any remaining distinct physical shard databases) without
+    /// holding open shard transactions across `operation(route)`.
     public func withDirectPairRoute<Result: Sendable>(
         actorUserID: UserID,
         targetUserID: UserID,
@@ -58,16 +239,20 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         guard let actor = UUID(uuidString: actorUserID.rawValue),
               let target = UUID(uuidString: targetUserID.rawValue)
         else { throw RoomShardRouteError.corruptPersistenceState }
+        let normalizedProposedShard = try RoomShardRoute(shardID: proposedShardID, epoch: 0).shardID
+        if !shardDatabaseByID.isEmpty, shardDatabaseByID[normalizedProposedShard] == nil {
+            throw RoomShardRouteError.invalidRoute
+        }
         let pair = canonicalPair(actor, target)
         let lockKey = roomOwnerDirectRouteLockKey(pair)
         // 此控制侧围栏有意只短暂覆盖私聊房间创建。
         // 既有房间的发送使用 `route(for:)`，所有者事务运行时
-        // 不会同时持有控制侧事务。
+        // 不会同时持有跨分片数据库事务。
         let stop = deadline ?? ContinuousClock.now.advanced(by: .seconds(10))
         while true {
             try Task.checkCancellation()
             guard ContinuousClock.now < stop else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
-            let completion: DirectPairTurn<Result>? = try await database.transaction { transaction in
+            let completion: DirectPairTurn<Result>? = try await controlDatabase.transaction { transaction in
                 guard let sql = transaction as? any SQLDatabase else {
                     throw RoomShardRouteError.corruptPersistenceState
                 }
@@ -75,19 +260,24 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
                 guard acquired?.acquired == true else { return nil }
                 try Task.checkCancellation()
                 guard ContinuousClock.now < stop else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
+
+                let existing = try await findExistingDirectPair(
+                    pair: pair,
+                    proposedShardID: normalizedProposedShard,
+                    controlTransactionSQL: sql
+                )
                 let route: RoomShardRoute
-                if let existing = try await sql.raw("""
-                    SELECT room.room_shard_id, room.owner_epoch AS route_epoch
-                    FROM im.direct_room_pairs AS pair
-                    JOIN im.rooms AS room USING (room_id)
-                    WHERE pair.lower_user_id = \(bind: pair.lower)
-                      AND pair.higher_user_id = \(bind: pair.higher)
-                    """).first(decoding: RouteRow.self) {
+                if let existing {
+                    cache.record(roomID: RoomID(uuid: existing.roomID), shardID: existing.roomShardID)
                     route = try .init(shardID: existing.roomShardID, epoch: existing.routeEpoch)
                 } else {
-                    route = try .init(shardID: proposedShardID, epoch: 0)
+                    route = try .init(shardID: normalizedProposedShard, epoch: 0)
                 }
-                return .init(value: try await operation(route).result)
+                let outcome = try await operation(route)
+                if let roomID = outcome.roomID {
+                    cache.record(roomID: roomID, shardID: route.shardID)
+                }
+                return .init(value: outcome.result)
             }
             if let completion { return completion.value }
             // Contended turns return their connection before sleeping; a
@@ -96,6 +286,80 @@ public struct PostgresRoomShardRouter: DirectRoomShardRouting, ForwardRoomDirect
         }
     }
 
+    private func databaseForCachedShard(_ shardID: String) -> (any Database)? {
+        if shardDatabaseByID.isEmpty {
+            return controlDatabase
+        }
+        return shardDatabaseByID[shardID]?.database
+    }
+
+    private func findExistingDirectPair(
+        pair: CanonicalDirectPair,
+        proposedShardID: String,
+        controlTransactionSQL: any SQLDatabase
+    ) async throws -> RoutedRoomRow? {
+        if shardDatabaseByID.isEmpty {
+            return try await queryDirectPair(pair: pair, on: controlTransactionSQL)
+        }
+        var checkedKeys = Set<String>()
+        if let proposedPhysical = shardDatabaseByID[proposedShardID] {
+            checkedKeys.insert(proposedPhysical.databaseKey)
+            guard let proposedSQL = proposedPhysical.database as? any SQLDatabase else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            if let found = try await queryDirectPair(pair: pair, on: proposedSQL) {
+                return found
+            }
+        }
+        for physical in physicalDatabases where checkedKeys.insert(physical.databaseKey).inserted {
+            guard let shardSQL = physical.database as? any SQLDatabase else {
+                throw RoomShardRouteError.corruptPersistenceState
+            }
+            if let found = try await queryDirectPair(pair: pair, on: shardSQL) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func queryDirectPair(
+        pair: CanonicalDirectPair,
+        on sql: any SQLDatabase
+    ) async throws -> RoutedRoomRow? {
+        try await sql.raw("""
+            SELECT room.room_id, room.room_shard_id, room.owner_epoch AS route_epoch
+            FROM im.direct_room_pairs AS pair
+            JOIN im.rooms AS room USING (room_id)
+            WHERE pair.lower_user_id = \(bind: pair.lower)
+              AND pair.higher_user_id = \(bind: pair.higher)
+            """).first(decoding: RoutedRoomRow.self)
+    }
+}
+
+private final class RoomShardCache: Sendable {
+    private static let maximumEntries = 262_144
+    private let storage = Mutex<[RoomID: String]>([:])
+
+    func shardID(for roomID: RoomID) -> String? {
+        storage.withLock { $0[roomID] }
+    }
+
+    func record(roomID: RoomID, shardID: String) {
+        storage.withLock { entries in
+            if entries[roomID] == nil && entries.count >= Self.maximumEntries {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[roomID] = shardID
+        }
+    }
+
+    func remove(_ roomID: RoomID) {
+        _ = storage.withLock { $0.removeValue(forKey: roomID) }
+    }
+
+    func removeAll() {
+        storage.withLock { $0.removeAll() }
+    }
 }
 
 /// 房间的分片和代次行。

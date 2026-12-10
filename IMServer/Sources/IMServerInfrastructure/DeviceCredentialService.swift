@@ -125,10 +125,10 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
 
     private func register(_ request: TrustedDeviceRegistration, cancellation: DeviceRegistrationCancellation?) async throws -> DeviceRegistrationOutcome {
         guard postgresTimestampCanEncode(now()) else { throw DeviceCredentialServiceError.unavailable }
-        let accessToken = tokenGenerator.next()
+        let unusedTicketEntropy = tokenGenerator.next()
         let refreshCredential = tokenGenerator.next()
-        guard !accessToken.isEmpty, !refreshCredential.isEmpty else { throw DeviceCredentialServiceError.unavailable }
-        return try await database.transaction { transaction in
+        guard !unusedTicketEntropy.isEmpty, !refreshCredential.isEmpty else { throw DeviceCredentialServiceError.unavailable }
+        let committed: (outcome: DeviceRegistrationOutcome, control: (UUID, UUID, Int64)?) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw DeviceCredentialServiceError.unavailable }
             let userUUID = try persistenceUUID(request.userID, invalid: DeviceCredentialServiceError.malformedPersistence)
             let deviceUUID = try persistenceUUID(request.deviceID, invalid: DeviceCredentialServiceError.malformedPersistence)
@@ -136,12 +136,12 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             if let cancellation { try await PostgresDeviceRegistrationCancellationService.lock(sql, request: cancellation) }
             try await lockAccountState(sql, userID: userUUID)
             if let revision = request.credentialRevision {
-                guard try await sql.raw("SELECT 1 FROM im.account_password_credentials WHERE user_id = \(bind: userUUID) AND credential_revision = \(bind: revision)").first() != nil else { return .deviceUnavailable }
+                guard try await sql.raw("SELECT 1 FROM im.account_password_credentials WHERE user_id = \(bind: userUUID) AND credential_revision = \(bind: revision)").first() != nil else { return (.deviceUnavailable, nil) }
             }
-            guard !(try await isAccountDisabled(sql, userID: userUUID)) else { return .deviceUnavailable }
+            guard !(try await isAccountDisabled(sql, userID: userUUID)) else { return (.deviceUnavailable, nil) }
             // 特殊账号只可通过可信服务边界操作。
             // 绝不能签发可让它通过公共网关使用的客户端或设备凭据。
-            guard !(try await isSpecialAccount(sql, userID: userUUID)) else { return .deviceUnavailable }
+            guard !(try await isSpecialAccount(sql, userID: userUUID)) else { return (.deviceUnavailable, nil) }
             try await lock(sql, key: "register:" + deviceUUID.uuidString)
 
             let existingDevice = try await sql.raw("SELECT user_id, created_at, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
@@ -150,27 +150,27 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             let issuedAt = now()
             guard postgresTimestampCanEncode(issuedAt) else { throw DeviceCredentialServiceError.unavailable }
             if let cancellation, try await !PostgresDeviceRegistrationCancellationService.permitsIssuance(sql, request: cancellation, at: issuedAt) {
-                return .deviceUnavailable
+                return (.deviceUnavailable, nil)
             }
             if let prior = try await credentialOperation(sql, deviceID: deviceUUID, operationID: request.operationID) {
                 guard prior.operationKind == "registration", prior.userID == userUUID, prior.requestRefreshHMAC == nil else {
-                    return .idempotencyConflict
+                    return (.idempotencyConflict, nil)
                 }
-                guard let existingDevice, existingDevice.userID == userUUID, existingDevice.revokedAt == nil, existingDevice.sessionExpiresAt > issuedAt else { return .deviceUnavailable }
-                guard prior.replayExpiresAt > issuedAt else { return .idempotencyConflict }
+                guard let existingDevice, existingDevice.userID == userUUID, existingDevice.revokedAt == nil, existingDevice.sessionExpiresAt > issuedAt else { return (.deviceUnavailable, nil) }
+                guard prior.replayExpiresAt > issuedAt else { return (.idempotencyConflict, nil) }
                 if let cancellation, try await !PostgresDeviceRegistrationCancellationService.ownsReplay(sql, request: cancellation, userID: userUUID) {
-                    return .idempotencyConflict
+                    return (.idempotencyConflict, nil)
                 }
-                return .idempotent(try credentials(from: prior, request: request))
+                return (.idempotent(try credentials(from: prior, request: request)), nil)
             }
 
             let initialWindow = maximumSessionLifetime.map { min(sessionIdleLifetime, $0) } ?? sessionIdleLifetime
             let isNewDevice: Bool
             let sessionExpiresAt: Date
             if let existing = existingDevice {
-                guard existing.userID == userUUID, existing.revokedAt == nil, existing.sessionExpiresAt > issuedAt else { return .deviceUnavailable }
+                guard existing.userID == userUUID, existing.revokedAt == nil, existing.sessionExpiresAt > issuedAt else { return (.deviceUnavailable, nil) }
                 guard try await sql.raw("SELECT 1 FROM im.device_refresh_sessions WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first() == nil else {
-                    return .idempotencyConflict
+                    return (.idempotencyConflict, nil)
                 }
                 let baseCreatedAt = existing.createdAt ?? issuedAt
                 if let maximumSessionLifetime {
@@ -181,10 +181,10 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 isNewDevice = false
             } else {
                 guard try await activeDeviceCount(sql, userID: userUUID, at: issuedAt) < registrationPolicy.maximumActiveDevices else {
-                    return .activeDeviceLimitReached
+                    return (.activeDeviceLimitReached, nil)
                 }
                 if let retryAfter = try await newDeviceRegistrationRetryAfter(sql, userID: userUUID, now: issuedAt) {
-                    return .rateLimited(retryAfterSeconds: retryAfter)
+                    return (.rateLimited(retryAfterSeconds: retryAfter), nil)
                 }
                 sessionExpiresAt = issuedAt.addingTimeInterval(initialWindow)
                 isNewDevice = true
@@ -200,8 +200,31 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             }
 
             let capability = try await PostgresDeviceSessionService.issueRevocationCapability(on: sql, userID: request.userID, deviceID: request.deviceID, at: issuedAt)
-            let credentials = try makeCredentials(userID: request.userID, deviceID: request.deviceID, accessToken: accessToken, refreshCredential: refreshCredential, deadlines: deadlines, capability: capability)
-            try await insertNewSession(sql, credentials: credentials, issuedAt: issuedAt, refreshExpiresAt: deadlines.refreshExpiresAt)
+            try await insertNewRefreshSession(
+                sql,
+                userID: userUUID,
+                deviceID: deviceUUID,
+                refreshCredential: refreshCredential,
+                issuedAt: issuedAt,
+                refreshExpiresAt: deadlines.refreshExpiresAt
+            )
+            let controlVersion = try await currentDeviceControlVersion(sql, userID: userUUID, deviceID: deviceUUID)
+            let effectiveAccessExpiresAt = min(deadlines.accessExpiresAt, sessionExpiresAt)
+            let (accessToken, alignedAccessExpiresAt) = try issueAccessTicket(
+                userID: request.userID,
+                deviceID: request.deviceID,
+                issuedAt: issuedAt,
+                expiresAt: effectiveAccessExpiresAt,
+                credentialControlVersion: controlVersion
+            )
+            let credentials = try makeCredentials(
+                userID: request.userID,
+                deviceID: request.deviceID,
+                accessToken: accessToken,
+                accessExpiresAt: alignedAccessExpiresAt,
+                refreshCredential: refreshCredential,
+                capability: capability
+            )
             try await insertOperation(sql, kind: "registration", requestRefreshHMAC: nil, operationID: request.operationID, credentials: credentials, issuedAt: issuedAt, replayExpiresAt: deadlines.replayExpiresAt)
             if let cancellation {
                 try await PostgresDeviceRegistrationCancellationService.bindIssuedSession(sql, request: cancellation, userID: userUUID, at: issuedAt)
@@ -209,16 +232,20 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             if isNewDevice {
                 try await recordSuccessfulNewDeviceRegistration(sql, userID: userUUID, now: issuedAt)
             }
-            return .issued(credentials)
+            return (.issued(credentials), (userUUID, deviceUUID, controlVersion))
         }
+        if let control = committed.control {
+            SessionRevocationFloorCache.recordControlVersion(userID: control.0, deviceID: control.1, controlVersion: control.2)
+        }
+        return committed.outcome
     }
 
     public func refresh(_ request: DeviceCredentialRefresh) async throws -> DeviceCredentialRefreshOutcome {
         guard postgresTimestampCanEncode(now()) else { throw DeviceCredentialServiceError.unavailable }
-        let accessToken = tokenGenerator.next()
+        let unusedTicketEntropy = tokenGenerator.next()
         let refreshCredential = tokenGenerator.next()
-        guard !accessToken.isEmpty, !refreshCredential.isEmpty else { throw DeviceCredentialServiceError.unavailable }
-        return try await database.transaction { transaction in
+        guard !unusedTicketEntropy.isEmpty, !refreshCredential.isEmpty else { throw DeviceCredentialServiceError.unavailable }
+        let committed: (outcome: DeviceCredentialRefreshOutcome, revokedDeviceID: UUID?, control: (UUID, UUID, Int64)?) = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw DeviceCredentialServiceError.unavailable }
             let userUUID = try persistenceUUID(request.userID, invalid: DeviceCredentialServiceError.malformedPersistence)
             let deviceUUID = try persistenceUUID(request.deviceID, invalid: DeviceCredentialServiceError.malformedPersistence)
@@ -228,11 +255,11 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             guard postgresTimestampCanEncode(issuedAt) else { throw DeviceCredentialServiceError.unavailable }
             guard !(try await isAccountDisabled(sql, userID: userUUID)) else {
                 try await revokeDevice(sql, userID: userUUID, deviceID: deviceUUID, at: issuedAt)
-                return .terminalRejection
+                return (.terminalRejection, deviceUUID, nil)
             }
             guard !(try await isSpecialAccount(sql, userID: userUUID)) else {
                 try await revokeDevice(sql, userID: userUUID, deviceID: deviceUUID, at: issuedAt)
-                return .terminalRejection
+                return (.terminalRejection, deviceUUID, nil)
             }
             try await lock(sql, key: "refresh:" + deviceUUID.uuidString)
             let device = try await sql.raw("SELECT user_id, created_at, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
@@ -242,11 +269,11 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             guard postgresTimestampCanEncode(issuedAt) else { throw DeviceCredentialServiceError.unavailable }
             guard let device,
                   device.userID == userUUID, device.revokedAt == nil, device.sessionExpiresAt > issuedAt
-            else { return .terminalRejection }
+            else { return (.terminalRejection, nil, nil) }
 
             guard let capability = try await PostgresDeviceSessionService.matchingRevocationCapability(
                 on: sql, userID: request.userID, deviceID: request.deviceID, credential: request.revocationCredential
-            ) else { return .terminalRejection }
+            ) else { return (.terminalRejection, nil, nil) }
 
             if let prior = try await credentialOperation(sql, deviceID: deviceUUID, operationID: request.operationID) {
                 guard prior.operationKind == "refresh",
@@ -267,22 +294,23 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                             deviceID: deviceUUID,
                             at: issuedAt
                         )
+                        return (.terminalRejection, deviceUUID, nil)
                     }
-                    return .terminalRejection
+                    return (.terminalRejection, nil, nil)
                 }
                 guard prior.replayExpiresAt > issuedAt else {
                     // 已知此摘要触发过该凭据族的轮换，
                     // 但有界加密响应已无法重放。
                     try await revokeDevice(sql, userID: userUUID, deviceID: deviceUUID, at: issuedAt)
-                    return .terminalRejection
+                    return (.terminalRejection, deviceUUID, nil)
                 }
-                return .idempotent(try credentials(from: prior, request: request))
+                return (.idempotent(try credentials(from: prior, request: request)), nil, nil)
             }
 
             guard let session = try await sql.raw("SELECT family_generation, refresh_hmac, expires_at, revoked_at FROM im.device_refresh_sessions WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: RefreshSessionRow.self),
                   session.revokedAt == nil,
                   session.expiresAt > issuedAt
-            else { return .terminalRejection }
+            else { return (.terminalRejection, nil, nil) }
 
             guard session.refreshHMAC == incomingRefreshHMAC else {
                 if try await isConsumedRefreshCredential(
@@ -294,8 +322,9 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                     // 判定请求重复使用刷新令牌，需要轮换历史作为证据。
                     // 未知随机值仍统一拒绝，且不改变状态。
                     try await revokeDevice(sql, userID: userUUID, deviceID: deviceUUID, at: issuedAt)
+                    return (.terminalRejection, deviceUUID, nil)
                 }
-                return .terminalRejection
+                return (.terminalRejection, nil, nil)
             }
 
             guard session.familyGeneration > 0 else { throw DeviceCredentialServiceError.malformedPersistence }
@@ -317,18 +346,33 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 activeAt: issuedAt,
                 newSessionExpiresAt: slidSessionExpiresAt
             )
+            let controlVersion = try await currentDeviceControlVersion(sql, userID: userUUID, deviceID: deviceUUID)
+            let effectiveAccessExpiresAt = min(deadlines.accessExpiresAt, slidSessionExpiresAt)
+            let (accessToken, alignedAccessExpiresAt) = try issueAccessTicket(
+                userID: request.userID,
+                deviceID: request.deviceID,
+                issuedAt: issuedAt,
+                expiresAt: effectiveAccessExpiresAt,
+                credentialControlVersion: controlVersion
+            )
             let credentials = try makeCredentials(
                 userID: request.userID,
                 deviceID: request.deviceID,
                 accessToken: accessToken,
+                accessExpiresAt: alignedAccessExpiresAt,
                 refreshCredential: refreshCredential,
-                deadlines: deadlines,
                 capability: renewedCapability
             )
-            try await insertAccessToken(sql, credentials: credentials, issuedAt: issuedAt)
             try await insertOperation(sql, kind: "refresh", requestRefreshHMAC: incomingRefreshHMAC, operationID: request.operationID, credentials: credentials, issuedAt: issuedAt, replayExpiresAt: deadlines.replayExpiresAt)
-            return .rotated(credentials)
+            return (.rotated(credentials), nil, (userUUID, deviceUUID, controlVersion))
         }
+        if let revokedDeviceID = committed.revokedDeviceID {
+            SessionRevocationFloorCache.recordDeviceRevoked(deviceID: revokedDeviceID)
+        }
+        if let control = committed.control {
+            SessionRevocationFloorCache.recordControlVersion(userID: control.0, deviceID: control.1, controlVersion: control.2)
+        }
+        return committed.outcome
     }
 
     private func slidSessionDeadline(
@@ -358,18 +402,79 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                   replayWindow: replayWindow)
     }
 
-    private func makeCredentials(userID: UserID, deviceID: DeviceID, accessToken: String, refreshCredential: String, deadlines: DeviceCredentialDeadlines, capability: IssuedDeviceRevocationCapability) throws -> IssuedDeviceCredentials {
-        try .init(userID: userID, deviceID: deviceID, accessToken: accessToken, accessTokenExpiresAt: deadlines.accessExpiresAt, refreshCredential: refreshCredential, revocationCredential: capability.credential, revocationCredentialExpiresAt: capability.expiresAt)
+    private func makeCredentials(
+        userID: UserID,
+        deviceID: DeviceID,
+        accessToken: String,
+        accessExpiresAt: Date,
+        refreshCredential: String,
+        capability: IssuedDeviceRevocationCapability
+    ) throws -> IssuedDeviceCredentials {
+        try .init(
+            userID: userID,
+            deviceID: deviceID,
+            accessToken: accessToken,
+            accessTokenExpiresAt: accessExpiresAt,
+            refreshCredential: refreshCredential,
+            revocationCredential: capability.credential,
+            revocationCredentialExpiresAt: capability.expiresAt
+        )
     }
 
-    private func insertNewSession(_ sql: any SQLDatabase, credentials: IssuedDeviceCredentials, issuedAt: Date, refreshExpiresAt: Date) async throws {
-        let userID = try persistenceUUID(credentials.userID, invalid: DeviceCredentialServiceError.malformedPersistence), deviceID = try persistenceUUID(credentials.deviceID, invalid: DeviceCredentialServiceError.malformedPersistence)
-        try await sql.raw("INSERT INTO im.device_refresh_sessions (user_id, device_id, refresh_hmac, issued_at, expires_at) VALUES (\(bind: userID), \(bind: deviceID), \(bind: tokenHMACKey.digest(credentials.refreshCredential)), \(bind: issuedAt), \(bind: refreshExpiresAt))").run()
-        try await insertAccessToken(sql, credentials: credentials, issuedAt: issuedAt)
+    private func insertNewRefreshSession(
+        _ sql: any SQLDatabase,
+        userID: UUID,
+        deviceID: UUID,
+        refreshCredential: String,
+        issuedAt: Date,
+        refreshExpiresAt: Date
+    ) async throws {
+        try await sql.raw("INSERT INTO im.device_refresh_sessions (user_id, device_id, refresh_hmac, issued_at, expires_at) VALUES (\(bind: userID), \(bind: deviceID), \(bind: tokenHMACKey.digest(refreshCredential)), \(bind: issuedAt), \(bind: refreshExpiresAt))").run()
     }
 
-    private func insertAccessToken(_ sql: any SQLDatabase, credentials: IssuedDeviceCredentials, issuedAt: Date) async throws {
-        try await sql.raw("INSERT INTO im.device_access_tokens (token_hmac, user_id, device_id, issued_at, expires_at) VALUES (\(bind: tokenHMACKey.digest(credentials.accessToken)), \(bind: persistenceUUID(credentials.userID, invalid: DeviceCredentialServiceError.malformedPersistence)), \(bind: persistenceUUID(credentials.deviceID, invalid: DeviceCredentialServiceError.malformedPersistence)), \(bind: issuedAt), \(bind: credentials.accessTokenExpiresAt))").run()
+    private func currentDeviceControlVersion(_ sql: any SQLDatabase, userID: UUID, deviceID: UUID) async throws -> Int64 {
+        let value = try await sql.raw("""
+            SELECT COALESCE(
+                (SELECT latest_change_version FROM im.realtime_device_control_versions
+                 WHERE user_id = \(bind: userID) AND device_id = \(bind: deviceID)),
+                0
+            ) AS value
+            """).first(decoding: ControlVersionValueRow.self)?.value ?? 0
+        guard value >= 0 else { throw DeviceCredentialServiceError.malformedPersistence }
+        return value
+    }
+
+    private func issueAccessTicket(
+        userID: UserID,
+        deviceID: DeviceID,
+        issuedAt: Date,
+        expiresAt: Date,
+        credentialControlVersion: Int64
+    ) throws -> (ticket: String, alignedExpiresAt: Date) {
+        guard credentialControlVersion >= 0,
+              let issuedTimestamp = try? PersistenceTimestamp(date: issuedAt),
+              let expiresTimestamp = try? PersistenceTimestamp(date: expiresAt),
+              expiresTimestamp.microseconds > issuedTimestamp.microseconds
+        else {
+            throw DeviceCredentialServiceError.unavailable
+        }
+        let alignedExpiresAt = expiresTimestamp.date
+        guard postgresTimestampCanEncode(alignedExpiresAt) else {
+            throw DeviceCredentialServiceError.unavailable
+        }
+        do {
+            let ticket = try SessionTicketCodec.issue(
+                userID: userID,
+                deviceID: deviceID,
+                issuedAtMicroseconds: issuedTimestamp.microseconds,
+                expiresAtMicroseconds: expiresTimestamp.microseconds,
+                credentialControlVersion: credentialControlVersion,
+                key: tokenHMACKey
+            )
+            return (ticket, alignedExpiresAt)
+        } catch {
+            throw DeviceCredentialServiceError.unavailable
+        }
     }
 
     private func insertOperation(_ sql: any SQLDatabase, kind: String, requestRefreshHMAC: String?, operationID: UUID, credentials: IssuedDeviceCredentials, issuedAt: Date, replayExpiresAt: Date) async throws {
@@ -420,19 +525,13 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 FROM revoked_device AS device
                 WHERE session.device_id = device.device_id
                 RETURNING session.device_id
-            ), revoked_access_tokens AS (
-                UPDATE im.device_access_tokens AS token
-                SET revoked_at = COALESCE(token.revoked_at, \(bind: now))
-                FROM revoked_device AS device
-                WHERE token.user_id = device.user_id
-                  AND token.device_id = device.device_id
-                RETURNING token.device_id
             )
             INSERT INTO im.device_revocation_events (user_id, device_id, created_at)
             SELECT user_id, device_id, \(bind: now)
             FROM revoked_device
             ON CONFLICT (device_id) DO NOTHING
             """).run()
+        SessionRevocationFloorCache.scheduleImmediateRefresh()
     }
 
     private func lock(_ sql: any SQLDatabase, key: String) async throws {
@@ -501,6 +600,7 @@ private struct DeviceRow: Decodable {
 }
 
 private struct DeviceCountRow: Decodable { let count: Int }
+private struct ControlVersionValueRow: Decodable { let value: Int64 }
 
 private struct RefreshSessionRow: Decodable {
     let familyGeneration: Int64

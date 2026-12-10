@@ -64,8 +64,13 @@ CREATE TABLE IF NOT EXISTS im.realtime_control_versions (
 );
 CREATE TABLE IF NOT EXISTS im.realtime_device_control_versions (
  user_id uuid NOT NULL, device_id uuid NOT NULL, latest_change_version bigint NOT NULL CHECK(latest_change_version>0),
+ updated_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(user_id,device_id)
 );
+ALTER TABLE im.realtime_device_control_versions
+ ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS realtime_device_control_versions_updated_at_idx
+ ON im.realtime_device_control_versions(updated_at,user_id,device_id);
 -- Low byte of FNV-1a is sufficient modulo 256; lengths remain big endian.
 CREATE OR REPLACE FUNCTION im.realtime_topic_partition(kind text,id text) RETURNS integer LANGUAGE plpgsql IMMUTABLE STRICT AS $$
 DECLARE bytes bytea := decode('01','hex'); value text; encoded bytea; h integer := 37; i integer;
@@ -117,8 +122,8 @@ BEGIN
    UPDATE im.realtime_control_versions SET membership_discovery_version=uv WHERE topic_kind=kind AND topic_id=id;
   ELSE
    UPDATE im.realtime_control_versions SET session_control_version=uv WHERE topic_kind=kind AND topic_id=id;
-   INSERT INTO im.realtime_device_control_versions(user_id,device_id,latest_change_version)
-    VALUES(id::uuid,dev,uv) ON CONFLICT(user_id,device_id) DO UPDATE SET latest_change_version=EXCLUDED.latest_change_version;
+   INSERT INTO im.realtime_device_control_versions(user_id,device_id,latest_change_version,updated_at)
+    VALUES(id::uuid,dev,uv,clock_timestamp()) ON CONFLICT(user_id,device_id) DO UPDATE SET latest_change_version=EXCLUDED.latest_change_version, updated_at=EXCLUDED.updated_at;
   END IF;
  END IF;
  IF TG_TABLE_NAME='room_memberships' THEN

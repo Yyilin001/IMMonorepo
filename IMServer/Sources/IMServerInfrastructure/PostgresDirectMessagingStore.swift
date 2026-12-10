@@ -14,16 +14,24 @@ public struct PostgresDirectMessagingStore: Sendable {
     private let database: any Database
     private let identityReader: any DirectRoomIdentityReading
     private let projectionDelivery: any UserShardProjectionDelivering
+    private let wakePublisher: any UserSyncWakePublishing
 
     /// 组合数据库与当前用户分片投影投递器。
     ///
     /// - Parameters:
     ///   - database: 存放私聊房间、操作记录与偏好设置的数据库。
     ///   - projectionDelivery: 用于把控制面投影投递到当前用户分片的实现。
-    public init(database: any Database, identityReader: any DirectRoomIdentityReading, projectionDelivery: any UserShardProjectionDelivering) {
+    ///   - wakePublisher: 事务提交后的个人同步唤醒发布器。
+    public init(
+        database: any Database,
+        identityReader: any DirectRoomIdentityReading,
+        projectionDelivery: any UserShardProjectionDelivering,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
         self.database = database
         self.identityReader = identityReader
         self.projectionDelivery = projectionDelivery
+        self.wakePublisher = wakePublisher
     }
 
     /// 打开或复用一对用户的私聊房间。
@@ -110,7 +118,19 @@ public struct PostgresDirectMessagingStore: Sendable {
     ///   - now: 服务端统一授时时刻。
     /// - Returns: 变更结果。
     /// - Throws: 持久化失败时抛出。
+    package func setUserAddPermission(command: SetUserAddPermissionCommand, revision: UInt64 = 1, now: Date) async throws -> SetUserAddPermissionOutcome {
+        let (outcome, syncSequence) = try await database.transaction { transaction in
+            try await applyUserAddPermissionWithSequence(command: command, revision: revision, transaction: transaction, now: now)
+        }
+        await wakePublisher.notifyCommitted(userID: command.actorUserID, highWatermark: syncSequence)
+        return outcome
+    }
+
     func applyUserAddPermission(command:SetUserAddPermissionCommand,revision:UInt64=1,transaction:any Database,now:Date) async throws -> SetUserAddPermissionOutcome {
+        try await applyUserAddPermissionWithSequence(command: command, revision: revision, transaction: transaction, now: now).outcome
+    }
+
+    func applyUserAddPermissionWithSequence(command:SetUserAddPermissionCommand,revision:UInt64=1,transaction:any Database,now:Date) async throws -> (outcome: SetUserAddPermissionOutcome, syncSequence: UInt64) {
             guard let sql = transaction as? any SQLDatabase,
                   revision > 0, Int64(exactly: revision) != nil else { throw DirectMessagingStoreError.corruptPersistenceState }
             let actorID = try persistenceUUID(command.actorUserID, invalid: DirectMessagingStoreError.corruptPersistenceState)
@@ -120,7 +140,8 @@ public struct PostgresDirectMessagingStore: Sendable {
             guard postgresTimestampCanEncode(now),
                   let updatedAtMs = try? gatewayMilliseconds(now) else { throw DirectMessagingStoreError.corruptPersistenceState }
             try await sql.raw("INSERT INTO im.user_add_preferences (user_id, allows_being_added, updated_at) VALUES (\(bind: actorID), \(bind: requested), \(bind: now)) ON CONFLICT (user_id) DO UPDATE SET allows_being_added = EXCLUDED.allows_being_added, updated_at = EXCLUDED.updated_at").run()
-            guard let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: actorID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: DirectSyncSequenceRow.self) else {
+            guard let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: actorID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: DirectSyncSequenceRow.self),
+                  sequence.nextSequence > 0 else {
                 throw DirectMessagingStoreError.corruptPersistenceState
             }
             var item = IMPersonalUserAddPermissionPayload()
@@ -131,7 +152,7 @@ public struct PostgresDirectMessagingStore: Sendable {
             wire.userAddPermission = item
             let payloadData = try wire.serializedDeterministicData()
             try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: actorID), \(bind: sequence.nextSequence), \(bind: operationID), 'user_add_permission', \(bind: payloadData), \(bind: now))").run()
-            return .updated(permission: command.permission, updatedAt: now)
+            return (.updated(permission: command.permission, updatedAt: now), UInt64(sequence.nextSequence))
     }
 
     private func appendDirectRoomProfileProjection(recipientID: UUID, roomID: UUID, profile: DirectPublicProfileRow, sourceEventID: UUID, createdAt: Date, sql: any SQLDatabase) async throws {

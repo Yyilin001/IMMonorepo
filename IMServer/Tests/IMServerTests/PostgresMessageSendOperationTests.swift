@@ -177,10 +177,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             let command = try MessageSendOperationCommand(command: .init(roomID: roomID,
                                 senderUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "automatic recipient delivery",
                                 limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
-                            let device = DeviceID(uuid: UUID()), accessToken = UUID().uuidString
+                            let device = DeviceID(uuid: UUID())
                             let issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let accessToken = try SessionTicketCodec.issue(
+                                userID: senderID,
+                                deviceID: device,
+                                issuedAt: issued,
+                                expiresAt: expires,
+                                credentialControlVersion: 0,
+                                key: key
+                            )
                             try await sql.raw("INSERT INTO im.auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at) VALUES(\(bind: senderID.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: issued),\(bind: expires))").run()
-                            try await sql.raw("INSERT INTO im.device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at) VALUES(\(bind: key.digest(accessToken)),\(bind: senderID.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: expires))").run()
                             let result = try await AccountDeliveryTCPTests().sendOperationOverTCP(port: port,
                                 token: accessToken, device: device, command: command)
                             guard case .receipt(let receipt) = result, case .accepted(let accepted) = receipt.outcome else {
@@ -195,9 +202,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         }, authenticator: ObservedPostgresGatewayAuthenticator(underlying: PostgresGatewayAuthenticator(database: database, tokenKey: key),
                             observed: { authentications.withLock { $0 += 1 } }),
                         credentials: { device in
-                            let token = UUID().uuidString, issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let token = try SessionTicketCodec.issue(
+                                userID: recipient,
+                                deviceID: device,
+                                issuedAt: issued,
+                                expiresAt: expires,
+                                credentialControlVersion: 0,
+                                key: key
+                            )
                             try await sql.raw("INSERT INTO im.auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at) VALUES(\(bind: recipient.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: issued),\(bind: expires))").run()
-                            try await sql.raw("INSERT INTO im.device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at) VALUES(\(bind: key.digest(token)),\(bind: recipient.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: expires))").run()
                             return token
                         })
                     #expect(authentications.withLock { $0 } == 3)
@@ -260,9 +274,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         separateGateways: true, actorRouting: true, retiredActivation: actualCrash ? before.1 : nil,
                         authenticator: PostgresGatewayAuthenticator(database: database, tokenKey: key),
                         credentials: { device in
-                            let token = UUID().uuidString, issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let issued = Date(), expires = issued.addingTimeInterval(3_600)
+                            let token = try SessionTicketCodec.issue(
+                                userID: authenticatedUser,
+                                deviceID: device,
+                                issuedAt: issued,
+                                expiresAt: expires,
+                                credentialControlVersion: 0,
+                                key: key
+                            )
                             try await sql.raw("INSERT INTO im.auth_devices(user_id,device_id,created_at,last_active_at,session_expires_at) VALUES(\(bind: authenticatedUser.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: issued),\(bind: expires))").run()
-                            try await sql.raw("INSERT INTO im.device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at) VALUES(\(bind: key.digest(token)),\(bind: authenticatedUser.uuidValue!),\(bind: device.uuidValue!),\(bind: issued),\(bind: expires))").run()
                             return token
                         })
                 }

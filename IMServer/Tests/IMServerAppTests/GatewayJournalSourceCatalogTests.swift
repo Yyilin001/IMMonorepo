@@ -285,6 +285,38 @@ struct GatewayJournalSourceCatalogTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"))
+    func multiSourceCatalogRoutesLogicalAliasesAcrossDistinctSources() async throws {
+        try await withCatalogDatabase { primaryDB, _, primarySchema in
+            try await withCatalogDatabase { secondaryDB, _, secondarySchema in
+                let catalog = try await GatewayJournalSourceCatalog.load(sources: [
+                    .init(logicalAliases: ["control", "room-a", "user:u0"], database: primaryDB, schema: primarySchema, isAuthenticationSource: true),
+                    .init(logicalAliases: ["room-b", "user:u1"], database: secondaryDB, schema: secondarySchema, isAuthenticationSource: false)
+                ])
+                #expect(catalog.canonicalAlias == "control")
+                #expect(catalog.logicalAliases == ["control", "room-a", "user:u0", "room-b", "user:u1"])
+                #expect(catalog.authenticationAliases == ["control", "room-a", "user:u0"])
+                let entryA = try catalog.entry(logicalAlias: "room-a")
+                let entryB = try catalog.entry(logicalAlias: "room-b")
+                #expect(entryA.isAuthenticationSource)
+                #expect(!entryB.isAuthenticationSource)
+                #expect(entryA.identity != entryB.identity)
+                #expect(try catalog.entry(logicalAlias: "user:u1").identity == entryB.identity)
+                #expect(try catalog.authorizedAliases(for: "control") == ["control", "room-a", "user:u0"])
+                #expect(try catalog.authorizedAliases(for: "room-b") == ["room-b", "user:u1"])
+                #expect(throws: GatewayJournalSourceCatalog.CatalogError.invalidConfiguration) {
+                    try catalog.authorizedAliases(for: "user:u1")
+                }
+                await #expect(throws: GatewayJournalSourceCatalog.CatalogError.invalidConfiguration) {
+                    _ = try await GatewayJournalSourceCatalog.load(sources: [
+                        .init(logicalAliases: ["control", "room-a"], database: primaryDB, schema: primarySchema, isAuthenticationSource: true),
+                        .init(logicalAliases: ["room-a", "room-b"], database: secondaryDB, schema: secondarySchema, isAuthenticationSource: false)
+                    ])
+                }
+            }
+        }
+    }
+
 
 }
 

@@ -105,6 +105,21 @@ public actor RoomRecoveryEngine {
         return try await store.roomRecoveryProgress(scope: scope)
     }
 
+    public func hasAuthorizedReadDiffusionRooms() async throws -> Bool {
+        guard coverageValid else { throw RoomRecoveryEngineError.coverageLost }
+        guard let scope else { throw RoomRecoveryEngineError.notStarted }
+        return try await store.hasAuthorizedReadDiffusionRooms(scope: scope)
+    }
+
+    public func scheduleReadDiffusionStateRefresh(priority: Int = 1) async throws -> Int {
+        guard coverageValid, !stopping else { throw RoomRecoveryEngineError.coverageLost }
+        guard let scope else { throw RoomRecoveryEngineError.notStarted }
+        notificationRevision = UUID()
+        pendingNotificationWrites += 1
+        defer { pendingNotificationWrites -= 1 }
+        return try await store.scheduleReadDiffusionStateRefresh(priority: priority, scope: scope, now: now())
+    }
+
     public func runBudget(userID: UserID, maximumDirectoryPages: Int = 1, maximumRooms: Int = 100) async throws -> RoomRecoveryBudgetResult {
         guard (0...100).contains(maximumDirectoryPages), (0...100).contains(maximumRooms),
               maximumDirectoryPages > 0 || maximumRooms > 0 else { throw RoomRecoveryEngineError.invalidBudget }
@@ -221,7 +236,7 @@ public actor RoomRecoveryEngine {
             phase = .establishingCoverage
             let ready = try await transport.startAccountRoomChanges()
             try Task.checkCancellation()
-            let started = try await store.beginRoomRecoveryScan(userID: userID)
+            let started = try await store.beginRoomRecoveryScan(userID: userID, now: now())
             try Task.checkCancellation()
             scope = started; epoch = ready
         }
@@ -275,7 +290,9 @@ public actor RoomRecoveryEngine {
         report(.selectWork, since: stageStart)
         let needingState = work.filter(\.requiresState)
         if !needingState.isEmpty {
-            phase = .reconciling
+            if phase != .live {
+                phase = .reconciling
+            }
             stageStart = .now
             let results = try await transport.roomSyncStates(roomIDs: needingState.map(\.roomID))
             try Task.checkCancellation()
@@ -285,7 +302,12 @@ public actor RoomRecoveryEngine {
                 guard let result = results[item.roomID] else { throw RealtimeTransportError.unexpectedResponse }
                 if case .state(let state) = result { return (state, item) }; return nil
             }
-            if !states.isEmpty { try await store.commitRoomRecoveryStates(states, now: now()) }
+            let dispositions: [RoomID: RoomStateDisposition] = states.isEmpty
+                ? [:]
+                : try await store.commitRoomRecoveryStates(states, now: now())
+            if phase == .live, dispositions.values.contains(where: { $0 != .unchanged }) {
+                phase = .reconciling
+            }
             for item in needingState {
                 switch results[item.roomID] {
                 case .state: break
@@ -293,6 +315,7 @@ public actor RoomRecoveryEngine {
                     phase = .retryWaiting
                     try await store.retryRoomRecoveryWork(item, at: now().addingTimeInterval(TimeInterval(max(1, seconds))))
                 case .unavailable:
+                    if phase == .live { phase = .reconciling }
                     _ = try await store.commitRoomRecoveryUnavailable(item)
                 case nil: throw RealtimeTransportError.unexpectedResponse
                 }
@@ -302,6 +325,7 @@ public actor RoomRecoveryEngine {
         let summaryWork = try await store.roomRecoveryWork(scope: scope, limit: rooms,
             oldestFirst: batches % 4 == 0, now: now()).filter { $0.requiresSummary && !$0.requiresState }
         if !summaryWork.isEmpty {
+            if phase == .live { phase = .reconciling }
             let request = try await store.beginRoomLatestVisibleRequest(scope: scope)
             stageStart = .now
             let snapshots = try await latestVisible.latestVisible(roomIDs: summaryWork.map(\.roomID))
@@ -339,7 +363,8 @@ public actor RoomRecoveryEngine {
         for item in eligible {
             try Task.checkCancellation()
             if finished.contains(item.roomID) {
-                try await didPersistProgress(item.roomID, store.groupEventCursor(roomID: item.roomID))
+                // Unchanged rooms finished without advancing applied_room_sequence;
+                // skip didPersistProgress to avoid redundant enqueueDeviceRoomProgress writes.
                 processed += 1; continue
             }
             contentWork.append(item)

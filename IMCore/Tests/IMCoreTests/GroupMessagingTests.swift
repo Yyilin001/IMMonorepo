@@ -13,11 +13,11 @@ struct GroupMessagingTests {
         #expect(policy.capacityClass(forInitialMemberCount: 0) == nil)
         #expect(policy.capacityClass(forInitialMemberCount: 100_000) == .large)
         #expect(policy.capacityClass(forInitialMemberCount: 100_001) == nil)
-        #expect(policy.capacityClass(forInitialMemberCount: 5_000) == .standard)
-        #expect(policy.capacityClass(forInitialMemberCount: 5_001) == .large)
-        #expect(policy.acceptsInitialMemberCount(5_000, mode: .standard))
-        #expect(!policy.acceptsInitialMemberCount(5_000, mode: .large))
-        #expect(!policy.acceptsInitialMemberCount(5_001, mode: .standard))
+        #expect(policy.capacityClass(forInitialMemberCount: 500) == .standard)
+        #expect(policy.capacityClass(forInitialMemberCount: 501) == .large)
+        #expect(policy.acceptsInitialMemberCount(500, mode: .standard))
+        #expect(!policy.acceptsInitialMemberCount(500, mode: .large))
+        #expect(!policy.acceptsInitialMemberCount(501, mode: .standard))
     }
 
     @Test("canonicalizes the initial membership order")

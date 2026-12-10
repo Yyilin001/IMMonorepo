@@ -777,7 +777,7 @@ struct GatewayRuntimeConfigurationTests {
         }
     }
 
-    @Test("the user manifest names one local bucket in the primary schema")
+    @Test("the user manifest supports 1..64 unique buckets across distinct PostgreSQL URLs")
     func userStorage() throws {
         var values = runtimeValues
         let key = "IM_USER_SHARD_STORES_JSON"
@@ -788,16 +788,28 @@ struct GatewayRuntimeConfigurationTests {
         for invalid in ["[]", "null", "[\(entry),\(entry)]",
             "[\(entry.replacingOccurrences(of: "users-primary", with: "next"))]",
             "[\(entry.replacingOccurrences(of: "users-primary", with: " "))]",
-            "[\(entry.replacingOccurrences(of: "password@db", with: "password@remote"))]",
             "[\(entry.replacingOccurrences(of: #""schema":"im""#, with: #""schema":"other""#))]"] {
             values[key] = invalid
             #expect(throws: GatewayRuntimeConfigurationError.invalid(key)) {
                 try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
             }
         }
+
+        // Multi-bucket across distinct PostgreSQL URLs (both with explicit IM_USER_SHARD_BUCKET and omitted).
+        let secondEntry = #"{"bucket":"users-secondary","database_url":"postgres://im:password@remote/im_users_1","schema":"im"}"#
+        values[key] = "[\(entry),\(secondEntry)]"
+        values["IM_USER_SHARD_BUCKET"] = "users-primary,users-secondary"
+        let multiUser = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+        #expect(multiUser.fixedStorage.users.map(\.bucket) == ["users-primary", "users-secondary"])
+        #expect(multiUser.userShardRoutes.map(\.bucket) == ["users-primary", "users-secondary"])
+        #expect(multiUser.fixedStorage.usersByBucket["users-secondary"]?.databaseURL == "postgres://im:password@remote/im_users_1")
+
+        values.removeValue(forKey: "IM_USER_SHARD_BUCKET")
+        let inferredBuckets = try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values))
+        #expect(inferredBuckets.fixedStorage.users.map(\.bucket) == ["users-primary", "users-secondary"])
     }
 
-    @Test("room defaults, explicit registry and room selectors identify the same primary store")
+    @Test("room defaults, multi-shard registry, and deterministic SHA-256 selectors validate cleanly")
     func roomStorage() throws {
         var values = runtimeValues
         let env = { (values: [String: String]) in try GatewayRuntimeConfiguration(environment: DictionaryRuntimeEnvironment(values)) }
@@ -805,7 +817,6 @@ struct GatewayRuntimeConfigurationTests {
         #expect(try env(values).fixedStorage.room == expected)
         let valid = #"{"shard_id":"rooms-primary","database_url":"postgres://im:password@db/im"}"#
         for invalid in ["[]", "[\(valid),\(valid)]", "[\(valid.replacingOccurrences(of: "rooms-primary", with: "other"))]",
-            "[\(valid.replacingOccurrences(of: "password@db", with: "password@remote"))]",
             #"[{"shard_id":"rooms-primary","database_url":"postgres://im:password@db/im","schema":"other"}]"#] {
             values["IM_ROOM_SHARD_STORES_JSON"] = invalid
             #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_ROOM_SHARD_STORES_JSON")) { try env(values) }
@@ -814,6 +825,44 @@ struct GatewayRuntimeConfigurationTests {
         #expect(try env(values).fixedStorage.room == expected)
         values["IM_GROUP_ROOM_SHARD_ID"] = "groups-primary"
         #expect(throws: GatewayRuntimeConfigurationError.invalid("IM_ROOM_SHARD_STORES_JSON")) { try env(values) }
+
+        // Multi-shard with independent direct/group lists and separate database_url entries.
+        let shard0 = #"{"shard_id":"rooms-00","database_url":"postgres://im:password@db0/im","schema":"im"}"#
+        let shard1 = #"{"shard_id":"rooms-01","database_url":"postgres://im:password@db1/im","schema":"im"}"#
+        let groupShard = #"{"shard_id":"groups-00","database_url":"postgres://im:password@db2/im","schema":"im"}"#
+        values["IM_ROOM_SHARD_STORES_JSON"] = "[\(shard0),\(shard1),\(groupShard)]"
+        values["IM_DIRECT_ROOM_SHARD_ID"] = "rooms-00,rooms-01"
+        values["IM_GROUP_ROOM_SHARD_ID"] = "groups-00,rooms-01"
+        let multiRoom = try env(values)
+        #expect(multiRoom.fixedStorage.rooms.map(\.shardID) == ["rooms-00", "rooms-01", "groups-00"])
+        #expect(multiRoom.fixedStorage.directRoomShardIDs == ["rooms-00", "rooms-01"])
+        #expect(multiRoom.fixedStorage.groupRoomShardIDs == ["groups-00", "rooms-01"])
+
+        // Deterministic SHA-256 shard & bucket placement symmetry and stability.
+        let userA = UserID(uuid: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!)
+        let userB = UserID(uuid: UUID(uuidString: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!)
+        let directAB = try PostgresDirectRoomOperationStore.deterministicDirectRoomShardID(
+            actorUserID: userA, targetUserID: userB, candidates: ["rooms-00", "rooms-01", "rooms-02", "rooms-03"]
+        )
+        let directBA = try PostgresDirectRoomOperationStore.deterministicDirectRoomShardID(
+            actorUserID: userB, targetUserID: userA, candidates: ["rooms-00", "rooms-01", "rooms-02", "rooms-03"]
+        )
+        #expect(directAB == directBA)
+
+        let groupOp = try GroupRoomOperationID("99999999-8888-7777-6666-555555555555")
+        let groupShardA = PostgresGroupCreationOperationStore.deterministicGroupRoomShardID(
+            actorUserID: userA, operationID: groupOp, candidates: ["groups-00", "groups-01", "groups-02"]
+        )
+        #expect(groupShardA == PostgresGroupCreationOperationStore.deterministicGroupRoomShardID(
+            actorUserID: userA, operationID: groupOp, candidates: ["groups-00", "groups-01", "groups-02"]
+        ))
+
+        let bucketA = try StaticUserShardRouter.deterministicBucket(
+            for: userA, buckets: ["users-00", "users-01", "users-02", "users-03"]
+        )
+        #expect(bucketA == (try PostgresUserShardRouter.deterministicBucket(
+            for: userA, buckets: ["users-00", "users-01", "users-02", "users-03"]
+        )))
     }
 
     @Test("APNs mode requires explicit provider and endpoint secrets")

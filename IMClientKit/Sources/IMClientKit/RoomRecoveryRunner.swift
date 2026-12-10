@@ -10,6 +10,7 @@ public actor RoomRecoveryRunner {
     private let now: @Sendable () -> Date
     private let retrySleep: @Sendable (TimeInterval) async throws -> Void
     private let integrityInterval: @Sendable () -> TimeInterval
+    private let readDiffusionRefreshInterval: Duration
     private var running = false
     private var consumerFailure: (any Error)?
     private var wake: AsyncThrowingStream<Void, Error>.Continuation?
@@ -18,12 +19,14 @@ public actor RoomRecoveryRunner {
                 personalSync: any SyncDriving,
                 now: @escaping @Sendable () -> Date = Date.init,
                 integrityInterval: @escaping @Sendable () -> TimeInterval = { .random(in: 600...900) },
+                readDiffusionRefreshInterval: Duration = .seconds(30),
                 retrySleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.engine = engine
         self.source = source
         self.personalSync = personalSync
         self.now = now
         self.integrityInterval = integrityInterval
+        self.readDiffusionRefreshInterval = readDiffusionRefreshInterval
         self.retrySleep = retrySleep
     }
 
@@ -58,6 +61,7 @@ public actor RoomRecoveryRunner {
         defer { continuation.finish() }
         do {
             try await engine.prepare(userID: userID)
+            _ = try await engine.scheduleReadDiffusionStateRefresh(priority: 1)
             let result = try await withThrowingTaskGroup(of: IncrementalSyncResult.self) { group in
                 group.addTask {
                     try await self.consume(continuation)
@@ -161,18 +165,29 @@ public actor RoomRecoveryRunner {
                        continuation: AsyncThrowingStream<Void, Error>.Continuation) async throws {
         var iterator = events.makeAsyncIterator()
         var nextIntegrityCheck = now().addingTimeInterval(max(1, integrityInterval()))
+        let refreshInterval = max(Duration.milliseconds(10), readDiffusionRefreshInterval)
+        var hadReadDiffusionRooms = false
+        var nextReadDiffusionRefreshAt = ContinuousClock.now.advanced(by: refreshInterval)
         while true {
             try Task.checkCancellation()
             if let consumerFailure { throw consumerFailure }
             do {
                 let before = try await engine.progress()
+                let wasLive = await engine.phase == .live
+                var didPeriodicReadDiffusionRefresh = false
                 // Directory exhaustion alone is not recovery completion. A large
                 // account can still be downloading bodies or proving personal
                 // coverage when the timer expires; do not enqueue its rooms again.
-                if before.directoryComplete && before.pendingRoomCount == 0,
-                   await engine.phase == .live, now() >= nextIntegrityCheck {
-                    try await engine.restartDirectory(userID: userID)
-                    nextIntegrityCheck = now().addingTimeInterval(max(1, integrityInterval()))
+                if before.directoryComplete && before.pendingRoomCount == 0, wasLive {
+                    if now() >= nextIntegrityCheck {
+                        try await engine.restartDirectory(userID: userID)
+                        nextIntegrityCheck = now().addingTimeInterval(max(1, integrityInterval()))
+                        nextReadDiffusionRefreshAt = ContinuousClock.now.advanced(by: refreshInterval)
+                    } else if hadReadDiffusionRooms, ContinuousClock.now >= nextReadDiffusionRefreshAt {
+                        _ = try await engine.scheduleReadDiffusionStateRefresh(priority: 1)
+                        didPeriodicReadDiffusionRefresh = true
+                        nextReadDiffusionRefreshAt = ContinuousClock.now.advanced(by: refreshInterval)
+                    }
                 }
                 let budget: RoomRecoveryBudgetResult
                 do {
@@ -192,13 +207,36 @@ public actor RoomRecoveryRunner {
                         await Task.yield()
                         continue
                     }
-                    try await wait(&iterator, continuation: continuation, delay: progress.directoryComplete ? min(max(1, delay), max(1, nextIntegrityCheck.timeIntervalSince(now()))) : max(1, delay))
+                    let waitSeconds = progress.directoryComplete
+                        ? min(max(1, delay), max(1, nextIntegrityCheck.timeIntervalSince(now())))
+                        : max(1, delay)
+                    try await wait(&iterator, continuation: continuation, delay: .seconds(waitSeconds))
                 } else {
-                    let complete = try await engine.completeIfCaughtUp(using: personalSync)
-                    if complete {
-                        try await wait(&iterator, continuation: continuation, delay: max(1, nextIntegrityCheck.timeIntervalSince(now())))
+                    let isAlreadyLive = await engine.phase == .live
+                    let complete: Bool
+                    if wasLive && isAlreadyLive && didPeriodicReadDiffusionRefresh && budget.appliedEventCount == 0 {
+                        complete = true
                     } else {
-                        try await wait(&iterator, continuation: continuation, delay: 1)
+                        complete = try await engine.completeIfCaughtUp(using: personalSync)
+                    }
+                    if complete {
+                        let hasReadDiffusionRooms = try await engine.hasAuthorizedReadDiffusionRooms()
+                        if (!wasLive || !hadReadDiffusionRooms) && hasReadDiffusionRooms && ContinuousClock.now >= nextReadDiffusionRefreshAt {
+                            nextReadDiffusionRefreshAt = ContinuousClock.now.advanced(by: refreshInterval)
+                        }
+                        hadReadDiffusionRooms = hasReadDiffusionRooms
+                        let integrityDelay = Duration.seconds(max(1, nextIntegrityCheck.timeIntervalSince(now())))
+                        let idleDelay: Duration
+                        if hasReadDiffusionRooms {
+                            let remaining = ContinuousClock.now.duration(to: nextReadDiffusionRefreshAt)
+                            let readDiffusionDelay = max(Duration.milliseconds(1), remaining)
+                            idleDelay = min(integrityDelay, readDiffusionDelay)
+                        } else {
+                            idleDelay = integrityDelay
+                        }
+                        try await wait(&iterator, continuation: continuation, delay: idleDelay)
+                    } else {
+                        try await wait(&iterator, continuation: continuation, delay: .seconds(1))
                     }
                 }
             } catch RealtimeTransportError.server(code: _, retryable: true, retryAfterSeconds: let seconds, currentRevision: _) {
@@ -212,11 +250,11 @@ public actor RoomRecoveryRunner {
 
     private nonisolated func wait(_ iterator: inout AsyncThrowingStream<Void, Error>.Iterator,
                       continuation: AsyncThrowingStream<Void, Error>.Continuation,
-                      delay: TimeInterval?) async throws {
-        let timer: Task<Void, Never>? = delay.map { seconds in
+                      delay: Duration?) async throws {
+        let timer: Task<Void, Never>? = delay.map { duration in
             Task {
                 do {
-                    try await Task.sleep(for: .seconds(seconds))
+                    try await Task.sleep(for: duration)
                     try Task.checkCancellation()
                     continuation.yield(())
                 } catch { }

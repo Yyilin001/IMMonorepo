@@ -17,10 +17,16 @@ import SQLKit
 public struct PostgresReadReceiptStore: ReadReceiptControlStore {
     let database: any Database
     private let projectionDelivery: any UserShardProjectionDelivering
+    private let wakePublisher: any UserSyncWakePublishing
 
-    public init(database: any Database, projectionDelivery: any UserShardProjectionDelivering) {
+    public init(
+        database: any Database,
+        projectionDelivery: any UserShardProjectionDelivering,
+        wakePublisher: any UserSyncWakePublishing = UserSyncWakeBroadcaster.shared
+    ) {
         self.database = database
         self.projectionDelivery = projectionDelivery
+        self.wakePublisher = wakePublisher
     }
     public func record(command: RecordReadReceiptCommand, now: Date) async throws -> ReadReceiptOutcome {
         try await record(command: command, activationScope: nil, timeouts: .default, now: now)
@@ -390,7 +396,19 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
         }
     }
 
+    package func setAccountReadReceiptPreferences(command: SetReadReceiptPreferencesCommand, now: Date) async throws -> ReadReceiptPreferences {
+        let (preferences, syncSequence) = try await database.transaction { transaction in
+            try await applyAccountReadReceiptPreferencesWithSequence(command: command, transaction: transaction, now: now)
+        }
+        await wakePublisher.notifyCommitted(userID: command.actorUserID, highWatermark: syncSequence)
+        return preferences
+    }
+
     func applyAccountReadReceiptPreferences(command:SetReadReceiptPreferencesCommand,transaction:any Database,now:Date) async throws -> ReadReceiptPreferences {
+        try await applyAccountReadReceiptPreferencesWithSequence(command: command, transaction: transaction, now: now).preferences
+    }
+
+    func applyAccountReadReceiptPreferencesWithSequence(command:SetReadReceiptPreferencesCommand,transaction:any Database,now:Date) async throws -> (preferences: ReadReceiptPreferences, syncSequence: UInt64) {
             guard let sql = transaction as? any SQLDatabase else { throw ReadReceiptStoreError.corruptPersistenceState }
             let actorID = try persistenceUUID(command.actorUserID, invalid: ReadReceiptStoreError.corruptPersistenceState)
             let operationID = try persistenceUUID(command.operationID, invalid: ReadReceiptStoreError.corruptPersistenceState)
@@ -414,13 +432,13 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
                 throw ReadReceiptStoreError.corruptPersistenceState
             }
             let preferences=ReadReceiptPreferences(allowsDirectReadReceipts:command.allowsDirectReadReceipts,allowsGroupReadReceipts:command.allowsGroupReadReceipts,updatedAt:now)
-            try await appendPreferenceProjection(recipientID: actorID, sourceEventID: operationID, preferences: preferences, revision: version.revision, now: now, sql: sql)
+            let syncSequence = try await appendPreferenceProjection(recipientID: actorID, sourceEventID: operationID, preferences: preferences, revision: version.revision, now: now, sql: sql)
             if priorDirect && !command.allowsDirectReadReceipts {
                 // 私聊房间关系图无界。这里只提交持久化传播意图；
                 // 由游标有界的工作器在请求路径之外生成并镜像双方墓碑。
                 try await sql.raw("INSERT INTO im.read_receipt_preference_propagation_outbox (actor_user_id, operation_id, recorded_at, created_at) VALUES (\(bind: actorID), \(bind: operationID), \(bind: now), \(bind: now))").run()
             }
-            return preferences
+            return (preferences, syncSequence)
     }
 
     public func readerCandidates(
@@ -918,10 +936,11 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
             """).run()
     }
 
-    private func appendPreferenceProjection(recipientID: UUID, sourceEventID: UUID, preferences: ReadReceiptPreferences, revision: Int64, now: Date, sql: any SQLDatabase) async throws {
+    private func appendPreferenceProjection(recipientID: UUID, sourceEventID: UUID, preferences: ReadReceiptPreferences, revision: Int64, now: Date, sql: any SQLDatabase) async throws -> UInt64 {
         guard revision > 0,
               let updatedAtMs = Int64(exactly: (preferences.updatedAt.timeIntervalSince1970 * 1_000).rounded(.towardZero)),
-              let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: recipientID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: ReceiptSyncSequenceRow.self)
+              let sequence = try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: recipientID), 1) ON CONFLICT (user_id) DO UPDATE SET next_sequence = im.user_sync_sequences.next_sequence + 1 WHERE im.user_sync_sequences.next_sequence < \(bind: Int64.max) RETURNING next_sequence").first(decoding: ReceiptSyncSequenceRow.self),
+              sequence.nextSequence > 0
         else { throw ReadReceiptStoreError.corruptPersistenceState }
         var item = IMPersonalReadReceiptPreferencesPayload()
         item.preferenceRevision = UInt64(revision)
@@ -932,6 +951,7 @@ public struct PostgresReadReceiptStore: ReadReceiptControlStore {
         wire.readReceiptPreferences = item
         let payloadData = try wire.serializedDeterministicData()
         try await sql.raw("INSERT INTO im.user_sync_log (user_id, user_sync_sequence, source_event_id, projection_kind, payload, created_at) VALUES (\(bind: recipientID), \(bind: sequence.nextSequence), \(bind: sourceEventID), 'read_receipt_preferences', \(bind: payloadData), \(bind: now))").run()
+        return UInt64(sequence.nextSequence)
     }
 
 }

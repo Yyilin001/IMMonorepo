@@ -401,18 +401,18 @@ struct PostgresRoomCDCTests {
             try await sql.raw("""
                 INSERT INTO im.message_send_completions
                     (room_id,sender_user_id,client_message_id,fingerprint_version,request_fingerprint,message_id,event_id,
-                     room_sequence,timeline_sequence,accepted_membership_revision,group_capacity_class,created_at)
+                     room_sequence,timeline_sequence,accepted_membership_revision,group_capacity_class,dispatch_mentions_everyone,created_at)
                 SELECT \(bind: largeGroup),\(bind: sender),gen_random_uuid(),3,decode(repeat('00',32),'hex'),
-                       gen_random_uuid(),input.event_id,input.sequence,input.sequence,0,'large',now()
-                FROM (VALUES (\(bind: earlierHead)::uuid,1),(\(bind: latestHead)::uuid,2)) AS input(event_id,sequence)
+                       gen_random_uuid(),input.event_id,input.sequence,input.sequence,0,'large',input.mentions_everyone,now()
+                FROM (VALUES (\(bind: earlierHead)::uuid,1,false),(\(bind: latestHead)::uuid,2,true)) AS input(event_id,sequence,mentions_everyone)
                 """).run()
-            try await waitForCDC(on: sql, "SELECT EXISTS(SELECT 1 FROM im.room_dispatch_progress WHERE pending_event_id=\(bind: latestHead)) AS ready")
+            try await waitForCDC(on: sql, "SELECT EXISTS(SELECT 1 FROM im.room_dispatch_progress WHERE pending_event_id=\(bind: latestHead) AND delivered_event_id=\(bind: earlierHead)) AS ready")
             let drained = try await worker.drainPendingPages(after: nil)
             #expect(drained.completed >= 1 && drained.failed == 0)
             let groupEffect = try #require(try await sql.raw("""
-                SELECT (SELECT count(*) FROM im.user_sync_log WHERE source_event_id=\(bind: latestHead))=2
-                   AND NOT EXISTS(SELECT 1 FROM im.user_sync_log WHERE source_event_id=\(bind: earlierHead))
-                   AND NOT EXISTS(SELECT 1 FROM im.account_notification_outbox WHERE room_id=\(bind: largeGroup))
+                SELECT NOT EXISTS(SELECT 1 FROM im.user_sync_log WHERE source_event_id IN (\(bind: earlierHead),\(bind: latestHead)))
+                   AND (SELECT count(*) FROM im.account_notification_outbox
+                        WHERE room_id=\(bind: largeGroup) AND source_event_id=\(bind: latestHead) AND user_id=\(bind: receiver) AND is_mention)=1
                    AND EXISTS(SELECT 1 FROM im.room_dispatch_progress WHERE delivered_event_id=\(bind: latestHead)) AS ready
                 """).first(decoding: TestReady.self))
             #expect(groupEffect.ready)

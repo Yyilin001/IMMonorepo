@@ -35,7 +35,11 @@ struct GatewayPreparedAssembly {
             configuration: configuration, resources: resources, logger: logger,
             actorConfiguration: actorConfiguration
         )
-        let coLocatedControlBuckets: Set<String> = [configuration.fixedStorage.user.bucket]
+        let coLocatedControlBuckets = Set(
+            configuration.fixedStorage.users
+                .filter { $0.databaseURL == configuration.databaseURL }
+                .map(\.bucket)
+        )
         // 指标端口仅监听配置的运维地址，不由客户端 TLS 监听器暴露。
         app.serverConfiguration.hostname = configuration.metrics.host
         app.serverConfiguration.port = configuration.metrics.port
@@ -43,7 +47,11 @@ struct GatewayPreparedAssembly {
             configuration: configuration, topology: topology, logger: logger
         )
         let ownerMaintenance = actorConfiguration.isSingleCoreIngress ? nil
-            : try GatewayOwnerMaintenanceAssembly.build(configuration: configuration, topology: topology)
+            : try GatewayOwnerMaintenanceAssembly.build(
+                configuration: configuration,
+                actorConfiguration: actorConfiguration,
+                topology: topology
+            )
         let metricsSource: any DurableWorkMetricsSource
         if let ownerMaintenance {
             metricsSource = ownerMaintenance.durableWorkMetrics
@@ -93,7 +101,7 @@ struct GatewayPreparedAssembly {
             { @Sendable in resource.recoveryBatchPressureSnapshot() }
         }
         let schedulingRegistry = frontdoor.connectionRegistry
-        let roomCDC = ownerMaintenance?.roomCDC
+        let roomCDCWorkers = ownerMaintenance?.roomCDCWorkers ?? []
         let traceCollection: SendPathTrace.Collection? = switch ProcessInfo.processInfo.environment["IM_SEND_PATH_TRACE_MODE"] {
         case "all": .all
         case "sampled": .sampledOperations
@@ -140,7 +148,7 @@ struct GatewayPreparedAssembly {
                     + renderPrometheusGatewayHeartbeatDiagnostics()
                     + GatewayJournalRecoveryCoordinator.prometheus()
                     + GatewayJournalDiagnostics.prometheus()
-                    + (roomCDC?.projectionPrometheus() ?? "")
+                    + PostgresRoomCDCWorker.combinedProjectionPrometheus(roomCDCWorkers)
             })
     }
 }

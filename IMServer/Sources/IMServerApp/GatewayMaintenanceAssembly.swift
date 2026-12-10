@@ -18,7 +18,7 @@ struct GatewayMaintenanceAssembly {
     let revokedDeviceProjectionCleanupWorker: RevokedDeviceProjectionCleanupWorker
     let moderationAuditRetentionWorker: ModerationAuditRetentionWorker
     let mediaRetentionWorker: MediaRetentionWorker
-    let roomMaintenanceWorker: RoomActorMaintenanceWorker
+    let roomMaintenanceWorkers: [RoomActorMaintenanceWorker]
     let controlPlaneHousekeepingWorker: ControlPlaneHousekeepingWorker
     let accountNotificationWorker: AccountNotificationWorker
 
@@ -66,8 +66,27 @@ struct GatewayMaintenanceAssembly {
         )
         // 房间日志保留：permanent 计入全部回执，window 只计入窗口内回执；
         // 缺少回执的当前成员始终保护历史，裁剪下界告知返回客户端历史不完整。
-        let roomMaintenanceWorker = RoomActorMaintenanceWorker(scanner: PostgresRoomMaintenanceScanner(database: maintenanceDatabase),
-            invoker: RoomRefMaintenanceInvoker(directory: actorDirectory), callTimeout: callTimeout.duration)
+        let hostedShardIDs = prepared.roomOwners.actorConfiguration.allowedShards.isEmpty
+            ? Set([configuration.fixedStorage.room.shardID])
+            : prepared.roomOwners.actorConfiguration.allowedShards
+        var seenRoomDBURLs: Set<String> = []
+        var roomMaintenanceWorkers: [RoomActorMaintenanceWorker] = []
+        for roomShard in configuration.fixedStorage.rooms where hostedShardIDs.contains(roomShard.shardID) {
+            guard seenRoomDBURLs.insert(roomShard.databaseURL).inserted else { continue }
+            let roomMaintenanceDB = topology.database(forURL: roomShard.databaseURL, preferredRole: .maintenance)
+            roomMaintenanceWorkers.append(RoomActorMaintenanceWorker(
+                scanner: PostgresRoomMaintenanceScanner(database: roomMaintenanceDB),
+                invoker: RoomRefMaintenanceInvoker(directory: actorDirectory),
+                callTimeout: callTimeout.duration
+            ))
+        }
+        if roomMaintenanceWorkers.isEmpty {
+            roomMaintenanceWorkers.append(RoomActorMaintenanceWorker(
+                scanner: PostgresRoomMaintenanceScanner(database: maintenanceDatabase),
+                invoker: RoomRefMaintenanceInvoker(directory: actorDirectory),
+                callTimeout: callTimeout.duration
+            ))
+        }
         let controlPlaneHousekeepingWorker = ControlPlaneHousekeepingWorker(
             store: PostgresControlPlaneHousekeepingStore(database: maintenanceDatabase),
             idempotencyRetention: TimeInterval(configuration.idempotencyRetentionSeconds)
@@ -101,7 +120,7 @@ struct GatewayMaintenanceAssembly {
             revokedDeviceProjectionCleanupWorker: revokedDeviceProjectionCleanupWorker,
             moderationAuditRetentionWorker: moderationAuditRetentionWorker,
             mediaRetentionWorker: mediaRetentionWorker,
-            roomMaintenanceWorker: roomMaintenanceWorker,
+            roomMaintenanceWorkers: roomMaintenanceWorkers,
             controlPlaneHousekeepingWorker: controlPlaneHousekeepingWorker,
             accountNotificationWorker: AccountNotificationWorker(
                 store: PostgresAccountNotificationStore(database: maintenanceDatabase),

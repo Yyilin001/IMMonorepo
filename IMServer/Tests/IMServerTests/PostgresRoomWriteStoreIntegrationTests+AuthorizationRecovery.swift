@@ -43,7 +43,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             func snapshot() async throws -> [String] {
                 var rows: [String] = []
                 for name in ["account_disables", "user_direct_send_policy_versions", "public_user_profiles", "public_profile_update_outbox",
-                    "auth_devices", "device_refresh_sessions", "device_access_tokens", "device_revocation_events"] {
+                    "auth_devices", "device_refresh_sessions", "device_revocation_events"] {
                     guard let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self) else { throw CancellationError() }
                     rows.append(row.value)
                 }
@@ -127,7 +127,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'head', (SELECT sequence FROM im.author_presentation_change_head WHERE singleton),
                         'devices', (SELECT count(*) FROM im.auth_devices),
                         'refresh', (SELECT count(*) FROM im.device_refresh_sessions),
-                        'access', (SELECT count(*) FROM im.device_access_tokens),
                         'revocations', (SELECT count(*) FROM im.device_revocation_events)
                     )::text AS value
                     """).first(decoding: StringValueRow.self)).value
@@ -182,7 +181,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.public_profile_update_outbox", on: sql) == 3)
             #expect(try await count("im.auth_devices", on: sql) == 0)
             #expect(try await count("im.device_refresh_sessions", on: sql) == 0)
-            #expect(try await count("im.device_access_tokens", on: sql) == 0)
             #expect(try await count("im.device_revocation_events", on: sql) == 0)
             await owners.shutdown()
         }

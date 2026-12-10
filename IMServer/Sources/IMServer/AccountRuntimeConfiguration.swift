@@ -80,10 +80,16 @@ public struct AccountRuntimeConfiguration: Sendable {
         guard databasePolicy.maximumConnectionsPerEventLoop >= 2 else {
             throw GatewayRuntimeConfigurationError.invalid("IM_DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP")
         }
-        fixedStorage = try .init(primaryURL: databaseURL,
+        let roomSelectors = try configuredRoomShardIDs(environment: environment)
+        let explicitUserBuckets = try configuredUserShardBuckets(environment: environment)
+        fixedStorage = try .init(
+            primaryURL: databaseURL,
             roomJSON: requiredEnvironmentValue("IM_ROOM_SHARD_STORES_JSON", environment: environment),
             userJSON: requiredEnvironmentValue("IM_USER_SHARD_STORES_JSON", environment: environment),
-            defaultRoomID: configuredRoomShardID(environment: environment))
+            directRoomShardIDs: roomSelectors.direct,
+            groupRoomShardIDs: roomSelectors.group,
+            defaultBuckets: explicitUserBuckets
+        )
         // The coordination and pair-route pools together have the same capacity as the primary pool.
         try databasePolicy.validateConnectionBudget(additionalConnections:
             databasePolicy.eventLoopThreads * databasePolicy.maximumConnectionsPerEventLoop)

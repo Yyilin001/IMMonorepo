@@ -93,10 +93,47 @@ struct PostgresRoomRecoveryTopologyTests {
                 ALTER TABLE \(unsafeRaw: schema).rooms
                 DISABLE TRIGGER rooms_recovery_fence
                 """).run()
-            await #expect(throws: SchemaReadinessError.unavailableTable(schema + ".room_recovery_topology[fence]")) {
+            await #expect(throws: SchemaReadinessError.unavailableTable(schema + ".messages[direct-event-source]")) {
                 try await SchemaReadiness.verify(database: database, schema: schema)
             }
         }
+    }
+
+    @Test("multi-shard merge clamps watermark to minimum hasMore shard so filtered rows never skip active rooms")
+    func multiShardPaginationWatermarkDoesNotSkipRooms() throws {
+        func roomID(_ suffix: String) throws -> RoomID {
+            let uuid = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000\(suffix)"))
+            return RoomID(uuid: uuid)
+        }
+        func entry(_ id: RoomID) throws -> UserRoomDirectoryEntry {
+            try .init(roomID: id, roomKind: .direct, viewerMembershipRevision: 1, ownerEpoch: 1)
+        }
+
+        let r0001 = try roomID("0001")
+        let r0002 = try roomID("0002")
+        let r0003 = try roomID("0003")
+        let r0010 = try roomID("0010")
+
+        // Page 1 (after: nil, limit: 3):
+        // DB1 scanned up through 0002 (with 0002 filtered out) and still has more rows (0003).
+        // DB2 returned 0010 and has no more rows.
+        let page1DB1 = UserRoomDirectorySlice(entries: [try entry(r0001)], scannedThrough: r0002, hasMore: true)
+        let page1DB2 = UserRoomDirectorySlice(entries: [try entry(r0010)], scannedThrough: r0010, hasMore: false)
+        let mergedPage1 = PostgresRoomRecoveryTopology.mergeSlices([page1DB1, page1DB2], limit: 3)
+
+        #expect(mergedPage1.entries.map(\.roomID) == [r0001])
+        #expect(mergedPage1.scannedThrough == r0002)
+        #expect(mergedPage1.hasMore)
+
+        // Page 2 (after: 0002, limit: 3):
+        // DB1 returns 0003; DB2 returns deferred 0010. Neither room is skipped.
+        let page2DB1 = UserRoomDirectorySlice(entries: [try entry(r0003)], scannedThrough: r0003, hasMore: false)
+        let page2DB2 = UserRoomDirectorySlice(entries: [try entry(r0010)], scannedThrough: r0010, hasMore: false)
+        let mergedPage2 = PostgresRoomRecoveryTopology.mergeSlices([page2DB1, page2DB2], limit: 3)
+
+        #expect(mergedPage2.entries.map(\.roomID) == [r0003, r0010])
+        #expect(mergedPage2.scannedThrough == r0010)
+        #expect(!mergedPage2.hasMore)
     }
 }
 

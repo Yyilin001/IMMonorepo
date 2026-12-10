@@ -81,7 +81,7 @@ public struct PasswordLifecycleService: PasswordLifecycleManaging {
         let handle = try canonicalAccountHandle(accountHandle)
         guard let user = expected.userID.uuidValue else { throw PasswordLifecycleError.unavailable }
         try Task.checkCancellation()
-        try await database.transaction { transaction in
+        let revokedDeviceIDs: [UUID]? = try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw PasswordLifecycleError.unavailable }
             try await sql.raw("SELECT pg_advisory_xact_lock(hashtextextended(\(bind: "account-state:" + user.uuidString), 0))").run()
             try await lockPasswordAttempts(sql, handle: handle)
@@ -90,21 +90,32 @@ public struct PasswordLifecycleService: PasswordLifecycleManaging {
                   expectedRecoveryHMAC.map({ $0 == row.recoveryHMAC }) ?? true,
                   try await sql.raw("SELECT 1 FROM im.account_disables WHERE user_id = \(bind: user)").first() == nil,
                   try await sql.raw("SELECT 1 FROM im.special_accounts WHERE account_user_id = \(bind: user) AND status = 'active'").first() == nil else { throw PasswordLifecycleError.rejected }
+            let revokedIDs: [UUID]?
             if let newPasswordHash {
                 guard row.revision < Int64.max else { throw PasswordLifecycleError.unavailable }
                 try await sql.raw("UPDATE im.account_password_credentials SET password_hash = \(bind: newPasswordHash), credential_revision = credential_revision + 1, recovery_code_hmac = NULL WHERE user_id = \(bind: user)").run()
-                try await sql.raw("UPDATE im.auth_devices SET revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE user_id = \(bind: user)").run()
-                try await sql.raw("UPDATE im.device_access_tokens SET revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE user_id = \(bind: user)").run()
+                let revokedRows = try await sql.raw("UPDATE im.auth_devices SET revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE user_id = \(bind: user) RETURNING device_id").all(decoding: RevokedDeviceIDRow.self)
                 try await sql.raw("UPDATE im.device_refresh_sessions SET revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE user_id = \(bind: user)").run()
                 try await sql.raw("INSERT INTO im.device_revocation_events (user_id, device_id, created_at) SELECT user_id, device_id, clock_timestamp() FROM im.auth_devices WHERE user_id = \(bind: user) ON CONFLICT (device_id) DO NOTHING").run()
+                revokedIDs = revokedRows.map(\.deviceID)
             } else {
                 try await sql.raw("UPDATE im.account_password_credentials SET recovery_code_hmac = \(bind: recoveryHMAC) WHERE user_id = \(bind: user)").run()
+                revokedIDs = nil
             }
             try await sql.raw("DELETE FROM im.account_password_login_rate_limits WHERE account_handle = \(bind: handle)").run()
             // 此审计只记录有界的操作名称和不可解读的身份标识。
             try await sql.raw("INSERT INTO im.account_password_authentication_audit (event_id, outcome, user_id, device_id, occurred_at) VALUES (\(bind: UUID()), \(bind: newPasswordHash == nil ? "recovery_code_changed" : expectedRecoveryHMAC == nil ? "password_changed" : "password_recovered"), \(bind: user), \(bind: deviceID.uuidValue), clock_timestamp())").run()
+            return revokedIDs
+        }
+        if let revokedDeviceIDs {
+            SessionRevocationFloorCache.recordUserDevicesRevoked(userID: user, deviceIDs: revokedDeviceIDs)
         }
     }
+}
+
+private struct RevokedDeviceIDRow: Decodable {
+    let deviceID: UUID
+    enum CodingKeys: String, CodingKey { case deviceID = "device_id" }
 }
 
 private struct Credential: Decodable {

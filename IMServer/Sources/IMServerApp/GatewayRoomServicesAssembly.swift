@@ -35,22 +35,42 @@ struct GatewayRoomServicesAssembly {
                 projectionDelivery: projection.userShardProjectionDelivery), databaseWorkAdmission: frontdoor.databaseWorkAdmission)
         let groupEventLog = RoomRefGroupEventLogClient(rooms: roomQueries)
         let forwardPort = RoomRefForwardPort(directory: actorDirectory)
-        let database = topology.database
-        let importRouting = ResourceForwardImportRouting(shardID: roomOwners.shard, database: database)
         let pair = ActorForwardPairPort { try await actors.forwardPair($0, deadline: $1) }
-        // 资源跨房间复制与跨归属方转发都通过 Actor 命令和持久作业完成。
-        let forwardMessages = try ActorForwardingCoordinator(shardID: roomOwners.shard,
-            directory: projection.roomShardRouter,
-            pair: pair,
-            crossOwner: ActorCrossOwnerForwardService(shardID: roomOwners.shard, receipts: PostgresForwardReceiptStore(database: database),
-                jobs: PostgresForwardDeliveryStore(database: database),
+        var importRoutingByShard: [String: ResourceForwardImportRouting] = [:]
+        var pairsByShard: [String: ActorForwardPairPort] = [:]
+        var crossOwnersByShard: [String: any CrossOwnerForwarding] = [:]
+        for roomShard in configuration.fixedStorage.rooms {
+            let shardDatabase = topology.roomDatabase(for: roomShard, preferredRole: .foreground)
+            importRoutingByShard[roomShard.shardID] = ResourceForwardImportRouting(
+                shardID: roomShard.shardID,
+                database: shardDatabase
+            )
+            pairsByShard[roomShard.shardID] = pair
+            crossOwnersByShard[roomShard.shardID] = try ActorCrossOwnerForwardService(
+                shardID: roomShard.shardID,
+                receipts: PostgresForwardReceiptStore(database: shardDatabase),
+                jobs: PostgresForwardDeliveryStore(database: shardDatabase),
                 sourceCommand: { try await forwardPort.execute($0, deadline: $1) },
-                deadline: { .now + callTimeout.duration }),
+                deadline: { .now + callTimeout.duration }
+            )
+        }
+        let configuredShardIDs = Set(configuration.fixedStorage.rooms.map(\.shardID))
+        let importRoutingMap = importRoutingByShard
+        // 资源跨房间复制与跨归属方转发都通过 Actor 命令和持久作业完成。
+        let forwardMessages = try ActorForwardingCoordinator(
+            shardIDs: configuredShardIDs,
+            directory: projection.roomShardRouter,
+            pairs: pairsByShard,
+            crossOwners: crossOwnersByShard,
             requiresImport: { actor, operation, source, target, route in
-                try await importRouting.requiresImport(actor: actor, operation: operation,
+                guard let routing = importRoutingMap[route.shardID] else {
+                    throw RoomShardStorageRegistryError.unknownShardID
+                }
+                return try await routing.requiresImport(actor: actor, operation: operation,
                     source: source, target: target, route: route)
             },
-            deadline: { .now + callTimeout.duration })
+            deadline: { .now + callTimeout.duration }
+        )
         return .init(
             callTimeout: callTimeout,
             roomQueries: roomQueries,

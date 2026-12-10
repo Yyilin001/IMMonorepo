@@ -1300,9 +1300,6 @@ def main():
                     sql = """SELECT
                         (SELECT count(*) FROM im.auth_devices),
                         (SELECT count(*) FROM im.auth_devices WHERE revoked_at IS NOT NULL),
-                        (SELECT count(*) FROM im.device_access_tokens t
-                         JOIN im.auth_devices d USING (device_id)
-                         WHERE d.revoked_at IS NOT NULL AND t.revoked_at IS NULL),
                         (SELECT count(*) FROM im.device_refresh_sessions s
                          JOIN im.auth_devices d USING (device_id)
                          WHERE d.revoked_at IS NOT NULL AND s.revoked_at IS NULL),
@@ -1315,7 +1312,7 @@ def main():
                     # three transport reconnects must reuse that one App device.
                     expected_devices = 5 + (6 if args.gateway else 3 if args.app_ui else 0) + (2 if args.headless_app else 0) + 2 * int(args.app_ack_cut) + (3 if args.current_logout else 0) + 2 * int(args.interrupted_issuance) + int(args.load_credentials) + 3 * int(args.private_hint) + int(args.private_hint and args.multi_gateway) + int(args.room_recovery_scale is not None) + int(args.room_recovery_membership_race) + int(args.room_recovery_app_reconnect)
                     expected_revoked = 1 + (2 if args.gateway else 1 if args.app_ui else 0) + int(args.headless_app) + (3 if args.current_logout else 0) + int(args.interrupted_issuance) + int(args.load_credentials)
-                    assert persisted == '{}|{}|0|0|{}'.format(expected_devices, expected_revoked, expected_revoked), persisted
+                    assert persisted == '{}|{}|0|{}'.format(expected_devices, expected_revoked, expected_revoked), persisted
                     if args.room_recovery_app_reconnect:
                         scale_user = str(uuid.UUID(scale_auth['user']))
                         reconnect_devices = subprocess.check_output(['psql', '-X', '-A', '-t', *database_arguments,
@@ -1394,7 +1391,7 @@ def main():
                         assert targets <= total <= targets + app_compensations, operations
                         assert other_kinds == active_targets == 0, operations
                         (output / 'logout-journal.log').write_text('PASS revocation journal total/unique targets/other kinds/active targets: ' + operations + '; independent App compensation may add an operation but no duplicate device event\n')
-                    (output / 'persistence.log').write_text('PASS persisted device/revocation/active-access/active-refresh/event counts: ' + persisted + '\n')
+                    (output / 'persistence.log').write_text('PASS persisted device/revocation/active-refresh/event counts: ' + persisted + '\n')
                     if args.interrupted_issuance:
                         assert interruption['failure'] is None, interruption['failure']
                         assert interruption['issueTerminations'] == interruption['cancelTerminations'] == interruption['cancelReplays'] == 1
@@ -1405,11 +1402,10 @@ def main():
                             (SELECT count(*) FROM im.auth_devices WHERE device_id = '{0}'::uuid AND revoked_at IS NOT NULL),
                             (SELECT count(*) FROM im.device_registration_cancellations WHERE device_id = '{0}'::uuid AND cancelled_at IS NOT NULL),
                             (SELECT count(*) FROM im.device_revocation_events WHERE device_id = '{0}'::uuid),
-                            (SELECT count(*) FROM im.device_access_tokens WHERE device_id = '{0}'::uuid AND revoked_at IS NULL),
                             (SELECT count(*) FROM im.device_refresh_sessions WHERE device_id = '{0}'::uuid AND revoked_at IS NULL)""".format(target)
                         observed = subprocess.check_output(['psql', '-X', '-A', '-t', *database_arguments,
                             '-d', 'im_live_account', '-v', 'ON_ERROR_STOP=1', '-c', interrupted_sql], env=environment, text=True).strip()
-                        assert observed == '2|1|1|1|0|0', observed
+                        assert observed == '2|1|1|1|0', observed
                         (output / 'interrupted-issuance.log').write_text('PASS actual App terminated twice before response forwarding; Keychain proof matched on both cold cancellation requests; one revocation event; new login uses a new device: ' + observed + '\n')
                     print('PASS: selected real HTTPS account tests and persisted device/HTTP effects.', flush=True)
             finally:

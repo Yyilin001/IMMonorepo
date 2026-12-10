@@ -94,15 +94,15 @@ assert_scalar() {
 # remote-device security metadata. Counts include views and application-only
 # triggers; retired ledgers must remain absent rather than be recreated.
 assert_scalar 'im relation count' \
-  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '156'
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '153'
 assert_scalar 'unused Room Core writer authority' \
-  "SELECT count(*) FROM im.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
+  "SELECT count(*) FROM im.room_core_writer" '0'
 assert_scalar 'im index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '377'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '370'
 assert_scalar 'im application trigger count' \
-  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '54'
+  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '53'
 assert_scalar 'im function count' \
-  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '42'
+  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '41'
 assert_scalar 'fresh CDC source checkpoint' \
   "SELECT count(*) FROM im.room_dispatch_cdc_checkpoint WHERE singleton AND snapshot_lsn IS NULL" '1'
 
@@ -316,7 +316,8 @@ for retired_table in \
   room_pinned_message_operations group_announcement_operations \
   group_permission_operations group_role_operations \
   message_edit_operations message_withdrawal_operations message_reaction_operations \
-  resource_storage_migrations
+  resource_storage_migrations \
+  device_access_tokens user_live_presence_leases user_sync_wake_outbox
 do
   psql -c "CREATE TABLE im.${retired_table} (operation_id UUID PRIMARY KEY)" >/dev/null
   test "$(current_schema_contract)" = 'f'

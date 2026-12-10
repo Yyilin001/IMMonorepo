@@ -6,7 +6,7 @@ import IMActorApplication
 import IMServer
 import IMServerInfrastructure
 
-/// Ingress nodes have no room writer. A hosting node owns the room resources and forwarding executor together.
+/// Ingress nodes have no room writer. A hosting node owns the room resources and forwarding executor for each hosted shard.
 struct GatewayRoomOwnerAssembly {
     struct Hosted {
         let resources: RoomServerOwnerResources
@@ -14,7 +14,11 @@ struct GatewayRoomOwnerAssembly {
     }
     let actorConfiguration: RoomActorApplicationConfiguration
     let shard: String
-    let hosted: Hosted?
+    let hostedByShard: [String: Hosted]
+
+    var hosted: Hosted? {
+        hostedByShard[shard] ?? hostedByShard.keys.sorted().first.flatMap { hostedByShard[$0] }
+    }
 
     static func build(
         configuration: GatewayRuntimeConfiguration,
@@ -25,44 +29,54 @@ struct GatewayRoomOwnerAssembly {
         directSendPolicyCache: DirectSendPolicyCache,
         directRoomLogAppendStageMetrics: DirectRoomLogAppendStageMetrics
     ) throws -> Self {
-        let database = topology.database
+        let controlDatabase = topology.database
         let directSendControlPool = topology.directSendControlPool
-        let storage = configuration.fixedStorage.room
-        let shard = storage.shardID
+        let sortedAllowed = actorConfiguration.allowedShards.sorted()
+        let primaryShard = sortedAllowed.first ?? configuration.fixedStorage.room.shardID
         if actorConfiguration.isSingleCoreIngress {
-            return .init(actorConfiguration: actorConfiguration, shard: shard, hosted: nil)
+            return .init(actorConfiguration: actorConfiguration, shard: primaryShard, hostedByShard: [:])
         }
-        guard let sendDatabase = topology.messageWriteDatabase else { throw RoomWriteStoreError.corruptPersistenceState }
         let durableSchedulingConfiguration = configuration.durableSendSchedulingConfiguration()
-        let membershipIdentities = PostgresMembershipIdentitySnapshotValidator(database: database)
-        let invitationIdentities = PostgresGroupInvitationIdentityReader(database: database)
-        let write = PostgresRoomWriteStore(database: database,
-            strangerMessagePolicy: configuration.strangerMessagePolicy,
-            contentReviewMode: configuration.contentReviewMode,
-            directSendPolicyCache: directSendPolicyCache,
-            appendStageMetrics: directRoomLogAppendStageMetrics)
-            .usingControlDatabase(directSendControlPool.database)
-        let resourcesForOwner = try RoomServerOwnerResources(database: database, initializationDatabase: topology.initializationControlDatabase,
-            sendDatabase: sendDatabase, writes: write,
-            membershipIdentities: membershipIdentities, invitationIdentities: invitationIdentities,
-            invitationSecretIssuer: configuration.groupInviteSecretIssuer,
-            receiptProjectionDelivery: userShardProjectionDelivery,
-            capacityProfile: configuration.capacityProfile, messageLimits: configuration.messageLimits,
-            maximumEditBytes: configuration.messageLimits.maxUTF8Bytes,
-            contentReviewMode: configuration.contentReviewMode,
-            queryBatchConfiguration: .init(),
-            receiptBatchConfiguration: .init(maximumBatchSize: configuration.readReceiptBatchSize,
-                maximumDelay: .milliseconds(configuration.readReceiptBatchMaximumDelayMilliseconds),
-                maximumInFlightBatches: configuration.readReceiptBatchMaximumInFlightBatches,
-                maximumPendingRequests: configuration.readReceiptBatchMaximumPendingRequests),
-            databaseWorkAdmission: databaseWorkAdmission,
-            committedMessageObserver: nil,
-            maximumActiveRooms: actorConfiguration.runtime.maximumActiveRooms,
-            maximumRoomSubscriptionBindings: actorConfiguration.runtime.maximumActiveRooms * actorConfiguration.realtimePeers.count,
-            durableSendSchedulingConfiguration: durableSchedulingConfiguration)
-        let forwardPair = ActorForwardPairDomainExecutor(database: database, write: write,
-            capacityProfile: configuration.capacityProfile, limits: configuration.messageLimits,
-            databaseWorkAdmission: databaseWorkAdmission)
-        return .init(actorConfiguration: actorConfiguration, shard: shard, hosted: .init(resources: resourcesForOwner, forwardPair: forwardPair))
+        let membershipIdentities = PostgresMembershipIdentitySnapshotValidator(database: controlDatabase)
+        let invitationIdentities = PostgresGroupInvitationIdentityReader(database: controlDatabase)
+        var hostedByShard: [String: Hosted] = [:]
+        for hostedShardID in sortedAllowed {
+            guard let shardStorage = configuration.fixedStorage.roomsByID[hostedShardID],
+                  let sendDatabase = topology.roomMessageWriteDatabase(for: shardStorage) else {
+                throw RoomWriteStoreError.corruptPersistenceState
+            }
+            let shardDatabase = topology.roomDatabase(for: shardStorage, preferredRole: .foreground)
+            let initializationDatabase = topology.roomInitializationDatabase(for: shardStorage)
+            let write = PostgresRoomWriteStore(database: shardDatabase,
+                strangerMessagePolicy: configuration.strangerMessagePolicy,
+                contentReviewMode: configuration.contentReviewMode,
+                directSendPolicyCache: directSendPolicyCache,
+                appendStageMetrics: directRoomLogAppendStageMetrics)
+                .usingControlDatabase(directSendControlPool.database)
+            let resourcesForOwner = try RoomServerOwnerResources(database: shardDatabase,
+                initializationDatabase: initializationDatabase,
+                sendDatabase: sendDatabase, writes: write,
+                membershipIdentities: membershipIdentities, invitationIdentities: invitationIdentities,
+                invitationSecretIssuer: configuration.groupInviteSecretIssuer,
+                receiptProjectionDelivery: userShardProjectionDelivery,
+                capacityProfile: configuration.capacityProfile, messageLimits: configuration.messageLimits,
+                maximumEditBytes: configuration.messageLimits.maxUTF8Bytes,
+                contentReviewMode: configuration.contentReviewMode,
+                queryBatchConfiguration: .init(),
+                receiptBatchConfiguration: .init(maximumBatchSize: configuration.readReceiptBatchSize,
+                    maximumDelay: .milliseconds(configuration.readReceiptBatchMaximumDelayMilliseconds),
+                    maximumInFlightBatches: configuration.readReceiptBatchMaximumInFlightBatches,
+                    maximumPendingRequests: configuration.readReceiptBatchMaximumPendingRequests),
+                databaseWorkAdmission: databaseWorkAdmission,
+                committedMessageObserver: nil,
+                maximumActiveRooms: actorConfiguration.runtime.maximumActiveRooms,
+                maximumRoomSubscriptionBindings: actorConfiguration.runtime.maximumActiveRooms * actorConfiguration.realtimePeers.count,
+                durableSendSchedulingConfiguration: durableSchedulingConfiguration)
+            let forwardPair = ActorForwardPairDomainExecutor(database: shardDatabase, write: write,
+                capacityProfile: configuration.capacityProfile, limits: configuration.messageLimits,
+                databaseWorkAdmission: databaseWorkAdmission)
+            hostedByShard[hostedShardID] = .init(resources: resourcesForOwner, forwardPair: forwardPair)
+        }
+        return .init(actorConfiguration: actorConfiguration, shard: primaryShard, hostedByShard: hostedByShard)
     }
 }

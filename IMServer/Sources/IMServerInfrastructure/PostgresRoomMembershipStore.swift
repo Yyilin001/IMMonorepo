@@ -131,6 +131,7 @@ enum PostgresRoomMembershipStore {
               admission.eligibleMemberCount >= 0
         else { throw RoomMembershipStoreError.corruptPersistenceState }
         let nextEligibleCount: Int
+        var resultingCapacityClass = room.capacityClass
         switch command.action {
         case .add:
             let targetIsActive = if let identitySnapshot {
@@ -143,11 +144,16 @@ enum PostgresRoomMembershipStore {
             }
             guard currentTarget == nil else { return .targetAlreadyMember }
             nextEligibleCount = admission.eligibleMemberCount + 1
-            let modeMaximum = GroupCapacityPolicy().maximumMembers(for: room.capacityClass)
-            guard nextEligibleCount <= modeMaximum else { return .memberLimitReached }
+            guard let resolvedCapacity = GroupCapacityPolicy().resolvedCapacityClass(
+                current: room.capacityClass,
+                nextMemberCount: nextEligibleCount
+            ) else {
+                return .memberLimitReached
+            }
             guard nextEligibleCount <= capacityProfile.limits.maxEligibleMembers else {
                 return .rateLimited(retryAfterSeconds: capacityProfile.limits.retryAfterSeconds)
             }
+            resultingCapacityClass = resolvedCapacity
         case .remove:
             guard let currentTarget else { return .targetNotMember }
             // 结构群主必须先转让所有权，角色投影不能绕过此边界。
@@ -169,7 +175,10 @@ enum PostgresRoomMembershipStore {
 
         // 以与操作和事件写入相同的精度解码；保持原始 Date 绑定。
         guard let timestamp = try await sql.raw("""
-            UPDATE im.rooms SET room_sequence = \(bind: nextSequence), membership_revision = \(bind: nextRevision)
+            UPDATE im.rooms
+            SET room_sequence = \(bind: nextSequence),
+                membership_revision = \(bind: nextRevision),
+                capacity_class = \(bind: resultingCapacityClass.rawValue)
             WHERE room_id = \(bind: roomID)
             RETURNING \(bind: now)::timestamptz AS created_at
             """).first(decoding: MembershipCommittedTimestampRow.self) else {
@@ -202,7 +211,7 @@ enum PostgresRoomMembershipStore {
         membershipWire.membershipRevision = try persistenceUnsigned(nextRevision, invalid: RoomMembershipStoreError.corruptPersistenceState)
         membershipWire.ownerUserID = group.ownerUserID.wireBytes
         membershipWire.title = group.title
-        membershipWire.capacityClass = RealtimeWirePrimitivesCodec.encode(capacityClass: room.capacityClass)
+        membershipWire.capacityClass = RealtimeWirePrimitivesCodec.encode(capacityClass: resultingCapacityClass)
         membershipWire.createdAtMs = groupCreatedAtMilliseconds
         membershipWire.roomSequence = try persistenceUnsigned(nextSequence, invalid: RoomMembershipStoreError.corruptPersistenceState)
         membershipWire.actorUserID = actorID.wireBytes
@@ -219,13 +228,29 @@ enum PostgresRoomMembershipStore {
             VALUES (\(bind: eventUUID), \(bind: roomID), \(bind: nextSequence), 'membership_changed', \(bind: actorID),
                     \(bind: roomPayloadBytes), \(bind: nextRevision), \(bind: now))
             """).run()
-        // 公共成员变化已写入房间日志；只给受影响用户发送个人状态，移除后仍能收到。
-        try await sql.raw("""
-            INSERT INTO im.user_state_event_outbox
-                (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
-            SELECT event_id, \(bind: targetID), 'membership', \(bind: personalPayloadBytes), created_at, created_at, room_id
-            FROM im.room_events WHERE event_id = \(bind: eventUUID)
-            """).run()
+        // 公共成员变化已写入房间日志；常规变更只给受影响用户发送个人状态，
+        // 当群聊从 standard 升级为 large（<= 501 人）时，一次性给全部活跃成员下发升级后的 membership 状态，
+        // 避免 CDC 因房间已变更为 large 而跳过对原 500 名成员的投递。
+        let promotedToLarge = room.capacityClass == .standard && resultingCapacityClass == .large
+        if promotedToLarge {
+            try await sql.raw("""
+                INSERT INTO im.user_state_event_outbox
+                    (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
+                SELECT e.event_id, m.user_id, 'membership', \(bind: personalPayloadBytes), e.created_at, e.created_at, e.room_id
+                FROM im.room_events e
+                JOIN im.room_memberships m
+                  ON m.room_id = e.room_id AND m.left_revision IS NULL
+                WHERE e.event_id = \(bind: eventUUID)
+                ON CONFLICT (source_event_id, user_id, projection_kind) DO NOTHING
+                """).run()
+        } else {
+            try await sql.raw("""
+                INSERT INTO im.user_state_event_outbox
+                    (source_event_id, user_id, projection_kind, payload, created_at, next_attempt_at, source_room_id)
+                SELECT event_id, \(bind: targetID), 'membership', \(bind: personalPayloadBytes), created_at, created_at, room_id
+                FROM im.room_events WHERE event_id = \(bind: eventUUID)
+                """).run()
+        }
         if writeOperationLedger {
         try await sql.raw("""
             INSERT INTO im.room_membership_operations

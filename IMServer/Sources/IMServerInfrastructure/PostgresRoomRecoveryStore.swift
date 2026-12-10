@@ -154,9 +154,16 @@ extension PostgresRoomRecoveryStore {
     package func roomsWithTopology(actorUserID: UserID, after: RoomID?, limit: Int,
                                    shardID: String) async throws
         -> (slice: UserRoomDirectorySlice, generation: UUID) {
+        guard !shardID.isEmpty else { throw RoomRecoveryReadError.invalidRequest }
+        return try await roomsWithTopology(actorUserID: actorUserID, after: after, limit: limit, shardIDs: [shardID])
+    }
+
+    package func roomsWithTopology(actorUserID: UserID, after: RoomID?, limit: Int,
+                                   shardIDs: Set<String>) async throws
+        -> (slice: UserRoomDirectorySlice, generation: UUID) {
         guard limit > 0, limit <= 100, let actor = actorUserID.uuidValue,
               after == nil || after?.uuidValue != nil,
-              !shardID.isEmpty,
+              !shardIDs.isEmpty, shardIDs.allSatisfy({ !$0.isEmpty }),
               let sql = database as? any SQLDatabase else { throw RoomRecoveryReadError.invalidRequest }
         let predicate: SQLQueryString = if let after { "member.room_id > \(bind: try after.requireUUID())" } else { "TRUE" }
         let rows = try await sql.raw("""
@@ -195,7 +202,7 @@ extension PostgresRoomRecoveryStore {
             guard joined <= revision else { continue }
             guard let shard = row.roomShardID else { throw RoomShardRouteError.roomNotFound }
             let route = try RoomShardRoute(shardID: shard, epoch: epoch)
-            guard route.shardID == shardID else { continue }
+            guard shardIDs.contains(route.shardID) else { continue }
             entries.append(try .init(roomID: .init(uuid: roomID), roomKind: kind,
                 viewerMembershipRevision: UInt64(joined), ownerEpoch: UInt64(epoch)))
         }

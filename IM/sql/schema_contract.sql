@@ -343,11 +343,6 @@ AND EXISTS(SELECT 1 FROM pg_index i JOIN pg_class idx ON idx.oid=i.indexrelid JO
   AND am.amname='btree' AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL
   AND pg_get_indexdef(i.indexrelid,1,TRUE)='expires_at') AS ok
 
--- @check user_live_presence_leases.publication_contract
-SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='{{schema}}'
-AND table_name='user_live_presence_leases' AND column_name='publication_suppressed'
-AND udt_name='bool' AND is_nullable='NO' AND column_default='true') AS ok
-
 -- @check forward_plan_operations.contract
 SELECT NOT EXISTS (SELECT 1 FROM (VALUES ('actor_user_id','uuid'),('operation_id','uuid'),
     ('command_json','jsonb'),('progress_json','jsonb'),('resolved_json','jsonb'),('next_action_at','timestamptz')) expected(name,type)
@@ -1610,14 +1605,13 @@ WHERE table_schema = '{{schema}}'
   AND table_name = 'messages'
 
 -- @check user_sync_log[statement-projection-triggers]
-SELECT COUNT(*) = 3
+SELECT COUNT(*) = 2
     AND COUNT(*) FILTER (
         WHERE trigger_record.tgname IN (
             'user_sync_log_projection_effect_v4',
-            'user_sync_log_snapshot_v8_projection',
-            'user_sync_log_enqueue_wake'
+            'user_sync_log_snapshot_v8_projection'
         )
-    ) = 3 AS ok
+    ) = 2 AS ok
 FROM pg_trigger AS trigger_record
 JOIN pg_class AS relation
   ON relation.oid = trigger_record.tgrelid
@@ -1634,14 +1628,7 @@ SELECT 1 FROM (VALUES
 ('realtime_partition_leases','partition_id','int4'),
 ('realtime_partition_leases','lease_epoch','int8'),
 ('realtime_partition_leases','expires_at','timestamptz'),
-('realtime_partition_leases','updated_at','timestamptz'),
-('user_sync_wake_outbox','user_id','uuid'),
-('user_sync_wake_outbox','target_user_sequence','int8'),
-('user_sync_wake_outbox','revision','int8'),
-('user_sync_wake_outbox','state','text'),
-('user_sync_wake_outbox','attempt_count','int4'),
-('user_sync_wake_outbox','next_attempt_at','timestamptz'),
-('user_sync_wake_outbox','updated_at','timestamptz')
+('realtime_partition_leases','updated_at','timestamptz')
 ) expected(table_name,column_name,type_name)
 LEFT JOIN information_schema.columns actual ON actual.table_schema='{{schema}}'
 AND actual.table_name=expected.table_name AND actual.column_name=expected.column_name
@@ -1662,6 +1649,7 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_constraint c
     WHERE c.conrelid=to_regclass('{{schema}}' || '.realtime_partition_leases')
     AND c.convalidated AND NOT c.condeferrable AND pg_get_constraintdef(c.oid)=expected.definition)
 ) AND to_regclass('{{schema}}' || '.room_event_wake_outbox') IS NULL
+AND to_regclass('{{schema}}' || '.user_sync_wake_outbox') IS NULL
 AND to_regclass('{{schema}}' || '.realtime_gateway_leases') IS NULL
 AND to_regclass('{{schema}}' || '.realtime_interests') IS NULL
 AND NOT EXISTS (
@@ -1674,29 +1662,11 @@ AND actual.udt_name=expected.type_name AND actual.is_nullable='YES'
 WHERE actual.column_name IS NULL
 ) AND NOT EXISTS (
 SELECT 1 FROM (VALUES
-('realtime_partition_leases_pkey'),('user_sync_wake_outbox_pkey'),
-('user_sync_wake_claim_idx'),('user_sync_wake_expired_idx')
+('realtime_partition_leases_pkey')
 ) expected(index_name)
 WHERE NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
 JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{{schema}}' AND c.relname=expected.index_name
 AND i.indisvalid AND i.indisready)
-) AND NOT EXISTS (
-SELECT 1 FROM (VALUES
-('user_sync_log','user_sync_log_enqueue_wake')
-) expected(table_name,trigger_name)
-WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t
-WHERE t.tgrelid=to_regclass('{{schema}}' || '.' || expected.table_name)
-AND t.tgname=expected.trigger_name AND t.tgtype=4
-AND ((expected.table_name='user_sync_log' AND t.tgenabled='O')
-  OR (expected.table_name<>'user_sync_log' AND t.tgenabled IN('O','A','D')))
-AND NOT t.tgisinternal)
-) AND NOT EXISTS (
-SELECT 1 FROM (VALUES
-('enqueue_user_sync_wake','{{sha256:enqueue_user_sync_wake}}')
-) expected(function_name,body_digest)
-WHERE NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-WHERE n.nspname='{{schema}}' AND p.proname=expected.function_name
-AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}' || '.', 'im.'),'UTF8')),'hex')=expected.body_digest)
 ) AS ok
 
 -- @check realtime_partition_leases[fixed-seed]
@@ -1706,7 +1676,7 @@ FROM {{schema}}.realtime_partition_leases
 -- @check room_core_writer[lease-authority]
 SELECT NOT EXISTS (
     SELECT 1 FROM (VALUES
-        ('room_core_writer','singleton','bool','NO'),
+        ('room_core_writer','room_shard_id','text','NO'),
         ('room_core_writer','epoch','int8','NO'),
         ('room_core_writer','host_id','text','YES'),
         ('room_core_writer','incarnation','uuid','YES'),
@@ -1719,6 +1689,10 @@ SELECT NOT EXISTS (
         AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
             (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
     WHERE actual.column_name IS NULL
+) AND EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid=to_regclass('{{schema}}.room_core_writer')
+      AND conname='room_core_writer_shard_id_check' AND convalidated
 ) AND EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid=to_regclass('{{schema}}.room_core_writer')

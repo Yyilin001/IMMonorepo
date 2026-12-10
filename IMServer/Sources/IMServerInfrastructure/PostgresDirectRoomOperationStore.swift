@@ -6,29 +6,83 @@ import IMActorContracts
 import IMCore
 import SQLKit
 
-/// Durable control handoff to the fixed owner. A processing operation can be
+/// Durable control handoff to the deterministic shard owner. A processing operation can be
 /// closed only by the owner's submit/close lock, never by a missing local row.
 public struct PostgresDirectRoomOperationStore: Sendable {
     private let database: any Database
     private let routes: any DirectRoomShardRouting
-    private let roomShardID: String
+    private let roomShardIDs: [String]
     private let bootstrap: ActorCreationBootstrapPort
-    public init(database: any Database, routes: any DirectRoomShardRouting,
-        roomShardID: String, bootstrap: ActorCreationBootstrapPort) throws {
+
+    public init(
+        database: any Database,
+        routes: any DirectRoomShardRouting,
+        roomShardIDs: [String],
+        bootstrap: ActorCreationBootstrapPort
+    ) throws {
+        guard (1...64).contains(roomShardIDs.count) else {
+            throw RoomShardRouteError.invalidRoute
+        }
+        var seen = Set<String>()
+        var normalized: [String] = []
+        normalized.reserveCapacity(roomShardIDs.count)
+        for shardID in roomShardIDs {
+            let validated = try RoomShardRoute(shardID: shardID, epoch: 0).shardID
+            guard seen.insert(validated).inserted else {
+                throw RoomShardRouteError.invalidRoute
+            }
+            normalized.append(validated)
+        }
         self.database = database
         self.routes = routes
-        self.roomShardID = try RoomShardRoute(shardID: roomShardID, epoch: 0).shardID
+        self.roomShardIDs = normalized
         self.bootstrap = bootstrap
     }
+
+    public init(
+        database: any Database,
+        routes: any DirectRoomShardRouting,
+        roomShardID: String,
+        bootstrap: ActorCreationBootstrapPort
+    ) throws {
+        try self.init(database: database, routes: routes, roomShardIDs: [roomShardID], bootstrap: bootstrap)
+    }
+
+    public static func deterministicDirectRoomShardID(
+        actorUserID: UserID,
+        targetUserID: UserID,
+        candidates: [String]
+    ) throws -> String {
+        guard !candidates.isEmpty,
+              let actorUUID = UUID(uuidString: actorUserID.rawValue),
+              let targetUUID = UUID(uuidString: targetUserID.rawValue)
+        else {
+            throw RoomShardRouteError.corruptPersistenceState
+        }
+        if candidates.count == 1 {
+            return candidates[0]
+        }
+        let actorLower = actorUUID.uuidString.lowercased()
+        let targetLower = targetUUID.uuidString.lowercased()
+        let (lower, higher) = actorLower < targetLower ? (actorLower, targetLower) : (targetLower, actorLower)
+        let hash = FixedShardSources.sha256BigEndianUInt64("im-direct-room-shard-v1\0" + lower + ":" + higher)
+        return candidates[Int(hash % UInt64(candidates.count))]
+    }
+
     public func submit(_ command: DirectRoomOperationCommand, now: Date = Date(),
         deadline: ContinuousClock.Instant) async throws -> DirectRoomOperationResult {
         let request = try DirectRoomOperationRecoveryRequest(identity: command.identity,
             fingerprint: command.fingerprint, action: .query)
+        let proposedShardID = try Self.deterministicDirectRoomShardID(
+            actorUserID: command.actorUserID,
+            targetUserID: command.targetUserID,
+            candidates: roomShardIDs
+        )
         // Pair routing is the existing control authority; the frozen placement
         // is written before owner I/O and cannot change after an uncertain call.
         return try await routes.withDirectPairRoute(actorUserID: command.actorUserID,
             targetUserID: command.targetUserID,
-            proposedShardID: roomShardID, deadline: deadline) { route in
+            proposedShardID: proposedShardID, deadline: deadline) { route in
             let preparation: Preparation = try await database.transaction { tx in
                 let sql=try sqlDatabase(tx); try await lock(request.identity,sql:sql)
                 if let row=try await read(request.identity,sql:sql) {
@@ -59,6 +113,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
             return (result,try openedRoom(result,request:request))
         }.mirrored(by:self,request:request)
     }
+
     public func recover(_ request: DirectRoomOperationRecoveryRequest, now: Date = Date(),
         deadline: ContinuousClock.Instant) async throws -> DirectRoomOperationResult {
         let preparation: Preparation = try await database.transaction { tx in
@@ -90,6 +145,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
             return try await mirror(result,request:request)
         }
     }
+
     fileprivate func mirror(_ result: DirectRoomOperationResult, request: DirectRoomOperationRecoveryRequest) async throws -> DirectRoomOperationResult {
         guard case .receipt(let receipt)=result else {
             if case .unresolved=result { return .processing(try .init(identity:request.identity,fingerprint:request.fingerprint)) }
@@ -104,6 +160,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
             return .receipt(receipt)
         }
     }
+
     private enum Preparation:Sendable { case result(DirectRoomOperationResult),owner(RoomID,String,DirectRoomOperationCommand) }
 }
 private extension DirectRoomOperationResult {

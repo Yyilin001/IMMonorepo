@@ -84,6 +84,8 @@ enum IMAccountServerApp {
         let runtimeTasks = RuntimeTaskSupervisor()
         let passwordWorker = PasswordHashWorker()
         var roomActor: RoomActorApplication?
+        var accountWakeFanout: RealtimeFanoutDispatcher?
+        var accountWakeShardService: RealtimeShardService?
         var resourceProfileRuntime: ResourceProfilePresentationService?
         var resourceStorage: ResourceStorageAssembly?
         var stage = "account_composition"
@@ -166,11 +168,45 @@ enum IMAccountServerApp {
                     do { try await sleep(for: .seconds(60)) } catch { break }
                 }
             }
-            let roomDatabases: [String: any Database] = [storage.room.shardID: database]
-            let localUserRoute = try UserShardRoute(bucket: storage.user.bucket, observedRouterEpoch: 1)
-            let socialUserRegistry = try StaticUserShardStorageRegistry(locations: [
-                .init(bucket: storage.user.bucket, database: database, schema: storage.user.schema)
-            ])
+            var databasesByURL: [String: any Database] = [configuration.databaseURL: database]
+            let allExternalURLs = Set(storage.rooms.map(\.databaseURL) + storage.users.map(\.databaseURL))
+                .subtracting([configuration.databaseURL])
+                .sorted()
+            for (index, externalURL) in allExternalURLs.enumerated() {
+                let externalID = DatabaseID(string: "account-shard-pool-\(index)")
+                resources.databases.use(
+                    try postgresDatabaseConfiguration(url: externalURL, policy: configuration.databasePolicy),
+                    as: externalID
+                )
+                let externalPool = try EventLoopDatabasePool(
+                    databases: resources.databases, logger: logger,
+                    identifier: externalID, eventLoops: databaseEventLoops
+                )
+                for eventLoopDatabase in externalPool.eventLoopDatabases {
+                    try await PostgresSessionReadiness.verify(
+                        database: eventLoopDatabase,
+                        policy: configuration.databasePolicy
+                    )
+                }
+                try await SchemaReadiness.verify(database: externalPool.database)
+                databasesByURL[externalURL] = externalPool.database
+            }
+            var roomDatabases: [String: any Database] = [:]
+            var shardRouterEntries: [(shardID: String, databaseKey: String, database: any Database)] = []
+            for roomShard in storage.rooms {
+                guard let shardDB = databasesByURL[roomShard.databaseURL] else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                roomDatabases[roomShard.shardID] = shardDB
+                shardRouterEntries.append((roomShard.shardID, roomShard.databaseURL, shardDB))
+            }
+            let socialUserRegistry = try StaticUserShardStorageRegistry(locations: storage.users.map { userShard in
+                guard let userDB = databasesByURL[userShard.databaseURL] else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                return try .init(bucket: userShard.bucket, database: userDB, schema: userShard.schema)
+            })
+            let coLocatedControlBuckets = Set(storage.users.filter { $0.databaseURL == configuration.databaseURL }.map(\.bucket))
             // Partition the existing coordination budget N: the outer direct
             // pair-route transaction gets 1 dedicated connection per EventLoop;
             // all general and nested coordination work shares `.psql`'s N-1 budget.
@@ -183,37 +219,123 @@ enum IMAccountServerApp {
             for member in directPairRoutePool.eventLoopDatabases {
                 try await PostgresSessionReadiness.verify(database: member, policy: configuration.databasePolicy)
             }
-            let socialRouteFence=PostgresUserShardRouter(database: socialCoordinationPool.database, route: localUserRoute)
-            let socialProjectionDelivery=PostgresUserShardProjectionDelivery(registry:socialUserRegistry,routeFence:socialRouteFence,batchRouteFence:socialRouteFence,
-                coLocatedControlBuckets: [storage.user.bucket])
-            let bootstrapOwner = try RoomBootstrapDomainExecutor(shardID: storage.room.shardID,
-                direct: PostgresDirectMessagingStore(database: database, identityReader: PostgresDirectRoomIdentityReader(database: socialCoordinationPool.database), projectionDelivery: socialProjectionDelivery),
-                group: PostgresGroupMessagingStore(database: database), capacityProfile: configuration.capacityProfile)
-            let groupCreationBootstrap=ActorCreationBootstrapPort(execute:{ request,deadline in
-                guard ContinuousClock.now<deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
-                let shard:String=switch request { case .provenDirect(let value):value.roomShardID;case .provenDirectRecovery(let value):value.roomShardID;case .provenGroup(let value):value.placement.roomShardID }
-                guard shard == storage.room.shardID else { throw RoomCallFailure.notAccepted(.unavailable) }
-                return try await bootstrapOwner.execute(request)
-            },stage:{ placement,page,deadline in
-                guard ContinuousClock.now<deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
-                guard placement.roomShardID == storage.room.shardID else { throw RoomCallFailure.notAccepted(.unavailable) }
-                try await bootstrapOwner.stage(intent:placement,page:page)
+            let socialRouteFence = try PostgresUserShardRouter(database: socialCoordinationPool.database, buckets: storage.userBuckets)
+            let socialProjectionDelivery = PostgresUserShardProjectionDelivery(
+                registry: socialUserRegistry,
+                routeFence: socialRouteFence,
+                batchRouteFence: socialRouteFence,
+                coLocatedControlBuckets: coLocatedControlBuckets
+            )
+            let identityReader = PostgresDirectRoomIdentityReader(database: socialCoordinationPool.database)
+            var bootstrapOwners: [String: RoomBootstrapDomainExecutor] = [:]
+            for roomShard in storage.rooms {
+                guard let shardDB = roomDatabases[roomShard.shardID] else {
+                    throw RoomWriteStoreError.corruptPersistenceState
+                }
+                bootstrapOwners[roomShard.shardID] = try RoomBootstrapDomainExecutor(
+                    shardID: roomShard.shardID,
+                    direct: PostgresDirectMessagingStore(
+                        database: shardDB,
+                        identityReader: identityReader,
+                        projectionDelivery: socialProjectionDelivery
+                    ),
+                    group: PostgresGroupMessagingStore(database: shardDB),
+                    capacityProfile: configuration.capacityProfile
+                )
+            }
+            let frozenBootstrapOwners = bootstrapOwners
+            let groupCreationBootstrap = ActorCreationBootstrapPort(execute: { request, deadline in
+                guard ContinuousClock.now < deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
+                let shard: String = switch request {
+                case .provenDirect(let value): value.roomShardID
+                case .provenDirectRecovery(let value): value.roomShardID
+                case .provenGroup(let value): value.placement.roomShardID
+                }
+                guard let owner = frozenBootstrapOwners[shard] else {
+                    throw RoomCallFailure.notAccepted(.unavailable)
+                }
+                return try await owner.execute(request)
+            }, stage: { placement, page, deadline in
+                guard ContinuousClock.now < deadline else { throw RoomCallFailure.notAccepted(.deadlineExceeded) }
+                guard let owner = frozenBootstrapOwners[placement.roomShardID] else {
+                    throw RoomCallFailure.notAccepted(.unavailable)
+                }
+                try await owner.stage(intent: placement, page: page)
             })
-            let groupCreationOperations=try PostgresGroupCreationOperationStore(database:database,roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap,capacityProfile:configuration.capacityProfile)
-            VaporGroupCreationOperationRoutes(authenticator:authenticator,store:groupCreationOperations).register(on:authenticatedAccountRoutes)
-            let directRoomOperations=try PostgresDirectRoomOperationStore(database:database,routes:PostgresRoomShardRouter(database:directPairRoutePool.database),roomShardID: storage.room.shardID,bootstrap:groupCreationBootstrap)
-            VaporDirectRoomOperationRoutes(authenticator:authenticator,store:directRoomOperations).register(on:authenticatedAccountRoutes)
-            let roomRouter = PostgresRoomShardRouter(database: database)
+            let groupCreationOperations = try PostgresGroupCreationOperationStore(
+                database: database,
+                roomShardIDs: storage.groupRoomShardIDs,
+                ownerDatabases: roomDatabases,
+                bootstrap: groupCreationBootstrap,
+                capacityProfile: configuration.capacityProfile
+            )
+            VaporGroupCreationOperationRoutes(authenticator: authenticator, store: groupCreationOperations).register(on: authenticatedAccountRoutes)
+            let directPairRouter = PostgresRoomShardRouter(controlDatabase: directPairRoutePool.database, shardDatabases: shardRouterEntries)
+            let directRoomOperations = try PostgresDirectRoomOperationStore(
+                database: database,
+                routes: directPairRouter,
+                roomShardIDs: storage.directRoomShardIDs,
+                bootstrap: groupCreationBootstrap
+            )
+            VaporDirectRoomOperationRoutes(authenticator: authenticator, store: directRoomOperations).register(on: authenticatedAccountRoutes)
+            let roomRouter = PostgresRoomShardRouter(controlDatabase: database, shardDatabases: shardRouterEntries)
             let actorConfiguration = try RoomActorApplicationConfiguration(
                 environment: ProcessRuntimeEnvironment(), hostsRooms: false,
-                configuredShardIDs: [storage.room.shardID])
+                configuredShardIDs: storage.roomShardIDs)
             guard let placement = actorConfiguration.policyPlacement else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }
             try await PostgresPolicyDeploymentPlacementStore(database: database).require(
                 PolicyOwnerPlacement(placement))
-            let actor = try await RoomActorApplication.start(configuration: actorConfiguration)
+            let actor = try await RoomActorApplication.start(
+                configuration: actorConfiguration,
+                roomShardResolver: { try await roomRouter.route(for: $0).shardID }
+            )
             roomActor = actor
+            if !actor.realtimeDiscoveryPeers.isEmpty, !actorConfiguration.allowedRealtimeOwnerNodeIDs.isEmpty {
+                let wakeServiceID = actorConfiguration.signer.serviceID.rawValue
+                let localPeer = actor.realtimeDiscoveryPeers.first {
+                    $0.serviceID == wakeServiceID
+                        && $0.address == actorConfiguration.address
+                        && $0.port == actorConfiguration.port
+                }
+                let wakeNodeID = localPeer?.nodeID ?? wakeServiceID
+                let wakeIdentity = GatewayRealtimeIdentity(
+                    nodeID: wakeNodeID,
+                    serviceID: wakeServiceID,
+                    incarnationID: actor.callerIncarnation
+                )
+                let wakeQualification = try ActorServiceQualification(localNodeID: wakeNodeID)
+                let wakeService = RealtimeShardService(
+                    qualification: wakeQualification,
+                    metrics: nil,
+                    send: { _, _ in .closed }
+                )
+                let wakeTransport = try await actor.makeRealtimeShardTransport(
+                    identity: wakeIdentity,
+                    serving: wakeService,
+                    serviceOwnerAccess: actorConfiguration.realtimeServiceOwnerAccess,
+                    discoveryPeers: actor.realtimeDiscoveryPeers,
+                    serviceQualification: wakeQualification,
+                    allowedOwnerNodeIDs: actorConfiguration.allowedRealtimeOwnerNodeIDs
+                )
+                let wakeFanout = RealtimeFanoutDispatcher(transport: wakeTransport)
+                let staticUserRouter = try StaticUserShardRouter(buckets: storage.userBuckets)
+                let wakePublisher = ClusterUserSyncWakePublisher(fanout: wakeFanout) { kind, id in
+                    let routes = try await staticUserRouter.routes(for: [UserID(id)])
+                    guard let route = routes.first, routes.count == 1 else {
+                        throw RealtimeDirectoryError.wrongOwner
+                    }
+                    return try .init(
+                        kind: kind,
+                        id: id,
+                        owner: .init(shardID: "user:" + route.bucket, epoch: route.observedRouterEpoch)
+                    )
+                }
+                accountWakeShardService = wakeService
+                accountWakeFanout = wakeFanout
+                UserSyncWakeBroadcaster.shared.bind(wakePublisher)
+            }
             let policies = try await actor.policyMutationExecutor()
             let socialOperations = PostgresSocialRelationshipStore(database: database,
                 projectionDelivery: socialProjectionDelivery, policyOwners: policies)
@@ -277,7 +399,18 @@ enum IMAccountServerApp {
                 let mediaProvider = try BoundMediaProvider(database: database, registry: resourceRegistry,
                     delivery: resourceDelivery, transports: configuredTransports)
                 try await mediaProvider.verifyReferencedBindings()
-                let mediaOwners = [storage.room.shardID: MessageMediaOwner(database: database, provider: mediaProvider)]
+                var mediaProvidersByURL: [String: BoundMediaProvider] = [configuration.databaseURL: mediaProvider]
+                for (url, shardDB) in databasesByURL where url != configuration.databaseURL {
+                    let shardProvider = try BoundMediaProvider(database: shardDB, registry: resourceRegistry,
+                        delivery: resourceDelivery, transports: configuredTransports)
+                    try await shardProvider.verifyReferencedBindings()
+                    mediaProvidersByURL[url] = shardProvider
+                }
+                let mediaOwners: [String: MessageMediaOwner] = Dictionary(uniqueKeysWithValues: storage.rooms.compactMap { roomShard in
+                    guard let shardDB = roomDatabases[roomShard.shardID],
+                          let shardProvider = mediaProvidersByURL[roomShard.databaseURL] else { return nil }
+                    return (roomShard.shardID, MessageMediaOwner(database: shardDB, provider: shardProvider))
+                })
                 let resourceRouter = ResourceHomeRouter(controlDatabase: database, rooms: roomRouter,
                     ownerDatabases: roomDatabases, authorization: .init(directory: actor.commands))
                 let imageWorkerPath = ProcessInfo.processInfo.environment["IM_RESOURCE_IMAGE_WORKER"]
@@ -327,7 +460,7 @@ enum IMAccountServerApp {
                     })
                 let importStore = PostgresResourceImportStore(resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
-                }, sources: importSources, recoveryDatabases: [configuration.databaseURL: database])
+                }, sources: importSources, recoveryDatabases: databasesByURL)
                 let resourceImports = ResourceImportService(resources: resourceService, resolve: { home, usage, user, device in
                     try await resourceRouter.resolve(home: home, usage: usage, actorUserID: user, deviceID: device)
                 }, persistence: importStore, registry: resourceRegistry, transports: configuredTransports)
@@ -508,6 +641,9 @@ enum IMAccountServerApp {
             await resourceProfileRuntime?.close()
             await resourceStorage?.shutdown()
             resourceStorage = nil
+            UserSyncWakeBroadcaster.shared.bind(nil)
+            await accountWakeFanout?.shutdown()
+            await accountWakeShardService?.shutdown()
             guard try await actor.stop(deadline: .now + actor.configuration.drainTimeout.duration) else {
                 logger.critical("IM account room actor drain exceeded its shutdown deadline",
                     metadata: SafeLogMetadata.drainTimeout(stage: "account_actor_shutdown"))
@@ -532,6 +668,9 @@ enum IMAccountServerApp {
             await resourceProfileRuntime?.close()
             await resourceStorage?.shutdown()
             resourceStorage = nil
+            UserSyncWakeBroadcaster.shared.bind(nil)
+            await accountWakeFanout?.shutdown()
+            await accountWakeShardService?.shutdown()
             if let roomActor {
                 do {
                     guard try await roomActor.stop(deadline: .now + roomActor.configuration.drainTimeout.duration) else {

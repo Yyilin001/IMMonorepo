@@ -19,11 +19,13 @@ public struct RoomActorApplicationConfiguration: Sendable {
     public var isSingleCoreIngress: Bool { hostIdentity == nil }
 
     public var fixedRealtimeOwnerNodeID: String? {
-        guard let core = discovery.peers.first else { return nil }
+        guard discovery.peers.count == 1, let core = discovery.peers.first else { return nil }
         return realtimePeers.first {
             $0.serviceID == core.serviceID.rawValue && $0.address == core.address && $0.port == core.port
         }?.nodeID
     }
+    public let allowedRealtimeOwnerNodeIDs: Set<String>
+    public let peerHostByShardID: [String: ActorHostID]
     public let name: String
     public let address: String
     public let port: Int
@@ -64,18 +66,29 @@ public struct RoomActorApplicationConfiguration: Sendable {
     /// signing identity, partition ownership and storage stay bound to startup.
     package func reloadGatewayRoster(on transport: RealtimeShardTransportHandle,
                                      previous: Data?) async throws -> Data? {
-        guard let path = configurationPath, let core = discovery.peers.first,
-              let owner = fixedRealtimeOwnerNodeID else { return previous }
+        guard let path = configurationPath, !discovery.peers.isEmpty,
+              !allowedRealtimeOwnerNodeIDs.isEmpty else { return previous }
         let bytes = try Self.readFile(path, maximumBytes: 1_048_576)
         guard bytes != previous else { return previous }
         let doc = try ServerJSON.decode(Document.self, from: bytes)
         guard doc.singleCore == true, doc.serviceID == signer.serviceID.rawValue,
-              doc.peers.count == 1, doc.peers[0].hostID == core.hostID.uuidValue,
-              doc.peers[0].serviceID == core.serviceID.rawValue,
+              doc.peers.count == discovery.peers.count,
               doc.realtimePeers.count <= 64, doc.services.count <= 256,
-              Set(doc.services.map(\.id)).count == doc.services.count,
-              let scope = realtimeServiceOwnerAccess[core.serviceID] else {
+              Set(doc.services.map(\.id)).count == doc.services.count else {
             throw RoomActorApplicationConfigurationError.invalidConfiguration
+        }
+        let expectedPeers = Dictionary(uniqueKeysWithValues: discovery.peers.map { ($0.hostID.uuidValue, $0) })
+        var scope = Set<String>()
+        for docPeer in doc.peers {
+            guard let existing = expectedPeers[docPeer.hostID],
+                  docPeer.serviceID == existing.serviceID.rawValue,
+                  docPeer.address == existing.address,
+                  docPeer.port == existing.port,
+                  Set(docPeer.shardIDs) == existing.accessibleShardIDs,
+                  let peerScope = realtimeServiceOwnerAccess[existing.serviceID] else {
+                throw RoomActorApplicationConfigurationError.invalidConfiguration
+            }
+            scope.formUnion(peerScope)
         }
         let services = Dictionary(uniqueKeysWithValues: doc.services.map { ($0.id, $0) })
         var peers: [RealtimeShardDiscoveryPeer] = []
@@ -86,7 +99,7 @@ public struct RoomActorApplicationConfiguration: Sendable {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }
             peers.append(.init(nodeID: peer.nodeID, serviceID: peer.serviceID, address: peer.address, port: peer.port))
-            if peer.nodeID == owner { continue }
+            if allowedRealtimeOwnerNodeIDs.contains(peer.nodeID) { continue }
             guard service.hostIDs.isEmpty, service.gatewayNodeIDs == [peer.nodeID],
                   let key = Data(base64Encoded: service.publicKeyBase64) else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
@@ -97,6 +110,9 @@ public struct RoomActorApplicationConfiguration: Sendable {
             guard sources.isSubset(of: scope) else { throw RoomActorApplicationConfigurationError.invalidConfiguration }
             gateways.append(try .init(serviceID: ActorServiceID(peer.serviceID), publicKey: key,
                 permissions: Set(service.permissions), gatewayNodeIDs: [peer.nodeID], sourceIDs: sources))
+        }
+        guard allowedRealtimeOwnerNodeIDs.isSubset(of: Set(peers.map(\.nodeID))) else {
+            throw RoomActorApplicationConfigurationError.invalidConfiguration
         }
         try await transport.extendFixedGateways(peers: peers, gateways: gateways)
         return bytes
@@ -110,8 +126,10 @@ public struct RoomActorApplicationConfiguration: Sendable {
               Self.isDNSName(document.address),
               (1...65_535).contains(document.port), (1...64).contains(rpcThreads),
               document.singleCore == true, document.placementControl == nil,
-              configuredShardIDs.count == 1,
-              (1...256).contains(document.services.count), document.peers.count == 1,
+              (1...64).contains(configuredShardIDs.count),
+              configuredShardIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }),
+              (1...256).contains(document.services.count),
+              (1...64).contains(document.peers.count),
               (hostsRooms == nil || hostsRooms == (document.hostID != nil)), (1...25).contains(batchWaitMilliseconds) else {
             throw RoomActorApplicationConfigurationError.invalidConfiguration
         }
@@ -173,18 +191,34 @@ public struct RoomActorApplicationConfiguration: Sendable {
         }
         var peers: [RoomDiscoveryPeer] = []
         var seenHosts = Set<ActorHostID>()
+        var seenPeerEndpoints = Set<String>()
+        var peerHostByShard: [String: ActorHostID] = [:]
         for peer in document.peers {
             let host = ActorHostID(uuid: peer.hostID)
             let service = try ActorServiceID(peer.serviceID)
             let shards = Set(peer.shardIDs)
-            guard Self.isDNSName(peer.address), seenHosts.insert(host).inserted, pinnedHosts[host] == service,
+            let endpointKey = "\(peer.address.lowercased()):\(peer.port)"
+            guard Self.isDNSName(peer.address),
+                  seenHosts.insert(host).inserted,
+                  seenPeerEndpoints.insert(endpointKey).inserted,
+                  pinnedHosts[host] == service,
                   !shards.isEmpty, shards.count == peer.shardIDs.count,
                   shards.isSubset(of: configuredShardIDs) else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
             }
+            for shard in shards {
+                guard peerHostByShard.updateValue(host, forKey: shard) == nil else {
+                    throw RoomActorApplicationConfigurationError.invalidConfiguration
+                }
+            }
             peers.append(try .init(hostID: host, serviceID: service, address: peer.address,
                 port: peer.port, accessibleShardIDs: shards, maximumRooms: peer.maximumRooms))
         }
+        guard Set(peerHostByShard.keys) == configuredShardIDs else {
+            throw RoomActorApplicationConfigurationError.invalidConfiguration
+        }
+        self.peerHostByShardID = peerHostByShard
+
         let allowed: Set<String>
         let roomCapacity: Int
         if let identity {
@@ -204,29 +238,33 @@ public struct RoomActorApplicationConfiguration: Sendable {
         let runtime = try RoomRuntimeConfiguration(maximumActiveRooms: roomCapacity,
             maximumConcurrentRestores: min(roomCapacity, 4 * coldCPU),
             maximumConcurrentResolutions: 16 * coldCPU, batchWaitMilliseconds: batchWaitMilliseconds)
-        guard Set(document.peers.flatMap(\.shardIDs)) == configuredShardIDs else {
+
+        guard let placement = document.policyPlacement else {
             throw RoomActorApplicationConfigurationError.invalidConfiguration
         }
-        if let placement = document.policyPlacement {
-            let endpoints = Set(placement.owners.map(\.endpoint))
-            guard let caller = document.services.first(where: { $0.id == document.serviceID }),
-                  caller.permissions.contains(.policyMutation), endpoints.isSubset(of: Set(caller.shardIDs)) else {
+        let endpoints = Set(placement.owners.map(\.endpoint))
+        guard let caller = document.services.first(where: { $0.id == document.serviceID }),
+              caller.permissions.contains(.policyMutation), endpoints.isSubset(of: Set(caller.shardIDs)) else {
+            throw RoomActorApplicationConfigurationError.invalidConfiguration
+        }
+        if identity != nil, !caller.permissions.contains(.policyRegistration) {
+            throw RoomActorApplicationConfigurationError.invalidConfiguration
+        }
+        let validPeerHostUUIDs = Set(peers.compactMap { $0.hostID.uuidValue })
+        for owner in placement.owners {
+            guard validPeerHostUUIDs.contains(owner.hostID),
+                  let peer = document.peers.first(where: { $0.hostID == owner.hostID }),
+                  peer.shardIDs.contains(owner.endpoint),
+                  let service = document.services.first(where: { $0.id == peer.serviceID }),
+                  Set([ActorServicePermission.policyMutation, .policyRegistration]).isSubset(of: Set(service.permissions)),
+                  Set(peer.shardIDs).isSubset(of: Set(service.shardIDs)),
+                  endpoints.isSubset(of: Set(service.shardIDs)) else {
                 throw RoomActorApplicationConfigurationError.invalidConfiguration
-            }
-            if identity != nil, !caller.permissions.contains(.policyRegistration) {
-                throw RoomActorApplicationConfigurationError.invalidConfiguration
-            }
-            for owner in placement.owners {
-                guard let peer = document.peers.first(where: { $0.hostID == owner.hostID }),
-                      peer.shardIDs.contains(owner.endpoint),
-                      let service = document.services.first(where: { $0.id == peer.serviceID }),
-                      Set([ActorServicePermission.policyMutation, .policyRegistration]).isSubset(of: Set(service.permissions)),
-                      configuredShardIDs.isSubset(of: Set(service.shardIDs)) else {
-                    throw RoomActorApplicationConfigurationError.invalidConfiguration
-                }
             }
         }
-        self.policyPlacement = document.policyPlacement
+        _ = try PolicyOwnerPlacement(placement)
+        self.policyPlacement = placement
+
         let chain = try NIOSSLCertificate.fromPEMFile(document.certificatePath)
         guard !chain.isEmpty else { throw RoomActorApplicationConfigurationError.invalidConfiguration }
         var tls = TLSConfiguration.makeServerConfiguration(certificateChain: chain.map { .certificate($0) },
@@ -250,10 +288,6 @@ public struct RoomActorApplicationConfiguration: Sendable {
         }
         self.trust = try .init(services: trusted)
         self.tls = tls
-        guard let placement = document.policyPlacement,
-              placement.owners.allSatisfy({ $0.hostID == peers[0].hostID.uuidValue }) else {
-            throw RoomActorApplicationConfigurationError.invalidConfiguration
-        }
         self.discovery = try .init(peers: peers)
         self.allowedShards = allowed
         guard !document.realtimePeers.isEmpty, document.realtimePeers.count <= 64,
@@ -277,7 +311,19 @@ public struct RoomActorApplicationConfiguration: Sendable {
         guard policyCallerOnly || realtimePeers.contains(where: { $0.serviceID == document.serviceID && $0.address == document.address && $0.port == document.port }) else {
             throw RoomActorApplicationConfigurationError.invalidConfiguration
         }
-        self.realtimePeers = realtimePeers.sorted { $0.nodeID < $1.nodeID }
+        let sortedRealtimePeers = realtimePeers.sorted { $0.nodeID < $1.nodeID }
+        self.realtimePeers = sortedRealtimePeers
+        var ownerNodeIDs = Set<String>()
+        for core in peers {
+            if let match = sortedRealtimePeers.first(where: {
+                $0.serviceID == core.serviceID.rawValue && $0.address == core.address && $0.port == core.port
+            }) {
+                ownerNodeIDs.insert(match.nodeID)
+            } else {
+                ownerNodeIDs.insert(core.serviceID.rawValue)
+            }
+        }
+        self.allowedRealtimeOwnerNodeIDs = ownerNodeIDs
         self.realtimeServiceOwnerAccess = access
         self.serviceShardAccess = identity != nil ? access.compactMapValues {
             let shared = $0.intersection(allowed)

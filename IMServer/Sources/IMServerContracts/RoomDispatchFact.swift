@@ -18,10 +18,33 @@ package struct RoomDispatchFact: Sendable, Equatable {
     package var canCoalesce: Bool {
         messageID != nil && groupCapacityClass == .large && mentionedUserIDs.isEmpty && !mentionsEveryone
     }
+    package var isPureReadDiffusion: Bool {
+        groupCapacityClass == .large && (messageID == nil || (mentionedUserIDs.isEmpty && !mentionsEveryone))
+    }
+
+    package func requiresSyncLog(for userID: UserID) -> Bool {
+        groupCapacityClass != .large || (messageID != nil && mentionedUserIDs.contains(userID))
+    }
 
     package func requiresNotification(for userID: UserID) -> Bool {
         messageID != nil && userID != senderID
             && (groupCapacityClass != .large || mentionsEveryone || mentionedUserIDs.contains(userID))
+    }
+
+    package func withGroupCapacityClass(_ capacityClass: GroupCapacityClass?) -> RoomDispatchFact {
+        RoomDispatchFact(
+            eventID: eventID,
+            messageID: messageID,
+            roomID: roomID,
+            roomSequence: roomSequence,
+            membershipRevision: membershipRevision,
+            senderID: senderID,
+            directRecipientID: directRecipientID,
+            groupCapacityClass: capacityClass,
+            mentionedUserIDs: mentionedUserIDs,
+            mentionsEveryone: mentionsEveryone,
+            createdAtTimestamp: createdAtTimestamp
+        )
     }
 
     package init(eventID: UUID, messageID: UUID?, roomID: RoomID, roomSequence: UInt64,

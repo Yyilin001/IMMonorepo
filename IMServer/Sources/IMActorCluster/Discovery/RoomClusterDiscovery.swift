@@ -59,7 +59,8 @@ public struct RoomDiscoveryConfiguration: Sendable {
                 probeTimeout: Duration = .seconds(2), failedHostGrace: Duration = .seconds(5),
                 maximumCandidatesPerHost: Int = 4,
                 maximumConcurrentProbes: Int = 8) throws {
-        guard peers.count == 1,
+        guard (1...64).contains(peers.count),
+              Set(peers.map(\.hostID)).count == peers.count,
               pollInterval >= .milliseconds(100), pollInterval <= .seconds(60),
               probeTimeout >= .milliseconds(50), probeTimeout <= .seconds(10),
               failedHostGrace >= .seconds(2), failedHostGrace <= .seconds(60),

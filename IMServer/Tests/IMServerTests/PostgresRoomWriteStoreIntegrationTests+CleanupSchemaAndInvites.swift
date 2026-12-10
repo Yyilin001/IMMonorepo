@@ -387,13 +387,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 if case .accepted(let expiresAt) = outcome { return expiresAt }
                 return nil
             })
-            let storedExpiries = try await sql.raw("SELECT expires_at AS value FROM im.user_live_presence_leases")
-                .all(decoding: LeaseExpiryRow.self)
-            #expect(Set(storedExpiries.map(\.value)) == returnedExpiries)
-            #expect(
-                try await count("im.user_live_presence_leases", on: sql)
-                    == admissionCount
-            )
+            let snapshots = store.presenceLeases.leaseSnapshotsForTesting()
+            let storedExpiries = Set(snapshots.map { SessionTicketClaims.date(fromMicroseconds: $0.expiresAtMicroseconds) })
+            #expect(storedExpiries == returnedExpiries)
+            #expect(snapshots.count == admissionCount)
         }
     }
 
@@ -457,6 +454,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (user_id, allows_online_presence, allows_typing_indicators, updated_at)
                 VALUES (\(bind: user), FALSE, TRUE, \(bind: now.addingTimeInterval(1)))
                 """).run()
+            store.presenceLeases.setOnlinePresencePreference(for: identity.userID, allowsOnlinePresence: false)
             let batched = try await store.renewConnections([
                 .init(
                     identity: identity,
@@ -487,10 +485,13 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 .init(identity: peerIdentity, connectionID: firstConnection),
             ], now: now.addingTimeInterval(1.5))
             #expect(removed == [peerConnection: false, firstConnection: false])
-            #expect(try await count("im.user_live_presence_leases", on: sql) == 1)
+            #expect(store.presenceLeases.leaseSnapshotsForTesting().count == 1)
 
-            // Expire the actual row without sleeping or treating a future caller clock as authority.
-            try await sql.raw("UPDATE im.user_live_presence_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE connection_id=\(bind:firstConnection)").run()
+            // Expire the actual in-memory lease without sleeping or treating a future caller clock as authority.
+            store.presenceLeases.updateLeaseExpiryMicrosecondsForTesting(
+                connectionID: firstConnection,
+                expiresAtMicroseconds: try PersistenceTimestamp(date: Date().addingTimeInterval(-1)).microseconds
+            )
             let afterExpiry = Date()
             #expect(try await store.renewConnection(
                 identity: identity,
@@ -517,20 +518,16 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 .init(identity: peerIdentity, connectionID: peerConnection),
             ], now: afterExpiry)
             #expect(removedExpired == [firstConnection: true, peerConnection: false])
-            #expect(try await count("im.user_live_presence_leases", on: sql) == 1)
-            #expect(try await sql.raw("""
-                SELECT EXISTS (
-                    SELECT 1 FROM im.user_live_presence_leases
-                    WHERE connection_id = \(bind: replacementConnection)
-                ) AS exists
-                """).first(decoding: ExistsRow.self)?.exists == true)
+            let remainingSnapshots = store.presenceLeases.leaseSnapshotsForTesting()
+            #expect(remainingSnapshots.count == 1)
+            #expect(remainingSnapshots.contains { $0.connectionID == replacementConnection })
 
             #expect(try await !store.removePresence(
                 identity: identity,
                 connectionID: replacementConnection,
                 now: afterExpiry
             ))
-            #expect(try await count("im.user_live_presence_leases", on: sql) == 0)
+            #expect(store.presenceLeases.leaseSnapshotsForTesting().isEmpty)
         }
     }
 
@@ -727,13 +724,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 projectionDelivery: SuccessfulProjectionDelivery())
             guard case .receipt(let originalDirectProof) = try await directStore.recoverDirectRoomOperation(directRecovery, now: veryOld),
                   case .closed = originalDirectProof.outcome else { throw DirectMessagingStoreError.corruptPersistenceState }
-            let staleConnection = UUID(uuidString: "00000000-0000-0000-0000-0000000008b5")!
-            try await sql.raw("""
-                INSERT INTO im.user_live_presence_leases
-                    (connection_id, user_id, device_id, expires_at, updated_at)
-                VALUES (\(bind: staleConnection), \(bind: user), \(bind: revokedDevice),
-                        \(bind: now.addingTimeInterval(-1)), \(bind: veryOld))
-                """).run()
             let credentialOperation = UUID(uuidString: "00000000-0000-0000-0000-0000000008b6")!
             try await sql.raw("""
                 INSERT INTO im.device_credential_operations
@@ -762,10 +752,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 store: PostgresControlPlaneHousekeepingStore(database: resources.database(.psql)),
                 now: { now }
             ).runOnce(limit: 256)
-            #expect(controlReport.deletedRows == 3)
+            #expect(controlReport.deletedRows == 2)
             #expect(controlReport.deletedRows <= 256)
             #expect(controlReport.purgedIdempotencyRows == 0)
-            #expect(controlReport.purgedExpiredConnectionLeaseRows == 1)
+            #expect(controlReport.purgedExpiredConnectionLeaseRows == 0)
             #expect(controlReport.purgedExpiredCredentialReplayRows == 1)
             #expect(controlReport.purgedExpiredRefreshHistoryRows == 1)
             // Minimal terminal proof remains permanent across both cleanup owners.
@@ -776,7 +766,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("im.room_events", on: sql) == 1)
             #expect(try await count("im.account_operation_receipts WHERE domain = 'directRoomOwner'", on: sql) == 1)
             #expect(try await directStore.recoverDirectRoomOperation(directRecovery, now: now) == .receipt(originalDirectProof))
-            #expect(try await count("im.user_live_presence_leases", on: sql) == 0)
             #expect(try await count("im.device_credential_operations", on: sql) == 0)
             #expect(try await count("im.device_refresh_token_history", on: sql) == 0)
         }

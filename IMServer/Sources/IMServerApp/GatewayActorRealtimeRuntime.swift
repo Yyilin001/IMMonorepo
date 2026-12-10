@@ -43,14 +43,15 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
 
     static func build(configuration: GatewayRuntimeConfiguration, prepared: GatewayPreparedAssembly,
                       roomServices: GatewayRoomServicesAssembly, actors: RoomActorApplication,
-                      actorFactory: RoomServerActivationFactory?) async throws -> GatewayActorRealtimeRuntime {
+                      actorFactories: [String: RoomServerActivationFactory]) async throws -> GatewayActorRealtimeRuntime {
         let metrics = ActorRealtimeMetrics()
         let actor = prepared.roomOwners.actorConfiguration
         guard let serviceQualification = actors.serviceQualification else {
             throw ActorContractError.invalidConfiguration("missing Gateway service qualification")
         }
         let ownsPublication = !actor.isSingleCoreIngress
-        guard let fixedOwnerNodeID = actor.fixedRealtimeOwnerNodeID else {
+        let allowedOwnerNodeIDs = actor.allowedRealtimeOwnerNodeIDs
+        guard !allowedOwnerNodeIDs.isEmpty else {
             throw RoomActorApplicationError.invalidRole
         }
         let registry = prepared.frontdoor.connectionRegistry
@@ -60,14 +61,54 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
         // Durable data-owner checks remain in transactions; Actor lifetime governs execution.
         let userRouter = prepared.projection.userShardRouter
         let roomRouter = prepared.projection.roomShardRouter
-        let room = configuration.fixedStorage.room
-        let user = configuration.fixedStorage.user
-        let roomHead = try PostgresRealtimeRoomHeadReader(database: prepared.topology.deliveryDatabase, schema: room.schema)
-        let userHead = try PostgresUserSyncWakeStore(database: prepared.topology.deliveryDatabase, schema: user.schema)
-        let catalog = try await GatewayJournalSourceCatalog.load(logicalAliases: [room.shardID, "user:" + user.bucket, "control"],
-                database: prepared.topology.maintenanceDatabase, schema: room.schema, isAuthenticationSource: true)
-        let heads = RecoveryHeads(userRouter: userRouter, roomID: room.shardID, userBucket: user.bucket,
-            roomStore: roomHead, userStore: userHead, metrics: metrics)
+        var roomStoresByShard: [String: PostgresRealtimeRoomHeadReader] = [:]
+        for roomShard in configuration.fixedStorage.rooms {
+            let shardDB = prepared.topology.roomDatabase(for: roomShard, preferredRole: .delivery)
+            roomStoresByShard[roomShard.shardID] = try PostgresRealtimeRoomHeadReader(database: shardDB, schema: roomShard.schema)
+        }
+        var userStoresByBucket: [String: PostgresUserSyncWakeStore] = [:]
+        for userShard in configuration.fixedStorage.users {
+            let userDB = prepared.topology.database(forURL: userShard.databaseURL, preferredRole: .delivery)
+            userStoresByBucket[userShard.bucket] = try PostgresUserSyncWakeStore(database: userDB, schema: userShard.schema)
+        }
+        let userHead = try userStoresByBucket[configuration.fixedStorage.user.bucket]
+            ?? PostgresUserSyncWakeStore(database: prepared.topology.deliveryDatabase, schema: configuration.fixedStorage.user.schema)
+        struct PhysicalCatalogKey: Hashable {
+            let databaseURL: String
+            let schema: String
+        }
+        var aliasesByPhysicalSource: [PhysicalCatalogKey: Set<String>] = [:]
+        var orderedPhysicalKeys: [PhysicalCatalogKey] = []
+        func registerCatalogAlias(_ alias: String, databaseURL: String, schema: String) {
+            let key = PhysicalCatalogKey(databaseURL: databaseURL, schema: schema)
+            if aliasesByPhysicalSource[key] == nil {
+                orderedPhysicalKeys.append(key)
+            }
+            aliasesByPhysicalSource[key, default: []].insert(alias)
+        }
+        registerCatalogAlias("control", databaseURL: configuration.databaseURL, schema: configuration.fixedStorage.room.schema)
+        for roomShard in configuration.fixedStorage.rooms {
+            registerCatalogAlias(roomShard.shardID, databaseURL: roomShard.databaseURL, schema: roomShard.schema)
+        }
+        for userShard in configuration.fixedStorage.users {
+            registerCatalogAlias("user:" + userShard.bucket, databaseURL: userShard.databaseURL, schema: userShard.schema)
+        }
+        let catalogSources: [GatewayJournalSourceCatalog.SourceDescriptor] = orderedPhysicalKeys.compactMap { key in
+            guard let aliases = aliasesByPhysicalSource[key], !aliases.isEmpty else { return nil }
+            return .init(
+                logicalAliases: aliases,
+                database: prepared.topology.database(forURL: key.databaseURL, preferredRole: .maintenance),
+                schema: key.schema,
+                isAuthenticationSource: key.databaseURL == configuration.databaseURL
+            )
+        }
+        let catalog = try await GatewayJournalSourceCatalog.load(sources: catalogSources)
+        let heads = RecoveryHeads(
+            userRouter: userRouter,
+            roomStoresByShard: roomStoresByShard,
+            userStoresByBucket: userStoresByBucket,
+            metrics: metrics
+        )
         let topic: ActorRealtimePublisher.TopicResolver = { kind, id in
             switch kind {
             case .roomEvents, .roomTyping:
@@ -84,22 +125,27 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             serviceOwnerAccess: actor.realtimeServiceOwnerAccess,
             limits: .init(maximumConcurrentCalls: maximumCallbackCalls))
         do {
+            let orderedFactories = actorFactories.keys.sorted().compactMap { actorFactories[$0] }
             await handle.configureRoomDeliveryPeerFailure { host, gateway in
-                await actorFactory?.roomDeliveryPeerUnavailable(host: host, gateway: gateway)
+                for factory in orderedFactories {
+                    await factory.roomDeliveryPeerUnavailable(host: host, gateway: gateway)
+                }
             }
-            try await actorFactory?.configureRoomSubscriptionDelivery(sendBatch: { batch, shard, target in
-                try await handle.sendRoomSubscriptionBatch(batch, sourceShardID: shard, to: target)
-            }, sendPulse: { pulse, shard, target in
-                try await handle.sendDeliverySession(pulse, sourceShardID: shard, to: target)
-            }, hostReady: { await actors.readiness() }, invalidations: await actors.roomAuthorityInvalidations(), maximumCalls: maximumCallbackCalls)
+            for factory in orderedFactories {
+                try await factory.configureRoomSubscriptionDelivery(sendBatch: { batch, shard, target in
+                    try await handle.sendRoomSubscriptionBatch(batch, sourceShardID: shard, to: target)
+                }, sendPulse: { pulse, shard, target in
+                    try await handle.sendDeliverySession(pulse, sourceShardID: shard, to: target)
+                }, hostReady: { await actors.readiness() }, invalidations: await actors.roomAuthorityInvalidations(), maximumCalls: maximumCallbackCalls)
+            }
             let roomIngress = try await registry.configureRoomSubscriptionIngress(
                 authority: GatewayRoomSubscriptionAuthority(maximumRooms: configuration.onlineDeliveryMaximumRooms,
                     maximumConnections: configuration.maximumConnections),
                 maximumRooms: configuration.onlineDeliveryMaximumRooms)
             try await handle.configureRoomSubscription(roomIngress)
             let ports = GatewayRoomSubscriptionPorts(gateway: handle.descriptor,
-                publisher: {
-                    let source = try actors.subscriptionPublisher()
+                publisher: { roomID in
+                    let source = try await actors.subscriptionPublisher(for: roomID)
                     return .init(host: source.host, authenticatedServiceID: source.serviceID)
                 }, subscribe: { try await actors.subscription(.subscribe($0), deadline: $1) },
                 reset: { try await actors.subscription(.reset($0), deadline: $1) },
@@ -108,7 +154,9 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             try await registry.configureRoomSubscriptionPorts(ports, ingress: roomIngress,
                 maximumRelations: configuration.onlineDeliveryMaximumRelations, maximumConcurrentCalls: 32)
         } catch {
-            await actorFactory?.shutdownRoomSubscriptionDelivery()
+            for factory in actorFactories.values {
+                await factory.shutdownRoomSubscriptionDelivery()
+            }
             _ = await handle.stop(deadline: .now + .seconds(60))
             throw error
         }
@@ -118,7 +166,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
             do {
                 return try await actors.makeRealtimeShardTransport(identity: identity, serving: service,
                     serviceOwnerAccess: actor.realtimeServiceOwnerAccess, discoveryPeers: actors.realtimeDiscoveryPeers,
-                    serviceQualification: serviceQualification, fixedOwnerNodeID: fixedOwnerNodeID)
+                    serviceQualification: serviceQualification, allowedOwnerNodeIDs: allowedOwnerNodeIDs)
             } catch {
                 await service.shutdown()
                 _ = await handle.stop(deadline: .now + .seconds(60))
@@ -202,7 +250,9 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
         let stop: @Sendable () async -> Bool = {
             var success = true
             shutdownLogger.notice("Realtime component drain started", metadata: ["stage": "room_delivery"])
-            await actorFactory?.shutdownRoomSubscriptionDelivery()
+            for factory in actorFactories.values {
+                await factory.shutdownRoomSubscriptionDelivery()
+            }
             shutdownLogger.notice("Realtime component drain finished", metadata: ["stage": "room_delivery"])
             shutdownLogger.notice("Realtime component drain started", metadata: ["stage": "partition_control"])
             do { try await control?.shutdown() } catch { success = false }
@@ -236,6 +286,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
         })
         await registry.configureUserSyncInterests(userInterests)
         await registry.configureLiveActivityBroker(publisher, routesLocalActivity: true)
+        UserSyncWakeBroadcaster.shared.bind(publisher)
         let refresh = Task {
             var rosterBytes: Data?
             while !Task.isCancelled {
@@ -279,6 +330,7 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
     }
 
     func shutdown() async -> Bool {
+        UserSyncWakeBroadcaster.shared.bind(nil)
         await closeRecoveryAdmission()
         await refresh.value
         await userInterests.shutdown()
@@ -319,10 +371,8 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
 
     private struct RecoveryHeads: Sendable {
         let userRouter: StaticUserShardRouter
-        let roomID: String
-        let userBucket: String
-        let roomStore: PostgresRealtimeRoomHeadReader
-        let userStore: PostgresUserSyncWakeStore
+        let roomStoresByShard: [String: PostgresRealtimeRoomHeadReader]
+        let userStoresByBucket: [String: PostgresUserSyncWakeStore]
         let metrics: ActorRealtimeMetrics
         func read(_ topics: [RealtimeTopic]) async throws -> [RealtimeTopic: RealtimeRecoveryHeadOutcome] {
             guard topics.count <= 128 else { throw RealtimeDirectoryError.invalidInput }
@@ -333,8 +383,6 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                 guard !selected.isEmpty else { continue }
                 let start = ContinuousClock.now
                 let values = await readKind(selected)
-                // This completion is the whole actual per-kind read, including
-                // physical-group failures. Count every topic separately too.
                 var outcome: ActorRealtimeHeadReadResult = .success
                 for value in values.values {
                     if case .unavailable(let reason) = value {
@@ -357,12 +405,16 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                 guard UUID(uuidString: topic.id) != nil else { result[topic] = .unavailable(.invalid); continue }
                 valid.append(topic)
             }
-            let values = valid.filter { topic in
-                guard topic.kind == .roomEvents else { return false }
-                guard topic.owner.shardID == roomID else { result[topic] = .unavailable(.wrongOwner); return false }
-                return true
+            var roomTopicsByShard: [String: [RealtimeTopic]] = [:]
+            for topic in valid where topic.kind == .roomEvents {
+                guard roomStoresByShard[topic.owner.shardID] != nil else {
+                    result[topic] = .unavailable(.wrongOwner)
+                    continue
+                }
+                roomTopicsByShard[topic.owner.shardID, default: []].append(topic)
             }
-            if !values.isEmpty {
+            for (shardID, values) in roomTopicsByShard {
+                guard let roomStore = roomStoresByShard[shardID] else { continue }
                 do {
                     let heads = try await roomStore.heads(topics: values)
                     guard Set(heads.keys) == Set(values) else { throw RealtimeDirectoryError.corruptPersistenceState }
@@ -372,23 +424,24 @@ final class GatewayActorRealtimeRuntime: ActorRealtimeMetricsSource, Sendable {
                 }
             }
             let userTopics = valid.filter { $0.kind == .userSync }
-            var userReads: [RealtimeTopic] = []
+            var userReadsByBucket: [String: [RealtimeTopic]] = [:]
             do {
                 let ids = try userTopics.map { UserID(uuid: try $0.id.requireUUID()) }
                 let routes = try await userRouter.routes(for: ids)
                 guard routes.count == userTopics.count else { throw RealtimeDirectoryError.corruptPersistenceState }
                 for (topic, route) in zip(userTopics, routes) {
-                    guard topic.owner.shardID == "user:" + route.bucket, topic.owner.epoch == route.observedRouterEpoch,
-                          route.bucket == userBucket else {
+                    guard topic.owner.shardID == "user:" + route.bucket,
+                          topic.owner.epoch == route.observedRouterEpoch,
+                          userStoresByBucket[route.bucket] != nil else {
                         result[topic] = .unavailable(.wrongOwner); continue
                     }
-                    userReads.append(topic)
+                    userReadsByBucket[route.bucket, default: []].append(topic)
                 }
             } catch {
                 for topic in userTopics { result[topic] = .unavailable(.dependency) }
             }
-            if !userReads.isEmpty {
-                let values = userReads
+            for (bucket, values) in userReadsByBucket {
+                guard let userStore = userStoresByBucket[bucket] else { continue }
                 do {
                     let heads = try await userStore.highWatermarks(userIDs: try values.map { UserID(uuid: try $0.id.requireUUID()) })
                     for topic in values {

@@ -42,10 +42,11 @@ public struct PostgresAccountDisableService: AccountDisabling, Sendable {
     ///   连接不可用、时刻不可编码、计数已饱和或资料暂停未生效时抛出
     ///   ``AccountDisableError/unavailable``。
     public func disable(_ command: AccountDisableCommand) async throws -> AccountDisableOutcome {
-        guard command.userID.uuidValue != nil else { throw AccountDisableError.invalidUserID }
+        guard let userUUID = command.userID.uuidValue else { throw AccountDisableError.invalidUserID }
         do {
             let execution = try await policyOwners.changeExecution(.disable(.init(command: command, operatorPrincipal: operatorPrincipal)))
             guard case .disable(let receipt) = execution.result else { throw AccountDisableError.unavailable }
+            SessionRevocationFloorCache.recordAccountDisabled(userID: userUUID)
             if execution.replayed, receipt.kind == .disabled { return .idempotent(disabledAt: receipt.disabledAt) }
             return receipt.outcome
         } catch PolicyAuthorizationLifecycleError.identityConflict { throw AccountDisableError.operationConflict }
@@ -106,7 +107,6 @@ package struct PostgresAccountDisableMutation: Sendable {
                 """).first() != nil else { throw AccountDisableError.unavailable }
             try await sql.raw("UPDATE im.auth_devices SET revoked_at = COALESCE(revoked_at, \(bind: occurredAt)) WHERE user_id = \(bind: userUUID)").run()
             try await sql.raw("UPDATE im.device_refresh_sessions SET revoked_at = COALESCE(revoked_at, \(bind: occurredAt)) WHERE user_id = \(bind: userUUID)").run()
-            try await sql.raw("UPDATE im.device_access_tokens SET revoked_at = COALESCE(revoked_at, \(bind: occurredAt)) WHERE user_id = \(bind: userUUID)").run()
             if let profile = try await sql.raw("""
                 WITH candidate AS MATERIALIZED (
                     SELECT user_id
@@ -147,6 +147,7 @@ package struct PostgresAccountDisableMutation: Sendable {
             // 持久化网关工作器在每个网关副本上消费这条逐设备事件流，
             // 并关闭已认证的套接字。
             try await sql.raw("INSERT INTO im.device_revocation_events (user_id, device_id, created_at) SELECT user_id, device_id, \(bind: occurredAt) FROM im.auth_devices WHERE user_id = \(bind: userUUID) ON CONFLICT (device_id) DO NOTHING").run()
+            SessionRevocationFloorCache.scheduleImmediateRefresh()
             // 保留上方的原生时间绑定，同时返回后续重放
             // 会解码出的确切已提交回执时间。
             return .disabled(disabledAt: persisted.disabledAt)
