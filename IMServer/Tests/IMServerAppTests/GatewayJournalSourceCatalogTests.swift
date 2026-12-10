@@ -330,7 +330,7 @@ private func withCatalogDatabase(schema: String = "catalog_" + UUID().uuidString
             .deletingLastPathComponent().deletingLastPathComponent()
         for file in ["schema.sql", "realtime-change-journal.sql"] {
             let source = try String(contentsOf: root.appending(path: "IM/sql/" + file), encoding: .utf8)
-                .replacingOccurrences(of: "im", with: schema)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             for statement in catalogPostgresStatements(in: source) where statement != "BEGIN" && statement != "COMMIT" {
                 try await sql.raw("\(unsafeRaw: statement)").run()
                 if statement.contains("CREATE SCHEMA " + schema) { ownsSchema = true }

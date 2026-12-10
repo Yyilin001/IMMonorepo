@@ -53,7 +53,6 @@ def main():
     expiry_ms = int(datetime.fromisoformat(expiry).timestamp() * 1000)
     shard, bucket, profile = 'va-capacity-owner-00', 'va-capacity-users', 'va-capacity'
     limit = 10000000
-    lease = stable_uuid(seed, 'direct-ring-admission-lease')
     header = guard(fixture)
     hashes = {}
     def write(name, content):
@@ -75,11 +74,10 @@ def main():
         pairs.append(f"({quoted(low)},{quoted(high)},{quoted(room)},CURRENT_TIMESTAMP,TRUE,TRUE,TRUE,TRUE,TRUE,TRUE)")
         memberships.extend(f"({quoted(room)},{quoted(u)},'member',1)" for u in (low,high))
     write('control.sql', header + 'COMMIT;\n')
-    owner = f"INSERT INTO im.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ({quoted(shard)},{quoted(profile)},{quoted(lease)},1,{quoted(expiry)}::timestamptz,{limit});\n"
-    owner += sql_insert('rooms','room_id,room_kind,room_shard_id,room_sequence,membership_revision,capacity_profile_id,capacity_class',[
+    owner = sql_insert('rooms','room_id,room_kind,room_shard_id,room_sequence,membership_revision,capacity_profile_id,capacity_class',[
         f"({quoted(r)},'direct',{quoted(shard)},0,1,{quoted(profile)},'standard')" for r in rooms])
-    owner += sql_insert('room_admission','room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation',[
-        f"({quoted(r)},2,{limit},{quoted(lease)},1)" for r in rooms])
+    owner += sql_insert('room_admission','room_id,eligible_member_count',[
+        f"({quoted(r)},2)" for r in rooms])
     owner += sql_insert('direct_room_pairs','lower_user_id,higher_user_id,room_id,created_at,lower_profile_visible_to_higher,higher_profile_visible_to_lower,lower_can_send,higher_can_send,lower_has_replied,higher_has_replied',pairs)
     hot_group = stable_uuid(seed, 'hot-group-room') if args.hot_group_members else None
     if hot_group:
@@ -88,8 +86,8 @@ def main():
             f"({group},'group',{quoted(shard)},0,1,{quoted(profile)},'large')"])
         owner += sql_insert('group_rooms', 'room_id,owner_user_id,title,created_at', [
             f"({group},{quoted(users[0])},'Benchmark hot group',CURRENT_TIMESTAMP)"])
-        owner += sql_insert('room_admission', 'room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation', [
-            f"({group},{args.hot_group_members},{limit},{quoted(lease)},1)"])
+        owner += sql_insert('room_admission', 'room_id,eligible_member_count', [
+            f"({group},{args.hot_group_members})"])
         for index, user in enumerate(users[:args.hot_group_members]):
             role = 'owner' if index == 0 else 'member'
             memberships.append(f"({group},{quoted(user)},'{role}',1)")

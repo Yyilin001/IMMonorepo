@@ -153,6 +153,36 @@ struct PushWakeSettingsTests {
         try await f.local.close()
     }
 
+    @Test("banner authorization denial surfaces non-blocking permission hint while keeping APNs registration active")
+    func bannerAuthorizationDenialIsNonBlocking() async throws {
+        let authorizer = UserNotificationAuthorizerFake(granted: false)
+        let f = try await Fixture.make(enabled: false, authorizer: authorizer)
+        await f.settings.activate()
+        await f.settings.setEnabled(true)
+        try await wait { authorizer.requests == 1 && f.settings.bannerPermissionDenied }
+        #expect(f.registrar.registerRequests == 1)
+        await f.settings.receiveAPNSToken("opaque-apns-token")
+        try await wait { f.settings.state == .enabled }
+        #expect(f.settings.feedback == nil)
+        #expect(f.settings.bannerPermissionDenied)
+        await f.settings.setEnabled(false)
+        #expect(!f.settings.bannerPermissionDenied)
+        await f.close()
+    }
+
+    @Test("AppStore notification routing records deep-link conversation route and clears on consumption")
+    func appStoreNotificationTapRouting() throws {
+        let store = AppStore(startupMode: .uiTestingSignedOut)
+        let roomID = RoomID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000951")!)
+        let messageID = MessageID(uuid: UUID(uuidString: "00000000-0000-0000-0000-000000000952")!)
+        #expect(store.pendingNotificationRoute == nil)
+        store.openConversationFromNotification(roomID: roomID, messageID: messageID)
+        let expected = ConversationRoute(roomID: roomID, messageID: messageID)
+        #expect(store.pendingNotificationRoute == expected)
+        store.consumePendingNotificationRoute(expected)
+        #expect(store.pendingNotificationRoute == nil)
+    }
+
     private func wait(_ condition: @escaping @MainActor () async throws -> Bool) async throws {
         for _ in 0..<500 {
             if try await condition() { return }
@@ -171,7 +201,7 @@ struct PushWakeSettingsTests {
         let remote: PushSettingsRemote
         let registrar: RemoteNotificationRegistrarFake
         let preference: PushSettingsPreference
-        static func make(enabled: Bool) async throws -> Self {
+        static func make(enabled: Bool, authorizer: UserNotificationAuthorizerFake? = nil) async throws -> Self {
             let binding = LocalInstallationBinding(value: UUID())
             let user = UserID(uuid: UUID()), device = DeviceID(uuid: UUID())
             let bootstrapper = LocalStoreBootstrapper(bindingStore: PushSettingsBinding(binding: binding))
@@ -180,7 +210,13 @@ struct PushWakeSettingsTests {
             let remote = PushSettingsRemote(), registrar = RemoteNotificationRegistrarFake()
             let engine = try await PushIntentReconciler.activate(store: local, transport: remote, scope: scope, initialPreference: enabled)
             let preference = PushSettingsPreference(enabled: enabled)
-            let settings = PushWakeSettingsStore(reconciler: engine, preferences: preference, remoteNotificationRegistrar: registrar, environment: .production)
+            let settings = PushWakeSettingsStore(
+                reconciler: engine,
+                preferences: preference,
+                remoteNotificationRegistrar: registrar,
+                notificationAuthorizer: authorizer,
+                environment: .production
+            )
             return .init(local: local, scope: scope, engine: engine, settings: settings, remote: remote, registrar: registrar, preference: preference)
         }
         func close() async { await settings.stop(); try? await local.close() }
@@ -201,10 +237,22 @@ private final class RemoteNotificationRegistrarFake: RemoteNotificationRegisteri
     func registerForRemoteNotifications() { registerRequests += 1 }
 }
 
+@MainActor
+private final class UserNotificationAuthorizerFake: UserNotificationAuthorizing {
+    var granted: Bool
+    var requests = 0
+    init(granted: Bool) { self.granted = granted }
+    func requestAlertAuthorization() -> Bool {
+        requests += 1
+        return granted
+    }
+}
+
 private actor PushSettingsRemote: ClientPushIntentPublishing {
     var versions: [PushIntentVersion] = []
     var enabled = false
     var token: String?
+    var pullSecret: String?
     var cancelled = false
     private var hold = false
     private var failure = false
@@ -226,8 +274,8 @@ private actor PushSettingsRemote: ClientPushIntentPublishing {
         if failure { failure = false; throw ClientPushEndpointError.networkFailure }
         versions.append(version)
         switch intent {
-        case .disabled: enabled = false; token = nil
-        case .enabled(_, _, let token): enabled = true; self.token = token
+        case .disabled: enabled = false; token = nil; pullSecret = nil
+        case .enabled(_, _, let token, let secret): enabled = true; self.token = token; pullSecret = secret
         }
     }
 }

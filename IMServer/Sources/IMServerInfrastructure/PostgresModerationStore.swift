@@ -105,26 +105,7 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             default:
                 throw ModerationStoreError.unsupportedAction
             }
-            guard let admission = try await sql.raw("""
-                SELECT eligible_member_count, command_window_limit, command_window_used,
-                       shard_lease_id, shard_lease_generation
-                FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
-                """).first(decoding: ModerationAdmissionRow.self),
-                let shard = try await sql.raw("""
-                SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-                FROM im.shard_admission_pools
-                WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-                FOR UPDATE
-                """).first(decoding: ModerationShardRow.self) else { throw ModerationStoreError.corruptPersistenceState }
-            guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else { throw ModerationStoreError.corruptPersistenceState }
-            let reservation = try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now)
-            let nextRoom: RoomAdmissionState; let nextShard: ShardAdmissionState
-            switch reservation {
-            case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-            case .unavailable(let reason): return .unavailable(reason)
-            case .accepted(_, let reservedRoom, let reservedShard): nextRoom = reservedRoom; nextShard = reservedShard
-            }
-            guard let lease = nextShard.lease, room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
+            guard room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
             let roomSequence = room.roomSequence + 1
             let eventUUID = try persistenceUUID(eventID, invalid: ModerationStoreError.corruptPersistenceState)
             let eventType = command.action == .freezeRoom ? "room.frozen" : "room.unfrozen"
@@ -139,12 +120,6 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
                 throw ModerationStoreError.corruptPersistenceState
             }
             let createdAtMilliseconds = try gatewayMilliseconds(timestamp.createdAt)
-            try await sql.raw("""
-                UPDATE im.room_admission SET command_window_used = \(bind: nextRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
-                """).run()
             var freezeWire = IMRoomFreezeChangedPayload()
             freezeWire.roomID = roomID.wireBytes
             freezeWire.roomSequence = try persistenceUnsigned(roomSequence, invalid: ModerationStoreError.corruptPersistenceState)
@@ -224,26 +199,7 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
                     return .messageAlreadyRedacted
                 }
             }
-            guard let admission = try await sql.raw("""
-                SELECT eligible_member_count, command_window_limit, command_window_used,
-                       shard_lease_id, shard_lease_generation
-                FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
-                """).first(decoding: ModerationAdmissionRow.self),
-                let shard = try await sql.raw("""
-                SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-                FROM im.shard_admission_pools
-                WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-                FOR UPDATE
-                """).first(decoding: ModerationShardRow.self) else { throw ModerationStoreError.corruptPersistenceState }
-            guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else { throw ModerationStoreError.corruptPersistenceState }
-            let reservation = try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now)
-            let nextRoom: RoomAdmissionState; let nextShard: ShardAdmissionState
-            switch reservation {
-            case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-            case .unavailable(let reason): return .unavailable(reason)
-            case .accepted(_, let reservedRoom, let reservedShard): nextRoom = reservedRoom; nextShard = reservedShard
-            }
-            guard let lease = nextShard.lease, room.roomSequence < Int64.max, message.contentRevision < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
+            guard room.roomSequence < Int64.max, message.contentRevision < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
             let roomSequence = room.roomSequence + 1; let messageRevision = message.contentRevision + 1
             let eventUUID = try persistenceUUID(eventID, invalid: ModerationStoreError.corruptPersistenceState)
             let previousProjectionState = try await PostgresMessageProjectionStateRepository()
@@ -267,12 +223,6 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             // 现有授权许可通过消息撤回失效。此次显式撤销还会防止之后复用引用，
             // 并为保留期清理提供确定性的处置标记。
             try await sql.raw("UPDATE im.message_media_references SET revoked_at = \(bind: now) WHERE message_id = \(bind: messageID) AND revoked_at IS NULL").run()
-            try await sql.raw("""
-                UPDATE im.room_admission SET command_window_used = \(bind: nextRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
-                """).run()
             var tombstoneWire = IMRoomMessageTombstonePayload()
             tombstoneWire.kind = .redacted
             tombstoneWire.roomID = roomID.wireBytes
@@ -352,20 +302,14 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             // 单一且不可转让的所有者是当前 权限模型。
             guard target.role != "owner" else { throw ModerationStoreError.actorNotAuthorized }
             guard let admission = try await sql.raw("""
-                SELECT eligible_member_count, command_window_limit, command_window_used,
-                       shard_lease_id, shard_lease_generation
+                SELECT eligible_member_count
                 FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
                 """).first(decoding: ModerationAdmissionRow.self),
-                let shard = try await sql.raw("""
-                SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-                FROM im.shard_admission_pools
-                WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-                FOR UPDATE
-                """).first(decoding: ModerationShardRow.self) else { throw ModerationStoreError.corruptPersistenceState }
-            guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation,
-                  admission.eligibleMemberCount > 1
+                admission.eligibleMemberCount >= 1
             else { throw ModerationStoreError.corruptPersistenceState }
-            let reservation = try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now)
+            guard admission.eligibleMemberCount <= capacityProfile.limits.maxEligibleMembers else {
+                return .rateLimited(retryAfterSeconds: capacityProfile.limits.retryAfterSeconds)
+            }
             guard let group = try await sql.raw("""
                 SELECT profile.owner_user_id, profile.title, profile.created_at
                 FROM im.group_rooms AS profile JOIN im.rooms AS room USING (room_id)
@@ -373,15 +317,7 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
                 """).first(decoding: ModerationGroupProfileRow.self),
                   let groupCreatedAtMilliseconds = try? gatewayMilliseconds(group.createdAt)
             else { throw ModerationStoreError.corruptPersistenceState }
-            let reservedRoom: RoomAdmissionState; let reservedShard: ShardAdmissionState
-            switch reservation {
-            case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-            case .unavailable(let reason): return .unavailable(reason)
-            case .accepted(_, let roomState, let shardState):
-                reservedRoom = try .init(eligibleMemberCount: admission.eligibleMemberCount - 1, commandWindow: roomState.commandWindow)
-                reservedShard = shardState
-            }
-            guard let lease = reservedShard.lease, room.membershipRevision < Int64.max, room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
+            guard room.membershipRevision < Int64.max, room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
             let membershipRevision = room.membershipRevision + 1
             let roomSequence = room.roomSequence + 1
             let eventUUID = try persistenceUUID(eventID, invalid: ModerationStoreError.corruptPersistenceState)
@@ -394,10 +330,7 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             }
             let createdAtMilliseconds = try gatewayMilliseconds(timestamp.createdAt)
             try await sql.raw("""
-                UPDATE im.room_admission SET eligible_member_count = \(bind: admission.eligibleMemberCount - 1), command_window_used = \(bind: reservedRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
+                UPDATE im.room_admission SET eligible_member_count = \(bind: admission.eligibleMemberCount - 1) WHERE room_id = \(bind: roomID)
                 """).run()
             try await sql.raw("UPDATE im.room_memberships SET left_revision = \(bind: membershipRevision) WHERE room_id = \(bind: roomID) AND user_id = \(bind: targetID) AND left_revision IS NULL").run()
             var membershipWire = IMGroupMembershipChangedPayload()
@@ -485,26 +418,7 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
             if let activeMute = try await sql.raw("SELECT mute_until >= \(bind: commandMuteUntil) AS value FROM im.room_member_mutes WHERE room_id = \(bind: roomID) AND user_id = \(bind: targetID) FOR UPDATE").first(decoding: ModerationBooleanRow.self), activeMute.value {
                 return .actionAlreadyInDesiredState
             }
-            guard let admission = try await sql.raw("""
-                SELECT eligible_member_count, command_window_limit, command_window_used,
-                       shard_lease_id, shard_lease_generation
-                FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
-                """).first(decoding: ModerationAdmissionRow.self),
-                let shard = try await sql.raw("""
-                SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-                FROM im.shard_admission_pools
-                WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-                FOR UPDATE
-                """).first(decoding: ModerationShardRow.self) else { throw ModerationStoreError.corruptPersistenceState }
-            guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else { throw ModerationStoreError.corruptPersistenceState }
-            let reservation = try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now)
-            let nextRoom: RoomAdmissionState; let nextShard: ShardAdmissionState
-            switch reservation {
-            case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-            case .unavailable(let reason): return .unavailable(reason)
-            case .accepted(_, let reservedRoom, let reservedShard): nextRoom = reservedRoom; nextShard = reservedShard
-            }
-            guard let lease = nextShard.lease, room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
+            guard room.roomSequence < Int64.max else { throw ModerationStoreError.corruptPersistenceState }
             let roomSequence = room.roomSequence + 1
             let eventUUID = try persistenceUUID(eventID, invalid: ModerationStoreError.corruptPersistenceState)
             guard let timestamp = try await sql.raw("""
@@ -521,12 +435,6 @@ public struct PostgresModerationStore: TrustedSafetyModerationStore {
                 ON CONFLICT (room_id, user_id) DO UPDATE
                 SET mute_until = EXCLUDED.mute_until, actor_user_id = EXCLUDED.actor_user_id,
                     operation_id = EXCLUDED.operation_id, created_at = EXCLUDED.created_at
-                """).run()
-            try await sql.raw("""
-                UPDATE im.room_admission SET command_window_used = \(bind: nextRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: ModerationStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: ModerationStoreError.corruptPersistenceState))
                 """).run()
             var mutedWire = IMRoomMemberMutedPayload()
             mutedWire.roomID = roomID.wireBytes
@@ -594,10 +502,10 @@ private struct ModerationOperationRow: Decodable {
         }
     }
 }
-private struct ModerationAdmissionRow { let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64 }
-extension ModerationAdmissionRow: Decodable { enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
-private struct ModerationShardRow { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; }
-extension ModerationShardRow: Decodable { enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: persistenceUnsigned(generation, invalid: ModerationStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }
+private struct ModerationAdmissionRow: Decodable {
+    let eligibleMemberCount: Int
+    enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count" }
+}
 
 private struct ModerationGroupProfileRow: Decodable {
     let ownerUserID: UUID

@@ -89,16 +89,23 @@ public enum MessageSendOperationWireCodec {
     }
 
     public static func encode(recovery value: MessageSendOperationRecoveryRequest) throws -> IMMessageSendOperationRecover {
+        guard let deadline = value.firstSubmissionDeadlineMilliseconds, deadline > 0 else {
+            throw MessageSendOperationWireCodecError.invalidField
+        }
+        guard value.hasMatchingDeadlineFingerprint else {
+            throw MessageSendOperationWireCodecError.fingerprintMismatch
+        }
         var wire = IMMessageSendOperationRecover()
         wire.identity = try encode(identity: value.identity)
         wire.fingerprint = encode(fingerprint: value.fingerprint)
         wire.domainFingerprint = encode(fingerprint: value.domainFingerprint)
         wire.action = value.action == .query ? .query : .closeIfAbsent
+        wire.firstSubmissionDeadlineMs = deadline
         return wire
     }
 
     public static func decode(recovery wire: IMMessageSendOperationRecover) throws -> MessageSendOperationRecoveryRequest {
-        guard wire.hasIdentity, wire.hasFingerprint, wire.hasDomainFingerprint else {
+        guard wire.hasIdentity, wire.hasFingerprint, wire.hasDomainFingerprint, wire.firstSubmissionDeadlineMs > 0 else {
             throw MessageSendOperationWireCodecError.invalidField
         }
         let action: OperationRecoveryRequest.Action
@@ -107,15 +114,20 @@ public enum MessageSendOperationWireCodec {
         case .closeIfAbsent: action = .closeIfAbsent
         default: throw MessageSendOperationWireCodecError.invalidField
         }
-        return try .init(
+        let request = try MessageSendOperationRecoveryRequest(
             identity: decode(identity: wire.identity),
             fingerprint: decode(fingerprint: wire.fingerprint),
             domainFingerprint: SendMessageFingerprint(
                 version: checkedUInt16(wire.domainFingerprint.version),
                 digest: wire.domainFingerprint.digest
             ),
-            action: action
+            action: action,
+            firstSubmissionDeadlineMilliseconds: wire.firstSubmissionDeadlineMs
         )
+        guard request.hasMatchingDeadlineFingerprint else {
+            throw MessageSendOperationWireCodecError.fingerprintMismatch
+        }
+        return request
     }
 
     public static func encode(result value: MessageSendOperationRecoveryResult) throws -> IMMessageSendOperationResult {

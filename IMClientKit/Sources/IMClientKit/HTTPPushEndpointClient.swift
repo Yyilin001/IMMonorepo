@@ -93,12 +93,23 @@ public protocol ClientPushEndpointRegistering: Sendable {
     func register(
         provider: ClientPushEndpointProvider,
         environment: ClientPushEndpointEnvironment,
-        token: String
+        token: String,
+        pullSecret: String?
     ) async throws
     /// 删除当前设备的推送端点。
     ///
     /// - Throws: 认证、网络或服务端拒绝时抛出。
     func remove() async throws
+}
+
+public extension ClientPushEndpointRegistering {
+    func register(
+        provider: ClientPushEndpointProvider,
+        environment: ClientPushEndpointEnvironment,
+        token: String
+    ) async throws {
+        try await register(provider: provider, environment: environment, token: token, pullSecret: nil)
+    }
 }
 
 /// 推送意图发布能力。
@@ -136,8 +147,13 @@ public protocol ClientPushIntentPublishing: Sendable {
 public enum ClientPushIntent: Sendable {
     /// 关闭推送。
     case disabled
-    /// 开启推送，并携带提供方、环境与令牌。
-    case enabled(provider: ClientPushEndpointProvider, environment: ClientPushEndpointEnvironment, token: String)
+    /// 开启推送，并携带提供方、环境、令牌与可选通知服务扩展拉取密钥。
+    case enabled(
+        provider: ClientPushEndpointProvider,
+        environment: ClientPushEndpointEnvironment,
+        token: String,
+        pullSecret: String? = nil
+    )
 }
 
 /// 已认证 `PUT|DELETE /api/push-endpoint` 契约的 HTTPS 实现。
@@ -181,16 +197,22 @@ public struct HTTPPushEndpointClient: ClientPushEndpointRegistering, ClientPushI
     public func register(
         provider: ClientPushEndpointProvider,
         environment: ClientPushEndpointEnvironment,
-        token: String
+        token: String,
+        pullSecret: String? = nil
     ) async throws {
-        guard Self.isValidOpaqueToken(token) else {
+        guard Self.isValidOpaqueToken(token), Self.isValidOptionalPullSecret(pullSecret) else {
             throw ClientPushEndpointError.invalidRegistration
         }
         var request = try await authenticatedRequest(method: "PUT")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
             request.httpBody = try JSONEncoder().encode(
-                PushEndpointRegistrationBody(provider: provider, environment: environment, token: token)
+                PushEndpointRegistrationBody(
+                    provider: provider,
+                    environment: environment,
+                    token: token,
+                    pullSecret: pullSecret
+                )
             )
         } catch {
             throw ClientPushEndpointError.invalidRegistration
@@ -285,15 +307,26 @@ public struct HTTPPushEndpointClient: ClientPushEndpointRegistering, ClientPushI
     public func publishIntent(deviceID: DeviceID, version: PushIntentVersion, intent: ClientPushIntent) async throws {
         struct Body: Encodable {
             let epoch: UInt64; let revision: UInt64; let enabled: Bool
-            let provider: ClientPushEndpointProvider?; let environment: ClientPushEndpointEnvironment?; let token: String?
+            let provider: ClientPushEndpointProvider?; let environment: ClientPushEndpointEnvironment?
+            let token: String?; let pullSecret: String?
         }
         let body: Body
         switch intent {
         case .disabled:
-            body = .init(epoch: version.epoch, revision: version.revision, enabled: false, provider: nil, environment: nil, token: nil)
-        case .enabled(let provider, let environment, let token):
-            guard Self.isValidOpaqueToken(token) else { throw ClientPushEndpointError.invalidRegistration }
-            body = .init(epoch: version.epoch, revision: version.revision, enabled: true, provider: provider, environment: environment, token: token)
+            body = .init(epoch: version.epoch, revision: version.revision, enabled: false, provider: nil, environment: nil, token: nil, pullSecret: nil)
+        case .enabled(let provider, let environment, let token, let pullSecret):
+            guard Self.isValidOpaqueToken(token), Self.isValidOptionalPullSecret(pullSecret) else {
+                throw ClientPushEndpointError.invalidRegistration
+            }
+            body = .init(
+                epoch: version.epoch,
+                revision: version.revision,
+                enabled: true,
+                provider: provider,
+                environment: environment,
+                token: token,
+                pullSecret: pullSecret
+            )
         }
         var request = try await authenticatedRequest(method: "PUT", path: "intent", deviceID: deviceID)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -372,6 +405,12 @@ public struct HTTPPushEndpointClient: ClientPushEndpointRegistering, ClientPushI
                 !$0.properties.isWhitespace && !CharacterSet.controlCharacters.contains($0)
             }
     }
+
+    private static func isValidOptionalPullSecret(_ pullSecret: String?) -> Bool {
+        guard let pullSecret else { return true }
+        return (32...256).contains(pullSecret.utf8.count)
+            && pullSecret.unicodeScalars.allSatisfy { $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }
+    }
 }
 
 /// 推送端点客户端错误。
@@ -403,4 +442,5 @@ private struct PushEndpointRegistrationBody: Encodable {
     let provider: ClientPushEndpointProvider
     let environment: ClientPushEndpointEnvironment
     let token: String
+    let pullSecret: String?
 }

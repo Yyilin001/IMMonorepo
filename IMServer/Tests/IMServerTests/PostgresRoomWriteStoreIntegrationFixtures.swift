@@ -171,15 +171,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 (\(bind: memberTwoUUID), 'member015', '成员二', 1, \(bind: seededAt), \(bind: seededAt)),
                 (\(bind: memberThreeUUID), 'member016', '成员三', 1, \(bind: seededAt), \(bind: seededAt))
             """).run()
-        try await sql.raw("""
-            INSERT INTO im.shard_admission_pools
-                (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-            VALUES (\(bind: shardID), 'standard', \(bind: leaseUUID), 1, \(bind: Date(timeIntervalSince1970: 1_750_000_100)), 10)
-            """).run()
         try await seedAdditionalRoom(capacityClass: capacityClass, roomID: roomID, shardID: shardID, on: sql)
     }
 
-    /// Add another room using the profiles and admission pool already installed by seedRoom.
+    /// Add another room using the profiles already installed by seedRoom.
     func seedAdditionalRoom(capacityClass: GroupCapacityClass, roomID: UUID, shardID: String, on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             INSERT INTO im.rooms
@@ -193,8 +188,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             """).run()
         try await sql.raw("""
             INSERT INTO im.room_admission
-                (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-            VALUES (\(bind: roomID), 3, 10, \(bind: leaseUUID), 1)
+                (room_id, eligible_member_count)
+            VALUES (\(bind: roomID), 3)
             """).run()
         try await sql.raw("""
             INSERT INTO im.room_memberships (room_id, user_id, joined_revision)
@@ -245,7 +240,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             .deletingLastPathComponent()
         let schemaURL = repositoryRoot.appending(path: "IM/sql/schema.sql")
         let source = try String(contentsOf: schemaURL, encoding: .utf8)
-            .replacingOccurrences(of: "im", with: schema)
+            .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
         for statement in postgresStatements(in: source) {
             guard !statement.isEmpty, statement != "BEGIN", statement != "COMMIT" else { continue }
             if preserveSessionTimeouts && ["SET statement_timeout = 0", "SET lock_timeout = 0",

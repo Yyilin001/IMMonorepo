@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMRealtimeProtocol
 @testable import IMClientKit
 @testable import IMClientRuntime
 @testable import IMClientNetwork
@@ -9,14 +10,14 @@ import Testing
 @Suite("auth session")
 struct AuthSessionTests {
 
-    @Test("Refresh cannot replace or extend the old session revocation capability", arguments: [false, true])
-    func preservesRevocationCapability(changeExpiry: Bool) async throws {
+    @Test("Refresh cannot replace or move backwards the session revocation capability", arguments: [false, true])
+    func preservesRevocationCapability(regressionExpiry: Bool) async throws {
         let now = Date(timeIntervalSince1970: 1_750_000_100)
         let old = try credentials(expiry: now.addingTimeInterval(-1), refresh: "old-refresh")
         let successor = try AuthCredentials(userID: old.userID, deviceID: old.deviceID,
             accessToken: "new-access", accessTokenExpiresAt: now.addingTimeInterval(60), refreshCredential: "new-refresh",
-            revocationCredential: changeExpiry ? old.revocationCredential : .generate(),
-            revocationCredentialExpiresAt: changeExpiry ? old.revocationCredentialExpiresAt.addingTimeInterval(1) : old.revocationCredentialExpiresAt)
+            revocationCredential: regressionExpiry ? old.revocationCredential : .generate(),
+            revocationCredentialExpiresAt: regressionExpiry ? old.revocationCredentialExpiresAt.addingTimeInterval(-1) : old.revocationCredentialExpiresAt)
         let store = InMemoryCredentialStore(record: .init(credentials: old))
         let transport = AuthTransportStub(result: .success(successor))
         let session = AuthSession(credentialStore: store, transport: transport, now: { now })
@@ -26,6 +27,82 @@ struct AuthSessionTests {
         #expect(stored.pendingRefreshOperationID != nil)
         let sent = try #require(await transport.requests().first)
         #expect(sent.revocationCredential == old.revocationCredential)
+    }
+
+    @Test("Refresh accepts monotonically extended sliding revocation capability expiry")
+    func acceptsSlidingRevocationCapabilityRenewal() async throws {
+        let now = Date(timeIntervalSince1970: 1_750_000_100)
+        let old = try credentials(expiry: now.addingTimeInterval(-1), refresh: "sliding-old-refresh")
+        let extendedExpiry = old.revocationCredentialExpiresAt.addingTimeInterval(3_600)
+        let successor = try AuthCredentials(
+            userID: old.userID,
+            deviceID: old.deviceID,
+            accessToken: "sliding-new-access",
+            accessTokenExpiresAt: now.addingTimeInterval(900),
+            refreshCredential: "sliding-new-refresh",
+            revocationCredential: old.revocationCredential,
+            revocationCredentialExpiresAt: extendedExpiry
+        )
+        let store = InMemoryCredentialStore(record: .init(credentials: old))
+        let transport = AuthTransportStub(result: .success(successor))
+        let session = AuthSession(credentialStore: store, transport: transport, now: { now })
+        #expect(try await session.accessToken() == "sliding-new-access")
+        #expect(await store.record()?.credentials == successor)
+        #expect(try await session.ownsCredentialSession(old))
+    }
+
+    @Test("Submission window bounds and recovery wire codec round-trip firstSubmissionDeadlineMilliseconds")
+    func submissionWindowAndRecoveryWireRoundTrip() throws {
+        let createdMs: UInt64 = 1_750_000_000_000
+        let deadlineMs = createdMs + 60_000
+        #expect(MessageSendSubmissionWindow.isWithinFirstSubmissionHorizon(
+            firstSubmissionDeadlineMilliseconds: deadlineMs,
+            nowMilliseconds: createdMs
+        ))
+        #expect(!MessageSendSubmissionWindow.isWithinFirstSubmissionHorizon(
+            firstSubmissionDeadlineMilliseconds: createdMs + MessageSendSubmissionWindow.maximumFirstSubmissionHorizonMilliseconds + 1,
+            nowMilliseconds: createdMs
+        ))
+        #expect(!MessageSendSubmissionWindow.isPastRecoveryRetention(
+            firstSubmissionDeadlineMilliseconds: deadlineMs,
+            nowMilliseconds: deadlineMs + MessageSendSubmissionWindow.maximumRecoveryRetentionMilliseconds
+        ))
+        #expect(MessageSendSubmissionWindow.isPastRecoveryRetention(
+            firstSubmissionDeadlineMilliseconds: deadlineMs,
+            nowMilliseconds: deadlineMs + MessageSendSubmissionWindow.maximumRecoveryRetentionMilliseconds + 1
+        ))
+
+        let command = try MessageSendOperationCommand(
+            command: .init(
+                roomID: .init(uuid: UUID()),
+                senderUserID: .init(uuid: UUID()),
+                clientMessageID: .init(uuid: UUID()),
+                text: "window test",
+                limits: .init(maxUTF8Bytes: 64)
+            ),
+            firstSubmissionDeadlineMilliseconds: deadlineMs
+        )
+        let request = try MessageSendOperationRecoveryRequest(
+            identity: command.identity,
+            fingerprint: command.fingerprint,
+            domainFingerprint: command.command.fingerprint,
+            action: .closeIfAbsent,
+            firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds
+        )
+        #expect(request.hasMatchingDeadlineFingerprint)
+        let roundTripped = try MessageSendOperationWireCodec.decode(
+            recovery: MessageSendOperationWireCodec.encode(recovery: request)
+        )
+        #expect(roundTripped == request)
+
+        let tampered = try MessageSendOperationRecoveryRequest(
+            identity: command.identity,
+            fingerprint: command.fingerprint,
+            domainFingerprint: command.command.fingerprint,
+            action: .query,
+            firstSubmissionDeadlineMilliseconds: deadlineMs + 1
+        )
+        #expect(!tampered.hasMatchingDeadlineFingerprint)
     }
 
     @Test("The atomic credential record requires the revocation proof and expiry")

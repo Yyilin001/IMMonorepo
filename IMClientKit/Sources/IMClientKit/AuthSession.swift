@@ -551,7 +551,7 @@ public actor AuthSession {
         guard let stored, stored.pendingRevocationOperationID == nil else { return false }
         return stored.credentials.userID == credentials.userID && stored.credentials.deviceID == credentials.deviceID &&
             stored.credentials.revocationCredential == credentials.revocationCredential &&
-            stored.credentials.revocationCredentialExpiresAt == credentials.revocationCredentialExpiresAt
+            stored.credentials.revocationCredentialExpiresAt >= credentials.revocationCredentialExpiresAt
     }
 
     /// 恢复记录并取得同一代际的一致凭证元组。
@@ -942,7 +942,7 @@ public actor AuthSession {
               refreshed.deviceID == pendingRecord.credentials.deviceID
         else { throw AuthSessionError.deviceMismatch }
         guard refreshed.revocationCredential == pendingRecord.credentials.revocationCredential,
-              refreshed.revocationCredentialExpiresAt == pendingRecord.credentials.revocationCredentialExpiresAt
+              refreshed.revocationCredentialExpiresAt >= pendingRecord.credentials.revocationCredentialExpiresAt
         else { throw AuthSessionError.malformedCredentials }
         try ensureRefreshIsCurrent(operationID: operationID, sessionGeneration: sessionGeneration)
 

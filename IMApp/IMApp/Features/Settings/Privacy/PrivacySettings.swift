@@ -714,11 +714,17 @@ private struct PushWakeSettingsSection: View {
             .accessibilityIdentifier("im.push-wake.enabled")
             Text(pushRegistrationStatus)
                 .accessibilityIdentifier("im.push-wake.registration-status")
-            Text("仅发送无内容唤醒，用于提示应用拉取已授权的同步数据；不在通知中包含消息内容。")
+            Text("线上 APNs 仅携带不透明通知标识与兜底提醒，锁屏消息预览由本机通知扩展按最小权限凭据实时拉取。")
                 // This is actionable privacy information, not decorative
                 // caption text. Use a fully Dynamic-Type-scaled body style.
                 .font(.body)
                 .foregroundStyle(.secondary)
+            if store.bannerPermissionDenied && store.isEnabled {
+                Text("系统通知权限未开启，离线横幅提醒将不显示；请前往系统设置开启通知。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("im.push-wake.banner-permission-hint")
+            }
             if store.state == .waitingForToken || store.state == .registering {
                 ProgressView("正在更新后台同步唤醒…")
             }

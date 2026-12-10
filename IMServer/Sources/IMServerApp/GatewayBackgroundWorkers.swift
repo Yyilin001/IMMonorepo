@@ -26,7 +26,6 @@ struct GatewayBackgroundWorkers {
         let roomCDC: PostgresRoomCDCWorker
         let userSyncWakeRelay: UserSyncWakeRelay
         let contentReviewWorker: ContentReviewWorker?
-        let pushWakeWorker: PushWakeWorker?
         let accountNotificationWorker: AccountNotificationWorker
     }
 
@@ -74,7 +73,6 @@ struct GatewayBackgroundWorkers {
                 roomCDC: ownerMaintenance.roomCDC,
                 userSyncWakeRelay: .init(store: realtime.userSyncWakeStore, publisher: realtime.publisher),
                 contentReviewWorker: commands.contentReviewWorker,
-                pushWakeWorker: maintenance.pushWakeWorker,
                 accountNotificationWorker: maintenance.accountNotificationWorker
             ),
             projection: .init(

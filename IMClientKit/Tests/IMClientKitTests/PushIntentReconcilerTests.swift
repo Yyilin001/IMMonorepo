@@ -211,6 +211,7 @@ private actor PushReconcileRemote: ClientPushIntentPublishing {
     func recordCancellation() { wasCancelled = true }
     var enabled = false
     var token: String?
+    var pullSecret: String?
     var maximumInFlight = 0
     private var inFlight = 0
     private var dropClaim = false
@@ -243,8 +244,8 @@ private actor PushReconcileRemote: ClientPushIntentPublishing {
         if let error = publishFailure { publishFailure = nil; throw error }
         publications.append(version)
         switch intent {
-        case .disabled: enabled = false; token = nil
-        case .enabled(_, _, let value): enabled = true; token = value
+        case .disabled: enabled = false; token = nil; pullSecret = nil
+        case .enabled(_, _, let value, let secret): enabled = true; token = value; pullSecret = secret
         }
     }
 }

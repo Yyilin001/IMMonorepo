@@ -169,93 +169,16 @@ public enum APNSPushProviderError: Error, Equatable, Sendable {
     case providerRejected
 }
 
-/// 只发送 APNs 后台唤醒的提供方实现。
+/// APNs `alert`（priority 10 + `mutable-content: 1`）离线推送请求构造与响应分类工具。
 ///
-/// 载荷刻意不包含提醒文案、标题、房间、消息、发送者、附件、令牌或同步数据。
-/// APNs 判定设备令牌终态失效时，只会停用当前观察到的端点代次并终态抑制这一条通用唤醒。
-public struct APNSPushWakeProvider: PushWakeProvider {
-    private let endpointStore: any PushDeviceEndpointStore
-    private let httpClient: any PushHTTPClient
-    private let authorizer: any APNSAuthorizer
-    private let topic: String
-    private let now: @Sendable () -> Date
+/// 线上载荷仅包含通用占位文案与不透明会话/消息标识，绝不包含明文聊天正文、发送者昵称或访问令牌；
+/// iOS 收到推送后由 `NotificationServiceExtension` 在系统富化窗口内按设备拉取凭据补全通知展示。
+enum APNSAlertWireSupport {
+    static let fallbackTitle = "新消息"
+    static let fallbackMessageBody = "你收到了一条新消息"
+    static let fallbackMentionBody = "有人在会话中提及了你"
 
-    /// 组合端点存储、HTTP 客户端、授权器与主题。
-    ///
-    /// - Parameters:
-    ///   - endpointStore: 推送端点存储。
-    ///   - httpClient: 执行 HTTP 请求的客户端。
-    ///   - authorizer: 生成授权头的实现。
-    ///   - topic: APNs 主题，去除首尾空白后需非空且不超过 255 字节。
-    ///   - now: 可注入的当前时刻读取函数。
-    /// - Throws: 主题为空或超长时抛出
-    ///   ``APNSPushProviderError/invalidConfiguration``。
-    public init(
-        endpointStore: any PushDeviceEndpointStore,
-        httpClient: any PushHTTPClient,
-        authorizer: any APNSAuthorizer,
-        topic: String,
-        now: @escaping @Sendable () -> Date = Date.init
-    ) throws {
-        let normalizedTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedTopic.isEmpty, normalizedTopic.utf8.count <= 255 else {
-            throw APNSPushProviderError.invalidConfiguration
-        }
-        self.endpointStore = endpointStore
-        self.httpClient = httpClient
-        self.authorizer = authorizer
-        self.topic = normalizedTopic
-        self.now = now
-    }
-
-    /// 发送一次通用后台唤醒。
-    ///
-    /// 端点缺失时直接判定抑制；端点不属于 APNs、令牌格式非法或环境无法构造地址时，
-    /// 停用该端点并判定拒绝。请求固定为后台类型、低优先级、仅含内容可用标记的载荷。
-    /// 终态令牌错误同样停用端点并判定拒绝，其余非 2xx 作为可重试失败抛出。
-    ///
-    /// - Parameter wake: 已准入的唤醒内容。
-    /// - Returns: 提供方结果。
-    /// - Throws: 提供方返回可重试失败时抛出
-    ///   ``APNSPushProviderError/providerRejected``；其余错误来自端点存储或 HTTP 客户端。
-    public func send(_ wake: GenericPushWake) async throws -> PushWakeProviderOutcome {
-        guard let endpoint = try await endpointStore.endpoint(for: wake.deviceID) else {
-            return .suppressed(.endpointUnavailable)
-        }
-        guard endpoint.provider == .apns, validAPNSToken(endpoint.token),
-              let url = endpointURL(for: endpoint)
-        else {
-            try await endpointStore.disable(endpoint, now: now())
-            return .suppressed(.endpointRejected)
-        }
-        let authorization = try authorizer.authorizationValue(now: now())
-        let request = PushHTTPRequest(
-            url: url,
-            headers: [
-                "authorization": authorization,
-                "apns-topic": topic,
-                "apns-push-type": "background",
-                "apns-priority": "5",
-                "content-type": "application/json",
-            ],
-            body: Data(#"{"aps":{"content-available":1}}"#.utf8)
-        )
-        let response = try await httpClient.execute(request)
-        if (200...299).contains(response.statusCode) {
-            return .sent
-        }
-        if isTerminalEndpointRejection(statusCode: response.statusCode, body: response.body) {
-            try await endpointStore.disable(endpoint, now: now())
-            return .suppressed(.endpointRejected)
-        }
-        throw APNSPushProviderError.providerRejected
-    }
-
-    /// 按端点环境构造 APNs 请求地址。
-    ///
-    /// - Parameter endpoint: 目标端点。
-    /// - Returns: 对应环境的请求地址；无法构造时为 `nil`。
-    private func endpointURL(for endpoint: PushDeviceEndpoint) -> URL? {
+    static func endpointURL(for endpoint: PushDeviceEndpoint) -> URL? {
         let host: String
         switch endpoint.environment {
         case .development: host = "https://api.sandbox.push.apple.com"
@@ -264,29 +187,60 @@ public struct APNSPushWakeProvider: PushWakeProvider {
         return URL(string: "\(host)/3/device/\(endpoint.token)")
     }
 
-    /// 校验 APNs 设备令牌格式。
-    ///
-    /// - Parameter token: 设备令牌。
-    /// - Returns: 恰好 64 位十六进制字符时为 `true`。
-    private func validAPNSToken(_ token: String) -> Bool {
+    static func validAPNSToken(_ token: String) -> Bool {
         token.utf8.count == 64 && token.utf8.allSatisfy {
             ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 70) || ($0 >= 97 && $0 <= 102)
         }
     }
 
-    /// 判断响应是否表示设备令牌终态失效。
-    ///
-    /// 仅当状态码为 400 或 410 且原因属于设备令牌相关错误时为 `true`。
-    ///
-    /// - Parameters:
-    ///   - statusCode: HTTP 状态码。
-    ///   - body: 响应体。
-    /// - Returns: 属于终态失效时为 `true`。
-    private func isTerminalEndpointRejection(statusCode: Int, body: Data) -> Bool {
+    static func isTerminalEndpointRejection(statusCode: Int, body: Data) -> Bool {
         guard statusCode == 400 || statusCode == 410,
               let response = try? ServerJSON.decode(APNSErrorBody.self, from: body)
         else { return false }
         return ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"].contains(response.reason)
+    }
+
+    static func makeAlertRequest(
+        url: URL,
+        authorization: String,
+        topic: String,
+        collapseID: String,
+        threadID: String?,
+        fallbackBody: String,
+        badge: Int? = nil,
+        metadata: [String: Any]?
+    ) throws -> PushHTTPRequest {
+        var aps: [String: Any] = [
+            "alert": [
+                "title": fallbackTitle,
+                "body": fallbackBody,
+            ],
+            "content-available": 1,
+            "mutable-content": 1,
+            "sound": "default",
+        ]
+        if let threadID {
+            aps["thread-id"] = threadID
+        }
+        if let badge {
+            aps["badge"] = max(0, badge)
+        }
+        var root: [String: Any] = ["aps": aps]
+        if let metadata {
+            root["im"] = metadata
+        }
+        let body = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+        var headers: [String: String] = [
+            "authorization": authorization,
+            "apns-topic": topic,
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+            "content-type": "application/json",
+        ]
+        if !collapseID.isEmpty, collapseID.utf8.count <= 64 {
+            headers["apns-collapse-id"] = collapseID
+        }
+        return PushHTTPRequest(url: url, headers: headers, body: body)
     }
 }
 

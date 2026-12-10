@@ -120,6 +120,7 @@ public enum HTTPRouteRegistry {
         .init("GET", "/api/push-endpoint/session", .pushIntent, maximumResponseBytes: 1_024),
         .init("POST", "/api/push-endpoint/session", .pushIntent, maximumResponseBytes: 1_024),
         .init("PUT", "/api/push-endpoint/intent", .pushIntent, maximumResponseBytes: 1_024),
+        .init("POST", "/api/push-notifications/resolve", .credentialRecovery, maximumResponseBytes: 16_384),
         .init("POST", "/internal/api/accounts/disable", .operatorOnly),
         .init("POST", "/internal/api/device-snapshots/reset", .operatorOnly),
         .init("POST", "/internal/api/durable-work/replay", .operatorOnly),

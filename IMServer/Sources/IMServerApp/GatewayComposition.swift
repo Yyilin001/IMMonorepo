@@ -112,7 +112,9 @@ struct GatewayComposition {
                 roomCoreAuthority = try await GatewaySingleRoomCoreAuthority.acquire(
                     url: configuration.databaseURL, identity: identity,
                     eventLoop: resources.resources(for: .foreground).eventLoopGroup.next(),
-                    policy: configuration.databasePolicy, qualification: serviceQualification, logger: logger)
+                    policy: configuration.databasePolicy,
+                    unixSocketPath: configuration.databasePoolUnixSocket,
+                    qualification: serviceQualification, logger: logger)
                 try await prepared.ownerMaintenance?.roomCDC.verify()
             }
             let actors = try await RoomActorApplication.start(

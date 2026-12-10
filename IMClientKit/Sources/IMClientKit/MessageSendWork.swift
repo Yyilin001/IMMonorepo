@@ -167,7 +167,8 @@ public actor MessageSendOperationService {
             else {
                 result=try await client.recover(.init(identity:claim.work.identity,fingerprint:claim.work.fingerprint,
                     domainFingerprint:command.command.fingerprint,
-                    action: claim.work.admissionDeadline.map { Date() < $0 } == true ? .query : .closeIfAbsent))
+                    action: claim.work.admissionDeadline.map { Date() < $0 } == true ? .query : .closeIfAbsent,
+                    firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds))
             }
             switch result {
             case .receipt(let receipt):try await store.completeMessageSend(command,receipt:receipt)

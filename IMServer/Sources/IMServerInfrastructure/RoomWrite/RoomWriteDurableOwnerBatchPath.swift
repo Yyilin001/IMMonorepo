@@ -18,7 +18,7 @@ struct RoomWriteDurableOwnerBatchPath: Sendable {
             OrderedRoomWriteRequest(originalIndex: item.index, request: item.request,
                 roomID: item.roomID, senderID: item.senderID,
                 cacheKey: .init(roomID: item.roomID, senderID: item.senderID),
-                cachedDirectPolicy: nil, usesRoomAdmissionCredits: false, preflightOrdinal: ordinal)
+                cachedDirectPolicy: nil, preflightOrdinal: ordinal)
         }
         let rows: [PlainDirectRoomLogBatchPreflightRow]
         if let preloadedRows {
@@ -53,7 +53,7 @@ struct RoomWriteDurableOwnerBatchPath: Sendable {
             OrderedRoomWriteRequest(originalIndex: item.index, request: item.request,
                 roomID: item.roomID, senderID: item.senderID,
                 cacheKey: .init(roomID: item.roomID, senderID: item.senderID),
-                cachedDirectPolicy: nil, usesRoomAdmissionCredits: false, preflightOrdinal: item.index)
+                cachedDirectPolicy: nil, preflightOrdinal: item.index)
         }
         let reductionTimer = sendOperationMetrics?.startStage(.ownerReduction)
         defer { reductionTimer?.finish() }
@@ -109,8 +109,8 @@ struct RoomWriteDurableOwnerBatchPath: Sendable {
                 sourceEventID: request.identifiers.eventID, acceptedMembershipRevision: try durableUnsigned(room.membershipRevision),
                 directRecipientUserID: .init(uuid: context.recipientID))))
             var input = try persistence.plainRoomLogMessageInput(acceptedMessage: message, fingerprint: request.command.fingerprint,
-                eventID: request.identifiers.eventID, commandWindowUsed: 0, room: room,
-                roomID: item.roomID, senderID: item.senderID, clientMessageID: item.operationID, persistsRoomAdmission: false)
+                eventID: request.identifiers.eventID, room: room,
+                roomID: item.roomID, senderID: item.senderID, clientMessageID: item.operationID)
             if row.usesRuntimeState {
                 input.directRecipientID = context.recipientID
                 input.runtimeGuard = .init(capacityProfileID: room.capacityProfileID)

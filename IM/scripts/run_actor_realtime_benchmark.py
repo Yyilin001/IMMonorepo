@@ -914,30 +914,17 @@ def verify_foreground_cursors(args, database, directory, hot_group=None):
     return proof
 
 
-def postgres_admission_statement_categories():
-    """Leading static SQL markers survive pg_stat_activity query truncation."""
-    return [
-        (r'^[[:space:]]*/\*[[:space:]]*im_admission_fast_update[[:space:]]*\*/[[:space:]]*UPDATE([[:space:]]|$)', 'admission_fast_update'),
-        (r'^[[:space:]]*/\*[[:space:]]*im_admission_lock_select[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)', 'admission_lock_select'),
-        (r'^[[:space:]]*/\*[[:space:]]*im_admission_gate_update[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)', 'admission_gate_update'),
-    ]
-
-
 def postgres_statement_category_case(column):
     """Fixed output vocabulary; the sampler and SQL probe use this exact CASE."""
     if not re.fullmatch(r'[a-z_][a-z0-9_.]*', column):
         raise ValueError('invalid internal SQL column')
     operation = f"{column} ~* '^[[:space:]]*(SELECT|UPDATE|INSERT|DELETE|WITH)([[:space:]]|$)'"
-    admission_cases = '\n'.join(
-        f"   WHEN {column} ~* '{pattern}' THEN '{category}'"
-        for pattern, category in postgres_admission_statement_categories())
     return rf"""CASE
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*im_plain_direct_append[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'message_append'
-{admission_cases}
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*im_sync_pull_page[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_pull_page'
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*im_sync_issue_capabilities[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_issue_capabilities'
    WHEN {column} ~* '^[[:space:]]*/\*[[:space:]]*im_sync_ack[[:space:]]*\*/[[:space:]]*WITH([[:space:]]|$)' THEN 'sync_ack'
-   WHEN {operation} AND {column} ~* '(shard_admission_pools|room_admission)' THEN 'admission_credit'
+   WHEN {operation} AND {column} ~* 'room_admission' THEN 'room_admission'
    WHEN {operation} AND {column} ~* 'realtime_partition_leases' THEN 'realtime_partition_control'
    WHEN {operation} AND {column} ~* 'user_live_presence_leases' THEN 'presence'
    WHEN {operation} AND {column} ~* 'room_dispatch_progress' THEN 'room_cdc_progress'
@@ -958,12 +945,7 @@ def postgres_statement_category_probe_sql():
         ('plain_direct_append', '/* im_plain_direct_append */ WITH input AS (SELECT 1)', 'message_append'),
         ('embedded_append_marker', "SELECT '/* im_plain_direct_append */'", 'other'),
         ('wrong_append_marker_operation', '/* im_plain_direct_append */ SELECT 1', 'other'),
-        ('fast_update', '/* im_admission_fast_update */ UPDATE im.shard_admission_pools AS pool SET command_window_used=pool.command_window_used+1 RETURNING pool.lease_id', 'admission_fast_update'),
-        ('lock_select', '/* im_admission_lock_select */ WITH input AS MATERIALIZED (SELECT 1) SELECT pool.room_shard_id FROM im.shard_admission_pools pool FOR NO KEY UPDATE OF pool', 'admission_lock_select'),
-        ('gate_update', '/* im_admission_gate_update */ WITH input AS MATERIALIZED (SELECT 1), applied AS (UPDATE im.shard_admission_pools SET command_window_used=1 RETURNING lease_id) SELECT * FROM applied', 'admission_gate_update'),
-        ('embedded_marker', "SELECT '/* im_admission_fast_update */'", 'other'),
-        ('wrong_marker_operation', '/* im_admission_fast_update */ SELECT 1', 'other'),
-        ('update_admission', 'UPDATE im.shard_admission_pools SET command_window_used=1', 'admission_credit'),
+        ('update_room_admission', 'UPDATE im.room_admission SET eligible_member_count=2', 'room_admission'),
         ('update_presence', 'UPDATE im.user_live_presence_leases SET expires_at=clock_timestamp()', 'presence'),
         ('locked_room_state', 'SELECT room_sequence FROM im.rooms FOR UPDATE', 'room_state_lock'),
         ('cdc_progress', 'SELECT pending_through FROM im.room_dispatch_progress', 'room_cdc_progress'),
@@ -1017,8 +999,7 @@ WITH activity_snapshot AS MATERIALIZED (
  SELECT lock.pid, lock.locktype, lock.mode, count(*) AS locks,
  CASE lock.relname
    WHEN 'rooms' THEN 'room_state_lock'
-   WHEN 'shard_admission_pools' THEN 'admission_credit'
-   WHEN 'room_admission' THEN 'admission_credit'
+   WHEN 'room_admission' THEN 'room_admission'
    WHEN 'messages' THEN 'message_append'
    WHEN 'message_send_completions' THEN 'message_append'
    WHEN 'realtime_partition_leases' THEN 'realtime_partition_control'
@@ -1071,7 +1052,7 @@ SELECT json_build_object(
           n_live_tup, n_dead_tup, seq_scan, idx_scan, autovacuum_count, autoanalyze_count
    FROM pg_stat_user_tables WHERE relname IN (
      'user_live_presence_leases','realtime_partition_leases',
-     'rooms','room_admission','shard_admission_pools','messages','message_send_completions',
+     'rooms','room_admission','messages','message_send_completions',
      'user_sync_wake_outbox','room_dispatch_progress',
      'user_state_event_receipts','user_sync_log','user_projection_effects','user_projection_ready',
      'account_notification_outbox','sync_tokens','sync_receipts') ORDER BY schemaname,relname) t),

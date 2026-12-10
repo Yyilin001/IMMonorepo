@@ -55,15 +55,23 @@ func forwardSourceVisibility(actorID: UUID) -> SQLQueryString {
 }
 
 private let forwardAcceptedMembershipRevision = """
-SELECT completion.accepted_membership_revision
-FROM im.message_send_completions AS completion
-WHERE completion.room_id = message.room_id
-  AND completion.sender_user_id = message.sender_user_id
-  AND completion.client_message_id = message.client_message_id
-  AND completion.message_id = message.message_id
-  AND completion.room_sequence = message.room_sequence
-  AND completion.room_sequence > 0
-  AND completion.accepted_membership_revision >= 0
+COALESCE(
+    CASE WHEN message.room_sequence > 0 AND message.accepted_membership_revision >= 0
+         THEN message.accepted_membership_revision
+    END,
+    (
+        SELECT completion.accepted_membership_revision
+        FROM im.message_send_completions AS completion
+        WHERE message.accepted_membership_revision IS NULL
+          AND completion.room_id = message.room_id
+          AND completion.sender_user_id = message.sender_user_id
+          AND completion.client_message_id = message.client_message_id
+          AND completion.message_id = message.message_id
+          AND completion.room_sequence = message.room_sequence
+          AND completion.room_sequence > 0
+          AND completion.accepted_membership_revision >= 0
+    )
+)
 """
 
 /// 在目标准入或消息加锁之前，先按固定顺序取得本次转发涉及的全部房间锁。

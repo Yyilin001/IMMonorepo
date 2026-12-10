@@ -14,11 +14,18 @@ public struct PushEndpointHTTPRequest: Content, Sendable {
     public let provider: PushEndpointProvider
     public let environment: PushEndpointEnvironment
     public let token: String
+    public let pullSecret: String?
 
-    public init(provider: PushEndpointProvider, environment: PushEndpointEnvironment, token: String) {
+    public init(
+        provider: PushEndpointProvider,
+        environment: PushEndpointEnvironment,
+        token: String,
+        pullSecret: String? = nil
+    ) {
         self.provider = provider
         self.environment = environment
         self.token = token
+        self.pullSecret = pullSecret
     }
 }
 
@@ -56,7 +63,12 @@ public struct VaporPushEndpointRoutes: Sendable {
             let input = try await request.content.decode(PushEndpointHTTPRequest.self)
             let endpoint: PushDeviceEndpointRegistration
             do {
-                endpoint = try .init(provider: input.provider, environment: input.environment, token: input.token)
+                endpoint = try .init(
+                    provider: input.provider,
+                    environment: input.environment,
+                    token: input.token,
+                    pullSecret: input.pullSecret
+                )
                 try await store.register(
                     actorUserID: identity.userID,
                     deviceID: identity.deviceID,

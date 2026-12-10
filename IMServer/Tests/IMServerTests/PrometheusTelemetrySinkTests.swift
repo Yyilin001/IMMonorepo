@@ -324,10 +324,7 @@ struct PrometheusTelemetrySinkTests {
             messageProjectionStatesRelationBytes: 46,
             uncompactedProjectedRecords: 44,
             pendingSyncRecordsAcrossDevices: 10,
-            resetPendingDevices: 11,
-            readyPushWakes: 12,
-            leasedPushWakes: 13,
-            suppressedPushWakes: 14
+            resetPendingDevices: 11
         )
 
         let rendered = renderPrometheusDurableWorkMetrics(snapshot)
@@ -368,9 +365,6 @@ struct PrometheusTelemetrySinkTests {
         #expect(rendered.contains("im_sync_uncompacted_projected_records 44"))
         #expect(rendered.contains("im_sync_pending_records_across_devices 10"))
         #expect(rendered.contains("im_sync_reset_pending_devices 11"))
-        #expect(rendered.contains("im_push_wake_backlog{state=\"ready\"} 12"))
-        #expect(rendered.contains("im_push_wake_backlog{state=\"leased\"} 13"))
-        #expect(rendered.contains("im_push_wake_backlog{state=\"suppressed\"} 14"))
         #expect(!rendered.contains("room_id"))
         #expect(!rendered.contains("user_id"))
         #expect(!rendered.contains("bucket="))

@@ -28,6 +28,8 @@ public actor PushIntentReconciler {
     private let transport: any ClientPushIntentPublishing
     private let scope: PushIntentScope
     private let ownerID: UUID
+    private let notificationCredentials: (any NotificationServiceCredentialStoring)?
+    private let accountBaseURL: URL?
     private let now: @Sendable () -> Date
     private var preference: Bool
     private var desired: Bool
@@ -53,20 +55,48 @@ public actor PushIntentReconciler {
     ///   - now: 可注入的当前时刻读取函数。
     /// - Returns: 已激活的协调器。
     /// - Throws: 任务取消或存储失败时抛出。
-    public static func activate(store: GRDBLocalSyncStore, transport: any ClientPushIntentPublishing,
-                                scope: PushIntentScope, initialPreference: Bool, now: @escaping @Sendable () -> Date = Date.init) async throws -> PushIntentReconciler {
+    public static func activate(
+        store: GRDBLocalSyncStore,
+        transport: any ClientPushIntentPublishing,
+        scope: PushIntentScope,
+        initialPreference: Bool,
+        notificationCredentials: (any NotificationServiceCredentialStoring)? = nil,
+        accountBaseURL: URL? = nil,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) async throws -> PushIntentReconciler {
         try Task.checkCancellation()
         let previous = try await store.inspectPushIntent(scope: scope)
         try Task.checkCancellation()
         let owner = UUID()
         let state = try await store.activatePushIntent(scope: scope, ownerID: owner, initialPreference: initialPreference, replacing: previous)
         try Task.checkCancellation()
-        return .init(store: store, transport: transport, state: state, now: now)
+        return .init(
+            store: store,
+            transport: transport,
+            state: state,
+            notificationCredentials: notificationCredentials,
+            accountBaseURL: accountBaseURL,
+            now: now
+        )
     }
 
-    private init(store: GRDBLocalSyncStore, transport: any ClientPushIntentPublishing, state: LocalPushIntent, now: @escaping @Sendable () -> Date) {
-        self.store = store; self.transport = transport; scope = state.scope; ownerID = state.ownerID
-        preference = state.preferenceEnabled; desired = state.desiredEnabled; self.now = now
+    private init(
+        store: GRDBLocalSyncStore,
+        transport: any ClientPushIntentPublishing,
+        state: LocalPushIntent,
+        notificationCredentials: (any NotificationServiceCredentialStoring)?,
+        accountBaseURL: URL?,
+        now: @escaping @Sendable () -> Date
+    ) {
+        self.store = store
+        self.transport = transport
+        scope = state.scope
+        ownerID = state.ownerID
+        self.notificationCredentials = notificationCredentials
+        self.accountBaseURL = accountBaseURL
+        preference = state.preferenceEnabled
+        desired = state.desiredEnabled
+        self.now = now
         persistedInputID = inputID
     }
 
@@ -128,6 +158,7 @@ public actor PushIntentReconciler {
     public func prepareSignOut() async throws {
         guard !stopped else { throw CancellationError() }
         signingOut = true; desired = false; token = nil; inputID = UUID()
+        try? await notificationCredentials?.delete()
         try await persistInputs()
     }
 
@@ -240,9 +271,21 @@ public actor PushIntentReconciler {
             let intent: ClientPushIntent
             if current.desiredEnabled {
                 guard let token, token.id == current.tokenReference else { return .superseded }
-                intent = .enabled(provider: token.provider, environment: token.environment, token: token.value)
-            } else { intent = .disabled }
+                let pullSecret = try await ensureNotificationPullSecret()
+                try Task.checkCancellation()
+                intent = .enabled(
+                    provider: token.provider,
+                    environment: token.environment,
+                    token: token.value,
+                    pullSecret: pullSecret
+                )
+            } else {
+                intent = .disabled
+            }
             try await transport.publishIntent(deviceID: scope.deviceID, version: version, intent: intent)
+            if !current.desiredEnabled {
+                try? await notificationCredentials?.delete()
+            }
             try Task.checkCancellation()
             return try await store.acknowledgePushIntent(current) ? .advanced : .superseded
         } catch is CancellationError { throw CancellationError() }
@@ -270,5 +313,23 @@ public actor PushIntentReconciler {
             }
             return try await store.retryPushIntent(at: now().addingTimeInterval(delay), expected: current) ? .retryScheduled : .superseded
         }
+    }
+
+    private func ensureNotificationPullSecret() async throws -> String? {
+        guard let notificationCredentials, let accountBaseURL else { return nil }
+        if let existing = try? await notificationCredentials.load(),
+           existing.userID == scope.userID,
+           existing.deviceID == scope.deviceID,
+           existing.accountBaseURL == accountBaseURL {
+            return existing.pullSecret
+        }
+        let credential = try NotificationServiceCredential(
+            userID: scope.userID,
+            deviceID: scope.deviceID,
+            accountBaseURL: accountBaseURL,
+            pullSecret: NotificationServiceCredential.generatePullSecret()
+        )
+        try await notificationCredentials.save(credential)
+        return credential.pullSecret
     }
 }

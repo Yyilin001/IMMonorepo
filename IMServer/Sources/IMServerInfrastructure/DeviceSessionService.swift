@@ -96,6 +96,53 @@ public struct PostgresDeviceSessionService: DeviceSessionManaging, DeviceRevocat
         return .init(credential: credential, expiresAt: row.expiresAt)
     }
 
+    /// 在设备凭据刷新事务内同步滑动续期设备会话与关联吊销凭据到期时间。
+    ///
+    /// 保持吊销凭据摘要不变，同时原子推进 `im.auth_devices.last_active_at`、`session_expires_at`
+    /// 与 `im.device_revocation_capabilities` 的绑定窗口，确保活跃会话跨月续期后仍可离线安全登出。
+    static func renewSessionAndRevocationCapability(
+        on sql: any SQLDatabase,
+        userID: UserID,
+        deviceID: DeviceID,
+        credential: DeviceRevocationCredential,
+        activeAt: Date,
+        newSessionExpiresAt: Date
+    ) async throws -> IssuedDeviceRevocationCapability {
+        let userUUID = try persistenceUUID(userID, invalid: DeviceSessionServiceError.malformedPersistence)
+        let deviceUUID = try persistenceUUID(deviceID, invalid: DeviceSessionServiceError.malformedPersistence)
+        guard postgresTimestampCanEncode(activeAt),
+              postgresTimestampCanEncode(newSessionExpiresAt),
+              postgresFutureTimestamp(now: newSessionExpiresAt, interval: 600) != nil
+        else {
+            throw DeviceSessionServiceError.unavailable
+        }
+        guard let row = try await sql.raw("""
+            WITH updated_device AS (
+                UPDATE im.auth_devices
+                SET last_active_at = GREATEST(last_active_at, \(bind: activeAt)),
+                    session_expires_at = GREATEST(session_expires_at, \(bind: newSessionExpiresAt))
+                WHERE user_id = \(bind: userUUID)
+                  AND device_id = \(bind: deviceUUID)
+                  AND revoked_at IS NULL
+                RETURNING user_id, device_id, created_at, session_expires_at
+            )
+            UPDATE im.device_revocation_capabilities AS capability
+            SET session_expires_at = updated_device.session_expires_at,
+                expires_at = updated_device.session_expires_at + interval '10 minutes'
+            FROM updated_device
+            WHERE capability.user_id = updated_device.user_id
+              AND capability.device_id = updated_device.device_id
+              AND capability.credential_digest = \(bind: revocationDigest(credential))
+              AND capability.session_created_at = updated_device.created_at
+            RETURNING capability.expires_at
+            """).first(decoding: CapabilityExpiryRow.self),
+              postgresTimestampCanEncode(row.expiresAt)
+        else {
+            throw DeviceSessionServiceError.malformedPersistence
+        }
+        return .init(credential: credential, expiresAt: row.expiresAt)
+    }
+
     /// 兑换一份设备吊销凭据。
     ///
     /// 事务先以摘要定位目标（不加行锁），再按「先账号锁、后设备行锁」的统一顺序加锁，

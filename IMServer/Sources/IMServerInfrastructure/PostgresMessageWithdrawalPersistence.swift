@@ -58,38 +58,7 @@ package struct PostgresMessageWithdrawalPersistence: Sendable {
         guard message.withdrawnAt == nil else { return .alreadyWithdrawn }
 
         let acceptance = try await messageAcceptanceFact(messageID: messageID, roomID: roomID, sql: sql)
-        guard let admission = try await sql.raw("""
-            SELECT eligible_member_count, command_window_limit, command_window_used,
-                   shard_lease_id, shard_lease_generation
-            FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
-            """).first(decoding: WithdrawalAdmissionRow.self),
-              let shard = try await sql.raw("""
-            SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-            FROM im.shard_admission_pools
-            WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-            FOR UPDATE
-            """).first(decoding: WithdrawalShardRow.self) else { throw MessageWithdrawalStoreError.corruptPersistenceState }
-        guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else {
-            throw MessageWithdrawalStoreError.corruptPersistenceState
-        }
-
-        let reservation = try CommandAdmissionEvaluator.reserve(
-            profile: capacityProfile.limits,
-            roomState: try admission.state(),
-            shardState: try shard.state(),
-            now: now
-        )
-        let nextRoom: RoomAdmissionState
-        let nextShard: ShardAdmissionState
-        switch reservation {
-        case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-        case .unavailable(let reason): return .unavailable(reason)
-        case .accepted(_, let reservedRoom, let reservedShard):
-            nextRoom = reservedRoom
-            nextShard = reservedShard
-        }
-        guard let lease = nextShard.lease,
-              room.roomSequence < Int64.max,
+        guard room.roomSequence < Int64.max,
               message.contentRevision < Int64.max
         else { throw MessageWithdrawalStoreError.corruptPersistenceState }
         let nextRoomSequence = room.roomSequence + 1
@@ -117,18 +86,6 @@ package struct PostgresMessageWithdrawalPersistence: Sendable {
             UPDATE im.messages
             SET content_revision = \(bind: nextMessageRevision), withdrawn_at = \(bind: now), withdrawn_by_user_id = \(bind: actorID)
             WHERE message_id = \(bind: messageID)
-            """).run()
-        try await sql.raw("""
-            UPDATE im.room_admission
-            SET command_window_used = \(bind: nextRoom.commandWindow.used),
-                shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageWithdrawalStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageWithdrawalStoreError.corruptPersistenceState))
-            WHERE room_id = \(bind: roomID)
-            """).run()
-        try await sql.raw("""
-            UPDATE im.shard_admission_pools
-            SET command_window_used = \(bind: lease.commandWindow.used)
-            WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-              AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageWithdrawalStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageWithdrawalStoreError.corruptPersistenceState))
             """).run()
         var withdrawnPayload = IMRoomEventPayload()
         withdrawnPayload.messageTombstone = .with {
@@ -168,7 +125,3 @@ private struct WithdrawalCommittedTimestampRow: Decodable {
     let createdAt: Date
     enum CodingKeys: String, CodingKey { case createdAt = "created_at" }
 }
-private struct WithdrawalAdmissionRow { let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64 }
-extension WithdrawalAdmissionRow: Decodable { enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
-private struct WithdrawalShardRow { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; }
-extension WithdrawalShardRow: Decodable { enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: persistenceUnsigned(generation, invalid: MessageWithdrawalStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }

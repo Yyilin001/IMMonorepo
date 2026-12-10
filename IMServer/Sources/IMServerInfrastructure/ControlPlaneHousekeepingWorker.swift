@@ -16,8 +16,12 @@ public struct ControlPlaneHousekeepingReport: Equatable, Sendable {
     public let purgedExpiredRefreshHistoryRows: Int
     /// 清理的过期连接租约行数。
     public let purgedExpiredConnectionLeaseRows: Int
-    /// 已关闭的过期通知；其终态记录随后按保留期删除。
-    public let expiredPushWakeRows: Int
+    /// 已归档迁移到范围分区冷表 `message_send_completions_archive` 的发送回执数。
+    public let archivedSendCompletionRows: Int
+    /// 已整月 `DROP TABLE` 回收的过期发送回执归档分区数。
+    public let droppedSendCompletionArchivePartitions: Int
+    /// 已回收的已撤回消息或已解散房间 `message_edit_visibility` 行数。
+    public let purgedObsoleteEditVisibilityRows: Int
 
     /// 保存维护统计；各项计数为负时按零处理。
     ///
@@ -27,24 +31,34 @@ public struct ControlPlaneHousekeepingReport: Equatable, Sendable {
     ///   - purgedExpiredCredentialReplayRows: 凭据重放记录行数。
     ///   - purgedExpiredRefreshHistoryRows: 刷新历史行数。
     ///   - purgedExpiredConnectionLeaseRows: 过期连接租约行数。
-    ///   - expiredPushWakeRows: 已关闭的过期通知数。
+    ///   - archivedSendCompletionRows: 已归档到范围分区表的发送回执数。
+    ///   - droppedSendCompletionArchivePartitions: 已整月回收的过期发送回执归档分区数。
+    ///   - purgedObsoleteEditVisibilityRows: 已回收的失效编辑可见性记录数。
     public init(
         deletedRows: Int,
         purgedIdempotencyRows: Int = 0,
         purgedExpiredCredentialReplayRows: Int = 0,
         purgedExpiredRefreshHistoryRows: Int = 0,
         purgedExpiredConnectionLeaseRows: Int = 0,
-        expiredPushWakeRows: Int = 0
+        archivedSendCompletionRows: Int = 0,
+        droppedSendCompletionArchivePartitions: Int = 0,
+        purgedObsoleteEditVisibilityRows: Int = 0
     ) {
         self.deletedRows = max(0, deletedRows)
         self.purgedIdempotencyRows = max(0, purgedIdempotencyRows)
         self.purgedExpiredCredentialReplayRows = max(0, purgedExpiredCredentialReplayRows)
         self.purgedExpiredRefreshHistoryRows = max(0, purgedExpiredRefreshHistoryRows)
         self.purgedExpiredConnectionLeaseRows = max(0, purgedExpiredConnectionLeaseRows)
-        self.expiredPushWakeRows = max(0, expiredPushWakeRows)
+        self.archivedSendCompletionRows = max(0, archivedSendCompletionRows)
+        self.droppedSendCompletionArchivePartitions = max(0, droppedSendCompletionArchivePartitions)
+        self.purgedObsoleteEditVisibilityRows = max(0, purgedObsoleteEditVisibilityRows)
     }
-    /// 本轮是否删除了终态簿记或关闭了过期通知。
-    public var didWork: Bool { deletedRows > 0 || expiredPushWakeRows > 0 }
+    /// 本轮是否删除了终态簿记或归档/回收了过期发送回执分区。
+    public var didWork: Bool {
+        deletedRows > 0
+            || archivedSendCompletionRows > 0
+            || droppedSendCompletionArchivePartitions > 0
+    }
 }
 
 /// 控制面维护的持久化能力。
@@ -133,9 +147,11 @@ public enum ControlPlaneHousekeepingError: Error, Equatable, Sendable {
 public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingStore {
     private let database: any Database
 
-    // 供启动就绪检查与事务执行共用。
-    private static let categoryCount = 12
-    static var housekeepingRotationPeriod: Int64 { Int64(categoryCount * idempotencyTables.count) }
+    // 供启动就绪检查与事务执行共用（12 类常规删除 + 发送回执分区归档 + 受控操作回执清理 + 失效编辑可见性清理）。
+    private static let categoryCount = 15
+    static var housekeepingRotationPeriod: Int64 {
+        Int64(categoryCount * idempotencyTables.count * fencedReceiptTargets.count)
+    }
 
     /// 组合数据库。
     ///
@@ -168,7 +184,6 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
         }
         guard let cutoff = postgresPastTimestamp(now: now, interval: retention),
               let notificationCutoff = postgresPastTimestamp(now: now, interval: max(retention, 7 * 86_400)),
-              let notificationExpiry = postgresPastTimestamp(now: now, interval: AccountNotificationLimits.lifetime),
               let idempotencyCutoff = postgresPastTimestamp(now: now, interval: idempotencyRetention) else {
             throw ControlPlaneHousekeepingError.corruptPersistenceState
         }
@@ -243,25 +258,10 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
                   AND outbox.operation_id = candidates.operation_id
                 RETURNING 1 AS value
                 """).all(decoding: ControlHousekeepingDeletedRow.self).count
-            let pushLimit = budget.take()
-            let expiredPushWakes = try await sql.raw("""
-                WITH candidates AS (
-                    SELECT ctid FROM im.push_wake_outbox
-                    WHERE source_room_id IS NOT NULL AND created_at <= \(bind: notificationExpiry)
-                      AND (state = 'pending' OR (state = 'claimed' AND lease_expires_at <= \(bind: now)))
-                    ORDER BY created_at, dispatch_id LIMIT \(bind: pushLimit)
-                    FOR UPDATE SKIP LOCKED
-                )
-                UPDATE im.push_wake_outbox AS wake
-                SET state = 'suppressed', suppression_reason = 'endpoint_unavailable',
-                    claim_token = NULL, lease_expires_at = NULL
-                FROM candidates WHERE wake.ctid = candidates.ctid
-                RETURNING 1 AS value
-                """).all(decoding: ControlHousekeepingDeletedRow.self).count
             count += try await deleteSimple(
-                sql: sql, table: "push_wake_outbox", identity: "dispatch_id",
-                where: "state IN ('sent', 'suppressed') AND created_at <= ", order: "created_at, dispatch_id",
-                cutoff: cutoff, limit: pushLimit - expiredPushWakes
+                sql: sql, table: "account_notification_deliveries", identity: "ctid",
+                where: "delivered_at <= ", order: "delivered_at, user_id, source_event_id, device_id",
+                cutoff: cutoff, limit: budget.take()
             )
 
             // 认证重放记录包含加密的持有者凭据材料；
@@ -295,14 +295,39 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
                 rotation: limit < Self.categoryCount ? rotation / UInt(Self.categoryCount) : rotation,
                 limit: budget.take()
             )
-            count += credentialReplays + refreshHistory + connectionLeases + remoteBaselines + idempotencyRows
+            let archivedCompletions = try await archiveExpiredSendCompletions(
+                sql: sql,
+                now: now,
+                retention: MessageSendSubmissionWindow.defaultHotArchivalRetentionSeconds,
+                limit: budget.take()
+            )
+            let droppedPartitions = try await dropExpiredSendCompletionArchivePartitions(
+                sql: sql,
+                cutoff: idempotencyCutoff
+            )
+            let fencedOperationReceipts = try await purgeFencedOperationReceipts(
+                sql: sql,
+                cutoff: idempotencyCutoff,
+                rotation: limit < Self.categoryCount ? rotation / UInt(Self.categoryCount) : rotation,
+                limit: budget.take()
+            )
+            let obsoleteEditVisibilities = try await purgeObsoleteEditVisibility(
+                sql: sql,
+                cutoff: cutoff,
+                limit: budget.take()
+            )
+            let totalIdempotencyRows = idempotencyRows + fencedOperationReceipts
+            count += credentialReplays + refreshHistory + connectionLeases + remoteBaselines
+                + totalIdempotencyRows + archivedCompletions + obsoleteEditVisibilities
             return .init(
                 deletedRows: count,
-                purgedIdempotencyRows: idempotencyRows,
+                purgedIdempotencyRows: totalIdempotencyRows,
                 purgedExpiredCredentialReplayRows: credentialReplays,
                 purgedExpiredRefreshHistoryRows: refreshHistory,
                 purgedExpiredConnectionLeaseRows: connectionLeases,
-                expiredPushWakeRows: expiredPushWakes
+                archivedSendCompletionRows: archivedCompletions,
+                droppedSendCompletionArchivePartitions: droppedPartitions,
+                purgedObsoleteEditVisibilityRows: obsoleteEditVisibilities
             )
         }
     }
@@ -383,12 +408,432 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
         }
     }
 
-    // 不要在此加入 message_send_completions：发送没有服务端强制的过期围栏，
-    // 源可见性还取决于接受时不可变的成员关系修订号。通用最短保留期
-    // 既不能证明重放已过期，也不能证明该授权依赖已结束。
-    // message_forward_operations 还持有稳定的目标客户端 ID。
-    // 若没有服务端强制的转发过期时间，删除它会让旧转发生成新的发送标识，
-    // 绕过已保留的发送完成记录。
+    /// 将已越过服务端提交/恢复时间窗且已完成 CDC 房间投递的 `message_send_completions`
+    /// 批量迁移至按 `submission_deadline` 月度范围分区的 `message_send_completions_archive`。
+    ///
+    /// 热表仅保留活跃时间窗，冷分区可按月 `DETACH PARTITION` / `DROP TABLE` 零重写归档。
+    public func archiveExpiredSendCompletions(
+        sql: any SQLDatabase,
+        now: Date,
+        retention: TimeInterval = MessageSendSubmissionWindow.defaultHotArchivalRetentionSeconds,
+        limit: Int
+    ) async throws -> Int {
+        guard limit > 0 else { return 0 }
+        let effectiveRetention = max(
+            retention,
+            MessageSendSubmissionWindow.minimumHotArchivalRetentionSeconds
+        )
+        guard let archivalCutoff = postgresPastTimestamp(now: now, interval: effectiveRetention) else {
+            throw ControlPlaneHousekeepingError.corruptPersistenceState
+        }
+        let months = try await sql.raw("""
+            SELECT DISTINCT (date_trunc('month', c.submission_deadline AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS month_anchor
+            FROM (
+                SELECT target.submission_deadline
+                FROM im.message_send_completions AS target
+                WHERE target.submission_deadline <= \(bind: archivalCutoff)
+                  AND (
+                      target.rejection_code IS NOT NULL
+                      OR EXISTS (
+                          SELECT 1 FROM im.room_dispatch_progress AS progress
+                          WHERE progress.room_id = target.room_id
+                            AND progress.delivered_through >= target.room_sequence
+                      )
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM im.message_forward_inbox AS forward_inbox
+                      WHERE forward_inbox.target_room_id = target.room_id
+                        AND forward_inbox.actor_user_id = target.sender_user_id
+                        AND forward_inbox.target_client_message_id = target.client_message_id
+                        AND forward_inbox.state = 'accepted'
+                  )
+                ORDER BY target.submission_deadline, target.room_id
+                LIMIT \(bind: limit)
+            ) AS c
+            """).all(decoding: ArchiveMonthAnchorRow.self)
+        guard !months.isEmpty else { return 0 }
+        for month in months {
+            try await sql.raw("SELECT im.ensure_send_completion_archive_partition(\(bind: month.monthAnchor))").run()
+        }
+
+        try await sql.raw("""
+            SELECT set_config('app.allow_send_completion_archive', 'on', true),
+                   set_config('app.send_completion_archive_now', (\(bind: now)::timestamptz)::text, true)
+            """).run()
+        let archived = try await sql.raw("""
+            WITH candidates AS (
+                SELECT target.ctid
+                FROM im.message_send_completions AS target
+                WHERE target.submission_deadline <= \(bind: archivalCutoff)
+                  AND (
+                      target.rejection_code IS NOT NULL
+                      OR EXISTS (
+                          SELECT 1 FROM im.room_dispatch_progress AS progress
+                          WHERE progress.room_id = target.room_id
+                            AND progress.delivered_through >= target.room_sequence
+                      )
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM im.message_forward_inbox AS forward_inbox
+                      WHERE forward_inbox.target_room_id = target.room_id
+                        AND forward_inbox.actor_user_id = target.sender_user_id
+                        AND forward_inbox.target_client_message_id = target.client_message_id
+                        AND forward_inbox.state = 'accepted'
+                  )
+                ORDER BY target.submission_deadline, target.ctid
+                LIMIT \(bind: limit)
+                FOR UPDATE OF target SKIP LOCKED
+            ), moved AS (
+                DELETE FROM im.message_send_completions AS target
+                USING candidates
+                WHERE target.ctid = candidates.ctid
+                RETURNING
+                    target.room_id, target.sender_user_id, target.client_message_id,
+                    target.fingerprint_version, target.request_fingerprint,
+                    target.message_id, target.event_id, target.room_sequence,
+                    target.timeline_sequence, target.accepted_membership_revision,
+                    target.group_capacity_class, target.direct_recipient_user_id,
+                    target.dispatch_mentioned_user_ids, target.dispatch_mentions_everyone,
+                    target.created_at, target.submission_deadline, \(bind: now)::timestamptz AS archived_at,
+                    target.operation_fingerprint, target.operation_resolved_at_ms, target.rejection_code
+            )
+            INSERT INTO im.message_send_completions_archive (
+                room_id, sender_user_id, client_message_id,
+                fingerprint_version, request_fingerprint,
+                message_id, event_id, room_sequence,
+                timeline_sequence, accepted_membership_revision,
+                group_capacity_class, direct_recipient_user_id,
+                dispatch_mentioned_user_ids, dispatch_mentions_everyone,
+                created_at, submission_deadline, archived_at,
+                operation_fingerprint, operation_resolved_at_ms, rejection_code
+            )
+            SELECT * FROM moved
+            ON CONFLICT (submission_deadline, room_id, sender_user_id, client_message_id) DO NOTHING
+            RETURNING 1 AS value
+            """).all(decoding: ControlHousekeepingDeletedRow.self).count
+        try await sql.raw("SELECT set_config('app.allow_send_completion_archive', 'off', true)").run()
+        return archived
+    }
+
+    private func dropExpiredSendCompletionArchivePartitions(
+        sql: any SQLDatabase,
+        cutoff: Date
+    ) async throws -> Int {
+        guard let row = try await sql.raw("""
+            SELECT im.drop_expired_send_completion_archive_partitions(\(bind: cutoff)) AS value
+            """).first(decoding: ControlHousekeepingDeletedRow.self) else {
+            throw ControlPlaneHousekeepingError.corruptPersistenceState
+        }
+        return max(0, row.value)
+    }
+
+    enum FencedReceiptTarget: Sendable {
+        case simple(table: String, timestamp: String, additionalPredicate: String = "")
+        case terminalGroupCreations
+        case terminalForwardExports
+        case terminalForwardInboxes
+    }
+
+    static let fencedReceiptTargets: [FencedReceiptTarget] = [
+        .simple(table: "message_mutation_receipts", timestamp: "resolved_at"),
+        .simple(table: "profile_operation_receipts", timestamp: "created_at"),
+        .simple(table: "room_operation_admissions", timestamp: "created_at"),
+        .simple(table: "room_operation_receipts", timestamp: "created_at"),
+        .simple(table: "account_operation_receipts", timestamp: "created_at"),
+        .simple(table: "group_creation_owner_receipts", timestamp: "created_at"),
+        .simple(table: "group_invitation_control_commands", timestamp: "created_at"),
+        .simple(table: "remote_device_revocation_receipts", timestamp: "created_at"),
+        .simple(table: "resource_group_avatar_operations", timestamp: "created_at"),
+        .simple(table: "resource_group_avatar_closures", timestamp: "closed_at"),
+        .simple(table: "resource_import_source_closures", timestamp: "closed_at"),
+        .simple(table: "forward_preparation_rejections", timestamp: "created_at"),
+        .simple(
+            table: "forward_work_replay_audit",
+            timestamp: "requested_at",
+            additionalPredicate: "AND target.outcome IN ('requeued', 'not_paused')"
+        ),
+        .simple(
+            table: "forward_plan_operations",
+            timestamp: "created_at",
+            additionalPredicate: "AND target.resolved_json IS NOT NULL"
+        ),
+        .simple(
+            table: "direct_room_operation_handoffs",
+            timestamp: "updated_at",
+            additionalPredicate: "AND target.phase = 'resolved'"
+        ),
+        .simple(
+            table: "message_forward_operations",
+            timestamp: "created_at",
+            additionalPredicate: "AND target.result_message_id IS NOT NULL"
+        ),
+        .terminalGroupCreations,
+        .terminalForwardExports,
+        .terminalForwardInboxes,
+    ]
+
+    private func purgeFencedOperationReceipts(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        rotation: UInt,
+        limit: Int
+    ) async throws -> Int {
+        guard limit > 0 else { return 0 }
+        let sources = Self.fencedReceiptTargets
+        let start = Int(rotation % UInt(sources.count))
+        try await sql.raw("""
+            SELECT set_config('app.allow_operation_receipt_gc', 'on', true),
+                   set_config('app.operation_receipt_gc_cutoff', (\(bind: cutoff)::timestamptz)::text, true)
+            """).run()
+        var deleted = 0
+        for offset in 0 ..< sources.count {
+            let remaining = limit - deleted
+            guard remaining > 0 else { break }
+            let source = sources[(start + offset) % sources.count]
+            switch source {
+            case .simple(let table, let timestamp, let additionalPredicate):
+                deleted += try await sql.raw("""
+                    WITH candidates AS (
+                        SELECT target.ctid
+                        FROM im.\(unsafeRaw: table) AS target
+                        WHERE target.\(unsafeRaw: timestamp) <= \(bind: cutoff)
+                          \(unsafeRaw: additionalPredicate)
+                        ORDER BY target.\(unsafeRaw: timestamp), target.ctid
+                        LIMIT \(bind: remaining)
+                        FOR UPDATE OF target SKIP LOCKED
+                    )
+                    DELETE FROM im.\(unsafeRaw: table) AS target
+                    USING candidates
+                    WHERE target.ctid = candidates.ctid
+                    RETURNING 1 AS value
+                    """).all(decoding: ControlHousekeepingDeletedRow.self).count
+            case .terminalGroupCreations:
+                deleted += try await purgeTerminalGroupCreations(
+                    sql: sql,
+                    cutoff: cutoff,
+                    limit: remaining
+                )
+            case .terminalForwardExports:
+                deleted += try await purgeTerminalForwardExports(
+                    sql: sql,
+                    cutoff: cutoff,
+                    limit: remaining
+                )
+            case .terminalForwardInboxes:
+                deleted += try await purgeTerminalForwardInboxes(
+                    sql: sql,
+                    cutoff: cutoff,
+                    limit: remaining
+                )
+            }
+        }
+        try await sql.raw("SELECT set_config('app.allow_operation_receipt_gc', 'off', true)").run()
+        return deleted
+    }
+
+    private func purgeTerminalGroupCreations(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        let candidates = try await sql.raw("""
+            SELECT target.actor_user_id, target.operation_id
+            FROM im.group_creation_operations AS target
+            WHERE target.phase IN ('committed', 'closed', 'rejected')
+              AND target.updated_at <= \(bind: cutoff)
+            ORDER BY target.updated_at, target.actor_user_id, target.operation_id
+            LIMIT \(bind: limit)
+            FOR UPDATE OF target SKIP LOCKED
+            """).all(decoding: GroupCreationCandidateKeyRow.self)
+        guard !candidates.isEmpty else { return 0 }
+        var operationsDeleted = 0
+        for key in candidates {
+            _ = try await sql.raw("""
+                DELETE FROM im.group_creation_pages
+                WHERE actor_user_id = \(bind: key.actorUserID)
+                  AND operation_id = \(bind: key.operationID)
+                """).run()
+            operationsDeleted += try await sql.raw("""
+                DELETE FROM im.group_creation_operations
+                WHERE actor_user_id = \(bind: key.actorUserID)
+                  AND operation_id = \(bind: key.operationID)
+                  AND phase IN ('committed', 'closed', 'rejected')
+                  AND updated_at <= \(bind: cutoff)
+                RETURNING 1 AS value
+                """).all(decoding: ControlHousekeepingDeletedRow.self).count
+        }
+        return operationsDeleted
+    }
+
+    private func purgeTerminalForwardExports(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        let candidates = try await sql.raw("""
+            SELECT target.export_id
+            FROM im.message_forward_exports AS target
+            WHERE target.delivery_completed_at IS NOT NULL
+              AND target.delivery_completed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.forward_work_replay_audit AS audit
+                  WHERE audit.export_id = target.export_id
+                    AND audit.outcome = 'processing'
+              )
+            ORDER BY target.delivery_completed_at, target.export_id
+            LIMIT \(bind: limit)
+            FOR UPDATE OF target SKIP LOCKED
+            """).all(decoding: ForwardExportCandidateKeyRow.self)
+        guard !candidates.isEmpty else { return 0 }
+        let exportIDs = candidates.map(\.exportID)
+        _ = try await sql.raw("""
+            DELETE FROM im.message_forward_delivery_jobs
+            WHERE export_id = ANY(\(bind: exportIDs))
+              AND state = 'completed'
+              AND completed_at <= \(bind: cutoff)
+            """).run()
+        _ = try await sql.raw("""
+            DELETE FROM im.message_forward_export_receipts
+            WHERE export_id = ANY(\(bind: exportIDs))
+              AND recorded_at <= \(bind: cutoff)
+            """).run()
+        return try await sql.raw("""
+            DELETE FROM im.message_forward_exports AS target
+            WHERE target.export_id = ANY(\(bind: exportIDs))
+              AND target.delivery_completed_at IS NOT NULL
+              AND target.delivery_completed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.message_forward_delivery_jobs AS job
+                  WHERE job.export_id = target.export_id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.message_forward_export_receipts AS receipt
+                  WHERE receipt.export_id = target.export_id
+              )
+            RETURNING 1 AS value
+            """).all(decoding: ControlHousekeepingDeletedRow.self).count
+    }
+
+    private func purgeTerminalForwardInboxes(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        let candidates = try await sql.raw("""
+            SELECT target.export_id
+            FROM im.message_forward_inbox AS target
+            WHERE target.state IN ('completed', 'rejected')
+              AND target.completed_at IS NOT NULL
+              AND target.completed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.forward_work_replay_audit AS audit
+                  WHERE audit.export_id = target.export_id
+                    AND audit.outcome = 'processing'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM im.message_forward_media_imports AS mi
+                  LEFT JOIN im.media_objects AS mo ON mo.media_id = mi.target_media_id
+                  WHERE mi.export_id = target.export_id
+                    AND (
+                        mi.state NOT IN ('ready', 'failed')
+                        OR mi.completed_at IS NULL
+                        OR mi.completed_at > \(bind: cutoff)
+                        OR (
+                            NOT EXISTS (
+                                SELECT 1 FROM im.resource_blob_placements AS bp
+                                WHERE bp.media_id = mi.target_media_id
+                            )
+                            AND EXISTS (
+                                SELECT 1 FROM im.resource_forward_outputs AS rfo
+                                WHERE rfo.export_id = mi.export_id
+                                  AND rfo.ordinal = mi.ordinal
+                            )
+                            AND (
+                                mo.state IS DISTINCT FROM 'expired'
+                                OR EXISTS (
+                                    SELECT 1 FROM im.media_purge_outbox AS mpo
+                                    WHERE mpo.media_id = mi.target_media_id
+                                      AND mpo.state <> 'completed'
+                                )
+                            )
+                        )
+                    )
+              )
+            ORDER BY target.completed_at, target.export_id
+            LIMIT \(bind: limit)
+            FOR UPDATE OF target SKIP LOCKED
+            """).all(decoding: ForwardExportCandidateKeyRow.self)
+        guard !candidates.isEmpty else { return 0 }
+        let exportIDs = candidates.map(\.exportID)
+        _ = try await sql.raw("""
+            DELETE FROM im.resource_forward_outputs
+            WHERE export_id = ANY(\(bind: exportIDs))
+            """).run()
+        _ = try await sql.raw("""
+            DELETE FROM im.message_forward_media_imports
+            WHERE export_id = ANY(\(bind: exportIDs))
+              AND state IN ('ready', 'failed')
+              AND completed_at <= \(bind: cutoff)
+            """).run()
+        _ = try await sql.raw("""
+            DELETE FROM im.message_forward_inbox_media AS media
+            WHERE media.export_id = ANY(\(bind: exportIDs))
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.message_forward_media_imports AS mi
+                  WHERE mi.export_id = media.export_id
+                    AND mi.ordinal = media.ordinal
+              )
+            """).run()
+        return try await sql.raw("""
+            DELETE FROM im.message_forward_inbox AS target
+            WHERE target.export_id = ANY(\(bind: exportIDs))
+              AND target.state IN ('completed', 'rejected')
+              AND target.completed_at <= \(bind: cutoff)
+              AND NOT EXISTS (
+                  SELECT 1 FROM im.message_forward_inbox_media AS media
+                  WHERE media.export_id = target.export_id
+              )
+            RETURNING 1 AS value
+            """).all(decoding: ControlHousekeepingDeletedRow.self).count
+    }
+
+    private func purgeObsoleteEditVisibility(
+        sql: any SQLDatabase,
+        cutoff: Date,
+        limit: Int
+    ) async throws -> Int {
+        guard limit > 0 else { return 0 }
+        try await sql.raw("SELECT set_config('app.allow_edit_visibility_gc', 'on', true)").run()
+        let deleted = try await sql.raw("""
+            WITH candidates AS (
+                SELECT ev.ctid
+                FROM im.message_edit_visibility AS ev
+                JOIN im.room_dispatch_progress AS progress
+                  ON progress.room_id = ev.room_id
+                 AND progress.delivered_through >= ev.room_sequence
+                LEFT JOIN im.messages AS m
+                  ON m.message_id = ev.message_id AND m.room_id = ev.room_id
+                LEFT JOIN im.rooms AS r
+                  ON r.room_id = ev.room_id
+                WHERE (m.message_id IS NULL)
+                   OR (m.withdrawn_at IS NOT NULL AND m.withdrawn_at <= \(bind: cutoff))
+                   OR (r.dissolved_at IS NOT NULL AND r.dissolved_at <= \(bind: cutoff))
+                ORDER BY ev.room_id, ev.room_sequence
+                LIMIT \(bind: limit)
+                FOR UPDATE OF ev SKIP LOCKED
+            )
+            DELETE FROM im.message_edit_visibility AS ev
+            USING candidates
+            WHERE ev.ctid = candidates.ctid
+            RETURNING 1 AS value
+            """).all(decoding: ControlHousekeepingDeletedRow.self).count
+        try await sql.raw("SELECT set_config('app.allow_edit_visibility_gc', 'off', true)").run()
+        return deleted
+    }
+
+    // message_send_completions 通过上方带提交时间窗、CDC 游标与转发收件箱三重围栏的专用路径归档至
+    // 范围分区表 message_send_completions_archive，不走下方无分区归档的普通幂等表直接删除。
     static let idempotencyTables: [IdempotencyTable] = [
         // 即使申请人离开，审批决定仍保留精确的成员关系结果。
         // 匹配操作标识，避免绑定不一致时误删证据。
@@ -402,6 +847,22 @@ public struct PostgresControlPlaneHousekeepingStore: ControlPlaneHousekeepingSto
 
 private struct ControlHousekeepingRotationRow: Decodable { let value: Int64 }
 private struct ControlHousekeepingDeletedRow: Decodable { let value: Int }
+private struct ArchiveMonthAnchorRow: Decodable {
+    let monthAnchor: Date
+    enum CodingKeys: String, CodingKey { case monthAnchor = "month_anchor" }
+}
+private struct GroupCreationCandidateKeyRow: Decodable {
+    let actorUserID: UUID
+    let operationID: UUID
+    enum CodingKeys: String, CodingKey {
+        case actorUserID = "actor_user_id"
+        case operationID = "operation_id"
+    }
+}
+private struct ForwardExportCandidateKeyRow: Decodable {
+    let exportID: UUID
+    enum CodingKeys: String, CodingKey { case exportID = "export_id" }
+}
 
 /// 分配行数预算时避免在接近 Int.max 的位置进行乘加运算。
 /// 小预算会在各类别间轮转，而非总是先服务前面的类别。

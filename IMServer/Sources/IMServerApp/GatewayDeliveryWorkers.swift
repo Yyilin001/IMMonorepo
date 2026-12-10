@@ -9,7 +9,6 @@ extension GatewayBackgroundWorkers {
         let configuration = self.configuration
         let logger = self.logger
         let contentReviewWorker = delivery.contentReviewWorker
-        let pushWakeWorker = delivery.pushWakeWorker
         let roomCDC = delivery.roomCDC
         _ = workers.start {
             while !Task.isCancelled {
@@ -79,23 +78,29 @@ extension GatewayBackgroundWorkers {
                 return report.claimedCount > 0 || report.resolvedCount > 0 || report.redactedCount > 0 || report.releasedCount > 0
             }
         }
-        // Unconfigured alerts retain responsibility for a bounded lifetime.
-        _ = workers.start {
-            while !Task.isCancelled {
-                var expired = 0
-                do {
-                    expired = try await delivery.accountNotificationWorker.runOnce(limit: 128).expired
-                    if expired > 0 { logger.info("account_notification_expired", metadata: ["count": .stringConvertible(expired)]) }
-                } catch is CancellationError { break }
-                catch { ServiceLogging.logWorkerFailure(logger, worker: "account_notification_retention", error: error) }
-                do { try await sleep(for: .milliseconds(expired == 128 ? 10 : 30_000)) }
-                catch { break }
+        if case .apns = configuration.push {
+            workers.startPolling("account_notification_worker", interval: configuration.workerPollIntervalMilliseconds, logger: logger) { _ in
+                let report = try await delivery.accountNotificationWorker.runOnce(
+                    limit: min(128, max(1, configuration.workerBatchSize))
+                )
+                if report.expired > 0 {
+                    logger.info("account_notification_expired", metadata: ["count": .stringConvertible(report.expired)])
+                }
+                return report.claimed > 0 || report.expired == 128
             }
-        }
-        if let pushWakeWorker {
-            workers.startPolling("push_wake_worker", interval: configuration.workerPollIntervalMilliseconds, logger: logger) { _ in
-                let report = try await pushWakeWorker.runOnce(limit: configuration.workerBatchSize)
-                return report.admittedCount > 0 || report.sentCount > 0 || report.releasedCount > 0
+        } else {
+            // Unconfigured alerts retain responsibility for a bounded lifetime.
+            _ = workers.start {
+                while !Task.isCancelled {
+                    var expired = 0
+                    do {
+                        expired = try await delivery.accountNotificationWorker.runOnce(limit: 128).expired
+                        if expired > 0 { logger.info("account_notification_expired", metadata: ["count": .stringConvertible(expired)]) }
+                    } catch is CancellationError { break }
+                    catch { ServiceLogging.logWorkerFailure(logger, worker: "account_notification_retention", error: error) }
+                    do { try await sleep(for: .milliseconds(expired == 128 ? 10 : 30_000)) }
+                    catch { break }
+                }
             }
         }
     }

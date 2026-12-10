@@ -3,6 +3,7 @@ import IMClientKit
 import OSLog
 import SwiftUI
 import UIKit
+import UserNotifications
 
 struct SignedInRootView: View {
     @State private var deviceSessionsPath = NavigationPath()
@@ -21,6 +22,10 @@ struct SignedInRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     private struct InvitationPresentationKey: Equatable {
         let url: URL?
+        let isActive: Bool
+    }
+    private struct NotificationPresentationKey: Equatable {
+        let route: ConversationRoute?
         let isActive: Bool
     }
     private enum PresentedSettingsSheet: String, Identifiable {
@@ -212,7 +217,13 @@ struct SignedInRootView: View {
                 groupInvitationStore: groupInvitationStore,
                 fixtureRoomID: rootNavigation.fixtureRoomID,
                 fixtureInitialMessage: localE2EConversationLaunchFixture?.initialMessage,
-                fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles))
+                fixtureInitialMentionHandles: localE2EConversationLaunchFixture?.initialMentionHandles,
+                onConversationAppear: { roomID, token in
+                    appStore.markConversationVisible(roomID: roomID, token: token)
+                },
+                onConversationDisappear: { token in
+                    appStore.markConversationDisappeared(token: token)
+                }))
             .navigationDestination(for: ContactsRoute.self) { route in
                 switch route {
                 case .groups:
@@ -237,6 +248,12 @@ struct SignedInRootView: View {
                     .info("Invitation preview returned; cancelled: \(Task.isCancelled, privacy: .public), presenting: \(invitations.isPresentingJoin, privacy: .public)")
                 guard !Task.isCancelled, pendingGroupInvitationURL == url else { return }
                 pendingGroupInvitationURL = nil
+            }
+            .task(id: NotificationPresentationKey(route: appStore.pendingNotificationRoute, isActive: scenePhase == .active)) {
+                guard scenePhase == .active, let target = appStore.pendingNotificationRoute else { return }
+                presentedSettingsSheet = nil
+                rootNavigation.showConversation(target)
+                appStore.consumePendingNotificationRoute(target)
             }
             .environment(\.resourceNavigation, rootNavigation)
             .onDisappear {
@@ -310,6 +327,9 @@ struct SignedInRootView: View {
         }
         .task(id: ObjectIdentifier(contactsStore)) { await contactsStore.observeProjectionChanges() }
         .task { await conversationStore.observeGroupCreation() }
+        .task(id: conversationStore.unmutedUnreadBadgeCount) {
+            try? await UNUserNotificationCenter.current().setBadgeCount(conversationStore.unmutedUnreadBadgeCount)
+        }
         .authorPresentationPage(context: .list(signedInProfilePageID))
         .environment(\.resourceNavigation, rootNavigation)
         .environment(\.userInteractionContext, .init(contacts: contactsStore, conversations: conversationStore, navigation: rootNavigation))

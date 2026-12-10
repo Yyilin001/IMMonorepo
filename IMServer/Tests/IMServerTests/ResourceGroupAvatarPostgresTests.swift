@@ -530,12 +530,11 @@ struct AvatarFixture: Sendable {
     static func seed(database: any Database) async throws -> AvatarSeededRoom {
         let sql = try #require(database as? any SQLDatabase)
         let room = RoomID(uuid: UUID()), owner = UserID(uuid: UUID()), member = UserID(uuid: UUID())
-        let now = Date(), shard = "avatar-" + UUID().uuidString, lease = UUID()
+        let now = Date(), shard = "avatar-" + UUID().uuidString
         // Owner databases need not contain control-domain profiles or auth devices.
         try await sql.raw("INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES(\(bind:room.uuidValue!),\(bind:shard),'standard','large')").run()
         try await sql.raw("INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at) VALUES(\(bind:room.uuidValue!),\(bind:owner.uuidValue!),'Avatar test',\(bind:now))").run()
-        try await sql.raw("INSERT INTO im.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES(\(bind:shard),'standard',\(bind:lease),1,\(bind:now.addingTimeInterval(3_600)),100)").run()
-        try await sql.raw("INSERT INTO im.room_admission(room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES(\(bind:room.uuidValue!),2,100,\(bind:lease),1)").run()
+        try await sql.raw("INSERT INTO im.room_admission(room_id,eligible_member_count) VALUES(\(bind:room.uuidValue!),2)").run()
         for (user, role) in [(owner, "owner"), (member, "member")] {
             try await sql.raw("INSERT INTO im.room_memberships(room_id,user_id,role,joined_revision) VALUES(\(bind:room.uuidValue!),\(bind:user.uuidValue!),\(bind:role),0)").run()
         }

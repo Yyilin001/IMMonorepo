@@ -21,96 +21,6 @@ import Vapor
 import VaporTesting
 
 extension PostgresRoomWriteStoreIntegrationTests {
-    @Test("Push admission preserves the exact persisted budget window across timestamp conversion", arguments: 0..<6)
-    func pushBudgetWindowTimestampPrecision(index: Int) async throws {
-        try await withSeededRoom { database, sql in
-            let instants: [Double] = [946_684_800 + 0.00000125, 946_684_800 - 0.00000125,
-                0.1234567, 1_750_000_000.1234567, -210_866_803_200 + 10, 9_224_318_016_000 - 10]
-            let window = Date(timeIntervalSince1970: instants[index])
-            let otherWindow = window.addingTimeInterval(-1)
-            let now = window.addingTimeInterval(1)
-            let device = UUID(), dispatch = UUID(), missing = UUID()
-            let sender = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
-                store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { Date(timeIntervalSince1970: 1_750_000_000) })
-            guard case .accepted = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "push window precision")) else { throw CancellationError() }
-            let event = try #require(try await sql.raw("SELECT event_id AS source_event_id, event_id AS plan_id FROM im.room_events").first(decoding: TriggerRow.self)).sourceEventID
-            try await sql.raw("INSERT INTO im.push_campaigns (campaign_id, state, updated_at) VALUES ('wake', 'enabled', \(bind: window))").run()
-            for time in [window, otherWindow] {
-                try await sql.raw("INSERT INTO im.push_device_budgets (device_id, campaign_id, window_started_at, max_work_units, used_work_units, max_new_key_operations, used_new_key_operations) VALUES (\(bind: device), 'wake', \(bind: time), 1, 0, 1, 0)").run()
-            }
-            for (id, target) in [(dispatch, device), (missing, UUID())] {
-                try await sql.raw("INSERT INTO im.push_wake_outbox (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, requires_new_key_operation, created_at) VALUES (\(bind: id), \(bind: event), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: event)), \(bind: memberTwoUUID), \(bind: target), 'wake', \(bind: window), TRUE, \(bind: window))").run()
-            }
-            // The database itself confirms that the referenced window exists exactly.
-            #expect(try await count("im.push_wake_outbox w JOIN im.push_device_budgets b ON b.device_id = w.target_device_id AND b.campaign_id = w.campaign_id AND b.window_started_at = w.budget_window_started_at", on: sql) == 1)
-            let store = fixturePushWakeStore(database: database)
-            let first = try await store.claimAdmitted(now: now, leaseDuration: 1, limit: 2)
-            #expect(first.count == 1)
-            let old = try #require(first.first)
-            #expect(old.wake.dispatchID == dispatch)
-            let replacement = try #require(try await store.claimAdmitted(now: now.addingTimeInterval(1), leaseDuration: 1, limit: 2).first)
-            #expect(replacement.wake.dispatchID == dispatch && replacement.claimToken != old.claimToken)
-            try await store.markSent(old, now: now.addingTimeInterval(1))
-            #expect(try await count("im.push_wake_outbox WHERE state = 'claimed'", on: sql) == 1)
-            try await store.release(replacement)
-            let final = try #require(try await store.claimAdmitted(now: now.addingTimeInterval(2), leaseDuration: 1, limit: 2).first)
-            try await store.markSent(final, now: now.addingTimeInterval(2))
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.push_device_budgets WHERE window_started_at = \(bind: window) AND used_work_units = 1 AND used_new_key_operations = 1").first(decoding: CountRow.self)?.value == 1)
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.push_device_budgets WHERE window_started_at = \(bind: otherWindow) AND used_work_units = 0 AND used_new_key_operations = 0").first(decoding: CountRow.self)?.value == 1)
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.push_wake_outbox WHERE dispatch_id = \(bind: dispatch) AND state = 'sent' AND retry_count = 3 AND admitted_at = \(bind: now) AND budget_window_started_at = \(bind: window) AND claim_token IS NULL AND lease_expires_at IS NULL").first(decoding: CountRow.self)?.value == 1)
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.push_wake_outbox WHERE dispatch_id = \(bind: missing) AND state = 'suppressed' AND suppression_reason = 'device_budget_unavailable' AND admitted_at IS NULL AND retry_count = 0").first(decoding: CountRow.self)?.value == 1)
-            #expect(try await store.claimAdmitted(now: now.addingTimeInterval(3), leaseDuration: 1, limit: 2).isEmpty)
-        }
-    }
-
-    @Test("Push retry exhaustion preserves one admission charge and fences old sends", arguments: 0..<6)
-    func pushWakeRetryCounterBoundary(index: Int) async throws {
-        try await withSeededRoom { database, sql in
-            let base = Date(timeIntervalSince1970: 1_750_000_000)
-            let now = base.addingTimeInterval(30)
-            let expired = index >= 3
-            let retryCounters: [Int64] = [Int64(0), Int64.max - 1, Int64.max, 1, Int64.max - 1, Int64.max]
-            let starting = retryCounters[index]
-            let sender = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
-                store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: forwardImportTestProfile(), limits: .init(maxUTF8Bytes: 64), now: { base })
-            guard case .accepted = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "push retry boundary")) else { throw CancellationError() }
-            let event = try #require(try await sql.raw("SELECT event_id AS source_event_id, event_id AS plan_id FROM im.room_events").first(decoding: TriggerRow.self)).sourceEventID
-            let primary = UUID(), healthy = UUID()
-            try await sql.raw("INSERT INTO im.push_campaigns (campaign_id, state, updated_at) VALUES ('wake', 'enabled', \(bind: base))").run()
-            for (offset, dispatch) in [primary, healthy].enumerated() {
-                let device = UUID()
-                let counter = dispatch == primary ? starting : expired ? 1 : 0
-                let used = counter > 0 ? 1 : 0
-                let admittedAt: Date? = used == 1 ? base : nil
-                try await sql.raw("INSERT INTO im.push_device_budgets (device_id, campaign_id, window_started_at, max_work_units, used_work_units, max_new_key_operations, used_new_key_operations) VALUES (\(bind: device), 'wake', \(bind: base), 1, \(bind: used), 1, \(bind: used))").run()
-                try await sql.raw("INSERT INTO im.push_wake_outbox (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, requires_new_key_operation, created_at, retry_count, admitted_at) VALUES (\(bind: dispatch), \(bind: event), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: event)), \(bind: offset == 0 ? memberTwoUUID : memberThreeUUID), \(bind: device), 'wake', \(bind: base), TRUE, \(bind: base), \(bind: counter), \(bind: admittedAt))").run()
-            }
-            if expired { try await sql.raw("UPDATE im.push_wake_outbox SET state = 'claimed', claim_token = \(bind: UUID()), lease_expires_at = \(bind: now)").run() }
-            let store = fixturePushWakeStore(database: database)
-            let leases = try await store.claimAdmitted(now: now, leaseDuration: 30, limit: 2)
-            #expect(leases.count == 2)
-            let old = try #require(leases.first { $0.wake.dispatchID == primary })
-            let other = try #require(leases.first { $0.wake.dispatchID == healthy })
-            #expect(try await count("im.push_device_budgets WHERE used_work_units = 1 AND used_new_key_operations = 1", on: sql) == 2)
-            try await store.markSent(other, now: now)
-            try await store.release(old)
-            let replacement = try #require(try await store.claimAdmitted(now: now, leaseDuration: 30, limit: 2).first)
-            #expect(replacement.wake.dispatchID == primary && replacement.claimToken != old.claimToken)
-            let expected = starting >= Int64.max - 1 ? Int64.max : starting + 2
-            #expect(try await sql.raw("SELECT retry_count AS value FROM im.push_wake_outbox WHERE dispatch_id = \(bind: primary)").first(decoding: CountRow.self)?.value == expected)
-            let admitted = starting > 0 ? base : now
-            #expect(try await sql.raw("SELECT COUNT(*) AS value FROM im.push_wake_outbox WHERE dispatch_id = \(bind: primary) AND admitted_at = \(bind: admitted)").first(decoding: CountRow.self)?.value == 1)
-            let held = try #require(try await sql.raw("SELECT jsonb_agg(to_jsonb(w) ORDER BY dispatch_id)::text AS value FROM im.push_wake_outbox w").first(decoding: StringValueRow.self)).value
-            try await store.markSent(old, now: now)
-            try await store.release(old)
-            #expect(try await sql.raw("SELECT jsonb_agg(to_jsonb(w) ORDER BY dispatch_id)::text AS value FROM im.push_wake_outbox w").first(decoding: StringValueRow.self)?.value == held)
-            try await store.markSent(replacement, now: now.addingTimeInterval(1))
-            #expect(try await count("im.push_wake_outbox WHERE state = 'sent' AND claim_token IS NULL AND lease_expires_at IS NULL", on: sql) == 2)
-            #expect(try await count("im.push_device_budgets WHERE used_work_units = 1 AND used_new_key_operations = 1", on: sql) == 2)
-            #expect(try await store.claimAdmitted(now: now.addingTimeInterval(60), leaseDuration: 30, limit: 2).isEmpty)
-        }
-    }
-
     @Test("Content review retry limits preserve decisions, pause policy and claim fencing", arguments: 0..<6, [false, true])
     func contentReviewRetryCounterBoundary(index: Int, pause: Bool) async throws {
         try await withSeededRoom { database, sql in
@@ -484,7 +394,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             if !alias {
                 try await sql.raw("INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id, membership_revision) SELECT \(bind: otherRoom), room_shard_id, capacity_profile_id, 1 FROM im.rooms WHERE room_id = \(bind: roomUUID)").run()
                 try await sql.raw("INSERT INTO im.room_memberships (room_id, user_id, joined_revision) VALUES (\(bind: otherRoom), \(bind: senderUUID), 1)").run()
-                try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) SELECT \(bind: otherRoom),1,command_window_limit,shard_lease_id,shard_lease_generation FROM im.room_admission WHERE room_id=\(bind: roomUUID)").run()
+                try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count) VALUES (\(bind: otherRoom),1)").run()
             }
             for resource in resources {
                 if alias {
@@ -879,7 +789,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func directPolicyRevisionBoundary(path: String) async throws {
         try await withSeededRoom { database, sql in
             let now = Date()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
             try await withFixturePolicyOwners(database: database, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             let profile = try forwardImportTestProfile()
             let isSend = path == "room-log"
@@ -957,7 +866,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             func snapshot() async throws -> [String] {
                 var result = [try await crossStoreClockState(on: sql)]
-                for name in ["rooms", "room_memberships", "direct_room_pairs", "room_admission", "shard_admission_pools",
+                for name in ["rooms", "room_memberships", "direct_room_pairs", "room_admission",
                     "messages", "message_send_completions", "message_projection_states", "message_content_versions", "room_events",
                     "stranger_message_windows",
                     "user_direct_send_policy_versions", "user_stranger_message_preferences", "account_operation_receipts",
@@ -1089,7 +998,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) { database, target, sql, targetSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile()
             let denied = path == "rejected"
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: now.addingTimeInterval(600))").run()
             let opened = try await DirectRoomOperationTestFixture(database: database,
                 capacityProfile: profile, roomShardID: "room-a", roomID: .init(uuid: UUID()), now: { now })
                 .openedIdentity(actorUserID: senderID, operationID: .init(uuid: UUID()),
@@ -1117,7 +1025,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             fingerprint: request.fingerprint, domainFingerprint: request.command.fingerprint)
                         func snapshot() async throws -> [String] {
                             var result = [try await crossStoreClockState(on: sql)]
-                            for table in ["rooms", "room_memberships", "direct_room_pairs", "room_admission", "shard_admission_pools",
+                            for table in ["rooms", "room_memberships", "direct_room_pairs", "room_admission",
                                 "messages", "message_send_completions", "message_projection_states", "message_content_versions",
                                 "message_media_references", "message_mentions", "room_events", "room_timeline_activities",
                                 "stranger_message_windows", "user_state_event_outbox"] {
@@ -1189,8 +1097,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let now = seconds < -1_000_000_000 ? base : sourceTime
             try await sql.raw("UPDATE im.public_user_profiles SET updated_at = \(bind: sourceTime)").run()
             let profile = try forwardImportTestProfile()
-            let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: expiry)").run()
             var rooms: [RoomID] = []
             var openingIDs: [UUID] = []
             for peer in [memberTwoUUID, memberThreeUUID] {
@@ -1276,7 +1182,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 946_684_800 + 0.00000125, 1_750_000_000 + 0.99999975]
             for seconds in dates {
                 let now = Date(timeIntervalSince1970: seconds)
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
                 let members = try GroupCreationAudience.canonical(audience, actorUserID: senderID)
                 let intent = try GroupCreationIntent(identity: .init(accountID: senderID, scope: .account(senderID),
                     operation: .groupRoom(.init(uuid: UUID()))), title: "Precision group", capacityClass: mode,
@@ -1351,7 +1256,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             func snapshot() async throws -> [String] {
                 var values: [String] = []
                 for table in ["rooms", "room_read_receipts", "read_receipt_operations", "user_sync_sequences", "user_sync_log",
-                    "room_events", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
+                    "room_events", "room_admission", "user_state_event_outbox"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                     values.append(try #require(row).value)
                 }
@@ -1431,14 +1336,12 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withSeededRoom(mode) { database, sql in
             let profile = try forwardImportTestProfile(), target = UserID(uuid: memberTwoUUID)
             try await sql.raw("UPDATE im.room_memberships SET role='owner' WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: senderUUID)").run()
-            let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: expiry)").run()
             let identity = try await PostgresMembershipIdentitySnapshotValidator(database: database).snapshot(actorUserID: senderID, targetUserID: target)
             try await withRoomActivation(database: database, roomID: roomID) { token in
                 @Sendable func snapshot() async throws -> [String] {
                     var values: [String] = []
                     for name in ["group_rooms", "rooms", "room_memberships", "room_operation_receipts",
-                        "room_events", "user_state_event_outbox", "room_admission", "shard_admission_pools"] {
+                        "room_events", "user_state_event_outbox", "room_admission"] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                         values.append(try #require(row).value)
                     }
@@ -1491,9 +1394,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withSeededRoom(mode) { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 20, retryAfterSeconds: 3))
-            let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: expiry),command_window_limit=20").run()
-            try await sql.raw("UPDATE im.room_admission SET command_window_limit=20").run()
             try await sql.raw("UPDATE im.room_memberships SET role='owner' WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: senderUUID)").run()
             let store = PostgresModerationStore(database: database)
             let sender = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
@@ -1509,7 +1409,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 var values: [String] = []
                 for name in ["rooms", "room_memberships", "messages", "message_media_references", "message_projection_states",
                     "room_operation_receipts", "moderation_operations", "moderation_audit_entries", "room_events",
-                    "user_state_event_outbox", "room_admission", "shard_admission_pools"] {
+                    "user_state_event_outbox", "room_admission"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                     values.append(try #require(row).value)
                 }

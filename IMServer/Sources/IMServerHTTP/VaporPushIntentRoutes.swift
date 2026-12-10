@@ -38,6 +38,8 @@ public struct PushIntentHTTPRequest: Content, Sendable {
     public let environment: PushEndpointEnvironment?
     /// 平台推送 token，启用时必填。
     public let token: String?
+    /// 可选的设备级锁屏通知富化拉取密钥，仅在启用时允许提供。
+    public let pullSecret: String?
 }
 
 /// 推送意图入库路由（仅存储当前会话设备的推送意图快照）。
@@ -84,9 +86,9 @@ public struct VaporPushIntentRoutes: Sendable {
                 let intent: PushEndpointIntent
                 if body.enabled {
                     guard let provider = body.provider, let environment = body.environment, let token = body.token else { throw PushDeviceEndpointError.invalidRegistration }
-                    intent = .enabled(try .init(provider: provider, environment: environment, token: token))
+                    intent = .enabled(try .init(provider: provider, environment: environment, token: token, pullSecret: body.pullSecret))
                 } else {
-                    guard body.provider == nil, body.environment == nil, body.token == nil else { throw PushDeviceEndpointError.invalidRegistration }
+                    guard body.provider == nil, body.environment == nil, body.token == nil, body.pullSecret == nil else { throw PushDeviceEndpointError.invalidRegistration }
                     intent = .disabled
                 }
                 try await store.publishIntent(actorUserID: identity.userID, deviceID: identity.deviceID, version: version, intent: intent, now: now())

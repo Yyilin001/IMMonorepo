@@ -83,8 +83,6 @@ class AuthorCapacityFixture:
                 SELECT user_id,device_id,now(),now(),now()+interval '1 hour' FROM capacity_seed;
             INSERT INTO im.device_access_tokens(token_hmac,user_id,device_id,issued_at,expires_at)
                 SELECT token_hmac,user_id,device_id,now(),now()+interval '1 hour' FROM capacity_seed;
-            INSERT INTO im.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit)
-                VALUES('rooms-primary','standard',gen_random_uuid(),1,now()+interval '1 hour',1000) ON CONFLICT DO NOTHING;
             INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision)
                 VALUES('{room}','rooms-primary','standard','large',1);
             INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at)
@@ -93,9 +91,8 @@ class AuthorCapacityFixture:
                 SELECT '{room}',user_id,1,'member' FROM capacity_seed;
             INSERT INTO im.room_memberships(room_id,user_id,joined_revision,role)
                 VALUES('{room}','{author}',1,'owner');
-            INSERT INTO im.room_admission(room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation)
-                SELECT '{room}',{self.count},command_window_limit,lease_id,generation FROM im.shard_admission_pools
-                WHERE room_shard_id='rooms-primary' AND capacity_profile_id='standard';
+            INSERT INTO im.room_admission(room_id,eligible_member_count)
+                VALUES('{room}',{self.count});
             COMMIT;""")
         with self.lock:
             self.population = dict(roomID=room, authorUserID=author, mediaID=media,

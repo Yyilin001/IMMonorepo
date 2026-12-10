@@ -230,8 +230,6 @@ struct GatewayDatabaseTopology {
 
         try await SchemaReadiness.verify(database: database)
         try await RealtimeJournalSchemaReadiness.verify(database: database)
-        try await CapacityProfileReadiness.verify(database: database, schema: "im",
-            profile: configuration.capacityProfile)
         let user = configuration.fixedStorage.user
         func location(_ database: any Database) throws -> UserShardStorageLocation {
             try .init(bucket: user.bucket, database: database, schema: user.schema)

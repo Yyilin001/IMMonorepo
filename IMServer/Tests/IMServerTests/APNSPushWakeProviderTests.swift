@@ -5,7 +5,7 @@ import IMCore
 @testable import IMServerInfrastructure
 import Testing
 
-@Suite("APNs Push wake provider")
+@Suite("APNs Push alert wire & JWT authorizer")
 struct APNSPushWakeProviderTests {
     @Test("JWT timestamps reject overflow and nonfinite clocks", arguments: [
         Double(Int64.max), Double.infinity, -Double.infinity, Double.nan, -1.0
@@ -30,76 +30,48 @@ struct APNSPushWakeProviderTests {
         #expect((json["iat"] as? NSNumber)?.int64Value == Int64(seconds))
     }
 
-    @Test("missing endpoint terminally suppresses a generic wake without an HTTP request")
-    func missingEndpointSuppresses() async throws {
-        let endpoints = RecordingEndpointStore(endpoint: nil)
-        let http = RecordingPushHTTPClient(response: .init(statusCode: 200))
-        let provider = try APNSPushWakeProvider(
-            endpointStore: endpoints,
-            httpClient: http,
-            authorizer: StaticAPNSAuthorizer(),
-            topic: "com.example.im"
-        )
-
-        let outcome = try await provider.send(try wake())
-
-        #expect(outcome == .suppressed(.endpointUnavailable))
-        #expect(await http.requests().isEmpty)
-        #expect(await endpoints.disabled().isEmpty)
-    }
-
-    @Test("unregistered endpoint is disabled and the wake becomes terminal")
-    func unregisteredEndpointIsDisabled() async throws {
+    @Test("account notification alert wire carries opaque identifiers and mutable-content without plaintext chat content")
+    func accountNotificationAlertWire() throws {
         let endpoint = try endpoint()
-        let endpoints = RecordingEndpointStore(endpoint: endpoint)
-        let http = RecordingPushHTTPClient(
-            response: .init(statusCode: 410, body: Data(#"{"reason":"Unregistered"}"#.utf8))
+        let url = try #require(APNSAlertWireSupport.endpointURL(for: endpoint))
+        let roomUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000501")!
+        let messageUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000502")!
+        let userUUID = UUID(uuidString: "00000000-0000-0000-0000-000000000503")!
+        let request = try APNSAlertWireSupport.makeAlertRequest(
+            url: url,
+            authorization: "bearer test",
+            topic: "com.stskcxfz.imapp",
+            collapseID: messageUUID.uuidString.lowercased(),
+            threadID: roomUUID.uuidString.lowercased(),
+            fallbackBody: APNSAlertWireSupport.fallbackMentionBody,
+            badge: 5,
+            metadata: [
+                "v": 1,
+                "user_id": userUUID.uuidString.lowercased(),
+                "room_id": roomUUID.uuidString.lowercased(),
+                "message_id": messageUUID.uuidString.lowercased(),
+                "room_sequence": 42,
+                "is_mention": true,
+            ]
         )
-        let provider = try APNSPushWakeProvider(
-            endpointStore: endpoints,
-            httpClient: http,
-            authorizer: StaticAPNSAuthorizer(),
-            topic: "com.example.im",
-            now: { Date(timeIntervalSince1970: 100) }
-        )
-
-        let outcome = try await provider.send(try wake())
-
-        #expect(outcome == .suppressed(.endpointRejected))
-        #expect(await endpoints.disabled() == [endpoint])
-        let request = try #require(await http.requests().first)
-        #expect(request.body == Data(#"{"aps":{"content-available":1}}"#.utf8))
-        #expect(request.headers["apns-push-type"] == "background")
-        #expect(request.headers["apns-priority"] == "5")
-        #expect(request.headers["authorization"] == "bearer test")
-        #expect(!String(decoding: request.body, as: UTF8.self).contains("room"))
-        #expect(!String(decoding: request.body, as: UTF8.self).contains("message"))
-    }
-
-    @Test("transient provider rejection remains retryable and preserves endpoint")
-    func transientProviderFailurePreservesEndpoint() async throws {
-        let endpoint = try endpoint()
-        let endpoints = RecordingEndpointStore(endpoint: endpoint)
-        let http = RecordingPushHTTPClient(response: .init(statusCode: 503))
-        let provider = try APNSPushWakeProvider(
-            endpointStore: endpoints,
-            httpClient: http,
-            authorizer: StaticAPNSAuthorizer(),
-            topic: "com.example.im"
-        )
-
-        await #expect(throws: APNSPushProviderError.providerRejected) {
-            try await provider.send(try wake())
-        }
-        #expect(await endpoints.disabled().isEmpty)
-    }
-
-    private func wake() throws -> GenericPushWake {
-        .init(
-            dispatchID: UUID(uuidString: "00000000-0000-0000-0000-000000000401")!,
-            deviceID: try DeviceID("00000000-0000-0000-0000-000000000402"),
-            campaignID: try .init(rawValue: "sync-wake")
-        )
+        #expect(request.headers["apns-push-type"] == "alert")
+        #expect(request.headers["apns-priority"] == "10")
+        #expect(request.headers["apns-topic"] == "com.stskcxfz.imapp")
+        #expect(request.headers["apns-collapse-id"] == messageUUID.uuidString.lowercased())
+        let root = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        let aps = try #require(root["aps"] as? [String: Any])
+        #expect((aps["mutable-content"] as? NSNumber)?.intValue == 1)
+        #expect((aps["content-available"] as? NSNumber)?.intValue == 1)
+        #expect((aps["badge"] as? NSNumber)?.intValue == 5)
+        #expect(aps["thread-id"] as? String == roomUUID.uuidString.lowercased())
+        let alert = try #require(aps["alert"] as? [String: String])
+        #expect(alert == ["title": "新消息", "body": "有人在会话中提及了你"])
+        let im = try #require(root["im"] as? [String: Any])
+        #expect((im["v"] as? NSNumber)?.intValue == 1)
+        #expect(im["room_id"] as? String == roomUUID.uuidString.lowercased())
+        #expect(im["message_id"] as? String == messageUUID.uuidString.lowercased())
+        #expect((im["room_sequence"] as? NSNumber)?.intValue == 42)
+        #expect((im["is_mention"] as? NSNumber)?.boolValue == true)
     }
 
     private func endpoint() throws -> PushDeviceEndpoint {
@@ -111,59 +83,4 @@ struct APNSPushWakeProviderTests {
             generation: UUID(uuidString: "00000000-0000-0000-0000-000000000403")!
         )
     }
-}
-
-private actor RecordingEndpointStore: PushDeviceEndpointStore {
-    func disableOwnedEndpoint(actorUserID: UserID, deviceID: DeviceID, now: Date) throws {
-        // This provider spy does not model authenticated device ownership.
-        throw CancellationError()
-    }
-
-    private let activeEndpoint: PushDeviceEndpoint?
-    private var disabledEndpoints: [PushDeviceEndpoint] = []
-
-    init(endpoint: PushDeviceEndpoint?) {
-        activeEndpoint = endpoint
-    }
-
-    func register(
-        actorUserID _: UserID,
-        deviceID _: DeviceID,
-        endpoint _: PushDeviceEndpointRegistration,
-        now _: Date
-    ) {}
-
-    func endpoint(for _: DeviceID) -> PushDeviceEndpoint? {
-        activeEndpoint
-    }
-
-    func disable(_ endpoint: PushDeviceEndpoint, now _: Date) {
-        disabledEndpoints.append(endpoint)
-    }
-
-    func disabled() -> [PushDeviceEndpoint] {
-        disabledEndpoints
-    }
-}
-
-private actor RecordingPushHTTPClient: PushHTTPClient {
-    private let response: PushHTTPResponse
-    private var sentRequests: [PushHTTPRequest] = []
-
-    init(response: PushHTTPResponse) {
-        self.response = response
-    }
-
-    func execute(_ request: PushHTTPRequest) -> PushHTTPResponse {
-        sentRequests.append(request)
-        return response
-    }
-
-    func requests() -> [PushHTTPRequest] {
-        sentRequests
-    }
-}
-
-private struct StaticAPNSAuthorizer: APNSAuthorizer {
-    func authorizationValue(now _: Date) -> String { "bearer test" }
 }

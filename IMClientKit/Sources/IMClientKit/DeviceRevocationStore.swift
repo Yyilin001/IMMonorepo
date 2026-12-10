@@ -110,7 +110,9 @@ public actor DeviceRevocationStore: DeviceRevocationScheduling {
         if let existing = try load().jobs.values.first(where: {
             $0.intent.userID == intent.userID && $0.intent.deviceID == intent.deviceID
         }) {
-            guard existing.intent.credential == intent.credential, existing.intent.expiresAt == intent.expiresAt else {
+            guard existing.intent.credential == intent.credential,
+                  existing.intent.expiresAt >= intent.expiresAt
+            else {
                 throw DeviceRevocationStoreError.conflict
             }
             return

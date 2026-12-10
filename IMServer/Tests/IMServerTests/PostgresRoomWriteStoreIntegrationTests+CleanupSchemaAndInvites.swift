@@ -33,17 +33,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 retryAfterSeconds: 1
             ))
             let shardIDs = ["deadlock-shard-a", "deadlock-shard-b", "deadlock-shard-c"]
-            for (index, shardID) in shardIDs.enumerated() {
-                let leaseID = UUID(uuidString: String(
-                    format: "00000000-0000-0000-0000-%012d",
-                    900 + index
-                ))!
-                try await sql.raw("""
-                    INSERT INTO im.shard_admission_pools
-                        (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                    VALUES (\(bind: shardID), \(bind: profile.id), \(bind: leaseID), 1, \(bind: now.addingTimeInterval(600)), 10000)
-                    """).run()
-            }
 
             let users = (0 ..< 12).map { index in
                 UUID(uuidString: String(
@@ -112,11 +101,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     WHERE datname = current_database()
                     """).first(decoding: CountRow.self)).value
                 let messagesBefore = try await count("im.messages", on: sql)
-                let shardUsageBefore = try #require(try await sql.raw("""
-                    SELECT SUM(command_window_used)::bigint AS value
-                    FROM im.shard_admission_pools
-                    WHERE capacity_profile_id = \(bind: profile.id)
-                    """).first(decoding: CountRow.self)).value
 
                 let rounds = 32
                 for round in 0 ..< rounds {
@@ -172,12 +156,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     """).first(decoding: CountRow.self)).value
                 #expect(deadlocksAfter == deadlocksBefore)
                 #expect(try await count("im.messages", on: sql) - messagesBefore == rounds * 6)
-                let shardUsageAfter = try #require(try await sql.raw("""
-                    SELECT SUM(command_window_used)::bigint AS value
-                    FROM im.shard_admission_pools
-                    WHERE capacity_profile_id = \(bind: profile.id)
-                    """).first(decoding: CountRow.self)).value
-                #expect(shardUsageAfter == shardUsageBefore)
 
                 try await assertAllAcceptedMessagesHaveCompletions(sql: sql)
             }
@@ -208,8 +186,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // Real writes require the rooms' canonical owner records.
             try await sql.raw("""
                 INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: secondRoom), 3, 10000, \(bind: leaseUUID), 1)
+                    (room_id, eligible_member_count)
+                VALUES (\(bind: secondRoom), 3)
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_memberships
@@ -218,18 +196,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (\(bind: secondRoom), \(bind: senderUUID), 0),
                     (\(bind: secondRoom), \(bind: memberTwoUUID), 0),
                     (\(bind: secondRoom), \(bind: memberThreeUUID), 0)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.room_admission
-                SET command_window_limit = 10000
-                WHERE room_id = \(bind: roomUUID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET command_window_limit = 10000,
-                    valid_until = \(bind: now.addingTimeInterval(600))
-                WHERE room_shard_id = 'room-a'
-                  AND capacity_profile_id = 'standard'
                 """).run()
 
             let profile = try CapacityProfile(id: "standard", limits: .init(
@@ -1076,7 +1042,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     SELECT jsonb_build_object(
                         'room', (SELECT to_jsonb(r) FROM im.rooms r WHERE room_id = \(bind: roomUUID)),
                         'admission', (SELECT to_jsonb(r) FROM im.room_admission r WHERE room_id = \(bind: roomUUID)),
-                        'shard', (SELECT to_jsonb(r) FROM im.shard_admission_pools r WHERE room_shard_id = 'room-a'),
                         'members', (SELECT jsonb_agg(to_jsonb(m) ORDER BY user_id, joined_revision) FROM im.room_memberships m),
                         'invite', (SELECT to_jsonb(i) FROM im.group_invite_links i WHERE invite_id = \(bind: invite.inviteID.uuidValue!)),
                         'request', (SELECT to_jsonb(r) FROM im.group_join_requests r WHERE request_id = \(bind: requestID.uuidValue!)),

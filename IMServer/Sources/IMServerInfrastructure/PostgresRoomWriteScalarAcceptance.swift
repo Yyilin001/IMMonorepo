@@ -27,8 +27,6 @@ struct RoomWriteScalarAcceptancePath {
         cachedDirectPolicy: DirectSendPolicyCache.Entry?,
         importedForward: ForwardInboxAuthorization? = nil,
         fenceContext: ConfiguredRoomFenceContext? = nil,
-        deferShardAdmission: Bool = false,
-        priorShardAdmissionReservations: [ShardAdmissionReservation] = [],
         sql: any SQLDatabase
     ) async throws -> RoomWriteCommit {
             let clientMessageID = try scalarAcceptanceUUID(command.clientMessageID)
@@ -240,9 +238,7 @@ struct RoomWriteScalarAcceptancePath {
             return .init(
                 outcome: .accepted(acceptedMessage),
                 directPolicyCacheUpdate: updatedDirectPolicyCacheEntry,
-                reciprocalDirectReplyCacheUpdate: reciprocalReplyCacheUpdate,
-                shardAdmissionReservation: nil
-
+                reciprocalDirectReplyCacheUpdate: reciprocalReplyCacheUpdate
             )
     }
 }
@@ -526,7 +522,7 @@ struct RoomWriteSelectedOwnerGuard {
     func acquireMessageOperationLock(roomID: UUID, senderID: UUID, clientMessageID: UUID,
                                      sql: any SQLDatabase) async throws {
         if activationScope?.reliesOnRuntimeLifecycle != true {
-            try await acquireMessageOperationLock(roomID: roomID, senderID: senderID,
+            try await IMServerInfrastructure.acquireMessageOperationLock(roomID: roomID, senderID: senderID,
                 clientMessageID: clientMessageID, sql: sql)
         }
         try await prepareAuthorization(roomID: roomID, senderID: senderID,

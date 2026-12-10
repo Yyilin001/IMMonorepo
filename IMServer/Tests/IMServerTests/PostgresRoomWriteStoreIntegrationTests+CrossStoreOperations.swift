@@ -32,7 +32,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await withFixturePolicyOwners(database: database, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             let now = Date()
             let deadline = UInt64(now.timeIntervalSince1970 * 1000)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
             let operation = UUID(), target = UserID(uuid: memberTwoUUID), createdRoom = RoomID(uuid: UUID())
             let profile = try forwardImportTestProfile()
             let direct = PostgresDirectMessagingStore(database: database, identityReader: PostgresDirectRoomIdentityReader(database: database), projectionDelivery: SuccessfulProjectionDelivery())
@@ -128,7 +127,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await sql.raw("INSERT INTO im.user_sync_sequences (user_id, next_sequence) VALUES (\(bind: senderUUID), \(bind: Int64.max - needed + 1)) ON CONFLICT (user_id) DO UPDATE SET next_sequence = EXCLUDED.next_sequence").run()
             func snapshot() async throws -> [String] {
                 var result = [try await crossStoreClockState(on: sql)]
-                for table in ["user_room_preferences", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "account_operation_receipts", "account_preference_revisions", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "shard_admission_pools", "user_state_event_outbox"] {
+                for table in ["user_room_preferences", "user_stranger_message_preferences", "user_add_preferences", "user_read_receipt_preferences", "read_receipt_preference_propagation_outbox", "room_read_receipts", "read_receipt_operations", "user_relationships", "user_blocks", "rooms", "room_memberships", "direct_room_pairs", "account_operation_receipts", "account_preference_revisions", "social_relationship_revisions", "social_block_revisions", "user_direct_send_policy_versions", "room_admission", "user_state_event_outbox"] {
                     guard let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self) else { throw CancellationError() }
                     result.append(row.value)
                 }

@@ -53,7 +53,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 mutations: PolicyMutationService(owners: owners, endpoint: "room-a"))
                 .bindingClient(binding).servingForwardPairs(pairs)
             let sourceRoom = RoomID(uuid: roomUUID)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let now = Date()
             let target = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
                 roomShardID: "room-a", now: { now }).openedIdentity(actorUserID: senderID,

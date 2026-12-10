@@ -559,22 +559,9 @@ class OnlineOnlySummaryTests(unittest.TestCase):
 
 class AdmissionStatementCategoryTests(unittest.TestCase):
     def test_actual_sql_markers_classify_before_and_after_query_truncation(self):
-        source = (Path(__file__).resolve().parents[2] / 'IMServer/Sources/IMServerInfrastructure/RoomWrite/RoomWriteDurableOwnerBatchAdmission.swift').read_text()
-        statements = re.findall(r'raw\("""\n(.*?)"""\)', source, re.DOTALL)
-        marked = [sql for sql in statements if '/* im_admission_' in sql]
-        self.assertEqual(len(marked), 3)
-        # These are the same patterns interpolated into the actual PG CASE;
-        # Python only substitutes the equivalent whitespace character class.
-        patterns = benchmark.postgres_admission_statement_categories()
-        for statement, (_, expected) in zip(marked, patterns):
-            for text in (statement, statement[:1024]):
-                matched = [category for pattern, category in patterns
-                           if re.search(pattern.replace('[[:space:]]', r'\s'), text, re.I)]
-                self.assertEqual(matched, [expected])
-        self.assertFalse(any(re.search(pattern.replace('[[:space:]]', r'\s'),
-            "SELECT '/* im_admission_fast_update */'", re.I) for pattern, _ in patterns))
+        source = (Path(__file__).resolve().parents[2] / 'IMServer/Sources/IMServerInfrastructure/PostgresRoomWriteDirectBatchAppend.swift').read_text()
+        self.assertIn('/* im_plain_direct_append */', source)
         case = benchmark.postgres_statement_category_case('query')
-        self.assertLess(case.index("THEN 'admission_fast_update'"), case.index("THEN 'admission_credit'"))
         self.assertIn(benchmark.postgres_statement_category_case('statement_text'),
                       benchmark.postgres_statement_category_probe_sql())
         sampler = benchmark.postgres_hotspot_sample_sql()
@@ -582,6 +569,7 @@ class AdmissionStatementCategoryTests(unittest.TestCase):
         self.assertNotIn('room_activation_leases', sampler)
         self.assertNotIn('room_activation_fence', sampler)
         self.assertIn("WHEN 'rooms' THEN 'room_state_lock'", sampler)
+        self.assertIn("WHEN 'room_admission' THEN 'room_admission'", sampler)
         # CASE sees the SQL on the server; emitted JSON carries only category.
         self.assertNotIn("'query',", sampler)
         self.assertNotIn("'statement_text',", sampler)

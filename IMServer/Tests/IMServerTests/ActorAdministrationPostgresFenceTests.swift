@@ -25,7 +25,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 .first(decoding: D2ExistsRow.self)?.value != true else { throw TestConfigurationError.schemaAlreadyExists }
             try await installSchema(on: sql)
             try await seedRoom(on: sql)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '1 hour'").run()
             let room = RoomID(uuid: roomUUID), actor = UserID(uuid: senderUUID), confirmedAt = Date()
             let nameDeadline = try DirectRoomOperationTestFixture.deadline(confirmedAt)
             let moderationDeadline = UInt64(try gatewayMilliseconds(confirmedAt)) + 120_000

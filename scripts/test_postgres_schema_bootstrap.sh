@@ -94,15 +94,15 @@ assert_scalar() {
 # remote-device security metadata. Counts include views and application-only
 # triggers; retired ledgers must remain absent rather than be recreated.
 assert_scalar 'im relation count' \
-  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '176'
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'im'" '157'
 assert_scalar 'unused Room Core writer authority' \
   "SELECT count(*) FROM im.room_core_writer WHERE singleton AND epoch = 0 AND incarnation IS NULL" '1'
 assert_scalar 'im index count' \
-  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '380'
+  "SELECT count(*) FROM pg_indexes WHERE schemaname = 'im'" '355'
 assert_scalar 'im application trigger count' \
-  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '70'
+  "SELECT count(*) FROM pg_trigger AS trigger JOIN pg_class AS relation ON relation.oid = trigger.tgrelid JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'im' AND NOT trigger.tgisinternal" '54'
 assert_scalar 'im function count' \
-  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '48'
+  "SELECT count(*) FROM pg_proc AS procedure JOIN pg_namespace AS namespace ON namespace.oid = procedure.pronamespace WHERE namespace.nspname = 'im'" '43'
 assert_scalar 'fresh CDC source checkpoint' \
   "SELECT count(*) FROM im.room_dispatch_cdc_checkpoint WHERE singleton AND snapshot_lsn IS NULL" '1'
 
@@ -219,7 +219,6 @@ for drift in \
   "ALTER TABLE im.public_profile_update_outbox DROP CONSTRAINT public_profile_update_outbox_publication_sequence_key;" \
   'CREATE OR REPLACE FUNCTION im.sequence_public_profile_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;' \
   "CREATE TABLE im.mention_push_wake_intents (obsolete boolean);" \
-  "ALTER TABLE im.push_wake_outbox ADD FOREIGN KEY (source_event_id) REFERENCES im.room_events(event_id);" \
   "DROP INDEX im.account_password_login_rate_limits_cleanup_idx;" \
   "DROP TABLE im.message_edit_visibility;" \
   "ALTER TABLE im.message_edit_visibility DROP CONSTRAINT message_edit_visibility_pkey;" \

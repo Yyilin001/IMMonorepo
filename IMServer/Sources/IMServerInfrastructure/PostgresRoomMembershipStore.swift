@@ -125,19 +125,10 @@ enum PostgresRoomMembershipStore {
             """).first(decoding: MembershipTargetRow.self)
 
         guard let admission = try await sql.raw("""
-            SELECT eligible_member_count, command_window_limit, command_window_used,
-                   shard_lease_id, shard_lease_generation
+            SELECT eligible_member_count
             FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE
             """).first(decoding: MembershipAdmissionRow.self),
-              let shard = try await sql.raw("""
-            SELECT lease_id, generation, valid_until, command_window_limit, command_window_used
-            FROM im.shard_admission_pools
-            WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-            FOR UPDATE
-            """).first(decoding: MembershipShardRow.self) else { throw RoomMembershipStoreError.corruptPersistenceState }
-        guard admission.shardLeaseID == shard.leaseID,
-              admission.shardLeaseGeneration == shard.generation,
-              admission.eligibleMemberCount > 0
+              admission.eligibleMemberCount >= 0
         else { throw RoomMembershipStoreError.corruptPersistenceState }
         let nextEligibleCount: Int
         switch command.action {
@@ -153,36 +144,22 @@ enum PostgresRoomMembershipStore {
             guard currentTarget == nil else { return .targetAlreadyMember }
             nextEligibleCount = admission.eligibleMemberCount + 1
             let modeMaximum = GroupCapacityPolicy().maximumMembers(for: room.capacityClass)
-            guard nextEligibleCount <= capacityProfile.limits.maxEligibleMembers,
-                  nextEligibleCount <= modeMaximum
-            else { return .memberLimitReached }
+            guard nextEligibleCount <= modeMaximum else { return .memberLimitReached }
+            guard nextEligibleCount <= capacityProfile.limits.maxEligibleMembers else {
+                return .rateLimited(retryAfterSeconds: capacityProfile.limits.retryAfterSeconds)
+            }
         case .remove:
             guard let currentTarget else { return .targetNotMember }
             // 结构群主必须先转让所有权，角色投影不能绕过此边界。
             guard group.ownerUserID != targetID, currentTarget.role != "owner" else { throw RoomMembershipStoreError.actorNotOwner }
-            nextEligibleCount = admission.eligibleMemberCount - 1
+            guard admission.eligibleMemberCount <= capacityProfile.limits.maxEligibleMembers else {
+                return .rateLimited(retryAfterSeconds: capacityProfile.limits.retryAfterSeconds)
+            }
+            nextEligibleCount = max(0, admission.eligibleMemberCount - 1)
         }
         guard postgresTimestampCanEncode(group.createdAt),
               let groupCreatedAtMilliseconds = try? gatewayMilliseconds(group.createdAt)
         else { throw RoomMembershipStoreError.corruptPersistenceState }
-        let reservation = try CommandAdmissionEvaluator.reserve(
-            profile: capacityProfile.limits,
-            roomState: try admission.state(),
-            shardState: try shard.state(),
-            now: now
-        )
-        let reservedRoom: RoomAdmissionState
-        let reservedShard: ShardAdmissionState
-        switch reservation {
-        case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-        case .unavailable(let reason): return .unavailable(reason)
-        case .accepted(_, let roomState, let shardState):
-            reservedRoom = try .init(
-                eligibleMemberCount: nextEligibleCount,
-                commandWindow: roomState.commandWindow)
-            reservedShard = shardState
-        }
-        guard let lease = reservedShard.lease else { throw RoomMembershipStoreError.corruptPersistenceState }
         guard room.membershipRevision < Int64.max, room.roomSequence < Int64.max else {
             throw RoomMembershipStoreError.corruptPersistenceState
         }
@@ -201,15 +178,8 @@ enum PostgresRoomMembershipStore {
         let createdAtMilliseconds = try gatewayMilliseconds(timestamp.createdAt)
         try await sql.raw("""
             UPDATE im.room_admission
-            SET eligible_member_count = \(bind: nextEligibleCount), command_window_used = \(bind: reservedRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: RoomMembershipStoreError.corruptPersistenceState)),
-                shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: RoomMembershipStoreError.corruptPersistenceState))
+            SET eligible_member_count = \(bind: nextEligibleCount)
             WHERE room_id = \(bind: roomID)
-            """).run()
-        try await sql.raw("""
-            UPDATE im.shard_admission_pools
-            SET command_window_used = \(bind: lease.commandWindow.used)
-            WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID)
-              AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: RoomMembershipStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: RoomMembershipStoreError.corruptPersistenceState))
             """).run()
         switch command.action {
         case .add:
@@ -286,11 +256,9 @@ private struct MembershipOperationRow: Decodable {
     func matches(command: ChangeRoomMembershipCommand, roomID: UUID, targetID: UUID) -> Bool { self.roomID == roomID && targetUserID == targetID && action == command.action.rawValue && expectedMembershipRevision == command.expectedRevision.signedValue }
     func change() throws -> RoomMembershipChange { try .init(roomID: .init(roomID.uuidString), targetUserID: .init(targetUserID.uuidString), action: try .init(rawValue: action).unwrapMembership(), membershipRevision: persistenceUnsigned(resultingMembershipRevision, invalid: RoomMembershipStoreError.corruptPersistenceState), roomSequence: persistenceUnsigned(roomSequence, invalid: RoomMembershipStoreError.corruptPersistenceState), eventID: .init(eventID.uuidString), createdAt: createdAt) }
 }
-private struct MembershipAdmissionRow {
-    let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64
+private struct MembershipAdmissionRow: Decodable {
+    let eligibleMemberCount: Int
+    enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count" }
 }
-extension MembershipAdmissionRow: Decodable { enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
-private struct MembershipShardRow { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; }
-extension MembershipShardRow: Decodable { enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: persistenceUnsigned(generation, invalid: RoomMembershipStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }
 
 private extension Optional where Wrapped == RoomMembershipAction { func unwrapMembership() throws -> Wrapped { guard let self else { throw RoomMembershipStoreError.corruptPersistenceState }; return self } }

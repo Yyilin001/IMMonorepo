@@ -12,7 +12,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func durableAcceptedReceiptWithoutAttemptUsesCombinedWrite() async throws {
         try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let command = try MessageSendOperationCommand(command: .init(roomID: roomID,
                 senderUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "current group fact",
                 limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: UInt64(now.timeIntervalSince1970 * 1000) + 60_000)

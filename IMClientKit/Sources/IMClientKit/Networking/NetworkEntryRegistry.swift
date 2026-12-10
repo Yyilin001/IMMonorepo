@@ -29,6 +29,7 @@ public enum NetworkEntryRegistry {
         "HTTPProfilePresentationClient.swift": [.accountHTTP],
         "HTTPPublicIdentityDirectory.swift": [.accountHTTP],
         "HTTPPushEndpointClient.swift": [.accountHTTP],
+        "HTTPPushNotificationResolveClient.swift": [.authentication],
         "HTTPResourceUploadClient.swift": [.accountHTTP, .objectBytes],
         "HTTPRoomResourceDirectoryClient.swift": [.accountHTTP],
         "MediaTransfer.swift": [.accountHTTP, .objectBytes],

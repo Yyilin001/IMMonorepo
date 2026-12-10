@@ -173,7 +173,7 @@ struct PostgresRoomWriteStoreIntegrationTests {
     }
 
     @Test("startup rejects obsolete admission budget columns",
-          arguments: ["room_admission", "shard_admission_pools"],
+          arguments: ["room_admission"],
           ["fanout_window_limit", "fanout_window_used", "max_outstanding_fanout_units",
            "outstanding_fanout_units", "max_outstanding_plans", "outstanding_plans"])
     func schemaReadinessRejectsFanoutBudgets(_ table: String, _ column: String) async throws {
@@ -340,7 +340,6 @@ struct PostgresRoomWriteStoreIntegrationTests {
                 }
             }
             #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im.room_dispatch_facts WHERE message_id IS NOT NULL AND \(bind: mentioned)=ANY(mentioned_user_ids)").first(decoding: CountRow.self)?.value == 2)
-            #expect(try await count("im.push_wake_outbox", on: sql) == 0)
             // 提及内容仍可按房间游标恢复：权威副本没有因为通知路径而改变。
             let page = try await PostgresGroupEventLogStore(database: database)
                 .pull(roomID: room, actorUserID: senderID, afterRoomSequence: 0, pageSize: 10)

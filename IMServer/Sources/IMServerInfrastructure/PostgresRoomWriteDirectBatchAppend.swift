@@ -89,7 +89,8 @@ enum PlainDirectRoomLogBatchWritePath {
                  \(bind: input.replyToMessageID)::uuid, \(bind: input.forwardedFromMessageID)::uuid,
                  \(bind: input.forwardedFromUserID)::uuid, \(bind: input.membershipRevision)::bigint,
                  \(bind: input.createdAtPostgresMicroseconds)::bigint,
-                 \(bind: success?.fingerprint)::bytea, \(bind: success.map { Int64($0.resolvedAt) })::bigint)
+                 \(bind: success?.fingerprint)::bytea, \(bind: success.map { Int64($0.resolvedAt) })::bigint,
+                 \(bind: success?.submissionDeadlineMilliseconds)::bigint)
                 """
         }
         let typedValues = SQLList(values.map { $0 as any SQLExpression })
@@ -138,13 +139,22 @@ enum PlainDirectRoomLogBatchWritePath {
                 runtime_capacity_profile_id, direct_recipient_id,
                 text_body, rich_entities, reply_to_message_id, forwarded_from_message_id,
                 forwarded_from_user_id, membership_revision, created_at_postgres_microseconds,
-                operation_fingerprint, operation_resolved_at_ms
+                operation_fingerprint, operation_resolved_at_ms, submission_deadline_ms
             ) AS (VALUES \(typedValues)), input AS MATERIALIZED (
                 SELECT typed_input.*,
                        ((TIMESTAMP '2000-01-01 00:00:00'
                          + (created_at_postgres_microseconds / 86400000000) * INTERVAL '1 day'
                          + (created_at_postgres_microseconds % 86400000000) * INTERVAL '1 microsecond')
-                         AT TIME ZONE 'UTC') AS created_at
+                         AT TIME ZONE 'UTC') AS created_at,
+                       CASE WHEN submission_deadline_ms IS NOT NULL THEN
+                                (TIMESTAMPTZ '1970-01-01 00:00:00+00'
+                                 + (submission_deadline_ms / 86400000) * INTERVAL '1 day'
+                                 + (submission_deadline_ms % 86400000) * INTERVAL '1 millisecond')
+                            ELSE (((TIMESTAMP '2000-01-01 00:00:00'
+                                 + (created_at_postgres_microseconds / 86400000000) * INTERVAL '1 day'
+                                 + (created_at_postgres_microseconds % 86400000000) * INTERVAL '1 microsecond')
+                                 AT TIME ZONE 'UTC') + INTERVAL '24 hours')
+                       END AS submission_deadline
                 FROM typed_input
             ) \(ownerLocks), room_update AS (
                 UPDATE im.rooms AS room
@@ -181,10 +191,12 @@ enum PlainDirectRoomLogBatchWritePath {
                 INSERT INTO im.message_send_completions
                     (room_id, sender_user_id, client_message_id, fingerprint_version, request_fingerprint,
                      message_id, event_id, room_sequence, timeline_sequence, accepted_membership_revision,
-                     direct_recipient_user_id, created_at, operation_fingerprint, operation_resolved_at_ms)
+                     direct_recipient_user_id, created_at, submission_deadline,
+                     operation_fingerprint, operation_resolved_at_ms)
                 SELECT input.room_id, input.sender_id, input.client_message_id, input.fingerprint_version,
                        input.request_fingerprint, input.message_id, input.event_id, input.room_sequence,
                        input.timeline_sequence, input.membership_revision, \(recipient), input.created_at,
+                       input.submission_deadline,
                        input.operation_fingerprint, input.operation_resolved_at_ms
                 FROM admitted AS input \(recipientJoin)
                 RETURNING 1

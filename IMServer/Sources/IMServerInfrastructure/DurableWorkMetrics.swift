@@ -217,18 +217,6 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
                     LEFT JOIN im.user_sync_retention AS retention
                       ON retention.user_id = checkpoint.user_id
                 ),
-                push_metrics AS (
-                    SELECT
-                        COUNT(*) FILTER (
-                            WHERE state = 'pending'
-                              AND (lease_expires_at IS NULL OR lease_expires_at <= snapshot_now.value)
-                        ) AS ready_push_wakes,
-                        COUNT(*) FILTER (
-                            WHERE state = 'claimed' AND lease_expires_at > snapshot_now.value
-                        ) AS leased_push_wakes,
-                        COUNT(*) FILTER (WHERE state = 'suppressed') AS suppressed_push_wakes
-                    FROM im.push_wake_outbox, snapshot_now
-                ),
                 revocation_metrics AS (
                     SELECT
                         CASE WHEN \(bind: includesGatewayRevocationMetrics) THEN COUNT(*) FILTER (
@@ -251,7 +239,7 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
                      projection_effect_storage_metrics,
                      projection_metrics, snapshot_artifact_metrics,
                      projection_gc_metrics, retention_metrics,
-                     push_metrics, revocation_metrics
+                     revocation_metrics
             """).first(decoding: DurableWorkMetricsRow.self)
         else {
             throw DurableWorkMetricsError.emptyResult
@@ -291,9 +279,6 @@ public struct PostgresDurableWorkMetricsSource: DurableWorkMetricsSource {
             uncompactedProjectedRecords: includesUserShardMetrics ? metricCount(row.uncompactedProjectedRecords) : 0,
             pendingSyncRecordsAcrossDevices: includesUserShardMetrics ? metricCount(row.pendingSyncRecordsAcrossDevices) : 0,
             resetPendingDevices: includesUserShardMetrics ? metricCount(row.resetPendingDevices) : 0,
-            readyPushWakes: metricCount(row.readyPushWakes),
-            leasedPushWakes: metricCount(row.leasedPushWakes),
-            suppressedPushWakes: metricCount(row.suppressedPushWakes),
             pendingDeviceRevocationEvents: metricCount(row.pendingDeviceRevocationEvents),
             pendingRevokedDeviceProjectionCleanupEvents: metricCount(
                 row.pendingRevokedDeviceProjectionCleanupEvents
@@ -521,9 +506,6 @@ private struct DurableWorkMetricsRow: Decodable {
     let uncompactedProjectedRecords: Int64
     let pendingSyncRecordsAcrossDevices: Int64
     let resetPendingDevices: Int64
-    let readyPushWakes: Int64
-    let leasedPushWakes: Int64
-    let suppressedPushWakes: Int64
     let pendingDeviceRevocationEvents: Int64
     let pendingRevokedDeviceProjectionCleanupEvents: Int64
 
@@ -561,9 +543,6 @@ private struct DurableWorkMetricsRow: Decodable {
         case uncompactedProjectedRecords = "uncompacted_projected_records"
         case pendingSyncRecordsAcrossDevices = "pending_sync_records_across_devices"
         case resetPendingDevices = "reset_pending_devices"
-        case readyPushWakes = "ready_push_wakes"
-        case leasedPushWakes = "leased_push_wakes"
-        case suppressedPushWakes = "suppressed_push_wakes"
         case pendingDeviceRevocationEvents = "pending_device_revocation_events"
         case pendingRevokedDeviceProjectionCleanupEvents = "pending_revoked_device_projection_cleanup_events"
     }

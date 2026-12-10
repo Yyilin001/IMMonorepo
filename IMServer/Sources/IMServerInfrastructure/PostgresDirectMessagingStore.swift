@@ -76,11 +76,6 @@ public struct PostgresDirectMessagingStore: Sendable {
             }
             let targetProfile = DirectPublicProfileRow(userID: targetID, publicHandle: profile.handle.rawValue,
                 displayName: profile.displayName, accountKind: profile.accountKind.rawValue, revision: storedRevision, updatedAt: updatedAt)
-            // 房间创建只检查不可变的租约围栏，不修改分片池。
-            // 共享行锁允许独立关系并发创建房间，同时仍能阻止需要独占行锁的租约替换。
-            guard let lease = try await sql.raw("SELECT lease_id, generation, valid_until FROM im.shard_admission_pools WHERE room_shard_id = \(bind: roomShardID) AND capacity_profile_id = \(bind: capacityProfile.id) FOR SHARE").first(decoding: DirectShardLeaseRow.self), lease.validUntil > now else {
-                return .unavailable
-            }
             try await sql.raw("INSERT INTO im.rooms (room_id, room_kind, room_shard_id, room_sequence, membership_revision, capacity_profile_id, created_at) VALUES (\(bind: createdRoomID), 'direct', \(bind: roomShardID), 0, 1, \(bind: capacityProfile.id), \(bind: now))").run()
             // 打开房间时会立即向操作者投影目标的资料。将该生产端事实与关系一同
             // 持久化，后续发送便无须扫描已压缩和未压缩的同步历史重新发现它。
@@ -103,7 +98,7 @@ public struct PostgresDirectMessagingStore: Sendable {
             try await initializeNewRoomReadWatermarks(
                 roomID: createdRoomID, now: now, sql: sql
             )
-            try await sql.raw("INSERT INTO im.room_admission (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation) VALUES (\(bind: createdRoomID), 2, \(bind: capacityProfile.limits.maxCommandsPerWindow), \(bind: lease.leaseID), \(bind: lease.generation))").run()
+            try await sql.raw("INSERT INTO im.room_admission (room_id, eligible_member_count) VALUES (\(bind: createdRoomID), 2)").run()
             try await appendDirectRoomProfileProjection(recipientID: actorID, roomID: createdRoomID, profile: targetProfile, sourceEventID: operationID, createdAt: now, sql: sql)
             return .opened(.init(roomID:roomID,actorUserID:command.actorUserID,targetUserID:command.targetUserID,createdAt:now))
     }
@@ -168,10 +163,6 @@ private struct DirectPairRow: Decodable {
     let roomID: UUID; let createdAt: Date; let capacityProfileID: String
     enum CodingKeys: String, CodingKey { case roomID = "room_id", createdAt = "created_at", capacityProfileID = "capacity_profile_id" }
     func directRoom(actor: UserID, target: UserID) throws -> DirectRoom { .init(roomID: try .init(roomID.uuidString), actorUserID: actor, targetUserID: target, createdAt: createdAt) }
-}
-private struct DirectShardLeaseRow: Decodable {
-    let leaseID: UUID; let generation: Int64; let validUntil: Date
-    enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until" }
 }
 private func userAddPreferenceLockKey(_ userID: UUID) -> String { "user-add-preference:\(userID.uuidString.lowercased())" }
 private struct DirectPublicProfileRow: Decodable {

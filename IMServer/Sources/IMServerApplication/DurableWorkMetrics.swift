@@ -262,9 +262,6 @@ private func aggregateDurableWorkMetrics(
         uncompactedProjectedRecords: sum(\.uncompactedProjectedRecords),
         pendingSyncRecordsAcrossDevices: sum(\.pendingSyncRecordsAcrossDevices),
         resetPendingDevices: sum(\.resetPendingDevices),
-        readyPushWakes: sum(\.readyPushWakes),
-        leasedPushWakes: sum(\.leasedPushWakes),
-        suppressedPushWakes: sum(\.suppressedPushWakes),
         pendingDeviceRevocationEvents: sum(\.pendingDeviceRevocationEvents),
         pendingRevokedDeviceProjectionCleanupEvents: sum(
             \.pendingRevokedDeviceProjectionCleanupEvents
@@ -376,11 +373,6 @@ public func renderPrometheusDurableWorkMetrics(
         "# HELP im_sync_reset_pending_devices Device cursors currently fenced behind a snapshot reset.",
         "# TYPE im_sync_reset_pending_devices gauge",
         "im_sync_reset_pending_devices \(snapshot.resetPendingDevices)",
-        "# HELP im_push_wake_backlog Aggregate generic Push wake work by durable state.",
-        "# TYPE im_push_wake_backlog gauge",
-        "im_push_wake_backlog{state=\"ready\"} \(snapshot.readyPushWakes)",
-        "im_push_wake_backlog{state=\"leased\"} \(snapshot.leasedPushWakes)",
-        "im_push_wake_backlog{state=\"suppressed\"} \(snapshot.suppressedPushWakes)",
         "# HELP im_revoked_device_projection_cleanup_events_pending Durable revocations awaiting user-shard capability cleanup.",
         "# TYPE im_revoked_device_projection_cleanup_events_pending gauge",
         "im_revoked_device_projection_cleanup_events_pending \(snapshot.pendingRevokedDeviceProjectionCleanupEvents)",

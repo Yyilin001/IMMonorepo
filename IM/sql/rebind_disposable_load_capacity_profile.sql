@@ -15,16 +15,6 @@
 \echo 'expected_rooms is required'
 \quit 64
 \endif
-\if :{?expected_shards}
-\else
-\echo 'expected_shards is required'
-\quit 64
-\endif
-\if :{?command_window_limit}
-\else
-\echo 'command_window_limit is required'
-\quit 64
-\endif
 
 -- This is intentionally not a production capacity-profile migration. It is
 -- a guarded fixture operation for a fully drained, disposable load-test data
@@ -36,9 +26,7 @@ SELECT pg_advisory_xact_lock(hashtextextended('im.disposable_load_profile_rebind
 CREATE TEMP TABLE disposable_profile_rebind_config ON COMMIT DROP AS
 SELECT :'old_profile_id'::text AS old_profile_id,
        :'new_profile_id'::text AS new_profile_id,
-       :expected_rooms::bigint AS expected_rooms,
-       :expected_shards::bigint AS expected_shards,
-       :command_window_limit::bigint AS command_window_limit;
+       :expected_rooms::bigint AS expected_rooms;
 
 DO $guard$
 BEGIN
@@ -52,8 +40,6 @@ BEGIN
     WHERE old_profile_id !~ '^loadtest-[A-Za-z0-9._-]+$'
        OR new_profile_id !~ '^loadtest-[A-Za-z0-9._-]+$'
        OR expected_rooms <= 0
-       OR expected_shards <= 0
-       OR command_window_limit <= 0
   ) THEN
     RAISE EXCEPTION 'invalid disposable load profile configuration';
   END IF;
@@ -63,27 +49,6 @@ BEGIN
         SELECT old_profile_id FROM disposable_profile_rebind_config
       )) <> (SELECT expected_rooms FROM disposable_profile_rebind_config) THEN
     RAISE EXCEPTION 'old-profile room count changed';
-  END IF;
-  IF (SELECT count(*)
-      FROM im.shard_admission_pools
-      WHERE capacity_profile_id = (
-        SELECT new_profile_id FROM disposable_profile_rebind_config
-      )) <> (SELECT expected_shards FROM disposable_profile_rebind_config) THEN
-    RAISE EXCEPTION 'new-profile shard count is invalid';
-  END IF;
-  IF EXISTS (
-    SELECT 1
-    FROM im.shard_admission_pools
-    WHERE capacity_profile_id = (
-      SELECT new_profile_id FROM disposable_profile_rebind_config
-    )
-      AND (command_window_limit <> (
-             SELECT command_window_limit FROM disposable_profile_rebind_config
-           )
-           OR command_window_used <> 0
-           OR valid_until <= CURRENT_TIMESTAMP)
-  ) THEN
-    RAISE EXCEPTION 'new-profile pools are not fresh and compatible';
   END IF;
   IF EXISTS (
     SELECT 1
@@ -98,32 +63,16 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM im.rooms AS room
-    JOIN im.room_admission AS admission USING (room_id)
+    LEFT JOIN im.room_admission AS admission USING (room_id)
     WHERE room.capacity_profile_id = (
       SELECT old_profile_id FROM disposable_profile_rebind_config
     )
-      AND (admission.command_window_used <> 0)
+      AND admission.room_id IS NULL
   ) THEN
-    RAISE EXCEPTION 'old-profile room admission is not drained';
+    RAISE EXCEPTION 'old-profile room admission ledger is incomplete';
   END IF;
 END
 $guard$;
-
-UPDATE im.room_admission AS admission
-SET command_window_limit = pool.command_window_limit,
-    command_window_used = 0,
-    shard_lease_id = pool.lease_id,
-    shard_lease_generation = pool.generation
-FROM im.rooms AS room
-JOIN im.shard_admission_pools AS pool
-  ON pool.room_shard_id = room.room_shard_id
- AND pool.capacity_profile_id = (
-   SELECT new_profile_id FROM disposable_profile_rebind_config
- )
-WHERE admission.room_id = room.room_id
-  AND room.capacity_profile_id = (
-    SELECT old_profile_id FROM disposable_profile_rebind_config
-  );
 
 UPDATE im.rooms
 SET capacity_profile_id = (
@@ -145,18 +94,13 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM im.rooms AS room
-    JOIN im.room_admission AS admission USING (room_id)
-    JOIN im.shard_admission_pools AS pool
-      ON pool.room_shard_id = room.room_shard_id
-     AND pool.capacity_profile_id = room.capacity_profile_id
+    LEFT JOIN im.room_admission AS admission USING (room_id)
     WHERE room.capacity_profile_id = (
       SELECT new_profile_id FROM disposable_profile_rebind_config
     )
-      AND (admission.shard_lease_id <> pool.lease_id
-           OR admission.shard_lease_generation <> pool.generation
-           OR admission.command_window_limit <> pool.command_window_limit)
+      AND admission.room_id IS NULL
   ) THEN
-    RAISE EXCEPTION 'rebound room admission fence is inconsistent';
+    RAISE EXCEPTION 'rebound room admission ledger is incomplete';
   END IF;
 END
 $verify$;

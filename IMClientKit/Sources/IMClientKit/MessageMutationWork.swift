@@ -184,7 +184,8 @@ public actor MessageMutationOperationService {
             else {
                 let deadline=Date(timeIntervalSince1970:Double(payload.deadlineMilliseconds)/1_000)
                 result=try await client.recover(.init(identity:claim.work.identity,fingerprint:claim.work.fingerprint,
-                    action:Date()>=deadline ? .closeIfAbsent : .query))
+                    action:Date()>=deadline ? .closeIfAbsent : .query,
+                    firstSubmissionDeadlineMilliseconds: payload.deadlineMilliseconds))
             }
             switch result {
             case .receipt(let receipt): try await store.completeMessageMutation(payload,receipt:receipt)

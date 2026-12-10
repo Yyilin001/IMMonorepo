@@ -103,7 +103,7 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
 
     /// Revocation is terminal for this Host. Only a new process can admit rooms again.
     public func qualificationDidChange() {
-        guard let proof = qualification.snapshot() else {
+        guard qualification.snapshot() != nil else {
             authorityChanges.continuation.yield(())
             guard !qualificationLost else { return }
             qualificationLost = true
@@ -114,8 +114,12 @@ public actor RoomActivationHost<Request: Sendable, Response: Sendable> {
         }
         guard started, accepting else { return }
         if qualificationWatchdog == nil {
+            let observedQualification = qualification
             qualificationWatchdog = Task { [weak self] in
-                do { try await ContinuousClock().sleep(until: proof.validUntil) } catch { return }
+                while !Task.isCancelled {
+                    guard let current = observedQualification.snapshot() else { break }
+                    do { try await ContinuousClock().sleep(until: current.validUntil) } catch { return }
+                }
                 await self?.qualificationDidChange()
             }
         }

@@ -21,11 +21,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let profile = try forwardImportTestProfile()
             let rooms = try await ownerBatchRooms(database: database, profile: profile, now: now)
             if multipleShards {
-                let otherLease = UUID()
-                try await sql.raw("INSERT INTO im.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) SELECT 'room-local-b',capacity_profile_id,\(bind: otherLease),generation,valid_until,command_window_limit FROM im.shard_admission_pools WHERE room_shard_id='room-a'").run()
                 try await sql.raw("UPDATE im.rooms SET room_shard_id='room-local-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-                try await sql.raw("UPDATE im.rooms SET room_shard_id='room-local-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-                try await sql.raw("UPDATE im.room_admission SET shard_lease_id=\(bind: otherLease) WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             }
             let observer = DurableOwnerBatchObserver(), metrics = SendOperationBatchMetrics()
             let policies = fixtureRoomPolicyAuthorizations(database: database)
@@ -53,7 +49,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     FOR EACH STATEMENT EXECUTE FUNCTION im.fixture_count_durable_statements()
                     """).run()
             }
-            try await sql.raw("CREATE TRIGGER fixture_durable_admission_statement AFTER UPDATE ON im.shard_admission_pools FOR EACH STATEMENT EXECUTE FUNCTION im.fixture_count_durable_statements()").run()
             try await withRoomActivation(database: database, roomID: rooms[0]) { firstToken in
                 try await withRoomActivation(database: database, roomID: rooms[1], shardID: multipleShards ? "room-local-b" : "room-a") { secondToken in
                     let first = try await prepare([commands[0]], firstToken, .now + .seconds(30))
@@ -74,7 +69,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         let row = try await sql.raw("SELECT count(*) AS value FROM im.fixture_durable_statements WHERE table_name=\(bind: table)").first(decoding: DurableOwnerBatchCount.self)
                         #expect(row?.value == 2)
                     }
-                    #expect(try await sql.raw("SELECT count(*) AS value FROM im.fixture_durable_statements WHERE table_name='shard_admission_pools'").first(decoding: DurableOwnerBatchCount.self)?.value == 0)
                     // Current sends persist success with the message and never
                     // write a separate legacy authorization proof.
                     #expect(observer.count == 2)
@@ -108,7 +102,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("durable owner batch rechecks prepared authority and isolates a stale activation", arguments: ["permission", "denial", "stale", "constraint", "receipt_constraint", "late_quota"])
+    @Test("durable owner batch rechecks prepared authority and isolates a stale activation", arguments: ["permission", "denial", "stale", "constraint", "receipt_constraint"])
     func durableOwnerBatchRechecksPreparedAuthority(scenario: String) async throws {
         try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -146,22 +140,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             """).run()
                         let failedTable = scenario == "receipt_constraint" ? "message_send_completions" : "messages"
                         try await sql.raw("CREATE TRIGGER fixture_failed_room BEFORE INSERT ON im.\(unsafeRaw: failedTable) FOR EACH ROW EXECUTE FUNCTION im.fixture_fail_one_room()").run()
-                    } else if scenario == "late_quota" {
-                        try await sql.raw("CREATE TABLE im.fixture_quota_room (room_id uuid NOT NULL)").run()
-                        try await sql.raw("INSERT INTO im.fixture_quota_room VALUES (\(bind: rooms[0].uuidValue!))").run()
-                        try await sql.raw("""
-                            CREATE FUNCTION im.fixture_exhaust_tail_quota() RETURNS trigger LANGUAGE plpgsql AS $$
-                            BEGIN
-                                IF EXISTS (SELECT 1 FROM im.fixture_quota_room WHERE room_id=NEW.room_id) THEN
-                                    UPDATE im.shard_admission_pools pool SET command_window_used=command_window_limit
-                                    FROM im.rooms room WHERE room.room_id=NEW.room_id
-                                      AND pool.room_shard_id=room.room_shard_id AND pool.capacity_profile_id=room.capacity_profile_id;
-                                END IF;
-                                RETURN NEW;
-                            END
-                            $$
-                            """).run()
-                        try await sql.raw("CREATE TRIGGER fixture_tail_quota AFTER INSERT ON im.messages FOR EACH ROW EXECUTE FUNCTION im.fixture_exhaust_tail_quota()").run()
                     } else if scenario == "permission" {
                         try await sql.raw("INSERT INTO im.room_member_mutes (room_id,user_id,mute_until,actor_user_id,operation_id,created_at) VALUES (\(bind: rooms[0].uuidValue!),\(bind: senderUUID),\(bind: now.addingTimeInterval(300)),\(bind: memberTwoUUID),\(bind: UUID()),\(bind: now))").run()
                     }
@@ -172,23 +150,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(stages.values.allSatisfy { $0.inFlight == 0 })
                     if scenario == "constraint" {
                         #expect((stages[.ownerMessagePersistence]?.count ?? 0) >= 1)
-                    } else if scenario == "late_quota" {
-                        // Retired infrastructure quota rows are not consulted or charged.
-                        // A fixture changing them cannot revoke a valid message.
-                        let handoffs = metrics.sendOperationBatchMetricsSnapshot().ownerAdmissionHandoffs
-                        #expect(handoffs.values.reduce(0) { $0 + $1.count } == 0)
                     }
 
                     if scenario == "stale" || scenario == "constraint" || scenario == "receipt_constraint" {
                         if case .success = results[0] { Issue.record("invalid activation or constraint must fail its original turn") }
-                    } else if scenario == "late_quota" {
-                        let accepted = try results[0].get()
-                        guard accepted.count == 1, case .sendOperation(.receipt(let receipt)) = accepted[0],
-                              case .accepted = receipt.outcome else {
-                            throw RoomWriteStoreError.corruptPersistenceState
-                        }
-                        #expect(try await count("im.message_send_completions", on: sql) == 2)
-                        #expect(try await count("pg_catalog.pg_class WHERE oid=to_regclass('im.direct_authorization_receipts')", on: sql) == 0)
                     } else {
                         let result = try results[0].get()
                         guard result.count == 1, case .sendOperation(.receipt(let receipt)) = result[0],
@@ -199,7 +164,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let healthy = try results[1].get()
                     guard healthy.count == 1, case .sendOperation(.receipt(let receipt)) = healthy[0],
                           case .accepted = receipt.outcome else { throw RoomWriteStoreError.corruptPersistenceState }
-                    #expect(try await count("im.messages", on: sql) == (scenario == "late_quota" ? 2 : 1))
+                    #expect(try await count("im.messages", on: sql) == 1)
                     if scenario == "constraint" || scenario == "receipt_constraint" {
                         // The failing room leaves neither a message nor a success
                         // record; the healthy room commits independently.
@@ -236,7 +201,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 WHERE room_id=\(bind: room.uuidValue!)
                 """).run()
             let revision = try #require(try await sql.raw("SELECT direct_policy_revision AS value FROM im.direct_room_pairs WHERE room_id=\(bind: room.uuidValue!)").first(decoding: DurableOwnerBatchCount.self)).value
-            let before = try #require(try await sql.raw("SELECT command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-a' AND capacity_profile_id='standard'").first(decoding: DurableOwnerBatchCount.self)).value
             let metrics = SendOperationBatchMetrics(), observer = DurableOwnerBatchObserver()
             let policies = fixtureRoomPolicyAuthorizations(database: database)
             let store = PostgresMessageSendOperationStore(database: database,
@@ -302,7 +266,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     identifiers: .init(), now: { now })
                 #expect(try replay[0].get() == values)
                 #expect(try await count("im.messages", on: sql) == Int64(acceptedCount))
-                #expect(try await sql.raw("SELECT command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-a' AND capacity_profile_id='standard'").first(decoding: DurableOwnerBatchCount.self)?.value == before)
                 #expect(try await sql.raw("SELECT message_count::bigint AS value FROM im.stranger_message_windows WHERE sender_user_id=\(bind: senderUUID) AND recipient_user_id=\(bind: memberTwoUUID)").first(decoding: DurableOwnerBatchCount.self)?.value == Int64(acceptedCount))
                 #expect(observer.count == acceptedCount)
             }

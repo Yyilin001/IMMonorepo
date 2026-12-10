@@ -132,6 +132,8 @@ def render_swift(
         sql = resolve_static_placeholders(raw_sql, schema_id, fn_hashes, f"check:{tag}")
         if '"""#' in sql:
             raise ValueError(f"check {tag}: SQL contains Swift raw string delimiter")
+        if not re.search(r"\bAS\s+ok\b", sql):
+            raise ValueError(f"check {tag}: SQL must alias its boolean output column 'AS ok'")
         lines.append("        .init(")
         lines.append(f'            tag: "{tag}",')
         lines.append('            sqlTemplate: #"""')
@@ -149,18 +151,17 @@ def render_shell_contract(
     schema_id: str, relations: list[str], checks: list[tuple[str, str]], fn_hashes: dict[str, str]
 ) -> str:
     rel_array = ", ".join(f"'{r}'" for r in relations)
-    predicates: list[str] = [
-        "-- All canonical relations from IM/sql/schema.sql must exist in im.",
-        f"NOT EXISTS (SELECT 1 FROM unnest(ARRAY[{rel_array}]) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)",
-        "-- No unexpected/retired tables or views may exist in im.",
-        f"NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY[{rel_array}])))",
-    ]
+    check_blocks: list[str] = []
     for raw_tag, raw_sql in checks:
         tag = resolve_static_placeholders(raw_tag, schema_id, fn_hashes, f"tag:{raw_tag}")
         sql = resolve_static_placeholders(raw_sql, schema_id, fn_hashes, f"check:{tag}")
         sql = sql.replace("{{schema}}", "im").replace("{{housekeeping_rotation_period}}", "9223372036854775807")
-        predicates.append(f"-- @check {tag}\n(\n{sql}\n)")
+        if "$im_schema_contract$" in sql:
+            raise ValueError(f"check {tag}: SQL contains dollar-quote delimiter")
+        indented = "\n".join(f"            {l}" for l in sql.splitlines())
+        check_blocks.append(f"        -- @check {tag}\n        (\n{indented}\n        )")
 
+    inner_query = "    SELECT (\n" + "\n        AND\n".join(check_blocks) + "\n    ) AS ok"
     lines: list[str] = [
         "-- GENERATED FILE — DO NOT EDIT DIRECTLY.",
         "-- Source: IM/sql/schema.sql + IM/sql/schema_contract.sql",
@@ -172,28 +173,20 @@ def render_shell_contract(
         "WITH schema_visibility AS MATERIALIZED (",
         "    SELECT pg_catalog.set_config('search_path', '', true) AS active_path",
         ")",
-        "SELECT (",
+        "SELECT CASE",
+        "    WHEN NOT (",
+        "        -- All canonical relations from IM/sql/schema.sql must exist in im.",
+        f"        NOT EXISTS (SELECT 1 FROM unnest(ARRAY[{rel_array}]) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)",
+        "        AND",
+        "        -- No unexpected/retired tables or views may exist in im.",
+        f"        NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY[{rel_array}])))",
+        "    ) THEN false",
+        "    ELSE pg_catalog.query_to_xml($im_schema_contract$",
+        inner_query,
+        "    $im_schema_contract$, true, true, '')::text LIKE '%<ok>true</ok>%'",
+        "END FROM schema_visibility;",
+        "",
     ]
-    expr_blocks: list[str] = []
-    # Pair comments with their predicate expressions cleanly
-    expr_blocks.append(
-        "    -- All canonical relations from IM/sql/schema.sql must exist in im.\n"
-        f"    NOT EXISTS (SELECT 1 FROM unnest(ARRAY[{rel_array}]) AS required(name) WHERE to_regclass('im.' || required.name) IS NULL)"
-    )
-    expr_blocks.append(
-        "    -- No unexpected/retired tables or views may exist in im.\n"
-        f"    NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'im' AND c.relkind IN ('r','p','v','m') AND NOT (c.relname = ANY(ARRAY[{rel_array}])))"
-    )
-    for raw_tag, raw_sql in checks:
-        tag = resolve_static_placeholders(raw_tag, schema_id, fn_hashes, f"tag:{raw_tag}")
-        sql = resolve_static_placeholders(raw_sql, schema_id, fn_hashes, f"check:{tag}")
-        sql = sql.replace("{{schema}}", "im").replace("{{housekeeping_rotation_period}}", "9223372036854775807")
-        indented = "\n".join(f"        {l}" for l in sql.splitlines())
-        expr_blocks.append(f"    -- @check {tag}\n    (\n{indented}\n    )")
-
-    lines.append("\n    AND\n".join(expr_blocks))
-    lines.append(") FROM schema_visibility;")
-    lines.append("")
     return "\n".join(lines)
 
 

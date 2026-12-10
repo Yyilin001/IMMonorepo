@@ -16,12 +16,23 @@ SET row_security = off;
 
 CREATE SCHEMA im;
 
--- One process generation for the single-active Room Core. A dirty generation
--- requires exclusion of the previous process before it can be cleared.
+-- Single-active Room Core writer authority. Combines a dedicated PostgreSQL
+-- session advisory lock with a bounded TTL lease and backend identity so
+-- transient control-session drops self-heal while crashed or hung writers are
+-- automatically settled and superseded without operator intervention.
 CREATE TABLE im.room_core_writer (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch BETWEEN 0 AND 2147483647),
-    incarnation uuid
+    host_id text CONSTRAINT room_core_writer_host_id_check CHECK (host_id IS NULL OR octet_length(host_id) BETWEEN 1 AND 128),
+    incarnation uuid,
+    backend_pid integer CONSTRAINT room_core_writer_backend_pid_check CHECK (backend_pid IS NULL OR backend_pid > 0),
+    backend_start text CONSTRAINT room_core_writer_backend_start_check CHECK (backend_start IS NULL OR octet_length(backend_start) BETWEEN 1 AND 64),
+    lease_expires_at timestamp with time zone CONSTRAINT room_core_writer_lease_expires_at_check CHECK (lease_expires_at IS NULL OR isfinite(lease_expires_at)),
+    updated_at timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP CONSTRAINT room_core_writer_updated_at_check CHECK (isfinite(updated_at)),
+    CONSTRAINT room_core_writer_lease_state_check CHECK (
+        (incarnation IS NULL AND host_id IS NULL AND backend_pid IS NULL AND backend_start IS NULL AND lease_expires_at IS NULL)
+        OR (incarnation IS NOT NULL AND host_id IS NOT NULL AND backend_pid IS NOT NULL AND backend_start IS NOT NULL AND lease_expires_at IS NOT NULL)
+    )
 );
 
 INSERT INTO im.room_core_writer DEFAULT VALUES;
@@ -172,23 +183,6 @@ BEGIN
 END;
 $$;
 
--- A shard admission lease is also the epoch for the room-local command and
--- fanout windows.  `ON UPDATE CASCADE` advances the durable room fence when a
--- lease is replaced; reset only the epoch-scoped counters in that same row
--- update.  Outstanding work is intentionally preserved because it has its
--- own completion/release lifecycle and remains bounded across lease epochs.
-CREATE FUNCTION im.reset_room_admission_windows_on_shard_lease_change() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF NEW.shard_lease_id IS DISTINCT FROM OLD.shard_lease_id
-       OR NEW.shard_lease_generation IS DISTINCT FROM OLD.shard_lease_generation THEN
-        NEW.command_window_used := 0;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -247,7 +241,7 @@ CREATE TABLE im.auth_devices (
     device_id uuid NOT NULL,
     revoked_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
-    session_expires_at timestamp with time zone DEFAULT (CURRENT_TIMESTAMP + interval '30 days') NOT NULL,
+    session_expires_at timestamp with time zone DEFAULT (CURRENT_TIMESTAMP + interval '90 days') NOT NULL,
     CONSTRAINT auth_devices_session_expiry_finite CHECK (isfinite(session_expires_at)),
     display_name text DEFAULT 'This device'::text NOT NULL,
     platform text DEFAULT 'Unknown'::text NOT NULL,
@@ -508,8 +502,18 @@ CREATE TABLE im.forward_work_replay_audit (
 );
 CREATE INDEX forward_work_replay_audit_requested_idx ON im.forward_work_replay_audit (requested_at DESC);
 CREATE FUNCTION im.reject_forward_replay_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.outcome IN ('requeued', 'not_paused')
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.requested_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'forward replay audit cannot be deleted' USING ERRCODE = '23514';
     END IF;
     IF ROW(NEW.operation_id, NEW.operator_principal, NEW.shard_id, NEW.target_kind, NEW.export_id, NEW.ordinal, NEW.reason_code, NEW.requested_at)
@@ -805,7 +809,20 @@ CREATE INDEX message_forward_exports_compaction_idx ON im.message_forward_export
     WHERE delivery_completed_at IS NOT NULL AND payload IS NOT NULL;
 CREATE FUNCTION im.reject_forward_export_mutation() RETURNS trigger
     LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.delivery_completed_at IS NOT NULL
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.delivery_completed_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
+        RAISE EXCEPTION 'committed forward export is immutable' USING ERRCODE = '23514';
+    END IF;
     IF TG_OP = 'UPDATE' THEN
         IF OLD.delivery_completed_at IS NULL AND NEW.delivery_completed_at IS NOT NULL
            AND (to_jsonb(NEW) - 'delivery_completed_at') = (to_jsonb(OLD) - 'delivery_completed_at')
@@ -857,7 +874,31 @@ CREATE TABLE im.message_forward_export_receipts (
 );
 CREATE FUNCTION im.reject_immutable_row_mutation() RETURNS trigger
     LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    cutoff_text text;
+    cutoff timestamptz;
+    timestamp_column text;
+    row_timestamp timestamptz;
 BEGIN
+    IF TG_OP = 'DELETE'
+       AND current_setting('app.allow_operation_receipt_gc', true) = 'on'
+    THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF cutoff_text IS NOT NULL THEN
+            cutoff := cutoff_text::timestamptz;
+            timestamp_column := CASE TG_TABLE_NAME
+                WHEN 'message_mutation_receipts' THEN 'resolved_at'
+                WHEN 'message_forward_export_receipts' THEN 'recorded_at'
+                WHEN 'resource_group_avatar_closures' THEN 'closed_at'
+                WHEN 'resource_import_source_closures' THEN 'closed_at'
+                ELSE 'created_at'
+            END;
+            row_timestamp := (to_jsonb(OLD) ->> timestamp_column)::timestamptz;
+            IF row_timestamp IS NOT NULL AND isfinite(cutoff) AND row_timestamp <= cutoff THEN
+                RETURN OLD;
+            END IF;
+        END IF;
+    END IF;
     RAISE EXCEPTION 'immutable row in %.% cannot be mutated', TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = '23514';
 END;
 $$;
@@ -883,14 +924,25 @@ CREATE TABLE im.message_forward_delivery_jobs (
 CREATE INDEX message_forward_delivery_jobs_ready_idx ON im.message_forward_delivery_jobs (next_attempt_at, created_at, export_id) WHERE state = 'pending';
 CREATE INDEX message_forward_delivery_jobs_lease_idx ON im.message_forward_delivery_jobs (lease_expires_at, export_id) WHERE state = 'claimed';
 CREATE FUNCTION im.reject_forward_delivery_job_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.state = 'completed'
+           AND OLD.completed_at IS NOT NULL
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.completed_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'forward delivery identity cannot be deleted' USING ERRCODE = '23514';
     END IF;
     IF ROW(NEW.export_id, NEW.created_at) IS DISTINCT FROM ROW(OLD.export_id, OLD.created_at)
        OR (OLD.state = 'completed' AND NEW IS DISTINCT FROM OLD)
-       OR (OLD.state = 'pending' AND NEW.state NOT IN ('pending', 'claimed'))
-       OR (OLD.state = 'paused' AND NEW.state NOT IN ('paused', 'pending')) THEN
+       OR (OLD.state = 'pending' AND NEW.state NOT IN ('pending', 'claimed', 'completed'))
+       OR (OLD.state = 'paused' AND NEW.state NOT IN ('paused', 'pending', 'completed')) THEN
         RAISE EXCEPTION 'forward delivery identity and terminal result are immutable' USING ERRCODE = '23514';
     END IF;
     IF NEW.state = 'completed' AND NOT EXISTS(SELECT 1 FROM im.message_forward_export_receipts WHERE export_id = NEW.export_id) THEN
@@ -952,8 +1004,19 @@ CREATE INDEX message_forward_inbox_pending_idx ON im.message_forward_inbox (targ
 CREATE INDEX message_forward_inbox_compaction_idx ON im.message_forward_inbox (completed_at, export_id)
     WHERE state IN ('completed', 'rejected') AND payload IS NOT NULL;
 CREATE FUNCTION im.reject_forward_inbox_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.state IN ('completed', 'rejected')
+           AND OLD.completed_at IS NOT NULL
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.completed_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'forward inbox receipt cannot be deleted' USING ERRCODE = '23514';
     END IF;
     -- Only the terminal body can be removed, once; identity and outcome survive.
@@ -995,8 +1058,22 @@ CREATE TABLE im.message_forward_inbox_media (
     )
 );
 CREATE FUNCTION im.reject_forward_inbox_media_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND EXISTS (
+               SELECT 1 FROM im.message_forward_inbox AS inbox
+               WHERE inbox.export_id = OLD.export_id
+                 AND inbox.state IN ('completed', 'rejected')
+                 AND inbox.completed_at <= cutoff_text::timestamptz
+           ) THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'forward inbox media identity cannot be deleted' USING ERRCODE = '23514';
     END IF;
     IF ROW(NEW.export_id, NEW.ordinal, NEW.source_media_id) IS DISTINCT FROM ROW(OLD.export_id, OLD.ordinal, OLD.source_media_id)
@@ -1036,8 +1113,19 @@ CREATE TABLE im.message_forward_media_imports (
 );
 CREATE INDEX message_forward_media_imports_work_idx ON im.message_forward_media_imports (state, next_attempt_at, lease_expires_at, created_at) WHERE state IN ('pending', 'claimed');
 CREATE FUNCTION im.reject_forward_media_import_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.state IN ('ready', 'failed')
+           AND OLD.completed_at IS NOT NULL
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.completed_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
         RAISE EXCEPTION 'forward media import identity cannot be deleted' USING ERRCODE = '23514';
     END IF;
     IF ROW(NEW.export_id, NEW.ordinal, NEW.target_media_id, NEW.target_upload_session_id, NEW.created_at)
@@ -1229,7 +1317,7 @@ CREATE TABLE im.messages (
     -- Derived from the owning room at append; checked by check_room_log_positions.
     is_direct_message_row boolean DEFAULT false NOT NULL,
     accepted_membership_revision bigint,
-    CONSTRAINT messages_accepted_event_storage_check CHECK (((accepted_event_storage = 'room_event'::text) AND (accepted_event_id IS NULL) AND (accepted_membership_revision IS NULL)) OR ((accepted_event_storage = 'message_row'::text) AND (accepted_event_id IS NOT NULL) AND (accepted_membership_revision IS NOT NULL) AND (accepted_membership_revision >= 0))),
+    CONSTRAINT messages_accepted_event_storage_check CHECK ((((accepted_event_storage = 'room_event'::text) AND ((accepted_event_id IS NULL) = (accepted_membership_revision IS NULL)) AND ((accepted_membership_revision IS NULL) OR (accepted_membership_revision >= 0))) OR ((accepted_event_storage = 'message_row'::text) AND (accepted_event_id IS NOT NULL) AND (accepted_membership_revision IS NOT NULL) AND (accepted_membership_revision >= 0)))),
     CONSTRAINT messages_check CHECK ((((withdrawn_at IS NULL) AND (withdrawn_by_user_id IS NULL)) OR ((withdrawn_at IS NOT NULL) AND (withdrawn_by_user_id IS NOT NULL)))),
     CONSTRAINT messages_content_revision_check CHECK ((content_revision > 0)),
     CONSTRAINT messages_rich_entities_array CHECK ((jsonb_typeof(rich_entities) = 'array'::text)),
@@ -1312,9 +1400,11 @@ CREATE TABLE im.message_send_completions (
     dispatch_mentioned_user_ids uuid[] NOT NULL DEFAULT '{}',
     dispatch_mentions_everyone boolean NOT NULL DEFAULT false,
     created_at timestamp with time zone NOT NULL,
+    submission_deadline timestamp with time zone DEFAULT (CURRENT_TIMESTAMP + interval '24 hours') NOT NULL,
     operation_fingerprint bytea CHECK (octet_length(operation_fingerprint) = 32),
     operation_resolved_at_ms bigint CHECK (operation_resolved_at_ms > 0),
     rejection_code text CHECK (rejection_code IN ('expiredUnsubmitted', 'permissionDenied', 'roomNotFound', 'invalidContent', 'directPolicyDenied', 'closedUnsubmitted')),
+    CONSTRAINT message_send_completions_submission_deadline_finite CHECK (isfinite(submission_deadline)),
     CHECK ((operation_fingerprint IS NULL) = (operation_resolved_at_ms IS NULL)),
     CONSTRAINT message_send_completions_dispatch_route_check
         CHECK (group_capacity_class IS NULL OR direct_recipient_user_id IS NULL),
@@ -1343,6 +1433,103 @@ CREATE TABLE im.message_send_completions (
 CREATE UNIQUE INDEX message_send_completions_dispatch_sequence_idx
     ON im.message_send_completions ((((room_sequence / 64) % 4)::smallint), room_id, room_sequence)
     WHERE rejection_code IS NULL;
+
+CREATE INDEX message_send_completions_archival_idx
+    ON im.message_send_completions (submission_deadline, room_id, room_sequence);
+
+CREATE TABLE im.message_send_completions_archive (
+    room_id uuid NOT NULL,
+    sender_user_id uuid NOT NULL,
+    client_message_id uuid NOT NULL,
+    fingerprint_version smallint NOT NULL CHECK (fingerprint_version = 3),
+    request_fingerprint bytea NOT NULL CHECK (octet_length(request_fingerprint) = 32),
+    message_id uuid,
+    event_id uuid,
+    room_sequence bigint CHECK (room_sequence > 0),
+    timeline_sequence bigint CHECK (timeline_sequence > 0),
+    accepted_membership_revision bigint CHECK (accepted_membership_revision >= 0),
+    group_capacity_class text CHECK (group_capacity_class IN ('standard', 'large')),
+    direct_recipient_user_id uuid,
+    dispatch_mentioned_user_ids uuid[] NOT NULL DEFAULT '{}',
+    dispatch_mentions_everyone boolean NOT NULL DEFAULT false,
+    created_at timestamp with time zone NOT NULL,
+    submission_deadline timestamp with time zone NOT NULL,
+    archived_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    operation_fingerprint bytea CHECK (octet_length(operation_fingerprint) = 32),
+    operation_resolved_at_ms bigint CHECK (operation_resolved_at_ms > 0),
+    rejection_code text CHECK (rejection_code IN ('expiredUnsubmitted', 'permissionDenied', 'roomNotFound', 'invalidContent', 'directPolicyDenied', 'closedUnsubmitted')),
+    CONSTRAINT message_send_completions_archive_deadline_finite CHECK (isfinite(submission_deadline) AND isfinite(archived_at)),
+    PRIMARY KEY (submission_deadline, room_id, sender_user_id, client_message_id)
+) PARTITION BY RANGE (submission_deadline);
+
+CREATE FUNCTION im.ensure_send_completion_archive_partition(target_time timestamp with time zone) RETURNS text
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    month_start timestamp with time zone;
+    month_end timestamp with time zone;
+    partition_name text;
+BEGIN
+    IF target_time IS NULL OR NOT isfinite(target_time) THEN
+        RAISE EXCEPTION 'send completion archive partition timestamp must be finite'
+            USING ERRCODE = '22008';
+    END IF;
+    month_start := date_trunc('month', target_time AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+    month_end := ((target_time AT TIME ZONE 'UTC') + interval '1 month');
+    month_end := date_trunc('month', month_end) AT TIME ZONE 'UTC';
+    partition_name := 'message_send_completions_archive_' || to_char(month_start AT TIME ZONE 'UTC', 'YYYYMM');
+    IF to_regclass('im.' || partition_name) IS NULL THEN
+        EXECUTE format(
+            'CREATE TABLE IF NOT EXISTS %I.%I PARTITION OF %I.message_send_completions_archive FOR VALUES FROM (%L) TO (%L)',
+            'im',
+            partition_name,
+            'im',
+            month_start,
+            month_end
+        );
+    END IF;
+    RETURN partition_name;
+END;
+$$;
+
+CREATE FUNCTION im.drop_expired_send_completion_archive_partitions(cutoff timestamp with time zone) RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    rec record;
+    ym text;
+    month_num integer;
+    month_end timestamp with time zone;
+    dropped integer := 0;
+BEGIN
+    IF cutoff IS NULL OR NOT isfinite(cutoff) THEN
+        RAISE EXCEPTION 'send completion archive partition cutoff must be finite'
+            USING ERRCODE = '22008';
+    END IF;
+    FOR rec IN
+        SELECT child.relname AS partition_name,
+               ns.nspname AS schema_name
+        FROM pg_inherits AS inh
+        JOIN pg_class AS parent ON parent.oid = inh.inhparent
+        JOIN pg_class AS child ON child.oid = inh.inhrelid
+        JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
+        WHERE parent.oid = to_regclass('im.message_send_completions_archive')
+          AND child.relname ~ '^message_send_completions_archive_[0-9]{6}$'
+        ORDER BY child.relname
+    LOOP
+        ym := right(rec.partition_name, 6);
+        month_num := substr(ym, 5, 2)::integer;
+        IF month_num BETWEEN 1 AND 12 THEN
+            month_end := (((ym || '01')::date + interval '1 month')::timestamp AT TIME ZONE 'UTC');
+            IF month_end <= cutoff THEN
+                EXECUTE format('DROP TABLE IF EXISTS %I.%I', rec.schema_name, rec.partition_name);
+                dropped := dropped + 1;
+            END IF;
+        END IF;
+    END LOOP;
+    RETURN dropped;
+END;
+$$;
 
 CREATE INDEX room_events_dispatch_sequence_idx ON im.room_events (room_id, room_sequence, event_id)
     WHERE event_type <> 'message.accepted';
@@ -1423,11 +1610,46 @@ $$;
 CREATE FUNCTION im.reject_message_send_completion_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
+DECLARE
+    archive_reference_now timestamp with time zone;
 BEGIN
-    IF TG_OP = 'DELETE' OR NEW IS DISTINCT FROM OLD THEN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW IS DISTINCT FROM OLD THEN
+            RAISE EXCEPTION 'send completion identity and result are immutable'
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN
+        IF COALESCE(current_setting('app.allow_send_completion_archive', true), '') = 'on' THEN
+            archive_reference_now := COALESCE(
+                NULLIF(current_setting('app.send_completion_archive_now', true), '')::timestamp with time zone,
+                CURRENT_TIMESTAMP
+            );
+            IF OLD.submission_deadline <= archive_reference_now - interval '14 days'
+               AND (
+                   OLD.rejection_code IS NOT NULL
+                   OR EXISTS (
+                       SELECT 1 FROM im.room_dispatch_progress AS p
+                       WHERE p.room_id = OLD.room_id
+                         AND p.delivered_through >= OLD.room_sequence
+                   )
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM im.message_forward_inbox AS f
+                   WHERE f.target_room_id = OLD.room_id
+                     AND f.actor_user_id = OLD.sender_user_id
+                     AND f.target_client_message_id = OLD.client_message_id
+                     AND f.state = 'accepted'
+               ) THEN
+                RETURN OLD;
+            END IF;
+        END IF;
         RAISE EXCEPTION 'send completion identity and result are immutable'
             USING ERRCODE = '23514';
     END IF;
+
     RETURN NEW;
 END;
 $$;
@@ -1521,9 +1743,38 @@ CREATE TRIGGER room_events_capture_message_edit_visibility
     AFTER INSERT ON im.room_events FOR EACH ROW WHEN (NEW.event_type = 'message.edited')
     EXECUTE FUNCTION im.capture_message_edit_visibility();
 
+CREATE FUNCTION im.reject_message_edit_visibility_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE'
+       AND current_setting('app.allow_edit_visibility_gc', true) = 'on'
+       AND NOT EXISTS (
+           SELECT 1
+           FROM im.messages AS m
+           JOIN im.rooms AS r ON r.room_id = m.room_id
+           WHERE m.message_id = OLD.message_id
+             AND m.room_id = OLD.room_id
+             AND m.withdrawn_at IS NULL
+             AND r.dissolved_at IS NULL
+       )
+       AND EXISTS (
+           SELECT 1
+           FROM im.room_dispatch_progress AS p
+           WHERE p.room_id = OLD.room_id
+             AND p.delivered_through >= OLD.room_sequence
+       )
+    THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'immutable row cannot be modified or deleted'
+        USING ERRCODE = '23514';
+END;
+$$;
+
 CREATE TRIGGER message_edit_visibility_immutable
     BEFORE UPDATE OR DELETE ON im.message_edit_visibility
-    FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
+    FOR EACH ROW EXECUTE FUNCTION im.reject_message_edit_visibility_mutation();
 
 CREATE TABLE im.moderation_audit_entries (
     actor_user_id uuid NOT NULL,
@@ -1571,7 +1822,7 @@ CREATE TABLE im.public_identity_lookup_rate_limits (
 );
 
 CREATE TABLE im.profile_operation_receipts (
-    domain text NOT NULL CHECK (domain IN ('publicProfile', 'personalPreference', 'contactAlias', 'groupNickname')),
+    domain text NOT NULL CONSTRAINT profile_operation_receipts_domain_values_check CHECK (domain IN ('publicProfile', 'personalPreference', 'contactAlias', 'groupNickname')),
     identity_key text NOT NULL,
     actor_user_id uuid NOT NULL,
     operation_id uuid NOT NULL,
@@ -1676,29 +1927,6 @@ CREATE TABLE im.public_user_profiles (
     CONSTRAINT public_user_profiles_visibility_revision_check CHECK ((visibility_revision > 0))
 );
 
-CREATE TABLE im.push_campaigns (
-    campaign_id text NOT NULL,
-    state text NOT NULL,
-    updated_at timestamp with time zone NOT NULL,
-    CONSTRAINT push_campaigns_state_check CHECK ((state = ANY (ARRAY['enabled'::text, 'disabled'::text])))
-);
-
-CREATE TABLE im.push_device_budgets (
-    device_id uuid NOT NULL,
-    campaign_id text NOT NULL,
-    window_started_at timestamp with time zone NOT NULL,
-    max_work_units bigint NOT NULL,
-    used_work_units bigint DEFAULT 0 NOT NULL,
-    max_new_key_operations bigint NOT NULL,
-    used_new_key_operations bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT push_device_budgets_check CHECK ((used_work_units <= max_work_units)),
-    CONSTRAINT push_device_budgets_check1 CHECK ((used_new_key_operations <= max_new_key_operations)),
-    CONSTRAINT push_device_budgets_max_new_key_operations_check CHECK ((max_new_key_operations >= 0)),
-    CONSTRAINT push_device_budgets_max_work_units_check CHECK ((max_work_units >= 0)),
-    CONSTRAINT push_device_budgets_used_new_key_operations_check CHECK ((used_new_key_operations >= 0)),
-    CONSTRAINT push_device_budgets_used_work_units_check CHECK ((used_work_units >= 0))
-);
-
 CREATE TABLE im.push_device_intents (
     device_id uuid PRIMARY KEY,
     session_epoch bigint NOT NULL CHECK (session_epoch > 0),
@@ -1718,11 +1946,13 @@ CREATE TABLE im.push_device_endpoints (
     environment text NOT NULL,
     endpoint_generation uuid NOT NULL,
     encrypted_token text NOT NULL,
+    pull_secret_digest bytea,
     updated_at timestamp with time zone NOT NULL,
     disabled_at timestamp with time zone,
     CONSTRAINT push_device_endpoints_encrypted_token_check CHECK ((length(encrypted_token) > 0)),
     CONSTRAINT push_device_endpoints_environment_check CHECK ((environment = ANY (ARRAY['development'::text, 'production'::text]))),
-    CONSTRAINT push_device_endpoints_provider_check CHECK ((provider = 'apns'::text))
+    CONSTRAINT push_device_endpoints_provider_check CHECK ((provider = 'apns'::text)),
+    CONSTRAINT push_device_endpoints_pull_secret_digest_check CHECK (((pull_secret_digest IS NULL) OR (octet_length(pull_secret_digest) = 32)))
 );
 
 -- Required durable dispatch work, independent of online room subscriptions.
@@ -1754,26 +1984,17 @@ CREATE INDEX account_notification_outbox_expiry_idx ON im.account_notification_o
 CREATE INDEX account_notification_outbox_room_idx ON im.account_notification_outbox
     (user_id, room_id, room_sequence);
 
-CREATE TABLE im.push_wake_outbox (
-    dispatch_id uuid NOT NULL,
+CREATE TABLE im.account_notification_deliveries (
+    user_id uuid NOT NULL,
     source_event_id uuid NOT NULL,
-    source_room_id uuid NOT NULL,
-    target_user_id uuid NOT NULL,
-    target_device_id uuid NOT NULL,
-    campaign_id text NOT NULL,
-    budget_window_started_at timestamp with time zone NOT NULL,
-    requires_new_key_operation boolean DEFAULT false NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    claim_token uuid,
-    lease_expires_at timestamp with time zone,
-    retry_count bigint DEFAULT 0 NOT NULL,
-    suppression_reason text,
-    created_at timestamp with time zone NOT NULL,
-    sent_at timestamp with time zone,
-    admitted_at timestamp with time zone,
-    CONSTRAINT push_wake_outbox_retry_count_check CHECK ((retry_count >= 0)),
-    CONSTRAINT push_wake_outbox_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'sent'::text, 'suppressed'::text])))
+    device_id uuid NOT NULL,
+    endpoint_generation uuid NOT NULL,
+    status text NOT NULL CHECK (status = ANY (ARRAY['sent'::text, 'suppressed'::text])),
+    delivered_at timestamptz NOT NULL CHECK (isfinite(delivered_at)),
+    PRIMARY KEY (user_id, source_event_id, device_id)
 );
+CREATE INDEX account_notification_deliveries_retention_idx ON im.account_notification_deliveries
+    (delivered_at, user_id, source_event_id, device_id);
 
 CREATE TABLE im.read_receipt_operations (
     user_id uuid NOT NULL,
@@ -1820,15 +2041,7 @@ CREATE TABLE im.revoked_device_projection_tombstones (
 CREATE TABLE im.room_admission (
     room_id uuid NOT NULL,
     eligible_member_count bigint DEFAULT 0 NOT NULL,
-    command_window_limit bigint NOT NULL,
-    command_window_used bigint DEFAULT 0 NOT NULL,
-    shard_lease_id uuid NOT NULL,
-    shard_lease_generation bigint NOT NULL,
-    CONSTRAINT room_admission_check CHECK ((command_window_used <= command_window_limit)),
-    CONSTRAINT room_admission_command_window_limit_check CHECK ((command_window_limit >= 0)),
-    CONSTRAINT room_admission_command_window_used_check CHECK ((command_window_used >= 0)),
-    CONSTRAINT room_admission_eligible_member_count_check CHECK ((eligible_member_count >= 0)),
-    CONSTRAINT room_admission_shard_lease_generation_check CHECK ((shard_lease_generation > 0))
+    CONSTRAINT room_admission_eligible_member_count_check CHECK ((eligible_member_count >= 0))
 );
 
 CREATE TABLE im.room_member_mutes (
@@ -2229,28 +2442,14 @@ CREATE TABLE im.control_housekeeping_cursor (
 INSERT INTO im.control_housekeeping_cursor (singleton, rotation) VALUES (true, 0);
 
 CREATE TABLE im.schema_contract (
-    schema_id text DEFAULT 'im-current-97'::text NOT NULL,
-    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-97'::text))
+    schema_id text DEFAULT 'im-current-102'::text NOT NULL,
+    CONSTRAINT schema_contract_schema_id_check CHECK ((schema_id = 'im-current-102'::text))
 );
 
 -- Readiness verification requires one canonical contract row. A DEFAULT only
 -- applies when callers insert; it does not populate a freshly initialized
 -- table, so seed it as part of the authoritative schema bootstrap.
-INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-97');
-
-CREATE TABLE im.shard_admission_pools (
-    room_shard_id text NOT NULL,
-    capacity_profile_id text NOT NULL,
-    lease_id uuid NOT NULL,
-    generation bigint NOT NULL,
-    valid_until timestamp with time zone NOT NULL,
-    command_window_limit bigint NOT NULL,
-    command_window_used bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT shard_admission_pools_check CHECK ((command_window_used <= command_window_limit)),
-    CONSTRAINT shard_admission_pools_command_window_limit_check CHECK ((command_window_limit >= 0)),
-    CONSTRAINT shard_admission_pools_command_window_used_check CHECK ((command_window_used >= 0)),
-    CONSTRAINT shard_admission_pools_generation_check CHECK ((generation > 0))
-);
+INSERT INTO im.schema_contract (schema_id) VALUES ('im-current-102');
 
 CREATE TABLE im.special_account_message_audit (
     message_id uuid NOT NULL,
@@ -2835,17 +3034,8 @@ ALTER TABLE ONLY im.public_user_profiles
 ALTER TABLE ONLY im.public_user_profiles
     ADD CONSTRAINT public_user_profiles_public_handle_key UNIQUE (public_handle);
 
-ALTER TABLE ONLY im.push_campaigns
-    ADD CONSTRAINT push_campaigns_pkey PRIMARY KEY (campaign_id);
-
-ALTER TABLE ONLY im.push_device_budgets
-    ADD CONSTRAINT push_device_budgets_pkey PRIMARY KEY (device_id, campaign_id, window_started_at);
-
 ALTER TABLE ONLY im.push_device_endpoints
     ADD CONSTRAINT push_device_endpoints_pkey PRIMARY KEY (device_id, provider);
-
-ALTER TABLE ONLY im.push_wake_outbox
-    ADD CONSTRAINT push_wake_outbox_pkey PRIMARY KEY (dispatch_id);
 
 ALTER TABLE ONLY im.read_receipt_operations
     ADD CONSTRAINT read_receipt_operations_pkey PRIMARY KEY (user_id, operation_id);
@@ -2904,12 +3094,6 @@ ALTER TABLE ONLY im.rooms
 
 ALTER TABLE ONLY im.schema_contract
     ADD CONSTRAINT schema_contract_pkey PRIMARY KEY (schema_id);
-
-ALTER TABLE ONLY im.shard_admission_pools
-    ADD CONSTRAINT shard_admission_pools_lease_id_generation_key UNIQUE (lease_id, generation);
-
-ALTER TABLE ONLY im.shard_admission_pools
-    ADD CONSTRAINT shard_admission_pools_pkey PRIMARY KEY (room_shard_id, capacity_profile_id);
 
 ALTER TABLE ONLY im.special_account_message_audit
     ADD CONSTRAINT special_account_message_audit_pkey PRIMARY KEY (message_id);
@@ -3107,12 +3291,6 @@ CREATE INDEX push_device_endpoints_active_idx ON im.push_device_endpoints USING 
 
 CREATE INDEX account_password_login_rate_limits_cleanup_idx ON im.account_password_login_rate_limits USING btree (updated_at, account_handle);
 
-CREATE INDEX push_wake_outbox_claim_idx ON im.push_wake_outbox USING btree (state, lease_expires_at, created_at) WHERE (state = ANY (ARRAY['pending'::text, 'claimed'::text]));
-
-CREATE INDEX push_wake_outbox_reclaim_idx ON im.push_wake_outbox USING btree (lease_expires_at, created_at) WHERE (state = 'claimed'::text);
-
-CREATE INDEX push_wake_outbox_terminal_cleanup_idx ON im.push_wake_outbox USING btree (created_at, dispatch_id) WHERE (state = ANY (ARRAY['sent'::text, 'suppressed'::text]));
-
 CREATE INDEX read_receipt_operations_cleanup_idx ON im.read_receipt_operations USING btree (recorded_at);
 
 
@@ -3202,8 +3380,6 @@ CREATE INDEX user_sync_retention_claim_idx ON im.user_sync_retention USING btree
 
 
 CREATE TRIGGER room_events_immutable BEFORE DELETE OR UPDATE ON im.room_events FOR EACH ROW EXECUTE FUNCTION im.reject_room_event_mutation();
-
-CREATE TRIGGER room_admission_windows_follow_shard_lease BEFORE UPDATE OF shard_lease_id, shard_lease_generation ON im.room_admission FOR EACH ROW WHEN ((NEW.shard_lease_id IS DISTINCT FROM OLD.shard_lease_id) OR (NEW.shard_lease_generation IS DISTINCT FROM OLD.shard_lease_generation)) EXECUTE FUNCTION im.reset_room_admission_windows_on_shard_lease_change();
 
 CREATE TRIGGER rooms_capacity_class_immutable BEFORE UPDATE OF capacity_class ON im.rooms FOR EACH ROW EXECUTE FUNCTION im.reject_room_capacity_class_mutation();
 
@@ -3336,14 +3512,8 @@ ALTER TABLE ONLY im.moderation_operations
 ALTER TABLE ONLY im.public_user_profiles
     ADD CONSTRAINT public_user_profiles_avatar_media_id_fkey FOREIGN KEY (avatar_media_id) REFERENCES im.media_objects(media_id) ON DELETE SET NULL;
 
-ALTER TABLE ONLY im.push_device_budgets
-    ADD CONSTRAINT push_device_budgets_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES im.push_campaigns(campaign_id);
-
 ALTER TABLE ONLY im.push_device_endpoints
     ADD CONSTRAINT push_device_endpoints_device_id_fkey FOREIGN KEY (device_id) REFERENCES im.auth_devices(device_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY im.push_wake_outbox
-    ADD CONSTRAINT push_wake_outbox_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES im.push_campaigns(campaign_id);
 
 -- source_event_id is an immutable notification identity, not a retention dependency.
 
@@ -3353,9 +3523,6 @@ ALTER TABLE ONLY im.read_receipt_operations
 
 ALTER TABLE ONLY im.room_admission
     ADD CONSTRAINT room_admission_room_id_fkey FOREIGN KEY (room_id) REFERENCES im.rooms(room_id);
-
-ALTER TABLE ONLY im.room_admission
-    ADD CONSTRAINT room_admission_shard_lease_id_shard_lease_generation_fkey FOREIGN KEY (shard_lease_id, shard_lease_generation) REFERENCES im.shard_admission_pools(lease_id, generation) ON UPDATE CASCADE;
 
 ALTER TABLE ONLY im.room_events
     ADD CONSTRAINT room_events_room_id_fkey FOREIGN KEY (room_id) REFERENCES im.rooms(room_id);
@@ -3534,6 +3701,8 @@ CREATE TABLE im.message_mutation_receipts (
     resolved_at timestamptz NOT NULL CHECK (isfinite(resolved_at)),
     PRIMARY KEY(actor_user_id,operation_id)
 );
+CREATE INDEX message_mutation_receipts_cleanup_idx
+    ON im.message_mutation_receipts (resolved_at);
 CREATE TRIGGER message_mutation_receipts_immutable BEFORE UPDATE OR DELETE ON im.message_mutation_receipts
     FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
@@ -3810,13 +3979,27 @@ CREATE TABLE im.forward_plan_operations (
  command_json jsonb NOT NULL CHECK (jsonb_typeof(command_json)='object' AND octet_length(command_json::text)<=65536),
  progress_json jsonb NOT NULL CHECK (jsonb_typeof(progress_json)='object' AND octet_length(progress_json::text)<=1048576),
  resolved_json jsonb CHECK (resolved_json IS NULL OR (jsonb_typeof(resolved_json)='object' AND octet_length(resolved_json::text)<=1048576)),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY(actor_user_id,operation_id)
 );
 CREATE INDEX forward_plan_operations_active ON im.forward_plan_operations(next_action_at,actor_user_id,operation_id) WHERE resolved_json IS NULL;
 CREATE INDEX forward_plan_operations_active_owner ON im.forward_plan_operations(actor_user_id) WHERE resolved_json IS NULL;
 CREATE FUNCTION im.protect_forward_plan_original() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ cutoff_text text;
 BEGIN
- IF TG_OP='DELETE' OR OLD.resolved_json IS NOT NULL OR NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.operation_id IS DISTINCT FROM OLD.operation_id OR NEW.command_json IS DISTINCT FROM OLD.command_json THEN
+ IF TG_OP='DELETE' THEN
+  cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+  IF current_setting('app.allow_operation_receipt_gc', true)='on'
+     AND OLD.resolved_json IS NOT NULL
+     AND cutoff_text IS NOT NULL
+     AND isfinite(cutoff_text::timestamptz)
+     AND OLD.created_at <= cutoff_text::timestamptz THEN
+   RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'forward plan original is permanent' USING ERRCODE='23514';
+ END IF;
+ IF OLD.resolved_json IS NOT NULL OR NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.operation_id IS DISTINCT FROM OLD.operation_id OR NEW.command_json IS DISTINCT FROM OLD.command_json OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
   RAISE EXCEPTION 'forward plan original is permanent' USING ERRCODE='23514';
  END IF;
  RETURN NEW;
@@ -3829,15 +4012,17 @@ CREATE TABLE im.forward_preparation_rejections (
  target_room_id uuid NOT NULL, source_room_id uuid NOT NULL,
  source_content_revision bigint NOT NULL CHECK(source_content_revision>0),
  error_code text NOT NULL CHECK(error_code IN ('NOT_FOUND','SOURCE_CHANGED','MEDIA_UNAVAILABLE','INVALID_ARGUMENT','CLOSED_BEFORE_EXECUTION')),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY(actor_user_id,operation_id,source_message_id,target_room_id)
 );
 CREATE TRIGGER forward_preparation_rejections_immutable BEFORE UPDATE OR DELETE ON im.forward_preparation_rejections FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
--- Permanent minimal admission and original proof for control-plane room & account operations.
+-- Bounded admission and original proof for control-plane room & account operations.
 CREATE TABLE im.room_operation_admissions (
  domain text NOT NULL CHECK (domain IN ('memberAdministration','membership','groupCapability','groupInvitation','messageModeration')),
  actor_user_id uuid NOT NULL, operation_id uuid NOT NULL, room_id uuid NOT NULL,
  kind text NOT NULL DEFAULT '',
  admission jsonb NOT NULL CHECK (jsonb_typeof(admission)='object' AND octet_length(admission::text)<=65536),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY (domain, actor_user_id, operation_id),
  CHECK (
   (domain IN ('memberAdministration','membership','messageModeration') AND kind='' AND octet_length(admission::text)<=4096)
@@ -3850,6 +4035,7 @@ CREATE TABLE im.room_operation_receipts (
  actor_user_id uuid NOT NULL, operation_id uuid NOT NULL, room_id uuid NOT NULL,
  kind text NOT NULL DEFAULT '',
  receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=65536),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY (domain, actor_user_id, operation_id),
  CHECK (
   (domain IN ('memberAdministration','membership','messageModeration') AND kind='' AND octet_length(receipt::text)<=4096)
@@ -3864,6 +4050,7 @@ CREATE TABLE im.account_operation_receipts (
  actor_user_id uuid NOT NULL, operation_id uuid NOT NULL,
  kind text NOT NULL DEFAULT '',
  receipt jsonb NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=4096),
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY (domain, actor_user_id, operation_id, kind),
  CHECK (
   (domain='accountPreference' AND kind IN ('strangerMessagePreference','userAddPreference','readReceiptPreference','liveActivityPreference'))
@@ -3913,11 +4100,24 @@ CREATE TABLE im.group_creation_pages (
 CREATE TABLE im.group_creation_owner_receipts (
  actor_user_id UUID NOT NULL, operation_id UUID NOT NULL, room_id UUID NOT NULL REFERENCES im.rooms(room_id),
  receipt JSONB NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=65536),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK(isfinite(created_at)),
  PRIMARY KEY(actor_user_id,operation_id), UNIQUE(room_id)
 );
 CREATE FUNCTION im.protect_group_creation_operation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ cutoff_text text;
 BEGIN
- IF TG_OP='DELETE' THEN RAISE EXCEPTION 'group creation identity is permanent'; END IF;
+ IF TG_OP='DELETE' THEN
+  cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+  IF current_setting('app.allow_operation_receipt_gc', true)='on'
+     AND OLD.phase IN ('committed','closed','rejected')
+     AND cutoff_text IS NOT NULL
+     AND isfinite(cutoff_text::timestamptz)
+     AND OLD.updated_at <= cutoff_text::timestamptz THEN
+   RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'group creation identity is permanent';
+ END IF;
  IF ROW(NEW.actor_user_id,NEW.operation_id,NEW.intent,NEW.room_id,NEW.event_id,NEW.room_shard_id,NEW.created_at)
  IS DISTINCT FROM ROW(OLD.actor_user_id,OLD.operation_id,OLD.intent,OLD.room_id,OLD.event_id,OLD.room_shard_id,OLD.created_at)
  THEN RAISE EXCEPTION 'group creation identity is immutable'; END IF;
@@ -3937,7 +4137,7 @@ END $$;
 CREATE TRIGGER group_creation_pages_immutable BEFORE UPDATE OR DELETE ON im.group_creation_pages FOR EACH ROW EXECUTE FUNCTION im.protect_group_creation_page();
 CREATE TRIGGER group_creation_owner_receipts_immutable BEFORE UPDATE OR DELETE ON im.group_creation_owner_receipts FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
 
--- Direct-room fixed control handoff and minimal permanent owner proof.
+-- Direct-room fixed control handoff and bounded owner proof.
 CREATE TABLE im.direct_room_operation_handoffs (
     actor_user_id UUID NOT NULL,
     operation_id UUID NOT NULL,
@@ -3947,13 +4147,26 @@ CREATE TABLE im.direct_room_operation_handoffs (
     room_shard_id TEXT,
     phase TEXT NOT NULL CHECK (phase IN ('processing','resolved')),
     receipt JSONB CHECK (receipt IS NULL OR (jsonb_typeof(receipt) = 'object' AND octet_length(receipt::text) <= 4096)),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK (isfinite(updated_at)),
     PRIMARY KEY(actor_user_id,operation_id),
     CHECK ((phase = 'processing' AND command IS NOT NULL AND room_id IS NOT NULL AND room_shard_id IS NOT NULL AND receipt IS NULL)
         OR (phase = 'resolved' AND receipt IS NOT NULL))
 );
 CREATE FUNCTION im.protect_direct_room_handoff() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cutoff_text text;
 BEGIN
-    IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'direct-room operation proof is permanent'; END IF;
+    IF TG_OP = 'DELETE' THEN
+        cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+        IF current_setting('app.allow_operation_receipt_gc', true) = 'on'
+           AND OLD.phase = 'resolved'
+           AND cutoff_text IS NOT NULL
+           AND isfinite(cutoff_text::timestamptz)
+           AND OLD.updated_at <= cutoff_text::timestamptz THEN
+            RETURN OLD;
+        END IF;
+        RAISE EXCEPTION 'direct-room operation proof is permanent';
+    END IF;
     IF OLD.phase <> 'processing' OR NEW.phase <> 'resolved'
        OR NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id
        OR NEW.operation_id IS DISTINCT FROM OLD.operation_id
@@ -3961,8 +4174,12 @@ BEGIN
        OR NEW.command IS DISTINCT FROM OLD.command
        OR NEW.room_id IS DISTINCT FROM OLD.room_id
        OR NEW.room_shard_id IS DISTINCT FROM OLD.room_shard_id
-       OR NEW.receipt IS NULL THEN
+       OR NEW.receipt IS NULL
+       OR NEW.updated_at < OLD.updated_at THEN
         RAISE EXCEPTION 'direct-room handoff is immutable except terminal owner proof';
+    END IF;
+    IF NEW.updated_at = OLD.updated_at THEN
+        NEW.updated_at := GREATEST(OLD.updated_at, CURRENT_TIMESTAMP);
     END IF;
     RETURN NEW;
 END;
@@ -3973,6 +4190,7 @@ FOR EACH ROW EXECUTE FUNCTION im.protect_direct_room_handoff();
 CREATE TABLE im.group_invitation_control_commands (
  actor_user_id UUID NOT NULL, operation_id UUID NOT NULL,
  command JSONB NOT NULL CHECK (jsonb_typeof(command) = 'object' AND octet_length(command::text) <= 8192),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK (isfinite(created_at)),
  PRIMARY KEY(actor_user_id,operation_id)
 );
 CREATE TRIGGER group_invitation_command_immutable BEFORE UPDATE OR DELETE ON im.group_invitation_control_commands FOR EACH ROW EXECUTE FUNCTION im.reject_immutable_row_mutation();
@@ -3986,11 +4204,23 @@ CREATE INDEX remote_device_revocation_baseline_expiry_idx ON im.remote_device_re
 CREATE TABLE im.remote_device_revocation_receipts (
  actor_user_id UUID NOT NULL, operation_id UUID NOT NULL, current_device_id UUID NOT NULL,
  receipt JSONB NOT NULL CHECK (jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=65536),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK (isfinite(created_at)),
  PRIMARY KEY(actor_user_id,operation_id)
 );
 CREATE FUNCTION im.guard_remote_device_revocation_metadata() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+ cutoff_text text;
 BEGIN
  IF TG_OP='DELETE' AND TG_TABLE_NAME='remote_device_revocation_baselines' THEN RETURN OLD; END IF;
+ IF TG_OP='DELETE' AND TG_TABLE_NAME='remote_device_revocation_receipts' THEN
+  cutoff_text := NULLIF(current_setting('app.operation_receipt_gc_cutoff', true), '');
+  IF current_setting('app.allow_operation_receipt_gc', true)='on'
+     AND cutoff_text IS NOT NULL
+     AND isfinite(cutoff_text::timestamptz)
+     AND OLD.created_at <= cutoff_text::timestamptz THEN
+   RETURN OLD;
+  END IF;
+ END IF;
  RAISE EXCEPTION 'immutable remote device revocation metadata';
 END;
 $$;

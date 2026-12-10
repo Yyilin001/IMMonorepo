@@ -108,10 +108,15 @@ public actor IssuedCredentialRecoveryStore: IssuedCredentialRecovering {
         var changed = false
         for (key, entry) in ledger.records where entry.disposition == .awaitingAdoption {
             let credentials = record?.credentials
-            let adopted = record?.pendingRevocationOperationID == nil &&
-                credentials?.userID == entry.intent.userID && credentials?.deviceID == entry.intent.deviceID &&
-                credentials?.revocationCredential == entry.intent.credential &&
-                credentials?.revocationCredentialExpiresAt == entry.intent.expiresAt
+            let adopted: Bool
+            if let credentials, record?.pendingRevocationOperationID == nil {
+                adopted = credentials.userID == entry.intent.userID
+                    && credentials.deviceID == entry.intent.deviceID
+                    && credentials.revocationCredential == entry.intent.credential
+                    && credentials.revocationCredentialExpiresAt >= entry.intent.expiresAt
+            } else {
+                adopted = false
+            }
             if adopted { ledger.records[key] = nil }
             else { ledger.records[key] = .init(intent: entry.intent, disposition: .abandoned) }
             changed = true

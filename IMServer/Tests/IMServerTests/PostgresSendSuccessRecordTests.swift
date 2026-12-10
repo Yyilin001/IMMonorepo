@@ -62,7 +62,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func directPolicyRejectionClosesIdentityAcrossPermissionChanges() async throws {
         try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let recipient = UserID(uuid: memberTwoUUID)
             let room = try await DirectRoomOperationTestFixture(database: database,
                 capacityProfile: profile, roomShardID: "room-a", now: { now }).openedIdentity(

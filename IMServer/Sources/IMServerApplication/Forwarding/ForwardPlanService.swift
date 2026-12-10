@@ -2,6 +2,72 @@ import IMServerContracts
 import Foundation
 import IMActorContracts
 import IMCore
+import Synchronization
+
+/// 轻量合并唤醒信号，避免转发计划恢复循环在空闲期高频轮询数据库，同时保证新提交立即唤醒。
+public final class ForwardPlanWakeSignal: Sendable {
+    private struct State {
+        var pending = false
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+    private let state = Mutex(State())
+
+    public init() {}
+
+    public func notify() {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            if let waiter = state.waiter {
+                state.waiter = nil
+                state.pending = false
+                return waiter
+            }
+            state.pending = true
+            return nil
+        }
+        waiter?.resume()
+    }
+
+    public func wait(upTo duration: Duration) async {
+        let consumedImmediately = state.withLock { state -> Bool in
+            if state.pending {
+                state.pending = false
+                return true
+            }
+            return false
+        }
+        if consumedImmediately || Task.isCancelled { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [self] in
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        let resumeNow = self.state.withLock { state -> Bool in
+                            if state.pending || Task.isCancelled {
+                                state.pending = false
+                                return true
+                            }
+                            state.waiter?.resume()
+                            state.waiter = continuation
+                            return false
+                        }
+                        if resumeNow { continuation.resume() }
+                    }
+                } onCancel: {
+                    let waiter = self.state.withLock { state -> CheckedContinuation<Void, Never>? in
+                        let current = state.waiter
+                        state.waiter = nil
+                        return current
+                    }
+                    waiter?.resume()
+                }
+            }
+            group.addTask {
+                try? await sleep(for: duration)
+            }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+}
 
 /// Account-side port: every preparation/query/close is a source RoomRef command.
 /// Existing durable export delivery workers perform target-owner imports.
@@ -65,27 +131,39 @@ public struct ForwardPlanService:Sendable {
     public let store:any ForwardPlanStoring
     private let reconcile:@Sendable (UserID,ForwardMessagesCommand,Bool) async throws -> [ForwardPlanItemResult]?
     private let clock:@Sendable () -> Date
-    public init(store:any ForwardPlanStoring,port:OwnerAwareForwardPlanPort,clock:@escaping @Sendable () -> Date=Date.init) {
-        self.init(store:store,reconcile: { try await port.reconcile(actor:$0,command:$1,cancelling:$2) },clock:clock)
+    private let wakeSignal:ForwardPlanWakeSignal?
+    public init(store:any ForwardPlanStoring,port:OwnerAwareForwardPlanPort,wakeSignal:ForwardPlanWakeSignal?=nil,clock:@escaping @Sendable () -> Date=Date.init) {
+        self.init(store:store,reconcile: { try await port.reconcile(actor:$0,command:$1,cancelling:$2) },wakeSignal:wakeSignal,clock:clock)
     }
-    public init(store:any ForwardPlanStoring,reconcile:@escaping @Sendable (UserID,ForwardMessagesCommand,Bool) async throws -> [ForwardPlanItemResult]?,clock:@escaping @Sendable () -> Date=Date.init) {
-        self.store=store;self.reconcile=reconcile;self.clock=clock
+    public init(store:any ForwardPlanStoring,reconcile:@escaping @Sendable (UserID,ForwardMessagesCommand,Bool) async throws -> [ForwardPlanItemResult]?,wakeSignal:ForwardPlanWakeSignal?=nil,clock:@escaping @Sendable () -> Date=Date.init) {
+        self.store=store;self.reconcile=reconcile;self.wakeSignal=wakeSignal;self.clock=clock
     }
     public func submit(_ command:ForwardPlanOperationCommand) async throws -> ForwardPlanRecoveryResult {
-        do { return try await store.submit(command) }
+        do {
+            let result = try await store.submit(command)
+            if case .processing = result { wakeSignal?.notify() }
+            return result
+        }
         catch ForwardPlanStoreError.admissionUnavailable {
             return .deferred(try .init(identity:command.identity,fingerprint:command.fingerprint,reason:.admissionUnavailable,retryAfterMilliseconds:5000))
         }
     }
-    public func recover(_ request:ForwardPlanRecoveryRequest) async throws -> ForwardPlanRecoveryResult { try await store.recover(request) }
-    public func runOnce(limit:Int=16) async throws {
-        for command in try await store.dueCommands(limit:limit) {
+    public func recover(_ request:ForwardPlanRecoveryRequest) async throws -> ForwardPlanRecoveryResult {
+        let result = try await store.recover(request)
+        if request.action == .cancelRemaining, case .processing = result { wakeSignal?.notify() }
+        return result
+    }
+    @discardableResult
+    public func runOnce(limit:Int=16) async throws -> Int {
+        let due = try await store.dueCommands(limit:limit)
+        for command in due {
             try Task.checkCancellation()
             do { try await advance(command) }
             catch is CancellationError { throw CancellationError() }
             catch { /* Unknown remains processing; the next bounded round checks original proofs. */ }
             try await store.deferNextAction(command)
         }
+        return due.count
     }
     public func advance(_ command:ForwardPlanOperationCommand) async throws {
         guard case .processing(var progress)=try await store.recover(.init(command:command,action:.query)) else { return }

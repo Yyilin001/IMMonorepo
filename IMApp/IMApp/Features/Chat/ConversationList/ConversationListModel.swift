@@ -32,11 +32,31 @@ final class ConversationListStore {
     }
 
     private(set) var listRevision: UInt64 = 0
+    private(set) var unmutedUnreadBadgeCount: Int = 0
     private(set) var collection: ConversationListCollection = .empty {
         didSet {
             listRevision &+= 1
+            refreshUnmutedUnreadBadgeCountIfNeeded()
             publishSnapshotFeed()
             prioritizeTopVisibleRoomsIfNeeded()
+        }
+    }
+
+    private func refreshUnmutedUnreadBadgeCountIfNeeded(now: Date = Date()) {
+        guard !isShowingArchived else { return }
+        var total: UInt64 = 0
+        for item in collection where !item.isArchived {
+            if let muteUntil = item.muteUntil, muteUntil > now {
+                continue
+            }
+            if let unread = item.unreadCount, unread > 0 {
+                let (next, overflow) = total.addingReportingOverflow(unread)
+                total = overflow ? UInt64(99_999) : min(next, UInt64(99_999))
+            }
+        }
+        let nextBadge = Int(total)
+        if unmutedUnreadBadgeCount != nextBadge {
+            unmutedUnreadBadgeCount = nextBadge
         }
     }
     /// 仅供测试与兼容调用方使用的数组快照；生产热路径应直接读取 `collection`。

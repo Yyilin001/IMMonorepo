@@ -425,8 +425,6 @@ def main():
                     secrets['IM_ACCESS_TOKEN_HMAC_KEY_BASE64'], counts, counts_lock,
                     args.author_client_processes, args.author_renewal_seconds, args.author_avatar_replacement,
                     args.author_faults) if args.author_capacity else None
-                if args.extended_acceptance:
-                    sql("INSERT INTO im.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ('rooms-primary','standard',gen_random_uuid(),1,now()+interval '1 hour',1000) ON CONFLICT DO NOTHING")
 
                 class Proxy(http.server.BaseHTTPRequestHandler):
                     protocol_version = 'HTTP/1.1'
@@ -543,18 +541,14 @@ def main():
                             # messages, authorization changes and revocation use
                             # real public routes.
                             sql(f"""BEGIN;
-                              INSERT INTO im.shard_admission_pools
-                                (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit)
-                                VALUES('rooms-primary','standard',gen_random_uuid(),1,now()+interval '1 hour',1000) ON CONFLICT DO NOTHING;
                               INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision)
                                 VALUES('{room_id}','rooms-primary','standard','large',1);
                               INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at)
                                 VALUES('{room_id}','{author}','Resource acceptance',now());
                               INSERT INTO im.room_memberships(room_id,user_id,joined_revision,role)
                                 VALUES('{room_id}','{viewer}',1,'member'),('{room_id}','{author}',1,'owner');
-                              INSERT INTO im.room_admission(room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation)
-                                SELECT '{room_id}',2,command_window_limit,lease_id,generation FROM im.shard_admission_pools
-                                WHERE room_shard_id='rooms-primary' AND capacity_profile_id='standard';
+                              INSERT INTO im.room_admission(room_id,eligible_member_count)
+                                VALUES('{room_id}',2);
                               COMMIT;""")
                             if directory_ids:
                                 rows = ','.join(f"('{identity}'::uuid,'directory{i}')" for i, identity in enumerate(directory_ids))

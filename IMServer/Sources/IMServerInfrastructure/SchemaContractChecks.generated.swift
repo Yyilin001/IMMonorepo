@@ -8,35 +8,35 @@ struct SchemaContractCheck: Sendable {
 }
 
 enum SchemaContractChecks {
-    static let currentSchemaID = "im-current-97"
+    static let currentSchemaID = "im-current-102"
     static let requiredTables: [String] = [
-        "schema_contract", "account_disables", "account_edge_client_rate_limits", "account_favorite_assets", "account_favorite_snapshots", "account_notification_outbox",
-        "account_operation_receipts", "account_password_authentication_audit", "account_password_credentials", "account_password_login_rate_limits", "account_preference_revisions", "auth_devices",
-        "author_presentation_change_head", "author_presentation_control_changes", "content_review_cases", "content_review_decisions", "content_review_findings", "content_review_jobs",
-        "control_housekeeping_cursor", "device_access_tokens", "device_credential_operations", "device_refresh_sessions", "device_refresh_token_history", "device_registration_cancellations",
-        "device_registration_rate_limits", "device_revocation_capabilities", "device_revocation_events", "device_room_progress", "device_session_operations", "device_snapshot_resets",
-        "device_sync_cursors", "direct_room_operation_handoffs", "direct_room_pairs", "durable_work_replay_audit", "forward_plan_operations", "forward_preparation_rejections",
-        "forward_work_replay_audit", "gateway_worker_cursors", "group_announcements", "group_creation_operations", "group_creation_owner_receipts", "group_creation_pages",
-        "group_invitation_control_commands", "group_invite_creation_recovery", "group_invite_directory", "group_invite_links", "group_join_quota_aliases", "group_join_quota_intents",
-        "group_join_requests", "group_join_submission_receipts", "group_role_permissions", "group_role_policies", "group_room_creation_intent_members", "group_room_creation_intent_pages",
-        "group_room_creation_intents", "group_rooms", "media_objects", "media_purge_outbox", "media_scan_outbox", "message_content_versions",
-        "message_edit_visibility", "message_forward_delivery_jobs", "message_forward_export_receipts", "message_forward_exports", "message_forward_inbox", "message_forward_inbox_media",
-        "message_forward_media_imports", "message_forward_operations", "message_media_references", "message_mentions", "message_mutation_receipts", "message_projection_state_values",
-        "message_projection_states", "message_send_completions", "messages", "moderation_audit_entries", "moderation_operations", "policy_authorization_changes",
-        "policy_authorization_outbox", "policy_authorization_scopes", "policy_owner_deployment", "profile_operation_receipts", "profile_security_invalidation_outbox", "public_identity_lookup_rate_limits",
-        "public_profile_update_outbox", "public_user_profiles", "push_campaigns", "push_device_budgets", "push_device_endpoints", "push_device_intents",
-        "push_wake_outbox", "read_receipt_operations", "read_receipt_preference_propagation_outbox", "realtime_device_control_versions", "realtime_partition_leases", "remote_device_revocation_baselines",
-        "remote_device_revocation_receipts", "resource_blob_placements", "resource_catalog", "resource_forward_outputs", "resource_group_avatar_closures", "resource_group_avatar_operations",
-        "resource_group_avatars", "resource_import_holds", "resource_import_source_closures", "resource_imports", "resource_storage_migrations", "resource_upload_sessions",
-        "resource_variants", "revoked_device_projection_tombstones", "room_admission", "room_core_writer", "room_dispatch_cdc_checkpoint", "room_dispatch_facts",
-        "room_dispatch_progress", "room_events", "room_member_mutes", "room_member_nicknames", "room_membership_operations", "room_memberships",
-        "room_operation_admissions", "room_operation_receipts", "room_pinned_messages", "room_read_receipts", "room_recovery_topology", "room_timeline_activities",
-        "rooms", "shard_admission_pools", "social_block_revisions", "social_relationship_revisions", "special_account_message_audit", "special_account_message_operations",
-        "special_accounts", "stranger_message_windows", "support_conversation_sessions", "sync_receipts", "sync_snapshot_artifacts", "sync_snapshot_pages",
-        "sync_tokens", "user_add_preferences", "user_blocks", "user_contact_aliases", "user_direct_send_policy_versions", "user_live_activity_preferences",
-        "user_live_presence_leases", "user_projection_checkpoints", "user_projection_effects", "user_projection_ready", "user_projection_versions", "user_read_receipt_preferences",
-        "user_relationships", "user_room_preferences", "user_state_event_outbox", "user_state_event_receipts", "user_stranger_message_preferences", "user_sync_log",
-        "user_sync_retention", "user_sync_sequences", "user_sync_wake_outbox",
+        "schema_contract", "account_disables", "account_edge_client_rate_limits", "account_favorite_assets", "account_favorite_snapshots", "account_notification_deliveries",
+        "account_notification_outbox", "account_operation_receipts", "account_password_authentication_audit", "account_password_credentials", "account_password_login_rate_limits", "account_preference_revisions",
+        "auth_devices", "author_presentation_change_head", "author_presentation_control_changes", "content_review_cases", "content_review_decisions", "content_review_findings",
+        "content_review_jobs", "control_housekeeping_cursor", "device_access_tokens", "device_credential_operations", "device_refresh_sessions", "device_refresh_token_history",
+        "device_registration_cancellations", "device_registration_rate_limits", "device_revocation_capabilities", "device_revocation_events", "device_room_progress", "device_session_operations",
+        "device_snapshot_resets", "device_sync_cursors", "direct_room_operation_handoffs", "direct_room_pairs", "durable_work_replay_audit", "forward_plan_operations",
+        "forward_preparation_rejections", "forward_work_replay_audit", "gateway_worker_cursors", "group_announcements", "group_creation_operations", "group_creation_owner_receipts",
+        "group_creation_pages", "group_invitation_control_commands", "group_invite_creation_recovery", "group_invite_directory", "group_invite_links", "group_join_quota_aliases",
+        "group_join_quota_intents", "group_join_requests", "group_join_submission_receipts", "group_role_permissions", "group_role_policies", "group_room_creation_intent_members",
+        "group_room_creation_intent_pages", "group_room_creation_intents", "group_rooms", "media_objects", "media_purge_outbox", "media_scan_outbox",
+        "message_content_versions", "message_edit_visibility", "message_forward_delivery_jobs", "message_forward_export_receipts", "message_forward_exports", "message_forward_inbox",
+        "message_forward_inbox_media", "message_forward_media_imports", "message_forward_operations", "message_media_references", "message_mentions", "message_mutation_receipts",
+        "message_projection_state_values", "message_projection_states", "message_send_completions", "message_send_completions_archive", "messages", "moderation_audit_entries",
+        "moderation_operations", "policy_authorization_changes", "policy_authorization_outbox", "policy_authorization_scopes", "policy_owner_deployment", "profile_operation_receipts",
+        "profile_security_invalidation_outbox", "public_identity_lookup_rate_limits", "public_profile_update_outbox", "public_user_profiles", "push_device_endpoints", "push_device_intents",
+        "read_receipt_operations", "read_receipt_preference_propagation_outbox", "realtime_device_control_versions", "realtime_partition_leases", "remote_device_revocation_baselines", "remote_device_revocation_receipts",
+        "resource_blob_placements", "resource_catalog", "resource_forward_outputs", "resource_group_avatar_closures", "resource_group_avatar_operations", "resource_group_avatars",
+        "resource_import_holds", "resource_import_source_closures", "resource_imports", "resource_storage_migrations", "resource_upload_sessions", "resource_variants",
+        "revoked_device_projection_tombstones", "room_admission", "room_core_writer", "room_dispatch_cdc_checkpoint", "room_dispatch_facts", "room_dispatch_progress",
+        "room_events", "room_member_mutes", "room_member_nicknames", "room_membership_operations", "room_memberships", "room_operation_admissions",
+        "room_operation_receipts", "room_pinned_messages", "room_read_receipts", "room_recovery_topology", "room_timeline_activities", "rooms",
+        "social_block_revisions", "social_relationship_revisions", "special_account_message_audit", "special_account_message_operations", "special_accounts", "stranger_message_windows",
+        "support_conversation_sessions", "sync_receipts", "sync_snapshot_artifacts", "sync_snapshot_pages", "sync_tokens", "user_add_preferences",
+        "user_blocks", "user_contact_aliases", "user_direct_send_policy_versions", "user_live_activity_preferences", "user_live_presence_leases", "user_projection_checkpoints",
+        "user_projection_effects", "user_projection_ready", "user_projection_versions", "user_read_receipt_preferences", "user_relationships", "user_room_preferences",
+        "user_state_event_outbox", "user_state_event_receipts", "user_stranger_message_preferences", "user_sync_log", "user_sync_retention", "user_sync_sequences",
+        "user_sync_wake_outbox",
     ]
 
     static let checks: [SchemaContractCheck] = [
@@ -104,6 +104,18 @@ enum SchemaContractChecks {
                 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.account_notification_outbox')
                     AND i.indexrelid=to_regclass('{{schema}}.account_notification_outbox_expiry_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
                     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (created_at, user_id, source_event_id)')
+                AND NOT EXISTS (SELECT 1 FROM (VALUES ('user_id','uuid','NO'),
+                ('source_event_id','uuid','NO'),
+                ('device_id','uuid','NO'),
+                ('endpoint_generation','uuid','NO'),
+                ('status','text','NO'),
+                ('delivered_at','timestamptz','NO')) AS required(name,type,nullable)
+                    WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+                        WHERE c.table_schema='{{schema}}' AND c.table_name='account_notification_deliveries' AND c.column_name=required.name
+                          AND c.udt_name=required.type AND c.is_nullable=required.nullable))
+                AND EXISTS (SELECT 1 FROM information_schema.columns c
+                    WHERE c.table_schema='{{schema}}' AND c.table_name='push_device_endpoints' AND c.column_name='pull_secret_digest'
+                      AND c.udt_name='bytea' AND c.is_nullable='YES')
                 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('{{schema}}.user_state_event_outbox')
                     AND c.contype='c' AND c.convalidated AND pg_get_constraintdef(c.oid) LIKE '%room_head%')
                 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('{{schema}}.user_state_event_receipts')
@@ -272,9 +284,9 @@ enum SchemaContractChecks {
                       AND t.tgname = 'message_edit_visibility_immutable' AND t.tgtype = 27
                       AND t.tgenabled = 'O' AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
                       AND p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = '{{schema}}')
-                      AND p.proname = 'reject_immutable_row_mutation' AND p.provolatile = 'v'
-                      AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') =
-                        '1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                      AND p.proname = 'reject_message_edit_visibility_mutation' AND p.provolatile = 'v'
+                      AND encode(sha256(convert_to(replace(p.prosrc, '{{schema}}.', 'im.'), 'UTF8')), 'hex') =
+                        'a52c164473945fe31a93463e3d9597a62aa6af6815b22d434075b0db6aa33892') AS ok
                 """#
         ),
         .init(
@@ -287,7 +299,7 @@ enum SchemaContractChecks {
                     WHERE t.tgrelid=to_regclass('{{schema}}.room_operation_admissions') AND t.tgname='room_operation_admissions_immutable'
                     AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal AND p.proname='reject_immutable_row_mutation'
                     AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
-                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41') AS ok
                 """#
         ),
         .init(
@@ -300,7 +312,7 @@ enum SchemaContractChecks {
                     WHERE t.tgrelid=to_regclass('{{schema}}.room_operation_receipts') AND t.tgname='room_operation_receipts_immutable'
                     AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal AND p.proname='reject_immutable_row_mutation'
                     AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
-                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41') AS ok
                 """#
         ),
         .init(
@@ -312,7 +324,7 @@ enum SchemaContractChecks {
                 AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass('{{schema}}.account_operation_receipts')
                 AND t.tgname='account_operation_receipts_immutable' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='reject_immutable_row_mutation'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41') AS ok
                 """#
         ),
         .init(
@@ -326,7 +338,7 @@ enum SchemaContractChecks {
                   AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
                   AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
                   AND p.proname='reject_immutable_row_mutation'
-                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                  AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41') AS ok
                 """#
         ),
         .init(
@@ -335,7 +347,7 @@ enum SchemaContractChecks {
                 SELECT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
                 WHERE t.tgrelid=to_regclass('{{schema}}.group_creation_operations') AND t.tgname='group_creation_operations_immutable' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='protect_group_creation_operation'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='55675fc998fe04d8e6cd2fd5bc8cfce6c5fa2f109a480deabc2a16404124374c') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='a354748ea0cce1272b71677a31b7283e65afb16e7c85e6de2718c16f87068906') AS ok
                 """#
         ),
         .init(
@@ -353,7 +365,7 @@ enum SchemaContractChecks {
                 SELECT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
                 WHERE t.tgrelid=to_regclass('{{schema}}.direct_room_operation_handoffs') AND t.tgname='direct_room_handoff_protected' AND t.tgtype=27 AND t.tgenabled='O' AND NOT t.tgisinternal
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='protect_direct_room_handoff'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='50f166da94a12a8fbc19826e0180d1e483786cfae2f5ed96bafc42cd0883b9b1') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='a07b99dcb5c8a8d36a42df5cee4e59a868a5516e889d8ab6668b2ee2c56a80cd') AS ok
                 """#
         ),
         .init(
@@ -365,7 +377,7 @@ enum SchemaContractChecks {
                 AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass('{{schema}}.group_invitation_control_commands')
                 AND t.tgname='group_invitation_command_immutable' AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='reject_immutable_row_mutation'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41') AS ok
                 """#
         ),
         .init(
@@ -382,7 +394,7 @@ enum SchemaContractChecks {
                 AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass('{{schema}}.remote_device_revocation_baselines')
                 AND t.tgname='remote_device_revocation_baseline_immutable' AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='guard_remote_device_revocation_metadata'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1454e5f25a2fc7b4b156af0e678ae84170cc1664029ac6b9df6af631f9595c60') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='8764df0a3c45f5764d149d8db4cef3da8574a4c02c09eceea36731999106090e') AS ok
                 """#
         ),
         .init(
@@ -399,7 +411,7 @@ enum SchemaContractChecks {
                 AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=to_regclass('{{schema}}.remote_device_revocation_receipts')
                 AND t.tgname='remote_device_revocation_receipt_immutable' AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgtype=27
                 AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}') AND p.proname='guard_remote_device_revocation_metadata'
-                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='1454e5f25a2fc7b4b156af0e678ae84170cc1664029ac6b9df6af631f9595c60') AS ok
+                AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='8764df0a3c45f5764d149d8db4cef3da8574a4c02c09eceea36731999106090e') AS ok
                 """#
         ),
         .init(
@@ -437,7 +449,7 @@ enum SchemaContractChecks {
                     AND EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
                         WHERE t.tgrelid=to_regclass('{{schema}}.forward_plan_operations') AND t.tgname='forward_plan_operations_original'
                         AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
-                        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='80cbb1adb53b73cdadf02e34c635e15e575f28e6656a786af2eb041a97e718cd')
+                        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='51b66dc9cf338f109a7d2ab484425a5ce0df88b2741d5e5de7a4d6594c4b9afb')
                     AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('{{schema}}.forward_preparation_rejections')
                         AND tgname='forward_preparation_rejections_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27) AS ok
                 """#
@@ -460,7 +472,7 @@ enum SchemaContractChecks {
             tag: "message_send_completions.contract",
             sqlTemplate: #"""
                 SELECT NOT EXISTS (
-                    SELECT 1 FROM (VALUES ('operation_fingerprint','bytea'),('operation_resolved_at_ms','int8'),('rejection_code','text')) expected(name,type)
+                    SELECT 1 FROM (VALUES ('operation_fingerprint','bytea'),('operation_resolved_at_ms','int8'),('rejection_code','text'),('submission_deadline','timestamptz')) expected(name,type)
                     LEFT JOIN information_schema.columns actual ON actual.table_schema='{{schema}}'
                         AND actual.table_name='message_send_completions' AND actual.column_name=expected.name
                         AND actual.udt_name=expected.type
@@ -468,9 +480,9 @@ enum SchemaContractChecks {
                   AND (SELECT count(*) = 5 FROM information_schema.columns
                     WHERE table_schema='{{schema}}' AND table_name='message_send_completions' AND is_nullable='YES'
                       AND column_name IN ('message_id','event_id','room_sequence','timeline_sequence','accepted_membership_revision'))
-                  AND (SELECT count(*) = 2 FROM pg_constraint
+                  AND (SELECT count(*) = 3 FROM pg_constraint
                     WHERE conrelid=to_regclass('{{schema}}.message_send_completions') AND convalidated AND NOT condeferrable
-                      AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check'))
+                      AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check','message_send_completions_submission_deadline_finite'))
                   AND to_regclass('{{schema}}.message_send_operation_receipts') IS NULL
                   AND to_regclass('{{schema}}.messages_room_sender_client_key') IS NULL
                   AND EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid
@@ -485,6 +497,11 @@ enum SchemaContractChecks {
                         AND pg_get_indexdef(i.indexrelid,2,true)='room_id'
                         AND pg_get_indexdef(i.indexrelid,3,true)='room_sequence'
                         AND pg_get_expr(i.indpred,i.indrelid)='(rejection_code IS NULL)')
+                  AND to_regclass('{{schema}}.message_send_completions_archival_idx') IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_partitioned_table pt ON pt.partrelid=c.oid
+                      WHERE c.oid=to_regclass('{{schema}}.message_send_completions_archive') AND c.relkind='p' AND pt.partstrat='r')
+                  AND to_regprocedure('{{schema}}.ensure_send_completion_archive_partition(timestamp with time zone)') IS NOT NULL
+                  AND to_regprocedure('{{schema}}.drop_expired_send_completion_archive_partitions(timestamp with time zone)') IS NOT NULL
                   AND to_regprocedure('{{schema}}.room_dispatch_head(uuid)') IS NOT NULL
                   AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('{{schema}}.message_send_completions')
                     AND tgname='message_send_completions_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27) AS ok
@@ -739,7 +756,7 @@ enum SchemaContractChecks {
                       AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                       AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
                       AND p.proname='reject_immutable_row_mutation'
-                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
+                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41'
                 )
                 AND (SELECT count(*)=3 FROM pg_index
                     WHERE indrelid=to_regclass('{{schema}}.resource_storage_migrations') AND indisvalid AND indisready
@@ -761,7 +778,7 @@ enum SchemaContractChecks {
                       AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                       AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
                       AND p.proname='reject_immutable_row_mutation'
-                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5')
+                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41')
                 AS ok
                 """#
         ),
@@ -813,7 +830,7 @@ enum SchemaContractChecks {
                       AND NOT t.tgisinternal AND t.tgtype=27 AND t.tgqual IS NULL
                       AND p.pronamespace=(SELECT oid FROM pg_namespace WHERE nspname='{{schema}}')
                       AND p.proname='reject_immutable_row_mutation'
-                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='1f4bc8d417fb2750a5cfa586cd056bb293a0c77db7fde18bf4e8f427ccce96e5'
+                      AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}.','im.'),'UTF8')),'hex')='d7a6f3c16b0dd6796d614d00d3141b1cd262d384420b8e8782063fefa7abdd41'
                 ) AS ok
                 """#
         ),
@@ -869,11 +886,11 @@ enum SchemaContractChecks {
                 """#
         ),
         .init(
-            tag: "schema_contract[im-current-97]",
+            tag: "schema_contract[im-current-102]",
             sqlTemplate: #"""
                 SELECT
                     COALESCE((
-                        SELECT column_default = '''im-current-97''::text'
+                        SELECT column_default = '''im-current-102''::text'
                         FROM information_schema.columns
                         WHERE table_schema = '{{schema}}'
                           AND table_name = 'schema_contract'
@@ -891,7 +908,7 @@ enum SchemaContractChecks {
                           AND relation.relname = 'schema_contract'
                           AND constraint_record.contype = 'c'
                           AND pg_get_constraintdef(constraint_record.oid)
-                              LIKE '%im-current-97%'
+                              LIKE '%im-current-102%'
                     ) AND EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}' AND table_name = 'auth_devices'
@@ -1035,8 +1052,18 @@ enum SchemaContractChecks {
                     AND NOT EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = '{{schema}}'
-                          AND table_name IN ('room_admission', 'shard_admission_pools')
-                          AND column_name IN ('fanout_window_limit', 'fanout_window_used', 'max_outstanding_fanout_units', 'outstanding_fanout_units', 'max_outstanding_plans', 'outstanding_plans')
+                          AND table_name = 'room_admission'
+                          AND column_name NOT IN ('room_id', 'eligible_member_count')
+                    )
+                    AND (
+                        SELECT count(*) = 2
+                        FROM information_schema.columns
+                        WHERE table_schema = '{{schema}}'
+                          AND table_name = 'room_admission'
+                          AND (column_name, udt_name, is_nullable) IN (
+                              ('room_id', 'uuid', 'NO'),
+                              ('eligible_member_count', 'int8', 'NO')
+                          )
                     )
                     -- 保留裁剪的下界也必须存在：缺了它，客户端无法判断历史是否被裁剪过，
                     -- 也就无法避免"静默少几条"。
@@ -1651,7 +1678,7 @@ enum SchemaContractChecks {
                     ) IS NOT NULL
                     AND to_regclass(
                         '{{schema}}.device_refresh_token_history_expiry_idx'
-                    ) IS NOT NULL AS exists
+                    ) IS NOT NULL AS ok
                 FROM information_schema.columns
                 WHERE table_schema = '{{schema}}'
                   AND table_name = 'device_refresh_token_history'
@@ -1815,7 +1842,7 @@ enum SchemaContractChecks {
                           AND index_record.indnkeyatts=3 AND index_record.indnatts=3 AND index_record.indrelid=to_regclass('{{schema}}.messages')
                           AND pg_get_indexdef(index_record.indexrelid,1,true)='((timeline_sequence / 64 % 4::bigint)::smallint)'
                           AND pg_get_indexdef(index_record.indexrelid,2,true)='room_id' AND pg_get_indexdef(index_record.indexrelid,3,true)='timeline_sequence'
-                    ) AS exists
+                    ) AS ok
                 FROM information_schema.columns
                 WHERE table_schema = '{{schema}}'
                   AND table_name = 'messages'
@@ -1831,7 +1858,7 @@ enum SchemaContractChecks {
                             'user_sync_log_snapshot_v8_projection',
                             'user_sync_log_enqueue_wake'
                         )
-                    ) = 3 AS exists
+                    ) = 3 AS ok
                 FROM pg_trigger AS trigger_record
                 JOIN pg_class AS relation
                   ON relation.oid = trigger_record.tgrelid
@@ -1920,8 +1947,34 @@ enum SchemaContractChecks {
         .init(
             tag: "realtime_partition_leases[fixed-seed]",
             sqlTemplate: #"""
-                SELECT count(*) = 256 AND min(partition_id) = 0 AND max(partition_id) = 255 AS exists
+                SELECT count(*) = 256 AND min(partition_id) = 0 AND max(partition_id) = 255 AS ok
                 FROM {{schema}}.realtime_partition_leases
+                """#
+        ),
+        .init(
+            tag: "room_core_writer[lease-authority]",
+            sqlTemplate: #"""
+                SELECT NOT EXISTS (
+                    SELECT 1 FROM (VALUES
+                        ('room_core_writer','singleton','bool','NO'),
+                        ('room_core_writer','epoch','int8','NO'),
+                        ('room_core_writer','host_id','text','YES'),
+                        ('room_core_writer','incarnation','uuid','YES'),
+                        ('room_core_writer','backend_pid','int4','YES'),
+                        ('room_core_writer','backend_start','text','YES'),
+                        ('room_core_writer','lease_expires_at','timestamptz','YES'),
+                        ('room_core_writer','updated_at','timestamptz','NO')
+                    ) AS expected(table_name,column_name,udt_name,is_nullable)
+                    LEFT JOIN information_schema.columns actual ON actual.table_schema='{{schema}}'
+                        AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
+                            (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
+                    WHERE actual.column_name IS NULL
+                ) AND EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid=to_regclass('{{schema}}.room_core_writer')
+                      AND conname='room_core_writer_lease_state_check' AND convalidated
+                      AND pg_get_constraintdef(oid) LIKE '%lease_expires_at IS NOT NULL%'
+                ) AS ok
                 """#
         ),
     ]

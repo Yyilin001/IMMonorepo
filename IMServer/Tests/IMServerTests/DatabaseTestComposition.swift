@@ -71,19 +71,6 @@ func fixtureMessageSendOperationStore(database: any Database, writes: PostgresRo
         committedMessageObserver: committedMessageObserver, sendOperationMetrics: sendOperationMetrics)
 }
 
-// A same-database fixture uses the current explicit mute reader contract.
-func fixturePushWakeStore(database: any Database,
-    makeUUID: @escaping @Sendable () -> UUID = UUID.init) -> PostgresPushWakeStore {
-    .init(database: database, makeUUID: makeUUID, conversationMuted: { room, user, now in
-        guard let sql = database as? any SQLDatabase else {
-            throw RoomWriteStoreError.corruptPersistenceState
-        }
-        return try await sql.raw("SELECT EXISTS (SELECT 1 FROM im.user_room_preferences WHERE room_id=\(bind: room) AND user_id=\(bind: user) AND mute_until>\(bind: now)) AS value")
-            .first(decoding: FixturePushMuteRow.self)?.value == true
-    })
-}
-private struct FixturePushMuteRow: Decodable { let value: Bool }
-
 /// Explicit ownership for policy-mutating integration tests, including failure cleanup.
 func withFixturePolicyOwners<Value: Sendable>(database: any Database,
     projectionDelivery: any UserShardProjectionDelivering,

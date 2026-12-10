@@ -42,7 +42,8 @@ struct GatewayDomainCommandHandlerTests {
                 if recovering {
                     envelope.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
                         try .init(identity: operation.identity, fingerprint: operation.fingerprint,
-                            domainFingerprint: operation.command.fingerprint))
+                            domainFingerprint: operation.command.fingerprint,
+                            firstSubmissionDeadlineMilliseconds: operation.firstSubmissionDeadlineMilliseconds))
                 } else {
                     envelope.messageSendOperation = try MessageSendOperationWireCodec.encode(command: operation)
                 }
@@ -96,7 +97,8 @@ struct GatewayDomainCommandHandlerTests {
         var query = IMEnvelope()
         query.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
             try .init(identity: operation.identity, fingerprint: operation.fingerprint,
-                domainFingerprint: operation.command.fingerprint, action: action))
+                domainFingerprint: operation.command.fingerprint, action: action,
+                firstSubmissionDeadlineMilliseconds: operation.firstSubmissionDeadlineMilliseconds))
         let response = try await handler.handle(envelope: query, identity: fixture.identity)
         #expect(try MessageSendOperationWireCodec.decode(result: response.messageSendOperationResult) == .unresolved)
         let snapshot = await admission.snapshot()
@@ -131,7 +133,8 @@ struct GatewayDomainCommandHandlerTests {
         var recover = IMEnvelope()
         recover.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery:
             try .init(identity: operation.identity, fingerprint: operation.fingerprint,
-                      domainFingerprint: operation.command.fingerprint))
+                      domainFingerprint: operation.command.fingerprint,
+                      firstSubmissionDeadlineMilliseconds: operation.firstSubmissionDeadlineMilliseconds))
         let recovered = try await handler.handle(envelope: recover, identity: fixture.identity)
         #expect(try MessageSendOperationWireCodec.decode(result: recovered.messageSendOperationResult) == receipt)
         let repeated = try await handler.handle(envelope: submission, identity: fixture.identity)
@@ -177,7 +180,8 @@ struct GatewayDomainCommandHandlerTests {
 
         let recovery = try MessageSendOperationRecoveryRequest(
             identity: operation.identity, fingerprint: operation.fingerprint,
-            domainFingerprint: operation.command.fingerprint)
+            domainFingerprint: operation.command.fingerprint,
+            firstSubmissionDeadlineMilliseconds: operation.firstSubmissionDeadlineMilliseconds)
         var query = IMEnvelope()
         query.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery: recovery)
         let recovered = try await handler.handle(envelope: query, identity: fixture.identity)

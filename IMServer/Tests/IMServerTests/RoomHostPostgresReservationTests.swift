@@ -472,9 +472,8 @@ private func withPairDatabase(_ operation: (any Database, any SQLDatabase, PairS
             """).run()
         try await sql.raw("""
             INSERT INTO im.room_admission
-                (room_id, eligible_member_count, command_window_limit,
-                 shard_lease_id, shard_lease_generation)
-            VALUES (\(bind: pairRoomBUUID), 3, 10, \(bind: leaseUUID), 1)
+                (room_id, eligible_member_count)
+            VALUES (\(bind: pairRoomBUUID), 3)
             """).run()
         try await sql.raw("""
             INSERT INTO im.room_memberships (room_id, user_id, joined_revision)
@@ -498,11 +497,6 @@ private func withPairDatabase(_ operation: (any Database, any SQLDatabase, PairS
             actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "source B")) else {
             throw PairTestFailure.notReady
         }
-        try await sql.raw("""
-            UPDATE im.shard_admission_pools
-            SET valid_until = clock_timestamp() + INTERVAL '1 hour'
-            WHERE room_shard_id = 'room-a'
-            """).run()
         try await withFixturePolicyOwners(database: database, projectionDelivery: PairProjectionDelivery()) { owners in
             let policies = RoomPolicyAuthorizationService(roomDatabase: database,
                 policyOwners: owners, endpoint: "pair-reservation-test", maximumRooms: 2)

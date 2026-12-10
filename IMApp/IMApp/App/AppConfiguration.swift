@@ -9,6 +9,8 @@ struct AppConfiguration: Sendable {
     let realtimeEndpoint: RealtimeEndpoint
     /// 钥匙串服务名。
     let keychainService: String
+    /// 主应用与 `NotificationServiceExtension` 共享钥匙串访问组（真机签名后解析，模拟器未解析变量由存储层自动回退）。
+    let sharedKeychainAccessGroup: String?
     /// 推送端点运行环境。
     let pushEndpointEnvironment: ClientPushEndpointEnvironment
 
@@ -71,6 +73,11 @@ struct AppConfiguration: Sendable {
         else { throw AppConfigurationError.invalidPushEnvironment }
         self.pushEndpointEnvironment = pushEndpointEnvironment
         keychainService = (bundle.bundleIdentifier ?? "com.stskcxfz.imapp") + ""
+        let rawAccessGroup = (bundle.object(forInfoDictionaryKey: "IMSharedKeychainAccessGroup") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        sharedKeychainAccessGroup = (rawAccessGroup?.isEmpty == false && rawAccessGroup?.contains("$(") == false)
+            ? rawAccessGroup
+            : nil
     }
 
     /// 在账号服务基础地址下拼出指定路径的端点。

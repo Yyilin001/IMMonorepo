@@ -633,9 +633,6 @@ struct VaporMetricsRoutesTests {
                 uncompactedProjectedRecords: 44,
                 pendingSyncRecordsAcrossDevices: 10,
                 resetPendingDevices: 11,
-                readyPushWakes: 12,
-                leasedPushWakes: 13,
-                suppressedPushWakes: 14,
                 pendingDeviceRevocationEvents: 17,
                 pendingRevokedDeviceProjectionCleanupEvents: 18
             ))
@@ -672,9 +669,6 @@ struct VaporMetricsRoutesTests {
                 #expect(body.contains("im_media_purge_backlog{state=\"scheduled\"} 28"))
                 #expect(body.contains("im_media_purge_backlog{state=\"paused\"} 29"))
                 #expect(body.contains("im_sync_pending_records_across_devices 10"))
-                #expect(body.contains("im_push_wake_backlog{state=\"ready\"} 12"))
-                #expect(body.contains("im_push_wake_backlog{state=\"leased\"} 13"))
-                #expect(body.contains("im_push_wake_backlog{state=\"suppressed\"} 14"))
                 #expect(body.contains("im_device_revocation_events_pending 17"))
                 #expect(body.contains("im_revoked_device_projection_cleanup_events_pending 18"))
                 #expect(!body.contains("im_device_revocation_events_pending{"))

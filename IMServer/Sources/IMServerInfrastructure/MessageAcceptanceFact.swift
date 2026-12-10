@@ -39,17 +39,28 @@ func messageAcceptanceFact(messageID: UUID, roomID: UUID, sql: any SQLDatabase) 
 /// - Returns: 查询已接受投递事实的 SQL 片段。
 func messageAcceptanceFactQuery(messageID: SQLQueryString, roomID: SQLQueryString) -> SQLQueryString {
     """
-    SELECT completion.message_id, completion.event_id, completion.room_sequence,
-           completion.accepted_membership_revision,
+    SELECT message.message_id,
+           COALESCE(message.accepted_event_id, completion.event_id) AS event_id,
+           COALESCE(
+               CASE WHEN message.accepted_event_id IS NOT NULL THEN message.room_sequence END,
+               completion.room_sequence
+           ) AS room_sequence,
+           COALESCE(message.accepted_membership_revision, completion.accepted_membership_revision) AS accepted_membership_revision,
            message.room_sequence AS message_room_sequence
     FROM im.messages AS message
-    JOIN im.message_send_completions AS completion
-      ON completion.room_id = message.room_id
-     AND completion.sender_user_id = message.sender_user_id
-     AND completion.client_message_id = message.client_message_id
+    LEFT JOIN LATERAL (
+        SELECT c.event_id, c.room_sequence, c.accepted_membership_revision
+        FROM im.message_send_completions AS c
+        WHERE (message.accepted_event_id IS NULL OR message.accepted_membership_revision IS NULL)
+          AND c.room_id = message.room_id
+          AND c.sender_user_id = message.sender_user_id
+          AND c.client_message_id = message.client_message_id
+          AND c.message_id = message.message_id
+          AND c.room_sequence = message.room_sequence
+    ) AS completion ON TRUE
     WHERE message.message_id = \(messageID) AND message.room_id = \(roomID)
-      AND completion.message_id = message.message_id
-      AND completion.room_sequence = message.room_sequence
+      AND COALESCE(message.accepted_event_id, completion.event_id) IS NOT NULL
+      AND COALESCE(message.accepted_membership_revision, completion.accepted_membership_revision) IS NOT NULL
     """
 }
 

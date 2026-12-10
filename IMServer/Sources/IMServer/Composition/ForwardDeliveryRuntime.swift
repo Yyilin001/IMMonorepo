@@ -20,8 +20,12 @@ public struct ForwardDeliveryRuntime: Sendable {
     }
 
     public func run() async {
-        let cadence = BoundedBusyDrainCadence(minimumIdleIntervalMilliseconds: minimumPollMilliseconds,
-            maximumConsecutiveBusyPasses: 8, maximumConsecutiveBusyDurationMilliseconds: 100)
+        let cadence = BoundedBusyDrainCadence(
+            minimumIdleIntervalMilliseconds: minimumPollMilliseconds,
+            maximumIdleIntervalMilliseconds: max(minimumPollMilliseconds, 5_000),
+            maximumConsecutiveBusyPasses: 8,
+            maximumConsecutiveBusyDurationMilliseconds: 100
+        )
         await cadence.run {
             try await worker.runOnce(sourceShardID: shardID, limit: 4).claimed > 0
         } onFailure: { _ in onFailure() }

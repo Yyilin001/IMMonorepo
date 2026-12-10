@@ -1,5 +1,6 @@
 import Foundation
 import IMCore
+import IMServerContracts
 
 /// Execution-local metadata is appended to the original immutable completion
 /// INSERT. It is not a second result write and carries no authorization.
@@ -9,13 +10,18 @@ enum SendSuccessMetadata {
         let room: UUID, sender: UUID, operation: UUID
         let fingerprint: Data
         let fingerprintHex: String
+        let submissionDeadlineMilliseconds: Int64
         init(_ command: MessageSendOperationCommand) throws {
             guard let room = command.command.roomID.uuidValue,
                   let sender = command.command.senderUserID.uuidValue,
-                  let operation = command.command.clientMessageID.uuidValue else {
+                  let operation = command.command.clientMessageID.uuidValue,
+                  let deadlineMs = Int64(exactly: command.firstSubmissionDeadlineMilliseconds),
+                  deadlineMs > 0,
+                  postgresTimestampCanEncode(Date(timeIntervalSince1970: Double(deadlineMs) / 1000.0)) else {
                 throw MessageOperationValidationError.invalidReceipt
             }
             self.room = room; self.sender = sender; self.operation = operation
+            self.submissionDeadlineMilliseconds = deadlineMs
             let digest = try command.fingerprint.digest
             fingerprint = digest
             fingerprintHex = String(unsafeUninitializedCapacity: digest.count * 2) { output in
@@ -35,12 +41,14 @@ enum SendSuccessMetadata {
         let fingerprint: Data
         let fingerprintHex: String
         let resolvedAt: UInt64
+        let submissionDeadlineMilliseconds: Int64
         init(_ command: MessageSendOperationCommand, now: Date) throws {
             try self.init(Prepared(command), now: now)
         }
         init(_ prepared: Prepared, now: Date) throws {
             room = prepared.room; sender = prepared.sender; operation = prepared.operation
             fingerprint = prepared.fingerprint; fingerprintHex = prepared.fingerprintHex
+            submissionDeadlineMilliseconds = prepared.submissionDeadlineMilliseconds
             let milliseconds = now.timeIntervalSince1970 * 1000
             guard milliseconds.isFinite, milliseconds > 0, milliseconds < Double(Int64.max) else {
                 throw MessageOperationValidationError.invalidReceipt
@@ -52,18 +60,18 @@ enum SendSuccessMetadata {
     static var cte: String {
         let values: String
         if current.isEmpty {
-            values = "SELECT NULL::uuid,NULL::uuid,NULL::uuid,NULL::bytea,NULL::bigint WHERE false"
+            values = "SELECT NULL::uuid,NULL::uuid,NULL::uuid,NULL::bytea,NULL::bigint,NULL::bigint WHERE false"
         } else {
             var seen = Set<String>()
             let entries = current.filter { seen.insert("\($0.room):\($0.sender):\($0.operation)").inserted }
             values = "VALUES " + entries.map { entry in
                 let hex = entry.fingerprintHex
-                return "('\(entry.room)'::uuid,'\(entry.sender)'::uuid,'\(entry.operation)'::uuid,decode('\(hex)','hex'),\(entry.resolvedAt)::bigint)"
+                return "('\(entry.room)'::uuid,'\(entry.sender)'::uuid,'\(entry.operation)'::uuid,decode('\(hex)','hex'),\(entry.resolvedAt)::bigint,\(entry.submissionDeadlineMilliseconds)::bigint)"
             }.joined(separator: ",")
         }
         // UUIDs, fixed-length digests and validated integers only; never SQL
         // derived from client text. One indexed/hash join replaces per-row CASEs.
-        return ", send_operation_metadata(room_id,sender_id,client_message_id,operation_fingerprint,operation_resolved_at_ms) AS (\(values))"
+        return ", send_operation_metadata(room_id,sender_id,client_message_id,operation_fingerprint,operation_resolved_at_ms,submission_deadline_ms) AS (\(values))"
     }
     static let join = "LEFT JOIN send_operation_metadata metadata ON metadata.room_id=message.room_id AND metadata.sender_id=message.sender_user_id AND metadata.client_message_id=message.client_message_id"
 

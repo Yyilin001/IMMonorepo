@@ -614,10 +614,6 @@ private struct FanoutDeliveryRetryAccountingRow: Decodable {
         case maximumRetryCount = "maximum_retry_count"
     }
 }
-internal struct CapacityRow: Decodable {
-    let commandWindowUsed: Int
-    enum CodingKeys: String, CodingKey { case commandWindowUsed = "command_window_used" }
-}
 private struct PlanningCheckpointAssertionRow: Decodable {
     let state: String
     let afterUserID: String?

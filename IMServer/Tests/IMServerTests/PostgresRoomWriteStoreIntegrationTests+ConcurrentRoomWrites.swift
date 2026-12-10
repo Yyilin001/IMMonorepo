@@ -598,7 +598,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let now = Date(), targetUUID = UUID()
             let targetRoom = RoomID(uuid: targetUUID)
             try await seedAdditionalRoom(capacityClass: mode, roomID: targetUUID, shardID: "room-a", on: sql)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             func messageCount(_ room: UUID) async throws -> Int64 {
                 try #require(try await sql.raw("SELECT count(*) AS value FROM im.messages WHERE room_id = \(bind: room)").first(decoding: CountRow.self)).value
             }
@@ -705,7 +704,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             defer { try? FileManager.default.removeItem(at: root) }
             try await seedRoom(capacityClass: capacityClass, on: sql)
             let now = Date()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: now.addingTimeInterval(600))").run()
             let resource = try ConcurrentMediaResourceFixture(root: root, now: { now })
             let bytes = Data(repeating: 42, count: 42)
             let mediaIDs = [UUID(uuidString: "00000000-0000-0000-0000-00000000a202")!, UUID(uuidString: "00000000-0000-0000-0000-00000000a201")!]
@@ -1016,7 +1014,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withRoomWriteSchema { resources, sql in
             try await seedRoom(on: sql)
             let now = Date()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
             let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
             let profile = try CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 10, maxCommandsPerWindow: 10,
@@ -1074,9 +1071,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // The mapping to a target client ID is an acceptance fence, not
             // an expiring cache. A late replay must not generate a second send.
             let later = now.addingTimeInterval(IdempotencyPolicy.minimumServerRetention + 86_400)
-            // Keep admission available at the late retry, so a lost mapping
-            // exposes duplicate acceptance instead of an expired fixture lease.
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: later.addingTimeInterval(3_600))").run()
             let housekeeping = PostgresControlPlaneHousekeepingStore(database: resources.database(.psql))
             _ = try await housekeeping.purgeTerminal(now: later, retention: 60,
                 idempotencyRetention: IdempotencyPolicy.minimumServerRetention, limit: 1_024)
@@ -1272,11 +1266,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: otherRoom), 3, 10, \(bind: leaseUUID), 1)
+                    (room_id, eligible_member_count)
+                VALUES (\(bind: otherRoom), 3)
                 """).run()
-            try await sql.raw("UPDATE im.shard_admission_pools SET command_window_limit = 100, valid_until=clock_timestamp()+interval '10 minutes'").run()
-            try await sql.raw("UPDATE im.room_admission SET command_window_limit = 100").run()
             let profile = try CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 10, maxCommandsPerWindow: 100,
 
@@ -1391,13 +1383,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
             let owner = try UserID("00000000-0000-0000-0000-000000000001")
             let operationID = try GroupRoomOperationID("00000000-0000-0000-0000-00000000c001")
-            let lease = UUID(uuidString: "00000000-0000-0000-0000-00000000c002")!
             let now = Date(timeIntervalSince1970: 1_750_000_000)
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('hybrid-create-100k', 'hybrid-create-100k', \(bind: lease), 1, \(bind: now.addingTimeInterval(600)), 100_000)
-                """).run()
             let profileLimits = try RoomCapacityProfile(
                 maxEligibleMembers: 100_000,
                 maxCommandsPerWindow: 100_000,
@@ -1471,16 +1457,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
                 retryAfterSeconds: 1
             ))
-            let lease = UUID(uuidString: "00000000-0000-0000-0002-000000000001")!
             let firstUUID = UUID(uuidString: "00000000-0000-0000-0002-000000000002")!
             let secondUUID = UUID(uuidString: "00000000-0000-0000-0002-000000000003")!
             let first = try UserID(firstUUID.uuidString)
             let second = try UserID(secondUUID.uuidString)
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('reciprocal-shard', \(bind: profile.id), \(bind: lease), 1, \(bind: now.addingTimeInterval(600)), 100)
-                """).run()
             try await sql.raw("""
                 INSERT INTO im.public_user_profiles
                     (user_id, public_handle, display_name, revision, created_at, updated_at)

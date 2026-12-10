@@ -68,6 +68,18 @@ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.ac
 AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=to_regclass('{{schema}}.account_notification_outbox')
     AND i.indexrelid=to_regclass('{{schema}}.account_notification_outbox_expiry_idx') AND i.indisvalid AND i.indisready AND i.indpred IS NULL
     AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (created_at, user_id, source_event_id)')
+AND NOT EXISTS (SELECT 1 FROM (VALUES ('user_id','uuid','NO'),
+('source_event_id','uuid','NO'),
+('device_id','uuid','NO'),
+('endpoint_generation','uuid','NO'),
+('status','text','NO'),
+('delivered_at','timestamptz','NO')) AS required(name,type,nullable)
+    WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+        WHERE c.table_schema='{{schema}}' AND c.table_name='account_notification_deliveries' AND c.column_name=required.name
+          AND c.udt_name=required.type AND c.is_nullable=required.nullable))
+AND EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='{{schema}}' AND c.table_name='push_device_endpoints' AND c.column_name='pull_secret_digest'
+      AND c.udt_name='bytea' AND c.is_nullable='YES')
 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('{{schema}}.user_state_event_outbox')
     AND c.contype='c' AND c.convalidated AND pg_get_constraintdef(c.oid) LIKE '%room_head%')
 AND EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('{{schema}}.user_state_event_receipts')
@@ -224,9 +236,9 @@ AND EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
       AND t.tgname = 'message_edit_visibility_immutable' AND t.tgtype = 27
       AND t.tgenabled = 'O' AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
       AND p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = '{{schema}}')
-      AND p.proname = 'reject_immutable_row_mutation' AND p.provolatile = 'v'
-      AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') =
-        '{{sha256:reject_immutable_row_mutation}}') AS ok
+      AND p.proname = 'reject_message_edit_visibility_mutation' AND p.provolatile = 'v'
+      AND encode(sha256(convert_to(replace(p.prosrc, '{{schema}}.', 'im.'), 'UTF8')), 'hex') =
+        '{{sha256:reject_message_edit_visibility_mutation}}') AS ok
 
 -- @check room_operation_admissions.contract
 SELECT NOT EXISTS(SELECT 1 FROM (VALUES ('domain','text'),('actor_user_id','uuid'),('operation_id','uuid'),('room_id','uuid'),('kind','text'),('admission','jsonb')) expected(name,type)
@@ -367,7 +379,7 @@ SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='{{sc
 
 -- @check message_send_completions.contract
 SELECT NOT EXISTS (
-    SELECT 1 FROM (VALUES ('operation_fingerprint','bytea'),('operation_resolved_at_ms','int8'),('rejection_code','text')) expected(name,type)
+    SELECT 1 FROM (VALUES ('operation_fingerprint','bytea'),('operation_resolved_at_ms','int8'),('rejection_code','text'),('submission_deadline','timestamptz')) expected(name,type)
     LEFT JOIN information_schema.columns actual ON actual.table_schema='{{schema}}'
         AND actual.table_name='message_send_completions' AND actual.column_name=expected.name
         AND actual.udt_name=expected.type
@@ -375,9 +387,9 @@ SELECT NOT EXISTS (
   AND (SELECT count(*) = 5 FROM information_schema.columns
     WHERE table_schema='{{schema}}' AND table_name='message_send_completions' AND is_nullable='YES'
       AND column_name IN ('message_id','event_id','room_sequence','timeline_sequence','accepted_membership_revision'))
-  AND (SELECT count(*) = 2 FROM pg_constraint
+  AND (SELECT count(*) = 3 FROM pg_constraint
     WHERE conrelid=to_regclass('{{schema}}.message_send_completions') AND convalidated AND NOT condeferrable
-      AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check'))
+      AND conname IN ('message_send_completions_result_check','message_send_completions_rejection_code_check','message_send_completions_submission_deadline_finite'))
   AND to_regclass('{{schema}}.message_send_operation_receipts') IS NULL
   AND to_regclass('{{schema}}.messages_room_sender_client_key') IS NULL
   AND EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid
@@ -392,6 +404,11 @@ SELECT NOT EXISTS (
         AND pg_get_indexdef(i.indexrelid,2,true)='room_id'
         AND pg_get_indexdef(i.indexrelid,3,true)='room_sequence'
         AND pg_get_expr(i.indpred,i.indrelid)='(rejection_code IS NULL)')
+  AND to_regclass('{{schema}}.message_send_completions_archival_idx') IS NOT NULL
+  AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_partitioned_table pt ON pt.partrelid=c.oid
+      WHERE c.oid=to_regclass('{{schema}}.message_send_completions_archive') AND c.relkind='p' AND pt.partstrat='r')
+  AND to_regprocedure('{{schema}}.ensure_send_completion_archive_partition(timestamp with time zone)') IS NOT NULL
+  AND to_regprocedure('{{schema}}.drop_expired_send_completion_archive_partitions(timestamp with time zone)') IS NOT NULL
   AND to_regprocedure('{{schema}}.room_dispatch_head(uuid)') IS NOT NULL
   AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('{{schema}}.message_send_completions')
     AND tgname='message_send_completions_immutable' AND tgenabled='O' AND NOT tgisinternal AND tgtype=27) AS ok
@@ -903,8 +920,18 @@ SELECT
     AND NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = '{{schema}}'
-          AND table_name IN ('room_admission', 'shard_admission_pools')
-          AND column_name IN ('fanout_window_limit', 'fanout_window_used', 'max_outstanding_fanout_units', 'outstanding_fanout_units', 'max_outstanding_plans', 'outstanding_plans')
+          AND table_name = 'room_admission'
+          AND column_name NOT IN ('room_id', 'eligible_member_count')
+    )
+    AND (
+        SELECT count(*) = 2
+        FROM information_schema.columns
+        WHERE table_schema = '{{schema}}'
+          AND table_name = 'room_admission'
+          AND (column_name, udt_name, is_nullable) IN (
+              ('room_id', 'uuid', 'NO'),
+              ('eligible_member_count', 'int8', 'NO')
+          )
     )
     -- 保留裁剪的下界也必须存在：缺了它，客户端无法判断历史是否被裁剪过，
     -- 也就无法避免"静默少几条"。
@@ -1453,7 +1480,7 @@ SELECT
     ) IS NOT NULL
     AND to_regclass(
         '{{schema}}.device_refresh_token_history_expiry_idx'
-    ) IS NOT NULL AS exists
+    ) IS NOT NULL AS ok
 FROM information_schema.columns
 WHERE table_schema = '{{schema}}'
   AND table_name = 'device_refresh_token_history'
@@ -1608,7 +1635,7 @@ SELECT
           AND index_record.indnkeyatts=3 AND index_record.indnatts=3 AND index_record.indrelid=to_regclass('{{schema}}.messages')
           AND pg_get_indexdef(index_record.indexrelid,1,true)='((timeline_sequence / 64 % 4::bigint)::smallint)'
           AND pg_get_indexdef(index_record.indexrelid,2,true)='room_id' AND pg_get_indexdef(index_record.indexrelid,3,true)='timeline_sequence'
-    ) AS exists
+    ) AS ok
 FROM information_schema.columns
 WHERE table_schema = '{{schema}}'
   AND table_name = 'messages'
@@ -1621,7 +1648,7 @@ SELECT COUNT(*) = 3
             'user_sync_log_snapshot_v8_projection',
             'user_sync_log_enqueue_wake'
         )
-    ) = 3 AS exists
+    ) = 3 AS ok
 FROM pg_trigger AS trigger_record
 JOIN pg_class AS relation
   ON relation.oid = trigger_record.tgrelid
@@ -1704,5 +1731,28 @@ AND encode(sha256(convert_to(replace(p.prosrc,'{{schema}}' || '.', 'im.'),'UTF8'
 ) AS ok
 
 -- @check realtime_partition_leases[fixed-seed]
-SELECT count(*) = 256 AND min(partition_id) = 0 AND max(partition_id) = 255 AS exists
+SELECT count(*) = 256 AND min(partition_id) = 0 AND max(partition_id) = 255 AS ok
 FROM {{schema}}.realtime_partition_leases
+
+-- @check room_core_writer[lease-authority]
+SELECT NOT EXISTS (
+    SELECT 1 FROM (VALUES
+        ('room_core_writer','singleton','bool','NO'),
+        ('room_core_writer','epoch','int8','NO'),
+        ('room_core_writer','host_id','text','YES'),
+        ('room_core_writer','incarnation','uuid','YES'),
+        ('room_core_writer','backend_pid','int4','YES'),
+        ('room_core_writer','backend_start','text','YES'),
+        ('room_core_writer','lease_expires_at','timestamptz','YES'),
+        ('room_core_writer','updated_at','timestamptz','NO')
+    ) AS expected(table_name,column_name,udt_name,is_nullable)
+    LEFT JOIN information_schema.columns actual ON actual.table_schema='{{schema}}'
+        AND (actual.table_name,actual.column_name,actual.udt_name,actual.is_nullable)=
+            (expected.table_name,expected.column_name,expected.udt_name,expected.is_nullable)
+    WHERE actual.column_name IS NULL
+) AND EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid=to_regclass('{{schema}}.room_core_writer')
+      AND conname='room_core_writer_lease_state_check' AND convalidated
+      AND pg_get_constraintdef(oid) LIKE '%lease_expires_at IS NOT NULL%'
+) AS ok

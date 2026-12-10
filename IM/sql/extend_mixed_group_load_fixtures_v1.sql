@@ -73,20 +73,6 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'one or more mixed-group v1 extension IDs already exist';
     END IF;
-
-    IF EXISTS (
-        SELECT 1
-        FROM im_mixed_group_extension_specs AS fixture
-        LEFT JOIN im.shard_admission_pools AS pool
-          ON pool.room_shard_id = fixture.room_shard_id
-         AND pool.capacity_profile_id = (
-             SELECT capacity_profile_id
-             FROM im_mixed_group_extension_config
-         )
-        WHERE pool.lease_id IS NULL OR pool.valid_until <= now()
-    ) THEN
-        RAISE EXCEPTION 'a required shard admission lease is missing or expired';
-    END IF;
 END
 $guard$;
 
@@ -117,12 +103,9 @@ WHERE source.room_id = '00000000-0000-4000-8000-000000002710'
   AND source.left_revision IS NULL;
 
 INSERT INTO im.room_admission
-    (room_id, eligible_member_count, command_window_limit, command_window_used, shard_lease_id, shard_lease_generation)
-SELECT fixture.room_id, 10000, pool.command_window_limit, 0, pool.lease_id, pool.generation
-FROM im_mixed_group_extension_specs AS fixture
-JOIN im.shard_admission_pools AS pool
-  ON pool.room_shard_id = fixture.room_shard_id
- AND pool.capacity_profile_id = :'capacity_profile_id';
+    (room_id, eligible_member_count)
+SELECT fixture.room_id, 10000
+FROM im_mixed_group_extension_specs AS fixture;
 
 DO $verify$
 BEGIN

@@ -72,20 +72,80 @@ public struct MessageSendOperationReceipt:Equatable,Codable,Sendable {
         try self.init(identity:v.decode(OperationIdentity.self,forKey:.identity),fingerprint:v.decode(OperationFingerprint.self,forKey:.fingerprint),outcome:v.decode(MessageSendOperationTerminalOutcome.self,forKey:.outcome),resolvedAtMilliseconds:v.decode(UInt64.self,forKey:.resolvedAtMilliseconds))
     }
 }
+/// Server-enforced submission and result-reconciliation time window for send operations.
+///
+/// Bounding both first submission and post-deadline recovery/closure allows completed send records
+/// older than the retention window to be moved into range-partitioned archive storage and detached
+/// without allowing stale offline replays to re-execute or pollute the hot completion index.
+public enum MessageSendSubmissionWindow {
+    /// Maximum future horizon permitted on a fresh submission (`24 hours`).
+    public static let maximumFirstSubmissionHorizonMilliseconds: UInt64 = 86_400_000
+    /// Server-guaranteed active reconciliation window after `firstSubmissionDeadlineMilliseconds` (`14 days`).
+    public static let maximumRecoveryRetentionMilliseconds: UInt64 = 14 * 86_400_000
+    /// Default hot-table retention before archival rotation (`15 days`, covering 24h submission + 14d recovery).
+    public static let defaultHotArchivalRetentionSeconds: TimeInterval = 15 * 86_400
+    /// Minimum permitted hot-table retention before archival rotation (`15 days`).
+    public static let minimumHotArchivalRetentionSeconds: TimeInterval = 15 * 86_400
+
+    public static func isWithinFirstSubmissionHorizon(
+        firstSubmissionDeadlineMilliseconds: UInt64,
+        nowMilliseconds: UInt64
+    ) -> Bool {
+        firstSubmissionDeadlineMilliseconds > nowMilliseconds
+            && firstSubmissionDeadlineMilliseconds - nowMilliseconds <= maximumFirstSubmissionHorizonMilliseconds
+    }
+
+    public static func isPastRecoveryRetention(
+        firstSubmissionDeadlineMilliseconds: UInt64,
+        nowMilliseconds: UInt64
+    ) -> Bool {
+        nowMilliseconds > firstSubmissionDeadlineMilliseconds
+            && nowMilliseconds - firstSubmissionDeadlineMilliseconds > maximumRecoveryRetentionMilliseconds
+    }
+}
+
 public struct MessageSendOperationRecoveryRequest:Equatable,Codable,Sendable {
     public let identity:OperationIdentity
     public let fingerprint:OperationFingerprint
     public let domainFingerprint:SendMessageFingerprint
     public let action: OperationRecoveryRequest.Action
-    public init(identity:OperationIdentity,fingerprint:OperationFingerprint,domainFingerprint:SendMessageFingerprint,
-                action: OperationRecoveryRequest.Action = .query) throws {
+    public let firstSubmissionDeadlineMilliseconds: UInt64?
+    public init(
+        identity:OperationIdentity,
+        fingerprint:OperationFingerprint,
+        domainFingerprint:SendMessageFingerprint,
+        action: OperationRecoveryRequest.Action = .query,
+        firstSubmissionDeadlineMilliseconds: UInt64? = nil
+    ) throws {
         guard identity.kind == .sendMessage else { throw MessageOperationValidationError.invalidKind }
-        self.identity=identity;self.fingerprint=fingerprint;self.domainFingerprint=domainFingerprint;self.action=action
+        if let firstSubmissionDeadlineMilliseconds {
+            try validateMessageOperationDeadline(firstSubmissionDeadlineMilliseconds)
+        }
+        self.identity=identity
+        self.fingerprint=fingerprint
+        self.domainFingerprint=domainFingerprint
+        self.action=action
+        self.firstSubmissionDeadlineMilliseconds=firstSubmissionDeadlineMilliseconds
     }
-    private enum CodingKeys:String,CodingKey { case identity,fingerprint,domainFingerprint,action }
+    public var hasMatchingDeadlineFingerprint: Bool {
+        guard let deadline = firstSubmissionDeadlineMilliseconds else { return true }
+        let expected = OperationFingerprint(
+            messageSendIdentity: identity.storageKey,
+            domain: domainFingerprint,
+            deadline: deadline
+        )
+        return expected == fingerprint
+    }
+    private enum CodingKeys:String,CodingKey { case identity,fingerprint,domainFingerprint,action,firstSubmissionDeadlineMilliseconds }
     public init(from decoder:any Decoder) throws {
         let v=try decoder.container(keyedBy:CodingKeys.self)
-        try self.init(identity:v.decode(OperationIdentity.self,forKey:.identity),fingerprint:v.decode(OperationFingerprint.self,forKey:.fingerprint),domainFingerprint:v.decode(SendMessageFingerprint.self,forKey:.domainFingerprint),action:v.decode(OperationRecoveryRequest.Action.self,forKey:.action))
+        try self.init(
+            identity:v.decode(OperationIdentity.self,forKey:.identity),
+            fingerprint:v.decode(OperationFingerprint.self,forKey:.fingerprint),
+            domainFingerprint:v.decode(SendMessageFingerprint.self,forKey:.domainFingerprint),
+            action:v.decode(OperationRecoveryRequest.Action.self,forKey:.action),
+            firstSubmissionDeadlineMilliseconds:v.decodeIfPresent(UInt64.self,forKey:.firstSubmissionDeadlineMilliseconds)
+        )
     }
 }
 public enum MessageSendOperationRecoveryResult:Equatable,Codable,Sendable {

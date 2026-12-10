@@ -110,14 +110,31 @@ public struct MessageMutationRecoveryRequest:Equatable,Codable,Sendable {
     public let identity:OperationIdentity
     public let fingerprint:OperationFingerprint
     public let action:OperationRecoveryRequest.Action
-    public init(identity:OperationIdentity,fingerprint:OperationFingerprint,action:OperationRecoveryRequest.Action) throws {
+    public let firstSubmissionDeadlineMilliseconds: UInt64?
+    public init(
+        identity:OperationIdentity,
+        fingerprint:OperationFingerprint,
+        action:OperationRecoveryRequest.Action,
+        firstSubmissionDeadlineMilliseconds: UInt64? = nil
+    ) throws {
         guard identity.kind == .editMessage || identity.kind == .withdrawMessage else { throw MessageOperationValidationError.invalidKind }
-        self.identity=identity;self.fingerprint=fingerprint;self.action=action
+        if let firstSubmissionDeadlineMilliseconds {
+            try validateMessageOperationDeadline(firstSubmissionDeadlineMilliseconds)
+        }
+        self.identity=identity
+        self.fingerprint=fingerprint
+        self.action=action
+        self.firstSubmissionDeadlineMilliseconds=firstSubmissionDeadlineMilliseconds
     }
-    private enum CodingKeys:String,CodingKey { case identity,fingerprint,action }
+    private enum CodingKeys:String,CodingKey { case identity,fingerprint,action,firstSubmissionDeadlineMilliseconds }
     public init(from decoder:any Decoder) throws {
         let v=try decoder.container(keyedBy:CodingKeys.self)
-        try self.init(identity:v.decode(OperationIdentity.self,forKey:.identity),fingerprint:v.decode(OperationFingerprint.self,forKey:.fingerprint),action:v.decode(OperationRecoveryRequest.Action.self,forKey:.action))
+        try self.init(
+            identity:v.decode(OperationIdentity.self,forKey:.identity),
+            fingerprint:v.decode(OperationFingerprint.self,forKey:.fingerprint),
+            action:v.decode(OperationRecoveryRequest.Action.self,forKey:.action),
+            firstSubmissionDeadlineMilliseconds:v.decodeIfPresent(UInt64.self,forKey:.firstSubmissionDeadlineMilliseconds)
+        )
     }
 }
 public enum MessageMutationRecoveryResult:Equatable,Codable,Sendable {

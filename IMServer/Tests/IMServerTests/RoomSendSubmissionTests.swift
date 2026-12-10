@@ -56,7 +56,7 @@ import Testing
         let roomA = UUID(), roomB = UUID(), fingerprint = try command().command.fingerprint
         func row(_ room: UUID, _ pos: Int64, _ timeline: Int64, revision: Int64 = 2) -> PlainRoomLogMessageInput {
             .init(ordinal: 0, roomID: room, messageID: UUID(), eventID: UUID(), senderID: UUID(), clientMessageID: UUID(),
-                  persistsRoomAdmission: false, roomSequence: pos, timelineSequence: timeline, commandWindowUsed: 0,
+                  roomSequence: pos, timelineSequence: timeline,
                   text: "a", entities: [], replyToMessageID: nil, forwardedFromMessageID: nil, forwardedFromUserID: nil,
                   membershipRevision: revision, fingerprint: fingerprint, createdAtPostgresMicroseconds: 1)
         }

@@ -76,7 +76,6 @@ enum RoomWriteScalarPersistencePath {
                 replyToMessageID: replyToMessageID,
                 forwardedFromMessageID: forwardedFromMessageID,
                 forwardedFromUserID: forwardedFromUserID,
-                persistsRoomAdmission: true,
                 contentReviewMode: contentReviewMode,
                 sql: sql
             )
@@ -90,9 +89,9 @@ enum RoomWriteScalarPersistencePath {
         try await sql.raw("""
             WITH message_insert AS (
             INSERT INTO im.messages
-                (message_id, room_id, room_sequence, timeline_sequence, sender_user_id, client_message_id, text_body, rich_entities, reply_to_message_id, forwarded_from_message_id, forwarded_from_user_id, created_at)
+                (message_id, room_id, room_sequence, timeline_sequence, sender_user_id, client_message_id, text_body, rich_entities, reply_to_message_id, forwarded_from_message_id, forwarded_from_user_id, created_at, accepted_event_id, accepted_membership_revision)
             VALUES
-                (\(bind: messageID), \(bind: roomID), \(bind: roomSequence), \(bind: timelineSequence), \(bind: senderID), \(bind: clientMessageID), \(bind: message.text), \(bind: entitiesJSON)::jsonb, NULLIF(\(bind: replyToMessageID), '')::uuid, \(bind: forwardedFromMessageID), \(bind: forwardedFromUserID), \(bind: message.createdAt))
+                (\(bind: messageID), \(bind: roomID), \(bind: roomSequence), \(bind: timelineSequence), \(bind: senderID), \(bind: clientMessageID), \(bind: message.text), \(bind: entitiesJSON)::jsonb, NULLIF(\(bind: replyToMessageID), '')::uuid, \(bind: forwardedFromMessageID), \(bind: forwardedFromUserID), \(bind: message.createdAt), \(bind: eventID), \(bind: room.membershipRevision))
             RETURNING *
             )
             \(sendCompletionCTE(fingerprint: command.fingerprint, eventID: eventID,
@@ -174,12 +173,10 @@ enum RoomWriteScalarPersistencePath {
         replyToMessageID: String,
         forwardedFromMessageID: UUID?,
         forwardedFromUserID: UUID?,
-        persistsRoomAdmission: Bool,
         contentReviewMode: ContentReviewMode,
         sql: any SQLDatabase
     ) async throws {
         let message = writeSet.acceptedMessage
-        let admission = writeSet.nextRoomState.admission
         // 负载测试中最常见的是普通私聊消息。为审核、媒体和提及保留下方完整路径，
         // 但不要让普通消息执行三条空的数据修改 CTE，
         // 也不要重写在私聊房间日志模式下不会变化的房间准入字段。
@@ -197,12 +194,10 @@ enum RoomWriteScalarPersistencePath {
                 clientMessageID: clientMessageID,
                 roomSequence: roomSequence,
                 timelineSequence: timelineSequence,
-                commandWindowUsed: admission.commandWindow.used,
                 entitiesJSON: entitiesJSON,
                 replyToMessageID: replyToMessageID,
                 forwardedFromMessageID: forwardedFromMessageID,
                 forwardedFromUserID: forwardedFromUserID,
-                persistsRoomAdmission: persistsRoomAdmission,
                 sql: sql
             )
             return
@@ -223,13 +218,14 @@ enum RoomWriteScalarPersistencePath {
                 INSERT INTO im.messages
                     (message_id, room_id, room_sequence, timeline_sequence, sender_user_id,
                      client_message_id, text_body, rich_entities, reply_to_message_id,
-                     forwarded_from_message_id, forwarded_from_user_id, created_at)
+                     forwarded_from_message_id, forwarded_from_user_id, created_at,
+                     accepted_event_id, accepted_membership_revision)
                 SELECT \(bind: messageID), admission_gate.room_id, \(bind: roomSequence),
                        \(bind: timelineSequence), \(bind: senderID), \(bind: clientMessageID),
                        \(bind: message.text), \(bind: entitiesJSON)::jsonb,
                        NULLIF(\(bind: replyToMessageID), '')::uuid,
                        \(bind: forwardedFromMessageID), \(bind: forwardedFromUserID),
-                       \(bind: message.createdAt)
+                       \(bind: message.createdAt), \(bind: eventID), \(bind: room.membershipRevision)
                 FROM admission_gate
                 RETURNING *
             ), review_insert AS (
@@ -315,12 +311,10 @@ enum RoomWriteScalarPersistencePath {
         clientMessageID: UUID,
         roomSequence: Int64,
         timelineSequence: Int64,
-        commandWindowUsed: Int,
         entitiesJSON: String,
         replyToMessageID: String,
         forwardedFromMessageID: UUID?,
         forwardedFromUserID: UUID?,
-        persistsRoomAdmission: Bool,
         sql: any SQLDatabase
     ) async throws {
         let replyToMessageUUID: UUID?
@@ -340,10 +334,8 @@ enum RoomWriteScalarPersistencePath {
                 eventID: eventID,
                 senderID: senderID,
                 clientMessageID: clientMessageID,
-                persistsRoomAdmission: persistsRoomAdmission,
                 roomSequence: roomSequence,
                 timelineSequence: timelineSequence,
-                commandWindowUsed: commandWindowUsed,
                 text: message.text,
                 entities: message.entities,
                 replyToMessageID: replyToMessageUUID,

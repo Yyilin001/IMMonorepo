@@ -94,20 +94,6 @@ BEGIN
     IF EXISTS (
         SELECT 1
         FROM im_mixed_group_fixture_specs AS fixture
-        LEFT JOIN im.shard_admission_pools AS pool
-          ON pool.room_shard_id = fixture.room_shard_id
-         AND pool.capacity_profile_id = (
-             SELECT capacity_profile_id
-             FROM im_mixed_group_fixture_config
-         )
-        WHERE pool.lease_id IS NULL OR pool.valid_until <= now()
-    ) THEN
-        RAISE EXCEPTION 'a required shard admission lease is missing or expired';
-    END IF;
-
-    IF EXISTS (
-        SELECT 1
-        FROM im_mixed_group_fixture_specs AS fixture
         JOIN im.rooms AS room USING (room_id)
     ) THEN
         RAISE EXCEPTION 'mixed-group v1 room IDs already exist; use a fresh fixture version';
@@ -179,12 +165,9 @@ JOIN im_mixed_group_member_pool AS member
   ON member.ordinal <= fixture.member_count;
 
 INSERT INTO im.room_admission
-    (room_id, eligible_member_count, command_window_limit, command_window_used, shard_lease_id, shard_lease_generation)
-SELECT fixture.room_id, fixture.member_count, pool.command_window_limit, 0, pool.lease_id, pool.generation
-FROM im_mixed_group_fixture_specs AS fixture
-JOIN im.shard_admission_pools AS pool
-  ON pool.room_shard_id = fixture.room_shard_id
- AND pool.capacity_profile_id = :'capacity_profile_id';
+    (room_id, eligible_member_count)
+SELECT fixture.room_id, fixture.member_count
+FROM im_mixed_group_fixture_specs AS fixture;
 
 COMMIT;
 

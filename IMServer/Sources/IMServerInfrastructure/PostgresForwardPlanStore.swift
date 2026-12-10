@@ -9,17 +9,19 @@ extension ForwardPlanService {
     public init(
         store: PostgresForwardPlanStore,
         port: OwnerAwareForwardPlanPort,
+        wakeSignal: ForwardPlanWakeSignal? = nil,
         clock: @escaping @Sendable () -> Date = Date.init
     ) {
-        self.init(store: store as any ForwardPlanStoring, port: port, clock: clock)
+        self.init(store: store as any ForwardPlanStoring, port: port, wakeSignal: wakeSignal, clock: clock)
     }
 
     public init(
         store: PostgresForwardPlanStore,
         reconcile: @escaping @Sendable (UserID, ForwardMessagesCommand, Bool) async throws -> [ForwardPlanItemResult]?,
+        wakeSignal: ForwardPlanWakeSignal? = nil,
         clock: @escaping @Sendable () -> Date = Date.init
     ) {
-        self.init(store: store as any ForwardPlanStoring, reconcile: reconcile, clock: clock)
+        self.init(store: store as any ForwardPlanStoring, reconcile: reconcile, wakeSignal: wakeSignal, clock: clock)
     }
 }
 

@@ -20,7 +20,6 @@ struct GatewayMaintenanceAssembly {
     let mediaRetentionWorker: MediaRetentionWorker
     let roomMaintenanceWorker: RoomActorMaintenanceWorker
     let controlPlaneHousekeepingWorker: ControlPlaneHousekeepingWorker
-    let pushWakeWorker: PushWakeWorker?
     let accountNotificationWorker: AccountNotificationWorker
 
     /// 将维护库与房间归属库的处理器接到同一组后台依赖中。
@@ -73,44 +72,27 @@ struct GatewayMaintenanceAssembly {
             store: PostgresControlPlaneHousekeepingStore(database: maintenanceDatabase),
             idempotencyRetention: TimeInterval(configuration.idempotencyRetentionSeconds)
         )
-        let pushWakeWorker: PushWakeWorker?
-        let roomRouter = PostgresRoomShardRouter(database: maintenanceDatabase)
-        let roomShardID = configuration.fixedStorage.room.shardID
+        let accountNotificationDeliverer: (any AccountNotificationDelivering)?
         switch configuration.push {
         case .disabled:
-            pushWakeWorker = nil
+            accountNotificationDeliverer = nil
         case .apns(let pushConfiguration):
             let authorizer = try APNSJWTAuthorizer(
                 teamID: pushConfiguration.teamID,
                 keyID: pushConfiguration.keyID,
                 privateKeyRawBase64: pushConfiguration.privateKeyRawBase64
             )
-            let provider = try APNSPushWakeProvider(
-                endpointStore: PostgresPushDeviceEndpointStore(
-                    database: maintenanceDatabase,
-                    envelopeKey: pushConfiguration.endpointEnvelopeKey
-                ),
-                httpClient: URLSessionPushHTTPClient(),
+            let endpointStore = PostgresPushDeviceEndpointStore(
+                database: maintenanceDatabase,
+                envelopeKey: pushConfiguration.endpointEnvelopeKey
+            )
+            let pushHTTPClient = URLSessionPushHTTPClient()
+            accountNotificationDeliverer = try APNSAccountNotificationDeliverer(
+                database: maintenanceDatabase,
+                endpointStore: endpointStore,
+                httpClient: pushHTTPClient,
                 authorizer: authorizer,
                 topic: pushConfiguration.topic
-            )
-            pushWakeWorker = .init(
-                store: PostgresPushWakeStore(
-                    database: maintenanceDatabase,
-                    conversationMuted: { roomID, userID, now in
-                        let route = try await roomRouter.route(for: RoomID(roomID.uuidString))
-                        guard route.shardID == roomShardID,
-                              let sql = maintenanceDatabase as? any SQLDatabase else {
-                            throw RoomWriteStoreError.corruptPersistenceState
-                        }
-                        return try await sql.raw("""
-                            SELECT EXISTS (SELECT 1 FROM im.user_room_preferences
-                                WHERE room_id = \(bind: roomID) AND user_id = \(bind: userID)
-                                  AND mute_until > \(bind: now)) AS muted
-                            """).first(decoding: GatewayPushMuteRow.self)?.muted == true
-                    }
-                ),
-                provider: provider
             )
         }
         return .init(
@@ -121,10 +103,10 @@ struct GatewayMaintenanceAssembly {
             mediaRetentionWorker: mediaRetentionWorker,
             roomMaintenanceWorker: roomMaintenanceWorker,
             controlPlaneHousekeepingWorker: controlPlaneHousekeepingWorker,
-            pushWakeWorker: pushWakeWorker,
-            accountNotificationWorker: AccountNotificationWorker(store: PostgresAccountNotificationStore(database: maintenanceDatabase))
+            accountNotificationWorker: AccountNotificationWorker(
+                store: PostgresAccountNotificationStore(database: maintenanceDatabase),
+                delivery: accountNotificationDeliverer
+            )
         )
     }
 }
-
-private struct GatewayPushMuteRow: Decodable { let muted: Bool }

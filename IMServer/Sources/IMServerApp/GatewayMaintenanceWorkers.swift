@@ -20,9 +20,6 @@ extension GatewayBackgroundWorkers {
         let logger = self.logger
         let revocations = deviceRevocationWorker
 
-        workers.startPolling("revoked_device_projection_cleanup", interval: configuration.workerPollIntervalMilliseconds, logger: logger) { _ in
-            try await maintenance.revokedDeviceProjectionCleanupWorker.runOnce(limit: configuration.workerBatchSize) > 0
-        }
         let backlogCadence = BoundedBusyDrainCadence(
             minimumIdleIntervalMilliseconds: configuration.backlogMaintenanceIdlePollIntervalMilliseconds,
             maximumConsecutiveBusyPasses: configuration.backlogMaintenanceMaximumConsecutiveBusyPasses,
@@ -43,6 +40,9 @@ extension GatewayBackgroundWorkers {
             while !Task.isCancelled {
                 do {
                     let limit = configuration.workerBatchSize
+                    let revokedProjections = try await maintenanceStep("revoked_device_projection_cleanup", logger: logger) {
+                        try await maintenance.revokedDeviceProjectionCleanupWorker.runOnce(limit: limit) > 0
+                    }
                     let security = try await maintenanceStep("profile_security_invalidation", logger: logger) {
                         let report = try await maintenance.profileSecurityInvalidationWorker.runOnce(limit: limit)
                         return report.claimedUpdateCount > 0 || report.projectedRecipientCount > 0 || report.completedUpdateCount > 0
@@ -60,7 +60,7 @@ extension GatewayBackgroundWorkers {
                         try await maintenance.runScheduled(configuration: configuration, logger: logger)
                         nextMaintenanceAt = maintenanceCadence.nextScheduledAt(after: now)
                     }
-                    try await sleep(for: cadence.delayAfterPass(didWork: security == true || receipts == true || revoked == true))
+                    try await sleep(for: cadence.delayAfterPass(didWork: revokedProjections == true || security == true || receipts == true || revoked == true))
                 } catch { return }
             }
         }

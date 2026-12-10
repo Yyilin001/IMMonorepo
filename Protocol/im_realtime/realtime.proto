@@ -460,6 +460,7 @@ message MessageSendOperationRecover {
   MessageSendOperationFingerprint fingerprint = 2;
   MessageSendOperationFingerprint domain_fingerprint = 3;
   Action action = 5;
+  uint64 first_submission_deadline_ms = 6;
 }
 
 message MessageSendOperationAcceptance {

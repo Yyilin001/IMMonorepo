@@ -15,9 +15,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         let group = kind == "group"
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, groupRoom in
             let now = Date(), profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 64)
-            for sql in [controlSQL, ownerSQL] {
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
-            }
             let room: RoomID
             if group { room = groupRoom }
             else {

@@ -152,6 +152,9 @@ public struct AuthenticatedAccountRateLimitMiddleware: Middleware, Sendable {
         if path == "/api/push-endpoint" || path.hasPrefix("/api/push-endpoint/") {
             return ("push", request.method == .get ? 1 : 3)
         }
+        if path == "/api/push-notifications/resolve" {
+            return ("push", 2)
+        }
         if path == "/api/public-identities/resolve" { return nil }
         if path.hasPrefix("/api/public-identities/") { return ("public-identities", 1) }
         return ("account", 1)

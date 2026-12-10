@@ -44,8 +44,7 @@ enum PlainDirectRoomLogPreflight {
                 senderID: item.senderID,
                 clientMessageID: try directPreflightUUID(item.request.command.clientMessageID),
                 nowPostgresMicroseconds: try roomWritePostgresMicroseconds(item.request.now),
-                cachedDirectPolicy: item.cachedDirectPolicy,
-                usesRoomAdmissionCredits: item.usesRoomAdmissionCredits
+                cachedDirectPolicy: item.cachedDirectPolicy
             )
         }
         let inputJSON = try roomWriteJSON(input)
@@ -256,8 +255,7 @@ enum PlainDirectRoomLogPreflight {
                        input.cached_recipient_policy_revision,
                        input.cached_recipient_is_active,
                        input.cached_blocked, input.cached_is_friend,
-                       input.cached_allows_strangers,
-                       input.uses_room_admission_credits
+                       input.cached_allows_strangers
                 FROM jsonb_to_recordset(\(bind: inputJSON)::jsonb) AS input(
                     ordinal integer,
                     room_id uuid,
@@ -271,8 +269,7 @@ enum PlainDirectRoomLogPreflight {
                     cached_recipient_is_active boolean,
                     cached_blocked boolean,
                     cached_is_friend boolean,
-                    cached_allows_strangers boolean,
-                    uses_room_admission_credits boolean
+                    cached_allows_strangers boolean
                 )
                 -- The JSON is generated from exactly input.count requests.
                 -- Expose that bound to the planner instead of its SRF estimate
@@ -287,7 +284,7 @@ enum PlainDirectRoomLogPreflight {
                        input.cached_recipient_is_active,
                        input.cached_blocked, input.cached_is_friend,
                        input.cached_allows_strangers,
-                       input.uses_room_admission_credits, room.room_kind,
+                       room.room_kind,
                        room.room_shard_id, room.room_sequence,
                        room.timeline_sequence, room.membership_revision,
                        room.capacity_profile_id, room.capacity_class,
@@ -381,7 +378,6 @@ private struct PlainDirectRoomLogBatchPreflightInput: Encodable {
     let cachedBlocked: Bool?
     let cachedIsFriend: Bool?
     let cachedAllowsStrangers: Bool?
-    let usesRoomAdmissionCredits: Bool
 
     init(
         ordinal: Int,
@@ -389,8 +385,7 @@ private struct PlainDirectRoomLogBatchPreflightInput: Encodable {
         senderID: UUID,
         clientMessageID: UUID,
         nowPostgresMicroseconds: Int64,
-        cachedDirectPolicy: DirectSendPolicyCache.Entry?,
-        usesRoomAdmissionCredits: Bool
+        cachedDirectPolicy: DirectSendPolicyCache.Entry?
     ) {
         self.ordinal = ordinal
         self.roomID = roomID
@@ -405,7 +400,6 @@ private struct PlainDirectRoomLogBatchPreflightInput: Encodable {
         cachedBlocked = cachedDirectPolicy?.blocked
         cachedIsFriend = cachedDirectPolicy?.isFriend
         cachedAllowsStrangers = cachedDirectPolicy?.allowsStrangers
-        self.usesRoomAdmissionCredits = usesRoomAdmissionCredits
     }
 
     enum CodingKeys: String, CodingKey {
@@ -422,7 +416,6 @@ private struct PlainDirectRoomLogBatchPreflightInput: Encodable {
         case cachedBlocked = "cached_blocked"
         case cachedIsFriend = "cached_is_friend"
         case cachedAllowsStrangers = "cached_allows_strangers"
-        case usesRoomAdmissionCredits = "uses_room_admission_credits"
     }
 }
 

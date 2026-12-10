@@ -22,6 +22,7 @@ func sendCompletionCTE(
              fingerprint_version, request_fingerprint, message_id, event_id,
              room_sequence, timeline_sequence, accepted_membership_revision,
              group_capacity_class, direct_recipient_user_id, created_at,
+             submission_deadline,
              dispatch_mentioned_user_ids, dispatch_mentions_everyone,
              operation_fingerprint, operation_resolved_at_ms)
         SELECT message.room_id, message.sender_user_id, message.client_message_id,
@@ -32,6 +33,12 @@ func sendCompletionCTE(
                CASE WHEN pair.lower_user_id = message.sender_user_id THEN pair.higher_user_id
                     WHEN pair.higher_user_id = message.sender_user_id THEN pair.lower_user_id END,
                message.created_at,
+               CASE WHEN metadata.submission_deadline_ms IS NOT NULL THEN
+                        (TIMESTAMPTZ '1970-01-01 00:00:00+00'
+                         + (metadata.submission_deadline_ms / 86400000) * INTERVAL '1 day'
+                         + (metadata.submission_deadline_ms % 86400000) * INTERVAL '1 millisecond')
+                    ELSE message.created_at + INTERVAL '24 hours'
+               END,
                \(bind: mentionedUserIDs)::uuid[], \(bind: mentionsEveryone),
                metadata.operation_fingerprint,
                metadata.operation_resolved_at_ms

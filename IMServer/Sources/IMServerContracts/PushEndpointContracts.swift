@@ -28,6 +28,8 @@ public struct PushDeviceEndpointRegistration: Equatable, Sendable {
     public let environment: PushEndpointEnvironment
     /// 提供方令牌，已去除首尾空白。
     public let token: String
+    /// 可选的设备级锁屏通知富化拉取密钥（仅以派生摘要持久化，绝不回传或落日志）。
+    public let pullSecret: String?
 
     /// 校验并保存注册请求。
     ///
@@ -35,18 +37,32 @@ public struct PushDeviceEndpointRegistration: Equatable, Sendable {
     ///   - provider: 推送提供方。
     ///   - environment: 运行环境。
     ///   - token: 提供方令牌，去除首尾空白后需非空、不超过 4096 字节且不含空白与控制字符。
-    /// - Throws: 令牌不满足上述约束时抛出
+    ///   - pullSecret: 可选的通知富化拉取密钥，提供时需为 32...256 字节无空白可见 ASCII 字符。
+    /// - Throws: 令牌或拉取密钥不满足约束时抛出
     ///   ``PushDeviceEndpointError/invalidRegistration``。
-    public init(provider: PushEndpointProvider, environment: PushEndpointEnvironment, token: String) throws {
+    public init(
+        provider: PushEndpointProvider,
+        environment: PushEndpointEnvironment,
+        token: String,
+        pullSecret: String? = nil
+    ) throws {
         let normalized = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty, normalized.utf8.count <= 4_096,
               normalized.unicodeScalars.allSatisfy({
                   !$0.properties.isWhitespace && !CharacterSet.controlCharacters.contains($0)
               })
         else { throw PushDeviceEndpointError.invalidRegistration }
+        if let pullSecret {
+            guard (32...256).contains(pullSecret.utf8.count),
+                  pullSecret.unicodeScalars.allSatisfy({
+                      $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E
+                  })
+            else { throw PushDeviceEndpointError.invalidRegistration }
+        }
         self.provider = provider
         self.environment = environment
         self.token = normalized
+        self.pullSecret = pullSecret
     }
 }
 

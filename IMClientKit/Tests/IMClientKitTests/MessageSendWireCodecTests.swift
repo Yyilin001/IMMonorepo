@@ -33,8 +33,13 @@ struct MessageSendWireCodecTests {
         #expect(try decoded.fingerprint == value.fingerprint)
         #expect(decoded.command.fingerprint == value.command.fingerprint)
         for action in [OperationRecoveryRequest.Action.query, .closeIfAbsent] {
-            let recovery = try MessageSendOperationRecoveryRequest(identity: value.identity, fingerprint: value.fingerprint,
-                domainFingerprint: value.command.fingerprint, action: action)
+            let recovery = try MessageSendOperationRecoveryRequest(
+                identity: value.identity,
+                fingerprint: value.fingerprint,
+                domainFingerprint: value.command.fingerprint,
+                action: action,
+                firstSubmissionDeadlineMilliseconds: value.firstSubmissionDeadlineMilliseconds
+            )
             let encoded = try MessageSendOperationWireCodec.encode(recovery: recovery)
             #expect(try MessageSendOperationWireCodec.decode(recovery: encoded) == recovery)
             #expect(try JSONDecoder().decode(MessageSendOperationRecoveryRequest.self, from: JSONEncoder().encode(recovery)) == recovery)
@@ -42,6 +47,16 @@ struct MessageSendWireCodecTests {
             invalidAction.action = .UNRECOGNIZED(99)
             #expect(throws: MessageSendOperationWireCodecError.invalidField) {
                 try MessageSendOperationWireCodec.decode(recovery: invalidAction)
+            }
+            var missingDeadline = encoded
+            missingDeadline.firstSubmissionDeadlineMs = 0
+            #expect(throws: MessageSendOperationWireCodecError.invalidField) {
+                try MessageSendOperationWireCodec.decode(recovery: missingDeadline)
+            }
+            var tamperedDeadline = encoded
+            tamperedDeadline.firstSubmissionDeadlineMs += 1
+            #expect(throws: MessageSendOperationWireCodecError.fingerprintMismatch) {
+                try MessageSendOperationWireCodec.decode(recovery: tamperedDeadline)
             }
         }
         var mutated = wire

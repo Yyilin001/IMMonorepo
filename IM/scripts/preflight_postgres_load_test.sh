@@ -7,8 +7,6 @@ expected_messages="${3:-}"
 database_url="${IM_PROFILE_DATABASE_URL:-}"
 capacity_profile_id="${IM_LOAD_CAPACITY_PROFILE_ID:-}"
 expiry_margin_seconds="${IM_LOAD_TOKEN_EXPIRY_MARGIN_SECONDS:-120}"
-lease_margin_seconds="${IM_LOAD_LEASE_MARGIN_SECONDS:-1800}"
-credit_headroom_percent="${IM_LOAD_CREDIT_HEADROOM_PERCENT:-10}"
 maximum_starting_messages="${IM_LOAD_MAX_MESSAGES_AT_START:-}"
 
 usage() {
@@ -27,8 +25,6 @@ fail() {
 [[ "${duration_seconds}" =~ ^[1-9][0-9]*$ ]] || { usage; fail 'duration must be a positive integer'; }
 [[ "${expected_messages}" =~ ^[0-9]+$ ]] || { usage; fail 'expected messages must be a non-negative integer'; }
 [[ "${expiry_margin_seconds}" =~ ^[0-9]+$ ]] || fail 'token expiry margin must be a non-negative integer'
-[[ "${lease_margin_seconds}" =~ ^[0-9]+$ ]] || fail 'lease margin must be a non-negative integer'
-[[ "${credit_headroom_percent}" =~ ^[0-9]+$ ]] || fail 'credit headroom percent must be a non-negative integer'
 if [[ -n "${maximum_starting_messages}" ]]; then
   [[ "${maximum_starting_messages}" =~ ^[0-9]+$ ]] || fail 'maximum starting messages must be a non-negative integer'
 fi
@@ -89,8 +85,7 @@ target_membership_count="$(wc -l < "${target_memberships_path}" | tr -d ' ')"
 
 target_summary="$({
   psql "${database_url}" -qAtF '|' -v ON_ERROR_STOP=1 \
-    -v profile_id="${capacity_profile_id}" \
-    -v minimum_valid_epoch="$((expected_end_epoch + lease_margin_seconds))" <<SQL
+    -v profile_id="${capacity_profile_id}" <<SQL
       CREATE TEMP TABLE load_target_memberships (
         user_id uuid NOT NULL,
         room_id uuid NOT NULL
@@ -101,8 +96,6 @@ target_summary="$({
              COUNT(*) FILTER (WHERE room.room_kind IS DISTINCT FROM 'direct'),
              COUNT(*) FILTER (WHERE room.capacity_profile_id IS DISTINCT FROM :'profile_id'),
              COUNT(*) FILTER (WHERE room.frozen_at IS NOT NULL),
-             COUNT(*) FILTER (WHERE shard.room_shard_id IS NULL),
-             COUNT(*) FILTER (WHERE shard.valid_until <= to_timestamp(:minimum_valid_epoch)),
              COUNT(*) FILTER (WHERE membership.room_id IS NULL),
              COUNT(*) FILTER (WHERE profile.user_id IS NULL OR disabled.user_id IS NOT NULL),
              COUNT(*) FILTER (WHERE mute.room_id IS NOT NULL),
@@ -114,9 +107,6 @@ target_summary="$({
              )
       FROM load_target_memberships AS target
       LEFT JOIN im.rooms AS room ON room.room_id = target.room_id
-      LEFT JOIN im.shard_admission_pools AS shard
-        ON shard.room_shard_id = room.room_shard_id
-       AND shard.capacity_profile_id = room.capacity_profile_id
       LEFT JOIN im.room_memberships AS membership
         ON membership.room_id = target.room_id
        AND membership.user_id = target.user_id
@@ -135,15 +125,13 @@ target_summary="$({
 SQL
 } 2>/dev/null)" || fail 'cannot validate credential target rooms'
 IFS='|' read -r checked_targets missing_rooms non_direct_rooms wrong_profile_rooms \
-  frozen_rooms missing_target_pools expiring_target_pools missing_memberships \
+  frozen_rooms missing_memberships \
   inactive_senders muted_senders missing_pairs sender_pair_mismatches <<< "${target_summary}"
 (( checked_targets == target_membership_count )) || fail 'database target validation was incomplete'
 (( missing_rooms == 0 )) || fail 'one or more credential target rooms do not exist'
 (( non_direct_rooms == 0 )) || fail 'one or more credential targets are not direct rooms'
 (( wrong_profile_rooms == 0 )) || fail 'one or more credential targets use another capacity profile'
 (( frozen_rooms == 0 )) || fail 'one or more credential target rooms are frozen'
-(( missing_target_pools == 0 )) || fail 'one or more credential targets lack a shard admission pool'
-(( expiring_target_pools == 0 )) || fail 'one or more target shard leases end before the safety margin'
 (( missing_memberships == 0 )) || fail 'one or more users lack active target-room membership'
 (( inactive_senders == 0 )) || fail 'one or more target users are inactive or disabled'
 (( muted_senders == 0 )) || fail 'one or more target users are currently muted'
@@ -183,35 +171,6 @@ IFS='|' read -r server_version fsync full_page_writes synchronous_commit \
 [[ "${track_wal_io_timing}" == 'on' ]] || fail 'track_wal_io_timing must be enabled'
 [[ "${log_checkpoints}" == 'on' ]] || fail 'log_checkpoints must be enabled'
 
-pool_summary="$({
-  psql "${database_url}" -v ON_ERROR_STOP=1 -AtF '|' \
-    -v profile_id="${capacity_profile_id}" \
-    -v minimum_valid_epoch="$((expected_end_epoch + lease_margin_seconds))" <<'SQL'
-      SELECT COUNT(*),
-             COALESCE(SUM(command_window_limit - command_window_used), 0),
-             COALESCE(MIN(command_window_limit - command_window_used), 0),
-             COALESCE(MIN(EXTRACT(EPOCH FROM valid_until))::bigint, 0),
-             COUNT(*) FILTER (
-               WHERE valid_until <= to_timestamp(:minimum_valid_epoch)
-             )
-      FROM im.shard_admission_pools
-      WHERE capacity_profile_id = :'profile_id';
-SQL
-} 2>/dev/null)" || fail 'cannot query shard admission pools'
-IFS='|' read -r pool_count total_remaining minimum_remaining earliest_lease_epoch expired_pool_count \
-  <<< "${pool_summary}"
-(( pool_count > 0 )) || fail 'no shard admission pools match the capacity profile'
-(( expired_pool_count == 0 )) || fail 'a shard admission lease ends before test end plus safety margin'
-
-required_total_credits="$((
-  (expected_messages * (100 + credit_headroom_percent) + 99) / 100
-))"
-required_per_pool="$(((required_total_credits + pool_count - 1) / pool_count))"
-(( total_remaining >= required_total_credits )) \
-  || fail 'total shard command credits do not cover expected messages plus headroom'
-(( minimum_remaining >= required_per_pool )) \
-  || fail 'one shard command pool lacks its even-share credit budget plus headroom'
-
 storage_summary="$({
   psql "${database_url}" -v ON_ERROR_STOP=1 -AtF '|' -c "
     WITH message_storage AS (
@@ -247,9 +206,6 @@ printf 'token earliest_expiry_epoch=%s required_expiry_epoch=%s\n' \
   "$((earliest_expiry_ms / 1000))" "$((required_token_expiry_ms / 1000))"
 printf 'targets checked=%s direct=%s profile=%s active_memberships=%s\n' \
   "${checked_targets}" "${checked_targets}" "${capacity_profile_id}" "${checked_targets}"
-printf 'credits pools=%s total_remaining=%s minimum_remaining=%s required_total=%s required_per_pool=%s earliest_lease_epoch=%s\n' \
-  "${pool_count}" "${total_remaining}" "${minimum_remaining}" \
-  "${required_total_credits}" "${required_per_pool}" "${earliest_lease_epoch}"
 printf 'postgres checkpoint_timeout=%s completion_target=%s max_wal_size=%s wal_compression=%s flush_after=%s/%s bgwriter=%s/%s/%s\n' \
   "${checkpoint_timeout}" "${checkpoint_completion_target}" "${max_wal_size}" "${wal_compression}" \
   "${checkpoint_flush_after}" "${backend_flush_after}" \

@@ -33,9 +33,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let profile = try CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 20,
 
                 retryAfterSeconds: 3))
-            let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: expiry), command_window_limit = 20").run()
-            try await sql.raw("UPDATE im.room_admission SET command_window_limit = 20").run()
             let destination: RoomID
             if deliveryKind.hasPrefix("direct") {
                 let room = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
@@ -77,7 +74,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 }
                 @Sendable func snapshot() async throws -> [String] {
                     var result: [String] = []
-                    for name in ["rooms", "messages", "room_memberships", "room_admission", "shard_admission_pools", "room_events",
+                    for name in ["rooms", "messages", "room_memberships", "room_admission", "room_events",
                         "message_projection_states", "content_review_jobs", table] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: name) r").first(decoding: StringValueRow.self)
                         result.append(try #require(row).value)
@@ -142,8 +139,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let profile = try forwardImportTestProfile()
             try await sql.raw("UPDATE im.room_memberships SET role='owner' WHERE room_id=\(bind: roomUUID) AND user_id=\(bind: senderUUID)").run()
             try await sql.raw("UPDATE im.rooms SET membership_revision=1 WHERE room_id=\(bind: roomUUID)").run()
-            let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: expiry)").run()
             let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: profile,
                 limits: try .init(maxUTF8Bytes: 64), now: { base })
@@ -311,8 +306,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let socialCommand: SocialOperationCommand?
             let table: String
             if kind == "direct" {
-                let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: expiry)").run()
                 directCommand = try .init(actorUserID: senderID, operationID: .init(uuid: operation), targetUserID: target,
                     firstSubmissionDeadlineMilliseconds: DirectRoomOperationTestFixture.deadline(now))
                 preferenceCommand = nil; socialCommand = nil; table = "account_operation_receipts"
@@ -364,7 +357,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             func snapshot() async throws -> [String] {
                 var result: [String] = []
-                for name in ["rooms", "room_memberships", "room_admission", "shard_admission_pools", "direct_room_pairs",
+                for name in ["rooms", "room_memberships", "room_admission", "direct_room_pairs",
                     "account_operation_receipts", "user_stranger_message_preferences", "user_add_preferences",
                     "user_relationships", "social_relationship_revisions", "social_block_revisions",
                     "user_blocks", "user_direct_send_policy_versions", "user_sync_sequences", "user_sync_log", "user_state_event_outbox"] {
@@ -484,7 +477,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func denialResponseTimestampPrecision(concurrent: Bool, reason: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { database, deliveryDB, sql, deliverySQL, _ in
             let base = Date(), profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: base.addingTimeInterval(600))").run()
             var seededRooms: [RoomID] = []
             for target in [memberTwoUUID, memberThreeUUID] {
                 let room = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
@@ -782,8 +774,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                          Date(timeIntervalSince1970: -0.00000075),
                          Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 120),
                          Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 10)]
-                let expiry = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 1)
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: expiry)").run()
             } else {
                 dates = [Date(timeIntervalSince1970: 946_684_799.99999925),
                          Date(timeIntervalSince1970: 946_684_800.00000075),
@@ -1008,7 +998,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     var values: [String] = []
                     for table in ["messages", "message_send_completions", "rooms", "room_memberships",
                         "room_events", "room_timeline_activities",
-                        "room_admission", "shard_admission_pools", "direct_room_pairs", "user_sync_log", "user_sync_sequences"] {
+                        "room_admission", "direct_room_pairs", "user_sync_log", "user_sync_sequences"] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                         values.append(try #require(row).value)
                     }
@@ -1055,7 +1045,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             func snapshot() async throws -> [String] {
                 var values: [String] = []
                 for table in ["group_rooms", "rooms", "room_memberships", "room_operation_receipts", "room_operation_admissions",
-                    "room_events", "user_state_event_outbox", "room_admission", "shard_admission_pools", "user_sync_log", "user_sync_sequences"] {
+                    "room_events", "user_state_event_outbox", "room_admission", "user_sync_log", "user_sync_sequences"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                     values.append(try #require(row).value)
                 }
@@ -1154,7 +1144,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 func snapshot() async throws -> [String] {
                     var values: [String] = []
                     for table in ["messages", "message_send_completions", "rooms", "room_memberships",
-                        "room_events", "room_timeline_activities", "room_admission", "shard_admission_pools",
+                        "room_events", "room_timeline_activities", "room_admission",
                         "direct_room_pairs", "user_sync_log", "user_sync_sequences"] {
                         let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                         values.append(try #require(row).value)
@@ -1664,7 +1654,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     #expect(eventTime == base && auditTime == eventTime)
                     func snapshot() async throws -> [String] {
                         var rows: [String] = []
-                        for table in ["room_operation_receipts", "room_operation_admissions", "messages", "moderation_audit_entries", "room_events", "room_admission", "shard_admission_pools"] {
+                        for table in ["room_operation_receipts", "room_operation_admissions", "messages", "moderation_audit_entries", "room_events", "room_admission"] {
                             let value = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text AS value FROM im.\(unsafeRaw:table) r").first(decoding: StringValueRow.self)
                             rows.append(try #require(value).value)
                         }
@@ -1725,7 +1715,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             func snapshot() async throws -> [String] {
                 var result: [String] = []
                 for table in ["rooms", "room_memberships", "room_member_mutes", "messages", "message_media_references", "moderation_operations",
-                    "moderation_audit_entries", "room_events", "room_admission", "shard_admission_pools"] {
+                    "moderation_audit_entries", "room_events", "room_admission"] {
                     let row = try await sql.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)
                     result.append(try #require(row).value)
                 }

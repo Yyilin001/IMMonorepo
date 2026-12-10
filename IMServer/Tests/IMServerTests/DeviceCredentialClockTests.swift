@@ -572,8 +572,10 @@ private func prepareRefreshDatabase(_ database: ClockDatabase, user: UUID, expir
     let encoder = JSONEncoder()
     let key = try AccessTokenHMACKey(rawBytes: Data(repeating: 7, count: 32))
     let rows: [String: ClockSQLRow] = [
-        "SELECT user_id, revoked_at, session_expires_at FROM im.auth_devices": .init(columns: [
-            "user_id": try encoder.encode(user), "session_expires_at": try encoder.encode(expiry),
+        "SELECT user_id, created_at, revoked_at, session_expires_at FROM im.auth_devices": .init(columns: [
+            "user_id": try encoder.encode(user),
+            "created_at": try encoder.encode(expiry.addingTimeInterval(-2_592_000)),
+            "session_expires_at": try encoder.encode(expiry),
         ]),
         "FROM im.device_revocation_capabilities AS capability": .init(columns: [
             "expires_at": try encoder.encode(expiry),

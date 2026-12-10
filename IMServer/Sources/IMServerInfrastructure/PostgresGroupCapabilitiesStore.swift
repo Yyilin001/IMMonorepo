@@ -528,9 +528,8 @@ private struct GroupMemberRow: Decodable { let role: RoomMembershipRole; let joi
 private struct GroupMessageRow: Decodable { let roomID: UUID; let withdrawnAt: Date?; enum CodingKeys: String, CodingKey { case roomID = "room_id", withdrawnAt = "withdrawn_at" } }
 private struct GroupBoolRow: Decodable { let value: Bool }
 private struct GroupRevisionRow: Decodable { let revision: Int64 }
-private struct GroupAdmissionRow: Decodable { let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64; enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
-private struct GroupShardRow: Decodable { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: try persistenceUnsigned(generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }
-private struct GroupContext { let room: GroupRoomRow; let admission: GroupAdmissionRow; let nextRoom: RoomAdmissionState; let nextShard: ShardAdmissionState }
+private struct GroupAdmissionRow: Decodable { let eligibleMemberCount: Int; enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count" } }
+private struct GroupContext { let room: GroupRoomRow }
 private struct GroupCommitted { let sequence: Int64; let unsignedSequence: UInt64; let eventID: UUID; let createdAt: Date; let createdAtMilliseconds: Int64 }
 private struct GroupCommittedTimestampRow: Decodable {
     let createdAt: Date
@@ -550,8 +549,11 @@ private func prepare(room: UUID, actor: UUID, required: GroupAuthorizationRequir
         let configuredPermissions = try await resolvedGroupPermissions(roomID: room, role: member.role, sql: sql)
         guard GroupPermissionDefaults.allows(role: member.role, permission: permission, configured: configuredPermissions) else { throw GroupCapabilitiesStoreError.actorNotAuthorized }
     }
-    guard let admission = try await sql.raw("SELECT eligible_member_count, command_window_limit, command_window_used, shard_lease_id, shard_lease_generation FROM im.room_admission WHERE room_id = \(bind: room) FOR UPDATE").first(decoding: GroupAdmissionRow.self), let shard = try await sql.raw("SELECT lease_id, generation, valid_until, command_window_limit, command_window_used FROM im.shard_admission_pools WHERE room_shard_id = \(bind: state.roomShardID) AND capacity_profile_id = \(bind: state.capacityProfileID) FOR UPDATE").first(decoding: GroupShardRow.self), admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
-    switch try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now) { case .accepted(_, let nextRoom, let nextShard): return .init(room: state, admission: admission, nextRoom: nextRoom, nextShard: nextShard); case .rateLimited(let seconds): throw GroupAdmissionSignal.rateLimited(seconds); case .unavailable(let reason): throw GroupAdmissionSignal.unavailable(reason) }
+    guard let admission = try await sql.raw("SELECT eligible_member_count FROM im.room_admission WHERE room_id = \(bind: room)").first(decoding: GroupAdmissionRow.self), admission.eligibleMemberCount >= 0 else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
+    guard admission.eligibleMemberCount <= capacityProfile.limits.maxEligibleMembers else {
+        throw GroupAdmissionSignal.rateLimited(capacityProfile.limits.retryAfterSeconds)
+    }
+    return .init(room: state)
 }
 
 /// Runs in the nickname writer's owner-fenced transaction, sharing room command
@@ -592,18 +594,15 @@ private func commit(
     now: Date,
     sql: any SQLDatabase
 ) async throws -> GroupCommitted {
-    guard let lease = context.nextShard.lease, context.room.roomSequence < Int64.max, let event = UUID(uuidString: eventID.rawValue) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
+    guard context.room.roomSequence < Int64.max, let event = UUID(uuidString: eventID.rawValue) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     let sequence = context.room.roomSequence + 1
     let unsignedSequence = try persistenceUnsigned(sequence, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)
-    guard let leaseID = UUID(uuidString: lease.id.rawValue) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     // 在既有序号更新期间通过 PostgreSQL 解码原始时钟值。
     // 响应和载荷使用该规范值；存储仍保留原始 Date，
     // 避免再次编码损失额外一微秒。
     guard let timestamp = try await sql.raw("UPDATE im.rooms SET room_sequence = \(bind: sequence) WHERE room_id = \(bind: room) RETURNING \(bind: now)::timestamptz AS created_at").first(decoding: GroupCommittedTimestampRow.self) else { throw GroupCapabilitiesStoreError.corruptPersistenceState }
     let createdAtMilliseconds = try gatewayMilliseconds(timestamp.createdAt)
     let payloadBytes = try buildPayload(unsignedSequence, createdAtMilliseconds).serializedDeterministicData()
-    try await sql.raw("UPDATE im.room_admission SET command_window_used = \(bind: context.nextRoom.commandWindow.used), shard_lease_id = \(bind: leaseID), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState)) WHERE room_id = \(bind: room)").run()
-    try await sql.raw("UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: context.room.roomShardID) AND capacity_profile_id = \(bind: context.room.capacityProfileID) AND lease_id = \(bind: leaseID) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: GroupCapabilitiesStoreError.corruptPersistenceState))").run()
     // 在追加操作使用的同一房间锁下分配源版本。
     // 个人状态投影保留此载荷，但自行分配游标。
     try await sql.raw("INSERT INTO im.room_events (event_id, room_id, room_sequence, event_type, actor_user_id, payload, committed_membership_revision, created_at) VALUES (\(bind: event), \(bind: room), \(bind: sequence), \(bind: eventType), \(bind: actor), \(bind: payloadBytes), \(bind: context.room.membershipRevision), \(bind: now))").run()

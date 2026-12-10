@@ -355,9 +355,8 @@ private func overloadSeedRoom(_ room: RoomID,
         """).run()
     try await sql.raw("""
         INSERT INTO im.room_admission
-            (room_id, eligible_member_count, command_window_limit,
-             shard_lease_id, shard_lease_generation)
-        VALUES (\(bind: uuid), 3, 10, \(bind: leaseUUID), 1)
+            (room_id, eligible_member_count)
+        VALUES (\(bind: uuid), 3)
         """).run()
     try await sql.raw("""
         INSERT INTO im.room_memberships (room_id, user_id, joined_revision)
@@ -419,10 +418,6 @@ private func withOverloadDatabase(capacityClass: GroupCapacityClass = .standard,
         try await fixture.seedRoom(capacityClass: capacityClass, on: sql)
         try await sql.raw("UPDATE im.rooms SET membership_revision = 1").run()
         try await sql.raw("UPDATE im.room_memberships SET joined_revision = 1").run()
-        try await sql.raw("""
-            UPDATE im.shard_admission_pools
-            SET valid_until = clock_timestamp() + INTERVAL '1 hour'
-            """).run()
         try await operation(database, sql, fixture)
         try await sql.raw("DROP SCHEMA im CASCADE").run()
         installed = false

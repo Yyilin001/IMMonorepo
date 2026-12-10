@@ -637,7 +637,6 @@ private func cancelMaintenanceImportRow(sql: any SQLDatabase, export: UUID,
 
 private func cancelMaintenanceSeedImportSource(sql: any SQLDatabase, room: UUID,
     now: Date) async throws {
-    let lease = UUID()
     try await sql.raw("""
         INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id, capacity_class)
         VALUES (\(bind: room), 'room-b', 'standard', 'standard')
@@ -647,14 +646,9 @@ private func cancelMaintenanceSeedImportSource(sql: any SQLDatabase, room: UUID,
         VALUES (\(bind: room), \(bind: senderUUID), 'Import source', \(bind: now))
         """).run()
     try await sql.raw("""
-        INSERT INTO im.shard_admission_pools
-            (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-        VALUES ('room-b', 'standard', \(bind: lease), 1, clock_timestamp() + INTERVAL '1 hour', 10)
-        """).run()
-    try await sql.raw("""
         INSERT INTO im.room_admission
-            (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-        VALUES (\(bind: room), 3, 10, \(bind: lease), 1)
+            (room_id, eligible_member_count)
+        VALUES (\(bind: room), 3)
         """).run()
     for user in [senderUUID, memberTwoUUID, memberThreeUUID] {
         try await sql.raw("""
@@ -712,7 +706,6 @@ private func withCancelMaintenanceDatabase(_ operation: (any Database, any SQLDa
         installed = true
         try await fixture.installSchema(on: sql)
         try await fixture.seedRoom(on: sql)
-        try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = clock_timestamp() + INTERVAL '1 hour'").run()
         let first = ActorHostIdentity(hostID: try .init("maintenance-first"), incarnationID: UUID())
         let next = ActorHostIdentity(hostID: first.hostID, incarnationID: UUID())
         try await withTestRoomCoreAdmission(host: first, shardID: "room-a") { control in

@@ -791,11 +791,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     (\(bind: stagedMemberB.uuidValue!), 'staged_member_b',
                      'Staged Member B', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """).run()
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('rooms-01', 'standard', '00000000-0000-0000-0000-00000000c1aa', 1, CURRENT_TIMESTAMP + INTERVAL '1 hour', 1000)
-                """).run()
             let profile = try CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 100, maxCommandsPerWindow: 1000, retryAfterSeconds: 1))
             let now = Date(timeIntervalSince1970: 1_750_000_000)
@@ -875,8 +870,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: secondRoom), 3, 10, \(bind: leaseUUID), 1)
+                    (room_id, eligible_member_count)
+                VALUES (\(bind: secondRoom), 3)
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_memberships
@@ -1132,7 +1127,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             // post-commit messages observable for the existing log assertions.
             let database = resources.database(.psql)
             let acceptedAt = requests[0].now
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let identifiers = Mutex(try requests.flatMap {
                 [try #require($0.identifiers.messageID.uuidValue), try #require($0.identifiers.eventID.uuidValue)]
             })

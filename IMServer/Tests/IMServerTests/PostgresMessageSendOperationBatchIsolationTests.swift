@@ -98,11 +98,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             #expect(try await count("pg_catalog.pg_class WHERE oid=to_regclass('im.direct_authorization_intents')", on: sql) == 0)
             #expect(try await count("pg_catalog.pg_class WHERE oid=to_regclass('im.direct_authorization_receipts')", on: sql) == 0)
             #expect(stages[.ownerCommit, default: .init()].count > 0)
-            let used = try #require(try await sql.raw("""
-                SELECT command_window_used AS used FROM im.shard_admission_pools
-                WHERE room_shard_id='room-a' AND capacity_profile_id=\(bind: profile.id)
-                """).first(decoding: BatchIsolationShardUsage.self))
-            #expect(used.used == 0)
         }
     }
 
@@ -251,8 +246,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 }
-
-private struct BatchIsolationShardUsage: Decodable { let used: Int64 }
 
 private final class BatchIsolationMessageObserver: CommittedMessageBatchObserving, Sendable {
     private let recorded = Mutex<[ClientMessageID]>([])

@@ -180,25 +180,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
             let acceptedEvent = try await messageAcceptanceFact(
                 messageID: message.messageID.uuidValue!, roomID: roomUUID, sql: sql)
-            let pushWindow = Date(timeIntervalSince1970: 1_750_000_001)
-            let pushDispatchID = UUID(uuidString: "00000000-0000-0000-0000-000000000020")!
-            try await sql.raw("""
-                INSERT INTO im.push_campaigns (campaign_id, state, updated_at)
-                VALUES ('sync-wake', 'enabled', \(bind: pushWindow))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_device_budgets
-                    (device_id, campaign_id, window_started_at, max_work_units, max_new_key_operations)
-                VALUES (\(bind: UUID(uuidString: deviceID.rawValue)!), 'sync-wake', \(bind: pushWindow), 1, 1)
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_wake_outbox
-                    (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, created_at)
-                VALUES (\(bind: pushDispatchID), \(bind: acceptedEvent.eventID), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: acceptedEvent.eventID)), \(bind: senderUUID), \(bind: UUID(uuidString: deviceID.rawValue)!), 'sync-wake', \(bind: pushWindow), \(bind: pushWindow))
-            """).run()
-            let pushStore = fixturePushWakeStore(database: resources.database(.psql), makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000021")! })
-            let pushLease = try #require(try await pushStore.claimAdmitted(now: pushWindow, leaseDuration: 30, limit: 1).first)
-            try await pushStore.markSent(pushLease, now: pushWindow.addingTimeInterval(1))
             #expect(message.roomSequence == 1)
             #expect(replayAfterLeave == .idempotent(message.receipt))
             #expect(try await count("im.messages", on: sql) == 1)
@@ -213,33 +194,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             await #expect(throws: (any Error).self) {
                 try await sql.raw("UPDATE im.room_events SET payload = payload || '\\x00'::bytea WHERE event_id = \(bind: acceptedEvent.eventID)").run()
             }
-            let capacity = try #require(try await sql.raw("SELECT command_window_used FROM im.room_admission WHERE room_id = \(bind: roomUUID)").first(decoding: CapacityRow.self))
-            #expect(capacity.commandWindowUsed == 0)
-            let pushState = try #require(try await sql.raw("SELECT state FROM im.push_wake_outbox WHERE dispatch_id = \(bind: pushDispatchID)").first(decoding: PushStateRow.self))
-            let pushBudget = try #require(try await sql.raw("SELECT used_work_units, used_new_key_operations FROM im.push_device_budgets WHERE device_id = \(bind: UUID(uuidString: deviceID.rawValue)!)").first(decoding: PushBudgetRow.self))
-            #expect(pushLease.wake.deviceID == deviceID)
-            #expect(pushState.state == "sent")
-            #expect(pushBudget.usedWorkUnits == 1)
-            #expect(pushBudget.usedNewKeyOperations == 0)
-
-            let replacementID = UUID(uuidString: "00000000-0000-0000-0000-000000000019")!
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET lease_id = \(bind: replacementID), generation = 2,
-                    valid_until = \(bind: Date(timeIntervalSince1970: 1_750_000_230)), command_window_used = 0
-                WHERE room_shard_id = 'room-a' AND capacity_profile_id = 'standard'
-                """).run()
-            let cascadedFence = try #require(try await sql.raw("""
-                SELECT shard_lease_id, shard_lease_generation
-                FROM im.room_admission WHERE room_id = \(bind: roomUUID)
-                """).first(decoding: AdmissionFenceRow.self))
-            #expect(cascadedFence.shardLeaseID.uuidString == replacementID.uuidString)
-            #expect(cascadedFence.shardLeaseGeneration == 2)
-            let resetCapacity = try #require(try await sql.raw("""
-                SELECT command_window_used
-                FROM im.room_admission WHERE room_id = \(bind: roomUUID)
-                """).first(decoding: CapacityRow.self))
-            #expect(resetCapacity.commandWindowUsed == 0)
 
             // No explicit policy rows means the group uses its role
             // default. An explicit empty policy has the same materialized
@@ -591,113 +545,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
 
 
-    @Test("Push wake retries reclaim expired leases without double-spending admission")
-    func pushWakeRetryRecoveryPreservesAdmissionBudget() async throws {
-        try await withRoomWriteSchema { resources, sql in
-
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let room = UUID(uuidString: "00000000-0000-0000-0000-000000000301")!
-            let event = UUID(uuidString: "00000000-0000-0000-0000-000000000302")!
-            let user = UUID(uuidString: "00000000-0000-0000-0000-000000000303")!
-            let device = UUID(uuidString: "00000000-0000-0000-0000-000000000304")!
-            let dispatch = UUID(uuidString: "00000000-0000-0000-0000-000000000305")!
-            try await sql.raw("""
-                INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id)
-                VALUES (\(bind: room), 'room-a', 'standard')
-                """).run()
-            let msgID = UUID()
-            let acceptedPayload = try TestWirePayloads.roomAcceptedData(roomID: room, messageID: msgID, senderUserID: user)
-            try await sql.raw("""
-                INSERT INTO im.room_events
-                    (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: event), \(bind: room), 1, 'message.accepted', \(bind: user), \(bind: msgID), 1, \(bind: acceptedPayload), 0, \(bind: now))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_campaigns (campaign_id, state, updated_at)
-                VALUES ('wake', 'enabled', \(bind: now))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_device_budgets
-                    (device_id, campaign_id, window_started_at, max_work_units, max_new_key_operations)
-                VALUES (\(bind: device), 'wake', \(bind: now), 1, 1)
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_wake_outbox
-                    (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, created_at)
-                VALUES (\(bind: dispatch), \(bind: event), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: event)), \(bind: user), \(bind: device), 'wake', \(bind: now), \(bind: now))
-                """).run()
-
-            let store = fixturePushWakeStore(
-                database: resources.database(.psql),
-                makeUUID: { UUID(uuidString: "00000000-0000-0000-0000-000000000306")! }
-            )
-            let providerFailed = try #require(try await store.claimAdmitted(now: now, leaseDuration: 30, limit: 1).first)
-            try await store.release(providerFailed)
-            _ = try #require(try await store.claimAdmitted(now: now.addingTimeInterval(1), leaseDuration: 30, limit: 1).first)
-            let reclaimed = try #require(try await store.claimAdmitted(now: now.addingTimeInterval(32), leaseDuration: 30, limit: 1).first)
-            try await store.markSent(reclaimed, now: now.addingTimeInterval(33))
-
-            let state = try #require(try await sql.raw("SELECT state, retry_count, admitted_at FROM im.push_wake_outbox WHERE dispatch_id = \(bind: dispatch)").first(decoding: PushRecoveryStateRow.self))
-            let budget = try #require(try await sql.raw("SELECT used_work_units, used_new_key_operations FROM im.push_device_budgets WHERE device_id = \(bind: device)").first(decoding: PushBudgetRow.self))
-            #expect(state.state == "sent")
-            #expect(state.retryCount == 3)
-            #expect(state.admittedAt == now)
-            #expect(budget.usedWorkUnits == 1)
-            #expect(budget.usedNewKeyOperations == 0)
-        }
-    }
-
-    @Test("muted conversation suppresses a generic Push wake before budget admission")
-    func mutedConversationSuppressesPushWake() async throws {
-        try await withRoomWriteSchema { resources, sql in
-
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let room = UUID(uuidString: "00000000-0000-0000-0000-000000000311")!
-            let event = UUID(uuidString: "00000000-0000-0000-0000-000000000312")!
-            let user = UUID(uuidString: "00000000-0000-0000-0000-000000000313")!
-            let device = UUID(uuidString: "00000000-0000-0000-0000-000000000314")!
-            let dispatch = UUID(uuidString: "00000000-0000-0000-0000-000000000315")!
-            try await sql.raw("""
-                INSERT INTO im.rooms (room_id, room_shard_id, capacity_profile_id)
-                VALUES (\(bind: room), 'room-muted', 'standard')
-                """).run()
-            let msgID = UUID()
-            let acceptedPayload = try TestWirePayloads.roomAcceptedData(roomID: room, messageID: msgID, senderUserID: user)
-            try await sql.raw("""
-                INSERT INTO im.room_events
-                    (event_id, room_id, room_sequence, event_type, actor_user_id, message_id, message_revision, payload, committed_membership_revision, created_at)
-                VALUES (\(bind: event), \(bind: room), 1, 'message.accepted', \(bind: user), \(bind: msgID), 1, \(bind: acceptedPayload), 0, \(bind: now))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.user_room_preferences (revision, user_id, room_id, pinned_at, archived_at, mute_until, updated_at)
-                VALUES (1, \(bind: user), \(bind: room), NULL, NULL, \(bind: now.addingTimeInterval(3600)), \(bind: now))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_campaigns (campaign_id, state, updated_at)
-                VALUES ('wake', 'enabled', \(bind: now))
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_device_budgets
-                    (device_id, campaign_id, window_started_at, max_work_units, max_new_key_operations)
-                VALUES (\(bind: device), 'wake', \(bind: now), 1, 1)
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_wake_outbox
-                    (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, created_at)
-                VALUES (\(bind: dispatch), \(bind: event), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: event)), \(bind: user), \(bind: device), 'wake', \(bind: now), \(bind: now))
-                """).run()
-
-            let store = fixturePushWakeStore(database: resources.database(.psql))
-            #expect(try await store.claimAdmitted(now: now, leaseDuration: 30, limit: 1).isEmpty)
-            let state = try #require(try await sql.raw("SELECT state, suppression_reason FROM im.push_wake_outbox WHERE dispatch_id = \(bind: dispatch)").first(decoding: PushSuppressionStateRow.self))
-            let budget = try #require(try await sql.raw("SELECT used_work_units, used_new_key_operations FROM im.push_device_budgets WHERE device_id = \(bind: device)").first(decoding: PushBudgetRow.self))
-            #expect(state.state == "suppressed")
-            #expect(state.suppressionReason == "conversation_muted")
-            #expect(budget.usedWorkUnits == 0)
-            #expect(budget.usedNewKeyOperations == 0)
-        }
-    }
-
     @Test("versioned Push intent survives reordering, replay, session changes and APNs rejection")
     func pushIntentConditionalWrites() async throws {
         guard let databaseURL = ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_URL"], ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1" else { return }
@@ -908,8 +755,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             try await installSchema(on: sql)
             let now = Date()
             let profile = try CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 100,    retryAfterSeconds: 3))
-            let leaseID = UUID(uuidString: "00000000-0000-0000-0000-000000000071")!
-            try await sql.raw("INSERT INTO im.shard_admission_pools (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit) VALUES ('rooms-primary', 'standard', \(bind: leaseID), 1, \(bind: now.addingTimeInterval(600)), 100)").run()
             try await sql.raw("INSERT INTO im.public_user_profiles (user_id, public_handle, display_name, revision, created_at, updated_at) VALUES (\(bind: senderUUID), 'sender012', '发送者', 1, \(bind: now), \(bind: now)), (\(bind: memberTwoUUID), 'member015', '成员二', 1, \(bind: now), \(bind: now)), (\(bind: memberThreeUUID), 'member016', '成员三', 1, \(bind: now), \(bind: now))").run()
             let directStore = PostgresDirectMessagingStore(database: resources.database(.psql), identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery())
             let directService = try DirectRoomOperationTestFixture(store: directStore, capacityProfile: profile, roomShardID: "rooms-primary", now: { now })
@@ -1366,8 +1211,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
                 retryAfterSeconds: 3
             ))
-            let leaseID = UUID(uuidString: "00000000-0000-0000-0000-000000000151")!
-            try await sql.raw("INSERT INTO im.shard_admission_pools (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit) VALUES ('rooms-concurrent-direct', 'standard', \(bind: leaseID), 1, \(bind: now.addingTimeInterval(600)), 100)").run()
 
             let users = (0..<4).map {
                 UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", 0x160 + $0))!
@@ -1512,11 +1355,6 @@ private struct DurableRetryStateRow: Decodable {
     let state: String
     let retryCount: Int64
     enum CodingKeys: String, CodingKey { case state; case retryCount = "retry_count" }
-}
-private struct AdmissionFenceRow: Decodable {
-    let shardLeaseID: UUID
-    let shardLeaseGeneration: Int64
-    enum CodingKeys: String, CodingKey { case shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }
 }
 private struct StrangerWindowAssertionRow: Decodable {
     let messageCount: Int

@@ -11,6 +11,30 @@ struct ConversationNavigationDependencies {
     var fixtureRoomID: String? = nil
     var fixtureInitialMessage: String? = nil
     var fixtureInitialMentionHandles: String? = nil
+    var onConversationAppear: (@MainActor (RoomID, UUID) -> Void)? = nil
+    var onConversationDisappear: (@MainActor (UUID) -> Void)? = nil
+}
+
+private struct HostedConversationDetailView: View {
+    let dependencies: ConversationNavigationDependencies
+    let route: ConversationRoute
+    @State private var visibilityToken = UUID()
+
+    var body: some View {
+        ConversationDetailView(
+            store: dependencies.conversationStore.detailStore(
+                for: route.roomID.rawValue,
+                initialDraft: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMessage : nil,
+                initialMentionHandles: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMentionHandles : nil),
+            initiallyFocusedMessageID: route.messageID?.rawValue,
+            groupInvitationStore: dependencies.groupInvitationStore)
+        .onAppear {
+            dependencies.onConversationAppear?(route.roomID, visibilityToken)
+        }
+        .onDisappear {
+            dependencies.onConversationDisappear?(visibilityToken)
+        }
+    }
 }
 
 private struct ConversationDestinations: ViewModifier {
@@ -19,13 +43,7 @@ private struct ConversationDestinations: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationDestination(for: ConversationRoute.self) { route in
-                ConversationDetailView(
-                    store: dependencies.conversationStore.detailStore(
-                        for: route.roomID.rawValue,
-                        initialDraft: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMessage : nil,
-                        initialMentionHandles: dependencies.fixtureRoomID == route.roomID.rawValue ? dependencies.fixtureInitialMentionHandles : nil),
-                    initiallyFocusedMessageID: route.messageID?.rawValue,
-                    groupInvitationStore: dependencies.groupInvitationStore)
+                HostedConversationDetailView(dependencies: dependencies, route: route)
             }
             .navigationDestination(for: LocalDirectConversationRoute.self) { route in
                 if let service = dependencies.conversationStore.localDirectConversationService,

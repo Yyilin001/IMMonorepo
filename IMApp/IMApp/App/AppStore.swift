@@ -4,6 +4,7 @@ import IMCore
 import Observation
 import OSLog
 import UIKit
+import UserNotifications
 
 private extension DeviceRevocationStore {
     func hasRejectedCredential() throws -> Bool {
@@ -104,7 +105,7 @@ struct AppLocalRestorationDependencies {
 /// 负责登录／恢复 route、认证代次、前后台 runtime、页面依赖和退出收尾。
 /// 异步激活返回后需要重新验证 attempt generation 和认证 epoch，
 /// 防止旧账号结果覆盖新状态。普通退出保留数据库 outbox，与显式擦除不同。
-final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
+final class AppStore: PushDeviceTokenReceiving, PushWakeHandling, PushNotificationPresentationHandling {
     private static let authenticationLogger = Logger(
         subsystem: "com.stskcxfz.imapp",
         category: "im.authentication"
@@ -277,6 +278,8 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
     private(set) var pushWakeSettingsStore: PushWakeSettingsStore?
     private(set) var deviceSessionsStore: DeviceSessionsStore?
     private(set) var groupInvitationStore: GroupInvitationStore?
+    private(set) var pendingNotificationRoute: ConversationRoute?
+    @ObservationIgnored private var visibleConversationPresentation: (roomID: RoomID, token: UUID)?
 
     init(
         startupMode: StartupMode = .production,
@@ -849,6 +852,12 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
         guard let clientSession else { return }
         await discardAuthenticatedPresentation(route: .signOutPendingCredentialDeletion)
         guard route == .signOutPendingCredentialDeletion else { return }
+        if let localKeychainService {
+            try? await KeychainNotificationServiceCredentialStore(
+                service: localKeychainService,
+                accessGroup: configuration?.sharedKeychainAccessGroup
+            ).delete()
+        }
         try await clientSession.completeSignOut()
         route = .signedOut
     }
@@ -915,6 +924,11 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
         let closingDeviceSessions = deviceSessionsStore
         deviceSessionsStore = nil
         groupInvitationStore = nil
+        visibleConversationPresentation = nil
+        if clearsLocalDisplay {
+            pendingNotificationRoute = nil
+            Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
+        }
         if let closingSearch { await closingSearch.close() }
         else { await localStore?.messageSearch.close() }
         await closingOfflineStore?.messageSearch.close()
@@ -1193,12 +1207,19 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
                 let pushScope = try await localStore.pushIntentScope(deviceID: deviceID)
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else { return }
                 try await authSession.requireAuthenticatedEpoch(authEpoch)
+                let notificationCredentials = KeychainNotificationServiceCredentialStore(
+                    service: localKeychainService,
+                    accessGroup: configuration.sharedKeychainAccessGroup
+                )
                 let reconciler = try await PushIntentReconciler.activate(
                     store: localStore,
                     transport: HTTPPushEndpointClient(endpoint: configuration.pushEndpoint, session: authSession, epoch: authEpoch,
                         transport: URLSessionPushEndpointHTTPTransport(executor: realtime.accountRuntime.httpExecutor),
                         scheduler: realtime.accountRuntime.scheduler),
-                    scope: pushScope, initialPreference: initialPreference
+                    scope: pushScope,
+                    initialPreference: initialPreference,
+                    notificationCredentials: notificationCredentials,
+                    accountBaseURL: configuration.accountBaseURL
                 )
                 guard authenticationAttemptGeneration.map(authenticationAttemptGate.matchesCurrentGeneration) ?? true else {
                     await reconciler.stop(); return
@@ -1690,6 +1711,33 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
         await pushWakeSettingsStore?.remoteNotificationRegistrationFailed()
     }
 
+    func markConversationVisible(roomID: RoomID, token: UUID) {
+        visibleConversationPresentation = (roomID, token)
+    }
+
+    func markConversationDisappeared(token: UUID) {
+        if visibleConversationPresentation?.token == token {
+            visibleConversationPresentation = nil
+        }
+    }
+
+    func shouldPresentForegroundNotification(for roomID: RoomID?) -> Bool {
+        guard isApplicationActive, case .signedIn = route, let roomID else {
+            return true
+        }
+        return visibleConversationPresentation?.roomID != roomID
+    }
+
+    func openConversationFromNotification(roomID: RoomID, messageID: MessageID?) {
+        pendingNotificationRoute = ConversationRoute(roomID: roomID, messageID: messageID)
+    }
+
+    func consumePendingNotificationRoute(_ route: ConversationRoute) {
+        if pendingNotificationRoute == route {
+            pendingNotificationRoute = nil
+        }
+    }
+
     func handlePushWake() async -> UIBackgroundFetchResult {
         let deadline = ContinuousClock.now.advanced(by: .seconds(25))
         do { try await restore(until: deadline) } catch { return .failed }
@@ -1740,6 +1788,10 @@ final class AppStore: PushDeviceTokenReceiving, PushWakeHandling {
                 service: localKeychainService
             ).delete()
             try await KeychainInstallationBindingStore(service: localKeychainService).delete()
+            try? await KeychainNotificationServiceCredentialStore(
+                service: localKeychainService,
+                accessGroup: configuration.sharedKeychainAccessGroup
+            ).delete()
             try await pendingCredentialDeletionStore?.clearPending()
             try Self.eraseDatabaseArtifacts(at: localDatabaseURL)
             let deletionMarker = FilePendingCredentialDeletionStore.fileURL(databaseURL: localDatabaseURL, serviceIdentifier: localKeychainService + ".pending-credential-deletion")

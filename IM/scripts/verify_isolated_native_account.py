@@ -96,8 +96,6 @@ def main():
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','im_e2e','-d','im_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IM/sql/schema.sql'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','im_e2e','-d','im_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IM/sql/realtime-change-journal.sql'])
         run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','im_e2e','-d','im_e2e','-v','ON_ERROR_STOP=1','-f',REPO/'IM/sql/room-dispatch-cdc.sql'])
-        run([PG/'psql','-h','127.0.0.1','-p',ports['pg'],'-U','im_e2e','-d','im_e2e','-v','ON_ERROR_STOP=1',
-             '-c',f"INSERT INTO im.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES ('rooms-primary','standard','{uuid.uuid4()}',1,CURRENT_TIMESTAMP+INTERVAL '1 hour',1000)"])
         run([sys.executable,REPO/'IM/scripts/prepare_room_actor_configuration.py','--output-dir',root/'actors',
              '--host',f'gateway=localhost:{ports["actor_gateway"]}','--caller',f'account=localhost:{ports["actor_account"]}',
              '--shards','rooms-primary','--user-buckets','users-primary'])

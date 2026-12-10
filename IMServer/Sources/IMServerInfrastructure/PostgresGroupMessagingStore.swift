@@ -154,7 +154,7 @@ public struct PostgresGroupMessagingStore: Sendable {
         now: Date,
         creationIntent: GroupCreationIntent
     ) async throws -> CreateGroupRoomOutcome {
-        do { return try await database.transaction { transaction in
+        return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else {
                 throw GroupMessagingStoreError.corruptPersistenceState
             }
@@ -167,7 +167,9 @@ public struct PostgresGroupMessagingStore: Sendable {
                     guard receipt.validates(intent: creationIntent), case .created(let originalRoom,_,_,_) = receipt.outcome, originalRoom == roomID else { return .idempotencyConflict }
                     return .idempotent(try input.group(roomID: originalRoom, createdAt: Date(timeIntervalSince1970: Double(receipt.resolvedAtMilliseconds)/1_000)))
                 }
-                guard input.memberCount <= capacityProfile.limits.maxEligibleMembers else { return .memberLimitReached }
+                guard input.memberCount <= capacityProfile.limits.maxEligibleMembers else {
+                    return .rateLimited(retryAfterSeconds: capacityProfile.limits.retryAfterSeconds)
+                }
                 let rows = try await sql.raw("SELECT user_id FROM im.group_room_creation_intent_members WHERE actor_user_id = \(bind: input.actorID) AND operation_id = \(bind: input.operationID) ORDER BY user_id LIMIT 100001").all(decoding: ProvenGroupMemberRow.self)
                 let others = rows.map { UserID(uuid: $0.userID) }.filter { $0 != creationIntent.identity.accountID }
                 guard rows.count == creationIntent.initialMemberCount + 1,
@@ -280,58 +282,9 @@ public struct PostgresGroupMessagingStore: Sendable {
                 WHERE event.event_id = \(bind: createdEventID) AND member.left_revision IS NULL
                 """).run()
 
-            // 准备好私有批量记录后再预留。拒绝仍会回滚整个事务；
-            // 共享分片记录不会在可能很大的集合式插入期间一直被锁定。
-            guard let lease = try await sql.raw("""
-                SELECT lease_id, generation, valid_until, command_window_limit,
-                       command_window_used
-                FROM im.shard_admission_pools
-                WHERE room_shard_id = \(bind: roomShardID)
-                  AND capacity_profile_id = \(bind: capacityProfile.id)
-                FOR UPDATE
-                """).first(decoding: GroupShardLeaseRow.self) else {
-                throw ProvenGroupDeferred.unavailable
-            }
-            let initialAdmission = try RoomAdmissionState(
-                eligibleMemberCount: input.memberCount,
-                commandWindow: .init(limit: capacityProfile.limits.maxCommandsPerWindow))
-            let reservation = try CommandAdmissionEvaluator.reserve(
-                profile: capacityProfile.limits,
-                roomState: initialAdmission,
-                shardState: try lease.state(),
-                now: now
-            )
-            let reservedRoom: RoomAdmissionState
-            let reservedShard: ShardAdmissionState
-            switch reservation {
-            case .accepted(_, let roomState, let shardState):
-                reservedRoom = roomState
-                reservedShard = shardState
-            case .rateLimited(let seconds):
-                throw ProvenGroupDeferred.rateLimited(seconds)
-            case .unavailable:
-                throw ProvenGroupDeferred.unavailable
-            }
-            guard let reservedLease = reservedShard.lease else {
-                throw GroupMessagingStoreError.corruptPersistenceState
-            }
             try await sql.raw("""
-                INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: createdRoomID), \(bind: input.memberCount), \(bind: capacityProfile.limits.maxCommandsPerWindow), \(bind: try persistenceUUID(reservedLease.id, invalid: GroupMessagingStoreError.corruptPersistenceState)), \(bind: try persistenceSigned(reservedLease.generation, invalid: GroupMessagingStoreError.corruptPersistenceState)))
-                """).run()
-            try await sql.raw("""
-                UPDATE im.room_admission
-                SET command_window_used = \(bind: reservedRoom.commandWindow.used)
-                WHERE room_id = \(bind: createdRoomID)
-                """).run()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET command_window_used = \(bind: reservedLease.commandWindow.used)
-                WHERE room_shard_id = \(bind: roomShardID)
-                  AND capacity_profile_id = \(bind: capacityProfile.id)
-                  AND lease_id = \(bind: try persistenceUUID(reservedLease.id, invalid: GroupMessagingStoreError.corruptPersistenceState))
-                  AND generation = \(bind: try persistenceSigned(reservedLease.generation, invalid: GroupMessagingStoreError.corruptPersistenceState))
+                INSERT INTO im.room_admission (room_id, eligible_member_count)
+                VALUES (\(bind: createdRoomID), \(bind: input.memberCount))
                 """).run()
 
                 guard let resolvedMilliseconds=UInt64(exactly:createdAtMilliseconds) else { throw GroupMessagingStoreError.corruptPersistenceState }
@@ -354,12 +307,9 @@ public struct PostgresGroupMessagingStore: Sendable {
             try await sql.raw("DELETE FROM im.group_room_creation_intent_pages WHERE actor_user_id = \(bind: input.actorID) AND operation_id = \(bind: input.operationID)").run()
             return .created(try input.group(roomID: roomID, createdAt: timestamp.createdAt))
         }
-        } catch ProvenGroupDeferred.rateLimited(let seconds) { return .rateLimited(retryAfterSeconds: seconds) }
-          catch ProvenGroupDeferred.unavailable { return .unavailable }
     }
 }
 
-private enum ProvenGroupDeferred: Error { case rateLimited(Int), unavailable }
 private struct ProvenGroupReceiptRow: Decodable { let receipt: String }
 private struct ProvenGroupMemberRow: Decodable { let userID: UUID; enum CodingKeys: String, CodingKey { case userID = "user_id" } }
 
@@ -386,32 +336,6 @@ private struct GroupCreationInput: Sendable {
             memberCount: memberCount,
             createdAt: createdAt
         )
-    }
-}
-
-private struct GroupShardLeaseRow: Decodable {
-    let leaseID: UUID
-    let generation: Int64
-    let validUntil: Date
-    let commandWindowLimit: Int
-    let commandWindowUsed: Int
-
-    enum CodingKeys: String, CodingKey {
-        case leaseID = "lease_id"
-        case generation
-        case validUntil = "valid_until"
-        case commandWindowLimit = "command_window_limit"
-        case commandWindowUsed = "command_window_used"
-
-    }
-
-    func state() throws -> ShardAdmissionState {
-        try .init(
-            lease: .init(
-                id: .init(leaseID.uuidString),
-                generation: try persistenceUnsigned(generation, invalid: GroupMessagingStoreError.corruptPersistenceState),
-                validUntil: validUntil,
-                commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)))
     }
 }
 

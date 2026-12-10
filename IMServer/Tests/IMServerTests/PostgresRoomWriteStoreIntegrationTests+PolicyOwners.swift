@@ -17,7 +17,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func currentPolicyStrangerReplyPermission(recipientHasReplied: Bool, mode: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes',command_window_limit=1000").run()
             let room = try await DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                 capacityProfile: profile, roomShardID: "room-b", now: { now }).openedIdentity(actorUserID: senderID,
@@ -89,7 +88,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         hidden.withLock { $0.append(table) }
                     }
                     if recipientHasReplied && mode != "scalar" {
-                        let ownerTables = ["direct_room_pairs", "shard_admission_pools"]
+                        let ownerTables = ["direct_room_pairs"]
                         for table in ownerTables {
                             try await ownerSQL.raw("ALTER TABLE im.\(unsafeRaw: table) RENAME TO \(unsafeRaw: table + "_established_hidden")").run()
                         }
@@ -128,7 +127,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func currentGroupPolicySenderState() async throws {
         try await withSeededRoom { database, sql in
             let profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes',command_window_limit=1000").run()
             let directory = PostgresPolicyOwnerDirectory(journal: .init(database: database),
                 dispatcher: .init(database: database, projectionDelivery: SuccessfulProjectionDelivery()))
             let policies = RoomPolicyAuthorizationService(roomDatabase: database,
@@ -185,7 +183,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func currentPolicyServiceSendAndReplay(preborrow: Bool, directPipeline: Bool, friends: Bool) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile(), metrics = SendOperationBatchMetrics()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes',command_window_limit=1000").run()
             let room = try await DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                 capacityProfile: profile, roomShardID: "room-b", now: { now }).openedIdentity(actorUserID: senderID,
@@ -194,9 +191,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             if friends {
                 try await controlSQL.raw("INSERT INTO im.user_relationships VALUES (LEAST(\(bind: senderUUID)::uuid,\(bind: memberTwoUUID)::uuid),GREATEST(\(bind: senderUUID)::uuid,\(bind: memberTwoUUID)::uuid),'accepted',\(bind: senderUUID),clock_timestamp())").run()
             }
-            // Command capacity is unrelated to message validity, including cold initialization.
-            try await ownerSQL.raw("UPDATE im.room_admission SET command_window_used=command_window_limit WHERE room_id=\(bind: room.roomID.uuidValue!)").run()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET command_window_used=command_window_limit,valid_until=clock_timestamp()-interval '1 minute'").run()
 
             let directory = PostgresPolicyOwnerDirectory(journal: .init(database: control, stateMetrics: metrics),
                 dispatcher: .init(database: control, projectionDelivery: SuccessfulProjectionDelivery()))
@@ -330,7 +324,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     let absentQuery = try MessageSendOperationRecoveryRequest(identity: missing.identity,
                         fingerprint: missing.fingerprint, domainFingerprint: missing.command.fingerprint)
                     let missingPrepared = try await prepare([missing])
-                    let runtimeTables = friends ? ["room_memberships", "room_member_mutes", "direct_room_pairs", "shard_admission_pools", "room_admission"] : []
+                    let runtimeTables = friends ? ["room_memberships", "room_member_mutes", "direct_room_pairs", "room_admission"] : []
                     var runtimeHidden: [String] = []
                     do {
                         for table in runtimeTables {
@@ -357,7 +351,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         }
                         throw error
                     }
-                    let warmPreparationTables = ["rooms", "direct_room_pairs", "shard_admission_pools", "message_send_completions"]
+                    let warmPreparationTables = ["rooms", "direct_room_pairs", "message_send_completions"]
                     var warmHidden: [String] = []
                     do {
                         for table in warmPreparationTables {
@@ -377,13 +371,10 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     }
                     if friends {
                         let drifted = try command(), driftPrepared = try await prepare([drifted])
-                        try await ownerSQL.raw("UPDATE im.room_admission SET command_window_used=0 WHERE room_id=\(bind: room.roomID.uuidValue!)").run()
-                        let countBefore = try #require(try await ownerSQL.raw("SELECT command_window_used::bigint AS value FROM im.room_admission WHERE room_id=\(bind: room.roomID.uuidValue!)").first(decoding: MergedReceiptCount.self)).value
                         let driftResult = try await execute(driftPrepared)
                         guard case .sendOperation(.receipt(let driftReceipt)) = driftResult[0], case .accepted = driftReceipt.outcome else {
                             throw RoomWriteStoreError.corruptPersistenceState
                         }
-                        #expect(try await ownerSQL.raw("SELECT command_window_used::bigint AS value FROM im.room_admission WHERE room_id=\(bind: room.roomID.uuidValue!)").first(decoding: MergedReceiptCount.self)?.value == countBefore)
                     }
                     let concurrentCommand = try command()
                     let leftPrepared = try await prepare([concurrentCommand])
@@ -671,7 +662,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func currentPolicyMutationDoesNotWaitForRoom(kind: String) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let direct = DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                 capacityProfile: profile, roomShardID: "room-b", now: { now })

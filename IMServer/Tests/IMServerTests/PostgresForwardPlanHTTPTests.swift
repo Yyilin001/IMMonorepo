@@ -18,9 +18,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func forwardPlanHTTPAndOwnerRecovery() async throws {
         try await withForwardOwnerDatabases(mode:.standard) { sourceDB,targetDB,sourceSQL,targetSQL,targetRoom in
             let now=Date(),profile=try forwardImportTestProfile(),limits=try MessageCommandLimits(maxUTF8Bytes:64)
-            for sql in [sourceSQL,targetSQL] {
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: now.addingTimeInterval(600))").run()
-            }
             guard case .accepted(let sourceMessage)=try await SendMessageService(store:PolicyAuthorizedTestWriteStore(database:sourceDB,controlDatabase:sourceDB,
                 store:PostgresRoomWriteStore(database:sourceDB),shardID:"room-a",epoch:0),capacityProfile:profile,limits:limits,now:{now}).send(.init(roomID:roomID,actorUserID:senderID,clientMessageID:.init(uuid:UUID()),text:"forward durable source")) else { throw CancellationError() }
             try await withRoomActivations(database: sourceDB, owners: [

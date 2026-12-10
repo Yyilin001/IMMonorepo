@@ -183,7 +183,7 @@ struct SharedRoomSendCommitAckLossTests {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         try await sql.raw("INSERT INTO im.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: id),'room-a','standard','large')").run()
         try await sql.raw("INSERT INTO im.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: id),\(bind: senderUUID),'Second batch room',\(bind: now))").run()
-        try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: id),3,10,\(bind: leaseUUID),1)").run()
+        try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count) VALUES (\(bind: id),3)").run()
         for member in [senderUUID, memberTwoUUID, memberThreeUUID] {
             try await sql.raw("INSERT INTO im.room_memberships (room_id,user_id,joined_revision) VALUES (\(bind: id),\(bind: member),0)").run()
         }

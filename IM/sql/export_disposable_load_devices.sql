@@ -19,9 +19,6 @@ COPY (
                    AS second_room_id
         FROM im.room_memberships AS membership
         JOIN im.rooms AS room USING (room_id)
-        JOIN im.shard_admission_pools AS shard
-          ON shard.room_shard_id = room.room_shard_id
-         AND shard.capacity_profile_id = room.capacity_profile_id
         JOIN im.public_user_profiles AS profile
           ON profile.user_id = membership.user_id
          AND profile.state = 'active'
@@ -33,7 +30,6 @@ COPY (
           AND room.room_kind = 'direct'
           AND room.capacity_profile_id = :'capacity_profile_id'
           AND room.frozen_at IS NULL
-          AND shard.valid_until > now()
           AND disabled.user_id IS NULL
           AND membership.user_id IN (pair.lower_user_id, pair.higher_user_id)
           AND NOT EXISTS (

@@ -94,7 +94,6 @@ enum IMAccountServerApp {
             }
             let database: any Database = databasePool.database
             try await SchemaReadiness.verify(database: database)
-            try await CapacityProfileReadiness.verify(database: database, profile: configuration.capacityProfile)
             app.serverConfiguration.hostname = configuration.listener.host
             app.serverConfiguration.port = configuration.listener.port
             app.middleware.use(AccountEdgeAuthenticationMiddleware(secret: configuration.edgeAuthorizationSecret))
@@ -115,6 +114,7 @@ enum IMAccountServerApp {
                     "/api/device-credentials/refresh",
                     VaporDeviceRevocationCapabilityRoutes.path,
                     VaporDeviceRegistrationCancellationRoutes.path,
+                    VaporPushNotificationResolveRoutes.path,
                 ]
             ))
 
@@ -222,15 +222,19 @@ enum IMAccountServerApp {
             VaporSocialOperationRoutes(authenticator: authenticator, store: socialOperations).register(on: authenticatedAccountRoutes)
             VaporFavoriteRoutes(authenticator: authenticator, store: PostgresAccountFavoriteStore(database: database)).register(on: authenticatedAccountRoutes)
             VaporAccountPreferenceOperationRoutes(authenticator: authenticator, store: accountPreferenceOperations).register(on: authenticatedAccountRoutes)
+            let forwardPlanWake = ForwardPlanWakeSignal()
             let forwardPlans=ForwardPlanService(store:.init(database:database),
-                port:.init(router:roomRouter,rooms:.init(directory:actor.commands)))
+                port:.init(router:roomRouter,rooms:.init(directory:actor.commands)),
+                wakeSignal:forwardPlanWake)
             VaporForwardPlanRoutes(authenticator:authenticator,service:forwardPlans).register(on:authenticatedAccountRoutes)
             await runtimeTasks.start("forward_plan_recovery") {
+                var cadence = AdaptiveWorkerCadence(minimumIntervalMilliseconds: 200, maximumIdleIntervalMilliseconds: 5_000)
                 while !Task.isCancelled {
-                    do { try await forwardPlans.runOnce(limit:16) }
+                    var didWork = false
+                    do { didWork = try await forwardPlans.runOnce(limit:16) > 0 }
                     catch is CancellationError { break }
                     catch { ServiceLogging.logWorkerFailure(logger,worker:"forward_plan_recovery",error:error) }
-                    do { try await sleep(for:.milliseconds(200)) } catch { break }
+                    await forwardPlanWake.wait(upTo: cadence.delayAfterPass(didWork: didWork))
                 }
             }
             if let resourceConfiguration {
@@ -385,6 +389,10 @@ enum IMAccountServerApp {
             let pushEndpoints = PostgresPushDeviceEndpointStore(database: database, envelopeKey: configuration.pushEndpointEnvelopeKey)
             VaporPushEndpointRoutes(authenticator: authenticator, store: pushEndpoints).register(on: authenticatedAccountRoutes)
             VaporPushIntentRoutes(authenticator: authenticator, store: pushEndpoints).register(on: authenticatedAccountRoutes)
+            VaporPushNotificationResolveRoutes(
+                authenticator: pushEndpoints,
+                resolver: PostgresPushNotificationResolver(database: database)
+            ).register(on: app)
             VaporDeviceSessionRoutes(
                 authenticator: authenticator,
                 sessions: PostgresDeviceSessionService(database: database)

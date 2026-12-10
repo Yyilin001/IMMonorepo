@@ -102,7 +102,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     strangerMessagePolicy: try .init(maximumMessagesPerWindow: 100, window: 86_400),
                     contentReviewMode: .disabled).usingControlDatabase(control).usingPolicyAuthorizations(policies), clock: { now },
                 sendOperationMetrics: metrics)
-            let before = try #require(try await sql.raw("SELECT command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveCount.self))
             try await withRoomActivation(database: owner, roomID: rooms[0], shardID: "room-b") { token0 in
                 try await withRoomActivation(database: owner, roomID: rooms[1], shardID: "room-b") { token1 in
                     try await withRoomActivation(database: owner, roomID: rooms[2], shardID: "room-b") { token2 in
@@ -141,8 +140,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             for table in ["messages", "message_send_completions"] {
                                 #expect(try await count("im.\(table)", on: sql) == 8)
                             }
-                            let after = try #require(try await sql.raw("SELECT command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveCount.self))
-                            #expect(after.value == before.value)
                             for room in rooms {
                                 #expect(try await sql.raw("SELECT room_sequence AS value FROM im.rooms WHERE room_id=\(bind: room.uuidValue!)").first(decoding: DurableWaveCount.self)?.value == 2)
                             }
@@ -283,138 +280,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("durable quota tail survives two old-snapshot waiters behind an actual pool update")
-    func durableOwnerQuotaSurvivesTupleQueue() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { _, owner, _, sql, _ in
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            // The shared fixture has one EventLoop and four connections: one
-            // holder, two tails, one observer. Four tails would deadlock the
-            // fixture's pool before PostgreSQL can expose their lock queue.
-            // Allocate only the test quota needed by three rounds (6 each).
-            try await sql.raw("UPDATE im.shard_admission_pools SET command_window_limit=30 WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").run()
-            for _ in 0..<3 {
-                let original = try #require(try await sql.raw("SELECT lease_id,generation,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveQuotaLease.self))
-                let gate = DurableWaveTupleQueueGate()
-                let metrics = SendOperationBatchMetrics()
-                let deadline = ContinuousClock.now + .seconds(5)
-                let holder = Task {
-                    do {
-                        try await RoomSQLDeadline.withDeadline(deadline) {
-                            try await withRoomScopedTransaction(database: owner) { transaction in
-                                let connection = try #require(transaction as? any SQLDatabase)
-                                // A real non-key UPDATE creates the newer tuple
-                                // version. Neither test participant adds read locks.
-                                try await connection.raw("UPDATE im.shard_admission_pools SET command_window_used=command_window_used+1 WHERE lease_id=\(bind: original.lease_id) AND generation=\(bind: original.generation)").run()
-                                await gate.holdUpdatedRow()
-                            }
-                        }
-                    } catch { await gate.release(); throw error }
-                }
-                await gate.waitUntilHolderReady()
-                @Sendable func tail(_ delta: Int) async throws {
-                    try await RoomSQLDeadline.withDeadline(deadline) {
-                        try await withRoomScopedTransaction(database: owner, sendOperationMetrics: metrics) { transaction in
-                            let connection = try #require(transaction as? any SQLDatabase)
-                            let pid = try #require(try await connection.raw("SELECT pg_backend_pid()::bigint AS value").first(decoding: DurableWaveCount.self))
-                            try await connection.raw("SAVEPOINT durable_owner_cohort").run()
-                            await gate.registerTail(pid.value)
-                            try await reserveDurableOwnerBatchAdmission([
-                                .init(leaseID: original.lease_id, generation: original.generation,
-                                    commandDelta: delta, roomShardID: "room-b", capacityProfileID: "standard")
-                            ], retryAfterSeconds: 1, now: now, sql: connection)
-                            try await connection.raw("RELEASE SAVEPOINT durable_owner_cohort").run()
-                        }
-                    }
-                }
-                let first = Task { try await tail(2) }
-                let second = Task { try await tail(3) }
-                do {
-                    var observedBoth = false
-                    // Synchronize on actual PostgreSQL state, never a guessed
-                    // sleep: both original statement snapshots must be waiting.
-                    while ContinuousClock.now < deadline {
-                        let pids = await gate.tailPIDs
-                        if pids.count == 2 {
-                            let waiting = try await sql.raw("""
-                                SELECT count(*)::bigint AS value FROM pg_stat_activity
-                                WHERE datname=current_database() AND pid IN (\(bind: pids[0]),\(bind: pids[1]))
-                                  AND state='active' AND wait_event_type='Lock'
-                                  AND query LIKE '%shard_admission_pools%'
-                                """).first(decoding: DurableWaveCount.self)
-                            if waiting?.value == 2 { observedBoth = true; break }
-                        }
-                        await Task.yield()
-                    }
-                    // Always release before recording failure or awaiting workers.
-                    await gate.release()
-                    try await holder.value
-                    try await first.value
-                    try await second.value
-                    try #require(observedBoth, "both owned tail statements must actually wait behind the updated pool row")
-                    let after = try #require(try await sql.raw("SELECT lease_id,generation,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveQuotaLease.self))
-                    #expect(after.lease_id == original.lease_id)
-                    #expect(after.generation == original.generation)
-                    #expect(after.value == original.value + 6)
-                    #expect(metrics.sendOperationBatchMetricsSnapshot().stages[.ownerCommit]?.count == 2)
-                    #expect(metrics.sendOperationBatchMetricsSnapshot().stages[.ownerRollback]?.count ?? 0 == 0)
-                } catch {
-                    await gate.release()
-                    // Preserve the first diagnostic, but retain ownership until
-                    // every physical transaction has actually returned.
-                    _ = await holder.result
-                    _ = await first.result
-                    _ = await second.result
-                    throw error
-                }
-            }
-        }
-    }
-
-    @Test("durable owner quota permits concurrent FK key-share holders without lock upgrade deadlock")
-    func durableOwnerQuotaDoesNotUpgradeForeignKeyLocks() async throws {
-        try await withForwardOwnerDatabases(mode: .standard) { _, owner, _, sql, _ in
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let original = try #require(try await sql.raw("SELECT lease_id,generation,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveQuotaLease.self))
-            let gate = DurableWaveKeyShareGate()
-            let metrics = SendOperationBatchMetrics()
-            @Sendable func reserve(_ delta: Int) async throws {
-                do {
-                try await RoomSQLDeadline.withDeadline(.now + .seconds(5)) {
-                    try await withRoomScopedTransaction(database: owner, sendOperationMetrics: metrics) { transaction in
-                        let connection = try #require(transaction as? any SQLDatabase)
-                        // This is the real PostgreSQL lock mode acquired by a
-                        // referencing room_admission row's FK check. Both
-                        // transactions must hold it before either enters tail.
-                        let locked = try await connection.raw("SELECT lease_id,generation,command_window_used AS value FROM im.shard_admission_pools WHERE lease_id=\(bind: original.lease_id) AND generation=\(bind: original.generation) FOR KEY SHARE").all(decoding: DurableWaveQuotaLease.self)
-                        try #require(locked.count == 1)
-                        try await gate.arrive()
-                        try await reserveDurableOwnerBatchAdmission([
-                            .init(leaseID: original.lease_id, generation: original.generation,
-                                commandDelta: delta, roomShardID: "room-b", capacityProfileID: "standard")
-                        ], retryAfterSeconds: 1, now: now, sql: connection)
-                    }
-                }
-                } catch {
-                    // A setup/SQL failure must also unblock the other fixture
-                    // participant; no orphan continuation can retain its SQL.
-                    await gate.abort()
-                    throw error
-                }
-            }
-            async let first: Void = reserve(2)
-            async let second: Void = reserve(3)
-            _ = try await (first, second)
-            let after = try #require(try await sql.raw("SELECT lease_id,generation,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b' AND capacity_profile_id='standard'").first(decoding: DurableWaveQuotaLease.self))
-            #expect(after.lease_id == original.lease_id)
-            #expect(after.generation == original.generation)
-            #expect(after.value == original.value + 5)
-            #expect(await gate.arrivalCount == 2)
-            let stages = metrics.sendOperationBatchMetricsSnapshot().stages
-            #expect(stages[.ownerCommit]?.count == 2)
-            #expect(stages[.ownerRollback]?.count ?? 0 == 0)
-        }
-    }
-
     @Test("multi-command room turns use atomic collection waves and isolate a failing whole turn", arguments: [false, true])
     func durableOwnerWavesPreserveWholeTurns(badSecondCommand: Bool) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, _, sql, _ in
@@ -429,11 +294,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 openedRooms.append(opened.roomID)
             }
             let rooms = openedRooms
-            let aliasLease = UUID()
-            try await sql.raw("INSERT INTO im.shard_admission_pools (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) SELECT 'room-wave-b',capacity_profile_id,\(bind: aliasLease),generation,valid_until,command_window_limit FROM im.shard_admission_pools WHERE room_shard_id='room-b'").run()
             try await sql.raw("UPDATE im.rooms SET room_shard_id='room-wave-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-            try await sql.raw("UPDATE im.rooms SET room_shard_id='room-wave-b' WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
-            try await sql.raw("UPDATE im.room_admission SET shard_lease_id=\(bind: aliasLease) WHERE room_id=\(bind: rooms[1].uuidValue!)").run()
             @Sendable func command(_ room: RoomID, _ text: String) throws -> MessageSendOperationCommand {
                 try .init(command: .init(roomID: room, senderUserID: senderID, clientMessageID: .init(uuid: UUID()),
                     text: text, limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
@@ -460,7 +321,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             for table in ["messages", "message_send_completions"] {
                 try await sql.raw("CREATE TRIGGER fixture_wave_statement AFTER INSERT ON im.\(unsafeRaw: table) FOR EACH STATEMENT EXECUTE FUNCTION im.fixture_count_wave_statements()").run()
             }
-            try await sql.raw("CREATE TRIGGER fixture_wave_admission AFTER UPDATE ON im.shard_admission_pools FOR EACH STATEMENT EXECUTE FUNCTION im.fixture_count_wave_statements()").run()
             if badSecondCommand {
                 try await sql.raw("CREATE TABLE im.fixture_bad_wave_operation (operation_id uuid NOT NULL)").run()
                 try await sql.raw("INSERT INTO im.fixture_bad_wave_operation VALUES (\(bind: firstCommands[1].command.clientMessageID.uuidValue!))").run()
@@ -476,7 +336,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     """).run()
                 try await sql.raw("CREATE TRIGGER fixture_bad_wave BEFORE INSERT ON im.messages FOR EACH ROW EXECUTE FUNCTION im.fixture_reject_second_wave()").run()
             }
-            let before = try await sql.raw("SELECT room_shard_id,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id IN ('room-b','room-wave-b') ORDER BY room_shard_id").all(decoding: DurableWaveAdmission.self)
             try await withRoomActivation(database: owner, roomID: rooms[0], shardID: "room-b") { firstToken in
                 try await withRoomActivation(database: owner, roomID: rooms[1], shardID: "room-wave-b") { secondToken in
                     let prepared = try await policies.prepareOwnerBatches(store: store, requests: [
@@ -502,9 +361,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                             #expect(try await waveStatementCount(table, sql: sql) == 2)
                         }
                         #expect(try await waveStatementCount("direct_authorization_receipts", sql: sql) == 0)
-                        #expect(try await waveStatementCount("shard_admission_pools", sql: sql) == 0)
                         #expect(try await sql.raw("SELECT count(DISTINCT transaction_id)::bigint AS value FROM im.fixture_wave_statements").first(decoding: DurableWaveCount.self)?.value == 2)
-                        #expect(try await sql.raw("SELECT count(*)::bigint AS value FROM im.fixture_wave_statements budget JOIN im.fixture_wave_statements message USING(transaction_id) WHERE budget.table_name='shard_admission_pools' AND message.table_name='messages'").first(decoding: DurableWaveCount.self)?.value == 0)
                         let replay = try await store.executeIndependentRoomTurns(handles, capacityProfile: profile, identifiers: .init(), now: { now })
                         #expect(try replay.map { try $0.get() } == original)
                         #expect(try await waveStatementCount("messages", sql: sql) == 2)
@@ -520,12 +377,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         #expect(try await count("im.messages", on: sql) == 6)
                         #expect(try await waveStatementCount("messages", sql: sql) == 4)
                         #expect(try await waveStatementCount("message_send_completions", sql: sql) == 4)
-                    }
-                    let after = try await sql.raw("SELECT room_shard_id,command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id IN ('room-b','room-wave-b') ORDER BY room_shard_id").all(decoding: DurableWaveAdmission.self)
-                    for index in before.indices {
-                        #expect(after[index].room_shard_id == before[index].room_shard_id)
-                        // Sending no longer mutates infrastructure quota rows.
-                        #expect(after[index].value == before[index].value)
                     }
                 }
             }
@@ -547,34 +398,6 @@ private func waveStatementCount(_ table: String, sql: any SQLDatabase) async thr
     try #require(try await sql.raw("SELECT count(*)::bigint AS value FROM im.fixture_wave_statements WHERE table_name=\(bind: table)").first(decoding: DurableWaveCount.self)).value
 }
 private struct DurableWaveCount: Decodable { let value: Int64 }
-private struct DurableWaveAdmission: Decodable { let room_shard_id: String; let value: Int64 }
-private struct DurableWaveQuotaLease: Decodable, Sendable {
-    let lease_id: UUID
-    let generation: Int64
-    let value: Int64
-}
-private actor DurableWaveKeyShareGate {
-    private(set) var arrivalCount = 0
-    private var first: CheckedContinuation<Void, any Error>?
-    private var failed = false
-    func arrive() async throws {
-        guard !failed else { throw RoomWriteStoreError.corruptPersistenceState }
-        arrivalCount += 1
-        if arrivalCount == 2 {
-            let waiting = first
-            first = nil
-            waiting?.resume(returning: ())
-        } else {
-            try await withCheckedThrowingContinuation { first = $0 }
-        }
-    }
-    func abort() {
-        failed = true
-        let waiting = first
-        first = nil
-        waiting?.resume(throwing: RoomWriteStoreError.corruptPersistenceState)
-    }
-}
 private actor DurableWaveTupleQueueGate {
     private var ready = false
     private var released = false

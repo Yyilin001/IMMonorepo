@@ -16,7 +16,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func establishedReplyOmitsStrangerDependency() async throws {
         try await withForwardOwnerDatabases(mode: .standard, messageSessionDefaults: true) { control, owner, controlSQL, ownerSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let opened = try await DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                 capacityProfile: profile, roomShardID: "room-b", now: { now }).openedIdentity(actorUserID: senderID,

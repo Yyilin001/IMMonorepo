@@ -938,7 +938,7 @@ public struct PostgresMessageSendOperationStore:Sendable {
                         writeRequests[ordinal] = request
                         return .init(originalIndex: ordinal, request: request, roomID: key.room, senderID: key.actor,
                             cacheKey: .init(roomID: key.room, senderID: key.actor), cachedDirectPolicy: nil,
-                            usesRoomAdmissionCredits: false, preflightOrdinal: ordinal)
+                            preflightOrdinal: ordinal)
                     }
                     let policies = Dictionary(uniqueKeysWithValues: ordered.map { ($0, scoped[$0]!.policyExecution!.snapshot.policy!) })
                     let insertFirst = ordered.allSatisfy { prepared.acceptedDirect[plan.operationKeys[$0]] != nil }
@@ -1064,7 +1064,7 @@ public struct PostgresMessageSendOperationStore:Sendable {
             switch error {
             case RoomActorStateError.outcomeUnknown: canRetryScalar = false
             case is AtomicRoomWriteBatchError, is RoomActorStateError,
-                 is RoomOwnerFenceError, is LateShardAdmissionRejection,
+                 is RoomOwnerFenceError,
                  is RoomWriteStoreError:
                 canRetryScalar = true
             case RoomCallFailure.rolledBack: canRetryScalar = true
@@ -1125,18 +1125,14 @@ public struct PostgresMessageSendOperationStore:Sendable {
         now: @Sendable () -> Date,
         savepoint: String,
         authorizationPreparation: PostgresRoomWriteStore? = nil,
-        isOperationBatch: Bool = false,
-        priorShardAdmissionReservations: [ShardAdmissionReservation] = [],
-        acceptanceRejection: LateShardAdmissionRejection? = nil
-    ) async throws -> (MessageSendOperationRecoveryResult, SendMessageOutcome?, ShardAdmissionReservation?) {
+        isOperationBatch: Bool = false
+    ) async throws -> (MessageSendOperationRecoveryResult, SendMessageOutcome?) {
         let instant = now()
         return try await SendSuccessMetadata.$current.withValue([try .init(command, now: instant)]) {
             try await processSubmissionBody(command, identity: identity, fingerprint: fingerprint,
                 token: token, capacityProfile: capacityProfile, transaction: transaction, sql: sql,
                 makeIdentifiers: makeIdentifiers, now: { instant }, savepoint: savepoint,
-                authorizationPreparation: authorizationPreparation, isOperationBatch: isOperationBatch,
-                priorShardAdmissionReservations: priorShardAdmissionReservations,
-                acceptanceRejection: acceptanceRejection)
+                authorizationPreparation: authorizationPreparation, isOperationBatch: isOperationBatch)
         }
     }
 
@@ -1152,32 +1148,56 @@ public struct PostgresMessageSendOperationStore:Sendable {
         now: @Sendable () -> Date,
         savepoint: String,
         authorizationPreparation: PostgresRoomWriteStore? = nil,
-        isOperationBatch: Bool = false,
-        priorShardAdmissionReservations: [ShardAdmissionReservation] = [],
-        acceptanceRejection: LateShardAdmissionRejection? = nil
-    ) async throws -> (MessageSendOperationRecoveryResult, SendMessageOutcome?, ShardAdmissionReservation?) {
+        isOperationBatch: Bool = false
+    ) async throws -> (MessageSendOperationRecoveryResult, SendMessageOutcome?) {
         let key = try PostgresMessageSendResults.Key(identity)
         if let result = try await PostgresMessageSendResults.read(key: key, fingerprint: fingerprint,
-            domain: command.command.fingerprint, sql: sql) { return (result, nil, nil) }
+            domain: command.command.fingerprint, sql: sql) { return (result, nil) }
         let resolvedAt = now(), milliseconds = try timestamp(resolvedAt)
-        guard command.firstSubmissionDeadlineMilliseconds > milliseconds,
-              command.firstSubmissionDeadlineMilliseconds - milliseconds <= 86_400_000 else {
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .expiredUnsubmitted, now: resolvedAt, sql: sql), nil, nil)
+        if MessageSendSubmissionWindow.isPastRecoveryRetention(
+            firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+            nowMilliseconds: milliseconds
+        ) {
+            if let archived = try await PostgresMessageSendResults.readArchived(
+                key: key,
+                fingerprint: fingerprint,
+                domain: command.command.fingerprint,
+                submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+                sql: sql
+            ) {
+                return (archived, nil)
+            }
+            return (.receipt(try makeReceipt(
+                identity: identity,
+                fingerprint: fingerprint,
+                outcome: .rejected(.expiredUnsubmitted),
+                now: resolvedAt
+            )), nil)
+        }
+        guard MessageSendSubmissionWindow.isWithinFirstSubmissionHorizon(
+            firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+            nowMilliseconds: milliseconds
+        ) else {
+            return (try await PostgresMessageSendResults.reject(
+                key: key,
+                fingerprint: fingerprint,
+                domain: command.command.fingerprint,
+                reason: .expiredUnsubmitted,
+                submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds,
+                now: resolvedAt,
+                sql: sql
+            ), nil)
         }
         try await sql.raw("SAVEPOINT \(unsafeRaw: savepoint)").run()
         let outcome: SendMessageOutcome
-        var shardAdmissionReservation: ShardAdmissionReservation?
         do {
             switch authorizationPreparation {
             case .some(let preparedWrites):
                 let scopedWrites = try preparedWrites.usingWorkloadDatabase(transaction).usingOperationTransaction()
                     .usingActivationScope(.init(tokens: [token], reliesOnRuntimeLifecycle: true))
                 if isOperationBatch {
-                    let accepted = try await scopedWrites.acceptForOperationBatch(command: command.command,
-                        capacityProfile: capacityProfile, identifiers: try makeIdentifiers(resolvedAt), now: resolvedAt,
-                        priorShardAdmissionReservations: priorShardAdmissionReservations)
-                    outcome = accepted.outcome
-                    shardAdmissionReservation = accepted.shardAdmissionReservation
+                    outcome = try await scopedWrites.acceptForOperationBatch(command: command.command,
+                        capacityProfile: capacityProfile, identifiers: try makeIdentifiers(resolvedAt), now: resolvedAt)
                 } else {
                     outcome = try await scopedWrites.accept(command: command.command,
                         capacityProfile: capacityProfile, identifiers: try makeIdentifiers(resolvedAt), now: resolvedAt)
@@ -1191,32 +1211,25 @@ public struct PostgresMessageSendOperationStore:Sendable {
             // Keep the sender-only presentation hint and permanent rejection
             // in the same transaction. No message is accepted.
             try await sql.raw("RELEASE SAVEPOINT \(unsafeRaw: savepoint)").run()
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .directPolicyDenied, now: resolvedAt, sql: sql), nil, nil)
+            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .directPolicyDenied, submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds, now: resolvedAt, sql: sql), nil)
         } catch RoomWriteStoreError.strangerMessageLimitReached {
             try await rollbackBody(sql, savepoint: savepoint)
             return (.deferred(try .init(identity: identity, fingerprint: fingerprint, reason: .rateLimited,
                 retryAfterMilliseconds: await quotaRetryAfter(room: token.roomID, actor: identity.accountID,
-                    now: resolvedAt, sql: sql))), nil, nil)
+                    now: resolvedAt, sql: sql))), nil)
         } catch RoomWriteStoreError.actorNotEligible, RoomWriteStoreError.actorMuted,
                 RoomWriteStoreError.roomFrozen, MentionValidationError.notAuthorized {
             try await rollbackBody(sql, savepoint: savepoint)
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .permissionDenied, now: resolvedAt, sql: sql), nil, nil)
+            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .permissionDenied, submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds, now: resolvedAt, sql: sql), nil)
         } catch RoomWriteStoreError.replyTargetNotFound, MentionValidationError.invalidTargetSet,
                 MediaStoreError.mediaUnavailable, MediaStoreError.mediaExpired, MediaStoreError.invalidReferenceSet {
             // Roll back this command's body before persisting its permanent rejection.
             // Neighbouring sends and prior successes retain their own results.
             try await rollbackBody(sql, savepoint: savepoint)
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .invalidContent, now: resolvedAt, sql: sql), nil, nil)
+            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .invalidContent, submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds, now: resolvedAt, sql: sql), nil)
         } catch RoomWriteStoreError.roomNotFound {
             try await rollbackBody(sql, savepoint: savepoint)
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .roomNotFound, now: resolvedAt, sql: sql), nil, nil)
-        }
-        if case .accepted = outcome, let acceptanceRejection {
-            // Recovery may find a rolled-back conflict is now a fresh command.
-            // Its new acceptance cannot commit after the batch failed admission.
-            try await rollbackBody(sql, savepoint: savepoint)
-            return (try admissionDeferred(identity: identity, fingerprint: fingerprint,
-                rejection: acceptanceRejection), nil, nil)
+            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .roomNotFound, submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds, now: resolvedAt, sql: sql), nil)
         }
         if case .denied = outcome {
             try await rollbackBody(sql, savepoint: savepoint)
@@ -1225,31 +1238,19 @@ public struct PostgresMessageSendOperationStore:Sendable {
         }
         if let accepted = outcome.acceptanceReceipt {
             let newlyAccepted: SendMessageOutcome? = { if case .accepted = outcome { return outcome }; return nil }()
-            return (.receipt(try makeReceipt(identity: identity, fingerprint: fingerprint, outcome: .accepted(.init(messageID: accepted.messageID, roomSequence: accepted.roomSequence)), now: resolvedAt)), newlyAccepted, shardAdmissionReservation)
+            return (.receipt(try makeReceipt(identity: identity, fingerprint: fingerprint, outcome: .accepted(.init(messageID: accepted.messageID, roomSequence: accepted.roomSequence)), now: resolvedAt)), newlyAccepted)
         }
         switch outcome {
         case .denied:
-            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .directPolicyDenied, now: resolvedAt, sql: sql), nil, nil)
-        case .idempotencyConflict: return (.fingerprintConflict, nil, nil)
+            return (try await PostgresMessageSendResults.reject(key: key, fingerprint: fingerprint, domain: command.command.fingerprint, reason: .directPolicyDenied, submissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds, now: resolvedAt, sql: sql), nil)
+        case .idempotencyConflict: return (.fingerprintConflict, nil)
         case .rateLimited(let seconds):
             return (.deferred(try .init(identity: identity, fingerprint: fingerprint, reason: .rateLimited,
-                retryAfterMilliseconds: UInt64(min(86_400, max(1, seconds))) * 1000)), nil, nil)
+                retryAfterMilliseconds: UInt64(min(86_400, max(1, seconds))) * 1000)), nil)
         case .unavailable:
             return (.deferred(try .init(identity: identity, fingerprint: fingerprint,
-                reason: .admissionUnavailable, retryAfterMilliseconds: nil)), nil, nil)
+                reason: .admissionUnavailable, retryAfterMilliseconds: nil)), nil)
         case .accepted, .idempotent: throw MessageOperationValidationError.invalidReceipt
-        }
-    }
-
-    private func admissionDeferred(identity: OperationIdentity, fingerprint: OperationFingerprint,
-                                   rejection: LateShardAdmissionRejection) throws -> MessageSendOperationRecoveryResult {
-        switch rejection {
-        case .rateLimited(let seconds):
-            return .deferred(try .init(identity: identity, fingerprint: fingerprint,
-                reason: .rateLimited, retryAfterMilliseconds: UInt64(min(86_400, max(1, seconds))) * 1000))
-        case .unavailable:
-            return .deferred(try .init(identity: identity, fingerprint: fingerprint,
-                reason: .admissionUnavailable, retryAfterMilliseconds: nil))
         }
     }
 
@@ -1267,11 +1268,12 @@ public struct PostgresMessageSendOperationStore:Sendable {
         guard case .room(let room) = request.identity.scope, room == token.roomID else {
             throw RoomCallFailure.notAccepted(.invalidRequest)
         }
-        return try await Self.queryRecovery(request, database: database)
+        return try await Self.queryRecovery(request, database: database, now: clock)
     }
 
     public static func queryRecovery(_ request: MessageSendOperationRecoveryRequest,
-                                     database: any Database) async throws -> MessageSendOperationRecoveryResult {
+                                     database: any Database,
+                                     now: @Sendable () -> Date = Date.init) async throws -> MessageSendOperationRecoveryResult {
         #if VolatileSendBenchmark
         // A volatile ACK has no durable proof to look up. The normal client retry path
         // still runs; a genuinely unknown outcome must not be converted into success.
@@ -1280,13 +1282,53 @@ public struct PostgresMessageSendOperationStore:Sendable {
         return .unresolved
         #else
         let key = try PostgresMessageSendResults.Key(request.identity)
+        guard request.hasMatchingDeadlineFingerprint else { return .fingerprintConflict }
         guard database is any SQLDatabase else { throw RoomCallFailure.notAccepted(.invalidRequest) }
+        let currentNow = now()
+        let nowMilliseconds = try positiveMilliseconds(currentNow, invalid: MessageOperationValidationError.invalidReceipt)
+        let isPastRetention = request.firstSubmissionDeadlineMilliseconds.map {
+            MessageSendSubmissionWindow.isPastRecoveryRetention(
+                firstSubmissionDeadlineMilliseconds: $0,
+                nowMilliseconds: nowMilliseconds
+            )
+        } ?? false
         if request.action == .closeIfAbsent {
             return try await withRoomScopedTransaction(database: database) { transaction in
                 guard let sql = transaction as? any SQLDatabase else { throw MessageOperationValidationError.invalidReceipt }
-                return try await PostgresMessageSendResults.reject(key: key,
-                    fingerprint: request.fingerprint, domain: request.domainFingerprint,
-                    reason: .closedUnsubmitted, now: Date(), sql: sql)
+                if let active = try await PostgresMessageSendResults.read(
+                    key: key,
+                    fingerprint: request.fingerprint,
+                    domain: request.domainFingerprint,
+                    sql: sql
+                ) {
+                    return active
+                }
+                if isPastRetention, let deadline = request.firstSubmissionDeadlineMilliseconds {
+                    if let archived = try await PostgresMessageSendResults.readArchived(
+                        key: key,
+                        fingerprint: request.fingerprint,
+                        domain: request.domainFingerprint,
+                        submissionDeadlineMilliseconds: deadline,
+                        sql: sql
+                    ) {
+                        return archived
+                    }
+                    return .receipt(try .init(
+                        identity: request.identity,
+                        fingerprint: request.fingerprint,
+                        outcome: .rejected(.expiredUnsubmitted),
+                        resolvedAtMilliseconds: nowMilliseconds
+                    ))
+                }
+                return try await PostgresMessageSendResults.reject(
+                    key: key,
+                    fingerprint: request.fingerprint,
+                    domain: request.domainFingerprint,
+                    reason: .closedUnsubmitted,
+                    submissionDeadlineMilliseconds: request.firstSubmissionDeadlineMilliseconds,
+                    now: currentNow,
+                    sql: sql
+                )
             }
         }
         return try await withOwnerBatchConnection(database: database,
@@ -1294,8 +1336,32 @@ public struct PostgresMessageSendOperationStore:Sendable {
             guard let borrowedSQL = borrowed as? any SQLDatabase else {
                 throw MessageOperationValidationError.invalidReceipt
             }
-            return try await PostgresMessageSendResults.read(key: key,
-                fingerprint: request.fingerprint, domain: request.domainFingerprint, sql: borrowedSQL) ?? .unresolved
+            if let active = try await PostgresMessageSendResults.read(
+                key: key,
+                fingerprint: request.fingerprint,
+                domain: request.domainFingerprint,
+                sql: borrowedSQL
+            ) {
+                return active
+            }
+            if isPastRetention, let deadline = request.firstSubmissionDeadlineMilliseconds {
+                if let archived = try await PostgresMessageSendResults.readArchived(
+                    key: key,
+                    fingerprint: request.fingerprint,
+                    domain: request.domainFingerprint,
+                    submissionDeadlineMilliseconds: deadline,
+                    sql: borrowedSQL
+                ) {
+                    return archived
+                }
+                return .receipt(try .init(
+                    identity: request.identity,
+                    fingerprint: request.fingerprint,
+                    outcome: .rejected(.expiredUnsubmitted),
+                    resolvedAtMilliseconds: nowMilliseconds
+                ))
+            }
+            return .unresolved
         }
         #endif
     }

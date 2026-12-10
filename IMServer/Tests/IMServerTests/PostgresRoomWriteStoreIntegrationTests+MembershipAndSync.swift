@@ -32,11 +32,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
                 retryAfterSeconds: 3
             ))
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('rooms-primary', 'standard', \(bind: leaseUUID), 1, \(bind: now.addingTimeInterval(600)), 10)
-                """).run()
             let invitedUser = try UserID(memberTwoUUID.uuidString)
             try await sql.raw("""
                 INSERT INTO im.public_user_profiles
@@ -602,8 +597,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let before = try await directWriteArtifactCounts(sql: sql)
             func admissionSnapshot() async throws -> PublicationAdmissionSnapshot {
                 try #require(try await sql.raw("""
-                    SELECT (SELECT sum(command_window_used)::bigint FROM im.room_admission) AS room,
-                           (SELECT sum(command_window_used)::bigint FROM im.shard_admission_pools) AS shard,
+                    SELECT (SELECT sum(eligible_member_count)::bigint FROM im.room_admission) AS room,
                            (SELECT sum(room_sequence)::bigint FROM im.rooms) AS sequence
                     """).first(decoding: PublicationAdmissionSnapshot.self))
             }
@@ -1640,7 +1634,6 @@ private struct MuteEventAssertionRow: Decodable { let eventType: String; let pay
 private struct FrozenRoomAssertionRow: Decodable { let frozenAt: Date?; let frozenByUserID: UUID?; enum CodingKeys: String, CodingKey { case frozenAt = "frozen_at", frozenByUserID = "frozen_by_user_id" } }
 private struct PublicationAdmissionSnapshot: Decodable, Equatable {
     let room: Int64
-    let shard: Int64
     let sequence: Int64
 }
 

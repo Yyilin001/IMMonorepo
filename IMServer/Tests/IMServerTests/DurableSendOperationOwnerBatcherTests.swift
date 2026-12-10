@@ -886,23 +886,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
             let peer = RoomID(uuid: UUID()), peerUUID = try #require(peer.uuidValue)
             try await sql.raw("INSERT INTO im.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: peerUUID),'room-a','standard','large')").run()
             try await sql.raw("INSERT INTO im.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: peerUUID),\(bind: senderUUID),'Coordinator peer',\(bind: now))").run()
-            try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: peerUUID),3,10,\(bind: leaseUUID),1)").run()
+            try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count) VALUES (\(bind: peerUUID),3)").run()
             for member in [senderUUID, memberTwoUUID, memberThreeUUID] {
                 try await sql.raw("INSERT INTO im.room_memberships (room_id,user_id,joined_revision) VALUES (\(bind: peerUUID),\(bind: member),0)").run()
             }
             var extraRooms: [RoomID] = []
             if includeDisjoint {
                 for shard in ["room-local-b", "room-local-c"] {
-                    let extraRoom = RoomID(uuid: UUID()), extraLease = UUID()
-                    try await sql.raw("""
-                        INSERT INTO im.shard_admission_pools
-                          (room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit)
-                        SELECT \(bind: shard),capacity_profile_id,\(bind: extraLease),generation,valid_until,command_window_limit
-                        FROM im.shard_admission_pools WHERE room_shard_id='room-a' AND capacity_profile_id='standard'
-                        """).run()
+                    let extraRoom = RoomID(uuid: UUID())
                     try await sql.raw("INSERT INTO im.rooms (room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES (\(bind: extraRoom.uuidValue!),\(bind: shard),'standard','large')").run()
                     try await sql.raw("INSERT INTO im.group_rooms (room_id,owner_user_id,title,created_at) VALUES (\(bind: extraRoom.uuidValue!),\(bind: senderUUID),'Distinct quota peer',\(bind: now))").run()
-                    try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES (\(bind: extraRoom.uuidValue!),3,10,\(bind: extraLease),1)").run()
+                    try await sql.raw("INSERT INTO im.room_admission (room_id,eligible_member_count) VALUES (\(bind: extraRoom.uuidValue!),3)").run()
                     for member in [senderUUID, memberTwoUUID, memberThreeUUID] {
                         try await sql.raw("INSERT INTO im.room_memberships (room_id,user_id,joined_revision) VALUES (\(bind: extraRoom.uuidValue!),\(bind: member),0)").run()
                     }

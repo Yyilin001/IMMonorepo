@@ -74,7 +74,8 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
     private let now: @Sendable () -> Date
     private let accessTokenLifetime: TimeInterval
     private let refreshCredentialLifetime: TimeInterval
-    private let maximumSessionLifetime: TimeInterval
+    private let sessionIdleLifetime: TimeInterval
+    private let maximumSessionLifetime: TimeInterval?
     private let replayWindow: TimeInterval
     private let registrationPolicy: DeviceRegistrationPolicy
 
@@ -84,22 +85,30 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
         replayEnvelopeKey: CredentialReplayEnvelopeKey,
         tokenGenerator: OpaqueCredentialGenerator = .init(),
         accessTokenLifetime: TimeInterval = 15 * 60,
-        refreshCredentialLifetime: TimeInterval = 30 * 24 * 60 * 60,
+        refreshCredentialLifetime: TimeInterval = 90 * 24 * 60 * 60,
+        sessionIdleLifetime: TimeInterval = 90 * 24 * 60 * 60,
         replayWindow: TimeInterval = 10 * 60,
-        maximumSessionLifetime: TimeInterval = 30 * 24 * 60 * 60,
+        maximumSessionLifetime: TimeInterval? = nil,
         registrationPolicy: DeviceRegistrationPolicy = .standard,
         now: @escaping @Sendable () -> Date = Date.init
     ) throws {
         guard accessTokenLifetime > 0, refreshCredentialLifetime > 0, replayWindow > 0,
               accessTokenLifetime.isFinite, refreshCredentialLifetime.isFinite, replayWindow.isFinite,
-              maximumSessionLifetime.isFinite, maximumSessionLifetime >= 1, maximumSessionLifetime <= 366 * 86_400
+              sessionIdleLifetime.isFinite, sessionIdleLifetime >= 1, sessionIdleLifetime <= 366 * 86_400
         else { throw DeviceCredentialServiceError.invalidConfiguration }
+        if let maximumSessionLifetime {
+            guard maximumSessionLifetime.isFinite,
+                  maximumSessionLifetime >= 1,
+                  maximumSessionLifetime <= 366 * 86_400
+            else { throw DeviceCredentialServiceError.invalidConfiguration }
+        }
         self.database = database
         self.tokenHMACKey = tokenHMACKey
         self.replayEnvelopeKey = replayEnvelopeKey
         self.tokenGenerator = tokenGenerator
         self.accessTokenLifetime = accessTokenLifetime
         self.refreshCredentialLifetime = refreshCredentialLifetime
+        self.sessionIdleLifetime = sessionIdleLifetime
         self.maximumSessionLifetime = maximumSessionLifetime
         self.replayWindow = replayWindow
         self.registrationPolicy = registrationPolicy
@@ -135,7 +144,7 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             guard !(try await isSpecialAccount(sql, userID: userUUID)) else { return .deviceUnavailable }
             try await lock(sql, key: "register:" + deviceUUID.uuidString)
 
-            let existingDevice = try await sql.raw("SELECT user_id, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
+            let existingDevice = try await sql.raw("SELECT user_id, created_at, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
             // 等锁期间可能发生时钟校正。以此次新观测为权威，
             // 并在绑定前校验它。
             let issuedAt = now()
@@ -155,6 +164,7 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 return .idempotent(try credentials(from: prior, request: request))
             }
 
+            let initialWindow = maximumSessionLifetime.map { min(sessionIdleLifetime, $0) } ?? sessionIdleLifetime
             let isNewDevice: Bool
             let sessionExpiresAt: Date
             if let existing = existingDevice {
@@ -162,7 +172,12 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 guard try await sql.raw("SELECT 1 FROM im.device_refresh_sessions WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first() == nil else {
                     return .idempotencyConflict
                 }
-                sessionExpiresAt = min(existing.sessionExpiresAt, issuedAt.addingTimeInterval(maximumSessionLifetime))
+                let baseCreatedAt = existing.createdAt ?? issuedAt
+                if let maximumSessionLifetime {
+                    sessionExpiresAt = min(existing.sessionExpiresAt, baseCreatedAt.addingTimeInterval(maximumSessionLifetime))
+                } else {
+                    sessionExpiresAt = min(existing.sessionExpiresAt, issuedAt.addingTimeInterval(initialWindow))
+                }
                 isNewDevice = false
             } else {
                 guard try await activeDeviceCount(sql, userID: userUUID, at: issuedAt) < registrationPolicy.maximumActiveDevices else {
@@ -171,7 +186,7 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 if let retryAfter = try await newDeviceRegistrationRetryAfter(sql, userID: userUUID, now: issuedAt) {
                     return .rateLimited(retryAfterSeconds: retryAfter)
                 }
-                sessionExpiresAt = issuedAt.addingTimeInterval(maximumSessionLifetime)
+                sessionExpiresAt = issuedAt.addingTimeInterval(initialWindow)
                 isNewDevice = true
             }
 
@@ -179,9 +194,7 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             if isNewDevice {
                 try await sql.raw("INSERT INTO im.auth_devices (user_id, device_id, display_name, platform, last_active_at, created_at, session_expires_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: metadata.displayName), \(bind: metadata.platform), \(bind: issuedAt), \(bind: issuedAt), \(bind: sessionExpiresAt))").run()
             } else {
-                let maximumDeadline = issuedAt.addingTimeInterval(maximumSessionLifetime)
-                // PostgreSQL 的 LEAST 会忽略 NULL。若未使用的上界超出其范围，
-                // 则保留现有的原生会话限制。
+                let maximumDeadline = (existingDevice?.createdAt ?? issuedAt).addingTimeInterval(initialWindow)
                 let sessionLimit = postgresTimestampCanEncode(maximumDeadline) ? maximumDeadline : nil
                 try await sql.raw("UPDATE im.auth_devices SET display_name = \(bind: metadata.displayName), platform = \(bind: metadata.platform), last_active_at = GREATEST(last_active_at, \(bind: issuedAt)), session_expires_at = LEAST(session_expires_at, \(bind: sessionLimit)::timestamptz) WHERE user_id = \(bind: userUUID) AND device_id = \(bind: deviceUUID)").run()
             }
@@ -222,7 +235,7 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
                 return .terminalRejection
             }
             try await lock(sql, key: "refresh:" + deviceUUID.uuidString)
-            let device = try await sql.raw("SELECT user_id, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
+            let device = try await sql.raw("SELECT user_id, created_at, revoked_at, session_expires_at FROM im.auth_devices WHERE device_id = \(bind: deviceUUID) FOR UPDATE").first(decoding: DeviceRow.self)
             // 每取得一把可能延迟过期判断的锁后，都重新读取时间；
             // 响应和所有轮换写入使用同一新观测值。
             issuedAt = now()
@@ -288,14 +301,55 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
             guard session.familyGeneration > 0 else { throw DeviceCredentialServiceError.malformedPersistence }
             let (nextGeneration, generationOverflow) = session.familyGeneration.addingReportingOverflow(1)
             guard !generationOverflow else { throw DeviceCredentialServiceError.unavailable }
-            let deadlines = try credentialDeadlines(issuedAt: issuedAt, sessionExpiresAt: device.sessionExpiresAt)
-            let credentials = try makeCredentials(userID: request.userID, deviceID: request.deviceID, accessToken: accessToken, refreshCredential: refreshCredential, deadlines: deadlines, capability: capability)
+            let slidSessionExpiresAt = try slidSessionDeadline(
+                deviceCreatedAt: device.createdAt,
+                currentExpiresAt: device.sessionExpiresAt,
+                issuedAt: issuedAt
+            )
+            let deadlines = try credentialDeadlines(issuedAt: issuedAt, sessionExpiresAt: slidSessionExpiresAt)
             try await sql.raw("INSERT INTO im.device_refresh_token_history (user_id, device_id, family_generation, refresh_hmac, consumed_at, expires_at) VALUES (\(bind: userUUID), \(bind: deviceUUID), \(bind: session.familyGeneration), \(bind: session.refreshHMAC), \(bind: issuedAt), \(bind: session.expiresAt))").run()
             try await sql.raw("UPDATE im.device_refresh_sessions SET refresh_hmac = \(bind: tokenHMACKey.digest(refreshCredential)), family_generation = \(bind: nextGeneration), issued_at = \(bind: issuedAt), expires_at = \(bind: deadlines.refreshExpiresAt) WHERE device_id = \(bind: deviceUUID)").run()
+            let renewedCapability = try await PostgresDeviceSessionService.renewSessionAndRevocationCapability(
+                on: sql,
+                userID: request.userID,
+                deviceID: request.deviceID,
+                credential: capability.credential,
+                activeAt: issuedAt,
+                newSessionExpiresAt: slidSessionExpiresAt
+            )
+            let credentials = try makeCredentials(
+                userID: request.userID,
+                deviceID: request.deviceID,
+                accessToken: accessToken,
+                refreshCredential: refreshCredential,
+                deadlines: deadlines,
+                capability: renewedCapability
+            )
             try await insertAccessToken(sql, credentials: credentials, issuedAt: issuedAt)
             try await insertOperation(sql, kind: "refresh", requestRefreshHMAC: incomingRefreshHMAC, operationID: request.operationID, credentials: credentials, issuedAt: issuedAt, replayExpiresAt: deadlines.replayExpiresAt)
             return .rotated(credentials)
         }
+    }
+
+    private func slidSessionDeadline(
+        deviceCreatedAt: Date?,
+        currentExpiresAt: Date,
+        issuedAt: Date
+    ) throws -> Date {
+        let candidate = max(currentExpiresAt, issuedAt.addingTimeInterval(sessionIdleLifetime))
+        let resolved: Date
+        if let maximumSessionLifetime {
+            let anchor = deviceCreatedAt ?? issuedAt
+            resolved = max(currentExpiresAt, min(candidate, anchor.addingTimeInterval(maximumSessionLifetime)))
+        } else {
+            resolved = candidate
+        }
+        guard postgresTimestampCanEncode(resolved),
+              postgresFutureTimestamp(now: resolved, interval: 600) != nil
+        else {
+            throw DeviceCredentialServiceError.unavailable
+        }
+        return resolved
     }
 
     private func credentialDeadlines(issuedAt: Date, sessionExpiresAt: Date) throws -> DeviceCredentialDeadlines {
@@ -435,9 +489,15 @@ public struct PostgresDeviceCredentialService: DeviceCredentialIssuing, Sendable
 
 private struct DeviceRow: Decodable {
     let userID: UUID
+    let createdAt: Date?
     let revokedAt: Date?
     let sessionExpiresAt: Date
-    enum CodingKeys: String, CodingKey { case userID = "user_id"; case revokedAt = "revoked_at"; case sessionExpiresAt = "session_expires_at" }
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case createdAt = "created_at"
+        case revokedAt = "revoked_at"
+        case sessionExpiresAt = "session_expires_at"
+    }
 }
 
 private struct DeviceCountRow: Decodable { let count: Int }

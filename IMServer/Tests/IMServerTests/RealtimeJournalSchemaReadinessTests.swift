@@ -12,7 +12,7 @@ struct RealtimeJournalSchemaReadinessTests {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let source = try String(contentsOf: root.appending(path: "IM/sql/realtime-change-journal.sql"), encoding: .utf8)
-                .replacingOccurrences(of: "im", with: schema)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             for statement in postgresStatements(in: source) where !statement.isEmpty && statement != "BEGIN" && statement != "COMMIT" {
                 try await sql.raw("\(unsafeRaw: statement)").run()
             }
@@ -40,7 +40,7 @@ struct RealtimeJournalSchemaReadinessTests {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let source = try String(contentsOf: root.appending(path: "IM/sql/realtime-change-journal.sql"), encoding: .utf8)
-                .replacingOccurrences(of: "im", with: schema)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             for statement in postgresStatements(in: source) where !statement.isEmpty && statement != "BEGIN" && statement != "COMMIT" {
                 try await sql.raw("\(unsafeRaw: statement)").run()
             }
@@ -68,7 +68,7 @@ struct RealtimeJournalSchemaReadinessTests {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let source = try String(contentsOf: root.appending(path: "IM/sql/realtime-change-journal.sql"), encoding: .utf8)
-                .replacingOccurrences(of: "im", with: schema)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             for statement in postgresStatements(in: source) where !statement.isEmpty && statement != "BEGIN" && statement != "COMMIT" {
                 try await sql.raw("\(unsafeRaw: statement)").run()
             }
@@ -91,7 +91,7 @@ struct RealtimeJournalSchemaReadinessTests {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let source = try String(contentsOf: root.appending(path: "IM/sql/realtime-change-journal.sql"), encoding: .utf8)
-                .replacingOccurrences(of: "im", with: schema)
+                .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
             for statement in postgresStatements(in: source) where !statement.isEmpty && statement != "BEGIN" && statement != "COMMIT" {
                 try await sql.raw("\(unsafeRaw: statement)").run()
             }

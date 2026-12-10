@@ -332,69 +332,11 @@ extension PostgresRoomWriteStoreIntegrationTests {
         Issue.record("The committed observer must terminate this process")
         try await resources.shutdown()
     }
-    @Test("durable sendOperation batch ignores retired shard command credits")
-    func durableSendBatchRespectsCumulativeShardCapacity() async throws {
-        try await withSeededRoom { database, sql in
-            let now = Date(timeIntervalSince1970: 1_750_000_000)
-            let profile = try forwardImportTestProfile()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET command_window_limit = 1, command_window_used = 0,
-                    valid_until = \(bind: now.addingTimeInterval(600))
-                WHERE room_shard_id = 'room-a'
-                  AND capacity_profile_id = (SELECT capacity_profile_id FROM im.rooms WHERE room_id = \(bind: roomID.uuidValue!))
-                """).run()
-            let store = fixtureMessageSendOperationStore(database: database,
-                writes: PostgresRoomWriteStore(database: database,
-                    strangerMessagePolicy: try .init(maximumMessagesPerWindow: 100, window: 86_400),
-                    contentReviewMode: .disabled).usingControlDatabase(database), clock: { now })
-            let deadline = UInt64(now.timeIntervalSince1970 * 1000) + 60_000
-            func command(_ text: String) throws -> MessageSendOperationCommand {
-                try .init(command: .init(roomID: roomID, senderUserID: senderID,
-                    clientMessageID: .init(uuid: UUID()), text: text,
-                    limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: deadline)
-            }
-            let batch = try [command("capacity one"), command("capacity two")]
-            let results = try await withRoomActivation(database: database, roomID: roomID) { token in
-                try await store.sendBatch(batch, token: token, capacityProfile: profile,
-                    identifiers: .init(), now: { now })
-            }
-            #expect(results.count == 2)
-            for result in results {
-                guard case .sendOperation(.receipt(let accepted)) = result,
-                      case .accepted = accepted.outcome else {
-                    throw RoomWriteStoreError.corruptPersistenceState
-                }
-            }
-            let pool = try await sql.raw("""
-                SELECT command_window_used AS count FROM im.shard_admission_pools
-                WHERE room_shard_id = 'room-a'
-                  AND capacity_profile_id = (SELECT capacity_profile_id FROM im.rooms WHERE room_id = \(bind: roomID.uuidValue!))
-                """).first(decoding: SendRollbackCount.self)
-            #expect(pool?.count == 0)
-            for item in batch {
-                let completions = try await sql.raw("""
-                    SELECT count(*) AS count FROM im.message_send_completions
-                    WHERE room_id = \(bind: roomID.uuidValue!) AND sender_user_id = \(bind: senderUUID)
-                      AND client_message_id = \(bind: item.command.clientMessageID.uuidValue!)
-                    """).first(decoding: SendRollbackCount.self)
-                #expect(completions?.count == 1)
-            }
-        }
-    }
-
     @Test("durable sendOperation batch tail failure rolls back provisional acceptance")
     func durableSendBatchTailFailureRollsBackAcceptedWrites() async throws {
         try await withSeededRoom { database, sql in
             let now = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET command_window_limit = 10, command_window_used = 0,
-                    valid_until = \(bind: now.addingTimeInterval(600))
-                WHERE room_shard_id = 'room-a'
-                  AND capacity_profile_id = (SELECT capacity_profile_id FROM im.rooms WHERE room_id = \(bind: roomID.uuidValue!))
-                """).run()
             try await sql.raw("""
                 CREATE FUNCTION im.fixture_reject_shard_admission_tail() RETURNS trigger
                 LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected message persistence lock failure' USING ERRCODE='55P03'; END $$
@@ -462,7 +404,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     try .init(command:.init(roomID:operationRoom,senderUserID:senderID,clientMessageID:operation,text:text,limits:.init(maxUTF8Bytes:64)),firstSubmissionDeadlineMilliseconds:deadlineMS ?? deadline)
                 }
                 @Sendable func recovery(_ command:MessageSendOperationCommand) throws -> MessageSendOperationRecoveryRequest {
-                    try .init(identity:command.identity,fingerprint:command.fingerprint,domainFingerprint:command.command.fingerprint)
+                    try .init(identity:command.identity,fingerprint:command.fingerprint,domainFingerprint:command.command.fingerprint,
+                        firstSubmissionDeadlineMilliseconds: command.firstSubmissionDeadlineMilliseconds)
                 }
                 let first=try command("Accepted")
                 #expect(try first.fingerprint.version==1 && first.command.fingerprint.version==3)

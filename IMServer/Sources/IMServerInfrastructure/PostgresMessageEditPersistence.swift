@@ -74,16 +74,7 @@ package struct PostgresMessageEditPersistence: Sendable {
         guard message.withdrawnAt == nil else { return .alreadyWithdrawn }
         guard try persistenceUnsigned(message.contentRevision, invalid: MessageEditStoreError.corruptPersistenceState) == command.expectedMessageRevision else { return .revisionConflict(current: try persistenceUnsigned(message.contentRevision, invalid: MessageEditStoreError.corruptPersistenceState)) }
         let acceptance = try await messageAcceptanceFact(messageID: messageID, roomID: roomID, sql: sql)
-        guard let admission = try await sql.raw("SELECT eligible_member_count, command_window_limit, command_window_used, shard_lease_id, shard_lease_generation FROM im.room_admission WHERE room_id = \(bind: roomID) FOR UPDATE").first(decoding: EditAdmissionRow.self), let shard = try await sql.raw("SELECT lease_id, generation, valid_until, command_window_limit, command_window_used FROM im.shard_admission_pools WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) FOR UPDATE").first(decoding: EditShardRow.self) else { throw MessageEditStoreError.corruptPersistenceState }
-        guard admission.shardLeaseID == shard.leaseID, admission.shardLeaseGeneration == shard.generation else { throw MessageEditStoreError.corruptPersistenceState }
-        let reservation = try CommandAdmissionEvaluator.reserve(profile: capacityProfile.limits, roomState: try admission.state(), shardState: try shard.state(), now: now)
-        let nextRoom: RoomAdmissionState, nextShard: ShardAdmissionState
-        switch reservation {
-        case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-        case .unavailable(let reason): return .unavailable(reason)
-        case .accepted(_, let reservedRoom, let reservedShard): nextRoom = reservedRoom; nextShard = reservedShard
-        }
-        guard let lease = nextShard.lease, room.roomSequence < Int64.max, message.contentRevision < Int64.max else { throw MessageEditStoreError.corruptPersistenceState }
+        guard room.roomSequence < Int64.max, message.contentRevision < Int64.max else { throw MessageEditStoreError.corruptPersistenceState }
         let nextSequence = room.roomSequence + 1, nextRevision = message.contentRevision + 1
         let eventUUID = try persistenceUUID(eventID, invalid: MessageEditStoreError.corruptPersistenceState)
         let previousProjectionState = try await PostgresMessageProjectionStateRepository()
@@ -118,8 +109,6 @@ package struct PostgresMessageEditPersistence: Sendable {
                     finding_severity = NULL, finding_confidence = NULL, completed_at = NULL
                 """).run()
         }
-        try await sql.raw("UPDATE im.room_admission SET command_window_used = \(bind: nextRoom.commandWindow.used), shard_lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageEditStoreError.corruptPersistenceState)), shard_lease_generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageEditStoreError.corruptPersistenceState)) WHERE room_id = \(bind: roomID)").run()
-        try await sql.raw("UPDATE im.shard_admission_pools SET command_window_used = \(bind: lease.commandWindow.used) WHERE room_shard_id = \(bind: room.roomShardID) AND capacity_profile_id = \(bind: room.capacityProfileID) AND lease_id = \(bind: try persistenceUUID(lease.id, invalid: MessageEditStoreError.corruptPersistenceState)) AND generation = \(bind: try persistenceSigned(lease.generation, invalid: MessageEditStoreError.corruptPersistenceState))").run()
         var editEventPayload = IMRoomEventPayload()
         editEventPayload.messageEdited = .with {
             $0.roomID = roomID.wireBytes
@@ -154,7 +143,3 @@ private struct EditCommittedTimestampRow: Decodable {
     let createdAt: Date
     enum CodingKeys: String, CodingKey { case createdAt = "created_at" }
 }
-private struct EditAdmissionRow { let eligibleMemberCount: Int; let commandWindowLimit: Int; let commandWindowUsed: Int; let shardLeaseID: UUID; let shardLeaseGeneration: Int64 }
-extension EditAdmissionRow: Decodable { enum CodingKeys: String, CodingKey { case eligibleMemberCount = "eligible_member_count", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used", shardLeaseID = "shard_lease_id", shardLeaseGeneration = "shard_lease_generation" }; func state() throws -> RoomAdmissionState { try .init(eligibleMemberCount: eligibleMemberCount, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed)) } }
-private struct EditShardRow { let leaseID: UUID; let generation: Int64; let validUntil: Date; let commandWindowLimit: Int; let commandWindowUsed: Int; }
-extension EditShardRow: Decodable { enum CodingKeys: String, CodingKey { case leaseID = "lease_id", generation, validUntil = "valid_until", commandWindowLimit = "command_window_limit", commandWindowUsed = "command_window_used" }; func state() throws -> ShardAdmissionState { try .init(lease: .init(id: .init(leaseID.uuidString), generation: persistenceUnsigned(generation, invalid: MessageEditStoreError.corruptPersistenceState), validUntil: validUntil, commandWindow: .init(limit: commandWindowLimit, used: commandWindowUsed))) } }

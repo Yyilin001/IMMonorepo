@@ -4374,7 +4374,8 @@ private final class LoadConnectionHandler: ChannelInboundHandler {
         let actualAction: MessageWireAction = expired || action == .close ? .query : action
         if actualAction != .submit {
             let query = try MessageSendOperationRecoveryRequest(identity: operation.identity,
-                fingerprint: operation.fingerprint, domainFingerprint: operation.command.command.fingerprint)
+                fingerprint: operation.fingerprint, domainFingerprint: operation.command.command.fingerprint,
+                firstSubmissionDeadlineMilliseconds: operation.command.firstSubmissionDeadlineMilliseconds)
             request.messageSendOperationRecover = try MessageSendOperationWireCodec.encode(recovery: query)
         } else { request.messageSendOperation = try MessageSendOperationWireCodec.encode(command: operation.command) }
         if operation.retryTiming.pending != nil { operation.retryTiming.finishWait(at: .now()) }

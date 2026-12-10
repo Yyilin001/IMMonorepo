@@ -47,11 +47,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "remote source")) else {
                 throw ForwardInboxError.corruptPersistenceState
             }
-            try await targetSQL.raw("""
-                UPDATE im.shard_admission_pools
-                SET valid_until = CURRENT_TIMESTAMP + INTERVAL '1 hour'
-                WHERE room_shard_id = 'room-b'
-                """).run()
             try await withRoomActivation(database: sourceDB, roomID: sourceRoom) { sourceToken in
                 try await withRoomActivation(database: targetDB, roomID: targetRoom,
                                              shardID: "room-b") { targetToken in

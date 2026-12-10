@@ -45,6 +45,15 @@ protocol RemoteNotificationRegistering: AnyObject {
     func registerForRemoteNotifications()
 }
 
+/// 本地可见通知权限请求能力。
+@MainActor
+protocol UserNotificationAuthorizing: AnyObject {
+    /// 请求系统通知横幅、声音与角标权限。
+    ///
+    /// - Returns: 用户或系统当前是否允许通知展示。
+    func requestAlertAuthorization() async -> Bool
+}
+
 /// 推送设备令牌接收能力。
 @MainActor
 protocol PushDeviceTokenReceiving: AnyObject {
@@ -79,9 +88,11 @@ final class PushWakeSettingsStore {
     private let reconciler: PushIntentReconciler
     private let preferences: any PushWakePreferenceStoring
     private weak var remoteNotificationRegistrar: (any RemoteNotificationRegistering)?
+    private weak var notificationAuthorizer: (any UserNotificationAuthorizing)?
     private let environment: ClientPushEndpointEnvironment
     private(set) var state: State = .loading
     private(set) var isEnabled = false
+    private(set) var bannerPermissionDenied = false
     private(set) var feedback: String?
     private(set) var isSigningOut = false
     private var stopped = false
@@ -91,15 +102,28 @@ final class PushWakeSettingsStore {
     private var lastSnapshot: LocalPushIntent?
     private var runner: Task<Void, Never>?
     private var observer: Task<Void, Never>?
+    private var authorizationTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
 
-    init(reconciler: PushIntentReconciler, preferences: any PushWakePreferenceStoring, remoteNotificationRegistrar: any RemoteNotificationRegistering,
-         environment: ClientPushEndpointEnvironment) {
-        self.reconciler = reconciler; self.preferences = preferences; self.remoteNotificationRegistrar = remoteNotificationRegistrar
+    init(
+        reconciler: PushIntentReconciler,
+        preferences: any PushWakePreferenceStoring,
+        remoteNotificationRegistrar: any RemoteNotificationRegistering,
+        notificationAuthorizer: (any UserNotificationAuthorizing)? = nil,
+        environment: ClientPushEndpointEnvironment
+    ) {
+        self.reconciler = reconciler
+        self.preferences = preferences
+        self.remoteNotificationRegistrar = remoteNotificationRegistrar
+        self.notificationAuthorizer = notificationAuthorizer ?? (remoteNotificationRegistrar as? any UserNotificationAuthorizing)
         self.environment = environment
     }
 
-    isolated deinit { runner?.cancel(); observer?.cancel() }
+    isolated deinit {
+        runner?.cancel()
+        observer?.cancel()
+        authorizationTask?.cancel()
+    }
 
     func activate() async {
         guard !stopped, observer == nil else { return }
@@ -128,6 +152,11 @@ final class PushWakeSettingsStore {
         guard !stopped, !isSigningOut, !Task.isCancelled else { return }
         let id = UUID(); inputID = id
         isEnabled = enabled; state = .registering; feedback = nil; tokenFailed = false
+        if !enabled {
+            authorizationTask?.cancel()
+            authorizationTask = nil
+            bannerPermissionDenied = false
+        }
         do {
             try await reconciler.setEnabled(enabled)
             let value = try await reconciler.state()
@@ -217,12 +246,12 @@ final class PushWakeSettingsStore {
     func stop() async {
         if let stopTask { await stopTask.value; return }
         stopped = true; lifecycle = UUID(); inputID = nil
-        let run = runner, observe = observer
-        runner = nil; observer = nil
-        run?.cancel(); observe?.cancel()
+        let run = runner, observe = observer, auth = authorizationTask
+        runner = nil; observer = nil; authorizationTask = nil
+        run?.cancel(); observe?.cancel(); auth?.cancel()
         let task = Task { [reconciler] in
             await reconciler.stop()
-            await run?.value; await observe?.value
+            await run?.value; await observe?.value; await auth?.value
         }
         stopTask = task
         await task.value
@@ -275,6 +304,18 @@ final class PushWakeSettingsStore {
         guard isEnabled, !isSigningOut else { return }
         tokenFailed = false
         remoteNotificationRegistrar?.registerForRemoteNotifications()
+        if let notificationAuthorizer {
+            let id = lifecycle
+            authorizationTask?.cancel()
+            authorizationTask = Task { [weak self, weak notificationAuthorizer] in
+                guard let notificationAuthorizer else { return }
+                let granted = await notificationAuthorizer.requestAlertAuthorization()
+                guard let self, !self.stopped, !self.isSigningOut, self.isEnabled, self.lifecycle == id, !Task.isCancelled else {
+                    return
+                }
+                self.bannerPermissionDenied = !granted
+            }
+        }
     }
     private func fail(_ message: String) { state = .retryableFailure; feedback = message }
 }

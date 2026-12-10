@@ -132,12 +132,6 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
     public let pendingSyncRecordsAcrossDevices: Int
     /// 处于重置待处理状态的设备数量。
     public let resetPendingDevices: Int
-    /// 待发送的推送唤醒数量。
-    public let readyPushWakes: Int
-    /// 已被认领的推送唤醒数量。
-    public let leasedPushWakes: Int
-    /// 已被终态抑制的推送唤醒数量。
-    public let suppressedPushWakes: Int
     /// 服务本次私有抓取的网关节点上尚未处理的账号与设备吊销事件数量。
     ///
     /// 该指标刻意不带节点、设备或用户标签，因此抓取结果不会泄漏拓扑或身份信息。
@@ -193,9 +187,6 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
         uncompactedProjectedRecords: Int = 0,
         pendingSyncRecordsAcrossDevices: Int = 0,
         resetPendingDevices: Int = 0,
-        readyPushWakes: Int = 0,
-        leasedPushWakes: Int = 0,
-        suppressedPushWakes: Int = 0,
         pendingDeviceRevocationEvents: Int = 0,
         pendingRevokedDeviceProjectionCleanupEvents: Int = 0
     ) {
@@ -248,9 +239,6 @@ public struct DurableWorkMetricsSnapshot: Equatable, Sendable {
         self.uncompactedProjectedRecords = max(0, uncompactedProjectedRecords)
         self.pendingSyncRecordsAcrossDevices = max(0, pendingSyncRecordsAcrossDevices)
         self.resetPendingDevices = max(0, resetPendingDevices)
-        self.readyPushWakes = max(0, readyPushWakes)
-        self.leasedPushWakes = max(0, leasedPushWakes)
-        self.suppressedPushWakes = max(0, suppressedPushWakes)
         self.pendingDeviceRevocationEvents = max(0, pendingDeviceRevocationEvents)
         self.pendingRevokedDeviceProjectionCleanupEvents = max(
             0,

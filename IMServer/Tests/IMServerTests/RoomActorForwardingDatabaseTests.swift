@@ -41,8 +41,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: targetUUID), 3, 10, \(bind: leaseUUID), 1)
+                    (room_id, eligible_member_count)
+                VALUES (\(bind: targetUUID), 3)
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_memberships (room_id, user_id, joined_revision)
@@ -60,11 +60,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "forward source")) else {
                 throw ForwardInboxError.corruptPersistenceState
             }
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET valid_until = CURRENT_TIMESTAMP + INTERVAL '1 hour'
-                WHERE room_shard_id = 'room-a'
-                """).run()
             // Prepare both source messages through the current policy boundary.
             let targetSend = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0),

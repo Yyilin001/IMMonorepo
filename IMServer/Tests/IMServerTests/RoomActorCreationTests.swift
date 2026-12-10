@@ -23,12 +23,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 VALUES (\(bind: actor.uuidValue!), 'd4_actor', 'D4 Actor', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
                        (\(bind: member.uuidValue!), 'd4_member', 'D4 Member', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """).run()
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('rooms-01', 'standard', \(bind: UUID()), 1,
-                        CURRENT_TIMESTAMP + INTERVAL '1 hour', 1000)
-                """).run()
             let profile = try CapacityProfile(id: "standard", limits: .init(
                 maxEligibleMembers: 100, maxCommandsPerWindow: 1000, retryAfterSeconds: 1))
             let bootstrap = try RoomBootstrapDomainExecutor(shardID: "rooms-01",

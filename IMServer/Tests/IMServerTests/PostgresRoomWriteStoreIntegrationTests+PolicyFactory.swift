@@ -15,7 +15,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func remotePolicyWaitDoesNotHoldDatabaseAdmission() async throws {
         try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile(), gate = PolicyRemotePreparationGate()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             var seededRooms: [RoomID] = []
             for recipient in [memberTwoUUID, memberThreeUUID] {
                 let room = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
@@ -128,7 +127,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func policyPreparationCombinesRooms() async throws {
         try await withSeededRoom { database, sql in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             var seededRooms: [RoomID] = []
             for recipient in [memberTwoUUID, memberThreeUUID] {
                 let room = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
@@ -197,7 +195,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func policyAuthorizationFactoryAcceptance(group: Bool) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, groupRoom in
             let profile = try forwardImportTestProfile(), now = Date()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let roomID: RoomID
             if group { roomID = groupRoom }
             else {
@@ -208,7 +205,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     firstSubmissionDeadlineMilliseconds: DirectRoomOperationTestFixture.deadline(now))
             roomID = room.roomID
             }
-            try await controlSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let exports = try await policyFactoryExports(database: control, target: roomID, profile: profile, now: now)
 
             let coldAdmission = DatabaseWorkAdmissionController(policy: .init(maximumForegroundWriteInFlight: 1,
@@ -261,10 +257,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let encodedForwards = try exports.map { value in
                     try RoomRequest.forward(.importExport(ActorForwardExportWire(domain: value)))
                 }
-                let roomCommandUsage = try await ownerSQL.raw("SELECT command_window_used AS value FROM im.room_admission WHERE room_id=\(bind: roomID.uuidValue!)").first(decoding: PolicyFactoryCount.self)?.value
-                let shardCommandUsage = try await ownerSQL.raw("SELECT command_window_used AS value FROM im.shard_admission_pools WHERE room_shard_id='room-b'").first(decoding: PolicyFactoryCount.self)?.value
-                #expect(roomCommandUsage == 0)
-                #expect(shardCommandUsage == 0)
                 #expect(await coldAdmission.snapshot().sync.admittedRequests == (group ? 1 : 2))
                 #expect(await coldAdmission.snapshot().syncInFlight == 0)
                 let firstForward = try await withAdmittedRoomDatabaseWork(coldAdmission, workClass: .sync,

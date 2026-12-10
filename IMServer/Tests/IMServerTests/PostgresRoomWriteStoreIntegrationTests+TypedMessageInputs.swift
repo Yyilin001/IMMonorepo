@@ -39,8 +39,8 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     revision: 1, lastEventAt: now, createdAt: now)
                 try await sql.raw("UPDATE im.rooms SET timeline_sequence=\(bind: diverged ? 9 : 10) WHERE room_id=\(bind: room)").run()
                 inputs.append(.init(ordinal: ordinal, roomID: room, messageID: UUID(), eventID: UUID(),
-                    senderID: senderUUID, clientMessageID: UUID(), persistsRoomAdmission: false,
-                    roomSequence: 11, timelineSequence: diverged ? 10 : 11, commandWindowUsed: 0,
+                    senderID: senderUUID, clientMessageID: UUID(),
+                    roomSequence: 11, timelineSequence: diverged ? 10 : 11,
                     text: "event selection \(ordinal)", entities: [], replyToMessageID: nil,
                     forwardedFromMessageID: nil, forwardedFromUserID: nil, membershipRevision: 1,
                     fingerprint: fingerprint, createdAtPostgresMicroseconds: 1_000_000,
@@ -85,26 +85,23 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func typedPlainDirectMessageInputs() async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, _, sql, _ in
             let profile = try forwardImportTestProfile(), now = Date()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes',command_window_limit=1000").run()
             let opened = try await DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                 capacityProfile: profile, roomShardID: "room-b", now: { now }).openedIdentity(actorUserID: senderID,
                     operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID),
                     firstSubmissionDeadlineMilliseconds: DirectRoomOperationTestFixture.deadline(now))
             let roomID = try #require(opened.roomID.uuidValue)
-            try await sql.raw("UPDATE im.room_admission SET command_window_limit=0,command_window_used=0 WHERE room_id=\(bind: roomID)").run()
-            struct State: Decodable { let room_sequence: Int64, timeline_sequence: Int64, membership_revision: Int64, command_window_used: Int }
+            struct State: Decodable { let room_sequence: Int64, timeline_sequence: Int64, membership_revision: Int64, eligible_member_count: Int }
             let initial = try #require(try await sql.raw("""
-                SELECT r.room_sequence,r.timeline_sequence,r.membership_revision,a.command_window_used
+                SELECT r.room_sequence,r.timeline_sequence,r.membership_revision,a.eligible_member_count
                 FROM im.rooms r JOIN im.room_admission a USING(room_id) WHERE r.room_id=\(bind: roomID)
                 """).first(decoding: State.self))
             let fingerprint = try SendMessageFingerprint(version: 3, digest: Data((0..<32).map { UInt8($0 * 8) }))
             let entities = [try MessageEntity(offsetUTF16: 0, lengthUTF16: 2, kind: .bold)]
             let inputs = (0..<256).map { i in
                 PlainRoomLogMessageInput(ordinal: i, roomID: roomID, messageID: UUID(), eventID: UUID(),
-                    senderID: senderUUID, clientMessageID: UUID(), persistsRoomAdmission: true,
+                    senderID: senderUUID, clientMessageID: UUID(),
                     roomSequence: initial.room_sequence + Int64(i + 1), timelineSequence: initial.timeline_sequence + Int64(i + 1),
-                    commandWindowUsed: initial.command_window_used + i + 1,
                     text: "你好 ' \\ ; -- \n 🚀 \(i)", entities: i.isMultiple(of: 2) ? entities : [],
                     replyToMessageID: nil, forwardedFromMessageID: nil, forwardedFromUserID: nil,
                     membershipRevision: initial.membership_revision, fingerprint: fingerprint,
@@ -132,7 +129,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             struct Sequence: Decodable { let value: Int64 }
             let finalSequence = try #require(try await sql.raw("SELECT room_sequence AS value FROM im.rooms WHERE room_id=\(bind: roomID)").first(decoding: Sequence.self)).value
             #expect(finalSequence == initial.room_sequence + 256)
-            #expect(try await sql.raw("SELECT command_window_used::bigint AS value FROM im.room_admission WHERE room_id=\(bind: roomID)").first(decoding: Sequence.self)?.value == 0)
+            #expect(try await sql.raw("SELECT eligible_member_count::bigint AS value FROM im.room_admission WHERE room_id=\(bind: roomID)").first(decoding: Sequence.self)?.value == 2)
             await #expect(throws: (any Error).self) {
                 try await withRoomActivationTransaction(database: owner, deadline: .now + .seconds(5)) { borrowed in
                     try await PlainDirectRoomLogBatchWritePath.persist(inputs: inputs, sql: borrowed as! any SQLDatabase)

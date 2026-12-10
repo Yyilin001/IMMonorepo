@@ -202,34 +202,18 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
             guard let token = try activationScope?.token(for: uuid(request.command.roomID)) else {
                 throw RoomActorStateError.activationChanged
             }
-            do {
-                let commit = try await policies.executeForward(command: request.command, token: token) { execution in
-                    try await self.usingPolicyExecution(execution).commitPreparedActorForwardPair(request: request,
-                        prepareLedger: prepareLedger, recordLedger: recordLedger)
-                }
-                // The message and pair ledger have physically committed. Do
-                // not retain authorization while updating local result caches.
-                return try await finalizeCommittedAcceptance(command: request.command,
-                    cacheKey: .init(roomID: uuid(request.command.roomID), senderID: uuid(request.command.senderUserID)),
-                    commit: commit)
-            } catch let rejection as LateShardAdmissionRejection {
-                switch rejection {
-                case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-                case .unavailable(let reason): return .unavailable(reason)
-                }
+            let commit = try await policies.executeForward(command: request.command, token: token) { execution in
+                try await self.usingPolicyExecution(execution).commitPreparedActorForwardPair(request: request,
+                    prepareLedger: prepareLedger, recordLedger: recordLedger)
             }
+            // The message and pair ledger have physically committed. Do
+            // not retain authorization while updating local result caches.
+            return try await finalizeCommittedAcceptance(command: request.command,
+                cacheKey: .init(roomID: uuid(request.command.roomID), senderID: uuid(request.command.senderUserID)),
+                commit: commit)
         }
-        let commit: RoomWriteCommit
-        do {
-            commit = try await commitPreparedActorForwardPair(request: request,
-                prepareLedger: prepareLedger, recordLedger: recordLedger)
-        } catch let rejection as LateShardAdmissionRejection {
-            // 成对台账与消息效果一起回滚。
-            switch rejection {
-            case .rateLimited(let seconds): return .rateLimited(retryAfterSeconds: seconds)
-            case .unavailable(let reason): return .unavailable(reason)
-            }
-        }
+        let commit = try await commitPreparedActorForwardPair(request: request,
+            prepareLedger: prepareLedger, recordLedger: recordLedger)
         return try await finalizeCommittedAcceptance(command: request.command,
             cacheKey: .init(roomID: uuid(request.command.roomID), senderID: uuid(request.command.senderUserID)), commit: commit)
     }
@@ -372,13 +356,10 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
             if let commit = preflight.2 {
                 return try await completeReceivedForwardExport(export, command: command, commit: commit, now: now)
             }
-            let prepared: (outcome: ForwardImportOutcome, command: SendMessageCommand?, commit: RoomWriteCommit?)
-            do {
-                prepared = try await policies.executeForward(command: command, token: token) { execution in
-                    try await self.usingPolicyExecution(execution).acceptReceivedForwardExport(export,
-                        capacityProfile: capacityProfile, limits: limits, identifiers: identifiers, now: now)
-                }
-            } catch is LateShardAdmissionRejection { return .pending(.admission) }
+            let prepared = try await policies.executeForward(command: command, token: token) { execution in
+                try await self.usingPolicyExecution(execution).acceptReceivedForwardExport(export,
+                    capacityProfile: capacityProfile, limits: limits, identifiers: identifiers, now: now)
+            }
             // executeForward has joined actual acceptance COMMIT and settled
             // its permit. Finalization uses the immutable accepted receipt.
             guard let acceptedCommand = prepared.command, let commit = prepared.commit else { return prepared.outcome }
@@ -393,33 +374,27 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
     private func acceptReceivedForwardExport(_ export: ForwardExport, capacityProfile: CapacityProfile,
         limits: MessageCommandLimits, identifiers: AcceptanceIdentifiers, now: Date) async throws
         -> (outcome: ForwardImportOutcome, command: SendMessageCommand?, commit: RoomWriteCommit?) {
-        do {
-            return try await withRoomWriteTransaction { transaction in
-                try await RoomWriteForwardInboxPath(activationScope: activationScope).accept(
-                    export: export, limits: limits, now: now, transaction: transaction,
-                    operations: .init(
-                        acquireOperationLock: { roomID, senderID, clientMessageID, sql in
-                            try await acquireMessageOperationLock(roomID: roomID, senderID: senderID,
-                                clientMessageID: clientMessageID, sql: sql)
-                        },
-                        validateCommand: { command in try validateAuthorizationCommand(command) },
-                        acceptMessage: { command, authority, transaction in
-                            try await scalarAcceptancePath.acceptInTransaction(
-                                command: command, capacityProfile: capacityProfile,
-                                identifiers: identifiers, now: now,
-                                roomID: export.intent.targetRoomID,
-                                senderID: export.intent.actorUserID,
-                                cachedDirectPolicy: nil, importedForward: authority,
-                                sql: try sqlDatabase(from: transaction)
-                            )
-                        }
-                    )
+        try await withRoomWriteTransaction { transaction in
+            try await RoomWriteForwardInboxPath(activationScope: activationScope).accept(
+                export: export, limits: limits, now: now, transaction: transaction,
+                operations: .init(
+                    acquireOperationLock: { roomID, senderID, clientMessageID, sql in
+                        try await acquireMessageOperationLock(roomID: roomID, senderID: senderID,
+                            clientMessageID: clientMessageID, sql: sql)
+                    },
+                    validateCommand: { command in try validateAuthorizationCommand(command) },
+                    acceptMessage: { command, authority, transaction in
+                        try await scalarAcceptancePath.acceptInTransaction(
+                            command: command, capacityProfile: capacityProfile,
+                            identifiers: identifiers, now: now,
+                            roomID: export.intent.targetRoomID,
+                            senderID: export.intent.actorUserID,
+                            cachedDirectPolicy: nil, importedForward: authority,
+                            sql: try sqlDatabase(from: transaction)
+                        )
+                    }
                 )
-            }
-        } catch is LateShardAdmissionRejection {
-            // 消息、完成记录、准入计数器和收件箱更新均已回滚。
-            // 此前的接收记录仍安全地保持待处理状态。
-            return (.pending(.admission), nil, nil)
+            )
         }
     }
 
@@ -460,35 +435,20 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
         now: Date,
         roomID: UUID,
         senderID: UUID,
-        cachedDirectPolicy: DirectSendPolicyCache.Entry?,
-        deferShardAdmission: Bool = false,
-        priorShardAdmissionReservations: [ShardAdmissionReservation] = []
+        cachedDirectPolicy: DirectSendPolicyCache.Entry?
     ) async throws -> RoomWriteCommit {
-        do {
-            return try await withRoomWriteTransactionWithFenceContext { transaction, fenceContext in
-                try await scalarAcceptancePath.acceptInTransaction(
-                    command: command,
-                    capacityProfile: capacityProfile,
-                    identifiers: identifiers,
-                    now: now,
-                    roomID: roomID,
-                    senderID: senderID,
-                    cachedDirectPolicy: cachedDirectPolicy,
-                    fenceContext: fenceContext,
-                    deferShardAdmission: deferShardAdmission,
-                    priorShardAdmissionReservations: priorShardAdmissionReservations,
-                    sql: try sqlDatabase(from: transaction)
-                )
-            }
-        } catch let rejection as LateShardAdmissionRejection {
-            switch rejection {
-            case .rateLimited(let retryAfterSeconds):
-                return .init(
-                    outcome: .rateLimited(retryAfterSeconds: retryAfterSeconds)
-                )
-            case .unavailable(let reason):
-                return .init(outcome: .unavailable(reason))
-            }
+        try await withRoomWriteTransactionWithFenceContext { transaction, fenceContext in
+            try await scalarAcceptancePath.acceptInTransaction(
+                command: command,
+                capacityProfile: capacityProfile,
+                identifiers: identifiers,
+                now: now,
+                roomID: roomID,
+                senderID: senderID,
+                cachedDirectPolicy: cachedDirectPolicy,
+                fenceContext: fenceContext,
+                sql: try sqlDatabase(from: transaction)
+            )
         }
     }
 
@@ -500,9 +460,8 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
         command: SendMessageCommand,
         capacityProfile: CapacityProfile,
         identifiers: AcceptanceIdentifiers,
-        now: Date,
-        priorShardAdmissionReservations: [ShardAdmissionReservation] = []
-    ) async throws -> (outcome: SendMessageOutcome, shardAdmissionReservation: ShardAdmissionReservation?) {
+        now: Date
+    ) async throws -> SendMessageOutcome {
         guard transactionOwnership.borrowsTransaction,
               postgresTimestampCanEncode(now) else {
             throw RoomWriteStoreError.corruptPersistenceState
@@ -520,12 +479,9 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
             now: now,
             roomID: roomID,
             senderID: senderID,
-            cachedDirectPolicy: cachedDirectPolicy,
-            deferShardAdmission: true,
-            priorShardAdmissionReservations: priorShardAdmissionReservations
+            cachedDirectPolicy: cachedDirectPolicy
         )
-        let outcome = try await commitEffects.finalize(command: command, cacheKey: cacheKey, commit: commit)
-        return (outcome, commit.shardAdmissionReservation)
+        return try await commitEffects.finalize(command: command, cacheKey: cacheKey, commit: commit)
     }
 
     private func sqlDatabase(from transaction: any Database) throws -> any SQLDatabase {
@@ -583,7 +539,7 @@ public struct PostgresRoomWriteStore: RoomWriteStore {
         sql: any SQLDatabase
     ) async throws {
         if activationScope?.reliesOnRuntimeLifecycle != true {
-            try await acquireMessageOperationLock(roomID: roomID, senderID: senderID,
+            try await IMServerInfrastructure.acquireMessageOperationLock(roomID: roomID, senderID: senderID,
                 clientMessageID: clientMessageID, sql: sql)
         }
         try await selectedOwnerGuard.prepareAuthorization(roomID: roomID, senderID: senderID, clientMessageID: clientMessageID, sql: sql)
@@ -692,28 +648,6 @@ struct OrderedMediaReferenceInput: Encodable {
     }
 }
 
-enum LateShardAdmissionRejection: Error, Sendable {
-    case rateLimited(retryAfterSeconds: Int)
-    case unavailable(CommandAdmissionUnavailableReason)
-}
-
-struct ShardAdmissionReservation: Sendable {
-    let leaseID: UUID
-    let generation: Int64
-    let commandDelta: Int
-    let roomShardID: String?
-    let capacityProfileID: String?
-
-    init(leaseID: UUID, generation: Int64, commandDelta: Int,
-         roomShardID: String? = nil, capacityProfileID: String? = nil) {
-        self.leaseID = leaseID
-        self.generation = generation
-        self.commandDelta = commandDelta
-        self.roomShardID = roomShardID
-        self.capacityProfileID = capacityProfileID
-    }
-}
-
 /// 集合式普通单聊房间日志追加所用的 JSONB 输入。
 ///
 /// 它刻意收窄：附件、@ 提及与审核任务仍走各自的专用路径，
@@ -729,12 +663,8 @@ struct PlainRoomLogMessageInput: Encodable {
     let eventID: UUID
     let senderID: UUID
     let clientMessageID: UUID
-    /// 冷房间会在追加事务中更新其持久行；
-    /// 热房间则已经改用一个有界的命令额度批次完成扣费。
-    let persistsRoomAdmission: Bool
     let roomSequence: Int64
     let timelineSequence: Int64
-    let commandWindowUsed: Int
     let text: String
     let entities: [MessageEntity]
     let replyToMessageID: UUID?
@@ -755,10 +685,8 @@ struct PlainRoomLogMessageInput: Encodable {
         case eventID = "event_id"
         case senderID = "sender_id"
         case clientMessageID = "client_message_id"
-        case persistsRoomAdmission = "persists_room_admission"
         case roomSequence = "room_sequence"
         case timelineSequence = "timeline_sequence"
-        case commandWindowUsed = "command_window_used"
         case text = "text_body"
         case entities = "rich_entities"
         case replyToMessageID = "reply_to_message_id"
@@ -777,10 +705,8 @@ struct PlainRoomLogMessageInput: Encodable {
             eventID: eventID,
             senderID: senderID,
             clientMessageID: clientMessageID,
-            persistsRoomAdmission: persistsRoomAdmission,
             roomSequence: roomSequence,
             timelineSequence: timelineSequence,
-            commandWindowUsed: commandWindowUsed,
             text: text,
             entities: entities,
             replyToMessageID: replyToMessageID,
@@ -802,7 +728,6 @@ struct OrderedRoomWriteRequest {
     let senderID: UUID
     let cacheKey: DirectSendPolicyCache.Key
     let cachedDirectPolicy: DirectSendPolicyCache.Entry?
-    let usesRoomAdmissionCredits: Bool
     let preflightOrdinal: Int
 }
 
@@ -849,19 +774,14 @@ struct RoomWriteCommit: Sendable {
     ///
     /// PostgreSQL 的修订谓词对之后每一次快速追加仍是权威。
     let reciprocalDirectReplyCacheUpdate: DirectReplyCacheUpdate?
-    /// 操作批次可在所有消息与回执写完后统一结算的分片成本。
-    /// 普通接受路径已在此提交对象返回前结算，因此此值为空。
-    let shardAdmissionReservation: ShardAdmissionReservation?
     init(
         outcome: SendMessageOutcome,
         directPolicyCacheUpdate: DirectSendPolicyCache.Entry? = nil,
-        reciprocalDirectReplyCacheUpdate: DirectReplyCacheUpdate? = nil,
-        shardAdmissionReservation: ShardAdmissionReservation? = nil
+        reciprocalDirectReplyCacheUpdate: DirectReplyCacheUpdate? = nil
     ) {
         self.outcome = outcome
         self.directPolicyCacheUpdate = directPolicyCacheUpdate
         self.reciprocalDirectReplyCacheUpdate = reciprocalDirectReplyCacheUpdate
-        self.shardAdmissionReservation = shardAdmissionReservation
     }
 }
 struct DirectPostAcceptanceProjectionChanges {

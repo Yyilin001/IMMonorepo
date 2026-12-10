@@ -4,6 +4,7 @@ import FluentKit
 import Foundation
 import IMActorContracts
 import IMCore
+import IMRealtimeProtocol
 import SQLKit
 import Testing
 @testable import IMServerInfrastructure
@@ -26,17 +27,17 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 text: "invalid persistence ID", limits: .init(maxUTF8Bytes: 64)),
                 firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
             let http = try JSONDecoder().decode(MessageSendOperationCommand.self, from: JSONEncoder().encode(invalid))
-            let gateway = try MessageSendOperationWireCodec.decode(command: MessageSendOperationWireCodec.encode(command: invalid))
-            #expect(http == invalid && gateway == invalid)
+            #expect(http == invalid)
+            #expect(throws: MessageSendOperationWireCodecError.invalidField) {
+                _ = try MessageSendOperationWireCodec.encode(command: invalid)
+            }
             let valid = try MessageSendOperationCommand(command: .init(roomID: direct.roomID,
                 senderUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "valid",
                 limits: .init(maxUTF8Bytes: 64)), firstSubmissionDeadlineMilliseconds: 1_750_000_060_000)
             try await withRoomActivation(database: database, roomID: direct.roomID) { token in
-                for command in [http, gateway] {
-                    await #expect(throws: RoomCallFailure.notAccepted(.invalidRequest)) {
-                        _ = try await store.send(command, token: token, capacityProfile: profile,
-                            identifiers: .init(messageID: .init(uuid: UUID()), eventID: .init(uuid: UUID())))
-                    }
+                await #expect(throws: RoomCallFailure.notAccepted(.invalidRequest)) {
+                    _ = try await store.send(http, token: token, capacityProfile: profile,
+                        identifiers: .init(messageID: .init(uuid: UUID()), eventID: .init(uuid: UUID())))
                 }
                 await #expect(throws: RoomCallFailure.notAccepted(.invalidRequest)) {
                     _ = try await store.sendBatch([valid, invalid], token: token, capacityProfile: profile,

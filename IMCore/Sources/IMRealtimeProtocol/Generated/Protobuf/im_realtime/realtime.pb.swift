@@ -2459,6 +2459,8 @@ public nonisolated struct IMMessageSendOperationRecover: Sendable {
 
   public var action: IMMessageSendOperationRecover.Action = .unspecified
 
+  public var firstSubmissionDeadlineMs: UInt64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Action: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -9512,7 +9514,7 @@ nonisolated extension IMMessageSendOperationFingerprint: SwiftProtobuf.Message, 
 
 nonisolated extension IMMessageSendOperationRecover: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageSendOperationRecover"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}domain_fingerprint\0\u{2}\u{2}action\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}identity\0\u{1}fingerprint\0\u{3}domain_fingerprint\0\u{2}\u{2}action\0\u{3}first_submission_deadline_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9524,6 +9526,7 @@ nonisolated extension IMMessageSendOperationRecover: SwiftProtobuf.Message, Swif
       case 2: try { try decoder.decodeSingularMessageField(value: &self._fingerprint) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._domainFingerprint) }()
       case 5: try { try decoder.decodeSingularEnumField(value: &self.action) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.firstSubmissionDeadlineMs) }()
       default: break
       }
     }
@@ -9546,6 +9549,9 @@ nonisolated extension IMMessageSendOperationRecover: SwiftProtobuf.Message, Swif
     if self.action != .unspecified {
       try visitor.visitSingularEnumField(value: self.action, fieldNumber: 5)
     }
+    if self.firstSubmissionDeadlineMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.firstSubmissionDeadlineMs, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -9554,6 +9560,7 @@ nonisolated extension IMMessageSendOperationRecover: SwiftProtobuf.Message, Swif
     if lhs._fingerprint != rhs._fingerprint {return false}
     if lhs._domainFingerprint != rhs._domainFingerprint {return false}
     if lhs.action != rhs.action {return false}
+    if lhs.firstSubmissionDeadlineMs != rhs.firstSubmissionDeadlineMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -202,9 +202,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 let owner = resources.database(.psql), control = resources.database(controlID)
                 let sql = try #require(control as? any SQLDatabase)
                 let now = Date(), profile = try forwardImportTestProfile()
-                let ownerSQL = try #require(owner as? any SQLDatabase)
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
-                try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: now.addingTimeInterval(600))").run()
                 let recipient = UserID(uuid: memberTwoUUID)
                 let direct = try DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner, identityReader: PostgresDirectRoomIdentityReader(database: control), projectionDelivery: SuccessfulProjectionDelivery()),
                     capacityProfile: profile, roomShardID: "room-b", now: { now })
@@ -255,9 +252,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, controlSQL, ownerSQL, _ in
             try await withFixturePolicyOwners(database: control, projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             let now = Date(), profile = try forwardImportTestProfile()
-            for sql in [controlSQL, ownerSQL] {
-                try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=\(bind: now.addingTimeInterval(600))").run()
-            }
             let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
             let actor = UserID(uuid: memberTwoUUID), recipient = UserID(uuid: memberThreeUUID)
             let sourceSend = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: control, controlDatabase: control,
@@ -306,7 +300,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
     func directBatchControlAuthority(blockedFirst: Bool) async throws {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, _, ownerSQL, _ in
             let now = Date(), profile = try forwardImportTestProfile()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let recipients = [UserID(uuid: memberTwoUUID), UserID(uuid: memberThreeUUID)]
             let direct = try DirectRoomOperationTestFixture(store: PostgresDirectMessagingStore(database: owner,
                 identityReader: PostgresDirectRoomIdentityReader(database: control),
@@ -418,7 +411,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, _, ownerSQL, _ in
             let now = Date()
             let recipient = UserID(uuid: memberTwoUUID), profile = try forwardImportTestProfile()
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             try await withFixturePolicyOwners(database: control,
                 projectionDelivery: SuccessfulProjectionDelivery()) { owners in
             if kind == "relationship" {
@@ -647,8 +639,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'events', (SELECT jsonb_agg(to_jsonb(r) ORDER BY event_id) FROM im.room_events r),
                         'direct_operations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_user_id, operation_id) FROM im.direct_room_operation_handoffs r),
                         'sessions', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im.support_conversation_sessions r),
-                        'admission', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im.room_admission r),
-                        'shard', (SELECT to_jsonb(r) FROM im.shard_admission_pools r WHERE room_shard_id = 'room-a')
+                        'admission', (SELECT jsonb_agg(to_jsonb(r) ORDER BY room_id) FROM im.room_admission r)
                     )::text AS value
                     """).first(decoding: StringValueRow.self)).value
             }
@@ -743,8 +734,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
                         'messages', (SELECT jsonb_agg(to_jsonb(r) ORDER BY message_id) FROM im.messages r),
                         'events', (SELECT jsonb_agg(to_jsonb(r) ORDER BY event_id) FROM im.room_events r),
                         'room', (SELECT to_jsonb(r) FROM im.rooms r WHERE room_id = \(bind: roomUUID)),
-                        'admission', (SELECT to_jsonb(r) FROM im.room_admission r WHERE room_id = \(bind: roomUUID)),
-                        'shard', (SELECT to_jsonb(r) FROM im.shard_admission_pools r WHERE room_shard_id = 'room-a')
+                        'admission', (SELECT to_jsonb(r) FROM im.room_admission r WHERE room_id = \(bind: roomUUID))
                     )::text AS value
                     """).first(decoding: StringValueRow.self)).value
             }

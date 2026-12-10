@@ -610,16 +610,7 @@ def main():
                     actor_configuration += ['--gateway', 'gateway-secondary=localhost:{}'.format(free_port())]
                 run(actor_configuration)
 
-                if args.private_hint or args.room_recovery_scale is not None or args.gateway_recovery_connections or args.app_ack_cut:
-                    # The auth-only harness does not run the admission operator.
-                    # Reserve a bounded lease solely in this disposable cluster
-                    # so real room creation and sending exercise normal admission.
-                    command_budget = 10000 if (args.room_recovery_slow_tls or args.gateway_recovery_connections) else 1000
-                    lease_sql = f"""INSERT INTO im.shard_admission_pools
-                        (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                        VALUES ('rooms-primary', 'standard', gen_random_uuid(), 1,
-                                CURRENT_TIMESTAMP + interval '1 hour', {command_budget})"""
-                    run(['psql', '-X', *database_arguments, '-d', 'im_live_account', '-v', 'ON_ERROR_STOP=1', '-c', lease_sql])
+                command_budget = 10000 if (args.room_recovery_slow_tls or args.gateway_recovery_connections) else 1000
 
                 if args.current_logout:
                     # Fault only a single fixture operation, after its journal
@@ -790,11 +781,8 @@ def main():
                         SELECT room_id,'rooms-primary','standard',1,1,1 FROM recovery_seed;
                         INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at)
                         SELECT room_id,'{user}'::uuid,'Recovery scale',now() FROM recovery_seed;
-                        INSERT INTO im.room_admission
-                            (room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation)
-                        SELECT seed.room_id,1,pool.command_window_limit,pool.lease_id,pool.generation
-                        FROM recovery_seed AS seed CROSS JOIN im.shard_admission_pools AS pool
-                        WHERE pool.room_shard_id='rooms-primary' AND pool.capacity_profile_id='standard';
+                        INSERT INTO im.room_admission(room_id,eligible_member_count)
+                        SELECT room_id,1 FROM recovery_seed;
                         INSERT INTO im.room_memberships(room_id,user_id,joined_revision,role)
                         SELECT room_id,'{user}'::uuid,1,'owner' FROM recovery_seed;
                         INSERT INTO im.room_events(event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)

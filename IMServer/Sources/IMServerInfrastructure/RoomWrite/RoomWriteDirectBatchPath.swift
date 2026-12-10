@@ -159,12 +159,10 @@ struct RoomWriteDirectBatchPath: Sendable {
         acceptedMessage: AcceptedMessageDraft,
         fingerprint: SendMessageFingerprint,
         eventID: EventID,
-        commandWindowUsed: Int,
         room: RoomRow,
         roomID: UUID,
         senderID: UUID,
-        clientMessageID: UUID,
-        persistsRoomAdmission: Bool
+        clientMessageID: UUID
     ) throws -> PlainRoomLogMessageInput {
         return try .init(
             ordinal: 0,
@@ -173,10 +171,8 @@ struct RoomWriteDirectBatchPath: Sendable {
             eventID: try directBatchUUID(eventID),
             senderID: senderID,
             clientMessageID: clientMessageID,
-            persistsRoomAdmission: persistsRoomAdmission,
             roomSequence: try persistenceSigned(acceptedMessage.roomSequence, invalid: RoomWriteStoreError.corruptPersistenceState),
             timelineSequence: try persistenceSigned(acceptedMessage.timelineSequence, invalid: RoomWriteStoreError.corruptPersistenceState),
-            commandWindowUsed: commandWindowUsed,
             text: acceptedMessage.text,
             entities: acceptedMessage.entities,
             replyToMessageID: nil,

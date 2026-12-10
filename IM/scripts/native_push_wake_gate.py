@@ -89,11 +89,27 @@ class NativePushWakeGate:
             self.update(stage="delivering", messageID=message["messageID"], roomSequence=message["roomSequence"])
             if self.cancelled.is_set():
                 return
-            # Apple's documented APNs-file entry point carries only the
-            # simulator target plus the same content-free background payload.
+            # Apple's documented APNs-file entry point carries the simulator
+            # target plus the privacy-safe alert + mutable-content + background
+            # wake wire payload (opaque UUIDs only; no plaintext room/message).
             payload_file = self.root / 'system-push.apns'
-            payload_file.write_text(json.dumps({'Simulator Target Bundle': 'com.stskcxfz.imapp',
-                                               'aps': {'content-available': 1}}) + '\n')
+            payload_file.write_text(json.dumps({
+                'Simulator Target Bundle': 'com.stskcxfz.imapp',
+                'aps': {
+                    'alert': {'title': '新消息', 'body': '你收到了一条新消息'},
+                    'content-available': 1,
+                    'mutable-content': 1,
+                    'sound': 'default',
+                    'thread-id': message['roomID'].lower(),
+                },
+                'im': {
+                    'v': 1,
+                    'room_id': message['roomID'].lower(),
+                    'message_id': message['messageID'].lower(),
+                    'room_sequence': message['roomSequence'],
+                    'is_mention': False,
+                },
+            }) + '\n')
             self.update(deliveryForm='apns-file-with-target')
             self.observation_started_at = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())
             delivery = subprocess.run(["xcrun", "simctl", "push", self.simulator, str(payload_file)],

@@ -1175,7 +1175,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID,
                 clientMessageID: .init(uuid: UUID()), text: "accepted authority")) else { throw RoomWriteStoreError.corruptPersistenceState }
             try await removeAcceptanceForCorruptionTest(database: database, message: try #require(message.messageID.uuidValue))
-            let tables = ["rooms", "messages", "room_events", "room_admission", "shard_admission_pools",
+            let tables = ["rooms", "messages", "room_events", "room_admission",
                 "message_mutation_receipts", "message_projection_state_values"]
             var before: [String] = []
             for table in tables {
@@ -1279,7 +1279,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, _, sql, sourceRoom in
             let now = Date(), profile = try forwardImportTestProfile()
             let limits = try MessageCommandLimits(maxUTF8Bytes: 64)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let write = PostgresRoomWriteStore(database: owner)
             let sender = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: owner,
                 controlDatabase: control, store: write, shardID: "room-b", epoch: 0),
@@ -1376,7 +1375,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withForwardOwnerDatabases(mode: .standard) { control, owner, sql, ownerSQL, sourceRoom in
             let now = Date()
             let profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 64)
-            try await ownerSQL.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let write = PostgresRoomWriteStore(database: owner)
             let send = SendMessageService(store: PolicyAuthorizedTestWriteStore(database: owner,
                 controlDatabase: control, store: write, shardID: "room-b", epoch: 0), capacityProfile: profile, limits: limits, now: { now })

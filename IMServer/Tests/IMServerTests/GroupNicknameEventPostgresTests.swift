@@ -27,14 +27,16 @@ struct GroupNicknameEventPostgresTests {
             let third = try await f.store.updateOwnGroupNickname(.init(actorUserID: f.user, roomID: f.room,
                 operationID: .init(uuid: UUID()), expectedRevision: second.revision, nickname: nil,firstSubmissionDeadlineMilliseconds:UInt64(Int64.max))).committedValue
             #expect(third.revision.rawValue == 4 && third.groupNickname == nil)
+            try await f.sql.raw("UPDATE im.room_admission SET eligible_member_count = 11 WHERE room_id = \(bind: f.room.uuidValue!)").run()
             await #expect(throws: RoomCallFailure.rolledBack(.overloaded)) {
                 _ = try await f.store.updateOwnGroupNickname(.init(actorUserID: f.user, roomID: f.room,
                     operationID: .init(uuid: UUID()), expectedRevision: third.revision, nickname: "Must roll back",firstSubmissionDeadlineMilliseconds:UInt64(Int64.max))).committedValue
             }
+            try await f.sql.raw("UPDATE im.room_admission SET eligible_member_count = 1 WHERE room_id = \(bind: f.room.uuidValue!)").run()
             #expect(try await f.store.updateOwnGroupNickname(.init(actorUserID: f.user, roomID: f.room,
                 operationID: originalOperation, expectedRevision: nil, nickname: "Secret first name",firstSubmissionDeadlineMilliseconds:UInt64(Int64.max))).committedValue == first)
             let state = try await f.state()
-            #expect(state.sequence == 4 && state.used == 4 && state.operations == 4 && state.revision == 4)
+            #expect(state.sequence == 4 && state.operations == 4 && state.revision == 4)
             #expect(state.nickname == nil)
             let log = PostgresGroupEventLogStore(database: f.database)
             let page = try await log.pull(roomID: f.room, actorUserID: f.user, afterRoomSequence: 0, pageSize: 10)
@@ -66,7 +68,7 @@ struct GroupNicknameEventPostgresTests {
                     operationID: .init(uuid: UUID()), expectedRevision: first.revision, nickname: "Failed",firstSubmissionDeadlineMilliseconds:UInt64(Int64.max))).committedValue
             }
             let state = try await f.state()
-            #expect(state.sequence == 1 && state.used == 1 && state.operations == 1 && state.revision == 1)
+            #expect(state.sequence == 1 && state.operations == 1 && state.revision == 1)
             #expect(state.nickname == "Original")
             try await f.sql.raw("UPDATE im.rooms SET membership_revision=2 WHERE room_id=\(bind: f.room.uuidValue!)").run()
             try await f.sql.raw("UPDATE im.room_memberships SET left_revision=2 WHERE room_id=\(bind: f.room.uuidValue!) AND user_id=\(bind: f.user.uuidValue!)").run()
@@ -75,7 +77,7 @@ struct GroupNicknameEventPostgresTests {
                     operationID: .init(uuid: UUID()), expectedRevision: first.revision, nickname: "Departed",firstSubmissionDeadlineMilliseconds:UInt64(Int64.max))).committedValue
             }
             let denied = try await f.state()
-            #expect(denied.sequence == state.sequence && denied.used == state.used && denied.revision == state.revision)
+            #expect(denied.sequence == state.sequence && denied.revision == state.revision)
             #expect(denied.nickname == state.nickname && denied.operations == state.operations + 1)
         }
     }
@@ -85,15 +87,14 @@ struct GroupNicknameEventPostgresTests {
         do {
             resources.databases.use(try .postgres(url: #require(ProcessInfo.processInfo.environment["IM_RESOURCE_TEST_DATABASE_URL"])), as: .psql, isDefault: true)
             let database = resources.database(.psql), sql = try #require(database as? any SQLDatabase)
-            let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), lease = UUID(), now = Date()
+            let user = UserID(uuid: UUID()), room = RoomID(uuid: UUID()), now = Date()
             let shard = "nickname-" + UUID().uuidString
             let profile = try CapacityProfile(id: "nickname-test", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 4, retryAfterSeconds: 1))
             let handle = "nickname" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16)
             try await sql.raw("INSERT INTO im.public_user_profiles(user_id,public_handle,display_name,revision,created_at,updated_at) VALUES(\(bind: user.uuidValue!),\(bind: handle), 'Member',1,\(bind: now),\(bind: now))").run()
             try await sql.raw("INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class,membership_revision) VALUES(\(bind: room.uuidValue!),\(bind: shard),\(bind: profile.id),\(bind: capacityClass),1)").run()
             try await sql.raw("INSERT INTO im.room_memberships(room_id,user_id,joined_revision,role) VALUES(\(bind: room.uuidValue!),\(bind: user.uuidValue!),1,'member')").run()
-            try await sql.raw("INSERT INTO im.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit) VALUES(\(bind: shard),\(bind: profile.id),\(bind: lease),1,\(bind: now.addingTimeInterval(300)),4)").run()
-            try await sql.raw("INSERT INTO im.room_admission(room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation) VALUES(\(bind: room.uuidValue!),1,4,\(bind: lease),1)").run()
+            try await sql.raw("INSERT INTO im.room_admission(room_id,eligible_member_count) VALUES(\(bind: room.uuidValue!),1)").run()
             let store = PostgresProfilePresentationStore(database: database, nicknameCapacityProfile: profile, now: { now })
             try await body(.init(database: database, sql: sql, user: user, room: room, store: store, profile: profile, now: now))
             try await resources.shutdown()
@@ -112,7 +113,7 @@ private struct NicknameFixture {
     let profile: CapacityProfile; let now: Date
     func state() async throws -> NicknameState {
         try #require(try await sql.raw("""
-            SELECT r.room_sequence AS sequence, a.command_window_used AS used, n.revision, n.nickname,
+            SELECT r.room_sequence AS sequence, n.revision, n.nickname,
                    (SELECT COUNT(*) FROM im.profile_operation_receipts WHERE domain='groupNickname' AND scope_id=r.room_id) AS operations
             FROM im.rooms r JOIN im.room_admission a ON a.room_id=r.room_id
             JOIN im.room_member_nicknames n ON n.room_id=r.room_id AND n.user_id=\(bind: user.uuidValue!)
@@ -120,5 +121,5 @@ private struct NicknameFixture {
             """).first(decoding: NicknameState.self))
     }
 }
-private struct NicknameState: Decodable, Equatable { let sequence: Int64; let used: Int; let revision: Int64; let nickname: String?; let operations: Int64 }
+private struct NicknameState: Decodable, Equatable { let sequence: Int64; let revision: Int64; let nickname: String?; let operations: Int64 }
 private struct NicknameCount: Decodable { let value: Int64 }

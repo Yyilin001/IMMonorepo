@@ -1722,8 +1722,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
             )
             let direct = PostgresDirectMessagingStore(database: resources.database(.psql), identityReader: PostgresDirectRoomIdentityReader(database: coordination), projectionDelivery: shadow)
             let capacityProfile = try CapacityProfile(id: "standard", limits: .init(maxEligibleMembers: 10, maxCommandsPerWindow: 10,    retryAfterSeconds: 3))
-            let forwardingLeaseID = UUID(uuidString: "00000000-0000-0000-0000-000000000f17")!
-            try await sql.raw("INSERT INTO im.shard_admission_pools (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit) VALUES ('rooms-primary', 'standard', \(bind: forwardingLeaseID), 1, \(bind: now.addingTimeInterval(600)), 10)").run()
             try await sql.raw("INSERT INTO im.public_user_profiles (user_id, public_handle, display_name, revision, created_at, updated_at) VALUES (\(bind: senderUUID), 'sender012', '发送者', 1, \(bind: now), \(bind: now)), (\(bind: memberTwoUUID), 'member015', '成员二', 1, \(bind: now), \(bind: now))").run()
             let directFixture = DirectRoomOperationTestFixture(store: direct, capacityProfile: capacityProfile,
                 roomShardID: "rooms-primary", now: { now })

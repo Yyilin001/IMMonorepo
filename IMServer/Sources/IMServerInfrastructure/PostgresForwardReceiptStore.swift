@@ -89,6 +89,18 @@ public struct PostgresForwardReceiptStore: Sendable {
             guard let saved = try await read(exportID: receipt.exportID, sql: sql)
             else { throw ForwardExportError.corruptPersistenceState }
             try match(saved, receipt: receipt)
+            // 内联转发对账（OwnerAwareForwardPlanPort）已通过 RoomRef 完成目标导入与源端回执落库时，
+            // 直接将尚未被后台投递工作器认领的任务推进到 completed，省去后台重复认领与空跑。
+            try await sql.raw("""
+                UPDATE im.message_forward_delivery_jobs
+                SET state = 'completed',
+                    claim_token = NULL,
+                    lease_expires_at = NULL,
+                    next_attempt_at = NULL,
+                    completed_at = \(bind: now)
+                WHERE export_id = \(bind: receipt.exportID)
+                  AND state IN ('pending', 'paused')
+                """).run()
         }
     }
 

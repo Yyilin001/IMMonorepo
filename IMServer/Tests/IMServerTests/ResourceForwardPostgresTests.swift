@@ -326,13 +326,8 @@ struct ResourceForwardPostgresTests {
         try await sql.raw("INSERT INTO im.rooms(room_id,room_shard_id,capacity_profile_id,capacity_class) VALUES(\(bind:room.uuidValue!),\(bind:shard),'standard','large')").run()
         try await sql.raw("INSERT INTO im.group_rooms(room_id,owner_user_id,title,created_at) VALUES(\(bind:room.uuidValue!),\(bind:actor.uuidValue!),'Resource forward',\(bind:now))").run()
         try await sql.raw("""
-            INSERT INTO im.shard_admission_pools(room_shard_id,capacity_profile_id,lease_id,generation,valid_until,command_window_limit)
-            VALUES(\(bind:shard),'standard',\(bind:UUID()),1,\(bind:now.addingTimeInterval(3_600)),100) ON CONFLICT DO NOTHING
-            """).run()
-        let lease = try #require(try await sql.raw("SELECT lease_id AS value FROM im.shard_admission_pools WHERE room_shard_id=\(bind:shard)").first(decoding: ResourceForwardUUID.self))
-        try await sql.raw("""
-            INSERT INTO im.room_admission(room_id,eligible_member_count,command_window_limit,shard_lease_id,shard_lease_generation)
-            VALUES(\(bind:room.uuidValue!),1,100,\(bind:lease.value),1)
+            INSERT INTO im.room_admission(room_id,eligible_member_count)
+            VALUES(\(bind:room.uuidValue!),1)
             """).run()
         try await sql.raw("INSERT INTO im.room_memberships(room_id,user_id,joined_revision) VALUES(\(bind:room.uuidValue!),\(bind:actor.uuidValue!),0)").run()
 

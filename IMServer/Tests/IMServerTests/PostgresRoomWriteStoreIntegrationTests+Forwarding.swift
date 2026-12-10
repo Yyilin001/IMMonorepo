@@ -66,14 +66,9 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 VALUES (\(bind: room), \(bind: sender), '十万混合群', \(bind: now))
                 """).run()
             try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('hybrid-100k', 'hybrid-100k', \(bind: lease), 1, \(bind: now.addingTimeInterval(600)), 1_000)
-                """).run()
-            try await sql.raw("""
                 INSERT INTO im.room_admission
-                    (room_id, eligible_member_count, command_window_limit, shard_lease_id, shard_lease_generation)
-                VALUES (\(bind: room), 100000, 1_000, \(bind: lease), 1)
+                    (room_id, eligible_member_count)
+                VALUES (\(bind: room), 100000)
                 """).run()
             try await sql.raw("""
                 INSERT INTO im.room_memberships (room_id, user_id, role, joined_revision)
@@ -990,7 +985,7 @@ extension PostgresRoomWriteStoreIntegrationTests {
             }
             func admissionSnapshot() async throws -> [String] {
                 var values: [String] = []
-                for table in ["room_admission", "shard_admission_pools", "rooms"] {
+                for table in ["room_admission", "rooms"] {
                     values.append(try #require(try await targetSQL.raw("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text AS value FROM im.\(unsafeRaw: table) r").first(decoding: StringValueRow.self)).value)
                 }
                 return values

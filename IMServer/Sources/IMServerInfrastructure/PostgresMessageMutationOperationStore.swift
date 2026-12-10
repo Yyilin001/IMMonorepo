@@ -51,7 +51,27 @@ public struct PostgresMessageMutationOperationStore:Sendable {
                         now: Date) async throws -> MessageMutationRecoveryResult {
         try await recoverMessageOperation(database: database, action: request.action, unresolved: .unresolved,
             lock: { try await lockedContext(identity: request.identity, token: token, database: $0).sql },
-            existing: { try await self.existing(identity: request.identity, fingerprint: request.fingerprint, sql: $0) },
+            existing: { sql in
+                if let prior = try await self.existing(identity: request.identity, fingerprint: request.fingerprint, sql: sql) {
+                    return prior
+                }
+                if let deadline = request.firstSubmissionDeadlineMilliseconds {
+                    let currentNow = self.clock()
+                    let nowMS = try self.timestamp(currentNow)
+                    if MessageSendSubmissionWindow.isPastRecoveryRetention(
+                        firstSubmissionDeadlineMilliseconds: deadline,
+                        nowMilliseconds: nowMS
+                    ) {
+                        return .receipt(try MessageMutationReceipt(
+                            identity: request.identity,
+                            fingerprint: request.fingerprint,
+                            outcome: .rejected(.expiredUnsubmitted),
+                            resolvedAtMilliseconds: nowMS
+                        ))
+                    }
+                }
+                return nil
+            },
             close: { .receipt(try await self.persist(identity: request.identity, fingerprint: request.fingerprint,
                 outcome: .closed, now: now, sql: $0)) })
     }
@@ -63,6 +83,17 @@ public struct PostgresMessageMutationOperationStore:Sendable {
             _ = try timestamp(now)
             let now=clock()
             let nowMS=try timestamp(now)
+            if MessageSendSubmissionWindow.isPastRecoveryRetention(
+                firstSubmissionDeadlineMilliseconds: deadline,
+                nowMilliseconds: nowMS
+            ) {
+                return (.receipt(try MessageMutationReceipt(
+                    identity: identity,
+                    fingerprint: fingerprint,
+                    outcome: .rejected(.expiredUnsubmitted),
+                    resolvedAtMilliseconds: nowMS
+                )), false)
+            }
             guard deadline>nowMS,deadline-nowMS<=600_000 else {
                 return (.receipt(try await persist(identity:identity,fingerprint:fingerprint,outcome:.rejected(.expiredUnsubmitted),now:now,sql:context.sql)), false)
             }

@@ -184,14 +184,22 @@ public struct PostgresRoomSubscriptionSource: RoomSubscriptionSource {
                    )::text ELSE NULL END AS eligible_json
             FROM r LEFT JOIN event ON TRUE
             LEFT JOIN LATERAL (
-                SELECT completion.accepted_membership_revision
+                SELECT COALESCE(
+                    CASE WHEN message.accepted_membership_revision >= 0 THEN message.accepted_membership_revision END,
+                    (
+                        SELECT completion.accepted_membership_revision
+                        FROM \(unsafeRaw: schema).message_send_completions completion
+                        WHERE message.accepted_membership_revision IS NULL
+                          AND completion.room_id = message.room_id
+                          AND completion.sender_user_id = message.sender_user_id
+                          AND completion.client_message_id = message.client_message_id
+                          AND completion.message_id = message.message_id
+                          AND completion.room_sequence = message.room_sequence
+                    )
+                ) AS accepted_membership_revision
                 FROM \(unsafeRaw: schema).messages message
-                JOIN \(unsafeRaw: schema).message_send_completions completion
-                  ON completion.room_id = message.room_id AND completion.sender_user_id = message.sender_user_id
-                 AND completion.client_message_id = message.client_message_id
                 WHERE event.event_type IN ('message.edited','message.withdrawn')
                   AND message.room_id = \(bind: room) AND message.message_id = event.message_id
-                  AND completion.message_id = message.message_id AND completion.room_sequence = message.room_sequence
             ) acceptance ON TRUE
             ORDER BY event.room_sequence NULLS LAST
             """

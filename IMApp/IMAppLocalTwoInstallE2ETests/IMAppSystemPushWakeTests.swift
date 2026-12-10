@@ -33,14 +33,27 @@ extension IMAppLocalTwoInstallE2ETests {
             XCTAssertTrue(control.exists && control.isHittable)
             control.tap()
         }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let status = app.staticTexts["im.push-wake.registration-status"]
         let readyBy = ContinuousClock.now + .seconds(60)
         while status.label != "后台同步唤醒已就绪" && ContinuousClock.now < readyBy {
+            for label in ["允许", "Allow"] {
+                let button = springboard.alerts.buttons[label]
+                if button.exists {
+                    button.tap()
+                }
+            }
             if app.staticTexts["im.push-wake.feedback"].exists {
                 XCTFail("普通Push注册未完成：" + app.staticTexts["im.push-wake.feedback"].label)
                 return
             }
             try await Task.sleep(for: .milliseconds(200))
+        }
+        for label in ["允许", "Allow"] {
+            let button = springboard.alerts.buttons[label]
+            if button.exists {
+                button.tap()
+            }
         }
         XCTAssertEqual(status.label, "后台同步唤醒已就绪")
         guard status.label == "后台同步唤醒已就绪" else { return }

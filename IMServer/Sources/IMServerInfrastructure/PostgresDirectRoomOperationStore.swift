@@ -100,7 +100,7 @@ public struct PostgresDirectRoomOperationStore: Sendable {
             let sql=try sqlDatabase(tx);try await lock(request.identity,sql:sql)
             guard let row=try await read(request.identity,sql:sql),try row.fingerprint==request.fingerprint else { throw DirectMessagingStoreError.corruptPersistenceState }
             if let old=try row.receipt { guard old==receipt else { throw DirectMessagingStoreError.corruptPersistenceState };return .receipt(old) }
-            try await sql.raw("UPDATE im.direct_room_operation_handoffs SET phase='resolved',receipt=\(bind: try json(receipt))::jsonb WHERE actor_user_id=\(bind: try request.identity.accountID.requireUUID()) AND operation_id=\(bind: op(request.identity))").run()
+            try await sql.raw("UPDATE im.direct_room_operation_handoffs SET phase='resolved',receipt=\(bind: try json(receipt))::jsonb,updated_at=CURRENT_TIMESTAMP WHERE actor_user_id=\(bind: try request.identity.accountID.requireUUID()) AND operation_id=\(bind: op(request.identity))").run()
             return .receipt(receipt)
         }
     }

@@ -762,7 +762,7 @@ func withUserEventDatabase(databaseURL: String? = nil, _ operation: (any Databas
         resources.databases.use(try .postgres(url: url, maxConnectionsPerEventLoop: 4), as: .psql, isDefault: true)
         let sql = try #require(resources.database(.psql) as? any SQLDatabase)
         let source = try String(contentsOf: userStateRepoRoot.appending(path: "IM/sql/schema.sql"), encoding: .utf8)
-            .replacingOccurrences(of: "im", with: schema)
+            .replacingOccurrences(of: "\\bim(?!-)\\b", with: schema, options: .regularExpression)
         try await executeUserStateSQL(source, on: sql)
         try await operation(resources.database(.psql), sql, schema)
         try await sql.raw("DROP SCHEMA \(unsafeRaw: schema) CASCADE").run()

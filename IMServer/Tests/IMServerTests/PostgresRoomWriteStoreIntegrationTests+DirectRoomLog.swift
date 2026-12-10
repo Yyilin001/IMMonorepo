@@ -227,81 +227,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("capacity-profile readiness rejects a reused identifier with changed durable limits")
-    func capacityProfileReadinessRejectsPersistedLimitDrift() async throws {
-        guard let databaseURL = ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_URL"],
-              ProcessInfo.processInfo.environment["IM_POSTGRES_TEST_DATABASE_IS_DISPOSABLE"] == "1"
-        else { return }
-
-        let resources = makeDatabaseTestResources()
-        do {
-            resources.databases.use(
-                try .postgres(url: databaseURL, maxConnectionsPerEventLoop: 1),
-                as: .psql,
-                isDefault: true
-            )
-            guard let sql = resources.database(.psql) as? any SQLDatabase else {
-                throw CapacityProfileReadinessError.unsupportedDatabase
-            }
-            guard (try await sql.raw(
-                "SELECT to_regnamespace('im') IS NOT NULL AS exists"
-            ).first(decoding: ExistsRow.self))?.exists == false else {
-                throw TestConfigurationError.schemaAlreadyExists
-            }
-            try await sql.raw("CREATE SCHEMA im").run()
-            try await sql.raw("""
-                CREATE TABLE im.shard_admission_pools (
-                    room_shard_id text NOT NULL,
-                    capacity_profile_id text NOT NULL,
-                    command_window_limit bigint NOT NULL,
-
-                    PRIMARY KEY (room_shard_id, capacity_profile_id)
-                )
-                """).run()
-            let profile = try CapacityProfile(id: "loadtest-v17", limits: .init(
-                maxEligibleMembers: 10,
-                maxCommandsPerWindow: 500_000,
-
-                retryAfterSeconds: 3
-            ))
-
-            // A new profile may start before its control plane issues a pool.
-            try await CapacityProfileReadiness.verify(
-                database: resources.database(.psql), profile: profile
-            )
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, command_window_limit)
-                VALUES ('rooms-load-00', 'loadtest-v17', 500000)
-                """).run()
-            try await CapacityProfileReadiness.verify(
-                database: resources.database(.psql), profile: profile
-            )
-
-            try await sql.raw("""
-                UPDATE im.shard_admission_pools
-                SET command_window_limit = 100000
-                WHERE capacity_profile_id = 'loadtest-v17'
-                """).run()
-            await #expect(throws: CapacityProfileReadinessError.persistedLimitsMismatch(
-                profileID: "loadtest-v17"
-            )) {
-                try await CapacityProfileReadiness.verify(
-                    database: resources.database(.psql), profile: profile
-                )
-            }
-
-            try await sql.raw("DROP SCHEMA im CASCADE").run()
-            try await resources.shutdown()
-        } catch {
-            if let sql = resources.database(.psql) as? any SQLDatabase {
-                try? await sql.raw("DROP SCHEMA IF EXISTS im CASCADE").run()
-            }
-            try? await resources.shutdown()
-            throw error
-        }
-    }
-
     @Test("schema readiness requires the cross-source room log position fence")
     func schemaReadinessRequiresCrossSourceRoomPositionFence() async throws {
         try await withRoomWriteSchema { resources, sql in
@@ -396,12 +321,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 maxEligibleMembers: 10, maxCommandsPerWindow: 10,
                   retryAfterSeconds: 3
             ))
-            let leaseID = UUID(uuidString: "00000000-0000-0000-0000-00000000a010")!
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('rooms-primary', 'standard', \(bind: leaseID), 1, \(bind: now.addingTimeInterval(600)), 10)
-                """).run()
             try await sql.raw("""
                 INSERT INTO im.public_user_profiles
                     (user_id, public_handle, display_name, revision, created_at, updated_at)
@@ -651,12 +570,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
 
                  retryAfterSeconds: 3
             ))
-            let lease = UUID(uuidString: "00000000-0000-0000-0000-00000000c001")!
-            try await sql.raw("""
-                INSERT INTO im.shard_admission_pools
-                    (room_shard_id, capacity_profile_id, lease_id, generation, valid_until, command_window_limit)
-                VALUES ('rooms-primary', 'standard', \(bind: lease), 1, \(bind: now.addingTimeInterval(600)), 100)
-                """).run()
             try await sql.raw("""
                 INSERT INTO im.public_user_profiles
                     (user_id, public_handle, display_name, revision, created_at, updated_at)
@@ -1026,12 +939,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     Issue.record("expected ordered hot direct fallback acceptance")
                     throw CancellationError()
                 }
-                let hotRoomAdmission = try #require(try await sql.raw("""
-                    SELECT command_window_used
-                    FROM im.room_admission
-                    WHERE room_id = \(bind: UUID(uuidString: room.roomID.rawValue)!)
-                    """).first(decoding: CapacityRow.self))
-                #expect(hotRoomAdmission.commandWindowUsed == 0)
 
                 try await sql.raw("""
                     DELETE FROM im.user_relationships
@@ -1142,12 +1049,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                 #expect(try await count("im.room_events WHERE event_type = 'message.accepted'", on: sql) == 1)
                 #expect(try await count("im.message_projection_states", on: sql) == 0)
                 #expect(try await count("im.user_sync_log WHERE projection_kind = 'message'", on: sql) == 0)
-                let roomAdmission = try #require(try await sql.raw("""
-                    SELECT command_window_used
-                    FROM im.room_admission
-                    WHERE room_id = \(bind: UUID(uuidString: room.roomID.rawValue)!)
-                    """).first(decoding: CapacityRow.self))
-                #expect(roomAdmission.commandWindowUsed == 0)
 
                 // Warm the actual cached append, then corrupt membership without
                 // changing its revision. A cache revision match must not authorize

@@ -151,7 +151,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
                     SELECT jsonb_build_object(
                         'room', (SELECT to_jsonb(r) FROM im.rooms r WHERE room_id = \(bind: roomUUID)),
                         'admission', (SELECT to_jsonb(r) FROM im.room_admission r WHERE room_id = \(bind: roomUUID)),
-                        'shard', (SELECT to_jsonb(r) FROM im.shard_admission_pools r WHERE room_shard_id = 'room-a'),
                         'members', (SELECT jsonb_agg(to_jsonb(r) ORDER BY user_id, joined_revision) FROM im.room_memberships r),
                         'invites', (SELECT jsonb_agg(to_jsonb(r) ORDER BY invite_id) FROM im.group_invite_links r),
                         'requests', (SELECT jsonb_agg(to_jsonb(r) ORDER BY request_id) FROM im.group_join_requests r),
@@ -459,7 +458,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withSeededRoom { database, sql in
             let base = Date(timeIntervalSince1970: 1_750_000_000)
             let profile = try forwardImportTestProfile()
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until = \(bind: base.addingTimeInterval(2000))").run()
             let sender = try SendMessageService(store: PolicyAuthorizedTestWriteStore(database: database, controlDatabase: database,
                 store: PostgresRoomWriteStore(database: database), shardID: "room-a", epoch: 0), capacityProfile: profile, limits: .init(maxUTF8Bytes: 64), now: { base })
             guard case .accepted(let message) = try await sender.send(.init(roomID: roomID, actorUserID: senderID, clientMessageID: .init(uuid: UUID()), text: "review clock boundary")) else { throw RoomWriteStoreError.corruptPersistenceState }
@@ -1104,106 +1102,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-    @Test("Push wake clock failures preserve admission and recover without double spending", arguments: ["sent", "failed", "suppressed"])
-    func pushWakeClockBounds(outcome: String) async throws {
-        try await withSeededRoom { database, sql in
-            let base = Date(timeIntervalSince1970: 1_750_000_000)
-            let event = UUID()
-            // This regression exercises push admission clocks, independently of message-send setup.
-            try await sql.raw("""
-                INSERT INTO im.room_events
-                    (event_id,room_id,room_sequence,event_type,actor_user_id,payload,committed_membership_revision,created_at)
-                VALUES (\(bind: event),\(bind: roomUUID),1,'message.accepted',\(bind: senderUUID),'{}',0,\(bind: base))
-                """).run()
-            let device = UUID(), mutedDevice = UUID(), dispatch = UUID(), mutedDispatch = UUID()
-            try await sql.raw("INSERT INTO im.push_campaigns (campaign_id, state, updated_at) VALUES ('wake', 'enabled', \(bind: base))").run()
-            try await sql.raw("""
-                INSERT INTO im.push_device_budgets (device_id, campaign_id, window_started_at, max_work_units, max_new_key_operations)
-                VALUES (\(bind: device), 'wake', \(bind: base), 1, 1), (\(bind: mutedDevice), 'wake', \(bind: base), 1, 1)
-                """).run()
-            try await sql.raw("""
-                INSERT INTO im.push_wake_outbox (dispatch_id, source_event_id, source_room_id, target_user_id, target_device_id, campaign_id, budget_window_started_at, requires_new_key_operation, created_at)
-                VALUES (\(bind: dispatch), \(bind: event), (SELECT room_id FROM im.room_events WHERE event_id=\(bind: event)), \(bind: memberTwoUUID), \(bind: device), 'wake', \(bind: base), TRUE, \(bind: base)),
-                       (\(bind: mutedDispatch), \(bind: event), \(bind: roomUUID), \(bind: memberThreeUUID), \(bind: mutedDevice), 'wake', \(bind: base), TRUE, \(bind: base))
-                """).run()
-            try await sql.raw("INSERT INTO im.user_room_preferences (revision, user_id, room_id, mute_until, updated_at) VALUES (1, \(bind: memberThreeUUID), \(bind: roomUUID), \(bind: base.addingTimeInterval(3600)), \(bind: base))").run()
-            func snapshot() async throws -> String {
-                struct State: Decodable { let value: String }
-                return try #require(try await sql.raw("""
-                    SELECT jsonb_build_object(
-                        'wakes', (SELECT jsonb_agg(to_jsonb(r) ORDER BY dispatch_id) FROM im.push_wake_outbox r),
-                        'budgets', (SELECT jsonb_agg(to_jsonb(r) ORDER BY device_id, campaign_id, window_started_at) FROM im.push_device_budgets r)
-                    )::text AS value
-                    """).first(decoding: State.self)).value
-            }
-            let store = fixturePushWakeStore(database: database)
-            let initial = try await snapshot()
-            let badSeconds: [Double] = [.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 1e14, -1e14, -1e12]
-            for seconds in badSeconds {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.claimAdmitted(now: Date(timeIntervalSince1970: seconds), leaseDuration: 30, limit: 1) }
-                #expect(try await snapshot() == initial)
-            }
-            for duration in [Double.infinity, .greatestFiniteMagnitude, .leastNonzeroMagnitude, 0.0000001] {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.claimAdmitted(now: base, leaseDuration: duration, limit: 1) }
-            }
-            let upper = Date(timeIntervalSince1970: 946_684_800 + 9_223_371_331_200 - 10)
-            await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.claimAdmitted(now: upper, leaseDuration: 30, limit: 1) }
-            for limit in [Int.min, 0] {
-                #expect(try await store.claimAdmitted(now: .init(timeIntervalSince1970: .nan), leaseDuration: 30, limit: limit).isEmpty)
-            }
-            for duration in [Double.nan, 0, -1] {
-                #expect(try await store.claimAdmitted(now: .init(timeIntervalSince1970: .nan), leaseDuration: duration, limit: 1).isEmpty)
-            }
-            #expect(try await snapshot() == initial)
-            // The upper bound controls SQL work, not an eager allocation when
-            // only one wake is eligible after muted work is suppressed.
-            let first = try #require(try await store.claimAdmitted(now: base.addingTimeInterval(1), leaseDuration: 30, limit: Int.max).first)
-            #expect(first.wake.dispatchID == dispatch)
-            let claimed = try await snapshot()
-            for seconds in badSeconds {
-                await #expect(throws: RoomWriteStoreError.corruptPersistenceState) { try await store.markSent(first, now: Date(timeIntervalSince1970: seconds)) }
-                #expect(try await snapshot() == claimed)
-            }
-            #expect(try await store.claimAdmitted(now: base.addingTimeInterval(30), leaseDuration: 30, limit: 1).isEmpty)
-            let second = try #require(try await store.claimAdmitted(now: base.addingTimeInterval(31), leaseDuration: 30, limit: 1).first)
-            #expect(second.claimToken != first.claimToken)
-            let reclaimed = try await snapshot()
-            try await store.release(first)
-            try await store.suppress(first, reason: .endpointUnavailable)
-            try await store.markSent(first, now: base.addingTimeInterval(32))
-            #expect(try await snapshot() == reclaimed)
-            try await store.release(second)
-
-            let clock = TestSequenceClock([base])
-            let provider = PushTimestampProvider(outcome: outcome)
-            let worker = PushWakeWorker(store: store, provider: provider, maximumConcurrency: 1, now: { clock.now() })
-            let invalidCompletions = outcome == "suppressed" ? [Double.nan] : badSeconds
-            for (index, seconds) in invalidCompletions.enumerated() {
-                clock.set([base.addingTimeInterval(40 + Double(index) * 40), Date(timeIntervalSince1970: seconds)])
-                #expect(try await worker.runOnce(limit: 1) == .init(admittedCount: 1, sentCount: 0, releasedCount: outcome == "suppressed" ? 0 : 1))
-                let state = outcome == "suppressed" ? "suppressed" : "pending"
-                #expect(try await sql.raw("SELECT state = \(bind: state) AND claim_token IS NULL AND lease_expires_at IS NULL AND sent_at IS NULL AS exists FROM im.push_wake_outbox WHERE dispatch_id = \(bind: dispatch)").first(decoding: ExistsRow.self)?.exists == true)
-            }
-            #expect(await provider.dispatches() == Array(repeating: dispatch, count: invalidCompletions.count))
-            let recovery = PushTimestampProvider(outcome: "sent")
-            clock.set([base.addingTimeInterval(400)])
-            let healthy = PushWakeWorker(store: store, provider: recovery, maximumConcurrency: 1, now: { clock.now() })
-            if outcome == "suppressed" {
-                #expect(try await healthy.runOnce(limit: 1) == .init(admittedCount: 0, sentCount: 0, releasedCount: 0))
-                #expect(await recovery.dispatches().isEmpty)
-            } else {
-                #expect(try await healthy.runOnce(limit: 1) == .init(admittedCount: 1, sentCount: 1, releasedCount: 0))
-                #expect(await recovery.dispatches() == [dispatch])
-                #expect(try await sql.raw("SELECT state = 'sent' AND sent_at = \(bind: base.addingTimeInterval(400)) AS exists FROM im.push_wake_outbox WHERE dispatch_id = \(bind: dispatch)").first(decoding: ExistsRow.self)?.exists == true)
-            }
-            #expect(try await store.claimAdmitted(now: base.addingTimeInterval(401), leaseDuration: 30, limit: Int.max).isEmpty)
-            #expect(try await sql.raw("SELECT used_work_units = 1 AND used_new_key_operations = 1 AS exists FROM im.push_device_budgets WHERE device_id = \(bind: device)").first(decoding: ExistsRow.self)?.exists == true)
-            #expect(try await sql.raw("SELECT used_work_units = 0 AND used_new_key_operations = 0 AS exists FROM im.push_device_budgets WHERE device_id = \(bind: mutedDevice)").first(decoding: ExistsRow.self)?.exists == true)
-            #expect(try await sql.raw("SELECT state = 'suppressed' AND suppression_reason = 'conversation_muted' AND admitted_at IS NULL AS exists FROM im.push_wake_outbox WHERE dispatch_id = \(bind: mutedDispatch)").first(decoding: ExistsRow.self)?.exists == true)
-            #expect(try await count("im.messages", on: sql) == 0)
-        }
-    }
-
     @Test("Propagation sequence exhaustion preserves whole recipient effects and does not advance the checkpoint",
           arguments: ["profile", "receipt-actor", "receipt-peer"])
     func propagationSequenceBoundary(path: String) async throws {
@@ -1792,18 +1690,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         }
     }
 
-}
-
-private actor PushTimestampProvider: PushWakeProvider {
-    private let outcome: String
-    private var values: [UUID] = []
-    init(outcome: String) { self.outcome = outcome }
-    func send(_ wake: GenericPushWake) async throws -> PushWakeProviderOutcome {
-        values.append(wake.dispatchID)
-        if outcome == "failed" { throw RoomWriteStoreError.corruptPersistenceState }
-        return outcome == "suppressed" ? .suppressed(.endpointRejected) : .sent
-    }
-    func dispatches() -> [UUID] { values }
 }
 
 /// Exercise real paused jobs through clock failure, concurrent recovery and

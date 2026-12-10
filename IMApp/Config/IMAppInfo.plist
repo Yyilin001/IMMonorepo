@@ -41,6 +41,8 @@
 	<string>$(IM_GATEWAY_PORT)</string>
 	<key>IMPushEnvironment</key>
 	<string>$(IM_PUSH_ENVIRONMENT)</string>
+	<key>IMSharedKeychainAccessGroup</key>
+	<string>$(AppIdentifierPrefix)com.stskcxfz.imapp</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>

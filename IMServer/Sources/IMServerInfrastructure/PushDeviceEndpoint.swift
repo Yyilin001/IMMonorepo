@@ -70,6 +70,18 @@ public struct PushEndpointEnvelopeKey: Sendable {
         let derived = HMAC<SHA256>.authenticationCode(for: Data("im-push-intent-digest-v1".utf8), using: SymmetricKey(data: rawBytes))
         return Data(HMAC<SHA256>.authenticationCode(for: bytes, using: SymmetricKey(data: Data(derived))))
     }
+
+    /// 计算设备绑定的通知富化拉取密钥摘要，独立于意图摘要域，防止跨用途混淆。
+    fileprivate func pullSecretDigest(_ pullSecret: String, deviceID: UUID) -> Data {
+        let derived = HMAC<SHA256>.authenticationCode(
+            for: Data("im-push-notification-pull-v1|\(deviceID.uuidString.lowercased())".utf8),
+            using: SymmetricKey(data: rawBytes)
+        )
+        return Data(HMAC<SHA256>.authenticationCode(
+            for: Data(pullSecret.utf8),
+            using: SymmetricKey(data: Data(derived))
+        ))
+    }
 }
 
 
@@ -146,16 +158,18 @@ public struct PostgresPushDeviceEndpointStore: PushDeviceEndpointStore {
                     generation: generation
                 )
             )
+            let pullDigest = endpoint.pullSecret.map { envelopeKey.pullSecretDigest($0, deviceID: deviceUUID) }
             try await sql.raw("""
                 INSERT INTO im.push_device_endpoints
-                    (device_id, provider, environment, endpoint_generation, encrypted_token, updated_at, disabled_at)
+                    (device_id, provider, environment, endpoint_generation, encrypted_token, pull_secret_digest, updated_at, disabled_at)
                 VALUES
                     (\(bind: deviceUUID), \(bind: endpoint.provider.rawValue), \(bind: endpoint.environment.rawValue),
-                     \(bind: generation), \(bind: encryptedToken), \(bind: now), NULL)
+                     \(bind: generation), \(bind: encryptedToken), \(bind: pullDigest), \(bind: now), NULL)
                 ON CONFLICT (device_id, provider)
                 DO UPDATE SET environment = EXCLUDED.environment,
                               endpoint_generation = EXCLUDED.endpoint_generation,
                               encrypted_token = EXCLUDED.encrypted_token,
+                              pull_secret_digest = COALESCE(EXCLUDED.pull_secret_digest, im.push_device_endpoints.pull_secret_digest),
                               updated_at = EXCLUDED.updated_at,
                               disabled_at = NULL
                 """).run()
@@ -215,6 +229,7 @@ public struct PostgresPushDeviceEndpointStore: PushDeviceEndpointStore {
         try await sql.raw("""
             UPDATE im.push_device_endpoints
             SET disabled_at = COALESCE(disabled_at, \(bind: now)),
+                pull_secret_digest = NULL,
                 updated_at = \(bind: now)
             WHERE device_id = \(bind: deviceUUID)
               AND provider = \(bind: endpoint.provider.rawValue)
@@ -230,7 +245,7 @@ public struct PostgresPushDeviceEndpointStore: PushDeviceEndpointStore {
             try await lockIntentDevice(user: user, device: device, sql: sql)
             guard try await sql.raw("SELECT 1 FROM im.push_device_intents WHERE device_id = \(bind: device)").first() == nil else { throw PushDeviceEndpointError.intentVersionRequired }
             guard postgresTimestampCanEncode(now) else { throw PushDeviceEndpointError.unavailable }
-            try await sql.raw("UPDATE im.push_device_endpoints SET disabled_at = COALESCE(disabled_at, \(bind: now)), updated_at = \(bind: now) WHERE device_id = \(bind: device) AND disabled_at IS NULL").run()
+            try await sql.raw("UPDATE im.push_device_endpoints SET disabled_at = COALESCE(disabled_at, \(bind: now)), pull_secret_digest = NULL, updated_at = \(bind: now) WHERE device_id = \(bind: device) AND disabled_at IS NULL").run()
         }
     }
 
@@ -316,11 +331,24 @@ extension PostgresPushDeviceEndpointStore: PushEndpointIntentStoring {
             let provider: String?
             let environment: String?
             let token: String?
+            let pullSecretDigest: String?
         }
         let value: Canonical
         switch intent {
-        case .enabled(let endpoint): value = .init(device: device, enabled: true, provider: endpoint.provider.rawValue, environment: endpoint.environment.rawValue, token: endpoint.token)
-        case .disabled: value = .init(device: device, enabled: false, provider: nil, environment: nil, token: nil)
+        case .enabled(let endpoint):
+            let pullHex = endpoint.pullSecret.map {
+                envelopeKey.pullSecretDigest($0, deviceID: device).map { String(format: "%02x", $0) }.joined()
+            }
+            value = .init(
+                device: device,
+                enabled: true,
+                provider: endpoint.provider.rawValue,
+                environment: endpoint.environment.rawValue,
+                token: endpoint.token,
+                pullSecretDigest: pullHex
+            )
+        case .disabled:
+            value = .init(device: device, enabled: false, provider: nil, environment: nil, token: nil, pullSecretDigest: nil)
         }
         let encoder = ServerJSON.makeEncoder(); encoder.outputFormatting = [.sortedKeys]
         let digest = envelopeKey.intentDigest(try encoder.encode(value))
@@ -338,15 +366,17 @@ extension PostgresPushDeviceEndpointStore: PushEndpointIntentStoring {
             case .enabled(let endpoint):
                 let generation = makeUUID()
                 let encrypted = try envelopeKey.seal(endpoint.token, authenticating: endpointContext(deviceID: deviceID, provider: endpoint.provider, environment: endpoint.environment, generation: generation))
+                let pullDigest = endpoint.pullSecret.map { envelopeKey.pullSecretDigest($0, deviceID: device) }
                 try await sql.raw("""
-                    INSERT INTO im.push_device_endpoints (device_id, provider, environment, endpoint_generation, encrypted_token, updated_at, disabled_at)
-                    VALUES (\(bind: device), \(bind: endpoint.provider.rawValue), \(bind: endpoint.environment.rawValue), \(bind: generation), \(bind: encrypted), \(bind: now), NULL)
+                    INSERT INTO im.push_device_endpoints (device_id, provider, environment, endpoint_generation, encrypted_token, pull_secret_digest, updated_at, disabled_at)
+                    VALUES (\(bind: device), \(bind: endpoint.provider.rawValue), \(bind: endpoint.environment.rawValue), \(bind: generation), \(bind: encrypted), \(bind: pullDigest), \(bind: now), NULL)
                     ON CONFLICT(device_id, provider) DO UPDATE SET environment = EXCLUDED.environment,
                         endpoint_generation = EXCLUDED.endpoint_generation, encrypted_token = EXCLUDED.encrypted_token,
+                        pull_secret_digest = COALESCE(EXCLUDED.pull_secret_digest, im.push_device_endpoints.pull_secret_digest),
                         updated_at = EXCLUDED.updated_at, disabled_at = NULL
                     """).run()
             case .disabled:
-                try await sql.raw("UPDATE im.push_device_endpoints SET disabled_at = COALESCE(disabled_at, \(bind: now)), updated_at = \(bind: now) WHERE device_id = \(bind: device)").run()
+                try await sql.raw("UPDATE im.push_device_endpoints SET disabled_at = COALESCE(disabled_at, \(bind: now)), pull_secret_digest = NULL, updated_at = \(bind: now) WHERE device_id = \(bind: device)").run()
             }
             try await sql.raw("UPDATE im.push_device_intents SET intent_revision = \(bind: Int64(version.revision)), intent_digest = \(bind: digest), updated_at = \(bind: now) WHERE device_id = \(bind: device)").run()
         }
@@ -362,5 +392,121 @@ private struct PushIntentStateRow: Decodable {
     let epoch: Int64; let claimID: UUID; let revision: Int64; let digest: Data?
     enum CodingKeys: String, CodingKey {
         case epoch = "session_epoch", claimID = "session_claim_id", revision = "intent_revision", digest = "intent_digest"
+    }
+}
+
+extension PostgresPushDeviceEndpointStore: AccountPushEndpointListing, PushNotificationPullAuthenticating {
+    public func activeEndpoints(for userID: UserID, now: Date) async throws -> [PushDeviceEndpoint] {
+        guard postgresTimestampCanEncode(now),
+              let sql = database as? any SQLDatabase else { throw PushDeviceEndpointError.unavailable }
+        let userUUID = try endpointUUID(userID)
+        let rows = try await sql.raw("""
+            SELECT endpoint.device_id, endpoint.provider, endpoint.environment,
+                   endpoint.endpoint_generation, endpoint.encrypted_token
+            FROM im.push_device_endpoints AS endpoint
+            JOIN im.auth_devices AS device ON device.device_id = endpoint.device_id
+            WHERE device.user_id = \(bind: userUUID)
+              AND endpoint.disabled_at IS NULL
+              AND device.revoked_at IS NULL
+              AND device.session_expires_at > \(bind: now)
+              AND NOT EXISTS (SELECT 1 FROM im.account_disables AS d WHERE d.user_id = device.user_id)
+            ORDER BY endpoint.device_id ASC
+            """).all(decoding: AccountPushEndpointRow.self)
+        return try rows.map { row in
+            let deviceID = DeviceID(uuid: row.deviceID)
+            guard let provider = PushEndpointProvider(rawValue: row.provider),
+                  let environment = PushEndpointEnvironment(rawValue: row.environment)
+            else { throw PushDeviceEndpointError.malformedPersistence }
+            let token = try envelopeKey.open(
+                row.encryptedToken,
+                authenticating: endpointContext(
+                    deviceID: deviceID,
+                    provider: provider,
+                    environment: environment,
+                    generation: row.generation
+                )
+            )
+            return PushDeviceEndpoint(
+                deviceID: deviceID,
+                provider: provider,
+                environment: environment,
+                token: token,
+                generation: row.generation
+            )
+        }
+    }
+
+    public func authenticateNotificationPull(
+        deviceID: DeviceID,
+        pullSecret: String,
+        now: Date
+    ) async throws -> UserID {
+        guard (32...256).contains(pullSecret.utf8.count),
+              pullSecret.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E })
+        else {
+            throw PushNotificationResolveError.unauthenticated
+        }
+        guard postgresTimestampCanEncode(now),
+              let sql = database as? any SQLDatabase else {
+            throw PushNotificationResolveError.unavailable
+        }
+        guard let deviceUUID = UUID(uuidString: deviceID.rawValue) else {
+            throw PushNotificationResolveError.unauthenticated
+        }
+        guard let row = try await sql.raw("""
+            SELECT device.user_id, endpoint.pull_secret_digest
+            FROM im.push_device_endpoints AS endpoint
+            JOIN im.auth_devices AS device ON device.device_id = endpoint.device_id
+            WHERE endpoint.device_id = \(bind: deviceUUID)
+              AND endpoint.disabled_at IS NULL
+              AND endpoint.pull_secret_digest IS NOT NULL
+              AND device.revoked_at IS NULL
+              AND device.session_expires_at > \(bind: now)
+              AND NOT EXISTS (SELECT 1 FROM im.account_disables AS d WHERE d.user_id = device.user_id)
+            ORDER BY endpoint.updated_at DESC
+            LIMIT 1
+            """).first(decoding: PushNotificationPullAuthRow.self),
+              let storedDigest = row.pullSecretDigest,
+              storedDigest.count == 32
+        else {
+            throw PushNotificationResolveError.unauthenticated
+        }
+        let candidate = envelopeKey.pullSecretDigest(pullSecret, deviceID: deviceUUID)
+        guard constantTimeEqual(storedDigest, candidate) else {
+            throw PushNotificationResolveError.unauthenticated
+        }
+        return UserID(uuid: row.userID)
+    }
+}
+
+private func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    var diff: UInt8 = 0
+    for (a, b) in zip(lhs, rhs) { diff |= (a ^ b) }
+    return diff == 0
+}
+
+private struct AccountPushEndpointRow: Decodable {
+    let deviceID: UUID
+    let provider: String
+    let environment: String
+    let generation: UUID
+    let encryptedToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case provider, environment
+        case generation = "endpoint_generation"
+        case encryptedToken = "encrypted_token"
+    }
+}
+
+private struct PushNotificationPullAuthRow: Decodable {
+    let userID: UUID
+    let pullSecretDigest: Data?
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case pullSecretDigest = "pull_secret_digest"
     }
 }

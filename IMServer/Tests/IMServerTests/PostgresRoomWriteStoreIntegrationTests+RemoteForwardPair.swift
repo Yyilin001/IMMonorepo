@@ -19,7 +19,6 @@ extension PostgresRoomWriteStoreIntegrationTests {
         try await withSeededRoom { database, sql in
             let profile = try forwardImportTestProfile(), limits = try MessageCommandLimits(maxUTF8Bytes: 128)
             let now = Date(), sourceRoom = RoomID(uuid: roomUUID)
-            try await sql.raw("UPDATE im.shard_admission_pools SET valid_until=clock_timestamp()+interval '10 minutes'").run()
             let opened = try await DirectRoomOperationTestFixture(database: database, capacityProfile: profile,
                 roomShardID: "room-a", roomID: .init(uuid: UUID()), now: { now }).openedIdentity(actorUserID: senderID,
                     operationID: .init(uuid: UUID()), targetUserID: .init(uuid: memberTwoUUID),
